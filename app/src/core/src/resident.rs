@@ -22,7 +22,7 @@ use win_sys::notify::{Balloon, BalloonIcon, ClickAction, TrayNotifier};
 use crate::state::{BalloonRequest, CoreState, TrayView};
 
 /// Profiles listed in the tray menu (as v1)
-const TRAY_PROFILES: usize = 10;
+pub(crate) const TRAY_PROFILES: usize = 10;
 
 enum UserEvent {
     Tray(TrayView),
@@ -53,6 +53,45 @@ fn tr(lang: &str, key: &str, default: &str) -> String {
     bluecaster_core::messages::translate(lang, key, default)
 }
 
+/// The tray menu's noise control (AirPods, #595): a heading that cannot be
+/// chosen, then each listening mode
+pub(crate) struct NoiseMenu {
+    pub title: String,
+    pub modes: Vec<NoiseItem>,
+}
+
+/// A listening mode in the tray menu: "noise:<i>" of `TrayView::noise_modes`,
+/// checked when in force
+pub(crate) struct NoiseItem {
+    pub id: String,
+    pub label: String,
+    pub checked: bool,
+}
+
+/// None when the earbuds offer no listening modes
+pub(crate) fn noise_menu(view: &TrayView) -> Option<NoiseMenu> {
+    if view.noise_modes.is_empty() {
+        return None;
+    }
+    let lang = view.language.as_str();
+    let modes = view.noise_modes.iter().enumerate().map(|(i, &m)| {
+        let (key, default) = match m {
+            ipc::NoiseMode::Off => ("ui.home.noise_off", "Off"),
+            ipc::NoiseMode::NoiseCancellation => ("ui.home.noise_cancellation", "Noise cancellation"),
+            ipc::NoiseMode::Transparency => ("ui.home.noise_transparency", "Transparency"),
+            ipc::NoiseMode::Adaptive => ("ui.home.noise_adaptive", "Adaptive"),
+        };
+        NoiseItem { id: format!("noise:{i}"), label: tr(lang, key, default), checked: view.noise == Some(m) }
+    });
+    Some(NoiseMenu { title: tr(lang, "ui.home.noise_control", "Noise control"), modes: modes.collect() })
+}
+
+/// The listening mode a "noise:<i>" menu item stands for
+pub(crate) fn noise_mode_of(view: &TrayView, id: &str) -> Option<ipc::NoiseMode> {
+    let i = id.strip_prefix("noise:")?.parse::<usize>().ok()?;
+    view.noise_modes.get(i).copied()
+}
+
 fn build_menu(view: &TrayView) -> Menu {
     let lang = view.language.as_str();
     let menu = Menu::new();
@@ -64,6 +103,13 @@ fn build_menu(view: &TrayView) -> Menu {
         let _ = menu.append(&CheckMenuItem::with_id(format!("profile:{i}"), label, true, active, None));
     }
     if !view.profiles.is_empty() {
+        let _ = menu.append(&PredefinedMenuItem::separator());
+    }
+    if let Some(noise) = noise_menu(view) {
+        let _ = menu.append(&MenuItem::with_id("noise", noise.title, false, None));
+        for m in noise.modes {
+            let _ = menu.append(&CheckMenuItem::with_id(m.id, m.label, true, m.checked, None));
+        }
         let _ = menu.append(&PredefinedMenuItem::separator());
     }
     let _ =
@@ -89,6 +135,7 @@ fn iso_counters(cis: u32, s: &bt_host::LeStreamStats) -> IsoCounters {
         underruns: s.underruns,
         dropped: s.overflows,
         prefill: s.prefill,
+        transport_latency_us: (s.transport_latency_us > 0).then_some(s.transport_latency_us),
     }
 }
 
@@ -237,7 +284,7 @@ fn link_sample(
 /// Link samples while a UI subscribes; every second the stream's rates (the
 /// flow's Audio step) and the receiver test's state; every two seconds the
 /// HCI capture's size
-async fn sampler(state: Arc<CoreState>) {
+pub(crate) async fn sampler(state: Arc<CoreState>) {
     let stats = state.service.stats();
     let mut tick = tokio::time::interval(SAMPLE);
     let mut last_link: Option<SampleCounters> = None;
@@ -248,7 +295,15 @@ async fn sampler(state: Arc<CoreState>) {
         n += 1;
         let now = Instant::now();
         if n.is_multiple_of(RATE_TICKS) {
-            let (total, _, _) = crate::state::link_totals(&stats);
+            let (mut total, _, _) = crate::state::link_totals(&stats);
+            // LE Audio: its sender's SDUs, not the A2DP counters (they stood
+            // still, and the flow's Audio step warned "no packets sent")
+            let le = state.with_snapshot(|s| s.stream.info.as_ref().is_some_and(|i| i.le.is_some()));
+            if let Some(h) = state.service.host().filter(|_| le) {
+                let s = h.le_stream_stats();
+                total.packets = s.sdus_sent;
+                total.bytes = s.bytes_sent;
+            }
             if let Some((t, prev)) = last_rates {
                 let d = total.since(&prev);
                 let secs = now.duration_since(t).as_secs_f64();
@@ -263,6 +318,9 @@ async fn sampler(state: Arc<CoreState>) {
         }
         // ABR: the bit rate and SBC bitpool as they move
         state.apply_live_codec(stats.live_codec());
+        // The bit rate lowered while the link is slow after a voice link
+        let slow = stats.slow_link.load(std::sync::atomic::Ordering::Acquire);
+        state.apply_slow_link(stats.live_codec().filter(|_| slow).map(|l| l.bitrate_kbps));
         if !state.link_subscribed() {
             last_link = None;
             continue;
@@ -292,6 +350,9 @@ async fn sampler(state: Arc<CoreState>) {
     }
 }
 
+/// Quiet time after a change to Windows' audio devices before they are read
+const AUDIO_ENDPOINTS_SETTLE: Duration = Duration::from_millis(500);
+
 /// How often the core looks whether v1 runs
 const V1_CHECK: Duration = Duration::from_secs(3);
 
@@ -302,7 +363,7 @@ const V1_EXIT_WAIT: Duration = Duration::from_secs(10);
 /// waited for, so that the adapter is free), then v1's mutex is held so
 /// that a v1 started later quits at once. None if v1 still runs (it did not
 /// exit, or runs elevated): [`watch_v1`] then takes the mutex once it exits.
-fn replace_v1() -> Option<win_sys::single_instance::SingleInstance> {
+pub(crate) fn replace_v1() -> Option<win_sys::single_instance::SingleInstance> {
     use win_sys::single_instance::{SingleInstance, V1_MUTEX_NAME, ask_v1_to_exit, is_held};
     if is_held(V1_MUTEX_NAME) {
         let asked = ask_v1_to_exit();
@@ -338,7 +399,7 @@ const OLD_CORE_CHECK: Duration = Duration::from_secs(5);
 /// later (an old shortcut) quits at once and its UI talks to this core over
 /// the old pipe name. None if it still runs: [`hold_old_core_mutex`] takes
 /// the mutex once it has exited.
-fn replace_old_core() -> Option<win_sys::single_instance::SingleInstance> {
+pub(crate) fn replace_old_core() -> Option<win_sys::single_instance::SingleInstance> {
     crate::quit::stop_old_core(OLD_CORE_EXIT_WAIT);
     match win_sys::single_instance::SingleInstance::acquire(&ipc::old_core_mutex_name()) {
         Ok(g) => g,
@@ -350,7 +411,7 @@ fn replace_old_core() -> Option<win_sys::single_instance::SingleInstance> {
 }
 
 /// Takes the 2.0.x core's mutex once it is free and holds it from then on
-async fn hold_old_core_mutex() {
+pub(crate) async fn hold_old_core_mutex() {
     let name = ipc::old_core_mutex_name();
     let mut tick = tokio::time::interval(OLD_CORE_CHECK);
     loop {
@@ -365,7 +426,7 @@ async fn hold_old_core_mutex() {
 
 /// While v1 still runs (it did not exit when asked): the UI asks the user to
 /// exit it. Once it has exited, v1's mutex is taken and held from then on.
-async fn watch_v1(state: Arc<CoreState>) {
+pub(crate) async fn watch_v1(state: Arc<CoreState>) {
     use win_sys::single_instance::{SingleInstance, V1_MUTEX_NAME};
     let mut tick = tokio::time::interval(V1_CHECK);
     loop {
@@ -380,6 +441,31 @@ async fn watch_v1(state: Arc<CoreState>) {
     }
 }
 
+/// Windows' audio devices: the cables there at start, then every change
+/// (a cable installed by its own setup, outside BlueCaster), a burst of
+/// them (one install adds several devices) taken as one
+pub(crate) fn watch_audio_endpoints(state: &Arc<CoreState>) {
+    if let Ok(devices) = session_host::devices::render_devices() {
+        state.watch_cables(&devices);
+    }
+    let (tx, rx) = mpsc::channel::<()>();
+    // In this process, or in the session agent (watched again by each new one)
+    let _watch = match session_host::endpoints::watch_endpoints(move || {
+        let _ = tx.send(());
+    }) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!("audio endpoints: not watched: {e}");
+            return;
+        }
+    };
+    while rx.recv().is_ok() {
+        while rx.recv_timeout(AUDIO_ENDPOINTS_SETTLE).is_ok() {}
+        tracing::debug!("audio endpoints changed");
+        state.audio_endpoints_changed();
+    }
+}
+
 /// Shows a balloon from the core (tray thread)
 fn show_balloon(notifier: &TrayNotifier, b: BalloonRequest) {
     let balloon =
@@ -389,8 +475,39 @@ fn show_balloon(notifier: &TrayNotifier, b: BalloonRequest) {
     }
 }
 
+/// The resident core's exit code when the service add-on is installed:
+/// the service hosts the core, this one does not start
+pub const EXIT_SERVICE_HOSTS: i32 = 6;
+
+/// Whether the service add-on hosts the core, so that this per-user core
+/// must not start the Bluetooth stack: any installed service (running or
+/// not, even one that needs an update or a repair), never for a test
+/// instance (which has pipes and an adapter of its own)
+pub(crate) fn service_hosts_core(state: &ipc::service_state::ServiceState, test_instance: bool) -> bool {
+    !test_instance && matches!(state, ipc::service_state::ServiceState::Installed { .. })
+}
+
+/// Windows does not throttle the core (win_sys::qos): as a service it
+/// would otherwise get too little CPU time for its USB traffic, and audio
+/// would drop out
+pub(crate) fn run_at_full_speed() {
+    match win_sys::qos::run_at_full_speed() {
+        Ok(()) => tracing::info!("power throttling: off for this process"),
+        Err(e) => tracing::warn!("power throttling: could not be turned off: {e}"),
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let background = args.iter().any(|a| a == "--background" || a == "--minimized");
+    // The service and a per-user core never share the adapter. The Run
+    // value and the UI's start of this core end here; the service's agent
+    // shows the tray instead.
+    let test_instance = ipc::service_state::test_instance();
+    if !test_instance && service_hosts_core(&ipc::service_state::service_state(), test_instance) {
+        tracing::info!("the service is installed: this core does not start");
+        return EXIT_SERVICE_HOSTS;
+    }
+    run_at_full_speed();
     let _instance = match win_sys::single_instance::SingleInstance::acquire(&ipc::core_mutex_name()) {
         Ok(Some(g)) => g,
         Ok(None) => {
@@ -420,6 +537,7 @@ pub fn run(args: &[String]) -> i32 {
 
     let (tx, rx) = mpsc::channel();
     let capture = HciCapture::new();
+    crate::know_saved_names(&capture, &bluecaster_core::paths::config_dir());
     // Now that the 2.0.x core and v1 have been stopped: moves their folder
     // if the first call (main, before the log) had to leave it. This
     // process holds their mutexes itself now, which the check would take
@@ -436,6 +554,11 @@ pub fn run(args: &[String]) -> i32 {
         ServiceOptions { config_dir, hci_tcp: None, capture, afh: None, usb: Default::default() },
         tx,
     ));
+    // Keyboards and mice (experimental): this executable is the guard that
+    // releases held keys if the core dies
+    if let Ok(exe) = std::env::current_exe() {
+        service.enable_hid_guard(exe);
+    }
     let state = {
         let (p1, p2, p3) = (proxy.clone(), proxy.clone(), proxy.clone());
         CoreState::new(
@@ -453,13 +576,14 @@ pub fn run(args: &[String]) -> i32 {
     };
     // A missing Run value, v1's, or one naming a copy of the core that is gone
     state.refresh_autostart(replaces_v1);
+    // Settings > Shortcut keys
+    state.apply_resync_hotkey();
     {
         let state = state.clone();
-        std::thread::spawn(move || {
-            if let Ok(devices) = audio_capture::render_devices() {
-                state.watch_cables(&devices);
-            }
-        });
+        std::thread::Builder::new()
+            .name("audio-endpoints".into())
+            .spawn(move || watch_audio_endpoints(&state))
+            .expect("spawning the audio endpoint thread");
     }
     {
         let state = state.clone();
@@ -540,6 +664,8 @@ pub fn run(args: &[String]) -> i32 {
                     labels: Vec::new(),
                     active_profile: None,
                     language: "en".into(),
+                    noise_modes: Vec::new(),
+                    noise: None,
                 });
                 // At the tray's own size: its image from the .ico, not the
                 // large one shrunk (issue #86)
@@ -592,7 +718,11 @@ pub fn run(args: &[String]) -> i32 {
                 "disconnect" => state.stop(),
                 "exit" => state.quit(),
                 other => {
-                    if let Some(i) = other.strip_prefix("profile:").and_then(|i| i.parse::<usize>().ok()) {
+                    if let Some(mode) = view.as_ref().and_then(|v| noise_mode_of(v, other)) {
+                        if !state.service.set_noise_control(mode) {
+                            tracing::info!("tray: the earbuds take no {mode:?} now");
+                        }
+                    } else if let Some(i) = other.strip_prefix("profile:").and_then(|i| i.parse::<usize>().ok()) {
                         let name = view.as_ref().and_then(|v| v.profiles.get(i).cloned());
                         if let Some(name) = name
                             && let Err(e) = state.start_profile(&name)
@@ -618,6 +748,21 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_installed_service_keeps_the_per_user_core_from_starting() {
+        use ipc::service_state::ServiceState;
+        let installed =
+            |running, trusted_path| ServiceState::Installed { version: "3.0.3".into(), running, trusted_path };
+        assert!(!service_hosts_core(&ServiceState::NotInstalled, false));
+        assert!(service_hosts_core(&installed(true, true), false));
+        // Stopped, or registered with another program: still never two
+        // cores on one adapter
+        assert!(service_hosts_core(&installed(false, true), false));
+        assert!(service_hosts_core(&installed(true, false), false));
+        // A test instance has its own adapter and pipes
+        assert!(!service_hosts_core(&installed(true, true), true));
+    }
 
     #[test]
     fn link_samples_from_the_counters() {
@@ -684,6 +829,8 @@ mod tests {
             overflows: 3,
             send_errors: 1,
             prefill: 6,
+            transport_latency_us: 4200,
+            ..Default::default()
         };
         let earlier = bt_host::LeStreamStats { sdus_sent: 1800, bytes_sent: 279000, ..le };
         let (_, total) = link_sample(0, &stats, None, t0, 48000, Some((2, earlier)), false);
@@ -693,7 +840,15 @@ mod tests {
         let (s, _) = link_sample(1000, &stats, Some(total), t0 + Duration::from_secs(1), 48000, Some((2, le)), false);
         assert_eq!(
             s.iso,
-            Some(IsoCounters { cis: 2, sdu_sets: 1000, silence: 12, underruns: 1, dropped: 3, prefill: 6 })
+            Some(IsoCounters {
+                cis: 2,
+                sdu_sets: 1000,
+                silence: 12,
+                underruns: 1,
+                dropped: 3,
+                prefill: 6,
+                transport_latency_us: Some(4200),
+            })
         );
         // The rates are the SDUs' (not the A2DP counters'), drops its own
         assert_eq!((s.bytes_per_second, s.packets_per_second), (31000.0, 200.0));

@@ -9,6 +9,7 @@
 //! bluecaster-driver restore --records <dir> [--unrecorded] [--out <file>]
 //! bluecaster-driver unrecorded --records <dir> [--out <file>]
 //! bluecaster-driver windows-keys <radio-address> [--out <file>]
+//! bluecaster-driver remove-cable <setup> [--hifi] [--out <file>]
 //! ```
 //!
 //! The result is one JSON object on stdout (and in `--out`), logs go to
@@ -56,6 +57,17 @@
 //! prompt (exit code 4 when there is none), for the uninstaller to offer it
 //! (issue #86).
 //!
+//! `remove-cable` runs VB-Audio's own setup of VB-CABLE (or, with `--hifi`,
+//! of the Hi-Fi Cable) to remove it, without a window, then has Windows scan
+//! for hardware changes, which takes the removed output out of Windows'
+//! lists without a restart (issue #86). The scan needs administrator rights
+//! too, so both run in this one elevated step: one UAC prompt. The Hi-Fi
+//! Cable goes with the setup of the package it came in when that is there
+//! (ASIO Bridge goes too, as from Windows' installed apps); its own setup,
+//! run as that package runs it, leaves the Hi-Fi Cable's own entry in
+//! Windows' installed apps: taken out here once the driver has gone (issue
+//! #86).
+//!
 //! A GUI-subsystem program, so that no console window flashes up when the
 //! core or the uninstaller starts it (issue #86: SW_HIDE alone does not
 //! hide it where Windows Terminal is the default console). Started from a
@@ -98,6 +110,7 @@ const USAGE: &str = "usage:
   bluecaster-driver restore --records <dir> [--unrecorded] [--out <file>]
   bluecaster-driver unrecorded --records <dir> [--out <file>]
   bluecaster-driver windows-keys <radio-address> [--out <file>]
+  bluecaster-driver remove-cable <setup> [--hifi] [--out <file>]
 every command: [--log <file>] [--verbose]";
 
 #[derive(Debug, PartialEq)]
@@ -109,6 +122,7 @@ enum Command {
     RestoreRecords { dir: PathBuf, unrecorded: bool },
     Unrecorded { dir: PathBuf },
     WindowsKeys { radio: [u8; 6] },
+    RemoveCable { setup: PathBuf, hifi: bool },
 }
 
 #[derive(Debug, PartialEq)]
@@ -210,6 +224,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut keys = None;
     let mut all = false;
     let mut unrecorded = false;
+    let mut hifi = false;
     let mut it = argv.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -219,6 +234,7 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             "--keys" => keys = Some(PathBuf::from(it.next().ok_or("--keys needs a file")?)),
             "--all" => all = true,
             "--unrecorded" => unrecorded = true,
+            "--hifi" => hifi = true,
             s if s.starts_with("--") => return Err(format!("unknown option {s}")),
             s => positional.push(s.to_string()),
         }
@@ -240,6 +256,10 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
             let a = positional.next().ok_or("windows-keys needs the radio's address")?;
             Command::WindowsKeys { radio: parse_address(&a).ok_or(format!("bad address {a}"))? }
         }
+        "remove-cable" => {
+            let setup = positional.next().ok_or("remove-cable needs VB-Audio's setup")?;
+            Command::RemoveCable { setup: PathBuf::from(setup), hifi: std::mem::take(&mut hifi) }
+        }
         other => return Err(format!("unknown command {other}")),
     };
     if let Some(extra) = positional.next() {
@@ -257,6 +277,9 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     if unrecorded {
         return Err("--unrecorded is for restore --records only".into());
     }
+    if hifi {
+        return Err("--hifi is for remove-cable only".into());
+    }
     Ok(Args { command, out })
 }
 
@@ -272,6 +295,118 @@ fn run(command: &Command) -> (u8, Value) {
         Command::RestoreRecords { dir, unrecorded } => restore_records(dir, *unrecorded),
         Command::Unrecorded { dir } => list_unrecorded(dir),
         Command::WindowsKeys { radio } => windows_keys(radio),
+        Command::RemoveCable { setup, hifi } => remove_cable(setup, *hifi),
+    }
+}
+
+/// VB-Audio's setup arguments that remove a cable without a window:
+/// VB-CABLE's as community packages run it. The Hi-Fi Cable's with the
+/// setup of the package it came in (ASIO Bridge's UninstallString), which
+/// takes out the driver, ASIO Bridge and their entries in Windows'
+/// installed apps (issue #86); with the cable's own setup, as that package
+/// passes them.
+fn remove_args(setup: &std::path::Path, hifi: bool) -> &'static [&'static str] {
+    if !hifi {
+        &["-u", "-h"]
+    } else if hifi_package_setup(setup) {
+        &["-r", "-h", "-u"]
+    } else {
+        &["-h", "-u", "-H"]
+    }
+}
+
+/// "HiFiCableAsioBridgeSetup.exe": the package's setup, not the cable's own
+/// ("VBCABLE_Setup_x64.exe")
+fn hifi_package_setup(setup: &std::path::Path) -> bool {
+    setup.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("hificable"))
+}
+
+/// Runs VB-Audio's setup to remove the cable and waits for it, then scans
+/// for hardware changes (waiting for that too), so that the output leaves
+/// Windows' lists without a restart. The setup's exit code is reported, not
+/// judged: whether the cable went is what the caller checks.
+fn remove_cable(setup: &std::path::Path, hifi: bool) -> (u8, Value) {
+    if !win_sys::elevation::is_elevated() {
+        return (exit::NOT_ELEVATED, error_json("not_elevated", "remove-cable needs administrator rights"));
+    }
+    let name = if hifi { "Hi-Fi Cable" } else { "VB-CABLE" };
+    let started = std::time::Instant::now();
+    let status = {
+        use std::os::windows::process::CommandExt;
+        /// No console window for the setup
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut command = std::process::Command::new(setup);
+        command.args(remove_args(setup, hifi)).creation_flags(CREATE_NO_WINDOW);
+        // In its own folder, as the uninstaller starts it
+        if let Some(dir) = setup.parent().filter(|d| !d.as_os_str().is_empty()) {
+            command.current_dir(dir);
+        }
+        command.status()
+    };
+    let setup_exit = match status {
+        Ok(status) => status.code(),
+        Err(e) => {
+            tracing::error!("{name}: VB-Audio's setup did not start: {}", e.kind());
+            return (exit::FAILED, error_json("setup", &format!("the setup did not start: {}", e.kind())));
+        }
+    };
+    tracing::info!("{name}: setup exit {setup_exit:?} after {} ms", started.elapsed().as_millis());
+    let started = std::time::Instant::now();
+    let rescanned = driver::rescan_devices(true);
+    tracing::info!("{name}: scan for hardware changes {rescanned} in {} ms", started.elapsed().as_millis());
+    let entry_removed = hifi && remove_hifi_entry();
+    (
+        exit::OK,
+        json!({
+            "ok": true,
+            "command": "remove-cable",
+            "setup_exit": setup_exit,
+            "rescanned": rescanned,
+            "entry_removed": entry_removed,
+        }),
+    )
+}
+
+/// The Hi-Fi Cable's own entry in Windows' installed apps (the core's
+/// HIFI_KEY, the uninstaller's HiFiUninstKey)
+const HIFI_UNINSTALL_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\VB:VBHIFI {87459874-1236-4469}";
+/// How long the Hi-Fi Cable's driver file may take to go after its setup
+const HIFI_DRIVER_GONE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The Hi-Fi Cable's driver file is in place (as the core's check)
+fn hifi_driver_installed() -> bool {
+    let dir = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| r"C:\Windows".into());
+    std::fs::read_dir(dir.join(r"System32\drivers")).is_ok_and(|list| {
+        list.flatten().any(|f| {
+            let n = f.file_name().to_string_lossy().to_lowercase();
+            n.starts_with("vbaudio_hfvaio") && n.ends_with(".sys")
+        })
+    })
+}
+
+/// Takes the Hi-Fi Cable's entry out of Windows' installed apps once its
+/// driver has gone: the setup leaves it when run without a window, and the
+/// entry then only opens that setup again (issue #86). Not while the driver
+/// is still there (Windows restarts first), and never ASIO Bridge's entry:
+/// that program stays installed. Whether an entry was removed.
+fn remove_hifi_entry() -> bool {
+    let started = std::time::Instant::now();
+    while hifi_driver_installed() {
+        if started.elapsed() >= HIFI_DRIVER_GONE_WAIT {
+            tracing::info!("Hi-Fi Cable: its driver is still there, its entry stays");
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    match win_sys::autostart::hklm_delete_key(HIFI_UNINSTALL_KEY) {
+        Ok(removed) => {
+            tracing::info!("Hi-Fi Cable: entry in the installed apps removed {removed}");
+            removed
+        }
+        Err(e) => {
+            tracing::warn!("Hi-Fi Cable: entry in the installed apps not removed: HRESULT 0x{:08x}", e.code().0 as u32);
+            false
+        }
     }
 }
 
@@ -772,6 +907,7 @@ fn error_json(kind: &str, message: &str) -> Value {
 #[serde(default)]
 struct RecordJson {
     inf_name: String,
+    inf_section: String,
     version: String,
     service: String,
     provider: String,
@@ -783,6 +919,7 @@ impl From<&DriverRecord> for RecordJson {
     fn from(r: &DriverRecord) -> Self {
         RecordJson {
             inf_name: r.inf_name.clone(),
+            inf_section: r.inf_section.clone(),
             version: r.version.clone(),
             service: r.service.clone(),
             provider: r.provider.clone(),
@@ -796,6 +933,7 @@ impl From<RecordJson> for DriverRecord {
     fn from(r: RecordJson) -> Self {
         DriverRecord {
             inf_name: r.inf_name,
+            inf_section: r.inf_section,
             version: r.version,
             service: r.service,
             provider: r.provider,
@@ -994,6 +1132,28 @@ mod tests {
     }
 
     #[test]
+    fn remove_cable_command_line() {
+        assert_eq!(
+            args(&["remove-cable", r"C:\VB\VBCABLE_Setup_x64.exe", "--hifi", "--out", "o.json"]).unwrap(),
+            Args {
+                command: Command::RemoveCable { setup: PathBuf::from(r"C:\VB\VBCABLE_Setup_x64.exe"), hifi: true },
+                out: Some(PathBuf::from("o.json")),
+            }
+        );
+        assert_eq!(
+            args(&["remove-cable", "s.exe"]).unwrap().command,
+            Command::RemoveCable { setup: PathBuf::from("s.exe"), hifi: false }
+        );
+        assert!(args(&["remove-cable"]).is_err());
+        assert!(args(&["list", "--hifi"]).is_err());
+        let own = std::path::Path::new(r"C:\Program Files\VB\CABLEHiFi\VBCABLE_Setup_x64.exe");
+        let package = std::path::Path::new(r"C:\Program Files (x86)\VB\ASIOBridge\HiFiCableAsioBridgeSetup.exe");
+        assert_eq!(remove_args(own, false), ["-u", "-h"]);
+        assert_eq!(remove_args(own, true), ["-h", "-u", "-H"]);
+        assert_eq!(remove_args(package, true), ["-r", "-h", "-u"]);
+    }
+
+    #[test]
     fn command_line() {
         assert_eq!(args(&["list"]).unwrap(), Args { command: Command::List { all: false }, out: None });
         assert_eq!(
@@ -1107,6 +1267,7 @@ mod tests {
     fn previous_record_roundtrip() {
         let record = DriverRecord {
             inf_name: "oem28.inf".into(),
+            inf_section: "ibtusb.NT".into(),
             version: "24.40.11.1".into(),
             service: "BTHUSB".into(),
             provider: "Intel Corporation".into(),

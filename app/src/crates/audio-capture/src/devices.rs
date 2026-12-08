@@ -1,4 +1,4 @@
-//! Render devices: the list (with v1's virtual device heuristic), the
+//! Render and capture devices: the lists (with v1's virtual device heuristic), the
 //! default device, its mix rate and format, switching the default
 //! (IPolicyConfig) and the endpoint volume primitives of volume sync.
 //!
@@ -26,21 +26,33 @@ fn com() -> Result<ComApartment, CaptureError> {
 }
 
 /// An active render endpoint
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeviceInfo {
     /// WASAPI endpoint ID (IMMDevice::GetId)
     pub id: String,
     /// Friendly name, e.g. "Speakers (Realtek(R) Audio)"
     pub name: String,
+    /// The endpoint's own name without the adapter's, e.g. "Speakers"
+    /// (PKEY_Device_DeviceDesc); None when Windows has none
+    pub short_name: Option<String>,
+    /// The adapter's name, e.g. "VB-Audio Hi-Fi Cable"
+    /// (PKEY_DeviceInterface_FriendlyName); None when Windows has none
+    pub adapter_name: Option<String>,
     /// The default output device (Console role)
     pub is_default: bool,
     /// Looks like a virtual device (VB-Cable, VoiceMeeter, ...): v1's
     /// heuristic, used to suggest devices for virtual device mode
     pub is_virtual: bool,
+    /// A monitor's or TV's audio (HDMI, DisplayPort)
+    pub is_display: bool,
     /// The capture endpoint paired with a virtual device ("CABLE Output"
     /// for a cable's "CABLE Input"), by name: where apps record what is
     /// rendered to it. None for other devices
     pub capture_name: Option<String>,
+    /// The sample rate Windows runs that recording side at
+    pub capture_rate: Option<u32>,
+    /// That recording side is Windows' default input (Console role)
+    pub capture_is_default: bool,
 }
 
 /// Active render endpoints, in Windows' order
@@ -56,21 +68,33 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
         let Ok(device) = device else { continue };
         let Ok(id) = device.get_id() else { continue };
         let name = device.get_friendlyname().unwrap_or_default();
+        let short_name = device.get_description().ok().filter(|s| !s.trim().is_empty());
+        let adapter_name = device.get_interface_friendlyname().ok().filter(|s| !s.trim().is_empty());
         let hints = audio_policy::endpoint_hints(&id).unwrap_or_default();
         out.push(DeviceInfo {
             is_default: default_id.as_deref() == Some(id.as_str()),
             is_virtual: is_virtual_device(&name, &hints),
+            is_display: hints.form_factor == Some(DISPLAY_FORM_FACTOR),
             id,
             name,
+            short_name,
+            adapter_name,
             capture_name: None,
+            capture_rate: None,
+            capture_is_default: false,
         });
     }
     let ids: Vec<String> = out.iter().map(|d| d.id.clone()).collect();
-    match audio_policy::paired_capture_names(&ids) {
+    match audio_policy::paired_capture_sides(&ids) {
         // Only a virtual device's recording side is what is rendered to it:
         // a headset's or a sound card's is its own microphone, line in or
         // stereo mix (issue #86: a headset listed as "Microphone (...)")
-        Ok(names) => out.iter_mut().zip(names).for_each(|(d, n)| d.capture_name = n.filter(|_| d.is_virtual)),
+        Ok(sides) => out.iter_mut().zip(sides).filter(|(d, _)| d.is_virtual).for_each(|(d, side)| {
+            let side = side.unwrap_or_default();
+            d.capture_name = side.name;
+            d.capture_rate = side.rate;
+            d.capture_is_default = side.is_default;
+        }),
         Err(e) => tracing::debug!("audio devices: capture sides not read: HRESULT 0x{:08x}", e.code().0 as u32),
     }
     if tracing::enabled!(tracing::Level::DEBUG) {
@@ -81,11 +105,51 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
                 d.name,
                 d.id,
                 if d.is_default { " (default)" } else { "" },
-                if d.is_virtual { " (virtual)" } else { "" },
+                if d.is_virtual {
+                    " (virtual)"
+                } else if d.is_display {
+                    " (display)"
+                } else {
+                    ""
+                },
                 d.capture_name.as_deref().map(|c| format!(" (records as \"{c}\")")).unwrap_or_default()
             );
         }
     }
+    Ok(out)
+}
+
+/// Active capture endpoints (microphones, line in, the recording sides of
+/// cables), in Windows' order. `is_default`: the default recording device
+/// (Console role); `is_virtual` and `is_display` as for render devices;
+/// no capture side of their own.
+pub fn capture_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
+    let _com = com()?;
+    let enumerator = DeviceEnumerator::new().map_err(|e| CaptureError::from_wasapi("device enumerator", e))?;
+    let default_id = enumerator.get_default_device(&Direction::Capture).and_then(|d| d.get_id()).ok();
+    let collection = enumerator
+        .get_device_collection(&Direction::Capture)
+        .map_err(|e| CaptureError::from_wasapi("EnumAudioEndpoints", e))?;
+    let mut out = Vec::new();
+    for device in &collection {
+        let Ok(device) = device else { continue };
+        let Ok(id) = device.get_id() else { continue };
+        let name = device.get_friendlyname().unwrap_or_default();
+        let hints = audio_policy::endpoint_hints(&id).unwrap_or_default();
+        out.push(DeviceInfo {
+            is_default: default_id.as_deref() == Some(id.as_str()),
+            is_virtual: is_virtual_device(&name, &hints),
+            is_display: hints.form_factor == Some(DISPLAY_FORM_FACTOR),
+            short_name: device.get_description().ok().filter(|s| !s.trim().is_empty()),
+            adapter_name: device.get_interface_friendlyname().ok().filter(|s| !s.trim().is_empty()),
+            id,
+            name,
+            capture_name: None,
+            capture_rate: None,
+            capture_is_default: false,
+        });
+    }
+    tracing::debug!("audio devices: {} active capture endpoints, default {default_id:?}", out.len());
     Ok(out)
 }
 
@@ -106,6 +170,41 @@ pub fn set_default_render_device(id: &str) -> Result<(), CaptureError> {
     tracing::debug!("audio devices: setting default render endpoint to {id}");
     audio_policy::set_default_endpoint(id).map_err(|e| {
         tracing::debug!("audio devices: SetDefaultEndpoint({id}) failed: HRESULT 0x{:08x}", e.code().0 as u32);
+        if not_found(e.code().0) {
+            CaptureError::DeviceNotFound(id.to_owned())
+        } else {
+            CaptureError::windows("SetDefaultEndpoint", e.code().0, e.message())
+        }
+    })
+}
+
+/// ID of the default capture device for `role`, if there is one
+pub fn default_capture_device(role: audio_policy::EndpointRole) -> Option<String> {
+    let _com = com().ok()?;
+    audio_policy::default_capture_endpoint(role).ok().flatten()
+}
+
+/// The capture endpoint paired with the render endpoint `id` ("CABLE
+/// Output" for "CABLE Input"), if there is one
+pub fn paired_capture_device(id: &str) -> Option<String> {
+    let _com = com().ok()?;
+    audio_policy::paired_capture_endpoint(id)
+        .inspect_err(|e| {
+            tracing::debug!("audio devices: capture side of {id} not read: HRESULT 0x{:08x}", e.code().0 as u32)
+        })
+        .ok()
+        .flatten()
+}
+
+/// Make the capture endpoint `id` the default input device for `role`.
+/// Changes the user's system setting: the caller restores the previous
+/// default.
+pub fn set_default_capture_device(id: &str, role: audio_policy::EndpointRole) -> Result<(), CaptureError> {
+    if id.is_empty() {
+        return Err(CaptureError::DeviceNotFound(String::new()));
+    }
+    let _com = com()?;
+    audio_policy::set_default_capture_endpoint(id, role).map_err(|e| {
         if not_found(e.code().0) {
             CaptureError::DeviceNotFound(id.to_owned())
         } else {
@@ -169,7 +268,7 @@ pub fn mix_rate(device_id: Option<&str>) -> Option<u32> {
 /// A render device's shared-mode format, for the profile editor's "capture
 /// device" line and its warning when a profile asks for another rate or bit
 /// depth (v1 capture.device_format)
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct MixFormat {
     /// The mix rate: what a loopback capture delivers without resampling
     pub rate: u32,
@@ -211,6 +310,9 @@ pub fn mix_format(device_id: Option<&str>) -> Option<MixFormat> {
 fn valid_bits(valid: u16, container: u16) -> u16 {
     if valid > 0 && valid <= container { valid } else { container }
 }
+
+/// EndpointFormFactor::DigitalAudioDisplayDevice
+const DISPLAY_FORM_FACTOR: u32 = 9;
 
 /// v1 AudioDeviceEnumerator::is_virtual_device: name patterns first, then
 /// the endpoint's form factor and container ID

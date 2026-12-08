@@ -7,8 +7,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_capture::{Capture, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
-use bt_host::{BtHost, ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError};
+use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
+use bt_host::{BtHost, ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError, SdpRecord};
 use codec::caps::{self, ConfigError, Configuration, RemoteCaps, Unavailable};
 use codec::{CodecKind, Encoder, EncoderConfig, PeerParams, Quality};
 use pipeline::resample::CAPTURE_RATE;
@@ -36,9 +36,6 @@ pub struct StreamRequest {
     /// `codec`'s settings are not held to what the device lists (the
     /// profile's `unlisted_options`)
     pub unlisted_options: bool,
-    /// Experimental codecs may be used (settings `experimental_codecs`):
-    /// off, Auto and a fallback never pick them and a chosen one falls back
-    pub experimental_codecs: bool,
     /// The codecs of developer mode ([`CodecKind::developer_only`]) may be
     /// used (developer mode, settings `debug_mode`): off, the device's are left out as
     /// if it did not offer them and a chosen one falls back
@@ -49,6 +46,12 @@ pub struct StreamRequest {
     pub auto_order: codec::AutoOrder,
     pub quality: Quality,
     pub abr: bool,
+    /// LHDC V5: low latency asked for (P9[6] where the device lists it, and
+    /// the encoder every 10 ms; issue #543)
+    pub lhdcv5_low_latency: bool,
+    /// aptX Adaptive: source-timed asked for (a time to play on the
+    /// piconet clock; the Bose QC Ultra drops a host-timed stream)
+    pub aptxad_source_timed: bool,
     /// SBC / SBC XQ: the bitpool wanted (0 = by quality)
     pub sbc_bitpool: u8,
     /// The same for SBC XQ
@@ -89,6 +92,10 @@ pub struct StreamRequest {
     /// engine's 48 kHz instead of forcing the capture to 48 kHz (the 96 kHz
     /// transport). Only honored when the rate is [`CAPTURE_RATE`].
     pub spatial_keep_rate: bool,
+    /// Hearing aids (ASHA, a proof of concept): `device` is one (the
+    /// asha_stream session), or one plays beside the A2DP stream to
+    /// `device`. None: no hearing aid.
+    pub asha: Option<AshaRequest>,
     /// Headset mode (developer mode, docs/headset-mic-dev.md): the
     /// headphones' microphone goes to `mic_output`. Classic devices switch
     /// to the HFP voice link once streaming ([`crate::voice`]); Auto: only
@@ -99,6 +106,28 @@ pub struct StreamRequest {
     /// a path ending in ".wav" (written instead of rendered). None or
     /// empty: the default output device.
     pub mic_output: Option<String>,
+    /// The best call codec the voice link may use (the profile's
+    /// `voice_codec` with Auto-select off, `--voice-codec`); None: Auto,
+    /// the best both sides have. One the headphones lack falls back to the
+    /// next lower one.
+    pub voice_codec: Option<voice_link::VoiceCodec>,
+    /// What is done to the microphone (the profile's `mic_processing`);
+    /// [`crate::Service::set_mic_processing`] changes it while streaming
+    pub mic_processing: ipc::MicProcessing,
+}
+
+/// How long a status of the stream stays before the hearing aid's state
+/// replaces it ("Reconnected", then "Connected, with the hearing aid")
+const BESIDE_STATUS_HOLD: Duration = Duration::from_secs(2);
+
+/// What a stream does with hearing aids ([`StreamRequest::asha`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AshaRequest {
+    /// The stream's device is a hearing aid, or one of a pair: both play
+    Device,
+    /// This hearing aid plays its own side beside the A2DP stream (bimodal),
+    /// this many milliseconds later, at this volume (-128 muted to 0)
+    Beside { aid: [u8; 6], delay_ms: u32, volume: i8 },
 }
 
 /// The bitpools of a request ([`crate::profiles::Profile::bitpools`]; 0 = Auto)
@@ -111,6 +140,21 @@ pub struct Bitpools {
 }
 
 impl StreamRequest {
+    /// The request for the log: its addresses zeroed and an Auracast
+    /// broadcast code left out. As numbers, the addresses escaped the
+    /// diagnostic bundle's masking (a tester's bundle had them).
+    pub fn redacted(&self) -> StreamRequest {
+        let mut r = self.clone();
+        r.device = [0; 6];
+        if let Some(le) = r.le.as_mut() {
+            le.extra_devices.iter_mut().for_each(|a| *a = [0; 6]);
+            if let Some(code) = le.broadcast.as_mut().and_then(|b| b.code.as_mut()) {
+                *code = "<code>".into();
+            }
+        }
+        r
+    }
+
     /// The bitpools, as a profile saved while streaming has them
     pub fn set_bitpools(&mut self, b: Bitpools) {
         self.sbc_bitpool = b.sbc;
@@ -132,19 +176,24 @@ impl StreamRequest {
     }
 
     /// Whether a session capturing `source` mutes the default output device
+    /// (not for the test tone or a recording device: nothing it plays is
+    /// the stream's)
     pub fn mutes_output(&self, source: &SourceRequest) -> bool {
-        self.mute_output && *source != SourceRequest::TestTone
+        self.mute_output && !matches!(source, SourceRequest::TestTone | SourceRequest::InputDevice { .. })
     }
 }
 
 /// Where a stream's audio comes from. OutputDevice: loopback of that output
-/// device whichever is the Windows default (issue #193),
-/// never made the default.
+/// device (issue #193). A virtual or output device with auto_switch is made
+/// the Windows default output while the session runs (issue #86).
+/// InputDevice: a recording device (microphone, line in), recorded as it is
+/// (developer mode, the Auracast tab).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SourceRequest {
     SystemLoopback,
     VirtualDevice { id: String, name: String, auto_switch: bool },
-    OutputDevice { id: String, name: String },
+    OutputDevice { id: String, name: String, auto_switch: bool },
+    InputDevice { id: String, name: String },
     Application { exe: String },
     TestTone,
 }
@@ -152,8 +201,18 @@ pub enum SourceRequest {
 impl SourceRequest {
     /// The output device a session of this source makes Windows' default
     pub fn default_switch(&self) -> Option<&str> {
+        self.default_switch_device().map(|(id, _)| id)
+    }
+
+    /// As [`SourceRequest::default_switch`], with the device's name
+    pub fn default_switch_device(&self) -> Option<(&str, &str)> {
         match self {
-            SourceRequest::VirtualDevice { id, auto_switch: true, .. } if !id.is_empty() => Some(id),
+            SourceRequest::VirtualDevice { id, name, auto_switch: true }
+            | SourceRequest::OutputDevice { id, name, auto_switch: true }
+                if !id.is_empty() =>
+            {
+                Some((id, name))
+            }
             _ => None,
         }
     }
@@ -165,6 +224,7 @@ impl SourceRequest {
             SourceRequest::SystemLoopback => ("loopback", String::new()),
             SourceRequest::VirtualDevice { name, .. } => ("virtual", name.clone()),
             SourceRequest::OutputDevice { name, .. } => ("output", name.clone()),
+            SourceRequest::InputDevice { name, .. } => ("input", name.clone()),
             SourceRequest::Application { exe } => ("app", exe.clone()),
             SourceRequest::TestTone => ("tone", String::new()),
         };
@@ -178,6 +238,7 @@ impl std::fmt::Display for SourceRequest {
             SourceRequest::SystemLoopback => f.write_str("system output"),
             SourceRequest::VirtualDevice { name, .. } => write!(f, "virtual device {}", crate::diag::quoted(name)),
             SourceRequest::OutputDevice { name, .. } => write!(f, "output device {}", crate::diag::quoted(name)),
+            SourceRequest::InputDevice { name, .. } => write!(f, "recording device {}", crate::diag::quoted(name)),
             SourceRequest::Application { exe } => write!(f, "app {exe}"),
             SourceRequest::TestTone => f.write_str("test tone"),
         }
@@ -217,6 +278,9 @@ pub struct StreamInfo {
     /// OPPO earbuds turned Hi-Res on for this connection, after one
     /// reconnect for it (issue #237)
     pub hi_res_set: bool,
+    /// LHDC V5 low latency is in the configuration in use (asked for by the
+    /// settings and accepted with the stream)
+    pub low_latency: bool,
     /// Where the audio comes from (sent again when an application capture
     /// starts or stops waiting for the app)
     pub source: SourceInfo,
@@ -247,6 +311,18 @@ pub struct CodecDetails {
     /// Any other codec: what the device's endpoint of it lists, as SBC and
     /// AAC say theirs (issue #86)
     pub device: Option<CodecDeviceCaps>,
+    /// aptX Adaptive: its version and how its packets are timed
+    pub aptx_adaptive: Option<AptxAdaptiveDetails>,
+}
+
+/// aptX Adaptive beyond the summary
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct AptxAdaptiveDetails {
+    /// The sink is R2 (capability extension), else R1
+    pub r2: bool,
+    /// Source-timed: each packet carries its time to play on the piconet
+    /// clock (the Bose QC Ultra); else host-timed, the sink paces itself
+    pub source_timed: bool,
 }
 
 /// SBC, SBC XQ and FastStream frames
@@ -381,6 +457,8 @@ pub fn codec_details(
     let device = (!matches!(kind, CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Aac | CodecKind::FastStream))
         .then(|| codec_device_caps(remote).into_iter().find(|c| c.codec == kind.key()))
         .flatten();
+    let aptx_adaptive = (kind == CodecKind::AptxAdaptive)
+        .then(|| AptxAdaptiveDetails { r2: remote.aptxad_r2(), source_timed: config.aptxad_source_timed() });
     CodecDetails {
         mtu: raw + kind.media_header_len() as u32,
         rtp: kind.uses_rtp(),
@@ -391,6 +469,7 @@ pub fn codec_details(
         sbc,
         aac,
         device,
+        aptx_adaptive,
     }
 }
 
@@ -423,9 +502,61 @@ pub struct KnownCodecs {
     /// record is cleared (issue #237)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hi_res_asked: bool,
+    /// The vendor of its Device ID record ([`vendor::Vendor::id`]), when
+    /// one of [`vendor::VENDORS`]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vendor: Option<String>,
+    /// Codec keys it does not list but streams with: one asked for anyway
+    /// that played for a while ([`ASSUMED_AFTER`]), or one the user marked
+    /// on its card. Each connection takes those it does not list then as
+    /// listed ([`with_assumed`]), so Auto and Home's list have them too; one
+    /// it refuses loses the mark ([`run`]). Sony WF-1000XM6 in their LE Audio
+    /// mode list SBC and AAC only, yet take LDAC on the SBC endpoint; after a
+    /// reset they list LDAC again only once each of their connection modes
+    /// (Quality, Stability, LE Audio) was chosen in Sony's app. Kept until
+    /// the record is cleared.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub assumed: Vec<String>,
+}
+
+/// The device's caps with the codecs it streams with but does not list
+/// ([`KnownCodecs::assumed`]) added as if it listed them
+pub fn with_assumed(remote: RemoteCaps, assumed: &[CodecKind]) -> RemoteCaps {
+    assumed.iter().fold(remote, |r, &k| match r.forcing(k).filter(|_| !r.has(k)) {
+        Some(caps) => {
+            tracing::info!("codec: {} taken as listed: the device streamed with it before", k.name());
+            caps
+        }
+        None => r,
+    })
 }
 
 impl KnownCodecs {
+    /// `kind` taken as listed (`on`), or no longer; whether it changed. Not
+    /// before the device's codecs are known, never SBC (every device's), and
+    /// never a codec it lists: a mark kept from before stays for when it
+    /// stops listing it again (a change of its connection mode)
+    pub fn set_assumed(&mut self, kind: CodecKind, on: bool) -> bool {
+        let key = kind.key();
+        if self.keys.is_empty() || kind == CodecKind::Sbc || self.keys.iter().any(|k| k == key) {
+            return false;
+        }
+        if self.assumed.iter().any(|c| c == key) == on {
+            return false;
+        }
+        self.assumed.retain(|c| c != key);
+        if on {
+            self.assumed.push(key.to_string());
+        }
+        true
+    }
+
+    /// The codecs it does not list but streams with: a mark on one it lists
+    /// now is left out
+    pub fn assumed_unlisted(&self) -> Vec<String> {
+        self.assumed.iter().filter(|a| !self.keys.contains(a)).cloned().collect()
+    }
+
     /// What a device offered, from its capabilities
     pub fn of(remote: &caps::RemoteCaps) -> KnownCodecs {
         KnownCodecs {
@@ -433,7 +564,15 @@ impl KnownCodecs {
             sbc: remote.sbc_caps.as_ref().map(sbc_device_caps),
             caps: codec_device_caps(remote),
             hi_res_asked: false,
+            vendor: None,
+            assumed: Vec::new(),
         }
+    }
+
+    /// Huawei and Honor earbuds list LDAC only after it was asked for (the
+    /// stream does)
+    pub fn ldac_on_request(&self) -> bool {
+        self.vendor.as_deref() == Some(vendor::HUAWEI)
     }
 }
 
@@ -452,6 +591,9 @@ pub struct CodecDeviceCaps {
     /// Its largest bit rate in bps (0 = not said)
     #[serde(default)]
     pub max_bitrate: u32,
+    /// LHDC V5: it lists low latency (P9[6], issue #543)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lhdcv5_low_latency: bool,
 }
 
 /// What each codec a device offered lists
@@ -464,6 +606,7 @@ pub fn codec_device_caps(remote: &caps::RemoteCaps) -> Vec<CodecDeviceCaps> {
             sample_rates: remote.listed_sample_rates(k),
             bit_depths: remote.listed_bit_depths(k),
             max_bitrate: remote.listed_max_bitrate(k),
+            lhdcv5_low_latency: k == CodecKind::LhdcV5 && remote.lhdcv5_lists_low_latency(),
         })
         .collect()
 }
@@ -490,16 +633,19 @@ pub enum StreamState {
 struct SharedInput(Arc<Mutex<CaptureInput>>);
 
 impl Sink for SharedInput {
-    fn audio(&mut self, data: &[u8], _frames: usize, _format: Format) {
+    fn audio(&mut self, data: &[u8], _frames: usize, format: Format) {
         if let Ok(mut input) = self.0.try_lock() {
             input.push(data);
         }
+        // Hearing aids beside this stream (bimodal, a proof of concept)
+        crate::asha::tap_audio(data, format);
     }
 
-    fn silence(&mut self, frames: usize, _format: Format) {
+    fn silence(&mut self, frames: usize, format: Format) {
         if let Ok(mut input) = self.0.try_lock() {
             input.push_silence(frames);
         }
+        crate::asha::tap_silence(frames, format);
     }
 
     fn discontinuity(&mut self, lost_frames: Option<u64>) {
@@ -534,24 +680,25 @@ struct AppSource {
 
 impl AppSource {
     fn attach(&mut self, input: &SharedInput) -> bool {
-        let Some(pid) = audio_capture::find_process(&self.exe) else {
-            tracing::trace!("app capture: {} not found", self.exe);
+        let Some(pid) = session_host::activity::find_process(&self.exe) else {
+            tracing::trace!("app capture: {} not found", crate::diag::log_name(&self.exe));
             return false;
         };
-        tracing::debug!("app capture: attaching to {} (PID {pid}) at {} Hz", self.exe, self.sample_rate);
-        let options = CaptureOptions { preferred_rate: Some(self.sample_rate), fill_silence: true };
+        let exe = crate::diag::log_name(&self.exe);
+        tracing::debug!("app capture: attaching to {exe} (PID {pid}) at {} Hz", self.sample_rate);
+        let options = CaptureOptions { preferred_rate: Some(self.sample_rate), fill_silence: true, raw: false };
         let started = Capture::open(&Source::Application { process_id: pid }, &options)
             .and_then(|c| c.start(Box::new(input.clone())));
         match started {
             Ok(r) => {
-                tracing::info!("capturing app {} (PID {pid})", self.exe);
+                tracing::info!("capturing app {exe} (PID {pid})");
                 self.running = Some(r);
                 self.process_id = pid;
                 true
             }
             Err(e) => {
                 if self.failed_pid != pid {
-                    tracing::warn!("cannot capture {} (PID {pid}): {e}", self.exe);
+                    tracing::warn!("cannot capture {exe} (PID {pid}): {e}");
                 }
                 self.failed_pid = pid;
                 false
@@ -561,7 +708,8 @@ impl AppSource {
 
     fn exited(&self) -> bool {
         self.running.is_some()
-            && (audio_capture::process_exited(self.process_id) || self.running.as_ref().is_some_and(|r| r.ended()))
+            && (session_host::activity::process_exited(self.process_id)
+                || self.running.as_ref().is_some_and(|r| r.ended()))
     }
 
     fn detach(&mut self) {
@@ -573,17 +721,28 @@ impl AppSource {
 
 /// Device capture (loopback of a device, or the test tone). Windows ends a
 /// loopback capture when the device is removed, disabled or its format
-/// changes (AUDCLNT_E_DEVICE_INVALIDATED): it is opened again, until the
-/// device is back
+/// changes, and when an app takes the device in exclusive mode
+/// (AUDCLNT_E_DEVICE_INVALIDATED): it is opened again, until the device is
+/// back. While an app holds a virtual cable exclusively, the cable's
+/// recording side ("CABLE Output") stands in: the cable passes what that app
+/// plays through to it (issue #625).
 struct DeviceSource {
     source: Source,
     options: CaptureOptions,
     running: Option<Running>,
     /// Logged once per outage
     failed: bool,
+    /// `running` records the device's recording side, not `source`
+    on_recording_side: bool,
+    /// Another app holds the device exclusively and nothing stands in
+    held: bool,
 }
 
 impl DeviceSource {
+    fn new(source: Source, options: CaptureOptions, on_recording_side: bool) -> DeviceSource {
+        DeviceSource { source, options, running: None, failed: false, on_recording_side, held: false }
+    }
+
     fn ended(&self) -> bool {
         self.running.as_ref().is_some_and(Running::ended)
     }
@@ -594,11 +753,18 @@ impl DeviceSource {
         }
     }
 
-    /// Opens the source again; the caller starts it (its format may differ)
+    /// Opens the source again; the caller starts it (its format may differ).
+    /// A device another app holds exclusively: its recording side instead,
+    /// if it has one.
     fn reopen(&mut self) -> Option<Capture> {
-        match Capture::open(&self.source, &self.options) {
-            Ok(c) => Some(c),
+        match open_or_recording_side(&self.source, &self.options) {
+            Ok((c, side)) => {
+                self.on_recording_side = side;
+                self.held = false;
+                Some(c)
+            }
             Err(e) => {
+                self.held = e.in_exclusive_use();
                 if !self.failed {
                     tracing::warn!("audio capture: cannot open the device again yet: {e}");
                 }
@@ -606,6 +772,23 @@ impl DeviceSource {
                 None
             }
         }
+    }
+
+    /// While the recording side stands in: the device itself, once the app
+    /// that held it lets go (the loopback opens again)
+    fn device_free(&mut self) -> Option<Capture> {
+        if !self.on_recording_side {
+            return None;
+        }
+        let capture = Capture::open(&self.source, &self.options).ok()?;
+        tracing::info!("audio capture: the device is free again, capturing it instead of its recording side");
+        self.on_recording_side = false;
+        Some(capture)
+    }
+
+    /// Nothing to capture: another app holds the device exclusively
+    fn waiting(&self) -> bool {
+        self.held && self.running.is_none()
     }
 
     fn start(&mut self, capture: Capture, input: &SharedInput) -> bool {
@@ -633,9 +816,13 @@ enum ActiveSource {
 }
 
 impl ActiveSource {
-    /// An application capture whose app is not running
+    /// Nothing to capture for now: an application capture whose app is not
+    /// running, or a device another app holds exclusively
     fn waiting(&self) -> bool {
-        matches!(self, ActiveSource::App(a) if a.running.is_none())
+        match self {
+            ActiveSource::Capture(d) => d.waiting(),
+            ActiveSource::App(a) => a.running.is_none(),
+        }
     }
 
     fn running(&self) -> Option<&Running> {
@@ -666,7 +853,7 @@ impl ActiveSource {
 /// what ends the session.
 fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSource, Capture)>, Msg> {
     let source = match request {
-        SourceRequest::TestTone => Source::TestTone,
+        SourceRequest::TestTone => crate::measure::tone_source(),
         SourceRequest::SystemLoopback => Source::SystemLoopback,
         SourceRequest::VirtualDevice { id, .. } => {
             if id.is_empty() {
@@ -678,6 +865,8 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
         // Loopback for an output device profile without one)
         SourceRequest::OutputDevice { id, .. } if id.is_empty() => return Err(Msg::new("error.wasapi_init")),
         SourceRequest::OutputDevice { id, .. } => Source::RenderDevice { id: id.clone() },
+        SourceRequest::InputDevice { id, .. } if id.is_empty() => return Err(Msg::new("error.wasapi_init")),
+        SourceRequest::InputDevice { id, .. } => Source::CaptureDevice { id: id.clone() },
         SourceRequest::Application { exe } => {
             let build = audio_capture::windows_build();
             if build < audio_capture::APP_CAPTURE_MIN_BUILD {
@@ -689,9 +878,10 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
             return Ok(None);
         }
     };
-    let options = CaptureOptions { preferred_rate: Some(rate), fill_silence: *request != SourceRequest::TestTone };
-    match Capture::open(&source, &options) {
-        Ok(c) => Ok(Some((DeviceSource { source, options, running: None, failed: false }, c))),
+    let options =
+        CaptureOptions { preferred_rate: Some(rate), fill_silence: *request != SourceRequest::TestTone, raw: false };
+    match open_or_recording_side(&source, &options) {
+        Ok((c, side)) => Ok(Some((DeviceSource::new(source, options, side), c))),
         Err(e) => {
             tracing::error!("audio capture: {e}");
             let key = if matches!(request, SourceRequest::VirtualDevice { .. }) {
@@ -704,19 +894,41 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
     }
 }
 
+/// Opens `source`. A render device another app holds exclusively: its paired
+/// recording side instead (true), if it has one. A virtual cable passes the
+/// exclusive app's audio through to that side; a loopback gets nothing.
+fn open_or_recording_side(source: &Source, options: &CaptureOptions) -> Result<(Capture, bool), CaptureError> {
+    let held = match Capture::open(source, options) {
+        Ok(c) => return Ok((c, false)),
+        Err(e) if e.in_exclusive_use() => e,
+        Err(e) => return Err(e),
+    };
+    let render = match source {
+        Source::RenderDevice { id } => Some(id.clone()),
+        Source::SystemLoopback => audio_capture::default_render_device(),
+        _ => None,
+    };
+    let Some(side) = render.as_deref().and_then(audio_capture::paired_capture_device) else {
+        tracing::info!("audio capture: another app holds the device exclusively; it has no recording side");
+        return Err(held);
+    };
+    match Capture::open(&Source::CaptureDevice { id: side }, options) {
+        Ok(c) => {
+            tracing::info!("audio capture: another app holds the device exclusively, capturing its recording side");
+            Ok((c, true))
+        }
+        Err(e) => {
+            tracing::warn!("audio capture: another app holds the device exclusively; its recording side: {e}");
+            Err(held)
+        }
+    }
+}
+
 /// System Loopback may stand in when `source` cannot be opened: a chosen
 /// virtual or output device only (removed, disabled, held by another app),
 /// an empty choice stays the error it is
 fn loopback_may_replace(source: &SourceRequest) -> bool {
     matches!(source, SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. } if !id.is_empty())
-}
-
-/// What the session says while System Loopback stands in for `source`
-fn stand_in_text(source: &SourceRequest) -> Msg {
-    match source {
-        SourceRequest::OutputDevice { .. } => Msg::new("status.connected_output_fallback"),
-        _ => Msg::new("status.connected_source_fallback"),
-    }
 }
 
 /// What the source [`open_source`] opened delivers. Application capture:
@@ -725,6 +937,19 @@ fn source_format(opened: &Option<(DeviceSource, Capture)>, rate: u32) -> Format 
     opened
         .as_ref()
         .map_or(Format { sample_rate: rate, channels: 2, sample_format: SampleFormat::F32 }, |(_, c)| c.format())
+}
+
+/// The speakers of what [`open_source`] opened (dwChannelMask; 0 = the
+/// usual ones of the channel count, as for application capture)
+fn source_mask(opened: &Option<(DeviceSource, Capture)>) -> u32 {
+    opened.as_ref().map_or(0, |(_, c)| c.channel_mask())
+}
+
+/// Whether a source's new format or speakers need the pipeline anew. A
+/// mask not stated is the usual one of the channel count, so application
+/// capture and a stereo device count as the same
+fn source_changed(old: (Format, u32), new: (Format, u32)) -> bool {
+    old.0 != new.0 || !pipeline::mix::same_speakers(usize::from(new.0.channels), old.1, new.1)
 }
 
 /// Starts what [`open_source`] opened, into the running pipeline
@@ -768,7 +993,7 @@ fn restart_pipeline(
     pipeline: &mut Option<Pipeline>,
     kind: CodecKind,
     encoder_config: &EncoderConfig,
-    format: Format,
+    (format, mask): (Format, u32),
     channels: u32,
     input: &SharedInput,
     host: &BtHost,
@@ -784,7 +1009,7 @@ fn restart_pipeline(
             return Err(Msg::new("error.encoder_init"));
         }
     };
-    let (p, new_input) = start_pipeline(encoder, format, channels, encoder_config.mtu, sink, host, spatial);
+    let (p, new_input) = start_pipeline(encoder, format, mask, channels, encoder_config.mtu, sink, host, spatial);
     if let Ok(mut i) = input.0.lock() {
         *i = new_input;
     }
@@ -792,8 +1017,8 @@ fn restart_pipeline(
     Ok(())
 }
 
-/// Restores the default output device when the session ends (virtual
-/// device mode switched it)
+/// Restores the default output device when the session ends (virtual or
+/// output device mode switched it)
 pub(crate) struct DefaultDeviceGuard(pub(crate) Option<String>);
 
 impl DefaultDeviceGuard {
@@ -801,14 +1026,13 @@ impl DefaultDeviceGuard {
     /// when it asks for that, keeping the device to restore; any other source
     /// plays through the device from before, restored now. Before the source
     /// opens: System Loopback captures whatever is the default.
-    fn follow(&mut self, source: &SourceRequest) {
-        match source {
-            SourceRequest::VirtualDevice { id, name, auto_switch: true } if !id.is_empty() => {
-                let restore = self.0.take();
-                *self = DefaultDeviceGuard::switch_to(id, name);
-                self.0 = restore.or(self.0.take());
+    pub(crate) fn follow(&mut self, source: &SourceRequest) {
+        match source.default_switch_device() {
+            Some((id, name)) => {
+                let keep = self.0.take();
+                *self = DefaultDeviceGuard::switch_keeping(id, name, keep);
             }
-            _ => *self = DefaultDeviceGuard(None),
+            None => *self = DefaultDeviceGuard(None),
         }
     }
 
@@ -816,16 +1040,34 @@ impl DefaultDeviceGuard {
     /// at the end even when the switch failed: Windows may have switched
     /// one role (Console, Multimedia) before the other failed.
     pub(crate) fn switch_to(id: &str, name: &str) -> DefaultDeviceGuard {
+        DefaultDeviceGuard::switch_keeping(id, name, None)
+    }
+
+    /// [`DefaultDeviceGuard::switch_to`], restoring `keep` at the end when
+    /// it is a device to restore already. The device to restore is held by
+    /// the session agent too (restored if the core goes away).
+    fn switch_keeping(id: &str, name: &str, keep: Option<String>) -> DefaultDeviceGuard {
         // The session before kept it switched for this one: its device to
-        // restore is this one's
-        let handed = handover().restore.take();
-        let before = audio_capture::default_render_device();
-        let name = crate::diag::quoted(name);
-        tracing::debug!("default output: switching to {name} ({id}), was {before:?}, handed over {handed:?}");
-        if let Err(e) = audio_capture::set_default_render_device(id) {
+        // restore is this one's. So is a restore the session agent did not
+        // get (it was lost).
+        let handed = handover().restore.take().or_else(session_host::default_device::take_lost_restore);
+        let before = session_host::devices::default_render_device();
+        let name = crate::diag::quoted(crate::diag::log_name(name));
+        if crate::paths::service_mode() {
+            // The service's log: no device IDs
+            tracing::debug!(
+                "default output: switching (one before: {}, handed over: {})",
+                before.is_some(),
+                handed.is_some()
+            );
+        } else {
+            tracing::debug!("default output: switching to {name} ({id}), was {before:?}, handed over {handed:?}");
+        }
+        let restore = keep.or(handed).or_else(|| restore_target(before, id));
+        if let Err(e) = session_host::default_device::switch_render_default(id, restore.as_deref()) {
             tracing::warn!("failed to make {name} the default output device: {e}");
         }
-        DefaultDeviceGuard(handed.or_else(|| restore_target(before, id)))
+        DefaultDeviceGuard(restore)
     }
 }
 
@@ -889,8 +1131,8 @@ pub(crate) fn restore_unclaimed_default() {
 }
 
 fn restore_default(id: &str) {
-    tracing::debug!("default output: restoring {id}");
-    if let Err(e) = audio_capture::set_default_render_device(id) {
+    tracing::debug!("default output: restoring {}", crate::diag::log_name(id));
+    if let Err(e) = session_host::default_device::restore_render_default(id) {
         tracing::warn!("could not restore the default output device: {e}");
     }
 }
@@ -935,7 +1177,7 @@ impl Drop for DefaultDeviceGuard {
     fn drop(&mut self) {
         if let Some(id) = self.0.take() {
             let mut h = handover();
-            let current = h.next.is_some().then(audio_capture::default_render_device).flatten();
+            let current = h.next.is_some().then(session_host::devices::default_render_device).flatten();
             let now = h.end(current.as_deref(), id);
             drop(h);
             match now {
@@ -952,6 +1194,59 @@ const ADAPTER_STOPPED: &str = "the Bluetooth adapter stopped working";
 
 /// The capture rate a profile's Auto sample rate asks for (issue #86)
 const AUTO_SAMPLE_RATE: u32 = 48000;
+
+/// How long a packet may wait in the send queue with LHDC V5 low latency
+/// (20 packets of 5 ms; normal waits stay under 30 ms; issue #543): a
+/// backed-up link costs a short gap instead of ~300 ms of delay that stays
+const LL_QUEUE_MAX_WAIT_MS: u32 = 100;
+
+/// How long a packet may wait in the send queue while the controller drops
+/// stale audio (bt_host::media_flush_ms): what waited longer would reach the
+/// headphones late and stay in their buffer as extra delay, as the
+/// controller's flush keeps it from doing
+const FLUSH_QUEUE_MAX_WAIT_MS: u32 = 100;
+
+/// Suspends the A2DP stream and starts it again (crate::loss_resync after
+/// heavy loss, or stream.resync by hand): the headphones start their buffer
+/// from scratch, without the delay they added. The pipeline goes on; its
+/// packets are dropped uncounted while the stream is suspended. A stream
+/// that does not start again drops the link, so the session connects again.
+fn resync_stream(host: &BtHost, why: &str) {
+    tracing::info!("stream: {why}; restarting the stream so the headphones drop the delay they added");
+    let t = Instant::now();
+    if host.restart_stream() {
+        tracing::info!("stream: restarted in {} ms", t.elapsed().as_millis());
+    } else {
+        tracing::warn!("stream: did not start again after the restart, dropping the link to connect again");
+        host.drop_acl_link(Duration::from_secs(2));
+    }
+}
+
+/// Sets how long a packet may wait in the send queue for an encoder set up
+/// with `peer`: developer mode's limit, else LL_QUEUE_MAX_WAIT_MS with LHDC
+/// V5 low latency, else FLUSH_QUEUE_MAX_WAIT_MS with media flush on, else the
+/// queue's default (0)
+fn set_queue_max_wait(host: &BtHost, peer: &PeerParams) {
+    let dev = codec::dev::overrides().queue_max_wait_ms;
+    let flush = bt_host::media_flush_ms() > 0;
+    let wait = if dev > 0 {
+        dev
+    } else if peer.lhdcv5_low_latency {
+        LL_QUEUE_MAX_WAIT_MS
+    } else if flush {
+        FLUSH_QUEUE_MAX_WAIT_MS
+    } else {
+        0
+    };
+    host.stats().queue_max_wait_ms.store(wait, std::sync::atomic::Ordering::Relaxed);
+    if dev > 0 {
+        tracing::info!("send queue: packets dropped after {wait} ms (developer mode)");
+    } else if peer.lhdcv5_low_latency {
+        tracing::info!("send queue: packets dropped after {wait} ms (LHDC V5 low latency)");
+    } else if wait > 0 {
+        tracing::info!("send queue: packets dropped after {wait} ms (stale audio dropped)");
+    }
+}
 
 /// A new stack (sleep, a stopped adapter): the adapter may take a while to
 /// come back
@@ -1093,9 +1388,64 @@ fn rom_or(host: &BtHost, msg: Msg) -> Msg {
     Msg::new("firmware.rom_running")
 }
 
-/// Earbuds of a vendor's protocol: by the name they give now, asked once a
-/// connection into `given`, unless developer mode says always or never
-fn vendor_named(host: &BtHost, req: &StreamRequest, given: &mut Option<Option<String>>, id: &str) -> bool {
+/// The SDP records of the device streamed to, asked once a session: for
+/// the vendor checks and the device's Services tag
+/// ([`Inner::learn_services`])
+enum Records {
+    NotAsked,
+    /// The services thread asks
+    Asking(std::sync::mpsc::Receiver<Option<Vec<SdpRecord>>>),
+    Known(Option<Vec<SdpRecord>>),
+}
+
+impl Records {
+    fn get(&mut self, host: &BtHost, device: [u8; 6]) -> Option<&[SdpRecord]> {
+        if let Records::Asking(rx) = self {
+            let got = rx.recv_timeout(bt_host::sdp_services::DEADLINE + Duration::from_secs(3)).ok().flatten();
+            // Its query failed (the link went down meanwhile): asked again
+            *self = if got.is_some() { Records::Known(got) } else { Records::NotAsked };
+        }
+        if let Records::NotAsked = self {
+            *self = Records::Known(ask_records(host, device));
+        }
+        match self {
+            Records::Known(r) => r.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// The records known now, taken (for the services thread)
+    fn take_known(&mut self) -> Option<Vec<SdpRecord>> {
+        match std::mem::replace(self, Records::NotAsked) {
+            Records::Known(r) => r,
+            other => {
+                *self = other;
+                None
+            }
+        }
+    }
+}
+
+/// The device's SDP records; a moment's wait while the dialog's query runs
+fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
+    for _ in 0..5 {
+        match host.device_services(device) {
+            Ok(r) => return Some(r),
+            Err(bt_host::ServicesError::Busy) => std::thread::sleep(Duration::from_millis(500)),
+            Err(e) => {
+                tracing::info!("SDP records not known ({e:?})");
+                return None;
+            }
+        }
+    }
+    tracing::info!("SDP records not known (another query runs)");
+    None
+}
+
+/// Earbuds of a vendor's protocol: by the maker's id in their Device ID
+/// record, never by their name (the user may choose that), unless developer
+/// mode says always or never
+fn vendor_made(host: &BtHost, req: &StreamRequest, records: &mut Records, id: &str) -> bool {
     let Some(v) = vendor::vendor(id) else { return false };
     match vendor::mode(id) {
         vendor::Mode::Never => {
@@ -1103,26 +1453,36 @@ fn vendor_named(host: &BtHost, req: &StreamRequest, given: &mut Option<Option<St
             return false;
         }
         vendor::Mode::Always => {
-            tracing::info!("{}: its protocol whatever the name (developer mode)", v.name);
+            tracing::info!("{}: its protocol whatever the Device ID (developer mode)", v.name);
             return true;
         }
         vendor::Mode::Auto => {}
     }
-    // The name the device gives: the saved one is the user's to change
-    // (issue #237: an old profile had none). That one only when it does
-    // not answer.
-    let name = match given.get_or_insert_with(|| host.remote_name(req.device)) {
-        Some(name) => name.as_str(),
-        None => {
-            tracing::info!(
-                "{}: no name from the device, the saved one {}",
-                v.name,
-                crate::diag::quoted(&req.device_name)
-            );
-            &req.device_name
+    let listed = records.get(host, req.device);
+    let Some(d) = listed.and_then(bt_host::device_id) else {
+        let own = listed.is_some_and(|r| v.lists_own_service(r));
+        if own {
+            tracing::info!("{}: no Device ID from the device, their own service listed", v.name);
+        } else {
+            tracing::info!("{}: no Device ID from the device, left alone", v.name);
         }
+        return own;
     };
-    (v.named)(name)
+    let made = v.made(d);
+    tracing::info!(
+        "{}: Device ID {}:{:04X}:{:04X} ({})",
+        v.name,
+        d.source,
+        d.vendor,
+        d.product,
+        if made { "theirs" } else { "not theirs" }
+    );
+    made
+}
+
+/// Whether the device lists a codec AirPods never offer (they list SBC and AAC)
+fn lists_codec_airpods_lack(remote: &RemoteCaps) -> bool {
+    CodecKind::ALL.iter().any(|&k| !matches!(k, CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Aac) && remote.has(k))
 }
 
 fn connect_error(f: Option<ConnectFailure>) -> Msg {
@@ -1136,7 +1496,39 @@ fn connect_error(f: Option<ConnectFailure>) -> Msg {
     })
 }
 
-fn peer_params(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
+/// How long a source-timed stream waits for its piconet clock reading
+const PICONET_CLOCK_WAIT: Duration = Duration::from_millis(1500);
+
+/// The A2DP link's piconet clock reading. Read Clock goes out when the
+/// sink's capabilities arrive (bt-host); on a busy controller its answer can
+/// come after AVDTP OPEN, so this waits up to [`PICONET_CLOCK_WAIT`], unless
+/// the controller does not have the command.
+fn piconet_clock(host: &BtHost) -> Option<(u32, Instant)> {
+    let deadline = Instant::now() + PICONET_CLOCK_WAIT;
+    loop {
+        let link = host.stats().link();
+        let reading = link.piconet_clock;
+        if reading.is_none() && link.piconet_clock_unavailable {
+            tracing::error!(
+                "aptX Adaptive: this Bluetooth adapter does not report the piconet clock, which a source-timed \
+                 stream needs: turn Source-timed off on the codec's card"
+            );
+            return None;
+        }
+        if reading.is_some() || Instant::now() >= deadline {
+            if reading.is_none() {
+                tracing::error!(
+                    "aptX Adaptive: no piconet clock reading within {} ms, which a source-timed stream needs",
+                    PICONET_CLOCK_WAIT.as_millis()
+                );
+            }
+            return reading;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn peer_params(host: &BtHost, remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
     let (opus_frame_ms, opus_channels, opus_max_bitrate) = remote.opus_params(kind, channels);
     // The SET_CONFIGURATION took the same (configuration_with)
     let sbc = match kind {
@@ -1186,6 +1578,9 @@ fn peer_params(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         aac_max_bitrate = 0;
         opus_max_bitrate = 0;
     }
+    // As the SET_CONFIGURATION asked for it (configuration_with)
+    let aptxad_source_timed = kind == CodecKind::AptxAdaptive && asks(req, kind, remote).aptxad_source_timed;
+    let aptxad_link_clock = if aptxad_source_timed { piconet_clock(host) } else { None };
     PeerParams {
         lhdcv5_bitrate_limits,
         sbc_min_bitpool: remote.sbc_min_bitpool(),
@@ -1201,7 +1596,13 @@ fn peer_params(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         opus_channels,
         opus_max_bitrate,
         aac_max_bitrate,
+        aptxad_source_timed,
+        aptxad_link_clock,
         aptxad_r2: kind == CodecKind::AptxAdaptive && remote.aptxad_r2(),
+        // As the SET_CONFIGURATION asked for it (configuration_with)
+        lhdcv5_low_latency: kind == CodecKind::LhdcV5 && remote.lhdcv5_low_latency(asks(req, kind, remote)),
+        // As the SET_CONFIGURATION has it (configuration_with)
+        ssc_unlimited: kind == CodecKind::Ssc && remote.ssc_unlimited(),
     }
 }
 
@@ -1222,11 +1623,11 @@ fn configure_stream(
     sample_rate: u32,
     channels: u32,
     bits: u8,
-    vbr: bool,
+    asks: caps::Asks,
     sbc: codec::sbc::SbcParams,
 ) -> Result<(Configuration, u16), ConfigFailure> {
     let config =
-        remote.configuration_with(kind, sample_rate, channels, bits, vbr, sbc).map_err(ConfigFailure::Build)?;
+        remote.configuration_with(kind, sample_rate, channels, bits, asks, sbc).map_err(ConfigFailure::Build)?;
     let mtu = host.configure(&config).map_err(ConfigFailure::Host)?;
     Ok((config, mtu))
 }
@@ -1238,6 +1639,15 @@ fn sbc_xq_fallback(kind: CodecKind, failure: &ConfigFailure, requested: Option<C
     kind == CodecKind::SbcXq
         && matches!(failure, ConfigFailure::Host(ConfigureError::Refused | ConfigureError::NoAnswer))
         && (requested.is_none() || fallback)
+}
+
+/// aptX Adaptive configured source-timed and refused: the Bose QC Ultra
+/// refuses it now and then (AVDTP error 0x81) and takes the same
+/// configuration on the next connection; worth one more connection
+fn source_timed_retry(kind: CodecKind, failure: &ConfigFailure, asks: caps::Asks) -> bool {
+    kind == CodecKind::AptxAdaptive
+        && matches!(failure, ConfigFailure::Host(ConfigureError::Refused))
+        && asks.aptxad_source_timed
 }
 
 /// `remote` as the profile asks for it: `forced` usable, the codec chosen
@@ -1284,6 +1694,20 @@ fn as_asked(remote: RemoteCaps, forced: Option<CodecKind>, unlisted: Option<Code
     }
 }
 
+/// What the profile asks of the configuration of a `kind` stream
+/// (configuration_with; peer_params takes the same)
+fn asks(req: &StreamRequest, kind: CodecKind, remote: &RemoteCaps) -> caps::Asks {
+    caps::Asks {
+        // AAC with variable bit rate: asked for by name, and the sink lists it
+        vbr: req.abr && req.codec == Some(CodecKind::Aac) && kind == CodecKind::Aac && remote.aac_vbr(),
+        // Issue #543: LHDC V5's card setting (P9[6] where the sink lists it)
+        lhdcv5_low_latency: req.lhdcv5_low_latency && kind == CodecKind::LhdcV5,
+        // aptX Adaptive's card setting: source-timed (the Bose QC Ultra).
+        // Developer mode's: off, what the profile keeps is not used
+        aptxad_source_timed: req.aptxad_source_timed && req.developer_codecs && kind == CodecKind::AptxAdaptive,
+    }
+}
+
 /// SBC / SBC XQ adaptive bitpool: only when the profile asks for that codec
 /// itself with ABR on. A profile's ABR was LDAC's and LHDC V5's: Auto, or a
 /// fallback from LDAC, landing on SBC keeps today's fixed bitpool.
@@ -1320,25 +1744,44 @@ impl SpatialStage {
 /// cannot be read
 fn source_mix(source: &SourceRequest) -> Option<audio_capture::MixFormat> {
     match source {
-        SourceRequest::SystemLoopback | SourceRequest::Application { .. } => audio_capture::mix_format(None),
-        SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. } if !id.is_empty() => {
-            audio_capture::mix_format(Some(id))
+        SourceRequest::SystemLoopback | SourceRequest::Application { .. } => session_host::devices::mix_format(None),
+        SourceRequest::VirtualDevice { id, .. }
+        | SourceRequest::OutputDevice { id, .. }
+        | SourceRequest::InputDevice { id, .. }
+            if !id.is_empty() =>
+        {
+            session_host::devices::mix_format(Some(id))
         }
         _ => None,
     }
 }
 
-/// Starts the encode thread; ABR as the encoder runs it
+/// Clears what the TWS mixer shows of a classic stream's capture when the
+/// stream ends ([`start_pipeline`] sets it)
+struct TwsLive;
+
+impl Drop for TwsLive {
+    fn drop(&mut self) {
+        crate::matrix_mix::set_live(crate::matrix_mix::Target::Tws, None);
+    }
+}
+
+/// Starts the encode thread; ABR as the encoder runs it (and the TWS
+/// matrix mixer when it is on)
+// The arguments are the running stream's settings; a struct would only be built here to be taken apart again.
+#[allow(clippy::too_many_arguments)]
 fn start_pipeline(
     encoder: Box<dyn Encoder>,
     format: Format,
+    mask: u32,
     channels: u32,
     mtu: u16,
     sink: MediaSink,
     host: &BtHost,
     spatial: Option<SpatialStage>,
 ) -> (Pipeline, CaptureInput) {
-    let abr = encoder.abr_active();
+    // The queue guard takes the queue depth as ABR does
+    let abr = encoder.abr_active() || encoder.queue_guard_active();
     let (spatial, resample) = match spatial {
         Some(s) => {
             // The stage reads its settings from the config file its
@@ -1364,6 +1807,18 @@ fn start_pipeline(
     if hold {
         tracing::info!("encode at send time: audio waits unencoded while the send queue is backed up (developer mode)");
     }
+    // The TWS matrix mixer (developer mode), when turned on: with two
+    // outputs, for the source's channels as their count has them
+    let mix = crate::matrix_mix::tws_for_stream(&crate::paths::config_dir());
+    crate::matrix_mix::set_live(
+        crate::matrix_mix::Target::Tws,
+        mix.as_ref().map(|_| crate::matrix_mix::Live {
+            channels: usize::from(format.channels),
+            mask,
+            rear: false,
+            sub: ipc::AuracastSub::None,
+        }),
+    );
     Pipeline::start(
         PipelineConfig {
             encoder,
@@ -1380,6 +1835,12 @@ fn start_pipeline(
                 let zero = host.volume_is_zero();
                 move || zero() || crate::mute_output::key_silenced()
             })),
+            media_eq: Some(crate::media_eq::handle()),
+            crossfeed: Some(crate::crossfeed::handle()),
+            // The profile's Swap L/R, as on LE Audio (one stream at a time)
+            swap: Some(crate::le_channels::handle()),
+            mix,
+            channel_mask: mask,
         },
         sink,
         host.stats().clone(),
@@ -1395,6 +1856,7 @@ struct A2dpSide<'a> {
     active: &'a mut ActiveSource,
     input: &'a SharedInput,
     input_format: &'a mut Format,
+    input_mask: &'a mut u32,
     info: &'a mut StreamInfo,
     source: &'a SourceRequest,
     kind: CodecKind,
@@ -1424,6 +1886,7 @@ impl crate::voice::A2dp for A2dpSide<'_> {
         }
         let opened = open_source(self.source, self.rate)?;
         let format = source_format(&opened, self.rate);
+        let mask = source_mask(&opened);
         let Some(sink) = self.host.take_media_sink() else { return Err(Msg::new("error.encode_thread")) };
         let encoder = match codec::create(self.kind, self.encoder_config) {
             Ok(e) => e,
@@ -1437,6 +1900,7 @@ impl crate::voice::A2dp for A2dpSide<'_> {
         let (p, new_input) = start_pipeline(
             encoder,
             format,
+            mask,
             self.channels,
             self.encoder_config.mtu,
             sink,
@@ -1447,6 +1911,7 @@ impl crate::voice::A2dp for A2dpSide<'_> {
             *i = new_input;
         }
         *self.pipeline = Some(p);
+        *self.input_mask = mask;
         if format != *self.input_format {
             tracing::debug!("voice: capture format {:?} -> {format:?}", *self.input_format);
             *self.input_format = format;
@@ -1468,6 +1933,15 @@ impl crate::voice::A2dp for A2dpSide<'_> {
 /// session ends (after any restart during it)
 struct StreamedMark<'a>(&'a Inner, [u8; 6]);
 
+/// Ends the AirPods control channel with the session
+struct AppleMark<'a>(&'a Inner);
+
+impl Drop for AppleMark<'_> {
+    fn drop(&mut self) {
+        self.0.stop_apple();
+    }
+}
+
 impl Drop for StreamedMark<'_> {
     fn drop(&mut self) {
         self.0.mark_streamed(self.1);
@@ -1475,7 +1949,66 @@ impl Drop for StreamedMark<'_> {
 }
 
 /// The session thread. Returns when stopped or on an error (state reported).
+/// A device that refused a codec it does not list but was taken as listed
+/// ([`KnownCodecs::assumed`]) loses the mark and is connected again with
+/// the codecs it lists: each round clears one mark, so this ends.
 pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
+    let again = std::cell::Cell::new(false);
+    loop {
+        session(inner, req.clone(), &again);
+        if !again.take() {
+            break;
+        }
+        if inner.stop_requested() {
+            inner.notify(StreamState::Idle, Msg::new("status.ready"));
+            break;
+        }
+    }
+}
+
+/// How long a codec taken though not listed streams before it counts as one
+/// the device plays ([`KnownCodecs::assumed`]). A sink may accept the
+/// configuration and START yet play nothing: the user stops such a stream
+/// soon, so a stop without an error does not count by itself.
+const ASSUMED_AFTER: Duration = Duration::from_secs(30);
+
+/// A codec asked for though not listed ([`KnownCodecs::assumed`]) that
+/// waits to be recorded: once it has streamed [`ASSUMED_AFTER`] without a
+/// break (a lost connection starts the count again)
+#[derive(Debug)]
+struct AssumedOnce {
+    kind: Option<CodecKind>,
+    since: Option<Instant>,
+}
+
+impl AssumedOnce {
+    fn new(kind: Option<CodecKind>, now: Instant) -> Self {
+        AssumedOnce { kind, since: Some(now) }
+    }
+
+    /// The codec to record, once
+    fn tick(&mut self, streaming: bool, now: Instant) -> Option<CodecKind> {
+        if !streaming {
+            self.since = None;
+            return None;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) < ASSUMED_AFTER {
+            return None;
+        }
+        self.kind.take()
+    }
+}
+
+/// Whether a failed configuration says the device does not take a codec
+/// that was taken as listed (`taken`): only its refusal does. No answer in
+/// time or a link that went down keeps the mark for the next connection.
+fn assumed_refused(taken: bool, failure: &ConfigFailure) -> bool {
+    taken && matches!(failure, ConfigFailure::Host(ConfigureError::Refused))
+}
+
+/// One connection of [`run`]; `again` set: connect anew
+fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>) {
     let addr = bt_host::addr_str(&req.device);
     tracing::info!(
         "stream: device {addr} codec {} quality {:?} bit depth {} rate {} source {}",
@@ -1485,7 +2018,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         req.sample_rate.map_or("device's".into(), |r| format!("{r} Hz")),
         req.source
     );
-    tracing::debug!("stream: request {req:?}");
+    tracing::debug!("stream: request {:?}", req.redacted());
     let stopped = || inner.stop_requested();
     let session_start = Instant::now();
 
@@ -1568,13 +2101,16 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // Huawei earbuds that do not list LDAC: asked for, not for Auto, as the
     // mode stays set on them and trades connection stability for it. No LDAC
     // from it: earbuds that had it off get it back, and a connection after it.
-    let mut given_name = None;
+    let mut records = Records::NotAsked;
+    // Earbuds another vendor's protocol took are not AirPods
+    let mut other_vendor = false;
     if req.codec == Some(CodecKind::Ldac)
         && !remote.has(CodecKind::Ldac)
         && remote.audio_sinks_in_use == 0
         && !stopped()
-        && vendor_named(&host, &req, &mut given_name, vendor::HUAWEI)
+        && vendor_made(&host, &req, &mut records, vendor::HUAWEI)
     {
+        other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::new("status.huawei_ldac"));
         if let Some(before) = vendor::huawei::ask_for_ldac(&host, req.device) {
             let mut result = connect_again();
@@ -1600,7 +2136,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     let mut hi_res_set = false;
     let lhdc_streams = match req.codec {
         Some(k) => k == CodecKind::LhdcV5,
-        None => remote.best_in(&req.auto_order, req.experimental_codecs) == Some(CodecKind::LhdcV5),
+        None => remote.best_in(&req.auto_order) == Some(CodecKind::LhdcV5),
     };
     let oppo_blocked = if !lhdc_streams {
         Some("LHDC V5 does not stream")
@@ -1619,11 +2155,13 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     let oppo_candidate = remote.has(CodecKind::LhdcV5) && (ask_again || !inner.hi_res_asked(&addr)) && !stopped();
     if oppo_candidate
         && let Some(why) = oppo_blocked
-        && vendor_named(&host, &req, &mut given_name, vendor::OPPO)
+        && vendor_made(&host, &req, &mut records, vendor::OPPO)
     {
+        other_vendor = true;
         tracing::info!("OPPO: Hi-Res not asked for: {why}");
     }
-    if oppo_candidate && oppo_blocked.is_none() && vendor_named(&host, &req, &mut given_name, vendor::OPPO) {
+    if oppo_candidate && oppo_blocked.is_none() && vendor_made(&host, &req, &mut records, vendor::OPPO) {
+        other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
         // Whether they kept the link or not, a new connection follows
         if let Some((before, _)) = vendor::oppo::ask_for_hi_res(&host, req.device) {
@@ -1656,7 +2194,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         }
     }
     inner.record_codecs(&addr, KnownCodecs::of(&remote));
-    inner.learn_services(host.clone(), req.device);
+    records = Records::Asking(inner.learn_services(host.clone(), req.device, records.take_known()));
     tracing::info!("device connected, choosing the codec");
     tracing::debug!(
         "codec: device offers [{}], best {:?}, audio sinks {} ({} in use), aptX Adaptive {}",
@@ -1667,6 +2205,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         remote.aptx_adaptive
     );
     tracing::trace!("codec: device capabilities {remote:?}");
+    // What it streamed with before though it does not list it: logged
+    // apart from what it lists (with_assumed)
+    let assumed: Vec<CodecKind> = inner.assumed_codecs(&addr).into_iter().filter(|&k| !remote.has(k)).collect();
+    remote = with_assumed(remote, &assumed);
     if stopped() {
         host.disconnect();
         return inner.notify(StreamState::Idle, Msg::new("status.ready"));
@@ -1689,15 +2231,14 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     if !req.auto_order.is_default() {
         tracing::info!("codec: the device's order set by the user: {}", req.auto_order.names());
     }
-    let chosen = caps::choose_in(&remote, req.codec, fallback, req.experimental_codecs, &req.auto_order);
+    let chosen = caps::choose_in(&remote, req.codec, fallback, &req.auto_order);
     let choice = match developer_reason(chosen, blocked) {
         Ok(c) => c,
         Err(why) => {
             tracing::debug!(
-                "codec: no codec for request {:?} (fallback {}, experimental {}): {why:?}",
+                "codec: no codec for request {:?} (fallback {}): {why:?}",
                 req.codec.map(CodecKind::name),
-                fallback,
-                req.experimental_codecs
+                fallback
             );
             host.disconnect();
             let msg = match why {
@@ -1711,7 +2252,6 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 Some((codec, Unavailable::NotSupported)) => {
                     Msg::codec_stop("error.codec_not_supported", codec, CodecStopKind::Unsupported)
                 }
-                Some((codec, Unavailable::Experimental)) => Msg::with("error.codec_experimental_off", &[&codec.name()]),
                 Some((codec, Unavailable::DeveloperMode)) => Msg::with("error.codec_developer_only", &[&codec.name()]),
             };
             return inner.notify(StreamState::Error, msg);
@@ -1803,8 +2343,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // aptX family, AAC: 44.1 / 48 kHz as the sink lists them; LHDC V5, LDAC:
     // their rates;
     // Opus, Opus 05: 48 kHz only; aptX Adaptive: 48 kHz, 96 kHz when the
-    // profile asks for it (HQ, an R2 sink that lists it). WASAPI resamples
-    // to the requested rate.
+    // profile asks for it (HQ, an R2 sink that lists it); SSC: 44.1 / 48 /
+    // 96 kHz as the sink lists its modes. WASAPI resamples to the requested
+    // rate.
     let picked = match kind {
         CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => remote.pick_aptx_sample_rate(kind, preferred),
         CodecKind::LhdcV5 => remote.pick_lhdcv5_sample_rate(preferred),
@@ -1812,6 +2353,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         CodecKind::FastStream => remote.pick_faststream_sample_rate(preferred),
         CodecKind::AptxAdaptive => remote.pick_aptxad_sample_rate(preferred, req.quality.for_codec(kind)),
         CodecKind::Opus | CodecKind::Opus05 => 48000,
+        CodecKind::Ssc => remote.pick_ssc_sample_rate(preferred),
         CodecKind::Aac => remote.pick_aac_sample_rate(preferred),
         CodecKind::Sbc | CodecKind::SbcXq if preferred != 44100 => 48000,
         _ => preferred,
@@ -1835,9 +2377,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     default_guard.follow(&req.source);
     // A virtual device that cannot be opened (another app may hold it), or
     // an output device that is gone: this session sends what Windows plays,
-    // the profile stays as it is
+    // the profile stays as it is; the source line shows it, the status
+    // stays a plain Connected (issue #86)
     let mut source = req.source.clone();
-    let mut source_text = None;
     let opened = match open_source(&source, preferred) {
         Ok(o) => o,
         Err(m) => {
@@ -1850,12 +2392,12 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 host.disconnect();
                 return inner.notify(StreamState::Error, m);
             };
-            source_text = Some(stand_in_text(&source));
             source = SourceRequest::SystemLoopback;
             o
         }
     };
     let format = source_format(&opened, preferred);
+    let mask = source_mask(&opened);
     let channels = (format.channels as u32).min(2);
     tracing::info!(
         "capture: {} Hz, {} channel(s), {:?} -> {channels} channel(s)",
@@ -1865,10 +2407,12 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     );
 
     // LDAC, aptX HD and LHDC V5 carry 24-bit unless the profile says 16
-    // (LHDC V5 only when the sink has 24-bit); aptX Adaptive always
+    // (LHDC V5 only when the sink has 24-bit); aptX Adaptive always; SSC by
+    // its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either)
     let source_16bit = req.bit_depth.is_none() && mix.is_some_and(|m| m.bits <= 16);
     let bits: u8 = match (kind, req.bit_depth) {
         (CodecKind::AptxAdaptive, _) => 24,
+        (CodecKind::Ssc, depth) => remote.ssc_bits(format.sample_rate, depth == Some(16) || source_16bit),
         (_, Some(16)) => 16,
         // Matching a 16-bit source (developer mode)
         _ if source_16bit => 16,
@@ -1877,8 +2421,8 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         _ => 16,
     };
 
-    // AAC with variable bit rate: asked for by name, and the sink lists it
-    let vbr = req.abr && req.codec == Some(CodecKind::Aac) && kind == CodecKind::Aac && remote.aac_vbr();
+    let asks = asks(&req, kind, &remote);
+    let vbr = asks.vbr;
     tracing::debug!(
         "codec: {bits}-bit (profile {:?}), aac vbr {vbr} (abr {}, device vbr {})",
         req.bit_depth,
@@ -1889,7 +2433,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // ---- stream configuration ----
     let t = Instant::now();
     let mut configured =
-        configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, vbr, req.sbc_params(kind));
+        configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
     if let Err(failure) = &configured {
         tracing::debug!("configure: {} failed after {} ms: {failure:?}", kind.name(), t.elapsed().as_millis());
     }
@@ -1917,9 +2461,32 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             replaced = Some((CodecKind::SbcXq, Unavailable::NotSupported));
         }
         configured =
-            configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, vbr, req.sbc_params(kind));
+            configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
         if let Err(failure) = &configured {
             tracing::debug!("configure: SBC after SBC XQ failed: {failure:?}");
+        }
+    }
+    if let Err(failure) = &configured
+        && !stopped()
+        && source_timed_retry(kind, failure, asks)
+    {
+        // As above, the refusal ends BTstack's A2DP setup of this
+        // connection: connect again for the same configuration
+        tracing::warn!("aptX Adaptive: the device refused the source-timed configuration, connecting again");
+        host.disconnect();
+        inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
+        let caps = match connect(&host) {
+            Ok(caps) => caps,
+            Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
+            Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+        };
+        let caps = with_assumed(caps, &assumed);
+        listed_remote = as_asked(caps.clone(), forced, None);
+        remote = as_asked(caps, forced, unlisted);
+        configured =
+            configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
+        if let Err(failure) = &configured {
+            tracing::debug!("configure: aptX Adaptive after the refusal failed: {failure:?}");
         }
     }
     let (mut config, mtu) = match configured {
@@ -1932,9 +2499,21 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 tracing::error!("{e}");
             }
             host.disconnect();
+            // A codec it does not list, taken as listed, that it refused: it
+            // is no longer, and the next connection goes by what the device
+            // lists. No answer or a lost link says nothing of the codec.
+            let taken = assumed.contains(&kind);
+            if assumed_refused(taken, &e) && !stopped() && inner.set_assumed(&addr, kind, false) {
+                tracing::warn!(
+                    "codec: the device refused {}, which it does not list; connecting again with the codecs it lists",
+                    kind.name()
+                );
+                again.set(true);
+                return inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
+            }
             // What the user chose beyond what the device lists: say so, and
             // how to get sound back (issue #86)
-            let msg = if forced.is_some() {
+            let msg = if forced.is_some() || taken {
                 Msg::codec_stop("error.codec_unsupported_refused", kind, CodecStopKind::Unsupported)
             } else if unlisted.is_some() {
                 Msg::codec_stop("error.codec_unlisted_refused", kind, CodecStopKind::SettingsUnsupported)
@@ -1957,14 +2536,13 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     let keeps = |on: bool| {
         let u = (on && req.codec == Some(kind)).then_some(kind);
         as_asked(listed_remote.clone(), None, u)
-            .configuration_with(kind, format.sample_rate, channels, bits, vbr, req.sbc_params(kind))
+            .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
             .is_ok_and(|c| c == config)
     };
     inner.set_unlisted_keeps([keeps(false), keeps(true)]);
     let fallback_text = replaced.as_ref().map(|(wanted, why)| {
         let key = match why {
             Unavailable::SepInUse { .. } => "status.connected_fallback_in_use",
-            Unavailable::Experimental => "status.connected_fallback_experimental",
             Unavailable::DeveloperMode => "status.connected_fallback_developer",
             _ => "status.connected_fallback",
         };
@@ -1984,10 +2562,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         bits_per_sample: bits,
         // For AAC: variable bit rate, where the sink lists it
         abr: req.abr
-            && (matches!(kind, CodecKind::Ldac | CodecKind::LhdcV5 | CodecKind::AptxAdaptive)
+            && (matches!(kind, CodecKind::Ldac | CodecKind::LhdcV5 | CodecKind::AptxAdaptive | CodecKind::Ssc)
                 || (kind == CodecKind::Aac && vbr))
             || sbc_abr(&req, kind),
-        peer: peer_params(&remote, kind, channels, &req),
+        peer: peer_params(&host, &remote, kind, channels, &req),
     };
     // What the encoder goes by: `req` with the bitpools chosen during the stream
     let mut encoder_req = req.clone();
@@ -2018,8 +2596,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     }
 
     tracing::debug!("stream: started {} ms after the request", session_start.elapsed().as_millis());
-    let connected = fallback_text.clone().or(source_text);
-    inner.notify(StreamState::Streaming, connected.unwrap_or_else(|| Msg::new("status.connected")));
+    // Asked for though not listed: taken as listed from now on (Home's list,
+    // Auto) once it has played for a while, not on START
+    let mut assumed_once = AssumedOnce::new(forced.filter(|&k| k == kind), Instant::now());
+    inner.notify(StreamState::Streaming, fallback_text.clone().unwrap_or_else(|| Msg::new("status.connected")));
     let mut info = StreamInfo {
         codec: kind.name().into(),
         bitrate_kbps: bitrate,
@@ -2034,6 +2614,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         abr,
         bitrate_capped,
         hi_res_set,
+        low_latency: encoder_config.peer.lhdcv5_low_latency,
         source: source.info(),
         details: Some(Box::new(codec_details(kind, &config, &remote, &*encoder, mtu, format.sample_rate))),
     };
@@ -2044,8 +2625,20 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         host.disconnect();
         return inner.notify(StreamState::Error, Msg::new("error.encode_thread"));
     };
-    let (pipeline, input) =
-        start_pipeline(encoder, format, channels, mtu, sink, &host, SpatialStage::of(&req, resample_around_engine));
+    // The TWS mixer in developer mode only; what it shows of the capture
+    // goes when the stream does
+    crate::matrix_mix::set_developer(inner.developer());
+    let _tws_live = TwsLive;
+    let (pipeline, input) = start_pipeline(
+        encoder,
+        format,
+        mask,
+        channels,
+        mtu,
+        sink,
+        &host,
+        SpatialStage::of(&req, resample_around_engine),
+    );
     let input = SharedInput(Arc::new(Mutex::new(input)));
     let Some(mut active) = start_source(opened, &source, preferred, &input) else {
         if let Some(s) = pipeline.stop() {
@@ -2057,6 +2650,21 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     info.source.waiting = active.waiting();
     inner.stream_info(info.clone());
 
+    // AirPods: each bud's battery and noise control over their own channel,
+    // for as long as the session streams (after a reconnect anew). Developer
+    // mode only until it was tried with real AirPods (issue #595).
+    // AirPods list only SBC and AAC. Other earbuds are not checked for it,
+    // unless developer mode says always.
+    let maybe_airpods = !other_vendor && !lists_codec_airpods_lack(&remote);
+    let airpods = !stopped()
+        && inner.developer()
+        && (maybe_airpods || vendor::mode(vendor::APPLE) == vendor::Mode::Always)
+        && vendor_made(&host, &req, &mut records, vendor::APPLE);
+    let _airpods = airpods.then(|| {
+        inner.start_apple(host.clone(), req.device);
+        AppleMark(inner)
+    });
+
     // Headphone volume and a Windows volume act as one (volume_sync.rs)
     let mut volume_choice = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &source);
     let mut volume = volume_choice.clone().map(crate::volume_sync::VolumeSyncer::new);
@@ -2065,14 +2673,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
 
     // A reconnect builds the configuration anew from what the device lists
     // then (v1 read its capabilities again)
-    let rebuild = |r: &RemoteCaps| match as_asked(r.clone(), forced, unlisted).configuration_with(
-        kind,
-        format.sample_rate,
-        channels,
-        bits,
-        vbr,
-        req.sbc_params(kind),
-    ) {
+    let rebuild = |r: &RemoteCaps| match as_asked(with_assumed(r.clone(), &assumed), forced, unlisted)
+        .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
+    {
         Ok(c) => Some(c),
         Err(e) => {
             tracing::warn!("reconnect: {e}");
@@ -2089,26 +2692,68 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     // with other channels or samples (the rate is the stream's, converted
     // by Windows)
     let mut input_format = format;
+    let mut input_mask = mask;
     let mut reopen_ticks = 0u32;
+    let mut side_ticks = 0u32;
     let mut lost_for_good = false;
     let mut discontinuities = DiscontinuityLog::default();
-    // Developer mode: another limit on how long a packet waits in the send
-    // queue (0 = the default)
-    let queue_wait = codec::dev::overrides().queue_max_wait_ms;
-    host.stats().queue_max_wait_ms.store(queue_wait, std::sync::atomic::Ordering::Relaxed);
-    if queue_wait > 0 {
-        tracing::info!("send queue: packets dropped after {queue_wait} ms (developer mode)");
-    }
+    set_queue_max_wait(&host, &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
+    let mut resync = crate::loss_resync::LossResync::from_env();
+    if resync.pct() > 0 {
+        tracing::info!(
+            "stream: restarts after losing {}% of the audio over 10 s, once the link is clean",
+            resync.pct()
+        );
+    } else {
+        tracing::info!("stream: restart after heavy loss off (BLUECASTER_RESYNC_LOSS_PCT=0)");
+    }
     // Headset mode (developer mode): the voice link instead of A2DP
-    let mut headset = crate::voice::HeadsetMode::new(req.headset_mic, req.mic_output.clone());
+    let mut headset = crate::voice::HeadsetMode::new(req.headset_mic, req.mic_output.clone(), req.voice_codec)
+        .with_waker({
+            let inner = Arc::downgrade(inner);
+            crate::voice::Waker::new(move || {
+                if let Some(i) = inner.upgrade() {
+                    i.wake_tick();
+                }
+            })
+        });
+    headset.offer_codecs(&host);
+    // A hearing aid for the other ear (bimodal, a proof of concept): it
+    // joins on its own thread and hears this stream's capture
+    let beside = match req.asha {
+        Some(AshaRequest::Beside { aid, delay_ms, volume }) => {
+            Some(crate::asha::Beside::start(host.clone(), aid, delay_ms, volume, inner.asha_wanted()))
+        }
+        _ => None,
+    };
+    // What the status says of the hearing aid (None: to be said), and
+    // until when another status of this stream stays before it
+    let mut shown_beside = None;
+    let mut beside_after = Instant::now();
     while !stopped() {
         inner.wait_tick(Duration::from_millis(200));
         if stopped() {
             break;
         }
+        // The status tells whether the hearing aid plays too. Only while
+        // this stream itself plays: a lost connection has its own status,
+        // and "Reconnected" stays for a moment before it is said again.
+        if let Some(b) = &beside
+            && inner.state() == StreamState::Streaming
+            && Instant::now() >= beside_after
+        {
+            let now = b.state();
+            if shown_beside != Some(now) {
+                shown_beside = Some(now);
+                inner.notify(StreamState::Streaming, Msg::new(now.status_key()));
+            }
+        }
         if let Some(v) = volume.as_mut() {
             v.tick(true, &*host);
+        }
+        if let Some(k) = assumed_once.tick(inner.state() == StreamState::Streaming, Instant::now()) {
+            inner.set_assumed(&addr, k, true);
         }
         output_mute.tick(req.mutes_output(&current_source));
         inner.remember_volume(&addr, host.remote_volume());
@@ -2148,16 +2793,20 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 }
             };
             let new_format = source_format(&opened, format.sample_rate);
-            if new_format != input_format {
-                tracing::debug!("audio source: format {input_format:?} -> {new_format:?}, starting the pipeline anew");
+            let new_mask = source_mask(&opened);
+            if source_changed((input_format, input_mask), (new_format, new_mask)) {
+                tracing::debug!(
+                    "audio source: format {input_format:?} (mask 0x{input_mask:x}) -> {new_format:?} (mask 0x{new_mask:x}), starting the pipeline anew"
+                );
                 input_format = new_format;
+                input_mask = new_mask;
                 info.source_channels = new_format.channels as u32;
                 info.source_bits = (new_format.sample_format.bytes_per_sample() * 8) as u32;
                 let renewed = restart_pipeline(
                     &mut pipeline,
                     kind,
                     &encoder_config,
-                    input_format,
+                    (input_format, input_mask),
                     channels,
                     &input,
                     &host,
@@ -2197,10 +2846,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         {
             // Taken by the encoder A2DP resumes with
             encoder_req.set_bitpools(b);
-            encoder_config.peer = peer_params(&remote, kind, channels, &encoder_req);
+            encoder_config.peer = peer_params(&host, &remote, kind, channels, &encoder_req);
         } else if let Some(b) = inner.take_bitpool_change() {
             encoder_req.set_bitpools(b);
-            encoder_config.peer = peer_params(&remote, kind, channels, &encoder_req);
+            encoder_config.peer = peer_params(&host, &remote, kind, channels, &encoder_req);
             let sink = pipeline.take().and_then(Pipeline::stop);
             let Some(sink) = sink else {
                 inner.notify(StreamState::Error, Msg::new("error.encode_thread"));
@@ -2230,6 +2879,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             let (p, new_input) = start_pipeline(
                 encoder,
                 input_format,
+                input_mask,
                 channels,
                 encoder_config.mtu,
                 sink,
@@ -2259,7 +2909,10 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         }
         // Device capture that Windows ended (device removed, disabled, its
         // format changed or taken in exclusive mode) is opened again: at
-        // once, every second for ten tries, then every ten seconds
+        // once, every second for ten tries, then every ten seconds (every
+        // second while another app holds it exclusively). While a cable's
+        // recording side stands in for a device held exclusively, the device
+        // itself is tried every second.
         if let ActiveSource::Capture(dev) = &mut active
             && !headset.active()
         {
@@ -2269,45 +2922,57 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 dev.detach();
                 reopen_ticks = 0;
             }
+            let mut next = None;
             if dev.running.is_none() {
                 reopen_ticks += 1;
-                let every = if reopen_ticks <= 50 { 5 } else { 50 };
-                if reopen_ticks % every == 1
-                    && let Some(capture) = dev.reopen()
-                {
-                    let new_format = capture.format();
-                    if new_format != input_format {
-                        tracing::info!(
-                            "audio capture: format {} Hz {} ch {:?} -> {} Hz {} ch {:?}, starting the pipeline anew",
-                            input_format.sample_rate,
-                            input_format.channels,
-                            input_format.sample_format,
-                            new_format.sample_rate,
-                            new_format.channels,
-                            new_format.sample_format
-                        );
-                        input_format = new_format;
-                        info.source_channels = new_format.channels as u32;
-                        info.source_bits = (new_format.sample_format.bytes_per_sample() * 8) as u32;
-                        let renewed = restart_pipeline(
-                            &mut pipeline,
-                            kind,
-                            &encoder_config,
-                            input_format,
-                            channels,
-                            &input,
-                            &host,
-                            SpatialStage::of(&req, resample_around_engine),
-                        );
-                        if let Err(m) = renewed {
-                            inner.notify(StreamState::Error, m);
-                            lost_for_good = true;
-                            break;
-                        }
-                        inner.stream_info(info.clone());
-                    }
-                    dev.start(capture, &input);
+                // Held exclusively: back within a second of the app letting go
+                let every = if reopen_ticks <= 50 || dev.held { 5 } else { 50 };
+                if reopen_ticks % every == 1 {
+                    next = dev.reopen();
                 }
+            } else if dev.on_recording_side {
+                side_ticks += 1;
+                if side_ticks.is_multiple_of(5) {
+                    next = dev.device_free();
+                }
+            }
+            if let Some(capture) = next {
+                // The recording side stops before the device starts again
+                dev.detach();
+                let new_format = capture.format();
+                let new_mask = capture.channel_mask();
+                if source_changed((input_format, input_mask), (new_format, new_mask)) {
+                    tracing::info!(
+                        "audio capture: format {} Hz {} ch {:?} (mask 0x{input_mask:x}) -> {} Hz {} ch {:?} (mask 0x{new_mask:x}), starting the pipeline anew",
+                        input_format.sample_rate,
+                        input_format.channels,
+                        input_format.sample_format,
+                        new_format.sample_rate,
+                        new_format.channels,
+                        new_format.sample_format
+                    );
+                    input_format = new_format;
+                    input_mask = new_mask;
+                    info.source_channels = new_format.channels as u32;
+                    info.source_bits = (new_format.sample_format.bytes_per_sample() * 8) as u32;
+                    let renewed = restart_pipeline(
+                        &mut pipeline,
+                        kind,
+                        &encoder_config,
+                        (input_format, input_mask),
+                        channels,
+                        &input,
+                        &host,
+                        SpatialStage::of(&req, resample_around_engine),
+                    );
+                    if let Err(m) = renewed {
+                        inner.notify(StreamState::Error, m);
+                        lost_for_good = true;
+                        break;
+                    }
+                    inner.stream_info(info.clone());
+                }
+                dev.start(capture, &input);
             }
         }
         if active.waiting() != info.source.waiting {
@@ -2330,6 +2995,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 active: &mut active,
                 input: &input,
                 input_format: &mut input_format,
+                input_mask: &mut input_mask,
                 info: &mut info,
                 source: &current_source,
                 kind,
@@ -2343,11 +3009,23 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
                 lost_for_good = true;
                 break;
             }
+            if !headset.active() {
+                let stats = host.stats();
+                let drops = stats.queue_drops.load(std::sync::atomic::Ordering::Relaxed);
+                let lost = drops + stats.controller_flushes.load(std::sync::atomic::Ordering::Relaxed);
+                let made = drops + stats.packets_sent.load(std::sync::atomic::Ordering::Relaxed);
+                if inner.take_resync_request() {
+                    resync_stream(&host, "asked for by hand");
+                } else if let Some(share) = resync.tick(Instant::now(), lost, made) {
+                    resync_stream(&host, &format!("the link is clean again after losing {share}% of the audio"));
+                }
+            }
         } else if headset.link_lost(inner) {
             // A2DP's capture again, for the pipeline the reconnect starts
             match open_source(&current_source, format.sample_rate) {
                 Ok(opened) => {
                     input_format = source_format(&opened, format.sample_rate);
+                    input_mask = source_mask(&opened);
                     if let Some(a) = start_source(opened, &current_source, format.sample_rate, &input) {
                         active = a;
                     }
@@ -2573,15 +3251,20 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             }
             break;
         };
-        r.remote = as_asked(r.remote, forced, unlisted);
+        r.remote = as_asked(with_assumed(r.remote, &assumed), forced, unlisted);
         // The encoder follows the new stream: its MTU and the device's
         // settings (e.g. its SBC bitpool range) may have changed
-        let new_config =
-            EncoderConfig { mtu: r.mtu, peer: peer_params(&r.remote, kind, channels, &encoder_req), ..encoder_config };
+        let new_config = EncoderConfig {
+            mtu: r.mtu,
+            peer: peer_params(&host, &r.remote, kind, channels, &encoder_req),
+            ..encoder_config
+        };
         if r.mtu != encoder_config.mtu {
             tracing::info!("reconnect: media payload size {} -> {}", encoder_config.mtu, r.mtu);
         }
-        let changed = new_config != encoder_config;
+        // A source-timed stream starts anew in any case: its encoder takes
+        // the new link's piconet clock reading
+        let changed = new_config != encoder_config || new_config.peer.aptxad_source_timed;
         tracing::debug!(
             "reconnect: encoder config changed {changed}, pipeline {}",
             if pipeline.is_some() && !changed { "reset" } else { "started anew" }
@@ -2635,11 +3318,14 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             info.bitrate_kbps = encoder.bitrate_kbps();
             info.bitrate_capped = encoder.bitrate_capped();
             info.abr = encoder.abr_active() || vbr;
+            info.low_latency = encoder_config.peer.lhdcv5_low_latency;
+            set_queue_max_wait(&host, &encoder_config.peer);
             info.details =
                 Some(Box::new(codec_details(kind, &config, &r.remote, &*encoder, r.mtu, format.sample_rate)));
             let (p, new_input) = start_pipeline(
                 encoder,
                 input_format,
+                input_mask,
                 channels,
                 r.mtu,
                 sink,
@@ -2652,12 +3338,19 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             pipeline = Some(p);
             inner.stream_info(info.clone());
         }
-        if switch_default_again && let SourceRequest::VirtualDevice { id, name, .. } = &current_source {
+        if switch_default_again && let Some((id, name)) = current_source.default_switch_device() {
             default_guard = DefaultDeviceGuard::switch_to(id, name);
             switch_default_again = false;
         }
         headset.reconnected(inner);
         inner.notify(StreamState::Streaming, Msg::new("status.reconnected"));
+        // The hearing aid's state after it
+        shown_beside = None;
+        beside_after = Instant::now() + BESIDE_STATUS_HOLD;
+        // The control channel went with the connection
+        if airpods {
+            inner.start_apple(host.clone(), req.device);
+        }
     }
 
     // ---- cleanup: producer first, then the encode thread, then the stream ----
@@ -2667,6 +3360,9 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         session_start.elapsed().as_secs(),
         stopped()
     );
+    if let Some(b) = beside {
+        b.stop();
+    }
     headset.end(inner, &host);
     health.finish(active.health());
     active.stop();
@@ -2698,6 +3394,16 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn airpods_only_for_sbc_and_aac_devices() {
+        let sep = Some(codec::caps::RemoteSep { seid: 1 });
+        let airpods = RemoteCaps { sbc: sep, aac: sep, ..Default::default() };
+        assert!(!lists_codec_airpods_lack(&airpods));
+        assert!(lists_codec_airpods_lack(&RemoteCaps { lhdcv5: sep, ..airpods.clone() }));
+        assert!(lists_codec_airpods_lack(&RemoteCaps { ldac: sep, ..airpods.clone() }));
+        assert!(lists_codec_airpods_lack(&RemoteCaps { aptx: sep, ..airpods }));
+    }
 
     #[test]
     fn sbc_abr_only_for_a_profile_of_that_codec() {
@@ -2781,6 +3487,73 @@ mod tests {
     }
 
     #[test]
+    fn a_codec_streamed_with_before_is_taken_as_listed() {
+        // Sony WF-1000XM6 in their LE Audio mode: SBC and AAC listed, LDAC
+        // taken on the SBC endpoint
+        let mut remote = caps::RemoteCaps::default();
+        remote.add_sbc(1);
+        remote.add_aac(2);
+        assert!(!remote.has(CodecKind::Ldac));
+        let taken = with_assumed(remote.clone(), &[CodecKind::Ldac]);
+        assert!(taken.has(CodecKind::Ldac) && taken.has(CodecKind::Aac));
+        // One it lists stays as listed
+        assert_eq!(with_assumed(remote.clone(), &[CodecKind::Aac]), remote);
+        assert_eq!(with_assumed(remote.clone(), &[]), remote);
+    }
+
+    #[test]
+    fn only_a_refusal_clears_the_mark_of_a_codec_taken_as_listed() {
+        let refused = ConfigFailure::Host(ConfigureError::Refused);
+        assert!(assumed_refused(true, &refused));
+        // A codec the device lists has no mark to clear
+        assert!(!assumed_refused(false, &refused));
+        // No answer, a link that went down: nothing learned about the codec
+        assert!(!assumed_refused(true, &ConfigFailure::Host(ConfigureError::NoAnswer)));
+        assert!(!assumed_refused(true, &ConfigFailure::Host(ConfigureError::NotConnected)));
+    }
+
+    #[test]
+    fn only_an_unlisted_codec_of_a_known_device_is_marked() {
+        // Never connected: nothing known, nothing marked
+        let mut c = KnownCodecs::default();
+        assert!(!c.set_assumed(CodecKind::Ldac, true));
+        assert!(c.assumed.is_empty());
+        c.keys = vec!["sbc".into(), "aac".into()];
+        // SBC is every device's, AAC it lists
+        assert!(!c.set_assumed(CodecKind::Sbc, true));
+        assert!(!c.set_assumed(CodecKind::Aac, true));
+        assert!(c.set_assumed(CodecKind::Ldac, true));
+        assert!(!c.set_assumed(CodecKind::Ldac, true));
+        assert_eq!(c.assumed, ["ldac"]);
+        assert_eq!(c.assumed_unlisted(), ["ldac"]);
+        // Listed again: the mark stays stored, not offered as one to switch
+        c.keys.push("ldac".into());
+        assert!(c.assumed_unlisted().is_empty());
+        assert!(!c.set_assumed(CodecKind::Ldac, false));
+        assert_eq!(c.assumed, ["ldac"]);
+        c.keys.pop();
+        assert!(c.set_assumed(CodecKind::Ldac, false));
+        assert!(c.assumed.is_empty());
+    }
+
+    #[test]
+    fn a_codec_is_taken_as_listed_once_it_has_played_for_a_while() {
+        let t0 = Instant::now();
+        let mut once = AssumedOnce::new(Some(CodecKind::Ldac), t0);
+        assert_eq!(once.tick(true, t0 + Duration::from_secs(5)), None);
+        // A lost connection starts the count again
+        assert_eq!(once.tick(false, t0 + Duration::from_secs(20)), None);
+        assert_eq!(once.tick(true, t0 + Duration::from_secs(25)), None);
+        assert_eq!(once.tick(true, t0 + Duration::from_secs(40)), None);
+        assert_eq!(once.tick(true, t0 + Duration::from_secs(55)), Some(CodecKind::Ldac));
+        // Once
+        assert_eq!(once.tick(true, t0 + Duration::from_secs(90)), None);
+        // Nothing asked for beyond the list: nothing to record
+        let mut none = AssumedOnce::new(None, t0);
+        assert_eq!(none.tick(true, t0 + Duration::from_secs(90)), None);
+    }
+
+    #[test]
     fn going_to_sleep_keeps_a_working_stream() {
         assert_eq!(check_link(false, false, false, true), LinkCheck::Fine);
         assert_eq!(check_link(false, false, true, true), LinkCheck::Fine);
@@ -2815,14 +3588,9 @@ mod tests {
 
     #[test]
     fn loopback_stands_in_for_a_missing_output_device() {
-        let out = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Speakers".into() };
+        let out = |id: &str| SourceRequest::OutputDevice { id: id.into(), name: "Speakers".into(), auto_switch: true };
         assert!(loopback_may_replace(&out("{speakers}")));
         assert!(!loopback_may_replace(&out("")));
-        assert_eq!(stand_in_text(&out("{speakers}")).key, "status.connected_output_fallback");
-        let virt = SourceRequest::VirtualDevice { id: "{x}".into(), name: "CABLE".into(), auto_switch: true };
-        assert_eq!(stand_in_text(&virt).key, "status.connected_source_fallback");
-        // Never made the default output
-        assert_eq!(out("{speakers}").default_switch(), None);
         let info = out("{speakers}").info();
         assert_eq!((info.kind, info.name.as_str()), ("output", "Speakers"));
     }
@@ -2838,12 +3606,18 @@ mod tests {
     }
 
     #[test]
-    fn only_an_auto_switched_virtual_device_is_made_the_default() {
+    fn only_an_auto_switched_virtual_or_output_device_is_made_the_default() {
         let virt =
             |id: &str, auto_switch| SourceRequest::VirtualDevice { id: id.into(), name: "CABLE".into(), auto_switch };
         assert_eq!(virt("{x}", true).default_switch(), Some("{x}"));
         assert_eq!(virt("{x}", false).default_switch(), None);
         assert_eq!(virt("", true).default_switch(), None);
+        // A physical output device too (issue #86)
+        let out =
+            |id: &str, auto_switch| SourceRequest::OutputDevice { id: id.into(), name: "Speakers".into(), auto_switch };
+        assert_eq!(out("{spk}", true).default_switch_device(), Some(("{spk}", "Speakers")));
+        assert_eq!(out("{spk}", false).default_switch(), None);
+        assert_eq!(out("", true).default_switch(), None);
         assert_eq!(SourceRequest::SystemLoopback.default_switch(), None);
     }
 
@@ -2883,6 +3657,43 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_source_timed_aptx_adaptive_connects_again() {
+        let refused = ConfigFailure::Host(ConfigureError::Refused);
+        let ad = CodecKind::AptxAdaptive;
+        let source = caps::Asks { aptxad_source_timed: true, ..caps::Asks::default() };
+        assert!(source_timed_retry(ad, &refused, source));
+        // No answer, or no configuration: no retry
+        assert!(!source_timed_retry(ad, &ConfigFailure::Host(ConfigureError::NoAnswer), source));
+        assert!(!source_timed_retry(ad, &ConfigFailure::Build(ConfigError::NotOffered(ad)), source));
+        // Host-timed, or another codec: an error, as before
+        assert!(!source_timed_retry(ad, &refused, caps::Asks::default()));
+        assert!(!source_timed_retry(CodecKind::Aac, &refused, source));
+    }
+
+    #[test]
+    fn source_timing_is_asked_for_only_in_developer_mode() {
+        let remote = RemoteCaps::default();
+        let request = |developer: bool| {
+            let mut r = crate::profiles::Profile {
+                device_address: "00:11:22:33:44:55".into(),
+                codec: "aptxad".into(),
+                aptxad_source_timed: true,
+                ..Default::default()
+            }
+            .to_request(1000)
+            .unwrap();
+            r.developer_codecs = developer;
+            r
+        };
+        let ad = CodecKind::AptxAdaptive;
+        assert!(asks(&request(true), ad, &remote).aptxad_source_timed);
+        // Off: what the profile keeps is not used
+        assert!(!asks(&request(false), ad, &remote).aptxad_source_timed);
+        // Its own: not another codec's
+        assert!(!asks(&request(true), CodecKind::Aac, &remote).aptxad_source_timed);
+    }
+
+    #[test]
     fn opus05_only_in_developer_mode() {
         let Some(ep) = caps::local_endpoints().into_iter().find(|e| e.kind == CodecKind::Opus05) else {
             return;
@@ -2905,7 +3716,7 @@ mod tests {
         };
         let choose = |req: &StreamRequest| {
             let (remote, blocked) = without_developer_codecs(req, pipewire.clone());
-            let chosen = caps::choose_in(&remote, req.codec, true, true, &req.auto_order);
+            let chosen = caps::choose_in(&remote, req.codec, true, &req.auto_order);
             (remote.has(CodecKind::Opus05), developer_reason(chosen, blocked))
         };
         // Developer mode: offered and used as chosen

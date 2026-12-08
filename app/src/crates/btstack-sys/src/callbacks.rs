@@ -151,6 +151,14 @@ extern "C" fn bluecaster_rs_on_timer(id: u32) {
     guard((), || {
         let stack = Stack::new();
         tracing::trace!(target: "btstack", "timer {id} fired");
+        if id == crate::consts::TIMER_ENCRYPTION_GATE {
+            crate::transport::gate_timeout();
+            return;
+        }
+        if id == crate::consts::TIMER_EARLY_ACL {
+            crate::transport::early_timeout();
+            return;
+        }
         if dispatch(&stack, Pending::Timer(id)) {
             drain_pending(&stack);
         }
@@ -268,13 +276,25 @@ extern "C" fn bluecaster_rs_log_message(level: c_int, message: *const c_char) {
         // HCI_DUMP_LOG_LEVEL_DEBUG 0, _INFO 1, _ERROR 2, _PRINT 3 (the
         // Realtek driver's printf, see build.rs)
         match level {
+            2 if is_sco_completion_noise(&text) => tracing::trace!(target: "btstack", "{text}"),
             2 => tracing::warn!(target: "btstack", "{text}"),
             3 => tracing::info!(target: "btstack", "{}", text.trim_end()),
-            1 if from_chipset_driver(&text) => tracing::info!(target: "btstack", "{text}"),
+            1 if from_chipset_driver(&text) || from_bluecaster_patch(&text) => {
+                tracing::info!(target: "btstack", "{text}")
+            }
             1 => tracing::debug!(target: "btstack", "{text}"),
             _ => tracing::trace!(target: "btstack", "{text}"),
         }
     })
+}
+
+/// BTstack counts no SCO packets it sends, yet a MediaTek MT7925 reports
+/// each one completed (#86): hci.c then logs this error once per voice packet,
+/// about 140 a second for as long as a voice link runs (46 000 lines of a
+/// 49 000-line log). BTstack just clamps its count to zero, so the line goes
+/// to trace (the message names no handle: an ACL one would go there too).
+fn is_sco_completion_noise(text: &str) -> bool {
+    text.contains("hci_number_completed_packets, more packet slots freed then sent")
 }
 
 /// BTstack's info log prints key material (ENABLE_LOG_INFO; sm.c,
@@ -330,6 +350,13 @@ pub(crate) fn from_chipset_driver(msg: &str) -> bool {
         (Some(chip), Some(sep)) => chip < sep,
         _ => false,
     }
+}
+
+/// An info line that build.rs's patches of BTstack add ("hci.c.4680:
+/// BlueCaster: the controller dropped stale audio ..."): rare, and what
+/// tells whether media flush acted, so at the default level too
+pub(crate) fn from_bluecaster_patch(msg: &str) -> bool {
+    msg.split_once(": ").is_some_and(|(_, rest)| rest.starts_with("BlueCaster: "))
 }
 
 // ---- Link key store ----

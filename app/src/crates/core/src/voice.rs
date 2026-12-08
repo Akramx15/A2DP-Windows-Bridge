@@ -18,13 +18,16 @@
 //!
 //! [`HeadsetMic::Auto`] opens the voice link only while an application
 //! records from the microphone output's capture side (the cable's "CABLE
-//! Output"; [`audio_capture::mic_capture_active`], polled once a second) and
-//! goes back to A2DP once nobody has recorded for [`AUTO_IDLE`].
+//! Output"; [`session_host::activity::mic_capture_active`], polled once a second) and
+//! goes back to A2DP once nobody has recorded for [`AUTO_IDLE`]. The LE
+//! Audio session ([`crate::le_stream`]) uses the same [`AutoWatch`] to add
+//! and remove its microphone.
 //!
 //! Where the microphone goes is decided here for both kinds of device:
 //! [`resolve_mic_output`] (a render endpoint by id or name, a WAV file, the
 //! default output), [`mic_conflict`] (the feedback-loop refusal) and
-//! [`MicOutput`] (the [`Renderer`] or the [`WavSink`]); the LE Audio session
+//! [`MicOutput`] (`voice_link`'s renderer or WAV writer, in this process or
+//! in the session agent: [`session_host::render::open_voice`]); the LE Audio session
 //! ([`crate::le_stream`]) uses them for its microphone too.
 
 use std::path::PathBuf;
@@ -35,9 +38,11 @@ use std::time::{Duration, Instant};
 use audio_capture::{Capture, CaptureOptions, Running, Source};
 use bt_host::{BtHost, HostError, LinkStats, VoiceEvent, VoiceRx, VoiceTx};
 use voice_link::{
-    MicTap, PcmConsumer, PcmProducer, Renderer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
-    VoiceEncoder, WavSink,
+    MicDsp, MicTap, PcmConsumer, PcmProducer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
+    VoiceEncoder,
 };
+
+use session_host::render::{RenderTarget, VoiceOutput};
 
 use crate::messages::Msg;
 use crate::service::{Inner, VoiceChange};
@@ -62,17 +67,107 @@ const SUMMARY_EVERY: Duration = Duration::from_secs(10);
 const APP_RECHECK: Duration = Duration::from_secs(1);
 
 /// How often Auto asks whether an application records from the microphone
-/// output's capture side
-const AUTO_POLL: Duration = Duration::from_secs(1);
+/// output's capture side: every tick of the session (200 ms), so that
+/// little of a recording's start is lost (#86). Windows reports a
+/// recording's start and end at once, so this and [`AUTO_IDLE`] are all
+/// the delay there is.
+const AUTO_POLL: Duration = Duration::from_millis(150);
 /// How long nobody must record before Auto goes back to A2DP: an app that
-/// opens the device again does not bounce the link
-const AUTO_IDLE: Duration = Duration::from_secs(2);
+/// opens the device again does not bounce the link (#86: back to A2DP about
+/// as fast as to the microphone)
+const AUTO_IDLE: Duration = Duration::from_millis(500);
+/// How often Auto's watcher thread looks (the default; Developer > Codecs
+/// "only every 200 ms" leaves it to the session tick, [`AUTO_POLL`])
+const AUTO_WATCH_EVERY: Duration = Duration::from_millis(50);
 
-/// Auto's view of the recording applications: polled at most every
-/// [`AUTO_POLL`]; recording seen once turns it on, not recording for
-/// [`AUTO_IDLE`] off again
+/// Wakes the session thread out of its tick wait
+#[derive(Clone)]
+pub(crate) struct Waker(Arc<dyn Fn() + Send + Sync>);
+
+impl Waker {
+    pub(crate) fn new(f: impl Fn() + Send + Sync + 'static) -> Waker {
+        Waker(Arc::new(f))
+    }
+}
+
+impl std::fmt::Debug for Waker {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Waker")
+    }
+}
+
+/// Auto's watcher thread: looks at the capture side every
+/// [`AUTO_WATCH_EVERY`] (the endpoints looked up once,
+/// [`session_host::activity::watch_recording`]: in the session agent, which
+/// reports changes), applies [`AutoWatch::seen`]'s
+/// hysteresis and wakes the session when the answer changes, so the voice
+/// link opens and closes without waiting for the session's tick
+#[derive(Debug)]
+struct Watcher {
+    recording: Arc<std::sync::atomic::AtomicBool>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Watcher {
+    fn start(id: String, what: String, wake: Option<Waker>) -> Watcher {
+        use std::sync::atomic::AtomicBool;
+        let recording = Arc::new(AtomicBool::new(false));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (r, st) = (recording.clone(), stop.clone());
+        let thread = std::thread::Builder::new()
+            .name("mic-auto-watch".into())
+            .spawn(move || {
+                // Through the session agent: watched there, read here
+                let sessions = match session_host::activity::watch_recording(&id, AUTO_WATCH_EVERY) {
+                    Ok(Some(s)) => s,
+                    Ok(None) => {
+                        tracing::warn!(
+                            "voice: auto: the microphone output {what} has no recording side, headset mode stays off"
+                        );
+                        return;
+                    }
+                    Err(e) => {
+                        tracing::warn!("voice: auto: cannot tell whether an app records: {e}");
+                        return;
+                    }
+                };
+                tracing::debug!("voice: auto: watching {what} every {} ms", AUTO_WATCH_EVERY.as_millis());
+                let mut h = AutoWatch::default();
+                while !st.load(Ordering::Relaxed) {
+                    let on = h.seen(sessions.active(), Instant::now());
+                    if r.swap(on, Ordering::Relaxed) != on
+                        && let Some(w) = &wake
+                    {
+                        (w.0)();
+                    }
+                    std::thread::sleep(AUTO_WATCH_EVERY);
+                }
+            })
+            .ok();
+        Watcher { recording, stop, thread }
+    }
+
+    fn recording(&self) -> bool {
+        self.recording.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for Watcher {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Auto's view of the recording applications: by default from its
+/// [`Watcher`] thread; with Developer's "only every 200 ms", polled at most
+/// every [`AUTO_POLL`] on the session tick. Recording seen once turns it
+/// on, not recording for [`AUTO_IDLE`] off again.
 #[derive(Debug, Default)]
-struct AutoWatch {
+pub(crate) struct AutoWatch {
     /// The microphone output, resolved at the first poll (a device
     /// enumeration, not on every poll); None inside: no output device
     target: Option<Option<MicTarget>>,
@@ -83,6 +178,7 @@ struct AutoWatch {
     idle_since: Option<Instant>,
     /// A missing capture side or a failed look-up was logged
     warned: bool,
+    watcher: Option<Watcher>,
 }
 
 impl AutoWatch {
@@ -121,7 +217,7 @@ impl AutoWatch {
                 return false;
             }
         };
-        match audio_capture::mic_capture_active(id) {
+        match session_host::activity::mic_capture_active(id) {
             Ok(Some(on)) => on,
             Ok(None) => {
                 if !std::mem::replace(&mut self.warned, true) {
@@ -141,25 +237,37 @@ impl AutoWatch {
         }
     }
 
-    /// Polls when due; returns whether someone records now
-    fn poll(&mut self, mic_output: Option<&str>, now: Instant) -> bool {
-        if !self.due(now) {
-            return self.recording;
-        }
+    /// Polls when due (or reads the watcher); returns whether someone
+    /// records now
+    pub(crate) fn poll(&mut self, mic_output: Option<&str>, now: Instant, wake: Option<&Waker>) -> bool {
         let target = self.target.get_or_insert_with(|| resolve_mic_output(mic_output)).clone();
-        let looked = self.look(target.as_ref());
         let before = self.recording;
-        let after = self.seen(looked, now);
+        let after = match &target {
+            Some(MicTarget::Device { id, .. }) if !codec::dev::overrides().auto_mic_tick_poll => {
+                let what = target.as_ref().map_or(String::new(), |t| t.to_string());
+                let w = self.watcher.get_or_insert_with(|| Watcher::start(id.clone(), what, wake.cloned()));
+                self.recording = w.recording();
+                self.recording
+            }
+            _ => {
+                self.watcher = None;
+                if !self.due(now) {
+                    return self.recording;
+                }
+                let looked = self.look(target.as_ref());
+                self.seen(looked, now)
+            }
+        };
         if after != before {
             let who = match &target {
-                Some(MicTarget::Device { id, .. }) if after => audio_capture::mic_recorders(id).join(", "),
+                Some(MicTarget::Device { id, .. }) if after => session_host::activity::mic_recorders(id).join(", "),
                 _ => String::new(),
             };
             let what = target.map_or(String::new(), |t| t.to_string());
             if after {
                 tracing::info!("voice: auto: an application records from {what}: {who}");
             } else {
-                tracing::info!("voice: auto: nobody recorded from {what} for {} s", AUTO_IDLE.as_secs());
+                tracing::info!("voice: auto: nobody recorded from {what} for {} ms", AUTO_IDLE.as_millis());
             }
         }
         after
@@ -238,7 +346,7 @@ pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget> {
     if spec.to_ascii_lowercase().ends_with(".wav") {
         return Some(MicTarget::Wav(PathBuf::from(spec)));
     }
-    let devices = audio_capture::render_devices().unwrap_or_else(|e| {
+    let devices = session_host::devices::render_devices().unwrap_or_else(|e| {
         tracing::warn!("voice: cannot list the output devices: {e}");
         Vec::new()
     });
@@ -264,7 +372,7 @@ pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget> {
 pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'static str> {
     match target {
         MicTarget::Device { id, .. } => {
-            let default = audio_capture::default_render_device().unwrap_or_default();
+            let default = session_host::devices::default_render_device().unwrap_or_default();
             crate::profiles::mic_output_conflicts(source, id, &default)
         }
         MicTarget::Wav(_) | MicTarget::Test => None,
@@ -275,14 +383,16 @@ pub fn mic_conflict(target: &MicTarget, source: &SourceRequest) -> Option<&'stat
 /// converts); None for an application that does not run (silence goes up)
 fn uplink_source(source: &SourceRequest) -> Option<(Source, bool)> {
     Some(match source {
-        SourceRequest::TestTone => (Source::TestTone, false),
+        SourceRequest::TestTone => (crate::measure::tone_source(), false),
         SourceRequest::SystemLoopback => (Source::SystemLoopback, true),
         SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. } if !id.is_empty() => {
             (Source::RenderDevice { id: id.clone() }, true)
         }
         SourceRequest::VirtualDevice { .. } | SourceRequest::OutputDevice { .. } => (Source::SystemLoopback, true),
+        SourceRequest::InputDevice { id, .. } if !id.is_empty() => (Source::CaptureDevice { id: id.clone() }, true),
+        SourceRequest::InputDevice { .. } => return None,
         SourceRequest::Application { exe } => {
-            (Source::Application { process_id: audio_capture::find_process(exe)? }, true)
+            (Source::Application { process_id: session_host::activity::find_process(exe)? }, true)
         }
     })
 }
@@ -299,25 +409,91 @@ struct RxParts {
 
 type Slot<T> = Arc<Mutex<Option<T>>>;
 
+/// Where the frames of mSBC and LC3-SWB sit in the byte stream of a voice
+/// link, for its last log line (#86)
+#[derive(Debug, Default)]
+struct TxPhase {
+    /// Bytes into a frame's length the stream was when the encoder came
+    /// (1 + the offset; 0: no frame sent yet)
+    first: std::sync::atomic::AtomicU32,
+    /// Times zeros were put in to start the frames on a boundary
+    aligned: std::sync::atomic::AtomicU32,
+    /// Packets of zeros sent while the encoder was there but being armed
+    /// or disarmed
+    busy: std::sync::atomic::AtomicU32,
+}
+
 /// The [`VoiceTx`] bt-host holds: silence until armed. What it sends while
 /// armed counts as the link's media (Diagnostics shows the call link as it
 /// shows A2DP).
-struct ShellTx(Slot<TxParts>, Arc<LinkStats>);
+///
+/// SCO over USB sends 24 bytes a packet and the controller cuts the stream
+/// into the air's 60-byte packets from its first byte, so a frame that
+/// starts anywhere else straddles two of them for the whole link (heard as
+/// a steady buzz on some headphones, #86). The frames therefore start on a
+/// multiple of [`voice_link::h2::FRAME_LEN`] bytes since the link's first
+/// byte: zeros go out until then, also after zeros sent for a busy slot or
+/// a packet that was not sent.
+struct ShellTx {
+    parts: Slot<TxParts>,
+    stats: Arc<LinkStats>,
+    /// Bytes sent on the link so far, modulo the frame length
+    sent: usize,
+    /// Zeros are going out up to a frame boundary
+    padding: bool,
+    phase: Arc<TxPhase>,
+}
+
+impl ShellTx {
+    fn new(parts: Slot<TxParts>, stats: Arc<LinkStats>, phase: Arc<TxPhase>) -> ShellTx {
+        ShellTx { parts, stats, sent: 0, padding: false, phase }
+    }
+}
 
 impl VoiceTx for ShellTx {
     fn fill(&mut self, out: &mut [u8]) {
-        match self.0.try_lock() {
+        const FRAME: usize = voice_link::h2::FRAME_LEN;
+        match self.parts.try_lock() {
             Ok(mut parts) => match parts.as_mut() {
                 Some(p) => {
-                    p.encoder.fill(&mut p.uplink, out);
-                    self.1.packets_sent.fetch_add(1, Ordering::Relaxed);
-                    self.1.bytes_sent.fetch_add(out.len() as u64, Ordering::Relaxed);
+                    let mut start = 0;
+                    if p.encoder.codec() != VoiceCodec::Cvsd {
+                        // Where the encoder is in its frame, and the stream
+                        let at = (p.encoder.stats().bytes % FRAME as u64) as usize;
+                        let pad = (at + FRAME - self.sent) % FRAME;
+                        let r = Ordering::Relaxed;
+                        let _ = self.phase.first.compare_exchange(0, 1 + self.sent as u32, r, r);
+                        if pad > 0 && !std::mem::replace(&mut self.padding, true) {
+                            self.phase.aligned.fetch_add(1, r);
+                        }
+                        start = pad.min(out.len());
+                        out[..start].fill(0);
+                        if start == pad {
+                            self.padding = false;
+                        }
+                    }
+                    if start < out.len() {
+                        p.encoder.fill(&mut p.uplink, &mut out[start..]);
+                    }
+                    self.stats.packets_sent.fetch_add(1, Ordering::Relaxed);
+                    self.stats.bytes_sent.fetch_add(out.len() as u64, Ordering::Relaxed);
                 }
                 None => out.fill(0),
             },
             // Being armed or disarmed right now
-            Err(_) => out.fill(0),
+            Err(_) => {
+                out.fill(0);
+                if self.phase.first.load(Ordering::Relaxed) != 0 {
+                    self.phase.busy.fetch_add(1, Ordering::Relaxed);
+                }
+            }
         }
+        self.sent = (self.sent + out.len()) % FRAME;
+    }
+
+    fn unsent(&mut self, len: usize) {
+        const FRAME: usize = voice_link::h2::FRAME_LEN;
+        self.sent = (self.sent + FRAME - len % FRAME) % FRAME;
     }
 }
 
@@ -342,12 +518,32 @@ impl VoiceRx for ShellRx {
     }
 }
 
+/// A profile's microphone processing as the chain takes it (out-of-range
+/// values clamped there; switched off: nothing at all)
+pub(crate) fn mic_settings(p: &ipc::MicProcessing) -> voice_link::MicSettings {
+    if !p.enabled {
+        return voice_link::MicSettings::default();
+    }
+    voice_link::MicSettings {
+        gain_db: f32::from(p.gain_db),
+        suppression: f32::from(p.suppression.min(100)) / 100.0,
+        gate_db: f32::from(p.gate_db),
+    }
+    .clamped()
+}
+
+/// `p` into `dsp`, for a microphone outside a [`crate::Service`] (the
+/// developer CLI's LE Audio stream)
+pub fn apply_mic_processing(dsp: &MicDsp, p: &ipc::MicProcessing) {
+    dsp.set(mic_settings(p));
+}
+
 /// The open microphone output: mono 16-bit PCM at the voice rate pushed
 /// through its [`PcmProducer`]
 pub enum MicOutput {
     /// Rendered (40 ms prefill, drift control)
-    Device(Renderer),
-    Wav(WavSink),
+    Device(VoiceOutput),
+    Wav(VoiceOutput),
     /// Nowhere ([`MicTarget::Test`]): the queue is never read
     Test(Option<PcmProducer>, PcmConsumer),
 }
@@ -357,10 +553,11 @@ impl MicOutput {
     pub fn open(target: &MicTarget, rate: u32) -> Result<MicOutput, String> {
         match target {
             MicTarget::Device { id, .. } => {
-                Renderer::open(id, rate, RENDER_PREFILL_MS).map(MicOutput::Device).map_err(|e| e.to_string())
+                let target = RenderTarget::Endpoint { device_id: id.clone(), prefill_ms: RENDER_PREFILL_MS };
+                session_host::render::open_voice(&target, rate).map(MicOutput::Device)
             }
             MicTarget::Wav(path) => {
-                WavSink::create(path, rate).map(MicOutput::Wav).map_err(|e| format!("{}: {e}", path.display()))
+                session_host::render::open_voice(&RenderTarget::Wav { path: path.clone() }, rate).map(MicOutput::Wav)
             }
             MicTarget::Test => {
                 let (p, c) = voice_link::pcm_channel(rate as usize / 10);
@@ -372,8 +569,7 @@ impl MicOutput {
     /// Its producer (once)
     pub fn producer(&mut self) -> Option<PcmProducer> {
         match self {
-            MicOutput::Device(r) => Some(r.producer()),
-            MicOutput::Wav(w) => w.producer(),
+            MicOutput::Device(o) | MicOutput::Wav(o) => o.producer(),
             MicOutput::Test(p, _) => p.take(),
         }
     }
@@ -381,16 +577,16 @@ impl MicOutput {
     /// The render device went away or failed: why
     pub fn ended(&self) -> Option<String> {
         match self {
-            MicOutput::Device(r) if r.ended() => Some(r.end_error().unwrap_or("ended").to_string()),
-            _ => None,
+            MicOutput::Device(o) | MicOutput::Wav(o) => o.ended(),
+            MicOutput::Test(..) => None,
         }
     }
 
     /// The render's counters, for a summary line
     pub fn describe(&self) -> String {
         match self {
-            MicOutput::Device(r) => {
-                let s = r.stats();
+            MicOutput::Device(o) => {
+                let s = o.stats().unwrap_or_default();
                 format!(
                     "render {} frames, {} underruns, {} overflow, {} dropped / {} repeated",
                     s.frames_written, s.underruns, s.overflow, s.dropped, s.duplicated
@@ -421,14 +617,23 @@ struct VoiceLink {
     summary_at: Instant,
     /// The microphone test's tap: on the microphone and the uplink
     tap: MicTap,
+    /// The microphone's processing, before the tap and the output
+    dsp: MicDsp,
     /// The link's counters: the uplink capture goes there as A2DP's does
     stats: Arc<LinkStats>,
     /// The uplink's counters last added to them
     counted: UplinkStats,
+    /// Where the frames sat in the byte stream (the [`ShellTx`] writes it)
+    phase: Arc<TxPhase>,
 }
 
 impl VoiceLink {
-    fn new(target: MicTarget, tap: MicTap, stats: Arc<LinkStats>) -> (VoiceLink, Box<dyn VoiceTx>, Box<dyn VoiceRx>) {
+    fn new(
+        target: MicTarget,
+        tap: MicTap,
+        dsp: MicDsp,
+        stats: Arc<LinkStats>,
+    ) -> (VoiceLink, Box<dyn VoiceTx>, Box<dyn VoiceRx>) {
         let (tx, rx): (Slot<TxParts>, Slot<RxParts>) = Default::default();
         let now = Instant::now();
         let link = VoiceLink {
@@ -444,10 +649,13 @@ impl VoiceLink {
             app_failed_pid: None,
             summary_at: now,
             tap,
+            dsp,
             stats: stats.clone(),
             counted: UplinkStats::default(),
+            phase: Arc::default(),
         };
-        (link, Box::new(ShellTx(tx, stats.clone())), Box::new(ShellRx(rx, stats)))
+        let shell = ShellTx::new(tx, stats.clone(), link.phase.clone());
+        (link, Box::new(shell), Box::new(ShellRx(rx, stats)))
     }
 
     /// The audio connection is up with `codec`: the microphone output at its
@@ -460,6 +668,7 @@ impl VoiceLink {
             Msg::new("status.headset_mic_output_failed")
         })?;
         let mut out = output.producer().ok_or_else(|| Msg::new("status.headset_mic_output_failed"))?;
+        self.wire_processing(&mut out, rate);
         out.set_tap(self.tap.clone(), rate);
         let uplink = self.start_uplink(rate, source);
         *self.rx.lock().unwrap_or_else(|e| e.into_inner()) = Some(RxParts { decoder: VoiceDecoder::new(codec), out });
@@ -478,6 +687,16 @@ impl VoiceLink {
         Ok(())
     }
 
+    /// The microphone's processing on `out` (at `rate`): it runs where the
+    /// output reads the queue, which the microphone test alone
+    /// ([`MicTarget::Test`], headset mode off, nothing to process for)
+    /// never does: its tap stays on the raw samples
+    fn wire_processing(&self, out: &mut PcmProducer, rate: u32) {
+        if self.target != MicTarget::Test {
+            out.set_processing(self.dsp.clone(), rate);
+        }
+    }
+
     /// A capture of `source` into a new uplink (its consumer returned)
     fn start_uplink(&mut self, rate: u32, source: &SourceRequest) -> UplinkConsumer {
         if let Some(r) = self.capture.take() {
@@ -490,13 +709,36 @@ impl VoiceLink {
         self.app_checked = Instant::now();
         let (sink, mut consumer) = UplinkSink::new(rate, UPLINK_CAPACITY_MS);
         consumer.set_tap(self.tap.clone());
+        // The playback EQ on what the headphones play during the call, as
+        // A2DP's and LE Audio's encode threads have it (the device's, or the
+        // call codec's own)
+        let mut eq = pipeline::eq::EqProcessor::new(crate::media_eq::handle(), rate, 1);
+        let mut buf = vec![0f32; (rate as usize / 50).max(1)];
+        consumer.set_process(Box::new(move |samples: &mut [i16]| {
+            if !eq.active() {
+                return;
+            }
+            for chunk in samples.chunks_mut(buf.len()) {
+                let b = &mut buf[..chunk.len()];
+                for (f, &s) in b.iter_mut().zip(chunk.iter()) {
+                    *f = f32::from(s) / 32768.0;
+                }
+                eq.process(b);
+                for (s, &f) in chunk.iter_mut().zip(b.iter()) {
+                    *s = (f * 32768.0).round().clamp(-32768.0, 32767.0) as i16;
+                }
+            }
+        }));
+        // The Measurements spectrum shows what goes to the voice codec
+        let mut keeper = pipeline::measure::Keeper::new(pipeline::measure::Side::Input);
+        consumer.set_watch(Box::new(move |rate, samples| keeper.keep_mono(rate, samples)));
         match uplink_source(source) {
             Some((src, fill_silence)) => {
                 let pid = match &src {
                     Source::Application { process_id } => Some(*process_id),
                     _ => None,
                 };
-                let options = CaptureOptions { preferred_rate: Some(rate), fill_silence };
+                let options = CaptureOptions { preferred_rate: Some(rate), fill_silence, raw: false };
                 match Capture::open(&src, &options).and_then(|c| {
                     let f = c.format();
                     c.start(Box::new(sink)).map(|r| (r, f))
@@ -541,7 +783,7 @@ impl VoiceLink {
             return;
         }
         self.app_checked = now;
-        let exited = self.uplink_pid.is_some_and(audio_capture::process_exited);
+        let exited = self.uplink_pid.is_some_and(session_host::activity::process_exited);
         if self.capture.as_ref().is_some_and(|r| !r.ended()) && !exited {
             return;
         }
@@ -551,13 +793,25 @@ impl VoiceLink {
             self.uplink_pid = None;
         }
         let SourceRequest::Application { exe } = source else { return };
-        match audio_capture::find_process(exe) {
+        match session_host::activity::find_process(exe) {
             Some(pid) if self.app_failed_pid != Some(pid) => {
                 tracing::info!("voice: {source} runs (PID {pid}), capturing it for the headphones");
                 self.change_source(source);
             }
             _ => {}
         }
+    }
+
+    /// The uplink's capture was lost with the session agent: captured again
+    /// through the next one (at most once a second; the microphone's output
+    /// opens again by itself, `session_host::render`)
+    fn recheck_uplink_agent(&mut self, source: &SourceRequest) {
+        let lost = self.capture.as_ref().is_some_and(|r| r.end_reason() == Some(audio_capture::EndReason::AgentLost));
+        if !lost || self.codec.is_none() || self.app_checked.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        tracing::info!("voice: the uplink capture was lost with the session agent, capturing again");
+        self.change_source(source);
     }
 
     /// Another microphone output chosen: only the output changes
@@ -569,6 +823,7 @@ impl VoiceLink {
             Msg::new("status.headset_mic_output_failed")
         })?;
         let mut out = output.producer().ok_or_else(|| Msg::new("status.headset_mic_output_failed"))?;
+        self.wire_processing(&mut out, codec.rate());
         out.set_tap(self.tap.clone(), codec.rate());
         if let Some(parts) = self.rx.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             parts.out = out;
@@ -581,7 +836,9 @@ impl VoiceLink {
 
     /// The uplink capture into the link's capture counters, as A2DP's
     /// capture counts: frames captured, silence sent for want of audio, and
-    /// frames lost (no room, or dropped by the drift control)
+    /// frames lost for want of room. Not the drift control's drops: they
+    /// only correct the capture clock against the link's, all through a
+    /// call, and would show the link as "PC busy".
     fn count_uplink(&mut self) {
         let Some(now) = self.tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.uplink.stats()) else {
             return;
@@ -593,7 +850,7 @@ impl VoiceLink {
         };
         add(&s.capture_frames, now.captured, was.captured);
         add(&s.silence_frames, now.zeros, was.zeros);
-        add(&s.capture_dropped_frames, now.overflow + now.dropped, was.overflow + was.dropped);
+        add(&s.capture_dropped_frames, now.overflow, was.overflow);
         self.counted = now;
     }
 
@@ -604,6 +861,7 @@ impl VoiceLink {
             link: "hfp".into(),
             rate: codec.rate(),
             mic_device_id: self.target.device_id().to_string(),
+            frame_us: 0,
         })
     }
 
@@ -640,9 +898,11 @@ impl VoiceLink {
         if let Some((codec, since)) = self.codec.take() {
             let (e, d) = (tx.as_ref().map(|p| p.encoder.stats()), rx.as_ref().map(|p| p.decoder.stats()));
             let u = tx.as_ref().map(|p| p.uplink.stats()).unwrap_or_default();
+            let r = Ordering::Relaxed;
             tracing::info!(
                 "voice: {} link down after {} s: sent {} bytes (uplink {} underruns, {} dropped / {} repeated), \
-                 received {} packets ({} bad, {} concealed), microphone {}",
+                 received {} packets ({} bad, {} concealed), microphone {}, {}; frames: stream at byte {} of a frame \
+                 when they started, put on a boundary {} time(s), {} packet(s) of zeros while busy",
                 codec.name(),
                 since.elapsed().as_secs(),
                 e.map_or(0, |e| e.bytes),
@@ -652,7 +912,11 @@ impl VoiceLink {
                 d.map_or(0, |d| d.packets),
                 d.map_or(0, |d| d.bad_packets),
                 d.map_or(0, |d| d.concealed),
-                level_text(d.as_ref())
+                level_text(d.as_ref()),
+                first_sound_text(d.as_ref()),
+                self.phase.first.load(r).saturating_sub(1),
+                self.phase.aligned.load(r),
+                self.phase.busy.load(r)
             );
         }
         drop((tx, rx));
@@ -671,6 +935,9 @@ pub(crate) struct HeadsetMode {
     /// Asked for (the request, then [`crate::Service::set_headset_mic`])
     mode: HeadsetMic,
     mic_output: Option<String>,
+    /// The best call codec asked for (None: Auto); the stack is told with
+    /// [`HeadsetMode::offer_codecs`]
+    voice_codec: Option<VoiceCodec>,
     /// Given up for this request (refused, failed): tried again on the next
     /// change only (not on Auto's own on and off)
     held_off: bool,
@@ -687,13 +954,16 @@ pub(crate) struct HeadsetMode {
     foreign_logged: bool,
     /// The microphone test wants the voice link ([`crate::mic_test`])
     test: bool,
+    /// Wakes the session when Auto's watcher sees a change
+    waker: Option<Waker>,
 }
 
 impl HeadsetMode {
-    pub fn new(mode: HeadsetMic, mic_output: Option<String>) -> HeadsetMode {
+    pub fn new(mode: HeadsetMic, mic_output: Option<String>, voice_codec: Option<VoiceCodec>) -> HeadsetMode {
         HeadsetMode {
             mode,
             mic_output,
+            voice_codec,
             held_off: false,
             auto: AutoWatch::default(),
             hung_up: false,
@@ -701,7 +971,20 @@ impl HeadsetMode {
             link: None,
             foreign_logged: false,
             test: false,
+            waker: None,
         }
+    }
+
+    /// Auto's watcher wakes the session through `waker`
+    pub(crate) fn with_waker(mut self, waker: Waker) -> HeadsetMode {
+        self.waker = Some(waker);
+        self
+    }
+
+    /// Tells the stack which call codecs to offer (at the session's start
+    /// and when the choice changes): it keeps the last one it was told
+    pub fn offer_codecs(&self, host: &BtHost) {
+        host.voice_codec(self.voice_codec.map(VoiceCodec::hfp_id));
     }
 
     /// Whether the voice link should be up now: for headset mode, or for
@@ -751,7 +1034,7 @@ impl HeadsetMode {
         if self.mode != HeadsetMic::Auto {
             return;
         }
-        if !self.auto.poll(self.mic_output.as_deref(), Instant::now()) {
+        if !self.auto.poll(self.mic_output.as_deref(), Instant::now(), self.waker.as_ref()) {
             self.hung_up = false;
             // The next recording waits for the service level connection
             // afresh
@@ -823,6 +1106,7 @@ impl HeadsetMode {
         if let Some(link) = self.link.as_mut() {
             link.summary();
             link.recheck_app(source);
+            link.recheck_uplink_agent(source);
             if let Some(why) = link.output.as_ref().and_then(MicOutput::ended) {
                 tracing::warn!("voice: the microphone output ended ({why}), back to A2DP");
                 self.held_off = true;
@@ -858,6 +1142,36 @@ impl HeadsetMode {
             c.mode.as_str(),
             c.mic_output.as_deref().unwrap_or("")
         );
+        // Another call codec: offered from now on; a link up with another
+        // one (or still opening) is opened again with it on a later tick
+        // (A2DP in between, as for any new link)
+        if c.voice_codec != self.voice_codec {
+            let up = self.link.as_ref().map(|l| l.codec.map(|(codec, _)| codec));
+            tracing::info!(
+                "voice: call codec {} (the link {})",
+                c.voice_codec.map_or("Auto", VoiceCodec::name),
+                match up {
+                    Some(Some(codec)) => format!("runs {}", codec.name()),
+                    Some(None) => "is opening".into(),
+                    None => "is closed".into(),
+                }
+            );
+            self.voice_codec = c.voice_codec;
+            self.offer_codecs(host);
+            self.held_off = false;
+            self.hung_up = false;
+            self.slc_deadline = None;
+            let reopen = match (up, c.voice_codec) {
+                (None, _) => false,
+                (Some(Some(running)), Some(wanted)) => running != wanted,
+                _ => true,
+            };
+            if reopen {
+                self.mode = c.mode;
+                self.mic_output = c.mic_output;
+                return self.leave(true, inner, host, a2dp, None);
+            }
+        }
         let output_changed = c.mic_output != self.mic_output;
         if c.mode != self.mode || output_changed {
             self.held_off = false;
@@ -993,7 +1307,8 @@ impl HeadsetMode {
         };
         tracing::info!("voice: the headphones opened the audio connection ({}), taking it over", codec.name());
         a2dp.suspend();
-        let (mut link, tx, rx) = VoiceLink::new(target, inner.mic_test.tap(), host.stats().clone());
+        let (mut link, tx, rx) =
+            VoiceLink::new(target, inner.mic_test.tap(), inner.mic_dsp.clone(), host.stats().clone());
         if let Err(e) = host.voice_attach(tx, rx) {
             tracing::warn!("voice: cannot take the audio connection over: {e:?}");
             let _ = host.voice_stop();
@@ -1052,7 +1367,7 @@ impl HeadsetMode {
             tracing::info!("voice: headset mode on, suspending A2DP and asking for the audio connection");
         }
         a2dp.suspend();
-        let (link, tx, rx) = VoiceLink::new(target, inner.mic_test.tap(), host.stats().clone());
+        let (link, tx, rx) = VoiceLink::new(target, inner.mic_test.tap(), inner.mic_dsp.clone(), host.stats().clone());
         match host.voice_start(tx, rx) {
             Ok(()) => {
                 self.link = Some(link);
@@ -1146,9 +1461,33 @@ fn level_text(d: Option<&voice_link::DecoderStats>) -> String {
     }
 }
 
+/// When the microphone's sound began, for the log: "first sound after
+/// 950 ms (316 packets, 180 bad)"
+fn first_sound_text(d: Option<&voice_link::DecoderStats>) -> String {
+    match d.and_then(|d| d.first_sound) {
+        Some(f) => format!(
+            "first sound after {} ms ({} packets, {} bad; by status {:?})",
+            f.after_ms, f.packets, f.bad_packets, f.by_status
+        ),
+        None => "no sound".into(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_profiles_mic_processing_reaches_the_chain() {
+        assert!(!mic_settings(&ipc::MicProcessing::default()).is_active());
+        let on = ipc::MicProcessing { enabled: true, gain_db: 30, suppression: 250, gate_db: -10 };
+        let s = mic_settings(&on);
+        assert_eq!((s.gain_db, s.suppression, s.gate_db), (24.0, 1.0, -20.0));
+        // Switched off: nothing runs, whatever the values
+        assert!(!mic_settings(&ipc::MicProcessing { enabled: false, ..on }).is_active());
+        // A gate below its lowest threshold is off
+        assert!(!mic_settings(&ipc::MicProcessing { enabled: true, gate_db: -100, ..Default::default() }).is_active());
+    }
 
     #[test]
     fn the_microphone_level_reads_in_dbfs() {
@@ -1211,28 +1550,116 @@ mod tests {
     }
 
     #[test]
-    fn auto_turns_on_at_once_and_off_after_two_idle_seconds() {
+    fn auto_turns_on_at_once_and_off_after_half_a_second_idle() {
         let t0 = Instant::now();
         let at = |ms| t0 + Duration::from_millis(ms);
         let mut w = AutoWatch::default();
         assert!(w.due(t0));
         assert!(!w.seen(false, t0));
-        // Polled at most once a second
-        assert!(!w.due(at(999)));
-        assert!(w.due(at(1000)));
+        // Polled on every tick of the session (200 ms), not more often
+        assert!(!w.due(at(149)));
+        assert!(w.due(at(200)));
         // Recording: on at the first poll that sees it
-        assert!(w.seen(true, at(1000)));
-        // Nobody for less than two seconds (an app opening the device
+        assert!(w.seen(true, at(200)));
+        // Nobody for less than half a second (an app opening the device
         // again): still on
-        assert!(w.seen(false, at(2000)));
-        assert!(w.seen(false, at(3000)));
-        assert!(w.seen(true, at(3500)));
-        assert!(w.seen(false, at(4500)));
-        assert!(w.seen(false, at(5500)));
-        // Two seconds of nobody: off
-        assert!(!w.seen(false, at(6500)));
+        assert!(w.seen(false, at(400)));
+        assert!(w.seen(false, at(600)));
+        assert!(w.seen(true, at(800)));
+        assert!(w.seen(false, at(1000)));
+        assert!(w.seen(false, at(1400)));
+        // Half a second of nobody: off
+        assert!(!w.seen(false, at(1600)));
         assert!(!w.seen(false, at(9000)));
         assert!(w.seen(true, at(10000)));
+    }
+
+    /// The bytes `tx` sends in packets of `len`, `packets` of them
+    fn sent(tx: &mut ShellTx, len: usize, packets: usize) -> Vec<u8> {
+        let mut all = Vec::new();
+        for _ in 0..packets {
+            let mut out = vec![0xEE; len];
+            tx.fill(&mut out);
+            all.extend(out);
+        }
+        all
+    }
+
+    /// Where the H2 headers of `stream` are (every one a frame's length
+    /// after the one before)
+    fn headers(stream: &[u8]) -> Vec<usize> {
+        let first = stream.windows(2).position(|w| voice_link::h2::is_header(w[0], w[1])).expect("a frame");
+        (first..stream.len() - 1).step_by(voice_link::h2::FRAME_LEN).collect()
+    }
+
+    fn armed(slot: &Slot<TxParts>, codec: VoiceCodec) {
+        let (_sink, uplink) = UplinkSink::new(codec.rate(), UPLINK_CAPACITY_MS);
+        *slot.lock().unwrap() = Some(TxParts { encoder: VoiceEncoder::new(codec), uplink });
+    }
+
+    #[test]
+    fn frames_start_on_a_frame_boundary_of_the_link_whenever_the_encoder_comes() {
+        // SCO over USB: 24 bytes a packet. Zeros until the session arms the
+        // link, after 1 to 7 packets: the stream is then 24, 48, 12 ... bytes
+        // into a frame's length
+        for before in 1..=7 {
+            let slot: Slot<TxParts> = Default::default();
+            let phase: Arc<TxPhase> = Arc::default();
+            let mut tx = ShellTx::new(slot.clone(), Arc::new(LinkStats::default()), phase.clone());
+            let mut stream = sent(&mut tx, 24, before);
+            assert!(stream.iter().all(|&b| b == 0));
+            armed(&slot, VoiceCodec::Msbc);
+            stream.extend(sent(&mut tx, 24, 50));
+            let at = headers(&stream);
+            assert!(at.len() > 15);
+            for i in at {
+                assert_eq!(i % voice_link::h2::FRAME_LEN, 0, "armed after {before} packets");
+                assert!(voice_link::h2::is_header(stream[i], stream[i + 1]), "a header every 60 bytes");
+            }
+            let first = (before * 24 % 60) as u32;
+            assert_eq!(phase.first.load(Ordering::Relaxed), 1 + first);
+            assert_eq!(phase.aligned.load(Ordering::Relaxed), u32::from(first != 0));
+        }
+    }
+
+    #[test]
+    fn frames_are_back_on_the_boundary_after_zeros_for_a_busy_slot_or_a_packet_not_sent() {
+        let slot: Slot<TxParts> = Default::default();
+        let phase: Arc<TxPhase> = Arc::default();
+        let mut tx = ShellTx::new(slot.clone(), Arc::new(LinkStats::default()), phase.clone());
+        armed(&slot, VoiceCodec::Msbc);
+        let mut stream = sent(&mut tx, 24, 10);
+        // The session holds the slot for one packet: zeros
+        {
+            let _held = slot.lock().unwrap();
+            stream.extend(sent(&mut tx, 24, 1));
+        }
+        assert_eq!(phase.busy.load(Ordering::Relaxed), 1);
+        stream.extend(sent(&mut tx, 24, 20));
+        // A packet the controller did not take is not part of the stream
+        let mut lost = vec![0; 24];
+        tx.fill(&mut lost);
+        tx.unsent(24);
+        stream.extend(sent(&mut tx, 24, 20));
+        // Every header from the last quarter second on sits on a boundary
+        let tail = stream.len() - 15 * 24;
+        let late: Vec<usize> = (tail..stream.len() - 1)
+            .filter(|&i| voice_link::h2::is_header(stream[i], stream[i + 1]) && i % 60 == 0)
+            .collect();
+        assert!(late.len() >= 5, "{late:?}");
+        assert_eq!(phase.aligned.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn cvsd_has_no_frames_to_place() {
+        let slot: Slot<TxParts> = Default::default();
+        let phase: Arc<TxPhase> = Arc::default();
+        let mut tx = ShellTx::new(slot.clone(), Arc::new(LinkStats::default()), phase.clone());
+        sent(&mut tx, 24, 1);
+        armed(&slot, VoiceCodec::Cvsd);
+        sent(&mut tx, 24, 10);
+        assert_eq!(phase.aligned.load(Ordering::Relaxed), 0);
+        assert_eq!(phase.first.load(Ordering::Relaxed), 0);
     }
 
     #[test]
@@ -1243,30 +1670,31 @@ mod tests {
         assert!(w.warned);
         let t0 = Instant::now();
         let mut w = AutoWatch::default();
-        assert!(w.poll(Some("out\\mic.wav"), t0));
+        assert!(w.poll(Some("out\\mic.wav"), t0, None));
         assert_eq!(w.target, Some(Some(MicTarget::Wav("out\\mic.wav".into()))));
     }
 
     #[test]
     fn auto_wants_the_link_only_while_someone_records() {
-        let mut h = HeadsetMode::new(HeadsetMic::Auto, Some("mic.wav".into()));
+        let mut h = HeadsetMode::new(HeadsetMic::Auto, Some("mic.wav".into()), None);
         assert!(!h.wanted());
         h.poll_auto();
         assert!(h.wanted());
         // Hung up by the headphones: not again until nobody records
         h.hung_up = true;
         assert!(!h.wanted());
-        assert!(!HeadsetMode::new(HeadsetMic::Off, Some("mic.wav".into())).wanted());
-        assert!(HeadsetMode::new(HeadsetMic::On, None).wanted());
+        assert!(!HeadsetMode::new(HeadsetMic::Off, Some("mic.wav".into()), None).wanted());
+        assert!(HeadsetMode::new(HeadsetMic::On, None, None).wanted());
         // On and Off do not poll
-        let mut on = HeadsetMode::new(HeadsetMic::On, Some("mic.wav".into()));
+        let mut on = HeadsetMode::new(HeadsetMic::On, Some("mic.wav".into()), None);
         on.poll_auto();
         assert!(on.auto.polled.is_none());
     }
 
     #[test]
     fn unarmed_shells_send_silence_and_drop_packets() {
-        let (link, mut tx, mut rx) = VoiceLink::new(MicTarget::Wav("unused.wav".into()), MicTap::new(), Arc::default());
+        let (link, mut tx, mut rx) =
+            VoiceLink::new(MicTarget::Wav("unused.wav".into()), MicTap::new(), MicDsp::new(), Arc::default());
         let mut out = [0x55u8; 60];
         tx.fill(&mut out);
         assert_eq!(out, [0u8; 60]);
@@ -1277,7 +1705,7 @@ mod tests {
     #[test]
     fn armed_shells_count_as_the_links_media() {
         let stats = Arc::<LinkStats>::default();
-        let (mut link, mut tx, mut rx) = VoiceLink::new(MicTarget::Test, MicTap::new(), stats.clone());
+        let (mut link, mut tx, mut rx) = VoiceLink::new(MicTarget::Test, MicTap::new(), MicDsp::new(), stats.clone());
         // Nothing counts before the link is armed
         tx.fill(&mut [0u8; 60]);
         rx.packet(&[0u8; 60], 0);

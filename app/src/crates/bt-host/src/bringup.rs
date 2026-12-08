@@ -127,6 +127,10 @@ pub enum LoadError {
     },
     /// The controller rejected the image (its result code)
     Rejected(u8),
+    /// This failure left the controller in a state only a power cycle
+    /// ends: the adapter must be unplugged (a built-in one: the PC shut
+    /// down fully). The adapter start fails with that advice.
+    Replug(Box<LoadError>),
 }
 
 impl fmt::Display for LoadError {
@@ -148,6 +152,11 @@ impl fmt::Display for LoadError {
                     "the controller rejected the firmware (result 0x{result:02X}); is the file for this controller?"
                 )
             }
+            LoadError::Replug(cause) => write!(
+                f,
+                "{cause}. Unplug the adapter and plug it back in. If the adapter is built into the PC, \
+                 shut down the PC completely, then turn it back on."
+            ),
         }
     }
 }
@@ -174,6 +183,11 @@ pub trait ChipLoader {
     /// ("x.sfi and x.ddc from linux-firmware (intel/)")
     fn missing_file_hint(&self, file: &str) -> String {
         file.to_owned()
+    }
+    /// The file names alone that go with a missing `file`, for the error
+    /// the window shows ("x.sfi, x.ddc")
+    fn missing_files(&self, file: &str) -> Vec<String> {
+        vec![file.to_owned()]
     }
     /// The chip probe's record (crate::probe), also of a probe that stopped
     /// early; None for a loader

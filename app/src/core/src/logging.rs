@@ -86,7 +86,10 @@ pub const OWN_TARGETS: &[&str] = &[
     "hci",
     "btstack",
     "le",
-    // The USB library (through the log crate): transfer and device errors
+    // The USB library (through the log crate): transfer and device errors.
+    // At debug it logs every transfer (80% of a tester's day log, which then
+    // left only its last hours in a 16 MB bundle): Info below trace
+    // ([`filter_directives`])
     "nusb",
 ];
 
@@ -103,6 +106,9 @@ pub struct LogOptions {
     /// Retention, the daily cap and verbose logging that stays on, as the
     /// settings have them at start (`Settings::log`)
     pub dev: DevLog,
+    /// The session agent: its lines go to the connected core
+    /// (session_host::LogForwardLayer), to the console only while none is
+    pub agent: bool,
 }
 
 /// Keeps the file writer's worker running; drop it last (at exit) so the
@@ -250,9 +256,15 @@ pub fn init(opts: &LogOptions) -> LogGuard {
         }
         None => (None, None),
     };
-    let console_layer = opts
-        .console
-        .then(|| tracing_subscriber::fmt::layer().with_writer(std::io::stderr).with_target(false).with_timer(timer));
+    let agent = opts.agent;
+    let console_layer = opts.console.then(|| {
+        tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_target(false)
+            .with_timer(timer)
+            .with_filter(tracing_subscriber::filter::filter_fn(move |_| !agent || !session_host::agent::forwarding()))
+    });
+    let forward_layer = opts.agent.then_some(session_host::LogForwardLayer);
 
     let hub = hub();
     hub.set_clock(offset);
@@ -260,6 +272,7 @@ pub fn init(opts: &LogOptions) -> LogGuard {
         .with(filter)
         .with(file_layer)
         .with(console_layer)
+        .with(forward_layer)
         .with(BroadcastLayer::new(hub.clone()))
         .try_init();
     if installed.is_err() {
@@ -289,7 +302,12 @@ fn log_header(verbose: Option<VerboseState>, dev: &DevLog) {
         std::env::consts::ARCH,
         std::process::id(),
         audio_capture::windows_build(),
-        std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        // The service's log names no path
+        if bluecaster_core::paths::service_mode() {
+            "service".to_string()
+        } else {
+            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+        }
     );
     if let Ok(env) = std::env::var("BLUECASTER_LOG") {
         tracing::info!("log filter BLUECASTER_LOG={env}");
@@ -420,7 +438,8 @@ pub fn filter_directives(base: &str, verbose: Option<LogLevel>) -> String {
     let mut s = base.to_owned();
     if let Some(l) = verbose {
         for t in OWN_TARGETS {
-            let _ = write!(s, ",{t}={}", level_name(l));
+            let level = if *t == "nusb" && l != LogLevel::Trace { LogLevel::Info } else { l };
+            let _ = write!(s, ",{t}={}", level_name(level));
         }
     }
     s
@@ -588,8 +607,8 @@ fn next_slot<'a>(lines: &'a mut Vec<LogLine>, head: &mut usize, capacity: usize)
 
 struct HubInner {
     started: Instant,
-    /// Local time of day (ms) at `started`
-    clock: Mutex<Option<u64>>,
+    /// The local time's UTC offset, once known ([`LogHub::clock`])
+    clock: Mutex<Option<time::UtcOffset>>,
     ring: Mutex<Ring>,
     subscribers: Mutex<Vec<Subscriber>>,
     /// Number of subscribers: the per-event check without a lock
@@ -628,16 +647,20 @@ impl LogHub {
     }
 
     fn set_clock(&self, offset: time::UtcOffset) {
+        *lock(&self.0.clock) = Some(offset);
+    }
+
+    /// Local time of day (ms) at time_ms 0, for diag::format_time. Taken
+    /// anew each time: the monotonic clock of time_ms and the wall clock
+    /// drift apart over days (a tester's Diagnostics ran 7 s ahead of the
+    /// log file)
+    pub fn clock(&self) -> Option<u64> {
+        let offset = (*lock(&self.0.clock))?;
         let since = self.0.started.elapsed().as_millis() as u64;
         let now = time::OffsetDateTime::now_utc().to_offset(offset);
         let of_day = ((now.hour() as u64 * 60 + now.minute() as u64) * 60 + now.second() as u64) * 1000
             + now.millisecond() as u64;
-        *lock(&self.0.clock) = Some((of_day + 86_400_000 - since % 86_400_000) % 86_400_000);
-    }
-
-    /// Local time of day (ms) at time_ms 0, for diag::format_time
-    pub fn clock(&self) -> Option<u64> {
-        *lock(&self.0.clock)
+        Some((of_day + 86_400_000 - since % 86_400_000) % 86_400_000)
     }
 
     /// ms since the hub started (LogLine::time_ms)
@@ -982,6 +1005,9 @@ mod tests {
         let d = filter_directives("info", Some(LogLevel::Debug));
         assert!(d.starts_with("info,bluecaster_core=debug,bt_host=debug,"), "{d}");
         assert!(!d.contains("tokio"));
+        // nusb's per-transfer lines only at trace
+        assert!(d.contains(",nusb=info") && !d.contains("nusb=debug"), "{d}");
+        assert!(filter_directives("info", Some(LogLevel::Trace)).contains(",nusb=trace"));
         // Every directive parses
         assert!(EnvFilter::try_new(filter_directives("warn", Some(LogLevel::Trace))).is_ok());
         assert_eq!(verbose_level(Some(LogLevel::Info)), None);

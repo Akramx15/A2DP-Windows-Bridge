@@ -16,6 +16,7 @@ use bt_host::HeadsetMic;
 use bt_host::media::clamp_media_payload_limit;
 use codec::{CodecKind, Quality};
 
+use crate::media_eq::MediaEq;
 use crate::stream::{Bitpools, SourceRequest, StreamRequest, VolumeSync};
 
 fn auto() -> String {
@@ -68,6 +69,19 @@ fn is_false(b: &bool) -> bool {
 fn is_zero(n: &u8) -> bool {
     *n == 0
 }
+fn is_zero_u32(n: &u32) -> bool {
+    *n == 0
+}
+fn crossfeed_is_default(c: &ipc::CrossfeedSetting) -> bool {
+    *c == ipc::CrossfeedSetting::default()
+}
+
+fn default_aid_volume() -> i8 {
+    crate::asha::DEFAULT_VOLUME
+}
+fn is_default_aid_volume(v: &i8) -> bool {
+    *v == crate::asha::DEFAULT_VOLUME
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -83,13 +97,20 @@ pub struct Profile {
     /// XX:XX:XX:XX:XX:XX
     pub device_address: String,
     pub device_name: String,
-    /// auto, ldac, aptxhd, aptxll, aptx, aptxad, sbcxq, sbc, aac, lhdcv5, opus, opus05, faststream
+    /// auto, ldac, aptxhd, aptxll, aptx, aptxad, sbcxq, sbc, aac, lhdcv5, opus, opus05, ssc, faststream
     #[serde(default = "auto")]
     pub codec: String,
     /// hq, sq, mq; mhq for LHDC V5 only; ll for aptX Adaptive only
     #[serde(default = "hq")]
     pub quality: String,
     pub abr: bool,
+    /// LHDC V5: low latency asked for (issue #543)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lhdcv5_low_latency: bool,
+    /// aptX Adaptive: source-timed asked for (the Bose QC Ultra drops a
+    /// host-timed stream)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aptxad_source_timed: bool,
     /// Legacy (v1, and v2 before issue #86's Codecs redesign): whether a
     /// codec the device does not offer falls back to another. Kept in the
     /// file but no longer used: a profile falls back to the first codec in
@@ -177,11 +198,55 @@ pub struct Profile {
     pub sbc_channel_mode: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub le_audio: bool,
-    /// LE Audio: GMAP low-latency presets with a gaming headset. On by
-    /// default (written only when off): other headsets get the media
-    /// configuration either way.
-    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    /// A hearing aid (ASHA, a proof of concept): an LE entry (`le_audio`)
+    /// that streams G.722 through the hearing aid session, not LE Audio
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub hearing_aid: bool,
+    /// A classic device: the saved hearing aid (its address) that plays
+    /// beside this device's A2DP stream, for the other ear; "": none
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub hearing_aid_beside: String,
+    /// With `hearing_aid_beside`: the hearing aid plays this many
+    /// milliseconds later (0 to 500)
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub hearing_aid_delay_ms: u32,
+    /// With `hearing_aid_beside`: the hearing aid's volume, -128 (muted) to
+    /// 0 (written only when it is not the default)
+    #[serde(default = "default_aid_volume", skip_serializing_if = "is_default_aid_volume")]
+    pub hearing_aid_volume: i8,
+    /// LE Audio: GMAP low-latency presets with a gaming headset (the LC3 LL
+    /// card); other headsets get the media configuration either way. Off by
+    /// default since issue #86 (LC3), written only when on: before, on was
+    /// the default and only off was written, so a profile without the key
+    /// that had LC3 LL now has LC3.
+    #[serde(default, skip_serializing_if = "is_false")]
     pub le_low_latency: bool,
+    /// LE Audio: these headphones' preset ("48_4_1"), set in the LC3
+    /// cards' Developer tab: tried first, the usual ones after it; empty:
+    /// Auto (written only when chosen). Taken by LC3 and LC3 LL.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_preset: String,
+    /// LE Audio: the headphones' preset while the microphone runs; empty:
+    /// they follow the microphone (Auto)
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_call_preset: String,
+    /// The Game context for `le_call_preset` next to `le_mic_preset`
+    /// (developer codecs only)
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub le_call_game: bool,
+    /// LE Audio: these headphones' microphone preset; empty: Auto
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_mic_preset: String,
+    /// LE Audio: left and right swapped (written only when on); a change
+    /// takes effect while it streams
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub le_swap_channels: bool,
+    /// LE Audio: what an earbud alone plays while the other one of its set
+    /// is gone: "auto" (its own side) | "left" | "right" | "mono" (""
+    /// = mono, written only when chosen); a change takes effect while it
+    /// streams
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub le_alone_channel: String,
     /// Headset mode: "off" | "on" | "auto" ([`HeadsetMic`]; written only
     /// when not off). The headphones' microphone is rendered to
     /// `mic_device_id`; classic devices play over the voice link meanwhile
@@ -201,6 +266,30 @@ pub struct Profile {
     /// unmuting (written only when muted)
     #[serde(default, skip_serializing_if = "is_false")]
     pub mic_muted: bool,
+    /// The microphone output's recording side ("CABLE Output") is Windows'
+    /// default input while the device is connected (on by default, written
+    /// only when off; default_input.rs)
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub mic_default_input: bool,
+    /// Classic devices: the call codec chosen with Auto-select off
+    /// ("cvsd", "msbc", "lc3_swb"; "" = none, written only when chosen):
+    /// the best the voice link may use ([`Profile::voice_codec_in_force`])
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub voice_codec: String,
+    /// LE Audio: the microphone's sampling rate older versions let choose
+    /// (Hz). Read from their profiles and no longer used: the microphone
+    /// preset sets the rate (`le_mic_preset`). A save writes 0.
+    #[serde(skip_serializing_if = "is_zero_u32")]
+    pub mic_rate: u32,
+    /// The microphone's gain, noise suppression and gate (written only when
+    /// not all off); a change applies to the running microphone in place
+    #[serde(default, skip_serializing_if = "ipc::MicProcessing::is_default")]
+    pub mic_processing: ipc::MicProcessing,
+    /// The call codecs' own microphone processing, by call codec card
+    /// ([`Profile::call_card`]), taken while that codec carries the
+    /// microphone; none: `mic_processing` (written only when set)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_mic_processing: BTreeMap<String, ipc::MicProcessing>,
     /// The settings of the other codecs, by codec key, as they were last
     /// chosen: choosing one of them again brings them back (the codec in
     /// use has its own in the fields above)
@@ -212,6 +301,18 @@ pub struct Profile {
     /// it the device offers. Empty: highest sound quality first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub codec_order: Vec<String>,
+    /// The playback EQ for this device (written only when on or with
+    /// points)
+    #[serde(skip_serializing_if = "MediaEq::is_default")]
+    pub media_eq: MediaEq,
+    /// The call codecs' own playback EQ while the microphone runs, by call
+    /// codec card; none: `media_eq` (written only when set)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub call_media_eq: BTreeMap<String, MediaEq>,
+    /// Crossfeed for this device (developer mode, issue #699; written only
+    /// when not the default)
+    #[serde(skip_serializing_if = "crossfeed_is_default")]
+    pub crossfeed: ipc::CrossfeedSetting,
     #[serde(flatten)]
     pub other: BTreeMap<String, serde_json::Value>,
 }
@@ -227,6 +328,8 @@ impl Default for Profile {
             codec: auto(),
             quality: hq(),
             abr: false,
+            lhdcv5_low_latency: false,
+            aptxad_source_timed: false,
             codec_fallback: true,
             codec_forced: false,
             unlisted_options: false,
@@ -254,13 +357,31 @@ impl Default for Profile {
             sbc_allocation: String::new(),
             sbc_channel_mode: String::new(),
             le_audio: false,
-            le_low_latency: true,
+            hearing_aid: false,
+            hearing_aid_beside: String::new(),
+            hearing_aid_delay_ms: 0,
+            hearing_aid_volume: crate::asha::DEFAULT_VOLUME,
+            le_low_latency: false,
+            le_preset: String::new(),
+            le_call_preset: String::new(),
+            le_call_game: false,
+            le_mic_preset: String::new(),
+            le_swap_channels: false,
+            le_alone_channel: String::new(),
             headset_mic: headset_off(),
             mic_device_id: String::new(),
             mic_device_name: String::new(),
             mic_muted: false,
+            mic_default_input: true,
+            voice_codec: String::new(),
+            mic_rate: 0,
+            mic_processing: ipc::MicProcessing::default(),
+            call_mic_processing: BTreeMap::new(),
             codec_settings: BTreeMap::new(),
             codec_order: Vec::new(),
+            media_eq: MediaEq::default(),
+            call_media_eq: BTreeMap::new(),
+            crossfeed: ipc::CrossfeedSetting::default(),
             other: BTreeMap::new(),
         }
     }
@@ -275,6 +396,12 @@ pub struct CodecValues {
     pub sample_rate: u32,
     pub bit_depth: u32,
     pub abr: bool,
+    /// LHDC V5: low latency asked for ([`Profile::lhdcv5_low_latency`])
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub lhdcv5_low_latency: bool,
+    /// aptX Adaptive: source-timed asked for ([`Profile::aptxad_source_timed`])
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub aptxad_source_timed: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub sbc_bitpool: u8,
     #[serde(skip_serializing_if = "is_zero")]
@@ -301,6 +428,8 @@ impl CodecValues {
     pub fn apply_to(&self, req: &mut StreamRequest) {
         req.quality = Quality::from_key(&self.quality);
         req.abr = self.abr;
+        req.lhdcv5_low_latency = self.lhdcv5_low_latency;
+        req.aptxad_source_timed = self.aptxad_source_timed;
         req.sbc_bitpool = self.sbc_bitpool;
         req.sbcxq_bitpool = self.sbcxq_bitpool;
         req.sbc_min_bitpool = self.sbc_min_bitpool;
@@ -328,6 +457,8 @@ impl Default for CodecValues {
             sample_rate: 0,
             bit_depth: 0,
             abr: false,
+            lhdcv5_low_latency: false,
+            aptxad_source_timed: false,
             sbc_bitpool: 0,
             sbcxq_bitpool: 0,
             sbc_min_bitpool: 0,
@@ -347,7 +478,40 @@ pub enum ProfileError {
     Address(String),
 }
 
+/// The Codecs screen's card of aptX Adaptive's low latency mode (issue #86):
+/// saved as codec "aptxad" with quality "ll", its settings kept apart from
+/// aptX Adaptive's under this key
+pub const APTXAD_LL_CARD: &str = "aptxadll";
+
+/// The card a codec and quality show on, the key of its settings in
+/// `codec_settings`: aptX Adaptive in Low Latency is [`APTXAD_LL_CARD`]
+pub fn card_key<'a>(codec: &'a str, quality: &str) -> &'a str {
+    if codec == "aptxad" && quality == "ll" { APTXAD_LL_CARD } else { codec }
+}
+
 impl Profile {
+    /// The card of the codec in use ([`card_key`])
+    pub fn card(&self) -> &str {
+        card_key(&self.codec, &self.quality)
+    }
+
+    /// Settings an earlier version kept for aptX Adaptive in Low Latency
+    /// (`codec_settings["aptxad"]` with quality "ll", before aptX Adaptive LL
+    /// had a card of its own) go to that card's key, unless it has its own
+    /// already (then they are dropped: they are not aptX Adaptive's).
+    /// Returns whether anything moved.
+    pub fn separate_card_settings(&mut self) -> bool {
+        let legacy = self.codec_settings.get("aptxad").is_some_and(|v| v.quality == "ll");
+        if !legacy {
+            return false;
+        }
+        let v = self.codec_settings.remove("aptxad").unwrap_or_default();
+        if self.card() != APTXAD_LL_CARD {
+            self.codec_settings.entry(APTXAD_LL_CARD.into()).or_insert(v);
+        }
+        true
+    }
+
     /// The settings of the codec in use
     pub fn codec_values(&self) -> CodecValues {
         CodecValues {
@@ -355,6 +519,8 @@ impl Profile {
             sample_rate: self.sample_rate,
             bit_depth: self.bit_depth,
             abr: self.abr,
+            lhdcv5_low_latency: self.lhdcv5_low_latency,
+            aptxad_source_timed: self.aptxad_source_timed,
             sbc_bitpool: self.sbc_bitpool,
             sbcxq_bitpool: self.sbcxq_bitpool,
             sbc_min_bitpool: self.sbc_min_bitpool,
@@ -369,10 +535,17 @@ impl Profile {
 
     /// Each codec's settings: the codec in use's, then the others' kept
     /// ones (what Auto-select streams with in developer mode,
-    /// `DevOverrides::auto_codec_settings`)
+    /// `DevOverrides::auto_codec_settings`). Auto picks aptX Adaptive, never
+    /// its LL card: aptX Adaptive's are its card's, also while LL is chosen.
     pub fn all_codec_values(&self) -> Vec<(CodecKind, CodecValues)> {
-        let current = CodecKind::from_key(&self.codec);
-        let kept = self.codec_settings.iter().filter_map(|(key, v)| Some((CodecKind::from_key(key)?, v.clone())));
+        // None for aptX Adaptive LL's card, which is no codec of Auto's
+        let current = CodecKind::from_key(self.card());
+        let kept = self
+            .codec_settings
+            .iter()
+            // An earlier version's aptX Adaptive in Low Latency is LL's
+            .filter(|(key, v)| card_key(key, &v.quality) == key.as_str())
+            .filter_map(|(key, v)| Some((CodecKind::from_key(key)?, v.clone())));
         current.map(|k| (k, self.codec_values())).into_iter().chain(kept.filter(|(k, _)| Some(*k) != current)).collect()
     }
 
@@ -392,6 +565,8 @@ impl Profile {
             sample_rate: d.sample_rate,
             bit_depth: d.bit_depth,
             abr: d.abr,
+            lhdcv5_low_latency: d.lhdcv5_low_latency,
+            aptxad_source_timed: d.aptxad_source_timed,
             sbc_bitpool: d.sbc_bitpool,
             sbcxq_bitpool: d.sbcxq_bitpool,
             sbc_min_bitpool: d.sbc_min_bitpool,
@@ -420,9 +595,11 @@ impl Profile {
                 name: self.audio_device_name.clone(),
                 auto_switch: self.auto_switch_device,
             },
-            "output" if !self.audio_device_id.is_empty() => {
-                SourceRequest::OutputDevice { id: self.audio_device_id.clone(), name: self.audio_device_name.clone() }
-            }
+            "output" if !self.audio_device_id.is_empty() => SourceRequest::OutputDevice {
+                id: self.audio_device_id.clone(),
+                name: self.audio_device_name.clone(),
+                auto_switch: self.auto_switch_device,
+            },
             "app" => SourceRequest::Application { exe: self.app_exe.clone() },
             // "loopback", "output" without a device (none chosen: the
             // default output), and v1's legacy "apo"
@@ -473,24 +650,110 @@ impl Profile {
         same == *new && self.bitpools() != new.bitpools()
     }
 
-    /// `new` is this profile with another headset mode, microphone output
-    /// or mute and nothing else changed
+    /// `new` is this profile with another headset mode, microphone output,
+    /// mute or microphone codec (call codec, LE Audio microphone rate) and
+    /// nothing else changed
     pub fn only_headset_mic_differs(&self, new: &Profile) -> bool {
         let same = Profile {
             headset_mic: new.headset_mic.clone(),
             mic_device_id: new.mic_device_id.clone(),
             mic_device_name: new.mic_device_name.clone(),
             mic_muted: new.mic_muted,
+            voice_codec: new.voice_codec.clone(),
+            mic_rate: new.mic_rate,
             ..self.clone()
         };
-        same == *new
-            && (&self.headset_mic, &self.mic_device_id, &self.mic_device_name, self.mic_muted)
-                != (&new.headset_mic, &new.mic_device_id, &new.mic_device_name, new.mic_muted)
+        // Only those fields left to differ, and they do
+        same == *new && *self != *new
+    }
+
+    /// `new` is this profile with another playback EQ and nothing else
+    /// changed: the stream goes on and takes it in place
+    pub fn only_media_eq_differs(&self, new: &Profile) -> bool {
+        self.media_eq != new.media_eq && Profile { media_eq: new.media_eq.clone(), ..self.clone() } == *new
+    }
+
+    /// `new` is this profile with other microphone processing and nothing
+    /// else changed: the running microphone takes it in place
+    pub fn only_mic_processing_differs(&self, new: &Profile) -> bool {
+        self.mic_processing != new.mic_processing
+            && Profile { mic_processing: new.mic_processing, ..self.clone() } == *new
+    }
+
+    /// `new` differs only in what a running stream takes in place: the
+    /// playback EQ, the microphone processing, the LE Audio channels, the
+    /// delay and volume of the hearing aid beside it
+    pub fn only_live_processing_differs(&self, new: &Profile) -> bool {
+        *self != *new
+            && Profile {
+                media_eq: new.media_eq.clone(),
+                crossfeed: new.crossfeed,
+                mic_processing: new.mic_processing,
+                call_media_eq: new.call_media_eq.clone(),
+                call_mic_processing: new.call_mic_processing.clone(),
+                le_swap_channels: new.le_swap_channels,
+                le_alone_channel: new.le_alone_channel.clone(),
+                hearing_aid_delay_ms: new.hearing_aid_delay_ms,
+                hearing_aid_volume: new.hearing_aid_volume,
+                ..self.clone()
+            } == *new
+    }
+
+    /// The call codec card a voice link uses: the classic link's codec
+    /// ("cvsd", "msbc", "lc3_swb"), LE Audio's card ("lc3", "lc3_ll")
+    pub fn call_card(&self, voice: &ipc::VoiceStatus) -> String {
+        if voice.link != "le" {
+            return voice.codec.clone();
+        }
+        let card = if self.le_low_latency { "lc3_ll" } else { "lc3" };
+        card.to_owned()
+    }
+
+    /// The playback EQ and the microphone's processing in force: the call
+    /// codec's own while `voice` runs and it has them, else the device's
+    pub fn call_sound(&self, voice: Option<&ipc::VoiceStatus>) -> (MediaEq, ipc::MicProcessing) {
+        let card = voice.map(|v| self.call_card(v));
+        let card = card.as_deref();
+        let eq = card.and_then(|c| self.call_media_eq.get(c)).unwrap_or(&self.media_eq).clone();
+        let mic = card.and_then(|c| self.call_mic_processing.get(c)).copied().unwrap_or(self.mic_processing);
+        (eq, mic)
+    }
+
+    #[cfg(test)]
+    fn clone_with_calls_of(&self, base: &Profile) -> Profile {
+        Profile {
+            call_mic_processing: self.call_mic_processing.clone(),
+            call_media_eq: self.call_media_eq.clone(),
+            ..base.clone()
+        }
+    }
+
+    /// LE Audio: the channel settings the stream plays with
+    pub fn le_channels(&self) -> pipeline::channels::Channels {
+        pipeline::channels::Channels {
+            swap: self.le_swap_channels,
+            alone: pipeline::channels::AloneChannel::from_key(&self.le_alone_channel),
+        }
+    }
+
+    /// `new` is this profile with "Set as Windows default input while
+    /// connected" turned and nothing else changed: the stream goes on (the
+    /// core's state follows it, default_input.rs)
+    pub fn only_default_input_differs(&self, new: &Profile) -> bool {
+        self.mic_default_input != new.mic_default_input
+            && Profile { mic_default_input: new.mic_default_input, ..self.clone() } == *new
     }
 
     /// The headset mode as saved, Off while the microphone is muted
     pub fn headset_mic_mode(&self) -> HeadsetMic {
         if self.mic_muted { HeadsetMic::Off } else { HeadsetMic::parse(&self.headset_mic) }
+    }
+
+    /// The call codec chosen, while Auto-select (`auto_select`) is off:
+    /// the best the voice link may use. None: Auto (also for an LE Audio
+    /// profile, or a name not known).
+    pub fn voice_codec_in_force(&self, auto_select: bool) -> Option<voice_link::VoiceCodec> {
+        if auto_select || self.le_audio { None } else { voice_link::VoiceCodec::from_name(&self.voice_codec) }
     }
 
     /// Why headset mode must not run with this profile's microphone output:
@@ -515,6 +778,23 @@ impl Profile {
     /// with error.le_audio_disabled while the setting is off); its codec,
     /// quality, rate and depth are not used (LC3 as the device and the
     /// preset decide).
+    /// What the stream does with hearing aids: the device is one, or (a
+    /// classic device) one plays beside it
+    pub fn asha_request(&self) -> Option<crate::stream::AshaRequest> {
+        if self.hearing_aid {
+            return Some(crate::stream::AshaRequest::Device);
+        }
+        if self.le_audio {
+            return None;
+        }
+        let aid = bt_host::parse_addr(&self.hearing_aid_beside)?;
+        Some(crate::stream::AshaRequest::Beside {
+            aid,
+            delay_ms: self.hearing_aid_delay_ms.min(crate::asha::MAX_DELAY_MS),
+            volume: self.hearing_aid_volume.min(0),
+        })
+    }
+
     pub fn to_request(&self, legacy_max_media_payload: u16) -> Result<StreamRequest, ProfileError> {
         let device = bt_host::parse_addr(&self.device_address)
             .ok_or_else(|| ProfileError::Address(self.device_address.clone()))?;
@@ -543,13 +823,13 @@ impl Profile {
             codec_fallback: true,
             codec_forced: self.codec_forced,
             unlisted_options: self.unlisted_options,
-            // The setting's, filled in by whoever starts the stream
-            experimental_codecs: true,
-            // Settings' developer_mode, filled in the same way
+            // Settings' developer_mode, filled in by whoever starts the stream
             developer_codecs: false,
             auto_order: self.order(),
             quality: Quality::from_key(&self.quality),
             abr: self.abr,
+            lhdcv5_low_latency: self.lhdcv5_low_latency,
+            aptxad_source_timed: self.aptxad_source_timed,
             sbc_bitpool: self.sbc_bitpool,
             sbcxq_bitpool: self.sbcxq_bitpool,
             sbc_min_bitpool: self.sbc_min_bitpool,
@@ -575,9 +855,14 @@ impl Profile {
             max_media_payload: clamp_media_payload_limit(
                 self.max_media_payload.unwrap_or(legacy_max_media_payload) as u32
             ),
-            le: self
-                .le_audio
-                .then(|| bt_host::LeRequest { low_latency: self.le_low_latency, ..bt_host::LeRequest::default() }),
+            le: (self.le_audio && !self.hearing_aid).then(|| bt_host::LeRequest {
+                low_latency: self.le_low_latency,
+                preferred_preset: (!self.le_preset.is_empty()).then(|| self.le_preset.clone()),
+                preferred_call_preset: (!self.le_call_preset.is_empty()).then(|| self.le_call_preset.clone()),
+                call_game: !self.le_call_preset.is_empty() && self.le_call_game,
+                preferred_mic_preset: (!self.le_mic_preset.is_empty()).then(|| self.le_mic_preset.clone()),
+                ..bt_host::LeRequest::default()
+            }),
             spatial: self
                 .spatial_engine
                 .then(|| PathBuf::from(self.spatial_engine_path.trim()))
@@ -588,10 +873,13 @@ impl Profile {
             // A profile asking for the high LDAC rate keeps it and the
             // pipeline resamples around the engine
             spatial_keep_rate: self.sample_rate == 96_000,
+            asha: self.asha_request(),
             // Whoever starts the stream decides (an output chosen, the
             // app's start_profile)
             headset_mic: HeadsetMic::Off,
             mic_output: None,
+            voice_codec: None,
+            mic_processing: self.mic_processing,
         })
     }
 }
@@ -652,7 +940,7 @@ pub fn make_names_unique(list: &mut [Profile]) -> usize {
 /// one, as the Codecs screen keeps them: the one `last_profile` names if it
 /// is of that device, else the first. A profile folded away gives its codec
 /// settings to the kept one's `codec_settings` when the kept one has none
-/// for that codec yet (an Auto profile has none of its own); its name,
+/// for that codec's card yet (an Auto profile has none of its own); its name,
 /// capture source, volume sync and packet size go (the Audio Devices screen
 /// already kept those the same for all of a device's profiles). Profiles
 /// without a valid address are left as they are. Returns the names of the
@@ -693,19 +981,20 @@ pub fn consolidate(list: &mut Vec<Profile>, last_profile: &str) -> Vec<String> {
             continue;
         }
         let into = &mut kept[at];
-        let gives =
-            !p.le_audio && p.codec != "auto" && p.codec != into.codec && !into.codec_settings.contains_key(&p.codec);
+        // By card: aptX Adaptive and its LL card keep their own
+        let card = p.card().to_string();
+        let gives = !p.le_audio && card != "auto" && card != into.card() && !into.codec_settings.contains_key(&card);
         tracing::info!(
             "profiles: \"{}\" folded into \"{}\" (same device){}",
             p.name,
             into.name,
-            if gives { format!(", its {} settings kept", p.codec) } else { String::new() }
+            if gives { format!(", its {card} settings kept") } else { String::new() }
         );
         if gives {
-            into.codec_settings.insert(p.codec.clone(), p.codec_values());
+            into.codec_settings.insert(card, p.codec_values());
         }
         for (c, v) in p.codec_settings {
-            if c != into.codec {
+            if c != into.card() {
                 into.codec_settings.entry(c).or_insert(v);
             }
         }
@@ -713,21 +1002,6 @@ pub fn consolidate(list: &mut Vec<Profile>, last_profile: &str) -> Vec<String> {
     }
     *list = kept;
     folded
-}
-
-/// The profiles that capture System Loopback capture this virtual device
-/// instead, and make it the Windows default output while connected. How many
-/// changed.
-pub fn use_virtual_device(list: &mut [Profile], id: &str, name: &str) -> usize {
-    let mut changed = 0;
-    for p in list.iter_mut().filter(|p| p.capture_mode == "loopback") {
-        p.capture_mode = "virtual".into();
-        p.audio_device_id = id.into();
-        p.audio_device_name = name.into();
-        p.auto_switch_device = true;
-        changed += 1;
-    }
-    changed
 }
 
 /// The path of 2.0.x's settings folder in `value`, rebased onto `config`:
@@ -779,22 +1053,414 @@ pub fn is_vb_cable(name: &str, is_virtual: bool) -> bool {
     is_virtual && name.to_lowercase().contains("cable") && !is_hifi_cable(name)
 }
 
-/// Once the Hi-Fi Cable is installed, the classic profiles whose
-/// microphone has no output, or one that loops into what they capture
-/// (VB-CABLE as both), play the microphone into it instead. A microphone
-/// output that works is left alone: apps record from it. How many changed.
-pub fn use_mic_cable(list: &mut [Profile], id: &str, name: &str, default_output_id: &str) -> usize {
-    let mut changed = 0;
-    for p in list.iter_mut().filter(|p| !p.le_audio) {
-        let looped = mic_output_conflicts(&p.source(), &p.mic_device_id, default_output_id).is_some();
-        if (!p.mic_device_id.is_empty() && !looped)
-            || mic_output_conflicts(&p.source(), id, default_output_id).is_some()
+/// One of VB-Audio's cables Windows has: its playback endpoint
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cable {
+    pub id: String,
+    pub name: String,
+}
+
+/// The cables BlueCaster sets up by itself (issue #86): the Hi-Fi Cable
+/// for the sound (less delay), VB-CABLE for the microphone
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Cables {
+    /// VB-CABLE's 2-channel cable, else its 16-channel one
+    pub vb: Option<Cable>,
+    pub hifi: Option<Cable>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CableKind {
+    Vb,
+    Hifi,
+}
+
+/// Which of [`Cables`] were there
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CableSet {
+    pub vb: bool,
+    pub hifi: bool,
+}
+
+impl CableSet {
+    fn has(&self, kind: CableKind) -> bool {
+        match kind {
+            CableKind::Vb => self.vb,
+            CableKind::Hifi => self.hifi,
+        }
+    }
+
+    /// The cable the sound was given when it went to one: the Hi-Fi Cable,
+    /// else VB-CABLE
+    fn sound(&self) -> Option<CableKind> {
+        [CableKind::Hifi, CableKind::Vb].into_iter().find(|&k| self.has(k))
+    }
+
+    /// The microphone's cable beside a source of kind `source`: VB-CABLE,
+    /// else the Hi-Fi Cable
+    fn mic(&self, source: Option<CableKind>) -> Option<CableKind> {
+        [CableKind::Vb, CableKind::Hifi].into_iter().find(|&k| self.has(k) && Some(k) != source)
+    }
+}
+
+impl Cables {
+    pub fn set(&self) -> CableSet {
+        CableSet { vb: self.vb.is_some(), hifi: self.hifi.is_some() }
+    }
+
+    fn get(&self, kind: CableKind) -> Option<&Cable> {
+        match kind {
+            CableKind::Vb => self.vb.as_ref(),
+            CableKind::Hifi => self.hifi.as_ref(),
+        }
+    }
+
+    /// Which cable the endpoint `id` named `name` is: by its id, else by
+    /// its name (a cable missing now, or installed again under another id).
+    /// The 16-channel cable and VB-Audio's other cables (A, B...) are none:
+    /// only chosen by hand.
+    fn kind(&self, id: &str, name: &str) -> Option<CableKind> {
+        if id.is_empty() {
+            return None;
+        }
+        let is = |c: &Option<Cable>| c.as_ref().is_some_and(|c| c.id == id);
+        let n = name.to_lowercase();
+        if is(&self.vb) {
+            Some(CableKind::Vb)
+        } else if is(&self.hifi) || is_hifi_cable(name) {
+            Some(CableKind::Hifi)
+        } else if n.contains("vb-audio virtual cable") && !n.contains("16ch") {
+            Some(CableKind::Vb)
+        } else {
+            None
+        }
+    }
+
+    /// An endpoint `id` that is one of these cables under the id it had
+    /// before (installed again): that cable's
+    fn follow(&self, id: &mut String, name: &mut String) {
+        if let Some(c) = self.kind(id, name).and_then(|k| self.get(k))
+            && c.id != *id
         {
+            *id = c.id.clone();
+            *name = c.name.clone();
+        }
+    }
+
+    /// The microphone's cable for a profile capturing `source`: VB-CABLE,
+    /// else the Hi-Fi Cable, not one the microphone would loop into
+    pub fn mic_for(&self, source: &SourceRequest, default_output_id: &str) -> Option<&Cable> {
+        [&self.vb, &self.hifi]
+            .into_iter()
+            .flatten()
+            .find(|c| mic_output_conflicts(source, &c.id, default_output_id).is_none())
+    }
+}
+
+/// The microphone plays into `cable`. Auto stays Auto for LE Audio too: its
+/// microphone opens only while an app records (issue #86).
+fn give_mic(p: &mut Profile, cable: &Cable) {
+    p.mic_device_id = cable.id.clone();
+    p.mic_device_name = cable.name.clone();
+}
+
+/// What a device gets with no cable where Windows has both (issue #86): the
+/// sound from a monitor's or TV's audio, the microphone into the sound card
+#[derive(Debug, Clone, Copy)]
+pub struct Bare<'a> {
+    pub sound: &'a Cable,
+    pub mic: &'a Cable,
+}
+
+/// The microphone plays into the sound card. On Auto it goes Off with it:
+/// Auto looks at what is recorded from the card's own inputs (its microphone
+/// jack), not at who listens to its output, so it would open for another
+/// microphone, or never.
+fn give_card_mic(p: &mut Profile, card: &Cable) {
+    if HeadsetMic::parse(&p.headset_mic) == HeadsetMic::Auto {
+        p.headset_mic = headset_off();
+    }
+    p.mic_device_id = card.id.clone();
+    p.mic_device_name = card.name.clone();
+}
+
+/// The profiles whose microphone is Auto or On without an output get the
+/// microphone's cable ([`Cables::mic_for`]; issue #86: "-" with the cables
+/// installed, when Windows had not listed them as the profile was made, and
+/// on LE Audio). No output is never the user's choice: the list cannot
+/// choose it. How many changed.
+pub fn fill_mic_outputs(list: &mut [Profile], cables: &Cables, default_output_id: &str) -> usize {
+    let mut changed = 0;
+    for p in
+        list.iter_mut().filter(|p| p.mic_device_id.is_empty() && HeadsetMic::parse(&p.headset_mic) != HeadsetMic::Off)
+    {
+        if let Some(c) = cables.mic_for(&p.source(), default_output_id).cloned() {
+            give_mic(p, &c);
+            changed += 1;
+        }
+    }
+    changed
+}
+
+/// The sound the rules give with the cables there
+#[derive(Clone, Copy)]
+enum Sound<'a> {
+    /// A real output, captured as an Output Device
+    Output(&'a Cable),
+    /// A cable, captured as a virtual device
+    Virtual(&'a Cable),
+}
+
+impl Sound<'_> {
+    /// Makes it the profile's source; false when it already was
+    fn give(self, p: &mut Profile) -> bool {
+        let (mode, c) = match self {
+            Sound::Output(c) => ("output", c),
+            Sound::Virtual(c) => ("virtual", c),
+        };
+        if p.capture_mode == mode && p.audio_device_id == c.id {
+            return false;
+        }
+        p.capture_mode = mode.into();
+        p.audio_device_id = c.id.clone();
+        p.audio_device_name = c.name.clone();
+        p.auto_switch_device = true;
+        true
+    }
+}
+
+impl Cables {
+    /// The sound as the first-run setup gives it (the UI's setupAudio; issue
+    /// #86), whatever Windows' default output is: the source is made the
+    /// default while its device is connected. Both cables: the Hi-Fi Cable.
+    /// One, the microphone's: `real_output`, or the cable itself where
+    /// there is none.
+    fn sound_for<'a>(&'a self, real_output: Option<&'a Cable>) -> Option<Sound<'a>> {
+        match (&self.vb, &self.hifi) {
+            (Some(_), Some(hifi)) => Some(Sound::Virtual(hifi)),
+            (None, None) => None,
+            (Some(c), None) | (None, Some(c)) => Some(real_output.map_or(Sound::Virtual(c), Sound::Output)),
+        }
+    }
+}
+
+impl Cables {
+    /// No cable is free for the microphone because the one there is the
+    /// sound (the source, or Windows' default output under System Loopback):
+    /// the sound moves as the rules give it with that cable alone
+    /// ([`Cables::sound_for`]), which the microphone can take then
+    fn make_room(&self, p: &mut Profile, default_output_id: &str, real_output: Option<&Cable>) {
+        let on_cable = match p.capture_mode.as_str() {
+            "loopback" => true,
+            "virtual" | "output" => self.kind(&p.audio_device_id, &p.audio_device_name).is_some(),
+            _ => false,
+        };
+        if on_cable
+            && self.set() != CableSet::default()
+            && self.mic_for(&p.source(), default_output_id).is_none()
+            && let Some(sound) = self.sound_for(real_output)
+        {
+            sound.give(p);
+        }
+    }
+}
+
+/// A profile on System Loopback whose microphone plays into the cable that
+/// is Windows' default output (issue #86: a cable's setup makes it the
+/// default; the microphone would play in the headphones) gets the sound the
+/// rules give instead ([`Cables::sound_for`]). How many changed.
+pub fn unloop_sounds(
+    list: &mut [Profile],
+    now: &Cables,
+    default_output_id: &str,
+    real_output: Option<&Cable>,
+) -> usize {
+    let mut changed = 0;
+    for p in list.iter_mut().filter(|p| {
+        p.capture_mode == "loopback"
+            && HeadsetMic::parse(&p.headset_mic) != HeadsetMic::Off
+            && p.mic_device_conflicts(default_output_id).is_some()
+    }) {
+        match now.sound_for(real_output) {
+            // The microphone's own cable is no way out
+            Some(Sound::Virtual(c)) if c.id == p.mic_device_id => {}
+            Some(sound) => changed += usize::from(sound.give(p)),
+            None => {}
+        }
+    }
+    changed
+}
+
+/// The names of the outputs the profiles capture and play the microphone
+/// into, as Windows has them now (`outputs`: every output; issue #86: a
+/// cable's output is listed under Windows' own name, "Speakers", before its
+/// setup names it, and the lists showed that one). How many changed.
+pub fn refresh_names(list: &mut [Profile], outputs: &[Cable]) -> usize {
+    let name = |id: &str| outputs.iter().find(|d| !id.is_empty() && d.id == id).map(|d| d.name.as_str());
+    let mut changed = 0;
+    for p in list.iter_mut() {
+        let before = changed;
+        if matches!(p.capture_mode.as_str(), "virtual" | "output")
+            && let Some(n) = name(&p.audio_device_id)
+            && p.audio_device_name != n
+        {
+            p.audio_device_name = n.into();
+            changed += 1;
+        }
+        if let Some(n) = name(&p.mic_device_id)
+            && p.mic_device_name != n
+        {
+            p.mic_device_name = n.into();
+            changed = before + 1;
+        }
+    }
+    changed
+}
+
+/// A source or a microphone on a cable that is gone (uninstalled; issue #86:
+/// the lists showed nothing chosen) is chosen again as the first-run setup
+/// would with what is left: the sound on the cable left where both were
+/// there ([`Cables::sound_for`]); the microphone on a cable left, the sound
+/// making room for it where that cable was the sound. With none
+/// left: `bare` where Windows has both, else System Loopback and no
+/// microphone, also for the real output given beside the one cable. Gone
+/// as well: another of VB-Audio's outputs chosen by hand (the 16-channel
+/// cable) that is not among `outputs`, all Windows has (none: not looked
+/// at). Other devices come back and stay. How many changed.
+pub fn drop_cables(
+    list: &mut [Profile],
+    now: &Cables,
+    default_output_id: &str,
+    real_output: Option<&Cable>,
+    bare: Option<Bare>,
+    outputs: &[Cable],
+    displays: &[Cable],
+) -> usize {
+    let given = |id: &str| real_output.is_some_and(|r| r.id == id) || displays.iter().any(|d| d.id == id);
+    let gone = |id: &str, name: &str| {
+        now.kind(id, name).is_some_and(|k| now.get(k).is_none())
+            || (!id.is_empty()
+                && !outputs.is_empty()
+                && name.to_lowercase().contains("vb-audio")
+                && !outputs.iter().any(|d| d.id == id))
+    };
+    let none_left = now.set() == CableSet::default();
+    let mut changed = 0;
+    for p in list.iter_mut() {
+        let captured = matches!(p.capture_mode.as_str(), "virtual" | "output");
+        let source_gone = captured && gone(&p.audio_device_id, &p.audio_device_name);
+        let mic_gone = gone(&p.mic_device_id, &p.mic_device_name);
+        let beside = mic_gone && none_left && p.capture_mode == "output" && given(&p.audio_device_id);
+        if !source_gone && !mic_gone {
             continue;
         }
-        p.mic_device_id = id.into();
-        p.mic_device_name = name.into();
+        if source_gone || beside {
+            match now.sound_for(real_output).filter(|_| source_gone).or(bare.map(|b| Sound::Output(b.sound))) {
+                Some(sound) => {
+                    sound.give(p);
+                }
+                None => {
+                    p.capture_mode = "loopback".into();
+                    p.audio_device_id.clear();
+                    p.audio_device_name.clear();
+                }
+            }
+        }
+        // Also one left that the new source loops into
+        if mic_gone || mic_output_conflicts(&p.source(), &p.mic_device_id, default_output_id).is_some() {
+            // The cable left is the sound (the Hi-Fi Cable, VB-CABLE gone)
+            now.make_room(p, default_output_id, real_output);
+            let card = bare
+                .map(|b| b.mic)
+                .filter(|c| none_left && mic_output_conflicts(&p.source(), &c.id, default_output_id).is_none());
+            match (now.mic_for(&p.source(), default_output_id).cloned(), card) {
+                (Some(c), _) => give_mic(p, &c),
+                (None, Some(c)) => give_card_mic(p, c),
+                (None, None) => {
+                    p.mic_device_id.clear();
+                    p.mic_device_name.clear();
+                }
+            }
+        }
         changed += 1;
+    }
+    changed
+}
+
+/// Sets the cables up again once one came, as the first-run setup would
+/// with them (issue #86: a cable installed later became the sound, with no
+/// microphone): both cables, the sound on the Hi-Fi Cable and the microphone
+/// on VB-CABLE; one, the microphone on it and the sound on a real output
+/// ([`Cables::sound_for`]; `real_output`: a monitor's or TV's audio, else
+/// another output that is no virtual device). Only what these rules gave
+/// with the cables
+/// there before (`was`) moves: such a source, System Loopback (every device
+/// starts there) with such a microphone, a microphone they gave, none, or
+/// one that loops into the source, and what `bare` gave while there was no
+/// cable (its microphone goes back to Auto on the cable). Anything else is
+/// the user's choice and stays. `displays`: the monitors' and TVs' audio,
+/// any of which the rules may have given (the one that was Windows' default
+/// output then). How many profiles changed.
+pub fn reassign_cables(
+    list: &mut [Profile],
+    was: CableSet,
+    now: &Cables,
+    default_output_id: &str,
+    real_output: Option<&Cable>,
+    bare: Option<Bare>,
+    displays: &[Cable],
+) -> usize {
+    let given = |id: &str| real_output.is_some_and(|r| r.id == id) || displays.iter().any(|d| d.id == id);
+    let mut changed = 0;
+    for p in list.iter_mut() {
+        let before = p.clone();
+        // A cable installed again under another id is the same cable
+        if matches!(p.capture_mode.as_str(), "virtual" | "output") {
+            now.follow(&mut p.audio_device_id, &mut p.audio_device_name);
+        }
+        now.follow(&mut p.mic_device_id, &mut p.mic_device_name);
+        let source_kind = match p.capture_mode.as_str() {
+            "virtual" | "output" => now.kind(&p.audio_device_id, &p.audio_device_name),
+            _ => None,
+        };
+        let loops = |p: &Profile| mic_output_conflicts(&p.source(), &p.mic_device_id, default_output_id).is_some();
+        let mic_kind = now.kind(&p.mic_device_id, &p.mic_device_name);
+        let card_mic = was == CableSet::default() && bare.is_some_and(|b| b.mic.id == p.mic_device_id);
+        let mic_auto = p.mic_device_id.is_empty()
+            || loops(p)
+            || card_mic
+            || (mic_kind.is_some() && mic_kind == was.mic(source_kind));
+        let no_mic = p.mic_device_id.is_empty() && HeadsetMic::parse(&p.headset_mic) != HeadsetMic::Off;
+        let sound_auto = match p.capture_mode.as_str() {
+            "loopback" => mic_auto,
+            // Also the first cable as an earlier version set it up: the
+            // sound on it, no microphone
+            "virtual" => {
+                source_kind.is_some() && (source_kind == was.sound() || (was == CableSet::default() && no_mic))
+            }
+            // The real output given beside the one cable
+            "output" => {
+                (was.vb != was.hifi && mic_kind.is_some() && mic_kind == was.mic(None) && given(&p.audio_device_id))
+                    || (card_mic && given(&p.audio_device_id))
+            }
+            _ => false,
+        };
+        if let Some(sound) = now.sound_for(real_output).filter(|_| sound_auto) {
+            sound.give(p);
+        }
+        // A microphone the new source loops into moves too
+        if (mic_auto || loops(p))
+            && let Some(c) = now.mic_for(&p.source(), default_output_id).cloned()
+            && p.mic_device_id != c.id
+        {
+            if card_mic && !p.le_audio && is_headset_off(&p.headset_mic) {
+                p.headset_mic = "auto".into();
+            }
+            give_mic(p, &c);
+        }
+        if *p != before {
+            changed += 1;
+        }
     }
     changed
 }
@@ -815,6 +1481,10 @@ pub fn load_counted(dir: &Path) -> (Vec<Profile>, usize) {
     match serde_json::from_str::<ProfilesFile>(&text) {
         Ok(mut f) => {
             let renamed = make_names_unique(&mut f.profiles);
+            let separated = f.profiles.iter_mut().map(Profile::separate_card_settings).filter(|m| *m).count();
+            if separated > 0 {
+                tracing::info!("profiles: {separated} profile(s) with aptX Adaptive LL settings of their own now");
+            }
             // A path still naming 2.0.x's folder is repaired, and kept
             let config = crate::paths::config_dir();
             let mut repaired = false;
@@ -853,18 +1523,40 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_system_loopback_takes_the_virtual_device() {
-        let mut list = vec![Profile::default(), Profile::default()];
-        list[1].capture_mode = "app".into();
-        list[0].auto_switch_device = false;
-        assert_eq!(use_virtual_device(&mut list, "{cable}", "CABLE Input"), 1);
-        assert_eq!(list[0].capture_mode, "virtual");
-        assert_eq!(list[0].audio_device_id, "{cable}");
-        assert_eq!(list[0].audio_device_name, "CABLE Input");
-        assert!(list[0].auto_switch_device);
-        assert_eq!(list[1].capture_mode, "app");
-        // A second time changes nothing
-        assert_eq!(use_virtual_device(&mut list, "{cable}", "CABLE Input"), 0);
+    fn a_call_codec_takes_its_own_eq_and_processing_while_the_microphone_runs() {
+        let device_mic = ipc::MicProcessing { enabled: true, gain_db: 3, suppression: 0, gate_db: -80 };
+        let cvsd_mic = ipc::MicProcessing { enabled: true, gain_db: 9, suppression: 80, gate_db: -50 };
+        let device_eq = MediaEq { enabled: true, bands: Vec::new() };
+        let lc3_eq = MediaEq { enabled: false, bands: Vec::new() };
+        let mut p = Profile { mic_processing: device_mic, media_eq: device_eq.clone(), ..Profile::default() };
+        p.call_mic_processing.insert("cvsd".into(), cvsd_mic);
+        p.call_media_eq.insert("lc3_ll".into(), lc3_eq.clone());
+        let voice = |codec: &str, link: &str| ipc::VoiceStatus {
+            codec: codec.into(),
+            link: link.into(),
+            rate: 16000,
+            mic_device_id: String::new(),
+            frame_us: 0,
+        };
+        // No microphone: the device's
+        assert_eq!(p.call_sound(None), (device_eq.clone(), device_mic));
+        // CVSD has its own processing, the device's EQ
+        assert_eq!(p.call_sound(Some(&voice("cvsd", "hfp"))), (device_eq.clone(), cvsd_mic));
+        // mSBC has nothing of its own
+        assert_eq!(p.call_sound(Some(&voice("msbc", "hfp"))), (device_eq.clone(), device_mic));
+        // LE Audio: by the card in force, not the link's codec name
+        assert_eq!(p.call_sound(Some(&voice("lc3", "le"))), (device_eq.clone(), device_mic));
+        p.le_low_latency = true;
+        assert_eq!(p.call_card(&voice("lc3", "le")), "lc3_ll");
+        assert_eq!(p.call_sound(Some(&voice("lc3", "le"))), (lc3_eq, device_mic));
+        // A preset of its own keeps the card's sound
+        p.le_preset = "48_2_1".into();
+        assert_eq!(p.call_card(&voice("lc3", "le")), "lc3_ll");
+        // Changed alone, they are taken in place; written only when set
+        let before = Profile::default();
+        assert!(before.only_live_processing_differs(&p.clone_with_calls_of(&before)));
+        let json = serde_json::to_value(&before).unwrap();
+        assert!(json.get("call_mic_processing").is_none() && json.get("call_media_eq").is_none());
     }
 
     #[test]
@@ -878,33 +1570,348 @@ mod tests {
     }
 
     #[test]
-    fn the_hifi_cable_takes_only_microphones_without_a_working_output() {
-        let virt = |mic: &str| Profile {
-            capture_mode: "virtual".into(),
-            audio_device_id: "{cable}".into(),
-            mic_device_id: mic.into(),
-            ..Profile::default()
+    fn mic_processing_changes_alone_and_is_written_only_when_set() {
+        let p = Profile { name: "WH".into(), device_address: "00:11:22:33:44:55".into(), ..Profile::default() };
+        assert!(serde_json::to_value(&p).unwrap().get("mic_processing").is_none());
+        let on = Profile {
+            mic_processing: ipc::MicProcessing { enabled: true, gain_db: 6, suppression: 100, ..Default::default() },
+            ..p.clone()
         };
+        assert!(p.only_mic_processing_differs(&on));
+        assert!(!p.only_mic_processing_differs(&p));
+        assert!(!p.only_mic_processing_differs(&Profile { codec: "sbc".into(), ..on.clone() }));
+        assert!(!p.only_headset_mic_differs(&on));
+        let v = serde_json::to_value(&on).unwrap();
+        assert_eq!(v["mic_processing"]["gain_db"], 6);
+        let back: Profile = serde_json::from_value(v).unwrap();
+        assert_eq!(back.mic_processing, on.mic_processing);
+        assert_eq!(on.to_request(679).unwrap().mic_processing, on.mic_processing);
+    }
+
+    const VB: &str = "CABLE Input (VB-Audio Virtual Cable)";
+    const HIFI: &str = "Hi-Fi Cable Input (VB-Audio Hi-Fi Cable)";
+
+    fn cables(vb: bool, hifi: bool) -> Cables {
+        let cable = |id: &str, name: &str| Cable { id: id.into(), name: name.into() };
+        Cables { vb: vb.then(|| cable("{vb}", VB)), hifi: hifi.then(|| cable("{hifi}", HIFI)) }
+    }
+
+    /// A profile capturing `source` (an endpoint id, "" for System
+    /// Loopback) with its microphone on `mic` ("" for none), on Auto
+    fn cabled(source: &str, mic: &str) -> Profile {
+        let name = |id: &str| match id {
+            "{vb}" => VB,
+            "{hifi}" => HIFI,
+            _ => "Voicemeeter Input (VB-Audio Voicemeeter VAIO)",
+        };
+        let mut p = Profile { headset_mic: "auto".into(), ..Profile::default() };
+        if !source.is_empty() {
+            p.capture_mode = "virtual".into();
+            p.audio_device_id = source.into();
+            p.audio_device_name = name(source).into();
+        }
+        if !mic.is_empty() {
+            p.mic_device_id = mic.into();
+            p.mic_device_name = name(mic).into();
+        }
+        p
+    }
+
+    /// (source, microphone) of each profile: "" for System Loopback / none
+    fn setup(list: &[Profile]) -> Vec<(&str, &str)> {
+        list.iter()
+            .map(|p| {
+                let source = if p.capture_mode == "loopback" { "" } else { p.audio_device_id.as_str() };
+                (source, p.mic_device_id.as_str())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn vb_cable_after_the_hifi_cable_takes_the_microphone_not_the_sound() {
+        // issue #86: devices set up with the Hi-Fi Cable alone, VB-CABLE
+        // installed later (and made the Windows default output by its setup)
+        let was = CableSet { vb: false, hifi: true };
         let mut list = vec![
-            virt(""),                               // no microphone output: takes it
-            virt("{cable}"),                        // loops into the source: takes it
-            virt("{voicemeeter}"),                  // works: left alone
-            Profile { le_audio: true, ..virt("") }, // LE Audio: left alone
-            // Captures the Hi-Fi Cable itself: it cannot be its microphone too
-            Profile { audio_device_id: "{hifi}".into(), ..virt("") },
+            cabled("{hifi}", ""),              // the setup's: no microphone
+            cabled("", "{hifi}"),              // Windows default, Hi-Fi Cable microphone
+            cabled("{voicemeeter}", ""),       // a source chosen by hand stays
+            cabled("{hifi}", "{voicemeeter}"), // a microphone chosen by hand stays
         ];
-        assert_eq!(use_mic_cable(&mut list, "{hifi}", "Hi-Fi Cable Input", ""), 2);
-        assert_eq!(list[0].mic_device_id, "{hifi}");
-        assert_eq!(list[0].mic_device_name, "Hi-Fi Cable Input");
-        assert_eq!(list[1].mic_device_id, "{hifi}");
-        assert_eq!(list[2].mic_device_id, "{voicemeeter}");
-        assert_eq!(list[3].mic_device_id, "");
-        assert_eq!(list[4].mic_device_id, "");
-        // System Loopback with the cable as the default output loops too
-        let mut lb = vec![Profile { mic_device_id: "{cable}".into(), ..Profile::default() }];
-        assert_eq!(use_mic_cable(&mut lb, "{hifi}", "Hi-Fi Cable Input", "{cable}"), 1);
+        assert_eq!(reassign_cables(&mut list, was, &cables(true, true), "{vb}", None, None, &[]), 3);
+        assert_eq!(
+            setup(&list),
+            [("{hifi}", "{vb}"), ("{hifi}", "{vb}"), ("{voicemeeter}", "{vb}"), ("{hifi}", "{voicemeeter}")]
+        );
+        assert_eq!((list[1].audio_device_name.as_str(), list[1].mic_device_name.as_str()), (HIFI, VB));
+        assert!(list[1].auto_switch_device);
         // A second time changes nothing
-        assert_eq!(use_mic_cable(&mut list, "{hifi}", "Hi-Fi Cable Input", ""), 0);
+        assert_eq!(
+            reassign_cables(&mut list, cables(true, true).set(), &cables(true, true), "{vb}", None, None, &[]),
+            0
+        );
+    }
+
+    #[test]
+    fn the_hifi_cable_after_vb_cable_takes_the_sound_and_vb_cable_the_microphone() {
+        // The other order: the sound on VB-CABLE while it was alone
+        let was = CableSet { vb: true, hifi: false };
+        let mut list = vec![
+            cabled("{vb}", ""), // what VB-CABLE alone gave
+            cabled("", "{vb}"), // Windows default with VB-CABLE's microphone
+            cabled("", ""),     // nothing yet
+            // Windows default with a microphone chosen by hand: the user's
+            cabled("", "{voicemeeter}"),
+            Profile { capture_mode: "app".into(), ..cabled("", "{vb}") },
+        ];
+        assert_eq!(reassign_cables(&mut list, was, &cables(true, true), "", None, None, &[]), 3);
+        assert_eq!(
+            setup(&list),
+            [("{hifi}", "{vb}"), ("{hifi}", "{vb}"), ("{hifi}", "{vb}"), ("", "{voicemeeter}"), ("", "{vb}")]
+        );
+        assert_eq!(list[4].capture_mode, "app");
+    }
+
+    #[test]
+    fn a_source_chosen_by_hand_keeps_its_cable() {
+        // VB-CABLE as the source while the Hi-Fi Cable was there: not what
+        // the rules give, so the user's; the microphone moves off it
+        let was = CableSet { vb: false, hifi: true };
+        let mut list = vec![cabled("{vb}", "{hifi}"), cabled("{vb}", "")];
+        reassign_cables(&mut list, was, &cables(true, true), "", None, None, &[]);
+        assert_eq!(setup(&list), [("{vb}", "{hifi}"), ("{vb}", "{hifi}")]);
+    }
+
+    #[test]
+    fn one_cable_alone_takes_the_microphone() {
+        // issue #86: set up with a monitor's HDMI alone, VB-CABLE installed
+        // later became the sound, with no microphone
+        let real = hdmi();
+        let fresh = || vec![cabled("", ""), Profile { capture_mode: "app".into(), ..cabled("", "") }];
+        // The real output is the sound, whichever is Windows' default
+        for default in ["{hdmi}", "{vb}"] {
+            let mut list = fresh();
+            assert_eq!(
+                reassign_cables(&mut list, CableSet::default(), &cables(true, false), default, Some(&real), None, &[]),
+                2
+            );
+            assert_eq!(setup(&list), [("{hdmi}", "{vb}"), ("", "{vb}")]);
+        }
+        let mut list = fresh();
+        reassign_cables(&mut list, CableSet::default(), &cables(true, false), "{vb}", Some(&real), None, &[]);
+        assert_eq!((list[0].capture_mode.as_str(), list[0].auto_switch_device), ("output", true));
+        assert_eq!(list[0].audio_device_name, real.name);
+        // A second time changes nothing
+        assert_eq!(
+            reassign_cables(&mut list, cables(true, false).set(), &cables(true, false), "{vb}", Some(&real), None, &[]),
+            0
+        );
+        // No real output: the cable is the sound, without a microphone
+        let mut list = vec![cabled("", "")];
+        reassign_cables(&mut list, CableSet::default(), &cables(false, true), "{hifi}", None, None, &[]);
+        assert_eq!(setup(&list), [("{hifi}", "")]);
+        assert_eq!(list[0].capture_mode, "virtual");
+    }
+
+    fn hdmi() -> Cable {
+        Cable { id: "{hdmi}".into(), name: "LG TV (NVIDIA High Definition Audio)".into() }
+    }
+
+    #[test]
+    fn windows_default_with_the_microphone_on_the_default_cable_moves_to_a_real_output() {
+        // issue #86: Windows default (CABLE Input) with CABLE Output as the
+        // microphone, long after the cable came
+        let off = Profile { headset_mic: "off".into(), ..cabled("", "{vb}") };
+        let mut list = vec![cabled("", "{vb}"), off, cabled("", "{voicemeeter}"), cabled("{hifi}", "{vb}")];
+        assert_eq!(unloop_sounds(&mut list, &cables(true, false), "{vb}", Some(&hdmi())), 1);
+        assert_eq!(setup(&list), [("{hdmi}", "{vb}"), ("", "{vb}"), ("", "{voicemeeter}"), ("{hifi}", "{vb}")]);
+        assert_eq!((list[0].capture_mode.as_str(), list[0].auto_switch_device), ("output", true));
+        // Another default output: nothing loops
+        let mut list = vec![cabled("", "{vb}")];
+        assert_eq!(unloop_sounds(&mut list, &cables(true, false), "{hdmi}", Some(&hdmi())), 0);
+        // Both cables: the Hi-Fi Cable
+        assert_eq!(unloop_sounds(&mut list, &cables(true, true), "{vb}", Some(&hdmi())), 1);
+        assert_eq!(setup(&list), [("{hifi}", "{vb}")]);
+        // No other output: it stays, the UI warns
+        let mut list = vec![cabled("", "{vb}")];
+        assert_eq!(unloop_sounds(&mut list, &cables(true, false), "{vb}", None), 0);
+    }
+
+    #[test]
+    fn a_cable_that_is_gone_is_chosen_again() {
+        // issue #86: the Hi-Fi Cable uninstalled left the lists empty
+        let output = |id: &str, mic: &str| Profile {
+            capture_mode: "output".into(),
+            audio_device_id: id.into(),
+            ..cabled("", mic)
+        };
+        let fresh = || {
+            vec![
+                cabled("{hifi}", "{vb}"),          // both cables, as set up
+                cabled("{vb}", "{hifi}"),          // the other way, by hand
+                cabled("{voicemeeter}", "{hifi}"), // a source chosen by hand stays
+                output("{hdmi}", "{vb}"),          // nothing of it gone
+            ]
+        };
+        let mut list = fresh();
+        assert_eq!(drop_cables(&mut list, &cables(true, false), "{spk}", Some(&hdmi()), None, &[], &[]), 3);
+        assert_eq!(
+            setup(&list),
+            [("{hdmi}", "{vb}"), ("{hdmi}", "{vb}"), ("{voicemeeter}", "{vb}"), ("{hdmi}", "{vb}")]
+        );
+        assert_eq!(
+            (list[0].capture_mode.as_str(), list[0].audio_device_name.as_str()),
+            ("output", hdmi().name.as_str())
+        );
+        // A second time changes nothing
+        assert_eq!(drop_cables(&mut list, &cables(true, false), "{spk}", Some(&hdmi()), None, &[], &[]), 0);
+        // VB-CABLE gone, the Hi-Fi Cable the source: the sound moves to the
+        // real output, the microphone to the Hi-Fi Cable; without a real
+        // output the cable stays the sound, with no microphone
+        let mut list = vec![cabled("{hifi}", "{vb}"), cabled("", "{vb}")];
+        assert_eq!(drop_cables(&mut list, &cables(false, true), "{hifi}", Some(&hdmi()), None, &[], &[]), 2);
+        assert_eq!(setup(&list), [("{hdmi}", "{hifi}"), ("{hdmi}", "{hifi}")]);
+        let mut list = vec![cabled("{hifi}", "{vb}")];
+        assert_eq!(drop_cables(&mut list, &cables(false, true), "{hifi}", None, None, &[], &[]), 1);
+        assert_eq!(setup(&list), [("{hifi}", "")]);
+        // The last cable: Windows default, no microphone; also the real
+        // output given beside it
+        let mut list = vec![output("{hdmi}", "{vb}"), cabled("{vb}", ""), output("{spk}", "{vb}")];
+        assert_eq!(drop_cables(&mut list, &Cables::default(), "{spk}", Some(&hdmi()), None, &[], &[]), 3);
+        assert_eq!(setup(&list), [("", ""), ("", ""), ("{spk}", "")]);
+        assert!(list[0].audio_device_id.is_empty());
+        // Both there: nothing
+        let mut list = fresh();
+        assert_eq!(drop_cables(&mut list, &cables(true, true), "{spk}", Some(&hdmi()), None, &[], &[]), 0);
+    }
+
+    #[test]
+    fn a_vb_audio_output_chosen_by_hand_that_is_gone_is_chosen_again() {
+        // issue #86: the 16-channel cable as the microphone, VB-CABLE
+        // installed again under other ids: "(not connected)"
+        let c16 = "CABLE In 16ch (VB-Audio Virtual Cable)";
+        let mut list = vec![cabled("{hifi}", "{c16}"), cabled("{hifi}", "{voicemeeter}"), cabled("{c16}", "{vb}")];
+        list[0].mic_device_name = c16.into();
+        list[2].audio_device_name = c16.into();
+        let now = cables(true, true);
+        let outputs = [
+            now.vb.clone().unwrap(),
+            now.hifi.clone().unwrap(),
+            Cable { id: "{c16b}".into(), name: c16.into() },
+            Cable { id: "{voicemeeter}".into(), name: "Voicemeeter Input (VB-Audio Voicemeeter VAIO)".into() },
+        ];
+        assert_eq!(drop_cables(&mut list, &now, "", None, None, &outputs, &[]), 2);
+        assert_eq!(setup(&list), [("{hifi}", "{vb}"), ("{hifi}", "{voicemeeter}"), ("{hifi}", "{vb}")]);
+        assert_eq!(list[0].mic_device_name, VB);
+    }
+
+    #[test]
+    fn names_follow_windows() {
+        // The Hi-Fi Cable's output as Windows lists it at first
+        let mut list = vec![cabled("{hifi}", "{vb}"), cabled("", "{vb}"), cabled("{gone}", "")];
+        list[0].audio_device_name = "Speakers (VB-Audio Hi-Fi Cable)".into();
+        list[1].audio_device_name = "kept".into();
+        let outputs = [cables(true, true).hifi.unwrap(), cables(true, true).vb.unwrap()];
+        assert_eq!(refresh_names(&mut list, &outputs), 1);
+        assert_eq!(list[0].audio_device_name, HIFI);
+        // Not a source that is no device, nor one Windows does not list
+        assert_eq!(list[1].audio_device_name, "kept");
+        assert_eq!(refresh_names(&mut list, &outputs), 0);
+    }
+
+    #[test]
+    fn the_last_cable_gone_leaves_a_display_and_the_sound_card() {
+        let card = Cable { id: "{spk}".into(), name: "Speakers (Realtek(R) Audio)".into() };
+        let tv = hdmi();
+        let bare = Some(Bare { sound: &tv, mic: &card });
+        let on = Profile { headset_mic: "on".into(), ..cabled("{vb}", "") };
+        let mut list = vec![cabled("{vb}", ""), cabled("", "{vb}"), cabled("{voicemeeter}", "{vb}"), on];
+        // The sound card is Windows' default output: Windows default would
+        // capture the microphone played into it
+        assert_eq!(drop_cables(&mut list, &Cables::default(), "{spk}", Some(&tv), bare, &[], &[]), 4);
+        assert_eq!(setup(&list), [("{hdmi}", ""), ("", ""), ("{voicemeeter}", "{spk}"), ("{hdmi}", "")]);
+        // A microphone it gives is Off, unless it was On
+        assert_eq!((list[2].headset_mic.as_str(), list[3].headset_mic.as_str()), ("off", "on"));
+        let mut list = vec![
+            Profile { capture_mode: "output".into(), audio_device_id: "{hdmi}".into(), ..cabled("", "{vb}") },
+            Profile { headset_mic: "on".into(), ..cabled("{voicemeeter}", "{vb}") },
+        ];
+        assert_eq!(drop_cables(&mut list, &Cables::default(), "{hdmi}", Some(&tv), bare, &[], &[]), 2);
+        assert_eq!(setup(&list), [("{hdmi}", "{spk}"), ("{voicemeeter}", "{spk}")]);
+        assert_eq!((list[0].headset_mic.as_str(), list[1].headset_mic.as_str()), ("off", "on"));
+        // A cable again: what it gave moves to the cable, on Auto; On stays
+        assert_eq!(reassign_cables(&mut list, CableSet::default(), &cables(true, false), "", Some(&tv), bare, &[]), 2);
+        assert_eq!(setup(&list), [("{hdmi}", "{vb}"), ("{voicemeeter}", "{vb}")]);
+        assert_eq!((list[0].headset_mic.as_str(), list[1].headset_mic.as_str()), ("auto", "on"));
+    }
+
+    #[test]
+    fn the_first_cable_as_an_earlier_version_set_it_up_is_set_up_again() {
+        // The sound on the cable and no microphone; the cable removed and
+        // installed again. A microphone turned Off: the user's, it stays
+        let mut list = vec![cabled("{vb}", ""), Profile { headset_mic: "off".into(), ..cabled("{vb}", "") }];
+        assert_eq!(
+            reassign_cables(&mut list, CableSet::default(), &cables(true, false), "{vb}", Some(&hdmi()), None, &[]),
+            1
+        );
+        assert_eq!(setup(&list), [("{hdmi}", "{vb}"), ("{vb}", "")]);
+    }
+
+    #[test]
+    fn the_second_cable_takes_the_sound_from_the_real_output_the_rules_gave() {
+        let output =
+            |id: &str| Profile { capture_mode: "output".into(), audio_device_id: id.into(), ..cabled("", "{vb}") };
+        // Another output than the rules give: chosen by hand, it stays
+        let mut list = vec![output("{hdmi}"), output("{speakers}")];
+        let was = CableSet { vb: true, hifi: false };
+        assert_eq!(reassign_cables(&mut list, was, &cables(true, true), "", Some(&hdmi()), None, &[]), 1);
+        assert_eq!(setup(&list), [("{hifi}", "{vb}"), ("{speakers}", "{vb}")]);
+        assert_eq!(list[0].capture_mode, "virtual");
+    }
+
+    #[test]
+    fn a_cable_installed_again_under_another_id_is_followed() {
+        let now = Cables { vb: Some(Cable { id: "{vb2}".into(), name: VB.into() }), ..cables(false, true) };
+        let mut list = vec![cabled("{hifi}", "{vb}")];
+        assert_eq!(reassign_cables(&mut list, CableSet { vb: false, hifi: true }, &now, "", None, None, &[]), 1);
+        assert_eq!(setup(&list), [("{hifi}", "{vb2}")]);
+    }
+
+    #[test]
+    fn a_microphone_on_without_an_output_gets_a_cable() {
+        // issue #86: "-" with the cables installed
+        let mut list = vec![
+            cabled("{hifi}", ""),
+            cabled("", ""),
+            Profile { headset_mic: "off".into(), ..cabled("", "") }, // Off: stays
+            cabled("", "{voicemeeter}"),                             // has one: stays
+            cabled("{vb}", ""),                                      // VB-CABLE is the source
+        ];
+        assert_eq!(fill_mic_outputs(&mut list, &cables(true, true), ""), 3);
+        assert_eq!(
+            setup(&list),
+            [("{hifi}", "{vb}"), ("", "{vb}"), ("", ""), ("", "{voicemeeter}"), ("{vb}", "{hifi}")]
+        );
+        assert_eq!(list[0].headset_mic, "auto");
+        // VB-CABLE as the Windows default output: Windows default takes the
+        // Hi-Fi Cable
+        let mut lb = vec![cabled("", "")];
+        fill_mic_outputs(&mut lb, &cables(true, true), "{vb}");
+        assert_eq!(setup(&lb), [("", "{hifi}")]);
+        // No cable it can use: none
+        let mut only = vec![cabled("{vb}", "")];
+        assert_eq!(fill_mic_outputs(&mut only, &cables(true, false), ""), 0);
+    }
+
+    #[test]
+    fn an_le_audio_microphone_gets_a_cable_and_keeps_its_mode() {
+        // As for classic devices: Auto opens the microphone only while an
+        // app records, so it stays Auto; On stays On
+        let le = |mode: &str| Profile { le_audio: true, headset_mic: mode.into(), ..cabled("{hifi}", "") };
+        let mut list = vec![le("auto"), le("on")];
+        assert_eq!(fill_mic_outputs(&mut list, &cables(true, true), ""), 2);
+        assert_eq!(setup(&list), [("{hifi}", "{vb}"), ("{hifi}", "{vb}")]);
+        assert_eq!((list[0].headset_mic.as_str(), list[1].headset_mic.as_str()), ("auto", "on"));
     }
 
     #[test]
@@ -917,14 +1924,68 @@ mod tests {
         };
         assert_eq!(
             p.source(),
-            SourceRequest::OutputDevice { id: "{0.0.0.00000000}.{speakers}".into(), name: "Speakers".into() }
+            SourceRequest::OutputDevice {
+                id: "{0.0.0.00000000}.{speakers}".into(),
+                name: "Speakers".into(),
+                auto_switch: true
+            }
         );
+        // The default output switch as saved (issue #86)
+        let kept = Profile { auto_switch_device: false, ..p.clone() };
+        assert_eq!(kept.source().default_switch(), None);
         // None chosen: the default output
         let none = Profile { audio_device_id: String::new(), ..p.clone() };
         assert_eq!(none.source(), SourceRequest::SystemLoopback);
         // Kept as saved
         let back: Profile = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn a_hearing_aid_has_its_own_session_and_one_can_play_beside_a_classic_device() {
+        use crate::stream::AshaRequest;
+        let aid = Profile {
+            device_address: "00:A2:D0:00:00:22".into(),
+            le_audio: true,
+            hearing_aid: true,
+            ..Profile::default()
+        };
+        let r = aid.to_request(1023).unwrap();
+        assert_eq!((r.asha, r.le.is_some()), (Some(AshaRequest::Device), false));
+        // The delay within what the core takes
+        let classic = Profile {
+            device_address: "00:A2:D0:00:00:02".into(),
+            hearing_aid_beside: "00:a2:d0:00:00:23".into(),
+            hearing_aid_delay_ms: 9000,
+            ..Profile::default()
+        };
+        assert_eq!(
+            classic.to_request(1023).unwrap().asha,
+            Some(AshaRequest::Beside { aid: [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x23], delay_ms: 500, volume: -20 })
+        );
+        // None beside an LE Audio device, none for what is no address
+        let le = Profile { le_audio: true, ..classic.clone() };
+        assert_eq!(le.to_request(1023).unwrap().asha, None);
+        assert!(le.to_request(1023).unwrap().le.is_some());
+        let none = Profile { hearing_aid_beside: "none".into(), ..classic.clone() };
+        assert_eq!(none.to_request(1023).unwrap().asha, None);
+        // Its volume, never above the loudest; another volume or delay is
+        // taken while the stream plays, another hearing aid is not
+        let quiet = Profile { hearing_aid_volume: -64, ..classic.clone() };
+        assert!(matches!(quiet.to_request(1023).unwrap().asha, Some(AshaRequest::Beside { volume: -64, .. })));
+        let loud = Profile { hearing_aid_volume: 5, ..classic.clone() };
+        assert!(matches!(loud.to_request(1023).unwrap().asha, Some(AshaRequest::Beside { volume: 0, .. })));
+        assert!(classic.only_live_processing_differs(&quiet));
+        assert!(classic.only_live_processing_differs(&Profile { hearing_aid_delay_ms: 40, ..classic.clone() }));
+        assert!(
+            !classic.only_live_processing_differs(&Profile { hearing_aid_beside: String::new(), ..classic.clone() })
+        );
+        assert!(serde_json::to_string(&quiet).unwrap().contains("\"hearing_aid_volume\":-64"));
+        // Written only when set
+        let text = serde_json::to_string(&Profile { device_address: "00:A2:D0:00:00:02".into(), ..Profile::default() })
+            .unwrap();
+        assert!(!text.contains("hearing_aid"), "{text}");
+        assert!(serde_json::to_string(&classic).unwrap().contains("\"hearing_aid_delay_ms\":9000"));
     }
 
     #[test]
@@ -1000,6 +2061,118 @@ mod tests {
         // Written only when set
         let text = serde_json::to_string(&Profile::default()).unwrap();
         assert!(!text.contains("codec_forced") && !text.contains("unlisted_options"));
+    }
+
+    #[test]
+    fn aptx_adaptive_ll_is_a_card_of_its_own() {
+        let ad = CodecValues { sample_rate: 96000, abr: true, ..CodecValues::default() };
+        let ll = CodecValues { quality: "ll".into(), unlisted_options: true, ..CodecValues::default() };
+        let p = Profile {
+            device_address: "AA:BB:CC:DD:EE:FF".into(),
+            codec: "aptxad".into(),
+            quality: "ll".into(),
+            sample_rate: 48000,
+            codec_settings: BTreeMap::from([("aptxad".to_string(), ad.clone())]),
+            ..Profile::default()
+        };
+        assert_eq!(p.card(), APTXAD_LL_CARD);
+        assert_eq!(card_key("aptxad", "hq"), "aptxad");
+        assert_eq!(card_key("ldac", "ll"), "ldac");
+        // The LL card chosen streams LL
+        let r = p.to_request(1023).unwrap();
+        assert_eq!(
+            (r.codec, r.quality, r.sample_rate),
+            (Some(CodecKind::AptxAdaptive), Quality::LowLatency, Some(48000))
+        );
+        // Auto-select picks aptX Adaptive with aptX Adaptive's own, not LL's
+        let all = p.all_codec_values();
+        assert_eq!(all, vec![(CodecKind::AptxAdaptive, ad.clone())]);
+        let mut req = p.as_auto().to_request(1023).unwrap();
+        all[0].1.apply_to(&mut req);
+        assert_eq!((req.quality, req.sample_rate, req.abr), (Quality::High, Some(96000), true));
+        // aptX Adaptive chosen: its own, LL's kept aside are no codec of Auto's
+        let q = Profile {
+            quality: "hq".into(),
+            codec_settings: BTreeMap::from([(APTXAD_LL_CARD.to_string(), ll.clone())]),
+            ..p.clone()
+        };
+        assert_eq!(q.all_codec_values(), vec![(CodecKind::AptxAdaptive, q.codec_values())]);
+        // Each round-trips under its own key
+        let text = serde_json::to_string(&q).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&text).unwrap().codec_settings.get(APTXAD_LL_CARD), Some(&ll));
+    }
+
+    #[test]
+    fn an_earlier_aptx_adaptive_low_latency_loads_as_ll_settings() {
+        // Kept for aptX Adaptive in Low Latency before LL had a card
+        let old = CodecValues { quality: "ll".into(), sample_rate: 48000, ..CodecValues::default() };
+        let mut p = Profile {
+            codec: "ldac".into(),
+            codec_settings: BTreeMap::from([("aptxad".to_string(), old.clone())]),
+            ..Profile::default()
+        };
+        assert!(p.separate_card_settings());
+        assert_eq!(p.codec_settings.get(APTXAD_LL_CARD), Some(&old));
+        assert!(!p.codec_settings.contains_key("aptxad"));
+        assert!(!p.separate_card_settings());
+        // Not under Auto-select's aptX Adaptive before it moves either
+        let q = Profile { codec_settings: BTreeMap::from([("aptxad".to_string(), old.clone())]), ..p.clone() };
+        assert!(q.all_codec_values().iter().all(|(k, _)| *k != CodecKind::AptxAdaptive));
+        // LL's own already there: it stays
+        let own = CodecValues { quality: "ll".into(), ..CodecValues::default() };
+        let mut p = Profile {
+            codec_settings: BTreeMap::from([
+                ("aptxad".to_string(), old.clone()),
+                (APTXAD_LL_CARD.to_string(), own.clone()),
+            ]),
+            ..Profile::default()
+        };
+        assert!(p.separate_card_settings());
+        assert_eq!(p.codec_settings, BTreeMap::from([(APTXAD_LL_CARD.to_string(), own)]));
+        // aptX Adaptive's own (High) are left alone
+        let mut p = Profile {
+            codec_settings: BTreeMap::from([("aptxad".to_string(), CodecValues::default())]),
+            ..Profile::default()
+        };
+        assert!(!p.separate_card_settings());
+        assert!(p.codec_settings.contains_key("aptxad"));
+        // Loaded from a file
+        let dir = std::env::temp_dir().join(format!("bc-profiles-ll-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = path(&dir);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"profiles":[{"name":"EarFun","device_address":"E8:AB:FA:AA:BB:CC","codec":"aac",
+                "codec_settings":{"aptxad":{"quality":"ll","sample_rate":48000,"bit_depth":0,"abr":false}}}]}"#,
+        )
+        .unwrap();
+        let list = load(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(list[0].codec_settings.get(APTXAD_LL_CARD).map(|v| v.sample_rate), Some(48000));
+        assert!(!list[0].codec_settings.contains_key("aptxad"));
+    }
+
+    #[test]
+    fn folding_keeps_aptx_adaptive_and_ll_apart() {
+        let base = Profile { device_address: "AA:BB:CC:DD:EE:FF".into(), codec: "aptxad".into(), ..Profile::default() };
+        let mut list = vec![
+            Profile { name: "AD".into(), sample_rate: 96000, ..base.clone() },
+            Profile { name: "LL".into(), quality: "ll".into(), sample_rate: 48000, ..base.clone() },
+        ];
+        assert_eq!(consolidate(&mut list, "AD"), ["LL"]);
+        assert_eq!(list.len(), 1);
+        assert_eq!((list[0].card(), list[0].sample_rate), ("aptxad", 96000));
+        let ll = &list[0].codec_settings[APTXAD_LL_CARD];
+        assert_eq!((ll.quality.as_str(), ll.sample_rate), ("ll", 48000));
+        // The other way round
+        let mut list = vec![
+            Profile { name: "AD".into(), sample_rate: 96000, ..base.clone() },
+            Profile { name: "LL".into(), quality: "ll".into(), ..base },
+        ];
+        consolidate(&mut list, "LL");
+        assert_eq!(list[0].card(), APTXAD_LL_CARD);
+        assert_eq!(list[0].codec_settings["aptxad"].sample_rate, 96000);
     }
 
     #[test]
@@ -1127,38 +2300,6 @@ mod tests {
     }
 
     #[test]
-    fn a_spatial_path_left_in_the_old_folder_follows_the_rename() {
-        // 3.0.0 renamed %APPDATA%\A2DPWB to %APPDATA%\BlueCaster: a profile
-        // saved before that names the folder that is gone
-        let t = std::env::temp_dir().join(format!("bluecaster-spatial-repair-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&t);
-        let (old, new) = (t.join("A2DPWB"), t.join("BlueCaster"));
-        let stage = new.join("stages").join("experimental-stft");
-        std::fs::create_dir_all(&stage).unwrap();
-        std::fs::write(stage.join("libxm6_experimental.dll"), b"x").unwrap();
-        let gone = old.join("stages").join("experimental-stft").join("libxm6_experimental.dll");
-        let mut p = Profile {
-            name: "WH LDAC".into(),
-            device_address: "AA:BB:CC:DD:EE:FF".into(),
-            spatial_engine: true,
-            spatial_engine_path: gone.display().to_string(),
-            spatial_engine_registry: old.join("stages").display().to_string(),
-            ..Profile::default()
-        };
-        assert!(repair_spatial(&mut p, &new));
-        assert_eq!(p.spatial_engine_path, stage.join("libxm6_experimental.dll").display().to_string());
-        assert_eq!(p.spatial_engine_registry, new.join("stages").display().to_string());
-        // The engine stays on with the stage it was using
-        assert_eq!(p.to_request(1023).unwrap().spatial, Some(stage.join("libxm6_experimental.dll")));
-        // Repaired once; a folder of the user's own is left alone
-        assert!(!repair_spatial(&mut p, &new));
-        let mut mine = Profile { spatial_engine_path: r"C:\Engines\mine\stage.dll".into(), ..p.clone() };
-        assert!(!repair_spatial(&mut mine, &new));
-        assert_eq!(mine.spatial_engine_path, r"C:\Engines\mine\stage.dll");
-        let _ = std::fs::remove_dir_all(&t);
-    }
-
-    #[test]
     fn le_audio_profile_gives_an_le_request() {
         let text = r#"{"profiles":[{"name":"Buds LE Audio","device_address":"00:a2:d0:00:00:12","device_name":"Buds",
             "capture_mode":"loopback","le_audio":true}]}"#;
@@ -1167,16 +2308,23 @@ mod tests {
         assert!(p.le_audio);
         let r = p.to_request(1023).unwrap();
         assert_eq!(r.device, [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x12]);
-        // GMAP low latency: on unless the profile says otherwise
-        assert_eq!(r.le, Some(bt_host::LeRequest { low_latency: true, ..bt_host::LeRequest::default() }));
+        // GMAP low latency (LC3 LL): off unless the profile says otherwise
+        // (issue #86: LC3 is the default)
+        assert_eq!(r.le, Some(bt_host::LeRequest { low_latency: false, ..bt_host::LeRequest::default() }));
         assert_eq!(r.source, SourceRequest::SystemLoopback);
         // Written back as v1 wrote it; a classic profile has no key
         let out = serde_json::to_value(p).unwrap();
         assert_eq!(out["le_audio"], true);
         assert!(out.get("le_low_latency").is_none());
-        let off = Profile { le_low_latency: false, ..p.clone() };
-        assert!(!off.to_request(1023).unwrap().le.unwrap().low_latency);
-        assert_eq!(serde_json::to_value(&off).unwrap()["le_low_latency"], false);
+        let ll = Profile { le_low_latency: true, ..p.clone() };
+        assert!(ll.to_request(1023).unwrap().le.unwrap().low_latency);
+        assert_eq!(serde_json::to_value(&ll).unwrap()["le_low_latency"], true);
+        // Off as written before stays off
+        let off: Profile = serde_json::from_value(
+            serde_json::json!({"name": "Buds LE Audio", "le_audio": true, "le_low_latency": false}),
+        )
+        .unwrap();
+        assert!(!off.le_low_latency);
         let classic = Profile { le_audio: false, ..p.clone() };
         assert!(serde_json::to_value(&classic).unwrap().get("le_audio").is_none());
         // A bad address is refused as for A2DP
@@ -1232,6 +2380,29 @@ mod tests {
         assert!(auto.only_headset_mic_differs(&muted));
         let back: Profile = serde_json::from_value(serde_json::to_value(&muted).unwrap()).unwrap();
         assert!(back.mic_muted && back.headset_mic == "auto");
+    }
+
+    #[test]
+    fn the_microphone_codec_chosen_counts_only_with_auto_select_off() {
+        let p = Profile::default();
+        let out = serde_json::to_value(&p).unwrap();
+        assert!(out.get("voice_codec").is_none() && out.get("mic_rate").is_none());
+        assert_eq!(p.voice_codec_in_force(false), None);
+        let msbc = Profile { voice_codec: "msbc".into(), ..p.clone() };
+        assert_eq!(serde_json::to_value(&msbc).unwrap()["voice_codec"], "msbc");
+        assert_eq!(msbc.voice_codec_in_force(false), Some(voice_link::VoiceCodec::Msbc));
+        // Auto-select on: Auto, the choice kept
+        assert_eq!(msbc.voice_codec_in_force(true), None);
+        assert_eq!(Profile { voice_codec: "lc3".into(), ..p.clone() }.voice_codec_in_force(false), None);
+        // A change of it alone goes the headset microphone's way
+        assert!(p.only_headset_mic_differs(&msbc));
+        assert!(!p.only_headset_mic_differs(&Profile { codec: "sbc".into(), ..msbc.clone() }));
+        // LE Audio: no call codec; a rate an older version saved counts as
+        // a change of the microphone alone when it goes
+        let le = Profile { le_audio: true, ..p.clone() };
+        let rate = Profile { mic_rate: 16000, ..le.clone() };
+        assert!(le.only_headset_mic_differs(&rate));
+        assert_eq!(Profile { voice_codec: "msbc".into(), ..le }.voice_codec_in_force(false), None);
     }
 
     #[test]
@@ -1294,6 +2465,25 @@ mod tests {
     }
 
     #[test]
+    fn le_channels_are_written_only_when_chosen_and_taken_in_place() {
+        let p = Profile { name: "Buds".into(), le_audio: true, ..Default::default() };
+        let out = serde_json::to_value(&p).unwrap();
+        assert!(out.get("le_swap_channels").is_none() && out.get("le_alone_channel").is_none());
+        assert_eq!(p.le_channels(), pipeline::channels::Channels::default());
+        let set = Profile { le_swap_channels: true, le_alone_channel: "left".into(), ..p.clone() };
+        let out = serde_json::to_value(&set).unwrap();
+        assert_eq!((&out["le_swap_channels"], &out["le_alone_channel"]), (&true.into(), &"left".into()));
+        assert_eq!(serde_json::from_value::<Profile>(out).unwrap(), set);
+        assert_eq!(
+            set.le_channels(),
+            pipeline::channels::Channels { swap: true, alone: pipeline::channels::AloneChannel::Left }
+        );
+        // A running stream takes them without starting again
+        assert!(p.only_live_processing_differs(&set));
+        assert!(!p.only_live_processing_differs(&Profile { le_low_latency: true, ..set }));
+    }
+
+    #[test]
     fn what_a_stream_can_take_without_starting_again() {
         let p = Profile { name: "A".into(), device_address: "AA:BB:CC:DD:EE:FF".into(), ..Default::default() };
         let bitpool = Profile { sbc_bitpool: 30, ..p.clone() };
@@ -1308,6 +2498,22 @@ mod tests {
         // "Show only options it supports" turned, nothing else (issue #86)
         let unlisted = Profile { unlisted_options: !p.unlisted_options, ..p.clone() };
         assert!(p.only_unlisted_differs(&unlisted));
+        let eq = Profile {
+            media_eq: crate::media_eq::MediaEq { enabled: true, bands: vec![dsp::EqBand::peaking(1000.0, 3.0, 1.0)] },
+            ..p.clone()
+        };
+        assert!(p.only_media_eq_differs(&eq));
+        assert!(!p.only_media_eq_differs(&p));
+        assert!(!p.only_media_eq_differs(&Profile { sbc_bitpool: 30, ..eq.clone() }));
+        // The EQ and the microphone processing saved together: both in place
+        let both = Profile {
+            mic_processing: ipc::MicProcessing { enabled: true, gain_db: 6, ..Default::default() },
+            ..eq.clone()
+        };
+        assert!(p.only_live_processing_differs(&eq));
+        assert!(p.only_live_processing_differs(&both));
+        assert!(!p.only_live_processing_differs(&p));
+        assert!(!p.only_live_processing_differs(&Profile { sbc_bitpool: 30, ..both }));
         assert!(!p.only_unlisted_differs(&p));
         assert!(!p.only_unlisted_differs(&Profile { sbc_bitpool: 30, ..unlisted }));
     }
@@ -1324,6 +2530,38 @@ mod tests {
         );
         let back: Profile = serde_json::from_value(out).unwrap();
         assert_eq!(back, p);
+    }
+
+    #[test]
+    fn a_spatial_path_left_in_the_old_folder_follows_the_rename() {
+        // 3.0.0 renamed %APPDATA%\A2DPWB to %APPDATA%\BlueCaster: a profile
+        // saved before that names the folder that is gone
+        let t = std::env::temp_dir().join(format!("bluecaster-spatial-repair-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        let (old, new) = (t.join("A2DPWB"), t.join("BlueCaster"));
+        let stage = new.join("stages").join("experimental-stft");
+        std::fs::create_dir_all(&stage).unwrap();
+        std::fs::write(stage.join("libxm6_experimental.dll"), b"x").unwrap();
+        let gone = old.join("stages").join("experimental-stft").join("libxm6_experimental.dll");
+        let mut p = Profile {
+            name: "WH LDAC".into(),
+            device_address: "AA:BB:CC:DD:EE:FF".into(),
+            spatial_engine: true,
+            spatial_engine_path: gone.display().to_string(),
+            spatial_engine_registry: old.join("stages").display().to_string(),
+            ..Profile::default()
+        };
+        assert!(repair_spatial(&mut p, &new));
+        assert_eq!(p.spatial_engine_path, stage.join("libxm6_experimental.dll").display().to_string());
+        assert_eq!(p.spatial_engine_registry, new.join("stages").display().to_string());
+        // The engine stays on with the stage it was using
+        assert_eq!(p.to_request(1023).unwrap().spatial, Some(stage.join("libxm6_experimental.dll")));
+        // Repaired once; a folder of the user's own is left alone
+        assert!(!repair_spatial(&mut p, &new));
+        let mut mine = Profile { spatial_engine_path: r"C:\Engines\mine\stage.dll".into(), ..p.clone() };
+        assert!(!repair_spatial(&mut mine, &new));
+        assert_eq!(mine.spatial_engine_path, r"C:\Engines\mine\stage.dll");
+        let _ = std::fs::remove_dir_all(&t);
     }
 
     #[test]
@@ -1355,5 +2593,21 @@ mod tests {
         assert_eq!(list[0].purpose_kind, "");
         assert_eq!(list[0].purpose_note, "");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn changing_the_spatial_engine_is_not_a_kept_setting() {
+        let p = Profile {
+            device_address: "AA:BB:CC:DD:EE:FF".into(),
+            sample_rate: 96_000,
+            spatial_engine: true,
+            spatial_engine_path: r"C:\stages\sony\stage.exe".into(),
+            ..Profile::default()
+        };
+        assert!(p.to_request(1023).unwrap().spatial_keep_rate);
+        let toggled = Profile { spatial_engine: false, ..p.clone() };
+        assert!(!p.only_kept_settings_differ(&toggled));
+        let swapped = Profile { spatial_engine_path: r"C:\stages\upmixer\stage.exe".into(), ..p.clone() };
+        assert!(!p.only_kept_settings_differ(&swapped));
     }
 }

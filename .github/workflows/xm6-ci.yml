@@ -17,8 +17,10 @@ env:
 
 jobs:
   rust:
-    name: Rust (windows, GNU-free MSVC runner)
+    name: Rust (windows, MSVC)
     runs-on: windows-latest
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,37 +29,34 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      - name: Placeholder for the UI build
-        shell: pwsh
-        run: New-Item -ItemType Directory -Force app/src/ui/dist | Out-Null
       - name: Tags of extern/opus
         run: git -C extern/opus fetch --depth 1 --tags origin
       - name: Format
         run: cargo fmt --all --check
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Unit tests
-        run: cargo test --workspace
-
-  ui:
-    name: UI (tsc + vitest)
-    runs-on: windows-latest
-    defaults:
-      run:
-        working-directory: app/src/ui
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: app/src/ui/package.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/src/ui/pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm exec tsc --noEmit
-      - run: pnpm exec vitest run
+        timeout-minutes: 25
+        run: cargo test --workspace --locked
+      - name: No unsafe outside the FFI crates
+        shell: pwsh
+        run: |
+          # nusb: vendored 0.2.8 (third-party USB crate, one accessor added)
+          $allowed = 'btstack-sys','ldac-sys','openaptx-sys','fdkaac-sys','lhdcv5-sys','opus-sys','ssc-sys','lc3-sys','win-sys','nusb'
+          # a counting GlobalAlloc (unsafe impl by definition) in a test
+          $allowedFiles = 'crates/pipeline/tests/le_no_alloc.rs'
+          $src = (Resolve-Path app/src).Path
+          $bad = Get-ChildItem $src -Recurse -Filter *.rs |
+            Where-Object { $_.FullName -notmatch '\\target\\' } |
+            Where-Object { $allowedFiles -notcontains ([IO.Path]::GetRelativePath($src, $_.FullName) -replace '\\', '/') } |
+            Where-Object {
+              # app/src/crates/<crate>/... or app/src/<core|driver|ui>/...
+              $parts = [IO.Path]::GetRelativePath($src, $_.FullName) -split '[\\/]'
+              $crate = if ($parts[0] -eq 'crates') { $parts[1] } else { $parts[0] }
+              $allowed -notcontains $crate
+            } |
+            Select-String -Pattern '\bunsafe\s*(\{|fn|impl|extern)' -List
+          if ($bad) { $bad | ForEach-Object { Write-Host $_ }; exit 1 }
 
   feature-intact:
     name: The spatial feature is still wired
@@ -71,7 +70,7 @@ jobs:
             app/src/crates/core/src/spatial.rs \
             app/src/crates/pipeline/src/spatial.rs \
             app/src/crates/pipeline/src/resample.rs \
-            app/src/ui/src/components/SpatialStage.tsx
+            app/src/ui/src/ui/spatial.rs
           do
             test -f "$f" || { echo "missing feature file: $f"; exit 1; }
           done
@@ -97,12 +96,10 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: New-Item -ItemType Directory -Force app/src/ui/dist | Out-Null
-        shell: pwsh
       - run: git -C extern/opus fetch --depth 1 --tags origin
-      - run: cargo test -p ipc export_bindings
+      - run: cargo test -p ipc --locked export_bindings
       - name: No diff in bindings
-        run: git diff --exit-code -- app/src/ui/src/ipc/bindings
+        run: git diff --exit-code -- app/src/crates/ipc/bindings
 
   lang:
     name: Language files

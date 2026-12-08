@@ -1,6 +1,6 @@
 {
-  "upstream_tag": "v3.0.0-beta.3.alpha.4",
-  "feature_commit": "06152309",
-  "stage_layout": 1,
-  "notes": "Merged 2026-11-09 on upstream-sync/v3.0.0-beta.3.alpha.4. The language files are a real 3-way merge (upstream's strings plus the fork's keys; the three keys upstream deleted are gone), and the ts-rs bindings are regenerated. The UI is upstream's alpha.4 layout with the fork's mounts: SpatialStage in the Codecs device card, DeviceEffects on Home and the flyout, the engine tag on Home, Connect only (no Disconnect). The spatial engine runs through upstream's alpha.4 encode loop and voice link. Upstream's new alpha.3/alpha.4 work is in: DPAPI-encrypted pairing keys, the LE Audio switch, the microphone changes and the AVRCP PASS_THROUGH fix, which btstack-sys/build.rs patches at build time; the btstack submodule carries no local patch (5bc5cbd, clean). Known red, proven at the tag in a detached worktree at v3.0.0-beta.3.alpha.4: ReceiverTest 'finds the receiver, measures and compares' and 'disconnects, searches and connects to a receiver found', and leAudio 'lists a dual-mode device twice with LE Audio on, with its tags' time out at 5000 ms under the full suite; each passes alone."
+    "upstream_tag":  "v3.1.3",
+    "feature_commit":  "992ad269",
+    "stage_layout":  1,
+    "notes":  "Merged 2026-12-08 on upstream-sync/v3.1.3 using MSVC toolchain (+1.99.0-x86_64-pc-windows-msvc). Ported DeviceEffects, SpatialStage, and SpatialControlsDialog from SolidJS/Tauri to BlueCaster v3.1.3 native GPUI (ui-model + app/src/ui), updated pipeline encode_thread to feed spatial/96 kHz resampler output into v3.1.3 EQ/Crossfeed/Swap stages, preserved PC speaker auto-mute, CLI --spatial, and profile purpose, and merged all 12 language files."
 }

@@ -11,20 +11,13 @@ use std::sync::Arc;
 
 use ipc::{ErrorInfo, Msg};
 use serde_json::Value;
+use session_host::elevation::ElevatedError;
 use win_sys::bt_radios::WindowsRadio;
-use win_sys::elevation::{self, ElevationError};
 
 use crate::state::CoreState;
 
 fn err(code: &str, key: &str) -> ErrorInfo {
     ErrorInfo { code: code.into(), message: Msg::new(key) }
-}
-
-fn helper() -> PathBuf {
-    std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("bluecaster-driver.exe")))
-        .unwrap_or_else(|| "bluecaster-driver.exe".into())
 }
 
 /// File of the assignment record of an adapter
@@ -33,32 +26,36 @@ fn record_path(state: &CoreState, instance_id: &str) -> PathBuf {
 }
 
 pub(crate) fn run(config: &Path, args: &[&str]) -> Result<(u32, Value), ErrorInfo> {
-    let out = std::env::temp_dir().join(format!("bluecaster-driver-{}.json", std::process::id()));
-    let _ = std::fs::remove_file(&out);
-    let mut all: Vec<&str> = args.to_vec();
-    let out_s = out.to_string_lossy().into_owned();
-    all.extend(["--out", &out_s]);
+    run_with(config, args, |e| match e {
+        ElevatedError::Cancelled => err("adapter.uac_cancelled", "error.uac_cancelled"),
+        _ => {
+            tracing::error!("driver helper: {e}");
+            err("adapter.driver_failed", "error.driver_failed")
+        }
+    })
+}
+
+/// `run` with the caller's errors for a failed start (UAC cancelled, ...).
+/// The session host runs the helper (in the agent when it does the
+/// session's work: a service shows no UAC prompt) and adds its `--out`.
+pub(crate) fn run_with(
+    config: &Path,
+    args: &[&str],
+    start_failed: impl FnOnce(ElevatedError) -> ErrorInfo,
+) -> Result<(u32, Value), ErrorInfo> {
+    let mut all: Vec<String> = args.iter().map(|a| a.to_string()).collect();
     // The elevated run's log next to the core's (the helper appends to it,
     // in a folder that must exist)
     let log = bluecaster_core::paths::driver_log_file(config, &bluecaster_core::paths::today());
     if let Some(dir) = log.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    let log_s = log.to_string_lossy().into_owned();
-    all.extend(["--log", &log_s]);
+    all.extend(["--log".to_string(), log.to_string_lossy().into_owned()]);
     if crate::logging::verbose_now().is_some() {
-        all.push("--verbose");
+        all.push("--verbose".into());
     }
-    let code = elevation::run_elevated(&helper(), &all).map_err(|e| match e {
-        ElevationError::Cancelled => err("adapter.uac_cancelled", "error.uac_cancelled"),
-        _ => {
-            tracing::error!("driver helper: {e}");
-            err("adapter.driver_failed", "error.driver_failed")
-        }
-    })?;
-    let json: Option<Value> =
-        std::fs::read_to_string(&out).ok().and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
-    let _ = std::fs::remove_file(&out);
+    let run = session_host::elevation::driver_helper(&all).map_err(start_failed)?;
+    let (code, json) = (run.code, run.result);
     // windows-keys and restore give link keys back: not for the log
     let shown = json.as_ref().map(without_keys);
     tracing::info!("driver helper {} -> exit {code}: {shown:?}", shown_args(args));
@@ -130,9 +127,12 @@ fn le_keys_to_windows(state: &CoreState) -> bool {
     s.debug_mode && s.dev_debug.le_keys_to_windows
 }
 
-/// BlueCaster's LE bonds from its bond file; None when it cannot be read
-fn stored_le_bonds(config: &Path) -> Option<Vec<bt_host::le_bond_file::StoredLeBond>> {
-    match bt_host::le_bond_file::read(&bluecaster_core::paths::le_bonds_file(config)) {
+/// BlueCaster's LE bonds for the adapter with the address `radio`, from
+/// that adapter's bond file (a device has other keys for another adapter);
+/// None when it cannot be read
+fn stored_le_bonds(config: &Path, radio: &str) -> Option<Vec<bt_host::le_bond_file::StoredLeBond>> {
+    let shared = bluecaster_core::paths::le_bonds_file(config);
+    match bt_host::le_bond_file::read_for_adapter(&shared, bt_host::parse_addr(radio).as_ref()) {
         Ok(bonds) => Some(bonds),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(e) => {
@@ -151,14 +151,17 @@ fn keys_for_windows(state: &CoreState, instance_id: &str) -> Option<PathBuf> {
     let (_, s) = state.snapshot();
     let radio = s.adapter.adapters.iter().find(|a| a.instance_id == instance_id)?.address.clone()?;
     let config = state.config_dir();
-    let store = bt_host::link_keys::FileLinkKeyStore::open(&bluecaster_core::paths::link_keys_file(&config));
-    let keys: Vec<Value> = store
-        .entries()
+    // That adapter's own keys (bt_host::link_keys)
+    let entries = bt_host::link_keys::entries_for_adapter(
+        &bluecaster_core::paths::link_keys_file(&config),
+        bt_host::parse_addr(&radio).as_ref(),
+    );
+    let keys: Vec<Value> = entries
         .iter()
         .map(|e| serde_json::json!({ "address": bt_host::addr_str(&e.addr), "key": hex(&e.key) }))
         .collect();
     let le = if le_keys_to_windows(state) {
-        let bonds = stored_le_bonds(&config).unwrap_or_default();
+        let bonds = stored_le_bonds(&config, &radio).unwrap_or_default();
         tracing::info!("driver: developer mode hands Windows {} LE bond(s) as well", bonds.len());
         le_keys_for_windows(&bonds)
     } else {
@@ -319,10 +322,13 @@ pub fn compare_windows_keys(state: &Arc<CoreState>, adapter: &str) -> Result<Val
         .collect();
     let windows_le: KeyList = list("le_keys").iter().filter_map(le_entry).collect();
     let config = state.config_dir();
-    let store = bt_host::link_keys::FileLinkKeyStore::open(&bluecaster_core::paths::link_keys_file(&config));
+    let entries = bt_host::link_keys::entries_for_adapter(
+        &bluecaster_core::paths::link_keys_file(&config),
+        bt_host::parse_addr(&radio).as_ref(),
+    );
     let ours_classic: KeyList =
-        store.entries().iter().map(|e| (bt_host::addr_str(&e.addr).to_uppercase(), hex(&e.key))).collect();
-    let le = stored_le_bonds(&config).map(|bonds| {
+        entries.iter().map(|e| (bt_host::addr_str(&e.addr).to_uppercase(), hex(&e.key))).collect();
+    let le = stored_le_bonds(&config, &radio).map(|bonds| {
         let ours: KeyList = le_keys_for_windows(&bonds).iter().filter_map(le_entry).collect();
         count_keys(&ours, &windows_le)
     });
@@ -418,6 +424,7 @@ mod tests {
             address: None,
             hci_version: None,
             lmp_version: None,
+            manufacturer: None,
         }
     }
 

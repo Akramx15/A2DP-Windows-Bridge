@@ -269,8 +269,10 @@ const STREAM: &str = "bluecaster_core::stream";
 const CAPTURE: &str = "audio_capture";
 const LE_STREAM: &str = "bluecaster_core::le_stream";
 const LE_ENCODER: &str = "pipeline::le";
-/// An LE Audio (experimental) stream's first line
-const LE_START: &str = "LE Audio (experimental) stream to ";
+/// An LE Audio stream's first line
+const LE_START: &str = "LE Audio stream to ";
+/// The same line in logs of 3.0.0-beta.4 and older
+const LE_START_OLD: &str = "LE Audio (experimental) stream to ";
 
 use Action as A;
 use DetailFrom as D;
@@ -477,7 +479,7 @@ impl ConnectionFlow {
         let start = if target_matches(target, STREAM) {
             message.starts_with("stream: device ").then_some("stream: device ")
         } else {
-            (target_matches(target, LE_STREAM) && message.starts_with(LE_START)).then_some(LE_START)
+            [LE_START, LE_START_OLD].into_iter().find(|s| target_matches(target, LE_STREAM) && message.starts_with(s))
         };
         if let Some(needle) = start {
             let id = self.session.id + 1;
@@ -774,6 +776,13 @@ pub fn quoted(name: &str) -> String {
     format!("\u{201C}{name}\u{201D}")
 }
 
+/// A name, ID or path for a log line: as it is, or in service mode a
+/// placeholder. The service's log holds counts and states only; the UI
+/// shows the names through its own channels (the snapshot, diag.flow).
+pub fn log_name(name: &str) -> &str {
+    if crate::paths::service_mode() { "<hidden>" } else { name }
+}
+
 /// Masks what identifies the user, the PC and their devices:
 /// - Device names: the text between typographic quotes `“...”` (what
 ///   [`quoted`] makes: the app logs device names that way) and the names
@@ -975,9 +984,14 @@ fn path_start_at(b: &[u8], i: usize) -> bool {
 
 /// A drive path -> `<path>` and the part from the app's own folder on
 /// ([`APP_FOLDERS`]), or its last part. A part ends at what a file name
-/// cannot contain, or at a space that starts another path.
+/// cannot contain, or at a space that starts another path, also one in
+/// quotes (BTstack's "firmware '<path>' and config '<path>'", issue #86).
 fn mask_path_heads(text: &str) -> String {
     let b = text.as_bytes();
+    let next_path = |j: usize| {
+        b[j].is_ascii_whitespace()
+            && (path_start_at(b, j + 1) || (matches!(b.get(j + 1), Some(b'\'' | b'"')) && path_start_at(b, j + 2)))
+    };
     let is_sep = |c: u8| c == b'\\' || c == b'/';
     let ends = |c: u8| c < 0x20 || b"\\/:*?\"<>|".contains(&c);
     let mut out = String::with_capacity(text.len());
@@ -994,7 +1008,7 @@ fn mask_path_heads(text: &str) -> String {
                     j += 1;
                 }
                 let start = j;
-                while j < b.len() && !ends(b[j]) && !(b[j].is_ascii_whitespace() && path_start_at(b, j + 1)) {
+                while j < b.len() && !ends(b[j]) && !next_path(j) {
                     j += 1;
                 }
                 parts.push((seps, start, j));
@@ -1275,6 +1289,14 @@ fn codec_details(out: &mut String, c: &crate::CodecDetails) {
             );
         }
     }
+    if let Some(a) = &c.aptx_adaptive {
+        let _ = writeln!(
+            out,
+            "  aptX Adaptive: {}, {}",
+            if a.r2 { "R2" } else { "R1" },
+            if a.source_timed { "source-timed (piconet clock)" } else { "host-timed" }
+        );
+    }
     if let Some(d) = &c.device {
         let _ = writeln!(
             out,
@@ -1377,17 +1399,18 @@ pub struct LeAudioDiag {
     pub devices: Vec<bt_host::LeDeviceInfo>,
 }
 
-/// The [LE Audio] section: only with the setting on or an LE stack running
+/// The [LE Audio (experimental)] section: only with the setting on or an LE stack running
 fn le_audio_section(out: &mut String, s: &Settings, le: Option<&LeAudioDiag>) {
-    if !s.le_audio_experimental && le.is_none() {
+    if !s.le_audio() && !s.hearing_aids() && le.is_none() {
         return;
     }
     out.push_str("\n[LE Audio (experimental)]\n");
     let _ = writeln!(
         out,
-        "  Setting: {}, low latency {}; BTstack LE {}",
-        on_off(s.le_audio_experimental),
+        "  Setting: {}, low latency {}, hearing aids {}; BTstack LE {}",
+        on_off(s.le_audio()),
         on_off(s.le_audio_low_latency),
+        on_off(s.hearing_aids()),
         if le.is_some() { "active" } else { "not running" }
     );
     let Some(le) = le else { return };
@@ -1621,10 +1644,11 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
         use std::sync::atomic::Ordering::Relaxed;
         let _ = writeln!(
             out,
-            "  Media packets sent {} ({} bytes), queue drops {}, send errors {}",
+            "  Media packets sent {} ({} bytes), queue drops {}, controller flushes {}, send errors {}",
             ls.packets_sent.load(Relaxed),
             ls.bytes_sent.load(Relaxed),
             ls.queue_drops.load(Relaxed),
+            ls.controller_flushes.load(Relaxed),
             ls.send_errors.load(Relaxed)
         );
         let _ = writeln!(
@@ -1793,7 +1817,7 @@ mod tests {
         let mut f = ConnectionFlow::new();
         #[rustfmt::skip]
         feed(&mut f, &[
-            (1000, LE_STREAM, Level::INFO, "LE Audio (experimental) stream to 00:A2:D0:00:00:12 (\u{201C}Buds\u{201D})"),
+            (1000, LE_STREAM, Level::INFO, "LE Audio stream to 00:A2:D0:00:00:12 (\u{201C}Buds\u{201D})"),
             (1010, API, Level::INFO, "LE Audio: connecting to 00:A2:D0:00:00:12 (address type 0)"),
             (1020, API, Level::WARN, "LE Audio: connecting to 00:A2:D0:00:00:12 failed: cancelled"),
             (1100, API, Level::INFO, "LE Audio: connecting to 00:A2:D0:00:00:12 (address type 0)"),
@@ -2160,6 +2184,12 @@ mod tests {
             r"HCI capture running: <path>\BlueCaster\hci.pklg (3.0 MB)"
         );
         assert_eq!(m(r"moved C:\a\b\x.bin to C:\a\c\x.bin"), r"moved <path>\x.bin to <path>\x.bin");
+        // Issue #86: BTstack's Realtek line, the second path in quotes
+        let btstack = r"Using firmware 'C:\Users\taro\AppData\Roaming\BlueCaster\firmware/rtl8761bu_fw' and config 'C:\Users\taro\AppData\Roaming\BlueCaster\firmware/rtl8761bu_config'";
+        assert_eq!(
+            m(btstack),
+            r"Using firmware '<path>\BlueCaster\firmware/rtl8761bu_fw' and config '<path>\BlueCaster\firmware/rtl8761bu_config'"
+        );
         assert_eq!(m("folder C:\\a\\b\\\n"), "folder <path>\\b\\\n");
         assert_eq!(m(r"C:\ only"), r"<path>\ only");
         // JSON's doubled '\', '/', a device path, any case, a user's folder
@@ -2338,6 +2368,7 @@ mod tests {
             abr: false,
             bitrate_capped: false,
             hi_res_set: false,
+            low_latency: false,
             source: crate::stream::SourceInfo { kind: "app", name: "Spotify.exe".into(), waiting: true },
             details: Some(Box::new(crate::CodecDetails {
                 mtu: 679,
@@ -2366,6 +2397,7 @@ mod tests {
                 }),
                 aac: None,
                 device: None,
+                aptx_adaptive: None,
             })),
         };
         let stats = LinkStats::default();
@@ -2469,7 +2501,9 @@ mod tests {
         assert!(text.contains(
             "  Device SBC: 44.1/48 kHz; mono/joint_stereo; blocks 4/8/12/16; subbands 4/8; snr/loudness; bitpool 2-53\n"
         ));
-        assert!(text.contains("  Media packets sent 1500 (0 bytes), queue drops 0, send errors 0\n"));
+        assert!(
+            text.contains("  Media packets sent 1500 (0 bytes), queue drops 0, controller flushes 0, send errors 0\n")
+        );
         assert!(text.contains("  Capture frames 0, dropped 0, Windows audio gaps 2 (960 frames lost)\n"), "{text}");
         assert!(text.contains("  Device delay report 187.5 ms\n"), "{text}");
         // Masked: the path from the app's folder on
@@ -2491,18 +2525,26 @@ mod tests {
         assert!(text.contains("DA:71:13"));
         assert!(text.contains("  (none selected - receiver measurement or not connected)\n"));
         assert!(text.contains("[Stream]\n  not streaming\n"));
-        // LE Audio (experimental): off and no LE stack, no section
+        // LE Audio off (Windows sharing set up) and no LE stack, no section
         let mut off_settings = settings.clone();
-        off_settings.le_audio_experimental = false;
+        off_settings.debug_mode = true;
+        off_settings.dev_features = ipc::DevFeatures::ALL_ON;
+        off_settings.shared_radio_enabled = true;
+        off_settings.shared_radio_adapter = "8087:0033".into();
+        off_settings.shared_radio_peers =
+            vec![crate::settings::SharedPeer { address: "AC:8E:BD:28:83:A3".into(), name: String::new() }];
         input.settings = &off_settings;
         let text = diag_text(&input);
         assert!(!text.contains("[LE Audio"));
 
+        // On without developer mode too
         let mut le_settings = settings.clone();
-        le_settings.le_audio_experimental = true;
+        le_settings.debug_mode = false;
         input.settings = &le_settings;
         let text = diag_text(&input);
-        assert!(text.contains("[LE Audio (experimental)]\n  Setting: on, low latency off; BTstack LE not running\n\n"));
+        assert!(text.contains(
+            "[LE Audio (experimental)]\n  Setting: on, low latency off, hearing aids off; BTstack LE not running\n\n"
+        ));
         let le = LeAudioDiag {
             stream: Some("LC3 48 kHz 10 ms 100 octets (80 kbps/ch), 2 ch over 2 CIS, 48_4_2".into()),
             stats: Some(bt_host::LeStreamStats {
@@ -2515,6 +2557,7 @@ mod tests {
                 overflows: 3,
                 send_errors: 0,
                 prefill: 6,
+                ..Default::default()
             }),
             devices: vec![bt_host::LeDeviceInfo {
                 id: bt_host::LeDeviceId(1),
@@ -2525,6 +2568,7 @@ mod tests {
                 last_error: 0,
                 sink_locations: 3,
                 sink_ases: 2,
+                has_ascs: true,
                 pacs: String::new(),
                 source_locations: 1,
                 source_ases: 1,
@@ -2535,7 +2579,7 @@ mod tests {
         input.le_audio = Some(&le);
         input.mask = true;
         let text = diag_text(&input);
-        assert!(text.contains("  Setting: on, low latency off; BTstack LE active\n"), "{text}");
+        assert!(text.contains("  Setting: on, low latency off, hearing aids off; BTstack LE active\n"), "{text}");
         assert!(text.contains("  Stream: LC3 48 kHz 10 ms 100 octets (80 kbps/ch), 2 ch over 2 CIS, 48_4_2\n"));
         assert!(text.contains(
             "  ISO: 1000 SDU sets sent (2000 SDUs), 12 silence, 1 underruns, 3 dropped, 0 send errors, prefill 6\n"

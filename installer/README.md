@@ -19,8 +19,8 @@ Output (`target/dist`):
 | `latest.json` | Updater manifest of this release (both architectures) |
 
 Attach all of them to the GitHub release `v<ver>` (`gh release create v<ver> ... --prerelease` for a
-pre-release). The version comes from `version` in `Cargo.toml` (`[workspace.package]`);
-`app/src/ui/package.json` must have the same one, and the tag must be `v` + that version.
+pre-release). The version comes from `version` in `Cargo.toml` (`[workspace.package]`), and
+the tag must be `v` + that version.
 
 ### Alphas
 
@@ -40,27 +40,40 @@ The beta channel reads the newest 100 releases (3.0.0-beta.2 and older: 20). Del
 (`gh release delete <tag> --cleanup-tag`) before they push the betas out of the newest 20, or old
 beta copies stop finding the next beta.
 
-Prerequisites: Rust with the target (`rustup target add aarch64-pc-windows-msvc`), pnpm and
-`pnpm install` in `app/src/ui`, the submodules (`git submodule update --init --recursive`),
-`cargo install cargo-about`, and Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`;
-the script looks in its default folders, on PATH and in `$env:ISCC`). The WebView2 bootstrapper
-is downloaded once into `target/installer-cache` and must carry Microsoft's signature. Build from
-a clean checkout of
-the release commit: `licenses\README.txt` in the package names the commit and says so if the
-tree had local changes.
+Prerequisites:
+
+- Rust with the target (`rustup target add aarch64-pc-windows-msvc`).
+- The submodules (`git submodule update --init --recursive`).
+- cargo-about (`cargo install cargo-about`).
+- Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`). The script looks
+  for Inno Setup in its default folders, on PATH and in `$env:ISCC`.
+
+Node.js, pnpm and WebView2 are no longer needed. The window (`bluecaster.exe`, package
+`bluecaster-ui`) is a Rust program, built by the same `cargo build` as the core and the driver
+helper.
+
+Build from a clean checkout of the release commit. `licenses\README.txt` in the package names the
+commit and notes any local changes.
 
 ## Updater signing keys
 
-The installer is signed with a minisign key pair of the updater (`tauri signer sign
---app-version <ver>`: the version is part of what is signed, `requireSignedVersion`). The
-app has the public key built in and installs only updates signed with the private key. **The
-keys are not in the repository.** On the release machine:
+The installer is signed with the updater's minisign key pair. The app has the public key built
+in and installs only updates signed with the private key. The version is part of what is
+signed, and the app rejects a signature made for a version other than the one in the manifest.
+**The keys are not in the repository.**
 
-1. Once: `pnpm tauri signer generate -w %USERPROFILE%\.tauri\a2dpwb-updater.key` (in `app/src/ui`),
-   with a password. Keep a backup of the `.key` file and the password offline: without them no
-   installed copy can be updated any more (a new key means a manual reinstall for everyone).
-   The key pair was made before the rename and keeps its file name: BlueCaster is signed with the
-   same key, so that A2DP Windows Bridge 2.0.x updates itself to BlueCaster.
+`tools/sign-update` signs the installer. It writes the same files as `tauri signer sign
+--app-version <ver>` did: the same key format, the same signature and the same `.sig` file. So
+the existing key keeps working, and copies that still have the Tauri window (3.0.4 and earlier)
+accept the new installers. The tool reads the same environment variables as the Tauri CLI.
+
+On the release machine:
+
+1. Use the existing key pair, `%USERPROFILE%\.tauri\a2dpwb-updater.key` and its `.pub` file.
+   The pair was created with `tauri signer generate` before the rename and keeps its old file name.
+   BlueCaster is signed with the same key, so that A2DP Windows Bridge 2.0.x updates itself to
+   BlueCaster. Keep a backup of the `.key` file and its password offline. Without them,
+   installed copies can no longer be updated. A new key means everyone must reinstall manually.
 2. Before each build, in the same PowerShell:
 
    ```powershell
@@ -69,11 +82,106 @@ keys are not in the repository.** On the release machine:
    $env:BLUECASTER_UPDATER_PUBKEY = "$env:USERPROFILE\.tauri\a2dpwb-updater.key.pub"  # path or content
    ```
 
-`build-release.ps1` passes the public key to the build in a generated configuration
-(`stage-<arch>/tauri.release.conf.json`, merged with `tauri build --no-bundle --config`). The public key is
-not secret; once it is final it may also be committed as `plugins.updater.pubkey` in
-`tauri.conf.json`. Without `TAURI_SIGNING_PRIVATE_KEY` the build still works, but writes no
-`.sig` and no `latest.json`, and its in-app update stays off.
+   `TAURI_SIGNING_PRIVATE_KEY_PATH` also works in place of `TAURI_SIGNING_PRIVATE_KEY`. Without
+   a password variable, the tool asks for the password in the console.
+
+`build-release.ps1` passes the public key to the build in `BLUECASTER_UPDATER_PUBKEY`, which
+`app/src/crates/ui-host/build.rs` builds into `bluecaster.exe`. After signing, the script checks
+the signature with that public key, the same check the app runs before it installs an update. If the
+private key does not match the public key, the build stops.
+
+Without `TAURI_SIGNING_PRIVATE_KEY` the build still works. It writes no `.sig` and no
+`latest.json`, and the built app has in-app updates turned off. The script then removes `BLUECASTER_UPDATER_PUBKEY`
+from the build's environment, so that a key left in the shell cannot turn on updates in an
+unsigned build.
+
+To sign or verify a file by hand, run these from the repository root:
+
+```powershell
+cargo run -p sign-update -- sign --app-version 3.0.5 target\dist\BlueCaster-3.0.5-win64-setup.exe
+cargo run -p sign-update -- verify --app-version 3.0.5 target\dist\BlueCaster-3.0.5-win64-setup.exe
+```
+
+`verify` takes the public key from `BLUECASTER_UPDATER_PUBKEY`, or from `--pubkey <path or
+content>`.
+
+A new key pair is only needed if the old one is lost. Every installed copy then needs a manual
+reinstall. To make one:
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<new password>'
+cargo run -p sign-update -- generate --write-keys "$env:USERPROFILE\.tauri\bluecaster-updater.key"
+```
+
+This writes the `.key` file and its `.pub` file in the same format as `tauri signer generate`.
+Without the password variable, the tool asks for the password.
+
+## Code signing (Authenticode)
+
+Signed releases let the keyboard and mouse service check its files. The service is an add-on:
+the set-up tool (`bluecaster-core.exe --service-setup`, see
+[docs/hid-host-dev.md](../docs/hid-host-dev.md)) copies its programs to
+`Program Files\BlueCaster Service`. A signed set-up tool copies a file only if the file carries a
+valid signature from the same certificate (the same SHA-256 thumbprint). The session agent checks
+the window it starts the same way. An unsigned tool copies without checking. A release therefore
+needs:
+
+- **One certificate for every program, with a time stamp**: `bluecaster.exe`,
+  `bluecaster-core.exe` and `bluecaster-driver.exe`. Without a time stamp, the signatures stop
+  being valid when the certificate expires, and the set-up tool then refuses the files.
+- **The certificate chains to a root that Windows trusts.** A self-signed certificate fails
+  on every PC that does not trust it.
+- **One build for all files.** The service's copy and the app must have the same version
+  (`version` in `Cargo.toml`, written into each program's version resource). If the versions
+  differ, the window reports that the service needs an update.
+- **The uninstall entry names the folder.** The agent finds the user's `bluecaster.exe`
+  through Setup's `InstallLocation` value. Inno Setup writes that value, so keep the AppId
+  unchanged.
+
+The set-up tool copies these files from the per-user folder:
+
+| File | Role in the service folder |
+| --- | --- |
+| `bluecaster-core.exe` | The service, the session agent, the input helper and the elevated helper |
+| `bluecaster-driver.exe` | The driver helper (WinUSB assignment, VB-CABLE setup) |
+| `licenses\` | The licence files; data, so compared but not signed |
+
+`bluecaster.exe` (the window) stays in the per-user folder only. The list is
+`SERVICE_PROGRAMS` and `SERVICE_DIRS` in `app/src/core/src/service_setup.rs`; a new program the
+service runs must be added there and signed here.
+
+To sign, set these before running `build-release.ps1`:
+
+```powershell
+$env:BLUECASTER_SIGN_THUMBPRINT = '<SHA-1 thumbprint of the certificate in Cert:\CurrentUser\My>'
+$env:BLUECASTER_SIGN_TIMESTAMP_URL = '<RFC 3161 time-stamp server of the certificate authority>'
+```
+
+The script signs the three programs with `signtool` (Windows SDK, or `$env:SIGNTOOL`) before it
+builds the zip and the installer. It then checks that each program is valid, signed by that
+certificate and time-stamped. Without `BLUECASTER_SIGN_THUMBPRINT` it warns and builds unsigned
+programs, as releases up to 3.0.3 were. The installer itself and its uninstaller stay unsigned.
+
+### Release check for the add-on
+
+Before publishing, run these checks on a test PC or virtual machine with a spare adapter, a USB
+keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../docs/hid-host-dev.md),
+"Test plan".
+
+- [ ] **Signatures**: in the zip, the three programs show the same signer under **Properties >
+      Digital Signatures**, with a time stamp.
+- [ ] **Add**: install the previous release, add the service (developer mode, **Developer >
+      Bluetooth keyboards and mice > Add**). One UAC prompt; `sc qc BlueCaster` names
+      `Program Files\BlueCaster Service\bluecaster-core.exe`.
+- [ ] **Update from the previous version**: run the new setup. It asks for no administrator
+      rights, the service keeps running, and the window says that the service needs an update.
+      Click **Update**: one UAC prompt, then playback works. The service folder's core has the
+      new version.
+- [ ] **Remove**: click **Remove** in the app. One UAC prompt; the service and its folder are
+      gone, and the app plays through its own core again.
+- [ ] **Uninstall with the service**: add the service again, then uninstall. **No** in the UAC prompt
+      stops the uninstall with nothing removed; **Yes** removes the service, its folder and the
+      app.
 
 ## How updates find a release
 
@@ -85,13 +193,15 @@ not secret; once it is final it may also be committed as `plugins.updater.pubkey
   same manifest (`windows-x86_64`, `windows-aarch64`), which is why both builds write into the same
   output folder.
 - "Update now" (Settings) in an installed copy downloads the installer from the manifest
-  (`app/src/ui/src-tauri/src/update.rs`) and checks its signature. While something streams it
-  waits; then it asks the core to exit (`app.quit_for_update`, refused while streaming), runs the
+  (`app/src/crates/ui-host/src/update.rs`) and checks its signature. While something streams, the
+  window waits. Then it asks the core to exit (`app.quit_for_update`, refused while streaming), runs the
   installer with `/UPDATE /SILENT /NORESTART` (progress only) and exits. The installer starts
-  the UI again, which starts the core.
-- The plugin treats every `.exe` as an NSIS installer. The updater of 2.0.2-beta.5 and earlier
-  passes NSIS's `/P /UPDATE /R /ARGS`; with `/P` the installer skips its pages and shows only
-  the progress (as NSIS's passive mode), so those copies update as before.
+  the window again, which starts the core.
+- Copies with the Tauri window (3.0.4 and earlier) do the same through tauri-plugin-updater. It
+  reads the same manifest, runs the same signature check and starts the installer with the
+  same arguments. The window of 2.0.2-beta.5 and earlier passes NSIS's `/P /UPDATE /R /ARGS`.
+  With `/P`, the installer skips its pages and shows only a progress bar, like NSIS's passive
+  mode, so those copies update as before.
 - The portable copy (no `unins000.exe` next to `bluecaster.exe`) and builds without a key only
   open the release page.
 
@@ -101,9 +211,10 @@ Up to 2.0.x the app was A2DP Windows Bridge (A2DPWB). BlueCaster 3.0.0 has a new
 Inno Setup AppId (`{C7A109ED-…}`), a new folder and a new Apps entry; the setup uninstalls the
 earlier versions first, and the app takes their settings over at its first start.
 
-- Installs for the current user (no administrator rights), in 8 languages, into
-  `%LOCALAPPDATA%\BlueCaster`, with the WebView2 bootstrapper embedded (it runs only
-  where WebView2 is missing). Every run writes a log, `%TEMP%\Setup Log <date> #<n>.txt`.
+- Installs for the current user (no administrator rights), in 12 languages, into
+  `%LOCALAPPDATA%\BlueCaster`. Every run writes a log, `%TEMP%\Setup Log <date> #<n>.txt`.
+  Up to 3.0.4 the setup also installed the WebView2 Runtime where it was missing. The window no
+  longer needs it.
 - A new installation asks for the language (preselected from the one chosen for 2.0.x, else from
   the Windows display language); an update uses the one chosen before, and so do `/SILENT`,
   `/VERYSILENT`, `/P` and `/LANG=`. Setup writes it to `HKCU\Software\BlueCaster`, value
@@ -133,8 +244,8 @@ earlier versions first, and the app takes their settings over at its first start
   deletes what is left of its registry keys. In update mode the NSIS uninstaller keeps the
   adapters on WinUSB, the settings, the shortcuts and the Run value. An installation that fails
   or is cancelled after this leaves nothing installed; running the setup again installs it. The
-  core or, after an update, `bluecaster.exe` is started after the WebView2 Runtime is installed, not
-  from `[Run]`, which comes first.
+  core or, after an update, `bluecaster.exe` is started at the end of the installation
+  (`CurStepChanged`), not from `[Run]`.
 - Deletes the shortcuts of 2.0.x (`A2DP Windows Bridge.lnk` in the Start menu and on the desktop,
   the Start menu folder `A2DP Windows Bridge`); BlueCaster's are made where they were.
 - Points "start with Windows" (HKCU Run, value `BlueCaster`) at `bluecaster-core.exe --background` when
@@ -142,7 +253,7 @@ earlier versions first, and the app takes their settings over at its first start
   installation replaced here (then `A2DPWB` is deleted), or when `A2DPWB` started v1 (v1's
   uninstaller deletes it). An `A2DPWB` value that starts anything else stays. The uninstaller
   removes `BlueCaster` when it points at that installation.
-- The uninstall wizard has a page with two choices, both on by default:
+- The uninstall wizard has a page with these choices:
   - **Restore the original Bluetooth driver** (on when there are records): the core
     keeps one record per adapter it put on WinUSB in `%APPDATA%\BlueCaster\adapters\driver\` (the
     `assign` result, deleted by **Restore driver**; before 3.0.0 `driver\` in the settings folder,
@@ -157,12 +268,56 @@ earlier versions first, and the app takes their settings over at its first start
     read through WinUSB, not any WinUSB device). Chosen, the uninstaller adds `--unrecorded` and
     Windows chooses their driver. Off by default: an adapter may be on WinUSB for another program.
   - **Delete user data**: `%APPDATA%\BlueCaster` (settings, codecs, pairings, firmware; not a folder
-    that `BLUECASTER_CONFIG_DIR` names) and the window's own data
-    (`%LOCALAPPDATA%\io.github.seiyafunaokajp.bluecaster`), and what 2.0.x may have left of them
-    (`%APPDATA%\A2DPWB`, `%LOCALAPPDATA%\io.github.seiyafunaokajp.a2dpwb`).
+    that `BLUECASTER_CONFIG_DIR` names), and what 2.0.x may have left (`%APPDATA%\A2DPWB`,
+    `%LOCALAPPDATA%\io.github.seiyafunaokajp.a2dpwb`). It also deletes
+    `%LOCALAPPDATA%\io.github.seiyafunaokajp.bluecaster`, where the WebView2 window of 3.0.4 and
+    earlier kept its data. The current window keeps nothing there and removes that data itself
+    when it starts. The uninstaller still deletes the folder in case BlueCaster is uninstalled before
+    that first start.
+  - **Remove VB-CABLE** / **Remove Hi-Fi Cable** (issue #86): shown only when installed, **off** by
+    default (other apps may use them). They run after the core has closed, each with its own UAC
+    prompt, through VB-Audio's own setup without its window:
+    - VB-CABLE: the setup its Uninstall entry names (`HKLM\…\Uninstall\VB:VBCABLE
+      {87459874-1236-4469}`, normally `C:\Program Files\VB\CABLE\VBCABLE_Setup_x64.exe`) with
+      `-u -h` (the counterpart of `-i -h`, which the app installs it with). Removed = that entry
+      has gone.
+    - Hi-Fi Cable (installed when `%WINDIR%\System32\drivers\vbaudio_hfvaio*.sys` exists): the
+      setup of the package it came in (ASIO Bridge's Uninstall entry, 32-bit view:
+      `HiFiCableAsioBridgeSetup.exe`) with `-r -h -u`, which removes the cable, ASIO Bridge and
+      their Apps entries, as uninstalling "ASIO Bridge and Hi-Fi Cable" in Windows does. Without
+      that entry, the cable's own setup (`VB:VBHIFI` entry, else
+      `C:\Program Files\VB\CABLEHiFi\VBCABLE_Setup_x64.exe`) with `-h -u -H`, the arguments ASIO
+      Bridge's setup removes it with. Removed = the driver file has gone. The cable's own setup
+      leaves its Apps entry (`VB:VBHIFI`), which then only opens the setup again: the helper
+      deletes it once the driver file has gone.
 
-  Silent mode (`/SILENT`, `/VERYSILENT`) shows no page: the adapters stay on WinUSB and the data
-  stays. Updates do not run the uninstaller. The download cache `%TEMP%\A2DPWB_cache` always
+    When one is still there afterwards, the uninstaller says so (close the apps using it, remove it
+    in Settings > Apps, restart). After a removal it offers to restart Windows, as VB-Audio's setup
+    asks. Neither has been run on a machine yet: the flags come from VB-Audio's setups, not their
+    documentation.
+
+  - **Remove the BlueCaster service**: shown only while the keyboard and mouse service is
+    installed. The uninstaller reads `HKLM\SYSTEM\CurrentControlSet\Services\BlueCaster` without
+    elevation to find out. The choice is on by default and first in the list. The removal runs
+    first, before the core closes and before the driver and cable steps. The uninstaller runs
+    `bluecaster-core.exe --service-setup remove` elevated, with one UAC prompt. It uses the
+    installation's copy of the core, or the service folder's copy when the installation's copy is
+    missing. That copy removes the service but cannot delete its own folder, so the uninstall
+    goes on whenever the service is gone. With **Delete user data** checked, the uninstaller adds `--remove-data`, and the
+    data line also names `%ProgramData%\BlueCaster`. If the user declines the prompt or the
+    removal fails, the uninstall stops with a message before removing anything. A service without
+    its app would keep the adapter and keep running as SYSTEM. A silent uninstall cannot show a
+    prompt, so it removes the service only when it already runs elevated, and stops otherwise.
+    Once the service is gone, the window closes on the service's Bye, and the uninstaller ends any
+    window still running from the installation folder.
+
+  Setup itself never elevates and never touches the service. The service runs its own copy from
+  `Program Files\BlueCaster Service`. `--quit` reaches only the user's own pipe. Restart Manager
+  closes only what uses the installation's files, which here means the window. After an update
+  the service is older than the app, and the app asks the user to update the service.
+
+  Silent mode (`/SILENT`, `/VERYSILENT`) shows no page: the adapters stay on WinUSB, and the data
+  and the cables stay. Updates do not run the uninstaller. The download cache `%TEMP%\A2DPWB_cache` always
   stays.
 - `/KEEPV1` on the command line leaves v1, a running v1 and the Run value alone. Only for testing
   v2 beside an installed v1 (both use the same settings folder). The core still replaces v1 when it
@@ -187,8 +342,28 @@ licenses\
   third-party\   THIRD_PARTY_LICENSES.md, each component's licence, rust-crates.txt (cargo-about)
 ```
 
-The About page opens `licenses\` next to the program. It uses the same settings folder as the installed copy. WebView2
-must be present (Windows 11 has it). Its update check only shows the release page.
+The About page opens `licenses\` next to the program. The portable copy uses the same settings
+folder as the installed copy. The portable copy's update check only opens the release page.
+
+## First release with the GPUI window: update test
+
+3.0.4 and earlier have the Tauri window. They check a new installer with tauri-plugin-updater
+2.14, which runs the same signature check as the new window (`verify_signature` in
+`app/src/crates/ui-host/src/update.rs` follows the plugin's). The tests of `tools/sign-update`
+check its signatures against that code. Before the first GPUI release, test the step from 3.0.4
+once anyway, as in step 6 of the 3.0.0 runbook below:
+
+1. Create a release under a tag that is not a version, for example `upgrade-test-<ver>`, with
+   `--prerelease --latest=false`. Upload the setups, the `.sig` files and a copy of `latest.json`
+   whose URLs point at that tag.
+2. On a PC with 3.0.4 installed, exit BlueCaster (tray icon > Exit). Start the installed
+   `bluecaster.exe` with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9222`.
+3. In the page, run
+   `window.__TAURI_INTERNALS__.invoke('update_install', {manifestUrl: '<that latest.json URL>'})`.
+4. Check: the setup runs with its progress only, the new window opens and starts the core, the
+   settings and the adapter are kept, and Settings > Apps shows the new version.
+   `%LOCALAPPDATA%\io.github.seiyafunaokajp.bluecaster\EBWebView` is gone after the first start.
+5. Repeat on arm64, then delete that release and its tag.
 
 ## Development: a second core
 

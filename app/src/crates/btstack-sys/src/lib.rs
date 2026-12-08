@@ -31,9 +31,12 @@ mod att;
 mod callbacks;
 pub mod consts;
 mod ctkd;
+mod early_acl;
+mod encryption_gate;
 pub mod events;
 mod ffi;
 mod le;
+mod le_bonds;
 mod stack;
 mod timer_resolution;
 mod transport;
@@ -41,12 +44,13 @@ pub mod voice;
 
 pub use att::AttWriteRequest;
 pub use ctkd::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, ctkd_enabled, set_ctkd};
-pub use le::{BigParams, CigParams, CisParams, ConnectionType, LeDbEntry, LeEncryption};
+pub use le::{BROADCAST_SLOTS, BigParams, CigParams, CisParams, ConnectionType, LeDbEntry, LeEncryption};
+pub use le_bonds::{EvictedLeBond, ccc_device_index, ccc_slots, ccc_tag, service_changed_tag};
 pub use stack::{AclState, AvdtpState, HciState, Stack};
 pub use timer_resolution::HighTimerResolution;
 pub use transport::{
     ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, LE_HIDDEN_COMMAND_BITS,
-    LE_SUPPORTED_FEATURE, Upstream, UsbDescriptors, expect_transport_loss, le_hidden_command_complete,
+    LE_SUPPORTED_FEATURE, Upstream, UpstreamTap, UsbDescriptors, expect_transport_loss, le_hidden_command_complete,
     le_hidden_intercept, le_hidden_patch_event,
 };
 
@@ -90,6 +94,16 @@ pub enum Source {
     /// SCO data (HCI_SCO_DATA_PACKET: handle and packet status flag,
     /// length, payload) and HCI_EVENT_SCO_CAN_SEND_NOW (event packets)
     Sco,
+    /// HID host events (HCI_EVENT_HID_META: connections, descriptors and
+    /// input reports), after [`Stack::hid_host_init`]
+    Hid,
+    /// LE credit based channels ([`Stack::cbm_connect`]): channel opened,
+    /// SDU sent, channel closed (L2CAP_EVENT_*)
+    L2capCbm,
+    /// Classic L2CAP channels ([`Stack::l2cap_create_channel`],
+    /// [`Stack::l2cap_register_service`]): their events, and their data
+    /// (L2CAP_DATA_PACKET, channel = local cid)
+    L2capClassic,
 }
 
 impl Source {
@@ -109,6 +123,9 @@ impl Source {
             12 => Source::SdpClient,
             13 => Source::SdpServices,
             14 => Source::Sco,
+            15 => Source::Hid,
+            16 => Source::L2capCbm,
+            17 => Source::L2capClassic,
             _ => Source::Hci,
         }
     }
@@ -152,6 +169,28 @@ pub trait LinkKeyStore {
     fn delete(&mut self, addr: &[u8; 6]);
     /// Entry `index` in storage order, for BTstack's iterator
     fn at(&self, index: usize) -> Option<([u8; 6], [u8; 16], i32)>;
+    /// Keeps the classic key an LE pairing just replaced
+    /// ([`crate::ctkd`]), for when the device turns out to still use it
+    fn keep_replaced(&mut self, _addr: &[u8; 6], _key: &[u8; 16], _key_type: i32) {}
+    /// The key [`keep_replaced`](Self::keep_replaced) kept for `addr`,
+    /// removed from where it was kept
+    fn take_replaced(&mut self, _addr: &[u8; 6]) -> Option<([u8; 16], i32)> {
+        None
+    }
+    /// Marks `addr`'s stored key as derived from an LE pairing
+    /// ([`crate::ctkd`]); a key [`put`](Self::put) later is not
+    fn mark_from_le(&mut self, _addr: &[u8; 6]) {}
+    /// Whether `addr`'s stored key is one an LE pairing derived
+    fn is_from_le(&mut self, _addr: &[u8; 6]) -> bool {
+        false
+    }
+    /// Remembers that `addr` turned down the key an LE pairing derived:
+    /// later LE pairings leave its classic key alone
+    fn refuse_from_le(&mut self, _addr: &[u8; 6]) {}
+    /// Whether `addr` turned down a key an LE pairing derived
+    fn refuses_from_le(&mut self, _addr: &[u8; 6]) -> bool {
+        false
+    }
 }
 
 /// Keeps BTstack's LE TLV (the LE bonds of le_device_db_tlv, the GATT
@@ -289,6 +328,7 @@ where
     att::reset();
     le::reset();
     ctkd::reset();
+    le_bonds::reset();
 
     // SAFETY: first BTstack calls of this run, on this thread; nothing else
     // uses BTstack (RUNNING).
@@ -370,6 +410,85 @@ pub fn realtek_usb_firmware() -> &'static [(u16, u16, &'static str)] {
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+mod realtek_download_tests {
+    use std::ffi::CString;
+    use std::path::{Path, PathBuf};
+
+    use crate::ffi;
+
+    /// The RTL8761BU's USB product ID in BTstack's table
+    const RTL8761BU: u16 = 0x8771;
+
+    /// The patch BTstack's Realtek download builds from these files, or 0
+    fn patch_length(firmware: &Path, config: &Path, rom: u8) -> u32 {
+        let fw = CString::new(firmware.to_string_lossy().as_bytes()).unwrap();
+        let cfg = CString::new(config.to_string_lossy().as_bytes()).unwrap();
+        // The driver's state is global: one test at a time
+        let _one = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // SAFETY: two NUL-terminated paths that outlive the call; no stack
+        // runs in this test binary
+        unsafe { ffi::bluecaster_realtek_patch_length(RTL8761BU, fw.as_ptr(), cfg.as_ptr(), rom) }
+    }
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// A "Realtech" patch with one entry for ROM version 0 (chip ID 1) and
+    /// the RTL8761B's project ID
+    fn patch(payload_len: usize) -> Vec<u8> {
+        let mut f = b"Realtech".to_vec();
+        f.extend_from_slice(&0x1234_5678u32.to_le_bytes());
+        f.extend_from_slice(&1u16.to_le_bytes()); // patches
+        f.extend_from_slice(&1u16.to_le_bytes()); // chip ID: ROM version + 1
+        f.extend_from_slice(&(payload_len as u16).to_le_bytes());
+        f.extend_from_slice(&22u32.to_le_bytes()); // offset
+        f.extend(std::iter::repeat_n(0xA5, payload_len));
+        f.extend_from_slice(&[0xFF, 14, 0x01, 0x00, 0x51, 0x04, 0xFD, 0x77]);
+        f
+    }
+
+    fn temp_dir() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bc-rtk-download-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Issue #86: Realtek's driver firmware comes without a config file.
+    /// BTstack then closed a file it never opened, which ended the process.
+    #[test]
+    fn a_missing_config_file_is_no_crash() {
+        let dir = temp_dir();
+        let fw = dir.join("fw.bin");
+        std::fs::write(&fw, patch(600)).unwrap();
+        let config = dir.join("none_config.bin");
+        let without = patch_length(&fw, &config, 0);
+        std::fs::write(&config, [0x55, 0xAB, 0x23, 0x87, 0x00, 0x00]).unwrap();
+        let with = patch_length(&fw, &config, 0);
+        let missing_fw = patch_length(&dir.join("none_fw.bin"), &config, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(without, 600);
+        assert_eq!(with, 606);
+        assert_eq!(missing_fw, 0);
+    }
+
+    /// The RTL8761B firmware of Realtek's Windows driver on this PC, without
+    /// a config file, as the user's adapter (ROM version 1) gets it
+    #[test]
+    #[ignore = "needs Realtek's RTL8761B driver installed"]
+    fn the_driver_firmware_of_this_pc_without_a_config_file() {
+        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
+        let store = windows.join("System32").join("DriverStore").join("FileRepository");
+        let fw = std::fs::read_dir(store)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path().join("rtl8761b_mp_chip_bt40_fw_asic_rom_patch_new.dat"))
+            .find(|p| p.is_file())
+            .expect("no RTL8761B driver firmware");
+        let length = patch_length(&fw, &std::env::temp_dir().join("bc-no-such-dir").join("rtl8761bu_config.bin"), 1);
+        println!("patch length {length}");
+        assert!(length > 0);
+    }
 }
 
 #[cfg(feature = "sbc-reference")]

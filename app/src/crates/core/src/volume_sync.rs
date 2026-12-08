@@ -12,10 +12,11 @@
 //! by the endpoint's mute), so mute is never read nor written here
 //! (mute_output.rs mutes it for the session).
 //!
-//! The Windows side is [`EndpointVolume`](audio_capture::EndpointVolume),
-//! which is `!Send` and bound to one device: a [`VolumeSyncer`] lives on the
-//! session thread and reopens the endpoint when the default output device
-//! changes (device choice [`EndpointChoice::Default`]). Both sides are traits
+//! The Windows side is [`OutputVolume`](session_host::volume::OutputVolume)
+//! (in this process `!Send`, or watched by the session agent), bound to one
+//! device: a [`VolumeSyncer`] lives on the session thread and reopens the
+//! endpoint when the default output device changes (device choice
+//! [`EndpointChoice::Default`]). Both sides are traits
 //! ([`Headphones`], [`EndpointProvider`]) so the logic is tested with fakes.
 //!
 //! LE Audio (experimental): the headphone side is the LE core's volume (the
@@ -91,6 +92,12 @@ pub trait Endpoint {
     fn set_muted(&self, _muted: bool) -> bool {
         false
     }
+    /// Whether a mute set here is kept by the endpoint's side itself (the
+    /// session agent mutes it again after Windows' keys and reports them,
+    /// [`session_host::volume::on_mute_key`]); false: the caller watches
+    fn keeps_mute(&self) -> bool {
+        false
+    }
 }
 
 /// Opens [`Endpoint`]s and tells which device is the default output
@@ -102,7 +109,9 @@ pub trait EndpointProvider {
     fn open(&self, device_id: &str) -> Result<Self::Endpoint, String>;
 }
 
-/// The real endpoints, through `audio-capture` (COM on the calling thread)
+/// The real endpoints, through the session host: in this process (COM on
+/// the calling thread) or in the session agent, which watches them and
+/// reports changes, so reading them on every tick asks nothing
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsEndpoints;
 
@@ -128,15 +137,41 @@ impl Endpoint for audio_capture::EndpointVolume {
     }
 }
 
-impl EndpointProvider for WindowsEndpoints {
-    type Endpoint = audio_capture::EndpointVolume;
-
-    fn default_device(&self) -> Option<String> {
-        audio_capture::default_render_device()
+impl Endpoint for session_host::volume::OutputVolume {
+    fn device_id(&self) -> &str {
+        session_host::volume::OutputVolume::device_id(self)
     }
 
-    fn open(&self, device_id: &str) -> Result<audio_capture::EndpointVolume, String> {
-        audio_capture::EndpointVolume::open(Some(device_id)).map_err(|e| e.to_string())
+    fn volume(&self) -> Option<f32> {
+        session_host::volume::OutputVolume::volume(self)
+    }
+
+    fn set_volume(&self, scalar: f32) -> bool {
+        session_host::volume::OutputVolume::set_volume(self, scalar)
+    }
+
+    fn muted(&self) -> Option<bool> {
+        session_host::volume::OutputVolume::muted(self)
+    }
+
+    fn set_muted(&self, muted: bool) -> bool {
+        session_host::volume::OutputVolume::set_muted(self, muted)
+    }
+
+    fn keeps_mute(&self) -> bool {
+        session_host::volume::OutputVolume::keeps_mute(self)
+    }
+}
+
+impl EndpointProvider for WindowsEndpoints {
+    type Endpoint = session_host::volume::OutputVolume;
+
+    fn default_device(&self) -> Option<String> {
+        session_host::volume::default_output()
+    }
+
+    fn open(&self, device_id: &str) -> Result<session_host::volume::OutputVolume, String> {
+        session_host::volume::open_output_volume(device_id)
     }
 }
 
@@ -154,10 +189,11 @@ impl EndpointChoice {
     /// the device the audio comes from: the virtual device in virtual device
     /// mode, the chosen output device in output device mode, else the
     /// default output device (in application mode that is
-    /// where the volume keys act). The test tone has no Windows volume.
+    /// where the volume keys act). The test tone has no Windows volume, and a
+    /// recording device has its recording level in the audio already.
     pub fn for_stream(sync: &VolumeSync, source: &SourceRequest) -> Option<EndpointChoice> {
         match (sync, source) {
-            (VolumeSync::Off, _) | (_, SourceRequest::TestTone) => None,
+            (VolumeSync::Off, _) | (_, SourceRequest::TestTone | SourceRequest::InputDevice { .. }) => None,
             (VolumeSync::Device(id), _) if !id.is_empty() => Some(EndpointChoice::Device(id.clone())),
             (VolumeSync::Auto, SourceRequest::VirtualDevice { id, .. } | SourceRequest::OutputDevice { id, .. })
                 if !id.is_empty() =>
@@ -297,6 +333,18 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             // The headphones' buttons or gestures, or the app's slider
             self.set_windows(hp);
         }
+    }
+
+    /// The synced device is muted, and not by this session: `mutes_output`
+    /// says the session keeps the default output device muted
+    pub fn muted_by_user(&self, mutes_output: bool) -> bool {
+        let Some(a) = self.attached.as_ref() else { return false };
+        let ours = mutes_output
+            && match &self.choice {
+                EndpointChoice::Default => true,
+                EndpointChoice::Device(id) => self.provider.default_device().as_deref() == Some(id.as_str()),
+            };
+        !ours && a.endpoint.muted().unwrap_or(false)
     }
 
     /// Stops syncing: the device gets the volume it had before
@@ -571,6 +619,9 @@ mod tests {
             self.devices.volume.borrow_mut().insert(self.id.clone(), v.clamp(0.0, 1.0));
             true
         }
+        fn muted(&self) -> Option<bool> {
+            self.devices.muted.borrow().get(&self.id).copied()
+        }
     }
 
     struct FakeProvider(Rc<Devices>);
@@ -632,6 +683,25 @@ mod tests {
         assert_eq!(percent(127), 100);
         assert_eq!(percent(64), 50);
         assert_eq!(percent(0), 0);
+    }
+
+    #[test]
+    fn a_mute_counts_unless_the_session_keeps_the_output_muted() {
+        let d = Devices::with(&[("spk", 0.8), ("cable", 0.5)]);
+        let hp = FakeHeadphones::at(40);
+        let mut s = syncer(&d, EndpointChoice::Default);
+        assert!(!s.muted_by_user(false), "not attached yet");
+        s.tick_at(true, &hp, Instant::now());
+        assert!(!s.muted_by_user(false));
+        d.muted.borrow_mut().insert("spk".into(), true);
+        assert!(s.muted_by_user(false));
+        // The session's own mute of the default output is no sign
+        assert!(!s.muted_by_user(true));
+        // Another device than the default one: its mute is the user's
+        let mut other = syncer(&d, EndpointChoice::Device("cable".into()));
+        other.tick_at(true, &hp, Instant::now());
+        d.muted.borrow_mut().insert("cable".into(), true);
+        assert!(other.muted_by_user(true));
     }
 
     #[test]
@@ -913,7 +983,8 @@ mod tests {
             Some(EndpointChoice::Default)
         );
         assert_eq!(EndpointChoice::for_stream(&VolumeSync::Auto, &app), Some(EndpointChoice::Default));
-        let output = SourceRequest::OutputDevice { id: "{speakers}".into(), name: "Speakers".into() };
+        let output =
+            SourceRequest::OutputDevice { id: "{speakers}".into(), name: "Speakers".into(), auto_switch: true };
         assert_eq!(
             EndpointChoice::for_stream(&VolumeSync::Auto, &output),
             Some(EndpointChoice::Device("{speakers}".into()))

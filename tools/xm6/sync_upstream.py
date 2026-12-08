@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Move this fork's feature branch onto a new upstream release.
 
-The fork keeps one feature (the XM6 spatial engine) over
-SeiyaFunaokaJP/A2DP-Windows-Bridge. This script is the only supported way to
-take a new upstream tag: it merges the tag into feat/xm6 on a short-lived
-branch, resolves the mechanical conflict classes (language JSON, generated
-ts-rs bindings), runs the gates, commits and prints the release tag.
+The fork keeps the XM6 spatial feature over SeiyaFunaokaJP/BlueCaster. This
+script is the supported way to take a new upstream tag: it merges the tag into
+feat/xm6 on a short-lived branch, resolves the mechanical conflict classes
+(language JSON, generated ts-rs bindings), runs the MSVC gates, commits and
+prints the release tag.
 
 Usage:
     python tools/xm6/sync_upstream.py                 # newest upstream tag
-    python tools/xm6/sync_upstream.py --tag v2.0.2-beta.11
+    python tools/xm6/sync_upstream.py --tag v3.1.3
     python tools/xm6/sync_upstream.py --dry-run       # report, change nothing
     python tools/xm6/sync_upstream.py --fix-lang      # re-run the language merge only
 """
@@ -25,11 +25,11 @@ from pathlib import Path
 
 FEATURE_BRANCH = "feat/xm6"
 UPSTREAM_REMOTE = "upstream"
-UPSTREAM_REPO = "SeiyaFunaokaJP/A2DP-Windows-Bridge"
+UPSTREAM_REPO = "SeiyaFunaokaJP/BlueCaster"
 STATE_FILE = Path("tools/xm6/STATE.json")
 LANG_GLOB = "app/lang/*.json"
-BINDINGS_DIR = "app/src/ui/src/ipc/bindings"
-CARGO = ["cargo", "+stable-x86_64-pc-windows-gnu"]
+BINDINGS_DIR = "app/src/crates/ipc/bindings"
+CARGO = ["cargo"]
 
 
 class SyncError(RuntimeError):
@@ -63,7 +63,7 @@ def repo_root() -> Path:
 
 
 def version_key(tag: str) -> tuple:
-    """Sort v2.0.2-beta.10 after v2.0.2-beta.9 (git's own sort is lexical)."""
+    """Sort v3.0.0-beta.10 after v3.0.0-beta.9 (git's own sort is lexical)."""
     parts = re.split(r"[.\-+]", tag.lstrip("v"))
     key: list[tuple[int, object]] = []
     for part in parts:
@@ -76,9 +76,9 @@ def upstream_tags() -> list[str]:
     tags = []
     for line in out.splitlines():
         ref = line.split("refs/tags/")[-1]
-        if ref.endswith("^{}"):
+        if ref.endswith("^{}") or "-xm6" in ref:
             continue
-        if re.fullmatch(r"v\d+\.\d+\.\d+(?:-beta\.\d+)?", ref):
+        if re.fullmatch(r"v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?", ref):
             tags.append(ref)
     return sorted(set(tags), key=version_key)
 
@@ -128,7 +128,7 @@ def merge_language_file(path: str) -> bool:
 
 def fix_bindings() -> bool:
     """Generated ts-rs files: regenerate rather than merge as text."""
-    proc = run([*CARGO, "test", "-p", "ipc", "export_bindings"], check=False)
+    proc = run([*CARGO, "test", "-p", "ipc", "--locked", "export_bindings"], check=False)
     if proc.returncode != 0:
         print("  bindings regeneration failed; resolve the Rust protocol first")
         return False
@@ -146,7 +146,7 @@ def resolve_mechanical(root: Path, *, do_bindings: bool = True) -> list[str]:
     if do_bindings and any(p.startswith(BINDINGS_DIR) for p in remaining):
         # Take upstream's generated files first: the regeneration overwrites them.
         for path in [p for p in remaining if p.startswith(BINDINGS_DIR)]:
-            git("checkout", f"--theirs", "--", path)
+            git("checkout", "--theirs", "--", path)
             git("add", path)
         fix_bindings()
     return unmerged_files()
@@ -155,9 +155,8 @@ def resolve_mechanical(root: Path, *, do_bindings: bool = True) -> list[str]:
 def gates(root: Path) -> bool:
     ok = True
     checks: list[tuple[str, list[str], str]] = [
-        ("rust check", [*CARGO, "check", "--workspace"], str(root)),
-        ("tsc", ["pnpm", "exec", "tsc", "--noEmit"], str(root / "app/src/ui")),
-        ("vitest", ["pnpm", "exec", "vitest", "run"], str(root / "app/src/ui")),
+        ("rust check", [*CARGO, "check", "--workspace", "--locked"], str(root)),
+        ("rust test", [*CARGO, "test", "--workspace", "--locked"], str(root)),
         ("lang", [sys.executable, "tools/check_lang.py"], str(root)),
     ]
     for name, cmd, cwd in checks:
@@ -196,7 +195,7 @@ def main() -> int:
     parser.add_argument("--tag", help="upstream tag to merge (default: newest v* tag)")
     parser.add_argument("--branch", default=FEATURE_BRANCH, help="feature branch to merge into")
     parser.add_argument("--dry-run", action="store_true", help="report conflicts, change nothing")
-    parser.add_argument("--no-gates", action="store_true", help="skip cargo/tsc/vitest")
+    parser.add_argument("--no-gates", action="store_true", help="skip cargo check/test and check_lang")
     parser.add_argument("--no-bindings", action="store_true", help="do not regenerate ts-rs bindings")
     parser.add_argument("--fix-lang", action="store_true", help="only merge conflicted language files")
     parser.add_argument("--keep", action="store_true", help="leave the merge branch checked out")
@@ -256,8 +255,7 @@ def main() -> int:
             print("\nmanual conflicts remain:")
             for path in remaining:
                 print(f"  {path}")
-            print("\nresolve them, `git add`, then run this script again with --resume is not supported:")
-            print("commit the merge yourself and update tools/xm6/STATE.json.")
+            print("\nresolve them, `git add`, then commit the merge yourself and update tools/xm6/STATE.json.")
             return 3
 
     if not args.no_gates and not gates(root):

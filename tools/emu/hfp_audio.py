@@ -22,7 +22,9 @@ Connection Complete carries no link parameters. HfpEmuController adds that:
     Number Of Completed Packets when each one is out.
 
 HfSide is the HF: Bumble's HfProtocol (the service level connection, codec
-negotiation with the codecs of the case), an HF SDP record, accepting the
+negotiation with the codecs of the case), the battery level right after it
+(AT+IPHONEACCEV behind AT+XAPL without waiting for OK, as a WH-1000XM4 sends
+it), an HF SDP record, accepting the
 AG's audio connection, and SCO both ways. What arrives is checked: CVSD, the 1 kHz
 tone in the 16-bit PCM (BlueCaster's test tone mixed to mono: 1 kHz and
 1.5 kHz, or 1 kHz alone); mSBC and LC3-SWB, which have no decoder
@@ -69,6 +71,7 @@ SCO_PACKET_LENGTH = 60
 SCO_BUFFERS = 8
 ESCO_INTERVAL = 0.0075      # 12 slots (eSCO S4 / T2: 2-EV3)
 ESCO_AIR_BYTES = 60         # air bytes per interval and direction
+BATTERY_LEVEL = 6           # AT+IPHONEACCEV 0..9: 70 %
 
 # The voice setting of the link being set up, by the pair of addresses: the
 # acceptor's controller reports the same air mode (one link on this bus)
@@ -334,9 +337,12 @@ def goertzel_ratio(samples, rate, freq):
 class HfSide:
     """The hands-free unit of emu_sink.py --hfp (see module doc)."""
 
-    def __init__(self, device, case):
+    def __init__(self, device, case, controller=None):
         self.device = device
         self.case = case
+        # The hands-free unit's own controller (HfpEmuController): send_loop
+        # sends no faster than its queue takes
+        self.controller = controller
         self.codecs = CODEC_CASES[case]
         features = [hfp.HfFeature.HF_INDICATORS, hfp.HfFeature.REMOTE_VOLUME_CONTROL]
         if len(self.codecs) > 1:
@@ -358,6 +364,7 @@ class HfSide:
         self.rx_packets = self.rx_bytes = self.tx_packets = 0
         self.rx_status = collections.Counter()
         self.pcm = []           # CVSD: received 16-bit samples
+        self.tx_waits = 0       # send_loop found its controller's queue full
         self.h2_good = self.h2_bad = 0   # mSBC / LC3-SWB: packets with / without the next H2 header
         self.h2_seq = None
         self.sco = None
@@ -368,8 +375,34 @@ class HfSide:
         log.info('HFP: RFCOMM channel open')
         self.protocol = hfp.HfProtocol(dlc, self.configuration)
         self.protocol.on('codec_negotiation', self.on_codec)
-        asyncio.ensure_future(self.protocol.run())
+        asyncio.ensure_future(self.run_protocol())
         print('HFP: service level connection starting', flush=True)
+
+    async def run_protocol(self):
+        try:
+            await self.protocol.initiate_slc()
+            await self.send_battery()
+        except Exception:
+            log.exception('HFP-HF protocol failed')
+            print('HFP-HF protocol failed', flush=True)
+            return
+        await self.protocol.run()
+
+    async def send_battery(self):
+        """The battery level as an Apple accessory (a WH-1000XM4) sends it:
+        AT+IPHONEACCEV right behind AT+XAPL, before the AG's OK to it. Prints
+        the status of both: "OK OK" when the AG took both"""
+        protocol = self.protocol
+        async with protocol.command_lock:
+            protocol.pending_command = 'AT+XAPL AT+IPHONEACCEV'
+            protocol.dlc.write(f'AT+XAPL=054C-0D58-0100,2\rAT+IPHONEACCEV=1,1,{BATTERY_LEVEL}\r')
+            codes = []
+            while len(codes) < 2:
+                result = await asyncio.wait_for(protocol.response_queue.get(), timeout=2.0)
+                if result.code in hfp.STATUS_CODES:
+                    codes.append(result.code)
+            protocol.pending_command = None
+        print(f'HFP: battery sent with AT+XAPL: {" ".join(codes)}', flush=True)
 
     def on_codec(self, codec):
         self.codec = codec
@@ -430,6 +463,19 @@ class HfSide:
         frames = voice_frames.MSBC_FRAMES if self.codec == hfp.AudioCodec.MSBC else voice_frames.LC3_SWB_FRAMES
         seq = 0
         while True:
+            # A real hands-free unit's audio is clocked by the link, so it
+            # never has more for its controller than the air carries. Here a
+            # late wake of the event loop (15 to 45 ms now and then on
+            # Windows) is caught up in a burst, which filled the controller's
+            # queue of SCO_BUFFERS: a packet was dropped and the tone
+            # BlueCaster records jumped. So wait while the queue is full; the
+            # tone goes on where it was.
+            q = self.controller.sco_queues.get(handle) if self.controller is not None else None
+            if q is not None and len(q) >= SCO_BUFFERS:
+                self.tx_waits += 1
+                due = loop.time() + period
+                await asyncio.sleep(period)
+                continue
             if cvsd:
                 samples = [int(8000 * math.sin(2 * math.pi * TX_TONE_HZ * (phase + i) / CVSD_RATE))
                            for i in range(SCO_PACKET_LENGTH // 2)]
@@ -469,7 +515,8 @@ class HfSide:
     def report(self):
         status = ' '.join(f'{k}:{v}' for k, v in sorted(self.rx_status.items()))
         print(f'HFP rx: {self.rx_packets} packets {self.rx_bytes} bytes codec {CODEC_NAMES.get(self.codec)} '
-              f'status {status or "-"} tone {self.verdict()} | tx: {self.tx_packets} packets', flush=True)
+              f'status {status or "-"} tone {self.verdict()} | tx: {self.tx_packets} packets, '
+              f'{self.tx_waits} waits', flush=True)
 
     async def report_loop(self):
         while True:
