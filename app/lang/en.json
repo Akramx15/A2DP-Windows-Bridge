@@ -1693,7 +1693,7 @@
   "profile.spatial_engine_registry_hint": "Folder with the engine programs. The app lists them here.",
   "profile.spatial_engine_none": "No engine found in this folder.",
   "profile.spatial_engine_set_folder": "Set the engine folder to see the engines.",
-  "profile.spatial_sony": "Sony — المرجع القياسي",
+  "profile.spatial_sony": "Sony 360",
   "profile.spatial_upmixer": "Upmixer",
   "profile.spatial_off": "إيقاف التأثير",
   "profile.spatial_upmixer_missing": "Upmixer stage is not installed.",

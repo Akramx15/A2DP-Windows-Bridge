@@ -175,7 +175,7 @@ pub fn tag(text: impl Into<SharedString>, cx: &App) -> Div {
         .text_size(theme::FS_SMALL)
         .text_color(p.text_2)
         .whitespace_nowrap()
-        .child(text.into())
+        .child(super::display_text(text))
 }
 
 // ---- The picker --------------------------------------------------------------
@@ -833,7 +833,13 @@ impl DevicePicker {
                     cx.notify();
                 }))
             })
-            .child(div().font_weight(FontWeight::SEMIBOLD).line_clamp(2).text_ellipsis().child(label.clone()))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .line_clamp(2)
+                    .text_ellipsis()
+                    .child(super::display_text(label.clone())),
+            )
             .child(
                 div()
                     .font_family(theme::FONT_MONO)

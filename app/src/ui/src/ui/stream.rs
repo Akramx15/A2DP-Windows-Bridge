@@ -67,7 +67,7 @@ pub fn dot(color: Hsla) -> Div {
 
 /// A tooltip builder for `.tooltip(..)` of an element with an id
 pub fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
-    let text: SharedString = text.into();
+    let text = super::display_text(text);
     move |window, cx| Tooltip::new(text.clone()).build(window, cx)
 }
 

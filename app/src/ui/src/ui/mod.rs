@@ -54,6 +54,13 @@ pub use icons::IconName;
 
 use crate::theme::{self, ActivePalette as _};
 
+/// Shapes any right-to-left Arabic runs for `gpui-pre-windows`'s LTR
+/// `DrawGlyphRun` while leaving non-Arabic text zero-copy and unchanged.
+pub fn display_text(s: impl Into<SharedString>) -> SharedString {
+    let s = s.into();
+    if ui_model::bidi::has_arabic(&s) { SharedString::from(ui_model::bidi::shape_for_ltr(&s)) } else { s }
+}
+
 /// A Fluent icon (20 px grid); takes the text colour
 pub fn icon(name: IconName) -> Icon {
     let svg = format!(
@@ -78,7 +85,8 @@ pub enum ButtonKind {
 /// A button with its text; add `.icon(icon(..))`, `.loading(busy)`,
 /// `.disabled(..)` and `.on_click(..)` as needed
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: ButtonKind) -> Button {
-    let b = Button::new(id).label(label);
+    let label = label.into();
+    let b = Button::new(id).label(display_text(label.clone())).accessibility_label(label);
     match kind {
         ButtonKind::Default => b,
         ButtonKind::Subtle => b.ghost(),
@@ -90,7 +98,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, kind: Bu
 /// Icon-only button: the label is for screen readers and the tooltip
 pub fn icon_button(id: impl Into<ElementId>, name: IconName, label: impl Into<SharedString>) -> Button {
     let label = label.into();
-    Button::new(id).ghost().icon(icon(name)).accessibility_label(label.clone()).tooltip(label)
+    Button::new(id).ghost().icon(icon(name)).accessibility_label(label.clone()).tooltip(display_text(label))
 }
 
 /// One choice of a [`select`] or [`segmented`]
@@ -191,18 +199,19 @@ fn select_named<T: Clone + PartialEq + 'static>(
     let on_change = Rc::new(on_change);
     // The menu opens on the press itself; the click handler does nothing but
     // tell assistive technology that the list can be pressed
-    let button = Button::new(id).label(current).dropdown_caret(true).disabled(disabled).on_click(|_, _, _| {});
+    let button = Button::new(id)
+        .label(display_text(current.clone()))
+        .dropdown_caret(true)
+        .disabled(disabled)
+        .on_click(|_, _, _| {});
     let button = if wide { button.w_full() } else { button };
     // What is wrong with the one chosen: in its colour, why as its tooltip
     // (no line of its own under the list to widen or move the page)
     let button = match warn {
-        Some((why, color)) => button.text_color(color).tooltip(why),
+        Some((why, color)) => button.text_color(color).tooltip(display_text(why)),
         None => button,
     };
-    let button = match name {
-        Some(name) => button.accessibility_label(name),
-        None => button,
-    };
+    let button = button.accessibility_label(name.unwrap_or(current));
     button.dropdown_menu(move |menu, window, _| {
         // Not a narrow strip under a wide button. A list taller than the
         // window scrolls (the menu scrolls by itself only past 20 entries):
@@ -217,7 +226,7 @@ fn select_named<T: Clone + PartialEq + 'static>(
                 group = c.group.clone();
                 menu = menu.separator();
                 if let Some(g) = &group {
-                    menu = menu.label(g.clone());
+                    menu = menu.label(display_text(g.clone()));
                 }
             }
             let (v, on_change) = (c.value.clone(), on_change.clone());
@@ -270,7 +279,7 @@ pub fn menu_choice_warn(
             // The entry does not shrink with its menu: a width of its own
             .max_w(px(420.))
             .truncate()
-            .child(label.clone())
+            .child(display_text(label.clone()))
     })
     .checked(chosen)
     .disabled(disabled)
@@ -289,7 +298,7 @@ pub fn menu_command(label: SharedString, disabled: bool) -> PopupMenuItem {
             // press itself goes on to the entry
             .on_click(|_, _, _| {})
             .flex_1()
-            .child(label.clone())
+            .child(display_text(label.clone()))
     })
     .disabled(disabled)
 }
@@ -312,7 +321,7 @@ pub fn segmented<T: Clone + PartialEq + 'static>(
         .segmented()
         .selected_index(selected)
         .children(choices.into_iter().map(|c| {
-            let mut tab = Tab::new().label(c.label).disabled(c.disabled);
+            let mut tab = Tab::new().label(display_text(c.label.clone())).aria_label(c.label).disabled(c.disabled);
             if let Some(i) = c.icon {
                 tab = tab.prefix(icon(i).small());
             }
@@ -341,7 +350,7 @@ pub fn tab_bar<T: Clone + PartialEq + 'static>(
         .menu(tabs.len() > 6)
         .selected_index(selected)
         .children(tabs.into_iter().map(|c| {
-            let tab = Tab::new().label(c.label);
+            let tab = Tab::new().label(display_text(c.label.clone())).aria_label(c.label);
             // The prefix sits outside the tab's padding: the icon gets its own
             match c.icon {
                 Some(i) => tab.prefix(div().flex().items_center().pl(theme::S2).child(icon(i))),
@@ -358,7 +367,7 @@ pub fn tab_bar<T: Clone + PartialEq + 'static>(
 /// Text that assistive technology reads (plain text is only drawn)
 pub fn text(s: impl Into<SharedString>) -> Text {
     let s = s.into();
-    Text::new(child_id("text", &s), s)
+    Text::new(child_id("text", &s), display_text(s))
 }
 
 thread_local! {
@@ -480,7 +489,7 @@ pub fn first_row(line: Div) -> Div {
 /// A line's label and hint; `read`: the label is read out too (a switch
 /// carries its label itself, other controls may not)
 fn row_text(label: SharedString, hint_text: Option<SharedString>, read: bool, cx: &App) -> Div {
-    let label = if read { div().child(text(label)) } else { div().child(label) };
+    let label = if read { div().child(text(label)) } else { div().child(display_text(label)) };
     div()
         .flex()
         .flex_col()
@@ -517,7 +526,14 @@ pub fn check(
     disabled: bool,
     on_change: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> Switch {
-    Switch::new(id).small().checked(checked).disabled(disabled).label(label.into()).on_change(on_change)
+    let label = label.into();
+    Switch::new(id)
+        .small()
+        .checked(checked)
+        .disabled(disabled)
+        .label(display_text(label.clone()))
+        .accessibility_label(label)
+        .on_change(on_change)
 }
 
 /// A labelled control with an optional hint and error: the label and hint
@@ -583,7 +599,7 @@ pub fn cell(label: impl Into<SharedString>, error: Option<SharedString>, control
         .flex()
         .flex_col()
         .gap(theme::S1)
-        .child(div().text_size(theme::FS_SMALL).text_color(cx.palette().text_2).child(label.into()))
+        .child(div().text_size(theme::FS_SMALL).text_color(cx.palette().text_2).child(display_text(label)))
         // A column: a list's popover wrapper stretches, so a wide list fills it
         .child(div().flex().flex_col().justify_center().min_h(px(32.)).child(control))
         .when_some(error, |d, e| d.child(field_error(e, cx)))
@@ -598,7 +614,7 @@ fn field_error(message: SharedString, cx: &App) -> Stateful<Div> {
         .text_size(theme::FS_SMALL)
         .text_color(cx.palette().bad_text)
         .child(icon(IconName::ErrorCircle).small())
-        .child(message)
+        .child(display_text(message))
 }
 
 /// A region a screen reader reads out when it appears or its words change:
@@ -636,14 +652,14 @@ pub fn nav_line(
         .rounded(theme::RADIUS)
         .when(!disabled, |d| d.cursor_pointer().hover(|s| s.bg(p.surface_2)).on_click(on_click))
         .when(disabled, |d| d.text_color(p.disabled_text))
-        .child(div().child(label))
+        .child(div().child(display_text(label)))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap(theme::S2)
                 .text_color(if disabled { p.disabled_text } else { p.text_2 })
-                .child(value)
+                .child(display_text(value))
                 .child(icon(IconName::ChevronRight).small()),
         )
 }
@@ -679,7 +695,7 @@ pub fn section(title: impl Into<SharedString>, actions: Option<AnyElement>, cx: 
                     .min_w_0()
                     .text_size(theme::FS_LARGE)
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(title.into()),
+                    .child(display_text(title)),
             )
             .when_some(actions, |d, a| d.child(a)),
     )
@@ -893,7 +909,7 @@ pub fn banner_keyed(
                 .flex_1()
                 .min_w_0()
                 .gap(theme::S2)
-                .when_some(title, |d, t| d.child(div().font_weight(FontWeight::SEMIBOLD).child(t)))
+                .when_some(title, |d, t| d.child(div().font_weight(FontWeight::SEMIBOLD).child(display_text(t))))
                 .when_some(body, |d, b| d.child(b))
                 .when_some(actions, |d, a| d.child(a)),
         )
@@ -918,7 +934,7 @@ pub fn banner_line(kind: BannerKind, title: SharedString, action: AnyElement, cx
         .border_color(line)
         .rounded(theme::RADIUS_CARD)
         .child(div().text_color(text).child(icon(name)))
-        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(display_text(title)))
         .child(div().flex_none().child(action))
 }
 

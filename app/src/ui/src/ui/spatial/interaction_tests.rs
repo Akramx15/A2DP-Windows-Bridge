@@ -189,6 +189,13 @@ fn device_effects_switches_profiles_and_debounces_upmixer_controls(cx: &mut Test
 
     let (w, view) = h.open_sized(cx, (600., 600.), |_, cx| cx.new(|cx| DeviceEffects::for_device(KEY.into(), cx)));
 
+    // Multiple profiles for this device -> profile dropdown is shown and enabled
+    let profile_select_id = dev_id("home-spatial", "profile", key_hash(KEY));
+    assert!(h.on(cx, w, {
+        let id = profile_select_id.clone();
+        move |window, _| window.try_find(id).is_some_and(|e| e.disabled() != Some(true))
+    }));
+
     // Drag first slider (center_focus): should NOT save while moving or before debounce timer
     let slider_id = cx.read(|cx| view.read(cx).sliders[0].state.entity_id());
     let scope = ElementId::NamedInteger("slider".into(), slider_id.as_u64());
@@ -223,11 +230,40 @@ fn device_effects_switches_profiles_and_debounces_upmixer_controls(cx: &mut Test
     assert_eq!(writes[0]["values"]["center_focus"], 0.8);
 
     // Switch active profile via profile dropdown
-    let profile_select_id = dev_id("home-spatial", "profile", key_hash(KEY));
     pick_select_choice(&mut h, cx, w, profile_select_id, "XM6 | EQ");
     let activated = h.calls("profile.set_active");
     assert_eq!(activated.len(), 1);
     assert_eq!(activated[0]["name"], "XM6 | EQ");
+}
+
+#[gpui_kit::test]
+fn device_effects_hides_profile_picker_for_single_profile_and_shows_for_multiple(cx: &mut TestAppContext) {
+    let mut s = snapshot();
+    s["devices"] = json!([device(ADDR, DEV_NAME)]);
+    s["profiles"] = json!([profile("XM6 | Auto", ADDR, DEV_NAME, json!({}))]);
+    s["active_profile"] = json!("XM6 | Auto");
+
+    let mut h = Harness::start(cx, s);
+    h.answer("spatial.engines", Answer::Ok(sample_engines()));
+
+    let (w, _) = h.open_sized(cx, (600., 400.), |_, cx| cx.new(|cx| DeviceEffects::for_device(KEY.into(), cx)));
+    let profile_select_id = dev_id("home-spatial", "profile", key_hash(KEY));
+    assert!(
+        h.on(cx, w, {
+            let id = profile_select_id.clone();
+            move |window, _| window.try_find(id).is_none()
+        }),
+        "profile picker must be hidden when device has only 1 profile"
+    );
+
+    // Add a second profile for the same device -> profile picker appears
+    h.edit(cx, |snap| {
+        snap["profiles"].as_array_mut().unwrap().push(profile("XM6 | Night", ADDR, DEV_NAME, json!({})));
+    });
+    assert!(
+        h.on(cx, w, move |window, _| window.try_find(profile_select_id).is_some()),
+        "profile picker must appear when device has 2+ profiles"
+    );
 }
 
 #[gpui_kit::test]
@@ -237,11 +273,17 @@ fn home_badge_and_flyout_effects_render_and_hide_on_broadcast(cx: &mut TestAppCo
 
     let (hw, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Home::new(window, cx)));
     assert!(has_label(&mut h, cx, hw, "Sony — المرجع القياسي"));
+    assert!(has_label(&mut h, cx, hw, &t("profile.spatial_sony")));
+    // Single-profile device hides the profile dropdown
+    let single_profile_id = dev_id("home-spatial", "profile", key_hash(KEY));
+    assert!(h.on(cx, hw, move |window, _| window.try_find(single_profile_id).is_none()));
     // Upstream Connect button remains visible and usable alongside spatial controls
     assert!(h.on(cx, hw, |window, _| window.try_find(SharedString::from(format!("connect-{KEY}"))).is_some()));
 
     let (fw, _) = h.open_sized(cx, (360., 600.), |window, cx| cx.new(|cx| Flyout::new(window, cx)));
     assert!(has_label(&mut h, cx, fw, &t("profile.spatial_upmixer")));
+    let fly_profile_id = dev_id("flyout-spatial", "profile", key_hash(KEY));
+    assert!(h.on(cx, fw, move |window, _| window.try_find(fly_profile_id).is_none()));
 
     // Broadcast active stream hides Flyout DeviceEffects
     h.edit(cx, |s| {

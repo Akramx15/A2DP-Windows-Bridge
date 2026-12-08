@@ -494,7 +494,7 @@ impl Render for DeviceCard {
             .truncate()
             .min_w_0()
             .child(ui::measure_width(self.name_width.clone(), cx.entity_id()))
-            .child(card.name.clone())
+            .child(ui::display_text(card.name.clone()))
             // The whole name on hover when the line cuts it
             .when(name_cut(&card.name, name_size, self.name_width.get(), window), |d| {
                 d.tooltip(tip(card.name.clone()))
@@ -524,7 +524,7 @@ impl Render for DeviceCard {
                     // No red dot for an error: it read as recording (issue #86)
                     .when(card.dot, |d| d.child(div().flex_none().pt(px(8.)).child(dot(dot_color))))
                     // An error's text is in the panel above, with its fix
-                    .child(div().min_w_0().child(card.status.clone())),
+                    .child(div().min_w_0().child(ui::display_text(card.status.clone()))),
             );
         let codec = card
             .live

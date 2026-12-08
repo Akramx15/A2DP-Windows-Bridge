@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod bidi;
 pub mod chips;
 pub mod codecdetails;
 pub mod codecs;

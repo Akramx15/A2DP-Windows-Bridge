@@ -177,7 +177,7 @@ impl Flyout {
                     .text_color(text_color)
                     // No red dot for an error, as on Home (issue #86)
                     .when(s.state != StreamState::Error, |d| d.child(dot(dot_color)))
-                    .child(div().min_w_0().truncate().child(stream_status_text(s))),
+                    .child(div().min_w_0().truncate().child(ui::display_text(stream_status_text(s)))),
             );
         // The codec chosen right there, as on Home (issue #86); the link
         // quality beside its details

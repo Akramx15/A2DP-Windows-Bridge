@@ -18,8 +18,8 @@ use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, AsyncApp, Context, ElementId, Entity, FontWeight, Global,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use ipc::{ErrorInfo, Method, Profile, Snapshot, SpatialControls, SpatialEngine, SpatialSlider};
 use serde_json::{Value, json};
@@ -301,7 +301,13 @@ pub fn spatial_badge(entry: &AudioEntry, cx: &App) -> Option<AnyElement> {
         Some(e) => stage_label(e),
         None => family_label(if p.spatial_engine_path.contains("stft") { "upmixer" } else { "sony" }),
     };
-    Some(crate::ui::device_picker::tag(label, cx).into_any_element())
+    Some(
+        crate::ui::device_picker::tag(label.clone(), cx)
+            .id(dev_id("home", "spatial-badge", key_hash(&entry.key)))
+            .aria_label(label)
+            .test_support()
+            .into_any_element(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +588,7 @@ impl Render for DeviceEffects {
 
         let mine: Vec<&Profile> =
             profiles_of(&snap.profiles, &entry.address).into_iter().filter(|p| p.le_audio == entry.le_audio).collect();
-        let profile_pick = (!mine.is_empty()).then(|| {
+        let profile_pick = (mine.len() > 1).then(|| {
             let cur = profile_name.to_owned();
             let cur_cmp = cur.clone();
             let choices: Vec<Choice<String>> =
@@ -592,7 +598,7 @@ impl Render for DeviceEffects {
                 t("ui.home.profile"),
                 &cur,
                 choices,
-                mine.len() < 2 || self.saving,
+                self.saving,
                 move |name: &String, _, cx| {
                     if !name.is_empty() && *name != cur_cmp {
                         app::send(Method::ProfileSetActive { name: name.clone() }, cx);
@@ -614,7 +620,12 @@ impl Render for DeviceEffects {
                 .justify_between()
                 .gap(theme::S2)
                 .min_w_0()
-                .child(div().text_size(theme::FS_SMALL).text_color(p.text_2).child(t("profile.spatial_stage")))
+                .child(
+                    div()
+                        .text_size(theme::FS_SMALL)
+                        .text_color(p.text_2)
+                        .child(ui::display_text(t("profile.spatial_stage"))),
+                )
                 .child(ui::select_labelled(
                     dev_id(prefix, "stage", hid),
                     t("profile.spatial_stage"),
@@ -696,7 +707,12 @@ impl Render for DeviceEffects {
                             .justify_between()
                             .gap(theme::S2)
                             .min_w_0()
-                            .child(div().text_size(theme::FS_SMALL).text_color(p.text_2).child(label.clone()))
+                            .child(
+                                div()
+                                    .text_size(theme::FS_SMALL)
+                                    .text_color(p.text_2)
+                                    .child(ui::display_text(label.clone())),
+                            )
                             .child(ui::select_labelled(
                                 sel_id,
                                 label,
@@ -745,7 +761,7 @@ impl Render for DeviceEffects {
                                                 .min_w_0()
                                                 .text_size(theme::FS_SMALL)
                                                 .text_color(p.text_2)
-                                                .child(label.clone()),
+                                                .child(ui::display_text(label.clone())),
                                         )
                                         .child(
                                             div()
