@@ -28,6 +28,8 @@ pub const OPUS_VENDOR_ID: u32 = 0x0000_00E0; // Google
 pub const OPUS_CODEC_ID: u16 = 0x0001;
 pub const OPUS05_VENDOR_ID: u32 = 0x0000_05F1; // The Linux Foundation (PipeWire)
 pub const OPUS05_CODEC_ID: u16 = 0x1005;
+pub const SSC_VENDOR_ID: u32 = 0x0000_0075; // Samsung
+pub const SSC_CODEC_ID: u16 = 0x0103;
 pub const FASTSTREAM_VENDOR_ID: u32 = 0x0000_000A; // CSR
 pub const FASTSTREAM_CODEC_ID: u16 = 0x0001;
 
@@ -82,6 +84,8 @@ const LHDCV5_VERSION_1: u8 = 0x01;
 const LHDCV5_VERSION_MASK: u8 = 0x0F;
 const LHDCV5_FRAME_5MS: u8 = 0x10;
 const LHDCV5_CAPS_P8: u8 = LHDCV5_VERSION_1 | LHDCV5_FRAME_5MS;
+/// P9[6] Low Latency (A2DP_LHDCV5_FEATURE_LL)
+const LHDCV5_FEATURE_LL: u8 = 0x40;
 
 // Opus (Android a2dp_vendor_opus_constants.h; PipeWire OPUS_G_*): one byte,
 //   bits 2..0 channel mode 0x01 mono 0x02 stereo 0x04 dual mono,
@@ -98,6 +102,26 @@ pub const OPUS_FREQ_48000: u8 = 0x80;
 const OPUS_CAPS: u8 = OPUS_FREQ_48000 | OPUS_FRAME_10MS | OPUS_FRAME_20MS | OPUS_CH_MONO | OPUS_CH_STEREO;
 /// Android's default configuration: 48 kHz, 20 ms, stereo
 const OPUS_CONFIG_DEFAULT: u8 = OPUS_FREQ_48000 | OPUS_FRAME_20MS | OPUS_CH_STEREO;
+
+// SSC, the Samsung Scalable / Seamless Codec (the SSC decoder project's
+// docs/a2dp.md): one byte of flags after the vendor header. A capability
+// may set any of them; a configuration has HiFi, UHQ or exactly one of the
+// two rates, and the unlimited flag as the sink lists it.
+const SSC_INFO_LEN: usize = 7;
+/// 44.1 / 48 kHz, 16-bit
+pub const SSC_SR_44100: u8 = 0x20;
+pub const SSC_SR_48000: u8 = 0x10;
+/// Up to 192 kbps at 44.1 / 48 kHz; without it 128 kbps
+pub const SSC_UNLIMITED: u8 = 0x08;
+/// "HiFi": 48 kHz, 24-bit
+pub const SSC_HIFI: u8 = 0x04;
+/// "UHQ": 96 kHz, 24-bit (0x80 is an older 96 kHz mode no phone configures)
+pub const SSC_UHQ: u8 = 0x02;
+/// The sink asks not to be sent UHQ
+pub const SSC_NO_UHQ: u8 = 0x01;
+/// We offer every mode
+const SSC_CAPS: u8 = SSC_SR_44100 | SSC_SR_48000 | SSC_UNLIMITED | SSC_HIFI | SSC_UHQ;
+const SSC_CONFIG_DEFAULT: u8 = SSC_SR_44100 | SSC_UNLIMITED;
 
 // Opus 05 (PipeWire a2dp-codec-caps.h, a2dp_opus_05_t): 24 bytes, the
 // vendor header then two 9-byte directions, "main" (source to sink: the
@@ -148,6 +172,8 @@ const APTXAD_RATE_48000: u8 = 0x10;
 /// 96 kHz as configured (both bits, as a Snapdragon phone sends it)
 const APTXAD_RATE_96000: u8 = 0xA0;
 const APTXAD_SOURCE_TYPE_HOST: u8 = 0x02;
+/// Where the configured rate and source type are (after the vendor header)
+const APTXAD_RATE: usize = 6;
 const APTXAD_CH_STEREO: u8 = 0x02;
 const APTXAD_CH_JOINT_STEREO: u8 = 0x08;
 const APTXAD_DATA: usize = 8;
@@ -531,6 +557,9 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
             config: aptxad_element(rate, APTXAD_CH_STEREO, &APTXAD_R1_DATA),
         });
     }
+    if CodecKind::Ssc.available() {
+        eps.push(vendor(CodecKind::Ssc, SSC_VENDOR_ID, SSC_CODEC_ID, SSC_INFO_LEN, &[SSC_CAPS], &[SSC_CONFIG_DEFAULT]));
+    }
     eps
 }
 
@@ -585,6 +614,9 @@ pub struct RemoteCaps {
     pub opus05_frames: u8,
     pub opus05_bitrate: u16,
     pub opus05_bidi: bool,
+    pub ssc: Option<RemoteSep>,
+    /// SSC codec information byte 6 (the modes and flags, `SSC_*`)
+    pub ssc_caps: u8,
     /// SEP discovery: audio sink SEPs, and how many of them were in use (a
     /// codec streaming to another device is missing from the above)
     pub audio_sinks: u8,
@@ -632,6 +664,7 @@ impl RemoteCaps {
             CodecKind::Opus05 => self.opus05,
             CodecKind::FastStream => self.faststream,
             CodecKind::AptxAdaptive => self.aptxad,
+            CodecKind::Ssc => self.ssc,
         }
     }
 
@@ -888,6 +921,18 @@ impl RemoteCaps {
             }
             return VendorCapability::Taken(CodecKind::Opus05);
         }
+        if vid == SSC_VENDOR_ID && cid == SSC_CODEC_ID {
+            let caps = byte(6);
+            if info.len() < SSC_INFO_LEN || ssc_modes(caps) == 0 || !CodecKind::Ssc.available() {
+                return VendorCapability::Ignored(CodecKind::Ssc, "no 44.1 / 48 / 96 kHz mode");
+            }
+            tracing::debug!("caps: SSC SEID {seid}: flags 0x{caps:02x}, taken {}", self.ssc.is_none());
+            if self.ssc.is_none() {
+                self.ssc = Some(RemoteSep { seid });
+                self.ssc_caps = caps;
+            }
+            return VendorCapability::Taken(CodecKind::Ssc);
+        }
         if vid == FASTSTREAM_VENDOR_ID && cid == FASTSTREAM_CODEC_ID {
             let rates = byte(7) & FASTSTREAM_SINK_MASK;
             if info.len() < FASTSTREAM_INFO_LEN || byte(6) & FASTSTREAM_DIRECTION_SINK == 0 || rates == 0 {
@@ -921,6 +966,17 @@ impl RemoteCaps {
 
     pub fn lhdcv5_bitrate_limits(&self) -> u8 {
         self.lhdcv5_info[7] & LHDCV5_BITRATE_LIMITS_MASK
+    }
+
+    /// The sink lists LHDC V5 low latency (P9[6])
+    pub fn lhdcv5_lists_low_latency(&self) -> bool {
+        self.lhdcv5_info[9] & LHDCV5_FEATURE_LL != 0
+    }
+
+    /// LHDC V5 low latency goes into the configuration: asked for and
+    /// listed by the sink
+    pub fn lhdcv5_low_latency(&self, asks: Asks) -> bool {
+        asks.lhdcv5_low_latency && self.lhdcv5_lists_low_latency()
     }
 
     /// The sample rates the sink lists for `kind`, lowest first, as the
@@ -967,6 +1023,10 @@ impl RemoteCaps {
                 }
             }
             CodecKind::Opus | CodecKind::Opus05 => vec![48000],
+            CodecKind::Ssc => {
+                let modes = ssc_modes(self.ssc_caps);
+                from_bits(&[(SSC_SR_44100, 44100), (SSC_SR_48000 | SSC_HIFI, 48000), (SSC_UHQ, 96000)], modes)
+            }
         }
     }
 
@@ -977,9 +1037,18 @@ impl RemoteCaps {
         nearest_rate(&self.listed_sample_rates(kind), source)
     }
 
-    /// The bit depths the sink lists for `kind` (LHDC V5 only; empty for
-    /// the others: no choice, or the sink does not say)
+    /// The bit depths the sink lists for `kind` (LHDC V5, and SSC by its
+    /// modes: 16-bit at 44.1 / 48 kHz, 24-bit at 48 / 96 kHz; empty for the
+    /// others: no choice, or the sink does not say)
     pub fn listed_bit_depths(&self, kind: CodecKind) -> Vec<u32> {
+        if kind == CodecKind::Ssc && self.has(kind) {
+            let modes = ssc_modes(self.ssc_caps);
+            return [(SSC_SR_44100 | SSC_SR_48000, 16), (SSC_HIFI | SSC_UHQ, 24)]
+                .into_iter()
+                .filter(|&(b, _)| modes & b != 0)
+                .map(|(_, d)| d)
+                .collect();
+        }
         if kind != CodecKind::LhdcV5 || !self.has(kind) {
             return Vec::new();
         }
@@ -1005,6 +1074,47 @@ impl RemoteCaps {
             },
             _ => 0,
         }
+    }
+
+    /// SSC: the mode flag of a stream at `sample_rate` and `bits_per_sample`
+    /// (16-bit at 44.1 / 48 kHz, 24-bit HiFi at 48 kHz, 24-bit UHQ at 96
+    /// kHz); None when the sink does not list that mode
+    pub fn ssc_mode(&self, sample_rate: u32, bits_per_sample: u8) -> Option<u8> {
+        let mode = match (sample_rate, bits_per_sample) {
+            (44100, 16) => SSC_SR_44100,
+            (48000, 16) => SSC_SR_48000,
+            (48000, 24) => SSC_HIFI,
+            (96000, 24) => SSC_UHQ,
+            _ => return None,
+        };
+        (ssc_modes(self.ssc_caps) & mode != 0).then_some(mode)
+    }
+
+    /// SSC: the bit depth of a stream at `sample_rate`: 24-bit at 96 kHz,
+    /// 16-bit at 44.1 kHz; at 48 kHz 24-bit (HiFi) when the sink lists it,
+    /// unless 16-bit is asked for (`want_16`) and listed too
+    pub fn ssc_bits(&self, sample_rate: u32, want_16: bool) -> u8 {
+        let modes = ssc_modes(self.ssc_caps);
+        match sample_rate {
+            96000 => 24,
+            48000 if modes & SSC_HIFI != 0 && !(want_16 && modes & SSC_SR_48000 != 0) => 24,
+            _ => 16,
+        }
+    }
+
+    /// SSC: the sink lists the unlimited-bit-rate flag, which the
+    /// configuration then has too
+    pub fn ssc_unlimited(&self) -> bool {
+        self.ssc_caps & SSC_UNLIMITED != 0
+    }
+
+    /// Capture rate for SSC: `wanted` when the sink lists a mode at it,
+    /// else 48 kHz, 44.1 kHz, 96 kHz, the first it lists
+    pub fn pick_ssc_sample_rate(&self, wanted: u32) -> u32 {
+        let listed = self.listed_sample_rates(CodecKind::Ssc);
+        let rate = [wanted, 48000, 44100, 96000].into_iter().find(|r| listed.contains(r)).unwrap_or(wanted);
+        tracing::debug!("caps: SSC rate {wanted} -> {rate} (flags 0x{:02x})", self.ssc_caps);
+        rate
     }
 
     /// Opus: the frame duration (ms) and the channels on the wire for
@@ -1107,7 +1217,7 @@ impl RemoteCaps {
     /// #86): every rate and bit depth BlueCaster has for it, no largest bit
     /// rate or bitpool, SBC's whole frame setup. aptX Adaptive keeps its 96
     /// kHz to an R2 sink (an R1 bitstream has none), Opus has nothing to
-    /// widen. The sink may refuse what it did not list.
+    /// widen. SSC gets every mode. The sink may refuse what it did not list.
     pub fn unlisted(&self, kind: CodecKind) -> RemoteCaps {
         let mut caps = self.clone();
         match kind {
@@ -1140,6 +1250,7 @@ impl RemoteCaps {
                 caps.lhdcv5_info[7] = (caps.lhdcv5_info[7] | LHDCV5_BITS_16 | LHDCV5_BITS_24) & !0x30;
             }
             CodecKind::Opus05 => caps.opus05_bitrate = 0,
+            CodecKind::Ssc => caps.ssc_caps = (caps.ssc_caps | SSC_CAPS) & !SSC_NO_UHQ,
             CodecKind::AptxAdaptive | CodecKind::Opus => {}
         }
         caps
@@ -1212,6 +1323,7 @@ impl RemoteCaps {
             self.lhdcv5,
             self.opus,
             self.opus05,
+            self.ssc,
             self.faststream,
         ]
         .into_iter()
@@ -1222,23 +1334,16 @@ impl RemoteCaps {
 
     /// The best codec both sides have (Auto)
     pub fn best(&self) -> Option<CodecKind> {
-        self.best_of(true)
+        self.best_in(&AutoOrder::default())
     }
 
-    /// The best codec both sides have, leaving out the experimental ones
-    /// unless `experimental`
-    pub fn best_of(&self, experimental: bool) -> Option<CodecKind> {
-        self.best_in(&AutoOrder::default(), experimental)
+    /// The first codec in `order` both sides have
+    pub fn best_in(&self, order: &AutoOrder) -> Option<CodecKind> {
+        order.codecs().into_iter().find(|&k| self.usable(k))
     }
 
-    /// The first codec in `order` both sides have, leaving out the
-    /// experimental ones unless `experimental`
-    pub fn best_in(&self, order: &AutoOrder, experimental: bool) -> Option<CodecKind> {
-        order.codecs().into_iter().find(|&k| self.usable(k, experimental))
-    }
-
-    fn usable(&self, kind: CodecKind, experimental: bool) -> bool {
-        kind.available() && self.has(kind) && (experimental || !kind.experimental())
+    fn usable(&self, kind: CodecKind) -> bool {
+        kind.available() && self.has(kind)
     }
 
     /// Capture rate for the aptX family: 44.1 or 48 kHz as the remote lists
@@ -1335,23 +1440,25 @@ impl RemoteCaps {
         bits_per_sample: u8,
         vbr: bool,
     ) -> Result<Configuration, ConfigError> {
-        self.configuration_with(kind, sample_rate, channels, bits_per_sample, vbr, sbc::SbcParams::default())
+        let asks = Asks { vbr, ..Asks::default() };
+        self.configuration_with(kind, sample_rate, channels, bits_per_sample, asks, sbc::SbcParams::default())
     }
 
-    /// [`Self::configuration_vbr`] with the SBC setup a profile asks for
-    /// (SBC, SBC XQ): what the sink does not list falls back to the default,
-    /// as [`Self::sbc_params`] (the encoder takes the same)
+    /// [`Self::configuration_vbr`] with what a profile asks for: the
+    /// optional features of [`Asks`], and the SBC setup (SBC, SBC XQ). What
+    /// the sink does not list falls back to the default, as
+    /// [`Self::sbc_params`] (the encoder takes the same)
     pub fn configuration_with(
         &self,
         kind: CodecKind,
         sample_rate: u32,
         channels: u32,
         bits_per_sample: u8,
-        vbr: bool,
+        asks: Asks,
         sbc: sbc::SbcParams,
     ) -> Result<Configuration, ConfigError> {
         tracing::debug!(
-            "caps: {kind} configuration for {sample_rate} Hz, {channels} ch, {bits_per_sample} bit, vbr {vbr}, {sbc:?}"
+            "caps: {kind} configuration for {sample_rate} Hz, {channels} ch, {bits_per_sample} bit, {asks:?}, {sbc:?}"
         );
         let Some(sep) = self.sep(kind) else {
             return Err(ConfigError::NotOffered(kind));
@@ -1412,7 +1519,7 @@ impl RemoteCaps {
                     sampling_frequency: sample_rate,
                     channels: channels as u8,
                     bit_rate: if crate::dev::overrides().aac_config_bitrate0 { 0 } else { self.aac_max_bitrate() },
-                    vbr: vbr && self.aac_vbr(),
+                    vbr: asks.vbr && self.aac_vbr(),
                 }
             }
             CodecKind::Ldac => {
@@ -1497,6 +1604,12 @@ impl RemoteCaps {
                 }
                 let mut info = vendor_header(LHDCV5_VENDOR_ID, LHDCV5_CODEC_ID);
                 info.extend_from_slice(&[freq, bits | self.lhdcv5_bitrate_limits(), LHDCV5_CAPS_P8]);
+                // P9[6] Low Latency, as Android sets it when both sides list
+                // it and the profile asks for it
+                if self.lhdcv5_low_latency(asks) {
+                    info.push(LHDCV5_FEATURE_LL);
+                    tracing::info!("LHDC V5: asking for low latency (P9 0x{LHDCV5_FEATURE_LL:02x})");
+                }
                 info.resize(LHDCV5_INFO_LEN, 0);
                 ConfigRequest::Vendor(info)
             }
@@ -1529,7 +1642,9 @@ impl RemoteCaps {
                 let rc = &self.aptxad_info;
                 let byte = |i: usize| rc.get(i).copied().unwrap_or(0);
                 let mode = if byte(7) & APTXAD_CH_STEREO != 0 { APTXAD_CH_STEREO } else { APTXAD_CH_JOINT_STEREO };
-                let rate = freq | APTXAD_SOURCE_TYPE_HOST;
+                // Source-timed (the profile's choice): no host source type,
+                // the packets carry their time to play on the piconet clock
+                let rate = if asks.aptxad_source_timed { freq } else { freq | APTXAD_SOURCE_TYPE_HOST };
                 let info = if self.aptxad_r2() {
                     aptxad_element(rate, mode, &APTXAD_R2_DATA)
                 } else {
@@ -1542,6 +1657,21 @@ impl RemoteCaps {
                     data[0] = data[0].max(APTXAD_LL0_MIN);
                     aptxad_element(rate, mode, &data)
                 };
+                ConfigRequest::Vendor(info)
+            }
+            CodecKind::Ssc => {
+                // One mode, and the unlimited flag as the sink lists it (as
+                // a Galaxy phone); always stereo, the encoder duplicates
+                // mono input
+                let Some(mode) = self.ssc_mode(sample_rate, bits_per_sample) else {
+                    return Err(if self.listed_sample_rates(kind).contains(&sample_rate) {
+                        ConfigError::BitDepth(kind, bits_per_sample)
+                    } else {
+                        ConfigError::SampleRate(kind, sample_rate)
+                    });
+                };
+                let mut info = vendor_header(SSC_VENDOR_ID, SSC_CODEC_ID);
+                info.push(mode | (self.ssc_caps & SSC_UNLIMITED));
                 ConfigRequest::Vendor(info)
             }
             CodecKind::Opus05 => {
@@ -1587,6 +1717,13 @@ pub fn nearest_rate(listed: &[u32], source: u32) -> u32 {
     below(&same).or_else(|| above(&same)).or_else(|| above(&other)).or_else(|| below(&other)).unwrap_or(source)
 }
 
+/// The SSC modes among `caps` that BlueCaster streams: the two 16-bit
+/// rates, HiFi, and UHQ unless the sink asks not to be sent it
+fn ssc_modes(caps: u8) -> u8 {
+    let uhq = if caps & SSC_NO_UHQ == 0 { SSC_UHQ } else { 0 };
+    caps & (SSC_SR_44100 | SSC_SR_48000 | SSC_HIFI | uhq)
+}
+
 fn aptx_freq_bits(kind: CodecKind, remote_caps: u8, sample_rate: u32) -> Result<u8, ConfigError> {
     let freq = match sample_rate {
         44100 => APTX_FREQ_44100,
@@ -1601,12 +1738,38 @@ fn aptx_freq_bits(kind: CodecKind, remote_caps: u8, sample_rate: u32) -> Result<
     Ok(freq)
 }
 
+/// The optional features a profile asks of a configuration, each taken only
+/// where the sink lists it
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Asks {
+    /// AAC's variable bit rate
+    pub vbr: bool,
+    /// LHDC V5's low latency (P9[6]); the encoder then runs every 10 ms
+    pub lhdcv5_low_latency: bool,
+    /// aptX Adaptive source-timed: without the host source type, for sinks
+    /// that drop a host-timed stream (the Bose QC Ultra)
+    pub aptxad_source_timed: bool,
+}
+
 /// SET_CONFIGURATION of a stream
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Configuration {
     pub kind: CodecKind,
     pub remote_seid: u8,
     pub request: ConfigRequest,
+}
+
+impl Configuration {
+    /// aptX Adaptive configured source-timed (no host source type,
+    /// [`Asks::aptxad_source_timed`])
+    pub fn aptxad_source_timed(&self) -> bool {
+        match &self.request {
+            ConfigRequest::Vendor(info) if self.kind == CodecKind::AptxAdaptive => {
+                info.get(APTXAD_RATE).is_some_and(|r| r & APTXAD_SOURCE_TYPE_HOST == 0)
+            }
+            _ => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1652,8 +1815,6 @@ pub enum Unavailable {
     /// The sink offers only aptX Adaptive, which has no open encoder
     AdaptiveOnly,
     NotSupported,
-    /// An experimental codec while experimental codecs are turned off
-    Experimental,
     /// A codec of developer mode ([`CodecKind::developer_only`]) while it
     /// is off
     DeveloperMode,
@@ -1671,15 +1832,12 @@ pub struct Choice {
 /// device does not offer is replaced, with `fallback`, by the best one it
 /// offers (the first in [`CodecKind::AUTO_PRIORITY`], issue #86 round 8:
 /// not the next one below the codec asked for); without, it is an error.
-/// Unless `experimental`, the experimental codecs are never used: a
-/// requested one is replaced the same way.
 pub fn choose(
     caps: &RemoteCaps,
     requested: Option<CodecKind>,
     fallback: bool,
-    experimental: bool,
 ) -> Result<Choice, Option<(CodecKind, Unavailable)>> {
-    choose_in(caps, requested, fallback, experimental, &AutoOrder::default())
+    choose_in(caps, requested, fallback, &AutoOrder::default())
 }
 
 /// [`choose`] in the device's codec order as the user set it (the profile's
@@ -1689,25 +1847,22 @@ pub fn choose_in(
     caps: &RemoteCaps,
     requested: Option<CodecKind>,
     fallback: bool,
-    experimental: bool,
     order: &AutoOrder,
 ) -> Result<Choice, Option<(CodecKind, Unavailable)>> {
     let Some(wanted) = requested else {
-        return caps.best_in(order, experimental).map(|kind| Choice { kind, replaced: None }).ok_or(None);
+        return caps.best_in(order).map(|kind| Choice { kind, replaced: None }).ok_or(None);
     };
-    if caps.usable(wanted, experimental) {
+    if caps.usable(wanted) {
         return Ok(Choice { kind: wanted, replaced: None });
     }
-    let why = if wanted.experimental() && !experimental {
-        Unavailable::Experimental
-    } else if caps.audio_sinks_in_use > 0 {
+    let why = if caps.audio_sinks_in_use > 0 {
         Unavailable::SepInUse { in_use: caps.audio_sinks_in_use, total: caps.audio_sinks }
     } else if matches!(wanted, CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl) && caps.aptx_adaptive {
         Unavailable::AdaptiveOnly
     } else {
         Unavailable::NotSupported
     };
-    if fallback && let Some(kind) = caps.best_in(order, experimental) {
+    if fallback && let Some(kind) = caps.best_in(order) {
         return Ok(Choice { kind, replaced: Some((wanted, why)) });
     }
     Err(Some((wanted, why)))
@@ -1727,6 +1882,27 @@ mod tests {
             assert!(forced.has(kind), "{kind}");
             assert_eq!(forced.configuration(kind, 48000, 2, 16).unwrap().remote_seid, 3, "{kind}");
         }
+    }
+
+    /// Issue #543: P9[6] goes into the configuration only when the profile
+    /// asks for it and the sink lists it
+    #[test]
+    fn lhdcv5_low_latency_only_when_asked_and_listed() {
+        let mut caps = RemoteCaps { lhdcv5: Some(RemoteSep { seid: 4 }), ..Default::default() };
+        // Realme Buds Air 8 Pro's codec information
+        caps.lhdcv5_info = [0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80];
+        let p9 = |c: &RemoteCaps, ll: bool| {
+            let asks = Asks { lhdcv5_low_latency: ll, ..Asks::default() };
+            match c.configuration_with(CodecKind::LhdcV5, 48000, 2, 24, asks, Default::default()).unwrap().request {
+                ConfigRequest::Vendor(info) => info[9],
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(p9(&caps, true), LHDCV5_FEATURE_LL);
+        assert_eq!(p9(&caps, false), 0);
+        caps.lhdcv5_info[9] &= !LHDCV5_FEATURE_LL;
+        assert!(!caps.lhdcv5_low_latency(Asks { lhdcv5_low_latency: true, ..Asks::default() }));
+        assert_eq!(p9(&caps, true), 0, "not listed: not asked");
     }
 
     #[test]
@@ -1750,7 +1926,7 @@ mod tests {
         assert_eq!(lhdc.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000, 96000, 192000]);
         assert_eq!(lhdc.listed_bit_depths(CodecKind::LhdcV5), vec![16, 24]);
         assert_eq!(lhdc.listed_max_bitrate(CodecKind::LhdcV5), 0);
-        assert!(lhdc.configuration_with(CodecKind::LhdcV5, 96000, 2, 24, false, Default::default()).is_ok());
+        assert!(lhdc.configuration_with(CodecKind::LhdcV5, 96000, 2, 24, Asks::default(), Default::default()).is_ok());
         // The other codecs as listed
         assert_eq!(lhdc.aac_caps, caps.aac_caps);
         assert_eq!(lhdc.sbc_caps, caps.sbc_caps);
@@ -1770,11 +1946,17 @@ mod tests {
     fn sbc_xq_goes_up_to_53_when_not_held_to_the_list() {
         let mut caps = RemoteCaps::default();
         caps.add_sbc_caps(1, SbcCapabilities { max_bitpool: SBC_MAX_BITPOOL, ..sbc_all() });
-        let xq_max =
-            |c: &RemoteCaps| match c.configuration_with(CodecKind::SbcXq, 48000, 2, 16, false, Default::default()) {
-                Ok(Configuration { request: ConfigRequest::Sbc { max_bitpool, .. }, .. }) => max_bitpool,
-                other => panic!("{other:?}"),
-            };
+        let xq_max = |c: &RemoteCaps| match c.configuration_with(
+            CodecKind::SbcXq,
+            48000,
+            2,
+            16,
+            Asks::default(),
+            Default::default(),
+        ) {
+            Ok(Configuration { request: ConfigRequest::Sbc { max_bitpool, .. }, .. }) => max_bitpool,
+            other => panic!("{other:?}"),
+        };
         assert_eq!(xq_max(&caps), sbc::xq_max_bitpool(48000));
         // Issue #86: "Show only options it supports" off
         assert_eq!(xq_max(&caps.unlisted(CodecKind::SbcXq)), SBC_MAX_BITPOOL);
@@ -1872,16 +2054,16 @@ mod tests {
             return;
         }
         let aac_first = AutoOrder::from_keys(&["aac"]);
-        assert_eq!(choose_in(&caps, None, true, true, &aac_first).unwrap().kind, Aac);
-        assert_eq!(choose(&caps, None, true, true).unwrap().kind, Ldac);
+        assert_eq!(choose_in(&caps, None, true, &aac_first).unwrap().kind, Aac);
+        assert_eq!(choose(&caps, None, true).unwrap().kind, Ldac);
         // aptX HD not offered: the first codec in the order set the device
         // offers (issue #86 round 8), SBC here, not LDAC below aptX HD
         let order = AutoOrder::from_keys(&["aptxhd", "sbc", "ldac"]);
-        let c = choose_in(&caps, Some(AptxHd), true, true, &order).unwrap();
+        let c = choose_in(&caps, Some(AptxHd), true, &order).unwrap();
         assert_eq!(c.kind, Sbc);
         assert_eq!(c.replaced.map(|r| r.0), Some(AptxHd));
         // An offered codec is taken whatever the order
-        assert_eq!(choose_in(&caps, Some(Ldac), true, true, &aac_first).unwrap().kind, Ldac);
+        assert_eq!(choose_in(&caps, Some(Ldac), true, &aac_first).unwrap().kind, Ldac);
     }
 
     #[test]
@@ -1893,7 +2075,7 @@ mod tests {
         caps.add_aac(2);
         caps.add_vendor(3, &[0x4F, 0, 0, 0, 0x01, 0x00, 0x22]);
         caps.add_vendor(4, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x3C, 0x07]);
-        let fell = |want| choose(&caps, Some(want), true, true).unwrap().kind;
+        let fell = |want| choose(&caps, Some(want), true).unwrap().kind;
         let best = caps.best().unwrap();
         // Whatever is missing: the best the device offers (issue #86 round
         // 8: not the next one below the codec asked for)
@@ -1905,13 +2087,13 @@ mod tests {
         }
         // An offered codec is taken as it is
         assert_eq!(fell(Sbc), Sbc);
-        let r = choose(&caps, Some(SbcXq), true, true).unwrap();
+        let r = choose(&caps, Some(SbcXq), true).unwrap();
         assert_eq!(r.replaced, Some((SbcXq, Unavailable::NotSupported)));
         // Only SBC: whatever was asked for ends there
         let mut sbc = RemoteCaps::default();
         sbc.add_sbc(1);
         for k in CodecKind::ALL {
-            assert_eq!(choose(&sbc, Some(k), true, true).unwrap().kind, Sbc, "{k}");
+            assert_eq!(choose(&sbc, Some(k), true).unwrap().kind, Sbc, "{k}");
         }
     }
 
@@ -1928,12 +2110,12 @@ mod tests {
         if !AptxAdaptive.available() || !Aptx.available() || !Aac.available() {
             return;
         }
-        let c = choose(&caps, Some(Opus), true, true).unwrap();
+        let c = choose(&caps, Some(Opus), true).unwrap();
         assert_eq!(c.kind, AptxAdaptive);
         assert_eq!(c.replaced.map(|r| r.0), Some(Opus));
         // The device's own order, AAC first: AAC
         let aac_first = AutoOrder::from_keys(&["aac", "sbc"]);
-        assert_eq!(choose_in(&caps, Some(Opus), true, true, &aac_first).unwrap().kind, Aac);
+        assert_eq!(choose_in(&caps, Some(Opus), true, &aac_first).unwrap().kind, Aac);
     }
 
     #[test]
@@ -1942,10 +2124,10 @@ mod tests {
         caps.add_sbc(1);
         caps.audio_sinks = 2;
         caps.audio_sinks_in_use = 1;
-        let c = choose(&caps, Some(CodecKind::Ldac), true, true).unwrap();
+        let c = choose(&caps, Some(CodecKind::Ldac), true).unwrap();
         assert_eq!(c.kind, CodecKind::Sbc);
         assert_eq!(c.replaced, Some((CodecKind::Ldac, Unavailable::SepInUse { in_use: 1, total: 2 })));
-        assert!(choose(&caps, Some(CodecKind::Ldac), false, true).is_err());
+        assert!(choose(&caps, Some(CodecKind::Ldac), false).is_err());
     }
 
     #[test]
@@ -2269,7 +2451,7 @@ mod tests {
             channel_mode: Some(ChannelMode::Stereo),
             min_bitpool: 0,
         };
-        let c = caps.configuration_with(CodecKind::Sbc, 44100, 2, 16, false, wanted).unwrap();
+        let c = caps.configuration_with(CodecKind::Sbc, 44100, 2, 16, Asks::default(), wanted).unwrap();
         assert_eq!(
             c.request,
             ConfigRequest::Sbc {
@@ -2284,13 +2466,13 @@ mod tests {
         );
         assert_eq!(caps.sbc_params(CodecKind::Sbc, wanted), (wanted, vec![]));
         // Mono input stays mono; mono asked for stereo input is mono too
-        let c = caps.configuration_with(CodecKind::Sbc, 48000, 1, 16, false, wanted).unwrap();
+        let c = caps.configuration_with(CodecKind::Sbc, 48000, 1, 16, Asks::default(), wanted).unwrap();
         assert!(matches!(c.request, ConfigRequest::Sbc { channel_mode: ChannelMode::Mono, blocks: 8, .. }));
         let mono = sbc::SbcParams { channel_mode: Some(ChannelMode::Mono), ..Default::default() };
-        let c = caps.configuration_with(CodecKind::Sbc, 48000, 2, 16, false, mono).unwrap();
+        let c = caps.configuration_with(CodecKind::Sbc, 48000, 2, 16, Asks::default(), mono).unwrap();
         assert!(matches!(c.request, ConfigRequest::Sbc { channel_mode: ChannelMode::Mono, blocks: 16, .. }));
         // SBC XQ: the frame setup, but always dual channel and its bitpool cap
-        let c = caps.configuration_with(CodecKind::SbcXq, 44100, 2, 16, false, wanted).unwrap();
+        let c = caps.configuration_with(CodecKind::SbcXq, 44100, 2, 16, Asks::default(), wanted).unwrap();
         assert_eq!(
             c.request,
             ConfigRequest::Sbc {
@@ -2306,7 +2488,7 @@ mod tests {
         // Unknown capabilities: taken as asked
         let mut unknown = RemoteCaps::default();
         unknown.add_sbc(1);
-        let c = unknown.configuration_with(CodecKind::Sbc, 44100, 2, 16, false, wanted).unwrap();
+        let c = unknown.configuration_with(CodecKind::Sbc, 44100, 2, 16, Asks::default(), wanted).unwrap();
         assert!(matches!(c.request, ConfigRequest::Sbc { blocks: 8, subbands: 4, allocation: Allocation::Snr, .. }));
     }
 
@@ -2335,7 +2517,7 @@ mod tests {
         assert!(p.is_default(), "{p:?}");
         assert_eq!(notes.len(), 4, "{notes:?}");
         assert!(notes[0].contains("4 blocks"), "{notes:?}");
-        let c = caps.configuration_with(CodecKind::Sbc, 44100, 2, 16, false, wanted).unwrap();
+        let c = caps.configuration_with(CodecKind::Sbc, 44100, 2, 16, Asks::default(), wanted).unwrap();
         assert_eq!(c.request, caps.configuration(CodecKind::Sbc, 44100, 2, 16).unwrap().request);
         // What it lists is kept
         let (p, notes) = caps
@@ -2359,7 +2541,7 @@ mod tests {
         let dual = sbc::SbcParams { channel_mode: Some(ChannelMode::DualChannel), ..Default::default() };
         let (p, notes) = all.sbc_params(CodecKind::Sbc, dual);
         assert!(p.is_default() && notes.len() == 1, "{p:?} {notes:?}");
-        let c = all.configuration_with(CodecKind::Sbc, 44100, 2, 16, false, dual).unwrap();
+        let c = all.configuration_with(CodecKind::Sbc, 44100, 2, 16, Asks::default(), dual).unwrap();
         assert!(matches!(
             c.request,
             ConfigRequest::Sbc { channel_mode: ChannelMode::JointStereo, max_bitpool: 53, .. }
@@ -2405,7 +2587,7 @@ mod tests {
     fn sbc_configuration_takes_the_profiles_minimum_bitpool() {
         let range = |caps: &RemoteCaps, kind: CodecKind, rate: u32, min: u8| {
             let p = sbc::SbcParams { min_bitpool: min, ..Default::default() };
-            let c = caps.configuration_with(kind, rate, 2, 16, false, p).unwrap();
+            let c = caps.configuration_with(kind, rate, 2, 16, Asks::default(), p).unwrap();
             let ConfigRequest::Sbc { min_bitpool, max_bitpool, .. } = c.request else { panic!() };
             (min_bitpool, max_bitpool)
         };
@@ -2454,10 +2636,10 @@ mod tests {
                 caps.configuration(CodecKind::SbcXq, 48000, 2, 16),
                 Err(ConfigError::NotOffered(CodecKind::SbcXq))
             );
-            let c = choose(&caps, Some(CodecKind::SbcXq), true, true).unwrap();
+            let c = choose(&caps, Some(CodecKind::SbcXq), true).unwrap();
             assert_eq!(c.kind, CodecKind::Sbc);
             assert_eq!(c.replaced, Some((CodecKind::SbcXq, Unavailable::NotSupported)));
-            assert!(choose(&caps, Some(CodecKind::SbcXq), false, true).is_err());
+            assert!(choose(&caps, Some(CodecKind::SbcXq), false).is_err());
         }
         // Capabilities not known: SBC only
         let mut caps = RemoteCaps::default();
@@ -2483,7 +2665,7 @@ mod tests {
         let mut only = RemoteCaps::default();
         only.add_vendor(5, &info);
         assert_eq!(only.best(), None);
-        assert_eq!(choose(&only, Some(CodecKind::FastStream), false, true).unwrap().kind, CodecKind::FastStream);
+        assert_eq!(choose(&only, Some(CodecKind::FastStream), false).unwrap().kind, CodecKind::FastStream);
 
         let c = caps.configuration(CodecKind::FastStream, 48000, 2, 16).unwrap();
         assert_eq!(c.remote_seid, 5);
@@ -2520,7 +2702,7 @@ mod tests {
         // Fallback from FastStream goes to the best codec
         let mut caps = RemoteCaps::default();
         caps.add_sbc(1);
-        let c = choose(&caps, Some(CodecKind::FastStream), true, true).unwrap();
+        let c = choose(&caps, Some(CodecKind::FastStream), true).unwrap();
         assert_eq!((c.kind, c.replaced), (CodecKind::Sbc, Some((CodecKind::FastStream, Unavailable::NotSupported))));
 
         // The local SEP: vendor header, music direction, 44.1 + 48 kHz
@@ -2597,7 +2779,7 @@ mod tests {
         assert_eq!(ep.caps, vec![0xE0, 0, 0, 0, 0x01, 0x00, 0x9B]);
         assert_eq!(ep.config, vec![0xE0, 0, 0, 0, 0x01, 0x00, 0x92]);
         // BTstack's static endpoint pool (MAX_NR_AVDTP_STREAM_ENDPOINTS)
-        assert!(eps.len() <= 11);
+        assert!(eps.len() <= 12);
     }
 
     /// PipeWire's opus_05 sink SEP (codec_fill_caps): stereo at front left +
@@ -2622,7 +2804,7 @@ mod tests {
         only.add_vendor(6, &pipewire_opus05(2, 0x1F, 0, 0));
         assert_eq!(only.best(), None);
         if CodecKind::Opus05.available() {
-            assert_eq!(choose(&only, Some(CodecKind::Opus05), false, true).unwrap().kind, CodecKind::Opus05);
+            assert_eq!(choose(&only, Some(CodecKind::Opus05), false).unwrap().kind, CodecKind::Opus05);
         }
 
         // 10 ms, stereo (mono input too), 312 * 1024 bps, no return channel
@@ -2700,7 +2882,7 @@ mod tests {
         config.resize(24, 0);
         assert_eq!(ep.config, config);
         // BTstack's static endpoint pool (MAX_NR_AVDTP_STREAM_ENDPOINTS)
-        assert!(eps.len() <= 11);
+        assert!(eps.len() <= 12);
     }
 
     #[test]
@@ -2761,6 +2943,18 @@ mod tests {
                 Err(ConfigError::SampleRate(CodecKind::AptxAdaptive, 44100))
             );
         }
+
+        // Source-timed when asked for: without the host source type
+        let mut r2 = RemoteCaps::default();
+        r2.add_vendor(9, &r2_aptxad(0x0F00_0000)[..30]);
+        let host = r2.configuration(CodecKind::AptxAdaptive, 48000, 2, 24).unwrap();
+        assert!(!host.aptxad_source_timed());
+        let asks = Asks { aptxad_source_timed: true, ..Asks::default() };
+        let source =
+            r2.configuration_with(CodecKind::AptxAdaptive, 48000, 2, 24, asks, sbc::SbcParams::default()).unwrap();
+        assert!(source.aptxad_source_timed());
+        let ConfigRequest::Vendor(info) = source.request else { panic!("not a vendor configuration") };
+        assert_eq!(info[APTXAD_RATE], APTXAD_RATE_48000);
 
         // R2 sinks get the source's own R2 block, whatever their features
         for features in [0x0F00_0000, 0x0F00_0003, 0x0F00_0017] {
@@ -2866,11 +3060,95 @@ mod tests {
         only.add_sbc(1);
         only.add_vendor(9, &PX7_S2E_APTXAD);
         assert_eq!(
-            choose(&only, Some(CodecKind::Aptx), false, true),
+            choose(&only, Some(CodecKind::Aptx), false),
             Err(Some((CodecKind::Aptx, Unavailable::AdaptiveOnly)))
         );
-        assert_eq!(choose(&only, Some(CodecKind::AptxAdaptive), false, true).unwrap().kind, CodecKind::AptxAdaptive);
+        assert_eq!(choose(&only, Some(CodecKind::AptxAdaptive), false).unwrap().kind, CodecKind::AptxAdaptive);
         assert_eq!(CodecKind::from_key("aptxad"), Some(CodecKind::AptxAdaptive));
+    }
+
+    /// SSC codec information with `flags`
+    fn ssc_info(flags: u8) -> Vec<u8> {
+        vec![0x75, 0, 0, 0, 0x03, 0x01, flags]
+    }
+
+    #[test]
+    fn ssc_caps_and_configuration() {
+        let kind = CodecKind::Ssc;
+        if !kind.available() {
+            return;
+        }
+        let request = |caps: &RemoteCaps, rate, bits| caps.configuration(kind, rate, 2, bits).map(|c| c.request);
+        let vendor = |flags| Ok(ConfigRequest::Vendor(ssc_info(flags)));
+        // A sink with every mode
+        let mut all = RemoteCaps::default();
+        all.add_sbc(1);
+        assert_eq!(all.add_vendor(5, &ssc_info(0x3E)), VendorCapability::Taken(kind));
+        assert_eq!(all.sep(kind), Some(RemoteSep { seid: 5 }));
+        assert_eq!(all.listed_sample_rates(kind), vec![44100, 48000, 96000]);
+        assert_eq!(all.listed_bit_depths(kind), vec![16, 24]);
+        assert!(all.ssc_unlimited());
+        // One mode per configuration, the unlimited flag echoed
+        assert_eq!(request(&all, 44100, 16), vendor(0x28));
+        assert_eq!(request(&all, 48000, 16), vendor(0x18));
+        assert_eq!(request(&all, 48000, 24), vendor(0x0C));
+        assert_eq!(request(&all, 96000, 24), vendor(0x0A));
+        assert_eq!(request(&all, 44100, 24), Err(ConfigError::BitDepth(kind, 24)));
+        assert_eq!(request(&all, 96000, 16), Err(ConfigError::BitDepth(kind, 16)));
+        assert_eq!(request(&all, 88200, 24), Err(ConfigError::SampleRate(kind, 88200)));
+        // 48 kHz is HiFi unless 16-bit is asked for
+        assert_eq!((all.ssc_bits(48000, false), all.ssc_bits(48000, true)), (24, 16));
+        assert_eq!((all.ssc_bits(44100, false), all.ssc_bits(96000, true)), (16, 24));
+        for rate in [44100, 48000, 96000] {
+            assert_eq!(all.pick_ssc_sample_rate(rate), rate);
+        }
+        assert_eq!(all.pick_ssc_sample_rate(88200), 48000);
+
+        // 44.1 kHz only, without the unlimited flag
+        let mut plain = RemoteCaps::default();
+        plain.add_vendor(2, &ssc_info(0x20));
+        assert_eq!(plain.listed_sample_rates(kind), vec![44100]);
+        assert_eq!(plain.listed_bit_depths(kind), vec![16]);
+        assert!(!plain.ssc_unlimited());
+        assert_eq!(plain.pick_ssc_sample_rate(48000), 44100);
+        assert_eq!(request(&plain, 44100, 16), vendor(0x20));
+        assert_eq!(request(&plain, 48000, 16), Err(ConfigError::SampleRate(kind, 48000)));
+        // Its settings not held to the list: every mode
+        assert_eq!(plain.unlisted(kind).listed_sample_rates(kind), vec![44100, 48000, 96000]);
+
+        // HiFi only: 48 kHz is 24-bit even when 16-bit is asked for
+        let mut hifi = RemoteCaps::default();
+        hifi.add_vendor(2, &ssc_info(0x0C));
+        assert_eq!((hifi.listed_sample_rates(kind), hifi.ssc_bits(48000, true)), (vec![48000], 24));
+        assert_eq!(request(&hifi, 48000, 16), Err(ConfigError::BitDepth(kind, 16)));
+        // UHQ listed with the flag that asks not to be sent it
+        let mut no_uhq = RemoteCaps::default();
+        no_uhq.add_vendor(2, &ssc_info(0x2F));
+        assert_eq!(no_uhq.listed_sample_rates(kind), vec![44100, 48000]);
+        assert_eq!(request(&no_uhq, 96000, 24), Err(ConfigError::SampleRate(kind, 96000)));
+        assert_eq!(no_uhq.unlisted(kind).listed_sample_rates(kind), vec![44100, 48000, 96000]);
+
+        // Unusable: no mode BlueCaster streams (the old 96 kHz mode alone), too short
+        for info in [ssc_info(0x80), ssc_info(0x09), ssc_info(0x3E)[..6].to_vec()] {
+            let mut c = RemoteCaps::default();
+            assert!(matches!(c.add_vendor(3, &info), VendorCapability::Ignored(CodecKind::Ssc, _)), "{info:02X?}");
+            assert!(!c.has(kind));
+        }
+        assert_eq!(CodecKind::from_key("ssc"), Some(kind));
+        assert_eq!((kind.name(), kind.media_header_len(), kind.uses_rtp()), ("SSC", 0, true));
+        assert!(!CodecKind::AUTO_PRIORITY.contains(&kind));
+    }
+
+    #[test]
+    fn ssc_local_endpoint() {
+        let eps = local_endpoints();
+        let Some(ep) = eps.iter().find(|e| e.kind == CodecKind::Ssc) else {
+            assert!(!CodecKind::Ssc.available());
+            return;
+        };
+        assert_eq!(ep.codec_type, CODEC_TYPE_VENDOR);
+        assert_eq!(ep.caps, ssc_info(0x3E));
+        assert_eq!(ep.config, ssc_info(0x28));
     }
 
     #[test]
@@ -2884,38 +3162,15 @@ mod tests {
         let ignored = RemoteCaps { ignored: vec![(Opus05, RemoteSep { seid: 3 })], ..caps.clone() };
         let without = ignored.without_developer_codecs();
         assert!(!without.has(Opus05) && without.has(Sbc));
+        let mut buds = RemoteCaps::default();
+        buds.add_sbc(1);
+        buds.add_vendor(2, &ssc_info(0x3E));
+        // SSC: never Auto's choice, and kept outside developer mode
+        assert_eq!(choose(&buds, None, true).unwrap().kind, Sbc);
+        let buds = buds.without_developer_codecs();
+        assert!(buds.has(Ssc) && buds.ssc_caps != 0 && buds.has(Sbc));
         assert!(without.ignored.is_empty());
-        assert_eq!(choose(&without, None, true, true).unwrap().kind, Sbc);
-    }
-
-    #[test]
-    fn experimental_codecs_off_are_never_used() {
-        use CodecKind::*;
-        let experimental: Vec<_> = CodecKind::ALL.into_iter().filter(|k| k.experimental()).collect();
-        assert_eq!(experimental, [AptxHd, AptxLl, Opus, Opus05, FastStream]);
-        if !Opus.available() {
-            return;
-        }
-        // Opus (experimental) above AAC and SBC
-        let mut caps = RemoteCaps::default();
-        caps.add_sbc(1);
-        caps.add_aac(2);
-        caps.add_vendor(5, &[0xE0, 0, 0, 0, 0x01, 0x00, 0x92]);
-        let fallback = if Aac.available() { Aac } else { Sbc };
-        // Auto: Opus while on, the next one down while off
-        assert_eq!(choose(&caps, None, true, true).unwrap().kind, Opus);
-        assert_eq!(choose(&caps, None, true, false).unwrap(), Choice { kind: fallback, replaced: None });
-        // Chosen: falls back, saying why; an error without fallback
-        assert_eq!(
-            choose(&caps, Some(Opus), true, false).unwrap(),
-            Choice { kind: fallback, replaced: Some((Opus, Unavailable::Experimental)) }
-        );
-        assert_eq!(choose(&caps, Some(Opus), false, false), Err(Some((Opus, Unavailable::Experimental))));
-        // Never a fallback for another codec either (LDAC not offered)
-        assert_eq!(choose(&caps, Some(Ldac), true, true).unwrap().kind, Opus);
-        assert_eq!(choose(&caps, Some(Ldac), true, false).unwrap().kind, fallback);
-        // What the device offers is recorded as it is
-        assert!(caps.has(Opus));
+        assert_eq!(choose(&without, None, true).unwrap().kind, Sbc);
     }
 
     #[test]
@@ -2936,7 +3191,7 @@ mod tests {
         assert_eq!(ep.config.len(), 40);
         // BTstack's endpoint pool and the shim's buffers (btstack_config.h,
         // shim.c) hold them all
-        assert!(eps.len() <= 11);
+        assert!(eps.len() <= 12);
         assert!(eps.iter().all(|e| e.caps.len() <= 40 && e.config.len() <= 40));
     }
 }

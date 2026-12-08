@@ -1,5 +1,6 @@
-//! WASAPI loopback capture: a render device (the default one or a chosen
-//! one) or one application's process tree.
+//! WASAPI capture: loopback of a render device (the default one or a
+//! chosen one) or of one application's process tree, or a recording device
+//! (a microphone or line in) as it is.
 //!
 //! Every COM object of a stream lives on the capture thread. The thread is
 //! started by `open` (which waits for it to report the format), parks until
@@ -29,6 +30,10 @@ use crate::{APP_CAPTURE_MIN_BUILD, CaptureError, CaptureOptions, EndReason, Form
 const BUFFER_HNS: i64 = 100_000;
 /// Used when the client cannot tell its period (process loopback)
 const DEFAULT_PERIOD: Duration = Duration::from_millis(10);
+
+/// Front left and right (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT): the
+/// layout of application capture and the test tone
+pub(crate) const STEREO_MASK: u32 = 0x3;
 /// Windows usually flags the first buffers after Start() as discontinuous:
 /// nothing was lost, so those are not counted (v1)
 const DISCONTINUITY_GRACE: Duration = Duration::from_millis(500);
@@ -47,6 +52,8 @@ pub(crate) enum Target {
     Device(Option<String>),
     /// Process loopback of this process and its children
     Process(u32),
+    /// A capture endpoint (microphone, line in), recorded as it is
+    Input(String),
 }
 
 /// HRESULTs that mean the source went away rather than a fault of ours
@@ -60,6 +67,9 @@ enum Command {
 /// An opened stream whose thread waits for `start`
 pub(crate) struct Opened {
     pub format: Format,
+    /// The speakers of the interleaved channels (WAVEFORMATEXTENSIBLE
+    /// dwChannelMask; 0 = not stated)
+    pub channel_mask: u32,
     commands: mpsc::Sender<Command>,
     thread: JoinHandle<()>,
     shared: Arc<Shared>,
@@ -75,9 +85,10 @@ impl Opened {
             }
         }
         tracing::debug!(
-            "audio capture: opening {target:?}, preferred rate {:?}, fill silence {}",
+            "audio capture: opening {target:?}, preferred rate {:?}, fill silence {}, raw {}",
             options.preferred_rate,
-            options.fill_silence
+            options.fill_silence,
+            options.raw
         );
         let shared = Arc::new(Shared::default());
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -89,7 +100,7 @@ impl Opened {
             .spawn(move || thread_main(target, options, ready_tx, cmd_rx, thread_shared))
             .map_err(|e| CaptureError::Thread(e.to_string()))?;
         match ready_rx.recv_timeout(OPEN_TIMEOUT) {
-            Ok(Ok(format)) => Ok(Opened { format, commands: cmd_tx, thread, shared }),
+            Ok(Ok((format, channel_mask))) => Ok(Opened { format, channel_mask, commands: cmd_tx, thread, shared }),
             Ok(Err(e)) => {
                 let _ = thread.join();
                 Err(e)
@@ -143,6 +154,7 @@ struct Stream {
     /// None = polling fallback (a driver that refuses event-driven loopback)
     event: Option<Handle>,
     format: Format,
+    channel_mask: u32,
     period: Duration,
     /// Application capture: the app, to notice when it exits
     process: Option<ProcessWatch>,
@@ -151,7 +163,7 @@ struct Stream {
 fn thread_main(
     target: Target,
     options: CaptureOptions,
-    ready: mpsc::SyncSender<Result<Format, CaptureError>>,
+    ready: mpsc::SyncSender<Result<(Format, u32), CaptureError>>,
     commands: mpsc::Receiver<Command>,
     shared: Arc<Shared>,
 ) {
@@ -169,12 +181,17 @@ fn thread_main(
     let stream = match open_stream(&target, &options) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!("audio capture: {e}");
+            // Held exclusively: the caller tries again every second
+            if e.in_exclusive_use() {
+                tracing::debug!("audio capture: {e}");
+            } else {
+                tracing::warn!("audio capture: {e}");
+            }
             let _ = ready.send(Err(e));
             return;
         }
     };
-    if ready.send(Ok(stream.format)).is_err() {
+    if ready.send(Ok((stream.format, stream.channel_mask))).is_err() {
         tracing::debug!("audio capture: open timed out before the stream was ready, closing it");
         return; // `open` gave up waiting
     }
@@ -220,27 +237,34 @@ fn thread_main(
 
 fn open_stream(target: &Target, options: &CaptureOptions) -> Result<Stream, CaptureError> {
     match target {
-        Target::Device(id) => open_device(id.as_deref(), options),
+        Target::Device(id) => open_device(id.as_deref(), Direction::Render, options),
+        Target::Input(id) => open_device(Some(id), Direction::Capture, options),
         Target::Process(pid) => open_process(*pid, options),
     }
 }
 
-/// v1 WasapiCapture::init
-fn open_device(id: Option<&str>, options: &CaptureOptions) -> Result<Stream, CaptureError> {
+/// v1 WasapiCapture::init. `flow`: Render for the loopback of an output
+/// device, Capture for a recording device (recorded as it is, no loopback)
+fn open_device(id: Option<&str>, flow: Direction, options: &CaptureOptions) -> Result<Stream, CaptureError> {
     let enumerator = DeviceEnumerator::new().map_err(|e| CaptureError::from_wasapi("device enumerator", e))?;
     let device = match id {
         Some(id) => enumerator.get_device(id).map_err(|_| CaptureError::DeviceNotFound(id.to_owned()))?,
-        None => enumerator.get_default_device(&Direction::Render).map_err(|_| CaptureError::NoDevice)?,
+        None => enumerator.get_default_device(&flow).map_err(|_| CaptureError::NoDevice)?,
     };
-    if device.get_direction() != Direction::Render {
-        // A microphone's ID: loopback needs an output device
+    if device.get_direction() != flow {
+        // A microphone's ID for loopback, or an output's for recording
         return Err(CaptureError::DeviceNotFound(id.unwrap_or_default().to_owned()));
     }
+    let input = flow == Direction::Capture;
     let name = device.get_friendlyname().unwrap_or_default();
     tracing::debug!(
         "audio capture: device \"{name}\" id {} ({}), state {:?}",
         device.get_id().unwrap_or_default(),
-        if id.is_some() { "chosen" } else { "default render, console role" },
+        match (input, id.is_some()) {
+            (true, _) => "recording device",
+            (false, true) => "chosen",
+            (false, false) => "default render, console role",
+        },
         device.get_state().ok()
     );
 
@@ -268,29 +292,34 @@ fn open_device(id: Option<&str>, options: &CaptureOptions) -> Result<Stream, Cap
         plan.autoconvert,
         BUFFER_HNS / 10_000
     );
-    tracing::info!(
-        "audio capture: loopback of \u{201C}{name}\u{201D}: mix {} Hz {} ch {} bit, capturing {} Hz {:?}{}",
-        mix.get_samplespersec(),
-        mix.get_nchannels(),
-        mix.get_bitspersample(),
-        plan.format.sample_rate,
-        plan.format.sample_format,
-        if plan.autoconvert { " (converted by Windows)" } else { "" }
-    );
-
+    // A recording device as it is (measurements), set before Initialize; a
+    // device without raw processing records as before
+    let set_raw = |client: &wasapi::AudioClient| {
+        if input && options.raw {
+            let raw = wasapi::AudioClientProperties::new().set_option(wasapi::StreamOption::Raw);
+            match client.set_properties(raw) {
+                Ok(()) => tracing::info!("audio capture: raw stream, past Windows' processing"),
+                Err(e) => tracing::info!("audio capture: no raw stream ({e}): Windows' processing stays"),
+            }
+        }
+    };
+    set_raw(&client);
     let events = StreamMode::EventsShared { autoconvert: plan.autoconvert, buffer_duration_hns: BUFFER_HNS };
     let event = match client.initialize_client(&wave, &Direction::Capture, &events) {
         Ok(()) => Some(client.set_get_eventhandle().map_err(|e| CaptureError::from_wasapi("SetEventHandle", e))?),
         Err(e) => {
+            let e = CaptureError::from_wasapi("initializing the audio client", e);
+            // Another app holds the device exclusively: polling mode fails
+            // the same way
+            if e.in_exclusive_use() {
+                return Err(e);
+            }
             // Some drivers do not support event-driven loopback (v1). A
             // failed Initialize can leave the client unusable, so the
             // polling attempt uses a fresh one.
             tracing::warn!("audio capture: event-driven init failed ({e}), trying polling mode");
-            tracing::debug!(
-                "audio capture: event-driven Initialize: {}",
-                CaptureError::from_wasapi("IAudioClient::Initialize", e)
-            );
             client = device.get_iaudioclient().map_err(|e| CaptureError::activation(&e))?;
+            set_raw(&client);
             let polling = StreamMode::PollingShared { autoconvert: plan.autoconvert, buffer_duration_hns: BUFFER_HNS };
             client
                 .initialize_client(&wave, &Direction::Capture, &polling)
@@ -298,6 +327,16 @@ fn open_device(id: Option<&str>, options: &CaptureOptions) -> Result<Stream, Cap
             None
         }
     };
+    tracing::info!(
+        "audio capture: {} \u{201C}{name}\u{201D}: mix {} Hz {} ch {} bit, capturing {} Hz {:?}{}",
+        if input { "recording from" } else { "loopback of" },
+        mix.get_samplespersec(),
+        mix.get_nchannels(),
+        mix.get_bitspersample(),
+        plan.format.sample_rate,
+        plan.format.sample_format,
+        if plan.autoconvert { " (converted by Windows)" } else { "" }
+    );
     let device_period = client.get_device_period();
     tracing::debug!("audio capture: device period (default, min) in 100 ns: {device_period:?}");
     let period = device_period
@@ -314,7 +353,8 @@ fn open_device(id: Option<&str>, options: &CaptureOptions) -> Result<Stream, Cap
         client.get_buffer_size().ok(),
         period.as_secs_f64() * 1000.0
     );
-    Ok(Stream { client, capture, event, format: plan.format, period, process: None })
+    let channel_mask = mix.get_dwchannelmask();
+    Ok(Stream { client, capture, event, format: plan.format, channel_mask, period, process: None })
 }
 
 /// v1 WasapiCapture::init_process
@@ -373,6 +413,7 @@ fn open_process(pid: u32, options: &CaptureOptions) -> Result<Stream, CaptureErr
         capture,
         event: Some(event),
         format: fmt,
+        channel_mask: STEREO_MASK,
         // GetDevicePeriod does not work on a process loopback client
         period: DEFAULT_PERIOD,
         process: Some(process),

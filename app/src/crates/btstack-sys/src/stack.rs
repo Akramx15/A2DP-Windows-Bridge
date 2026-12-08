@@ -53,6 +53,8 @@ pub(crate) const INIT_ATT: u32 = 64;
 const INIT_HFP: u32 = 128;
 /// RFCOMM (Stack::rfcomm_init: for HFP, or the first client channel)
 const INIT_RFCOMM: u32 = 256;
+/// HID host (Stack::hid_host_init)
+const INIT_HID: u32 = 512;
 
 /// Largest codec information of a stream endpoint or a SET_CONFIGURATION
 /// (shim.c BLUECASTER_CODEC_INFO_MAX): aptX Adaptive's 40 bytes
@@ -149,6 +151,23 @@ impl Stack {
         mark(INIT_L2CAP);
     }
 
+    /// The controller drops an A2DP media packet it could not deliver
+    /// within `timeout_ms` (0: never, BTstack's default) instead of sending
+    /// it late; only the media channel's packets (build.rs
+    /// patch_hci_media_flush). Applies to the links opened afterwards.
+    pub fn enable_media_flush(&self, timeout_ms: u16) {
+        // SAFETY: on the BTstack thread, after hci_init; sets two statics
+        // of hci.c read when a link opens and when a packet is sent.
+        unsafe { ffi::bluecaster_enable_media_flush(timeout_ms) };
+    }
+
+    /// Media packets the controller dropped since [`Stack::enable_media_flush`]
+    /// (its Flush Occurred events; starts again at 0 there)
+    pub fn flush_occurred_count(&self) -> u32 {
+        // SAFETY: on the BTstack thread, which alone writes the counter.
+        unsafe { ffi::bluecaster_flush_occurred_count() }
+    }
+
     pub fn sdp_init(&self) {
         // SAFETY: on the BTstack thread, after l2cap_init.
         unsafe { ffi::sdp_init() };
@@ -185,6 +204,86 @@ impl Stack {
         // SAFETY: on the BTstack thread, after l2cap / sdp / rfcomm init.
         unsafe { ffi::bluecaster_hfp_ag_init(voice as c_int) };
         mark(INIT_HFP);
+    }
+
+    /// HID host (after l2cap_init and sdp_init): keyboards and mice can
+    /// then open their two channels; events come as [`crate::Source::Hid`]
+    pub fn hid_host_init(&self) {
+        tracing::debug!(target: "btstack", "hid host init");
+        // SAFETY: on the BTstack thread, after l2cap / sdp init; the
+        // descriptor storage is static in C.
+        unsafe { ffi::bluecaster_hid_host_init() };
+        mark(INIT_HID);
+    }
+
+    /// Opens the HID channels to `addr` in report mode. The result comes as
+    /// HID_SUBEVENT_CONNECTION_OPENED for the returned hid_cid.
+    pub fn hid_host_connect(&self, addr: &[u8; 6]) -> Result<u16, u8> {
+        let mut cid = 0u16;
+        // SAFETY: on the BTstack thread after hid_host_init; addr is 6
+        // bytes, cid writable.
+        let status = unsafe { ffi::bluecaster_hid_host_connect(addr.as_ptr(), &mut cid) };
+        tracing::debug!(target: "btstack", "hid host connect: 0x{status:02X}, cid 0x{cid:04X}");
+        if status == 0 { Ok(cid) } else { Err(status) }
+    }
+
+    /// Classic pairing of a keyboard that shows a passkey: `addr` is
+    /// answered as a display (HCI_EVENT_USER_PASSKEY_NOTIFICATION follows
+    /// when the device can type), every other device as before (no input,
+    /// no output). None: no such device any more.
+    pub fn hid_pairing_target(&self, addr: Option<&[u8; 6]>) {
+        // SAFETY: on the BTstack thread; addr is 6 bytes (C copies it) or null.
+        unsafe { ffi::bluecaster_hid_pairing_target(addr.map_or(std::ptr::null(), |a| a.as_ptr())) };
+    }
+
+    /// LE: the pairings SM starts from now on offer a display (true) or no
+    /// input, no output (false, the usual one)
+    pub fn sm_passkey_display(&self, display: bool) {
+        // SAFETY: on the BTstack thread; sets SM's IO capability only.
+        unsafe { ffi::bluecaster_sm_passkey_display(std::ffi::c_int::from(display)) };
+    }
+
+    /// Answers HID_SUBEVENT_INCOMING_CONNECTION
+    pub fn hid_host_accept(&self, hid_cid: u16, accept: bool) -> u8 {
+        // SAFETY: on the BTstack thread after hid_host_init.
+        unsafe {
+            if accept { ffi::bluecaster_hid_host_accept(hid_cid) } else { ffi::bluecaster_hid_host_decline(hid_cid) }
+        }
+    }
+
+    pub fn hid_host_disconnect(&self, hid_cid: u16) {
+        // SAFETY: on the BTstack thread after hid_host_init.
+        unsafe { ffi::bluecaster_hid_host_disconnect(hid_cid) };
+    }
+
+    /// The report descriptor of a connected device (after
+    /// HID_SUBEVENT_DESCRIPTOR_AVAILABLE)
+    pub fn hid_host_descriptor(&self, hid_cid: u16) -> Option<Vec<u8>> {
+        let mut buf = vec![0u8; 4096];
+        // SAFETY: on the BTstack thread after hid_host_init; buf is
+        // writable for the length passed.
+        let len = unsafe { ffi::bluecaster_hid_host_descriptor(hid_cid, buf.as_mut_ptr(), buf.len() as u16) };
+        buf.truncate(len as usize);
+        (len > 0).then_some(buf)
+    }
+
+    /// Sends an output report (DATA | Output) on the interrupt channel, the
+    /// report ID byte first when `report_id` is Some. At most 64 bytes; the
+    /// shim keeps its own copy until BTstack sends it.
+    pub fn hid_host_send_output(&self, hid_cid: u16, report_id: Option<u8>, data: &[u8]) -> u8 {
+        let Ok(len) = u16::try_from(data.len()) else {
+            return crate::consts::ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+        };
+        let id = report_id.map_or(0xFFFF, u16::from);
+        // SAFETY: on the BTstack thread after hid_host_init; data is valid
+        // for len bytes and copied by the shim before this returns.
+        unsafe { ffi::bluecaster_hid_host_send_output(hid_cid, id, data.as_ptr(), len) }
+    }
+
+    /// The HID link `hid_cid` closed: the shim's output copy of it is free
+    pub fn hid_host_output_closed(&self, hid_cid: u16) {
+        // SAFETY: on the BTstack thread; only clears the shim's table.
+        unsafe { ffi::bluecaster_hid_host_output_closed(hid_cid) };
     }
 
     /// RFCOMM, once (after l2cap_init): by [`Stack::hfp_ag_init`], or
@@ -263,6 +362,70 @@ impl Stack {
         unsafe { ffi::rfcomm_send(rfcomm_cid, data.as_ptr() as *mut u8, data.len() as u16) }
     }
 
+    // ---- classic L2CAP channels (after l2cap_init) ----
+
+    /// Opens a basic-mode channel to `psm` of the device, over its ACL link;
+    /// its events and data come as [`crate::Source::L2capClassic`]
+    /// (L2CAP_EVENT_CHANNEL_OPENED first). Returns the local cid, or
+    /// BTstack's status.
+    pub fn l2cap_create_channel(&self, addr: &[u8; 6], psm: u16, mtu: u16) -> Result<u16, u8> {
+        let mut cid = 0u16;
+        // SAFETY: on the BTstack thread after l2cap_init; the shim copies the
+        // 6 bytes; cid writable.
+        let status = unsafe { ffi::bluecaster_l2cap_create_channel(addr.as_ptr(), psm, mtu, &mut cid) };
+        tracing::debug!(target: "btstack", "l2cap create channel psm 0x{psm:04X}: 0x{status:02X}, cid 0x{cid:04X}");
+        if status == 0 { Ok(cid) } else { Err(status) }
+    }
+
+    /// Channels a device opens to `psm` come as
+    /// L2CAP_EVENT_INCOMING_CONNECTION ([`crate::Source::L2capClassic`]),
+    /// to [`Stack::l2cap_accept`] or [`Stack::l2cap_decline`]
+    pub fn l2cap_register_service(&self, psm: u16, mtu: u16) -> u8 {
+        // SAFETY: on the BTstack thread after l2cap_init.
+        let status = unsafe { ffi::bluecaster_l2cap_register_service(psm, mtu) };
+        tracing::debug!(target: "btstack", "l2cap register service psm 0x{psm:04X}: 0x{status:02X}");
+        status
+    }
+
+    pub fn l2cap_unregister_service(&self, psm: u16) -> u8 {
+        // SAFETY: on the BTstack thread after l2cap_init.
+        unsafe { ffi::l2cap_unregister_service(psm) }
+    }
+
+    pub fn l2cap_accept(&self, local_cid: u16) {
+        // SAFETY: on the BTstack thread, for a cid of an incoming connection.
+        unsafe { ffi::l2cap_accept_connection(local_cid) }
+    }
+
+    pub fn l2cap_decline(&self, local_cid: u16) {
+        // SAFETY: on the BTstack thread, for a cid of an incoming connection.
+        unsafe { ffi::l2cap_decline_connection(local_cid) }
+    }
+
+    /// L2CAP_EVENT_CAN_SEND_NOW follows once the channel can take a packet
+    pub fn l2cap_request_can_send_now(&self, local_cid: u16) -> u8 {
+        // SAFETY: on the BTstack thread.
+        unsafe { ffi::l2cap_request_can_send_now_event(local_cid) }
+    }
+
+    /// One packet of at most the peer's MTU; BTSTACK_ACL_BUFFERS_FULL: not
+    /// taken, ask for [`Stack::l2cap_request_can_send_now`]
+    pub fn l2cap_send(&self, local_cid: u16, data: &[u8]) -> u8 {
+        if data.len() > u16::MAX as usize {
+            return crate::consts::ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+        }
+        // SAFETY: on the BTstack thread; a basic-mode channel copies the
+        // packet into its outgoing buffer during the call.
+        unsafe { ffi::l2cap_send(local_cid, data.as_ptr(), data.len() as u16) }
+    }
+
+    pub fn l2cap_disconnect(&self, local_cid: u16) -> u8 {
+        // SAFETY: on the BTstack thread.
+        let status = unsafe { ffi::l2cap_disconnect(local_cid) };
+        tracing::debug!(target: "btstack", "l2cap disconnect cid 0x{local_cid:04X}: 0x{status:02X}");
+        status
+    }
+
     /// Opens the service level connection to the headphones' HFP
     pub fn hfp_ag_connect(&self, addr: &[u8; 6]) -> u8 {
         // SAFETY: on the BTstack thread after hfp_ag_init; 6 bytes.
@@ -289,6 +452,17 @@ impl Stack {
         status
     }
 
+    /// Why the HFP AG on `acl` sends nothing, for the log: its state,
+    /// codecs state, command, OK pending, audio connection asked for,
+    /// RFCOMM / ACL can send, HCI packet buffer taken, response pending.
+    /// None without a service level connection.
+    pub fn hfp_ag_send_state(&self, acl: u16) -> Option<[u8; 9]> {
+        let mut out = [0u8; 9];
+        // SAFETY: on the BTstack thread after hfp_ag_init; `out` holds 9.
+        let n = unsafe { ffi::bluecaster_hfp_ag_send_state(acl, out.as_mut_ptr(), out.len() as u8) };
+        (n as usize == out.len()).then_some(out)
+    }
+
     /// Closes the HFP audio connection; HFP_SUBEVENT_AUDIO_CONNECTION_RELEASED
     /// follows
     pub fn hfp_ag_audio_release(&self, acl: u16) -> u8 {
@@ -306,6 +480,19 @@ impl Stack {
         // SAFETY: on the BTstack thread after hfp_ag_init; at most out.len() written.
         let n = unsafe { ffi::bluecaster_hfp_ag_remote_codecs(acl, out.as_mut_ptr(), out.len() as u8) };
         out[..usize::from(n).min(out.len())].to_vec()
+    }
+
+    /// The voice codecs the AG offers from now on (HFP codec ids, best
+    /// first, at most 3); `acl`'s service level connection negotiates again
+    /// on its next audio connection. False when not applied (no voice, an
+    /// empty or too long list).
+    pub fn hfp_ag_set_codecs(&self, acl: u16, codecs: &[u8]) -> bool {
+        let Ok(n) = u8::try_from(codecs.len()) else { return false };
+        // SAFETY: on the BTstack thread after hfp_ag_init; `n` bytes read
+        // from `codecs` (the C side refuses more than it holds).
+        let status = unsafe { ffi::bluecaster_hfp_ag_set_codecs(acl, codecs.as_ptr(), n) };
+        tracing::debug!(target: "btstack", "hfp_ag_set_codecs acl 0x{acl:04X} {codecs:?}: {status}");
+        status == 0
     }
 
     /// Sets the headphones' HFP speaker gain (+VGS, 0..15, clamped)
@@ -414,15 +601,25 @@ impl Stack {
         unsafe { ffi::hci_enable_custom_pre_init() };
     }
 
-    pub fn realtek_setup(&self, product_id: u16, folder: &str) {
-        tracing::debug!(target: "btstack", "realtek setup: product ID 0x{product_id:04X}, folder {folder}");
+    /// The Realtek download's product ID and folder; `firmware_file` loads
+    /// that file instead of the folder's firmware (the config stays the
+    /// folder's)
+    pub fn realtek_setup(&self, product_id: u16, folder: &str, firmware_file: Option<&str>) {
+        tracing::debug!(
+            target: "btstack",
+            "realtek setup: product ID 0x{product_id:04X}, folder {folder}, firmware file of its own {}",
+            firmware_file.is_some()
+        );
         let p = keep_path(folder);
-        // SAFETY: on the BTstack thread; the path outlives BTstack (PATHS,
-        // cleared only after deinit); BTstack copies nothing and keeps p.
+        let f = firmware_file.map_or(std::ptr::null(), keep_path);
+        // SAFETY: on the BTstack thread; the paths outlive BTstack (PATHS,
+        // cleared only after deinit); BTstack copies nothing and keeps p,
+        // csrc/realtek.c keeps f (or NULL, clearing an earlier one).
         unsafe {
             ffi::btstack_chipset_realtek_set_product_id(product_id);
             ffi::btstack_chipset_realtek_set_firmware_folder_path(p);
             ffi::btstack_chipset_realtek_set_config_folder_path(p);
+            ffi::bluecaster_realtek_set_firmware_file(f);
         }
     }
 
@@ -510,6 +707,11 @@ impl Stack {
         transport::set_raw(false);
     }
 
+    /// Release the physical USB handle before opening the shared transport after firmware bring-up.
+    pub fn close_installed_transport(&self) {
+        transport::close();
+    }
+
     // ---- HCI ----
 
     /// HCI_POWER_ON: opens the transport. Err if it could not be opened.
@@ -594,6 +796,11 @@ impl Stack {
         status
     }
 
+    pub fn cmd_read_clock(&self, handle: u16) -> u8 {
+        // SAFETY: called on the BTstack thread.
+        unsafe { ffi::bluecaster_cmd_read_clock(handle) }
+    }
+
     pub fn cmd_read_link_quality(&self, con_handle: u16) -> u8 {
         // SAFETY: on the BTstack thread.
         let status = unsafe { ffi::bluecaster_cmd_read_link_quality(con_handle) };
@@ -613,6 +820,27 @@ impl Stack {
         // SAFETY: on the BTstack thread.
         let status = unsafe { ffi::bluecaster_cmd_read_link_supervision_timeout(con_handle) };
         tracing::trace!(target: "btstack", "read link supervision timeout 0x{con_handle:04X}: 0x{status:02X}");
+        status
+    }
+
+    /// Asks the controller to use again every ACL packet type BTstack asks
+    /// for at connection set-up; answered by a Command Status, then a
+    /// Connection Packet Type Changed event
+    pub fn cmd_restore_acl_packet_types(&self, con_handle: u16) -> u8 {
+        // SAFETY: on the BTstack thread, after hci_init.
+        let types = unsafe { ffi::bluecaster_usable_acl_packet_types() };
+        // SAFETY: on the BTstack thread.
+        let status = unsafe { ffi::bluecaster_cmd_change_connection_packet_type(con_handle, types) };
+        tracing::debug!(target: "btstack", "change packet type 0x{con_handle:04X} to 0x{types:04X}: 0x{status:02X}");
+        status
+    }
+
+    /// Lets the remote put the link into sniff mode or not (role switch
+    /// stays allowed); answered by a Command Complete
+    pub fn cmd_allow_sniff(&self, con_handle: u16, allow: bool) -> u8 {
+        // SAFETY: on the BTstack thread.
+        let status = unsafe { ffi::bluecaster_cmd_write_link_policy(con_handle, i32::from(allow)) };
+        tracing::debug!(target: "btstack", "link policy 0x{con_handle:04X}, sniff {allow}: 0x{status:02X}");
         status
     }
 
@@ -665,6 +893,13 @@ impl Stack {
     pub fn max_acl_data_packet_length(&self) -> u16 {
         // SAFETY: on the BTstack thread, after hci_init.
         unsafe { ffi::bluecaster_max_acl_data_packet_length() }
+    }
+
+    /// The next SDP channel to `addr` asks for authentication and encryption
+    /// before it opens (None: none does)
+    pub fn secure_next_sdp(&self, addr: Option<&[u8; 6]>) {
+        // SAFETY: on the BTstack thread; addr is 6 bytes or null.
+        unsafe { ffi::bluecaster_secure_next_sdp(addr.map_or(std::ptr::null(), |a| a.as_ptr())) }
     }
 
     /// Ends a page still running: its Connection Complete follows at once
@@ -783,6 +1018,34 @@ impl Stack {
                 s.put(addr, key, key_type);
             }
         });
+    }
+
+    /// After a failed classic authentication: when `addr`'s stored key is
+    /// one an LE pairing derived, the device is remembered as turning such
+    /// keys down (JBL Tour Pro 3 agree to it over LE, then refuse it over
+    /// BR/EDR) and true is returned
+    pub fn refuse_link_key_from_le(&self, addr: &[u8; 6]) -> bool {
+        LINK_KEYS.with(|s| {
+            let mut s = s.borrow_mut();
+            let Some(s) = s.as_mut() else { return false };
+            let from_le = s.is_from_le(addr);
+            if from_le {
+                s.refuse_from_le(addr);
+            }
+            from_le
+        })
+    }
+
+    /// Puts back the classic key an LE pairing replaced for `addr`
+    /// ([`LinkKeyStore::keep_replaced`]); false when none was kept
+    pub fn restore_replaced_link_key(&self, addr: &[u8; 6]) -> bool {
+        LINK_KEYS.with(|s| {
+            let mut s = s.borrow_mut();
+            let Some(s) = s.as_mut() else { return false };
+            let Some((key, key_type)) = s.take_replaced(addr) else { return false };
+            s.put(addr, &key, key_type);
+            true
+        })
     }
 
     // ---- A2DP source ----
@@ -1031,6 +1294,9 @@ impl Stack {
             }
             if init & INIT_HFP != 0 {
                 ffi::bluecaster_hfp_ag_deinit();
+            }
+            if init & INIT_HID != 0 {
+                ffi::bluecaster_hid_host_deinit();
             }
             if init & INIT_RFCOMM != 0 {
                 ffi::bluecaster_rfcomm_deinit();

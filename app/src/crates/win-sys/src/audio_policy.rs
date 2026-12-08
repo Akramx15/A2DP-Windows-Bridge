@@ -4,6 +4,9 @@
 //!   through the undocumented IPolicyConfig interface (virtual device mode
 //!   with "switch the default device automatically", as v1's
 //!   audio_device_enum.cpp does).
+//! - [`set_default_capture_endpoint`]: the same for the default input
+//!   device, one [`EndpointRole`] at a time (the headset microphone's cable
+//!   while connected).
 //! - [`EndpointVolume`]: master volume and mute of a render endpoint
 //!   (IAudioEndpointVolume), the primitives of volume sync.
 //! - [`session_process_ids`]: the processes that have an audio session, for
@@ -24,18 +27,19 @@ use windows::Win32::Devices::FunctionDiscovery::{
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Foundation::{RPC_E_CHANGED_MODE, S_OK};
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::PKEY_AudioEndpoint_FormFactor;
 use windows::Win32::Media::Audio::{
     AudioSessionStateActive, AudioSessionStateExpired, DEVICE_STATE_ACTIVE, ERole, IAudioSessionControl2,
     IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVEFORMATEX,
-    eCapture, eConsole, eMultimedia, eRender,
+    eCapture, eCommunications, eConsole, eMultimedia, eRender,
 };
+use windows::Win32::Media::Audio::{PKEY_AudioEndpoint_FormFactor, PKEY_AudioEngine_DeviceFormat};
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PropVariantClear, PropVariantToGUID, PropVariantToStringAlloc, PropVariantToUInt32,
 };
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, STGM_READ,
 };
+use windows::Win32::System::Variant::VT_BLOB;
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR};
 
@@ -193,6 +197,65 @@ pub fn set_default_endpoint(device_id: &str) -> windows::core::Result<()> {
     }
     hr_console.ok()?;
     hr_multimedia.ok()
+}
+
+/// A role Windows keeps a default device for
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EndpointRole {
+    Console,
+    Multimedia,
+    /// What call apps (Teams, Discord, ...) use by default
+    Communications,
+}
+
+impl EndpointRole {
+    pub const ALL: [EndpointRole; 3] = [EndpointRole::Console, EndpointRole::Multimedia, EndpointRole::Communications];
+
+    fn erole(self) -> ERole {
+        match self {
+            EndpointRole::Console => eConsole,
+            EndpointRole::Multimedia => eMultimedia,
+            EndpointRole::Communications => eCommunications,
+        }
+    }
+}
+
+/// Make the capture endpoint `device_id` the default input device for
+/// `role`. COM must be initialised on the calling thread.
+///
+/// This changes a system-wide user setting.
+pub fn set_default_capture_endpoint(device_id: &str, role: EndpointRole) -> windows::core::Result<()> {
+    if device_id.is_empty() {
+        return Err(windows::Win32::Foundation::E_INVALIDARG.into());
+    }
+    let policy =
+        PolicyConfig::new().inspect_err(|e| tracing::debug!("audio_policy: IPolicyConfig unavailable: {e}"))?;
+    let wid: Vec<u16> = device_id.encode_utf16().chain(Some(0)).collect();
+    let hr = policy.set_default_endpoint(&wid, role.erole());
+    tracing::debug!("audio_policy: default input {device_id} ({role:?}): 0x{:08x}", hr.0 as u32);
+    hr.ok()
+}
+
+/// The default capture endpoint for `role`; None when Windows has none.
+/// COM must be initialised on the calling thread.
+pub fn default_capture_endpoint(role: EndpointRole) -> windows::core::Result<Option<String>> {
+    let enumerator = enumerator()?;
+    // SAFETY: plain call on a live enumerator.
+    match unsafe { enumerator.GetDefaultAudioEndpoint(eCapture, role.erole()) } {
+        Ok(device) => endpoint_id(&device).map(Some),
+        // E_NOTFOUND: no capture endpoint at all
+        Err(e) if e.code().0 as u32 == 0x8007_0490 => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The capture endpoint paired with the render endpoint `render_device_id`
+/// ("CABLE Output" for "CABLE Input"; same container, else same adapter
+/// name): the first one, None when none is. COM must be initialised on the
+/// calling thread.
+pub fn paired_capture_endpoint(render_device_id: &str) -> windows::core::Result<Option<String>> {
+    let Some(captures) = paired_captures(render_device_id)? else { return Ok(None) };
+    Ok(captures.iter().find_map(|d| endpoint_id(d).ok()))
 }
 
 // ---------------------------------------------------------------------------
@@ -545,26 +608,59 @@ fn string_property(store: &IPropertyStore, key: &PROPERTYKEY) -> Option<String> 
     out
 }
 
-/// The recording side of each render endpoint in `render_ids`, by its
-/// friendly name: the capture endpoint paired with it ("CABLE Output
-/// (VB-Audio Virtual Cable)" for "CABLE Input"; same container, else same
-/// adapter name), None where none is. What apps pick as the microphone
-/// when the headset microphone is rendered to that endpoint.
-pub fn paired_capture_names(render_ids: &[String]) -> windows::core::Result<Vec<Option<String>>> {
+/// The sample rate of the format Windows runs an endpoint in
+/// (PKEY_AudioEngine_DeviceFormat, the Sound settings' "Default Format": a
+/// VT_BLOB holding a WAVEFORMATEX or WAVEFORMATEXTENSIBLE)
+fn format_rate(store: &IPropertyStore) -> Option<u32> {
+    // SAFETY: a valid PROPERTYKEY; the value is ours to clear.
+    let mut v = unsafe { store.GetValue(&PKEY_AudioEngine_DeviceFormat) }.ok()?;
+    // SAFETY: the union is read as a blob only when its type says it is one;
+    // the blob's bytes are read within its size, before the value is cleared.
+    let rate = unsafe {
+        let inner = &v.Anonymous.Anonymous;
+        let blob = inner.Anonymous.blob;
+        (inner.vt == VT_BLOB && !blob.pBlobData.is_null() && blob.cbSize as usize >= size_of::<WAVEFORMATEX>())
+            .then(|| blob.pBlobData.cast::<WAVEFORMATEX>().read_unaligned().nSamplesPerSec)
+    };
+    // SAFETY: clears the value GetValue gave us, once.
+    let _ = unsafe { PropVariantClear(&mut v) };
+    rate.filter(|&r| r > 0)
+}
+
+/// A render endpoint's recording side: its friendly name, the sample rate
+/// Windows runs it at and whether it is Windows' default input
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CaptureSide {
+    pub name: Option<String>,
+    pub rate: Option<u32>,
+    /// Windows' default input (Console role)
+    pub is_default: bool,
+}
+
+/// The recording side of each render endpoint in `render_ids`: the capture
+/// endpoint paired with it ("CABLE Output (VB-Audio Virtual Cable)" for
+/// "CABLE Input"; same container, else same adapter name), None where none
+/// is. What apps pick as the microphone when the headset microphone is
+/// rendered to that endpoint.
+pub fn paired_capture_sides(render_ids: &[String]) -> windows::core::Result<Vec<Option<CaptureSide>>> {
     let enumerator = enumerator()?;
     // SAFETY: plain call on a live enumerator.
     let devices = unsafe { enumerator.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)? };
     // SAFETY: plain call on a live collection.
     let count = unsafe { devices.GetCount()? };
+    let default = default_capture_endpoint(EndpointRole::Console).ok().flatten();
     let mut captures = Vec::new();
     for i in 0..count {
         // SAFETY: `i` is within the collection's count.
         let Ok(device) = (unsafe { devices.Item(i) }) else { continue };
         // SAFETY: plain call on a live device.
-        let name = unsafe { device.OpenPropertyStore(STGM_READ) }
-            .ok()
-            .and_then(|store| string_property(&store, &PKEY_Device_FriendlyName));
-        captures.push((pairing(&device), name));
+        let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok();
+        let side = CaptureSide {
+            name: store.as_ref().and_then(|s| string_property(s, &PKEY_Device_FriendlyName)),
+            rate: store.as_ref().and_then(format_rate),
+            is_default: default.is_some() && endpoint_id(&device).ok() == default,
+        };
+        captures.push((pairing(&device), side));
     }
     let keys: Vec<Pairing> = captures.iter().map(|(p, _)| p.clone()).collect();
     Ok(render_ids
@@ -572,7 +668,7 @@ pub fn paired_capture_names(render_ids: &[String]) -> windows::core::Result<Vec<
         .map(|id| {
             let render = pairing(&render_device(&enumerator, Some(id)).ok()?);
             // Several (one adapter with more cables): the first named one
-            paired(&render, &keys).into_iter().find_map(|i| captures[i].1.clone())
+            paired(&render, &keys).into_iter().map(|i| &captures[i].1).find(|c| c.name.is_some()).cloned()
         })
         .collect())
 }
@@ -586,10 +682,15 @@ fn recording(device: &IMMDevice) -> windows::core::Result<bool> {
 /// The processes of the sessions on `device` that record, this process's own
 /// left out (0: a session that names none); `first`: stop at the first one
 fn recording_pids(device: &IMMDevice, first: bool) -> windows::core::Result<Vec<u32>> {
-    let own = std::process::id();
-    let mut out = Vec::new();
     // SAFETY: activating a documented endpoint service on a live device.
     let manager = unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None)? };
+    session_pids(&manager, first)
+}
+
+/// [`recording_pids`] of a session manager
+fn session_pids(manager: &IAudioSessionManager2, first: bool) -> windows::core::Result<Vec<u32>> {
+    let own = std::process::id();
+    let mut out = Vec::new();
     // SAFETY: plain call on a live session manager.
     let sessions = unsafe { manager.GetSessionEnumerator()? };
     // SAFETY: plain call on a live session enumerator.
@@ -641,6 +742,33 @@ pub fn capture_sessions_active(render_device_id: &str) -> windows::core::Result<
         }
     }
     Ok(Some(false))
+}
+
+/// [`capture_sessions_active`] for polling often: the capture endpoints
+/// paired with a render endpoint and their session managers are looked up
+/// once, each [`CaptureSessions::active`] only lists their sessions (well
+/// under a millisecond instead of an endpoint enumeration). COM must be
+/// initialised on the thread that opens and uses it.
+pub struct CaptureSessions {
+    managers: Vec<IAudioSessionManager2>,
+}
+
+impl CaptureSessions {
+    /// None when `render_device_id` has no paired capture endpoint
+    pub fn open(render_device_id: &str) -> windows::core::Result<Option<CaptureSessions>> {
+        let Some(captures) = paired_captures(render_device_id)? else { return Ok(None) };
+        let managers = captures
+            .iter()
+            // SAFETY: activating a documented endpoint service on a live device.
+            .filter_map(|d| unsafe { d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) }.ok())
+            .collect();
+        Ok(Some(CaptureSessions { managers }))
+    }
+
+    /// Whether an application records from them now (this process left out)
+    pub fn active(&self) -> bool {
+        self.managers.iter().any(|m| session_pids(m, true).is_ok_and(|pids| !pids.is_empty()))
+    }
 }
 
 /// Who records from the capture endpoints paired with `render_device_id`

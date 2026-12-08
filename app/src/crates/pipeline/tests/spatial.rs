@@ -143,6 +143,11 @@ fn the_encoder_gets_the_engine_output() {
         resample: None,
         hold: false,
         mute: None,
+        media_eq: None,
+        crossfeed: None,
+        swap: None,
+        mix: None,
+        channel_mask: 0,
     };
     let (_pipeline, mut input) = Pipeline::start(config, sink, stats);
     let block = tone_block();

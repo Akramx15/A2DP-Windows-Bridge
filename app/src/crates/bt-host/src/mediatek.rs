@@ -1,4 +1,4 @@
-//! MediaTek MT79xx firmware download over USB (experimental, issue #86)
+//! MediaTek MT79xx firmware download over USB (issue #86)
 //!
 //! A MediaTek combo chip (MT7925, the Bluetooth half of a Wi-Fi card) starts
 //! with its ROM: it answers standard HCI commands with "Command Disallowed"
@@ -26,10 +26,26 @@
 //! (mtkbtfilterx.sys and the firmware it ships, 26.40.3.69 and 1.1147.0.616)
 //! and the chip probe in #86; written without vendor or GPL source.
 //!
+//! The MT7927 (chip ID 0x6639, experimental, not tested on hardware) goes
+//! the MT7925's way in that driver, with three differences: its file is
+//! `BT_RAM_CODE_MT6639_2_1_hdr.bin`, which has sections the driver does not
+//! send at start (it picks them by type, [`START_SECTION_TYPES`]), and one
+//! more WMT command comes before Bluetooth on ([`MT6639_SETUP`]). The
+//! driver also starts its interface 2 at alternate setting 0, where the
+//! MT7925 gets 1: hci_transport's iso_intr, whose LE Audio settings were
+//! measured on an MT7925, picks the setting from the descriptors and does
+//! not know the chip, so they are unconfirmed on the MT7927.
+//!
+//! The MT7663, the generation before, has a chip ID register of its own
+//! (0x80000008 reads 0x7663 on it) and other steps: [`mt7663`].
+//!
 //! Firmware: the folder first (as for the other loaders, also in its
 //! `mediatek\` subfolder), then the container MediaTek's Windows driver
 //! installed (`mtkbt_v2.dat`, see [`from_windows_driver`]): a PC with a
-//! MediaTek card has it even after the adapter moved to WinUSB.
+//! MediaTek card has it even after the adapter moved to WinUSB. The MT7663
+//! driver installs its patch as a plain file instead.
+
+mod mt7663;
 
 use std::path::{Path, PathBuf};
 use std::time::Instant;
@@ -86,9 +102,28 @@ const CHIP_FLAVORED: u16 = 0x7961;
 
 /// Chips this loader takes (the chip ID's low half): the MT79xx of
 /// MediaTek's Windows driver, whose files share one layout. The MT7921
-/// reports 0x7961. USB IDs in chips::LOADER_CHIPS; only the MT7925 has been
-/// seen (#86), the others are untested.
-pub const CHIPS: &[u16] = &[0x7925, 0x7922, 0x7961, 0x7902];
+/// reports 0x7961, the MT7927 0x6639. USB IDs in chips::LOADER_CHIPS; the
+/// MT7925 (#86) and an MT7921 have been seen, the others are untested.
+pub const CHIPS: &[u16] = &[0x7925, 0x7922, 0x7961, 0x7902, CHIP_MT6639];
+
+/// The MT7927's chip ID
+const CHIP_MT6639: u16 = 0x6639;
+
+/// The chips whose sections MediaTek's driver picks by type at start
+/// ([`START_SECTION_TYPES`]); the others get every section in file order
+const TYPED_SECTION_CHIPS: &[u16] = &[0x7925, CHIP_MT6639];
+/// The section types (a section map's word 7) the driver sends at start, in
+/// this order, the first section of each. The MT6639's file has more
+/// (type 0x20000) that the driver sends only later, on a separate path; the
+/// MT7925's lists one without data. For the MT7925 file this is its file
+/// order.
+const START_SECTION_TYPES: &[u32] = &[0, 2, 3, 0x80, 0x90, 0x1_0000];
+
+/// The MT6639's command between the last section and Bluetooth on, as
+/// MediaTek's driver sends it (WMT opcode, flag, data), and the answer it
+/// expects (flag, data). Its meaning is not known.
+const MT6639_SETUP: (u8, u8, &[u8]) = (0x55, 0x02, &[0x02, 0x01, 0x03, 0x03, 0x03, 0x01]);
+const MT6639_SETUP_ANSWER: (u8, &[u8]) = (0x00, &[0x02]);
 
 /// The firmware file's layout
 const HEADER_SIZE: usize = 32;
@@ -101,12 +136,27 @@ const SECTION_SPEC: std::ops::Range<usize> = 12..64;
 const MAX_SECTIONS: usize = 64;
 
 pub const COMMAND_TIMEOUT_MS: u32 = 2000;
-/// A WMT event read that came back empty is repeated after this
+/// A WMT event read that came back empty is repeated at once this many
+/// times, then after [`POLL_INTERVAL_MS`]. The chip answers a chunk within
+/// 1 or 2 ms, and Windows' timers tick every 15.6 ms: a timer after every
+/// chunk made the MT7925's download take 15 s instead of 1 s (#645)
+const QUICK_POLLS: u32 = 32;
 const POLL_INTERVAL_MS: u32 = 1;
 /// Empty reads before a WMT command counts as unanswered: the timer is
 /// coarse, so the clock decides too ([`WMT_TIMEOUT_MS`])
 const MAX_POLLS: u32 = 3000;
 const WMT_TIMEOUT_MS: u128 = 3000;
+/// A WMT event read that failed (no answer on the control pipe within the
+/// transport's timeout) is repeated this many times, [`READ_RETRY_MS`]
+/// apart, before the download counts as failed: an MT7922 went silent for
+/// longer than one read near the end of a cold download (#674)
+const READ_RETRIES: u32 = 3;
+const READ_RETRY_MS: u32 = 100;
+/// The longest the failed reads of one command can have taken: the answer's
+/// own time limit starts after them
+fn failed_ms(failed: u32) -> u128 {
+    u128::from(failed) * u128::from(COMMAND_TIMEOUT_MS + READ_RETRY_MS)
+}
 /// Read Local Version sends: the first event after a restart can get lost
 const VERSION_TRIES: u8 = 2;
 /// "In progress" answers to a section query before giving up, one every
@@ -123,30 +173,40 @@ struct Section {
     data: Vec<u8>,
 }
 
-/// A firmware file as the chip takes it: the sections with data. Err: why
-/// the file is not one
-fn parse_firmware(file: &[u8]) -> Result<Vec<Section>, &'static str> {
+/// A firmware file as `chip` takes it: the sections with data, in the order
+/// to send them. Err: why the file is not one
+fn parse_firmware(file: &[u8], chip: u16) -> Result<Vec<Section>, &'static str> {
     let count_at = HEADER_SIZE + 12;
     let count = file.get(count_at..count_at + 4).ok_or("too short for a MediaTek firmware header")?;
     let count = u32::from_le_bytes([count[0], count[1], count[2], count[3]]) as usize;
     if count == 0 || count > MAX_SECTIONS {
         return Err("no plausible section count");
     }
-    let mut sections = Vec::new();
+    // (type, section) of every section with data
+    let mut found = Vec::new();
     for i in 0..count {
         let at = HEADER_SIZE + GLOBAL_SIZE + i * SECTION_MAP_SIZE;
         let map = file.get(at..at + SECTION_MAP_SIZE).ok_or("section maps cut short")?;
-        let word = |n: usize| u32::from_le_bytes([map[n * 4], map[n * 4 + 1], map[n * 4 + 2], map[n * 4 + 3]]) as usize;
+        let word = |n: usize| u32::from_le_bytes([map[n * 4], map[n * 4 + 1], map[n * 4 + 2], map[n * 4 + 3]]);
         // Offset in the file, then the size to download (the spec's second
         // word); sections without one only describe the image
-        let (offset, size) = (word(1), word(4));
+        let (offset, size) = (word(1) as usize, word(4) as usize);
         if size == 0 {
             continue;
         }
         let data =
             offset.checked_add(size).and_then(|end| file.get(offset..end)).ok_or("a section is outside the file")?;
-        sections.push(Section { spec: map[SECTION_SPEC].to_vec(), data: data.to_vec() });
+        found.push((word(7), Section { spec: map[SECTION_SPEC].to_vec(), data: data.to_vec() }));
     }
+    let sections: Vec<Section> = if TYPED_SECTION_CHIPS.contains(&chip) {
+        START_SECTION_TYPES
+            .iter()
+            .filter_map(|t| found.iter().position(|(kind, _)| kind == t))
+            .map(|i| found[i].1.clone())
+            .collect()
+    } else {
+        found.into_iter().map(|(_, s)| s).collect()
+    };
     if sections.is_empty() {
         return Err("no section to download");
     }
@@ -208,9 +268,14 @@ fn read_wmt_event() -> ControlRequest {
 }
 
 /// The firmware file of a chip: "BT_RAM_CODE_MT7925_1_1_hdr.bin", the
-/// MT7961's "1a" flavor "BT_RAM_CODE_MT7961_1a_2_hdr.bin"
+/// MT7961's "1a" flavor "BT_RAM_CODE_MT7961_1a_2_hdr.bin", the MT6639's
+/// "BT_RAM_CODE_MT6639_2_1_hdr.bin"
 pub fn firmware_name(chip: u16, fw_version: u32, flavor_a: bool) -> String {
-    let flavor = if flavor_a { "1a" } else { "1" };
+    let flavor = match (chip, flavor_a) {
+        (CHIP_MT6639, _) => "2",
+        (_, true) => "1a",
+        (_, false) => "1",
+    };
     format!("BT_RAM_CODE_MT{chip:04X}_{flavor}_{:x}_hdr.bin", (fw_version & 0xFF) + 1)
 }
 
@@ -221,6 +286,8 @@ enum Wmt {
     Query(usize),
     /// A chunk of the section
     Chunk,
+    /// The MT6639's [`MT6639_SETUP`], before Bluetooth on
+    Setup,
     /// Bluetooth on
     FuncOn,
 }
@@ -247,6 +314,8 @@ enum State {
         what: Wmt,
         polls: u32,
         since: Instant,
+        /// Reads that failed, of [`READ_RETRIES`]
+        failed: u32,
     },
     /// Waiting before the next step (a section in progress, the settle
     /// time): the timer moves on
@@ -260,6 +329,8 @@ pub struct Loader {
     read_file: FileReader,
     state: State,
     started: Instant,
+    /// The chip ID, once read
+    chip: u16,
     file: String,
     sections: Vec<Section>,
     /// The section being sent, its chunks and the next one
@@ -274,6 +345,8 @@ pub struct Loader {
     total_chunks: usize,
     /// Sections sent; 0 at the end: the chip had the firmware already
     sent_sections: usize,
+    /// An MT7663: its own download runs from the chip ID on
+    mt7663: Option<mt7663::Mt7663>,
 }
 
 impl Loader {
@@ -282,6 +355,7 @@ impl Loader {
             read_file,
             state: State::Idle,
             started: Instant::now(),
+            chip: 0,
             file: String::new(),
             sections: Vec::new(),
             current: 0,
@@ -291,6 +365,7 @@ impl Loader {
             done_chunks: 0,
             total_chunks: 0,
             sent_sections: 0,
+            mt7663: None,
         }
     }
 
@@ -307,8 +382,24 @@ impl Loader {
 
     /// Sends a WMT command and starts reading its event
     fn send(&mut self, what: Wmt, command: Vec<u8>) -> Vec<Action> {
-        self.state = State::Waiting { what, polls: 0, since: Instant::now() };
+        self.state = State::Waiting { what, polls: 0, since: Instant::now(), failed: 0 };
         vec![Action::Command(command), Action::UsbControl(read_wmt_event())]
+    }
+
+    /// Where the download stands, for the log: counts only
+    fn position(&self, what: Wmt) -> String {
+        let sections = self.sections.len();
+        match what {
+            Wmt::Query(index) => format!("query of section {} of {sections}", index + 1),
+            Wmt::Chunk => format!(
+                "section {} of {sections}, command {} of {}",
+                self.current + 1,
+                self.next_chunk,
+                self.chunks.len()
+            ),
+            Wmt::Setup => "MT6639 setup".to_owned(),
+            Wmt::FuncOn => "Bluetooth on".to_owned(),
+        }
     }
 
     fn query(&mut self, section: usize) -> Vec<Action> {
@@ -359,8 +450,25 @@ impl Loader {
         self.send(Wmt::Chunk, first)
     }
 
+    /// After the settle time: the MT6639's setup command, else Bluetooth on
+    fn before_func_on(&mut self) -> Vec<Action> {
+        if self.chip == CHIP_MT6639 {
+            let (op, flag, data) = MT6639_SETUP;
+            return self.send(Wmt::Setup, wmt_command(op, flag, data));
+        }
+        self.func_on()
+    }
+
+    fn func_on(&mut self) -> Vec<Action> {
+        self.send(Wmt::FuncOn, wmt_command(WMT_FUNC_CTRL, 0, &[0x01]))
+    }
+
     fn on_wmt(&mut self, what: Wmt, op: u8, flag: u8, data: &[u8]) -> Vec<Action> {
-        let expected = if what == Wmt::FuncOn { WMT_FUNC_CTRL } else { WMT_PATCH_DOWNLOAD };
+        let expected = match what {
+            Wmt::FuncOn => WMT_FUNC_CTRL,
+            Wmt::Setup => MT6639_SETUP.0,
+            Wmt::Query(_) | Wmt::Chunk => WMT_PATCH_DOWNLOAD,
+        };
         if op != expected {
             tracing::warn!("mediatek: WMT event for opcode 0x{op:02X}, waiting for 0x{expected:02X}");
             return self.finish(Err(LoadError::Unsupported("the chip answered another WMT command")));
@@ -393,6 +501,16 @@ impl Loader {
                     }
                 }
             }
+            Wmt::Setup => {
+                // MediaTek's driver stops on another answer; going on shows
+                // in the log whether the chip starts all the same
+                if (flag, data) == MT6639_SETUP_ANSWER {
+                    tracing::info!("mediatek: MT6639 setup command answered");
+                } else {
+                    tracing::warn!("mediatek: MT6639 setup command answered with flag {flag}, data {data:02X?}");
+                }
+                self.func_on()
+            }
             Wmt::FuncOn => {
                 let status = data.get(..2).map(|s| u16::from_be_bytes([s[0], s[1]]));
                 tracing::info!("mediatek: Bluetooth on, status {status:04X?}");
@@ -419,7 +537,8 @@ impl Loader {
         if file != wanted {
             tracing::info!("mediatek: {wanted} not found, using {file}");
         }
-        match parse_firmware(&data) {
+        self.chip = chip;
+        match parse_firmware(&data, chip) {
             Ok(sections) => {
                 self.total_chunks = sections.iter().map(Self::chunk_count).sum();
                 tracing::info!(
@@ -456,6 +575,11 @@ impl Loader {
                 self.state = State::ChipId79xx;
                 vec![Action::UsbControl(read_register(REGISTER_CHIP_ID_79XX))]
             }
+            State::ChipId79xx if value == mt7663::CHIP_ID => {
+                let (m, actions) = mt7663::Mt7663::start();
+                self.mt7663 = Some(m);
+                actions
+            }
             State::ChipId79xx => {
                 tracing::warn!("mediatek: chip ID 0x{value:08X} is not one this loader knows");
                 self.finish(Err(LoadError::Unsupported("a MediaTek chip this loader does not know")))
@@ -477,16 +601,20 @@ impl Loader {
 
     /// A WMT event read returned: the event, or nothing yet
     fn on_poll(&mut self, data: Vec<u8>) -> Vec<Action> {
-        let State::Waiting { what, polls, since } = self.state else { return Vec::new() };
+        let State::Waiting { what, polls, since, failed } = self.state else { return Vec::new() };
         if data.first().is_none_or(|&b| b == 0) {
-            if polls >= MAX_POLLS || since.elapsed().as_millis() > WMT_TIMEOUT_MS {
+            if polls >= MAX_POLLS || since.elapsed().as_millis() > WMT_TIMEOUT_MS + failed_ms(failed) {
                 return self.finish(Err(LoadError::Timeout(match what {
                     Wmt::Query(_) => "section query",
                     Wmt::Chunk => "download",
+                    Wmt::Setup => "MT6639 setup",
                     Wmt::FuncOn => "Bluetooth on",
                 })));
             }
-            self.state = State::Waiting { what, polls: polls + 1, since };
+            self.state = State::Waiting { what, polls: polls + 1, since, failed };
+            if polls < QUICK_POLLS {
+                return vec![Action::UsbControl(read_wmt_event())];
+            }
             return vec![Action::Timer(POLL_INTERVAL_MS)];
         }
         match parse_wmt_event(&data) {
@@ -513,6 +641,9 @@ impl ChipLoader for Loader {
     }
 
     fn on_event(&mut self, event: &[u8]) -> Vec<Action> {
+        if let Some(m) = &mut self.mt7663 {
+            return m.on_event(event);
+        }
         match (&self.state, parse_event(event)) {
             // Answered: the firmware runs and Bluetooth is on
             (State::Version { .. }, HciEvent::Complete { opcode: OP_READ_LOCAL_VERSION, status: 0, .. }) => {
@@ -545,19 +676,30 @@ impl ChipLoader for Loader {
     }
 
     fn on_timeout(&mut self) -> Vec<Action> {
+        if let Some(m) = &mut self.mt7663 {
+            return m.on_timeout();
+        }
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Version { tries } if tries < VERSION_TRIES => {
                 tracing::info!("mediatek: no answer to Read Local Version, sending it again");
                 self.read_version(tries + 1)
             }
-            State::Version { .. } => self.finish(Err(LoadError::Timeout("Read Local Version"))),
+            State::Version { .. } => {
+                // WinUSB on a chip the OEM driver had (MT7921): no answer at
+                // all. Not proof that the firmware runs (HCI Reset stays
+                // unanswered too): the ROM may wait for its download, so read
+                // the chip ID over endpoint 0 and take the normal path
+                tracing::info!("mediatek: no answer to Read Local Version, reading the chip ID to download");
+                self.state = State::ChipId;
+                vec![Action::UsbControl(read_register(REGISTER_CHIP_ID))]
+            }
             // The next read of the pending event
             state @ State::Waiting { .. } => {
                 self.state = state;
                 vec![Action::UsbControl(read_wmt_event())]
             }
             State::Pause { then: Wmt::Query(index) } => self.query(index),
-            State::Pause { then: Wmt::FuncOn } => self.send(Wmt::FuncOn, wmt_command(WMT_FUNC_CTRL, 0, &[0x01])),
+            State::Pause { then: Wmt::FuncOn } => self.before_func_on(),
             state => {
                 self.state = state;
                 Vec::new()
@@ -566,6 +708,18 @@ impl ChipLoader for Loader {
     }
 
     fn on_control(&mut self, result: Result<Vec<u8>, String>) -> Vec<Action> {
+        if let Some(m) = &mut self.mt7663 {
+            return m.on_control(result, &mut self.read_file);
+        }
+        // The first chip ID register unreadable: the second may still name
+        // the chip (MediaTek's driver never reads the first on an MT7663)
+        if matches!(self.state, State::ChipId) && !matches!(&result, Ok(d) if d.len() == 4) {
+            tracing::info!(
+                "mediatek: chip ID register 0x{REGISTER_CHIP_ID:08X} unreadable ({result:02X?}), reading 0x{REGISTER_CHIP_ID_79XX:08X}"
+            );
+            self.state = State::ChipId79xx;
+            return vec![Action::UsbControl(read_register(REGISTER_CHIP_ID_79XX))];
+        }
         let reading_register =
             matches!(self.state, State::ChipId | State::ChipId79xx | State::FwVersion { .. } | State::Flavor { .. });
         // The ROM version and the flavor only pick the file: without them,
@@ -594,29 +748,53 @@ impl ChipLoader for Loader {
                 if matches!(self.state, State::Idle | State::Done | State::Version { .. } | State::Pause { .. }) {
                     return Vec::new();
                 }
-                tracing::warn!("mediatek: USB control transfer failed: {e}");
+                let at = self.started.elapsed().as_millis();
+                if let State::Waiting { what, polls, since, failed } = self.state {
+                    let position = self.position(what);
+                    tracing::warn!(
+                        "mediatek: USB control transfer failed: {e} ({position}, {at} ms after the start, read {} of {})",
+                        failed + 1,
+                        READ_RETRIES + 1
+                    );
+                    if failed < READ_RETRIES {
+                        // The command went out: only its answer is read again
+                        self.state = State::Waiting { what, polls, since, failed: failed + 1 };
+                        return vec![Action::Timer(READ_RETRY_MS)];
+                    }
+                } else {
+                    tracing::warn!("mediatek: USB control transfer failed: {e} ({at} ms after the start)");
+                }
                 self.finish(Err(LoadError::Host("a USB control transfer to the chip failed")))
             }
         }
     }
 
     fn missing_file_hint(&self, file: &str) -> String {
+        if self.mt7663.is_some() {
+            return format!("{file}, from MediaTek's MT7663 Windows Bluetooth driver (read from it when installed)");
+        }
         format!(
             "{file}, from MediaTek's Windows Bluetooth driver (read from it when installed) or linux-firmware (mediatek/)"
         )
     }
 
     fn step(&self) -> &'static str {
+        if let Some(m) = &self.mt7663 {
+            return m.step();
+        }
         match self.state {
             State::Version { .. } => "version",
             State::ChipId | State::ChipId79xx | State::FwVersion { .. } | State::Flavor { .. } => "chip ID",
-            State::Waiting { what: Wmt::FuncOn, .. } | State::Pause { then: Wmt::FuncOn } => "start",
+            State::Waiting { what: Wmt::FuncOn | Wmt::Setup, .. } | State::Pause { then: Wmt::FuncOn } => "start",
             State::Waiting { .. } | State::Pause { .. } => "download",
             State::Idle | State::Done => "",
         }
     }
 
     fn progress(&self) -> Option<(usize, usize)> {
+        if let Some(m) = &self.mt7663 {
+            return m.progress();
+        }
         match self.state {
             State::Waiting { what: Wmt::Query(_) | Wmt::Chunk, .. } | State::Pause { then: Wmt::Query(_) } => {
                 Some((self.done_chunks, self.total_chunks))
@@ -651,47 +829,39 @@ pub fn driver_container_file(container: &[u8], name: &str) -> Option<Vec<u8>> {
     })
 }
 
-/// The containers of MediaTek's Windows driver on this PC, newest first:
-/// the copy it installs in System32\drivers, then the driver store's (both
-/// stay after the adapter moved to WinUSB)
+/// The containers (mtkbt*.dat) of MediaTek's Windows driver on this PC,
+/// newest first (crate::driver_files): its packages in the driver store
+/// (mtkbtfilter.inf, mtkbtfilterx.inf; its INF keeps the container there),
+/// and copies in the Windows folder, System32 and System32\drivers. All stay
+/// after the adapter moved to WinUSB.
 fn driver_containers(windows: &Path) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    let drivers = windows.join("System32").join("drivers");
-    let store = windows.join("System32").join("DriverStore").join("FileRepository");
-    let is_container = |p: &Path| {
-        p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            let n = n.to_ascii_lowercase();
-            n.starts_with("mtkbt") && n.ends_with(".dat")
-        })
-    };
-    let files = |dir: &Path| -> Vec<PathBuf> {
-        std::fs::read_dir(dir)
-            .map(|e| e.flatten().map(|e| e.path()).filter(|p| is_container(p)).collect())
-            .unwrap_or_default()
-    };
-    found.extend(files(&drivers));
-    if let Ok(entries) = std::fs::read_dir(&store) {
-        for e in entries.flatten() {
-            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
-            if n.starts_with("mtkbtfilter") {
-                found.extend(files(&e.path()));
-            }
-        }
-    }
-    let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
-    found.sort_by_key(|p| std::cmp::Reverse(modified(p)));
-    found
+    let container = |n: &str| n.starts_with("mtkbt") && n.ends_with(".dat");
+    crate::driver_files::find(
+        windows,
+        crate::driver_files::Names::Matching(&container),
+        &|n: &str| n.starts_with("mtkbt"),
+        &[],
+    )
 }
 
-/// A firmware file from MediaTek's Windows driver, if it is installed
+/// A firmware file from MediaTek's Windows driver, if it is installed: from
+/// its container, or the MT7663 driver's plain patch file
 pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
-    driver_containers(&windows).iter().find_map(|path| {
-        let data = std::fs::read(path).ok()?;
-        let file = driver_container_file(&data, name)?;
-        tracing::info!("mediatek: {name} from MediaTek's driver ({}), {} bytes", path.display(), file.len());
-        Some(file)
-    })
+    driver_containers(&windows)
+        .iter()
+        .find_map(|path| {
+            let data = std::fs::read(path).ok()?;
+            let file = driver_container_file(&data, name)?;
+            tracing::info!(
+                "mediatek: {name} from MediaTek's driver ({}), {} bytes",
+                crate::driver_files::file_name(path),
+                file.len()
+            );
+            crate::driver_files::note_driver_file(name, path);
+            Some(file)
+        })
+        .or_else(|| mt7663::from_windows_driver(name, &windows))
 }
 
 #[cfg(test)]
@@ -716,6 +886,8 @@ mod tests {
             // dlAddr, dlSize, then a marker to find the spec by
             map[12..16].copy_from_slice(&(0x0090_0000u32 + i as u32).to_le_bytes());
             map[16..20].copy_from_slice(&(size as u32).to_le_bytes());
+            // Types in the order the MT7925 is sent them
+            map[28..32].copy_from_slice(&START_SECTION_TYPES[(i + 1) % START_SECTION_TYPES.len()].to_le_bytes());
             map[63] = 0xA0 + i as u8;
             f.extend_from_slice(&map);
             body.extend((0..size).map(|n| (n + i) as u8));
@@ -739,6 +911,10 @@ mod tests {
         empty_reads: u32,
         /// Never answers a WMT command
         silent: bool,
+        /// The answer to the last chunk of the last section: this many
+        /// reads fail first
+        failed_reads: u32,
+        last_chunk: bool,
         /// Read Local Version answers lost on the way
         lost_versions: u32,
         /// WMT events not read yet
@@ -750,6 +926,8 @@ mod tests {
         received: Vec<Vec<u8>>,
         current: Option<usize>,
         bluetooth_on: bool,
+        /// The MT6639's setup command came
+        setup: bool,
     }
 
     impl Chip {
@@ -764,6 +942,8 @@ mod tests {
                 busy: 0,
                 empty_reads: 2,
                 silent: false,
+                failed_reads: 0,
+                last_chunk: false,
                 lost_versions: 0,
                 pending: Vec::new(),
                 empty_left: 0,
@@ -771,6 +951,7 @@ mod tests {
                 received: Vec::new(),
                 current: None,
                 bluetooth_on: false,
+                setup: false,
             }
         }
 
@@ -833,9 +1014,18 @@ mod tests {
                     assert_eq!(flag == FLAG_FIRST, first, "flag 1 only on the first chunk");
                     assert!(data.len() <= CHUNK);
                     self.received[section].extend_from_slice(data);
+                    self.last_chunk = flag == FLAG_LAST;
                     self.answer(op, 0, &[]);
                 }
+                (op, flag) if (op, flag) == (MT6639_SETUP.0, MT6639_SETUP.1) => {
+                    assert_eq!(self.id_79xx as u16, CHIP_MT6639, "only the MT6639 gets it");
+                    assert_eq!(data, MT6639_SETUP.2);
+                    assert!(!self.received.is_empty() || !self.has.is_empty(), "after the download");
+                    self.setup = true;
+                    self.answer(op, MT6639_SETUP_ANSWER.0, MT6639_SETUP_ANSWER.1);
+                }
                 (WMT_FUNC_CTRL, 0) => {
+                    assert_eq!(self.setup, self.id_79xx as u16 == CHIP_MT6639, "the MT6639's setup first");
                     assert_eq!(data, [0x01]);
                     self.bluetooth_on = true;
                     self.answer(op, 0, &[0x04, 0x04]);
@@ -858,6 +1048,10 @@ mod tests {
                     self.flavor.clone().map(|v| v.to_le_bytes().to_vec())
                 }
                 (REQUEST_WMT_EVENT, WMT_EVENT_VALUE, 0, ControlData::In(WMT_EVENT_MAX)) => {
+                    if self.last_chunk && self.failed_reads > 0 {
+                        self.failed_reads -= 1;
+                        return Err("Cancelled".into());
+                    }
                     if self.empty_left > 0 {
                         self.empty_left -= 1;
                         return Ok(Vec::new());
@@ -909,6 +1103,10 @@ mod tests {
         assert!(run(&mut Chip::new(), files(&[10])).controls.iter().all(|c| c.index != 0x0020));
     }
 
+    /// The MT6639 section of MediaTek's driver 26.40.3.69
+    const MT7927_IDS: [(u16, u16); 5] =
+        [(0x0E8D, 0x6639), (0x0E8D, 0x7927), (0x0489, 0xE110), (0x0E8D, 0x0738), (0x13D3, 0x3589)];
+
     #[test]
     fn every_chip_has_mediatek_usb_ids_listed() {
         use crate::chips::{ChipVendor, LOADER_CHIPS, vendor_for_usb};
@@ -917,7 +1115,10 @@ mod tests {
             .filter(|(v, _, _)| *v == ChipVendor::MediaTek)
             .map(|&(_, vid, pid)| (vid, pid))
             .collect();
-        for (vid, pid) in [(0x0E8D, 0x7925), (0x0E8D, 0x7922), (0x0E8D, 0x7961), (0x0E8D, 0x7902), (0x0E8D, 0x0608)] {
+        for (vid, pid) in [(0x0E8D, 0x7925), (0x0E8D, 0x7922), (0x0E8D, 0x7961), (0x0E8D, 0x7902), (0x0E8D, 0x0608)]
+            .into_iter()
+            .chain(MT7927_IDS)
+        {
             assert!(ids.contains(&(vid, pid)), "{vid:04X}:{pid:04X}");
         }
         // Every listed ID is taken as MediaTek
@@ -955,8 +1156,30 @@ mod tests {
         assert_eq!(r.opcodes(), [OP_READ_LOCAL_VERSION, OP_READ_LOCAL_VERSION]);
         let r = run(&mut Chip { lost_versions: 1, ..Chip::new() }, files(&[10]));
         assert_eq!(r.result, Ok(Outcome::Loaded { firmware: NAME.into(), detail: None }));
-        let r = run(&mut Chip { lost_versions: 2, ..Chip::new() }, files(&[10]));
-        assert_eq!(r.result, Err(LoadError::Timeout("Read Local Version")));
+    }
+
+    /// Read Local Version never answered (MT7921 under WinUSB): the chip ID,
+    /// then the normal download
+    #[test]
+    fn a_quick_answer_is_read_without_a_timer() {
+        // A timer per chunk is a Windows timer tick per chunk (#645)
+        let r = run(&mut Chip::new(), files(&[600, 250, 1]));
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(!r.timers.contains(&POLL_INTERVAL_MS), "{:?}", r.timers);
+        // A slower one still gets the timer, and is read in the end
+        let r = run(&mut Chip { empty_reads: QUICK_POLLS + 5, ..Chip::new() }, files(&[600]));
+        assert!(r.result.is_ok(), "{:?}", r.result);
+        assert!(r.timers.contains(&POLL_INTERVAL_MS));
+    }
+
+    #[test]
+    fn a_chip_silent_to_the_version_is_downloaded_anyway() {
+        let mut chip = Chip { lost_versions: u32::MAX, ..Chip::new() };
+        let r = run(&mut chip, files(&[10]));
+        assert_eq!(r.result, Ok(Outcome::Loaded { firmware: NAME.into(), detail: None }));
+        assert_eq!(r.opcodes()[..2], [OP_READ_LOCAL_VERSION, OP_READ_LOCAL_VERSION]);
+        assert!(r.opcodes()[2..].iter().all(|&o| o == OP_WMT));
+        assert!(chip.bluetooth_on);
     }
 
     #[test]
@@ -1007,7 +1230,7 @@ mod tests {
 
     #[test]
     fn an_unknown_chip_is_left_alone() {
-        let r = run(&mut Chip { id_79xx: 0x6639, ..Chip::new() }, files(&[10]));
+        let r = run(&mut Chip { id_79xx: 0x7668, ..Chip::new() }, files(&[10]));
         assert!(matches!(r.result, Err(LoadError::Unsupported(_))), "{:?}", r.result);
         assert!(r.opcodes().iter().all(|&o| o != OP_WMT), "nothing sent to it");
     }
@@ -1043,6 +1266,28 @@ mod tests {
         assert_eq!(r.result, Err(LoadError::Timeout("section query")));
     }
 
+    /// #674: an MT7922 did not answer the read after a chunk in time
+    #[test]
+    fn a_failed_event_read_is_repeated() {
+        let mut chip = Chip { failed_reads: READ_RETRIES, ..Chip::new() };
+        let r = run(&mut chip, files(&[600]));
+        assert_eq!(r.result, Ok(Outcome::Loaded { firmware: NAME.into(), detail: None }));
+        assert!(chip.bluetooth_on);
+        // Each chunk sent once: only the read is repeated
+        assert_eq!(chip.received[0].len(), 600);
+        let undisturbed = run(&mut Chip::new(), files(&[600]));
+        assert_eq!(r.timers.len(), undisturbed.timers.len() + READ_RETRIES as usize);
+        assert_eq!(r.commands.len(), undisturbed.commands.len());
+    }
+
+    #[test]
+    fn event_reads_that_keep_failing_end_the_download() {
+        let mut chip = Chip { failed_reads: READ_RETRIES + 1, ..Chip::new() };
+        let r = run(&mut chip, files(&[600]));
+        assert!(matches!(r.result, Err(LoadError::Host(_))), "{:?}", r.result);
+        assert!(!chip.bluetooth_on);
+    }
+
     #[test]
     fn over_h4_the_first_transfer_ends_it() {
         struct H4;
@@ -1056,29 +1301,93 @@ mod tests {
         assert!(matches!(r.result, Err(LoadError::Host(_))), "{:?}", r.result);
     }
 
-    #[test]
-    fn reads_the_section_layout_of_the_real_file() {
-        // The header and the five maps of BT_RAM_CODE_MT7925_1_1_hdr.bin in
-        // driver 26.40.3.69 (offset, size, then the download size)
-        let maps: [(u32, u32, u32); 5] = [
-            (0x1A0, 0x12DC0, 0x12DC0),
-            (0x12F60, 0x54840, 0x54840),
-            (0x677A0, 0xA240, 0xA240),
-            (0x719E0, 0, 0),
-            (0x719E0, 0x3A, 0),
-        ];
-        let mut f = vec![0u8; 0x719E0 + 0x3A];
-        f[HEADER_SIZE + 12] = 5;
-        for (i, (offset, size, dl)) in maps.iter().enumerate() {
+    /// A file with these maps (offset, size, download size, type) and
+    /// section data that tells its offset
+    fn file_with_maps(maps: &[(u32, u32, u32, u32)]) -> Vec<u8> {
+        let len = maps.iter().map(|&(offset, size, _, _)| (offset + size) as usize).max().unwrap();
+        let mut f: Vec<u8> = (0..len).map(|n| (n * 7 + n / 251) as u8).collect();
+        f[..HEADER_SIZE + GLOBAL_SIZE + maps.len() * SECTION_MAP_SIZE].fill(0);
+        f[HEADER_SIZE + 12] = maps.len() as u8;
+        for (i, (offset, size, dl, kind)) in maps.iter().enumerate() {
             let at = HEADER_SIZE + GLOBAL_SIZE + i * SECTION_MAP_SIZE;
             f[at + 4..at + 8].copy_from_slice(&offset.to_le_bytes());
             f[at + 8..at + 12].copy_from_slice(&size.to_le_bytes());
             f[at + 16..at + 20].copy_from_slice(&dl.to_le_bytes());
+            f[at + 28..at + 32].copy_from_slice(&kind.to_le_bytes());
         }
-        let sections = parse_firmware(&f).unwrap();
-        let sizes: Vec<usize> = sections.iter().map(|s| s.data.len()).collect();
-        assert_eq!(sizes, [0x12DC0, 0x54840, 0xA240], "the two without a download size are skipped");
-        assert!(sections.iter().all(|s| s.spec.len() == 52));
+        f
+    }
+
+    /// The maps of BT_RAM_CODE_MT7925_1_1_hdr.bin in driver 26.40.3.69
+    const MT7925_MAPS: [(u32, u32, u32, u32); 5] = [
+        (0x1A0, 0x12DC0, 0x12DC0, 2),
+        (0x12F60, 0x54840, 0x54840, 0x80),
+        (0x677A0, 0xA240, 0xA240, 0x1_0000),
+        (0x719E0, 0, 0, 0x2_0000),
+        (0x719E0, 0x3A, 0, 0),
+    ];
+
+    /// The maps of BT_RAM_CODE_MT6639_2_1_hdr.bin in driver 26.40.3.69
+    const MT6639_MAPS: [(u32, u32, u32, u32); 9] = [
+        (0x2A0, 0xF1C0, 0xF1C0, 3),
+        (0xF460, 0xD900, 0xD900, 2),
+        (0x1CD60, 0x201C0, 0x201C0, 0x90),
+        (0x3CF20, 0x2B680, 0x2B680, 0x80),
+        (0x685A0, 0xEF80, 0xEF80, 0x1_0000),
+        (0x77520, 0xD700, 0xD700, 0x2_0000),
+        (0x84C20, 0x7280, 0x7280, 0x2_0000),
+        (0x8BEA0, 0, 0, 0x2_0000),
+        (0x8BEA0, 0x35, 0, 0),
+    ];
+
+    #[test]
+    fn reads_the_section_layout_of_the_real_file() {
+        let f = file_with_maps(&MT7925_MAPS);
+        let sizes = |chip| -> Vec<usize> { parse_firmware(&f, chip).unwrap().iter().map(|s| s.data.len()).collect() };
+        assert_eq!(sizes(0x7925), [0x12DC0, 0x54840, 0xA240], "the two without a download size are skipped");
+        assert_eq!(sizes(0x7922), sizes(0x7925), "file order gives the same");
+        assert!(parse_firmware(&f, 0x7925).unwrap().iter().all(|s| s.spec.len() == 52));
+    }
+
+    /// The MT6639's sections go in the driver's order of types, and those
+    /// of type 0x20000 stay out
+    #[test]
+    fn the_mt6639_gets_its_sections_by_type() {
+        let f = file_with_maps(&MT6639_MAPS);
+        let sections = parse_firmware(&f, CHIP_MT6639).unwrap();
+        let expected: Vec<&[u8]> = [1, 0, 3, 2, 4]
+            .iter()
+            .map(|&i| {
+                let (offset, size, _, _) = MT6639_MAPS[i];
+                &f[offset as usize..(offset + size) as usize]
+            })
+            .collect();
+        let data: Vec<&[u8]> = sections.iter().map(|s| s.data.as_slice()).collect();
+        assert_eq!(data, expected);
+    }
+
+    #[test]
+    fn loads_an_mt6639_with_its_file_and_setup_command() {
+        let name = "BT_RAM_CODE_MT6639_2_1_hdr.bin";
+        assert_eq!(firmware_name(CHIP_MT6639, 0, false), name);
+        assert_eq!(firmware_name(CHIP_MT6639, 0x0000_8a00, false), name);
+        let file = file_with_maps(&MT6639_MAPS);
+        let mut chip = Chip { id_79xx: CHIP_MT6639 as u32, fw_version: Ok(0x0000_8a00), ..Chip::new() };
+        let r = run(&mut chip, HashMap::from([(name.to_owned(), file.clone())]));
+        assert_eq!(r.result, Ok(Outcome::Loaded { firmware: name.into(), detail: None }));
+        let sent: Vec<Vec<u8>> = parse_firmware(&file, CHIP_MT6639).unwrap().into_iter().map(|s| s.data).collect();
+        assert_eq!(chip.received, sent);
+        assert!(chip.setup && chip.bluetooth_on);
+        // The setup command as MediaTek's driver sends it, right before
+        // Bluetooth on
+        let wmt: Vec<&[u8]> = r.commands.iter().filter(|c| c.opcode() == OP_WMT).map(|c| c.params()).collect();
+        let n = wmt.len();
+        assert_eq!(wmt[n - 2], [0x01, 0x55, 0x07, 0x00, 0x02, 0x02, 0x01, 0x03, 0x03, 0x03, 0x01]);
+        assert_eq!(wmt[n - 1], [0x01, 0x06, 0x02, 0x00, 0x00, 0x01]);
+        // Another chip never gets it
+        let mut mt7925 = Chip::new();
+        run(&mut mt7925, files(&[10]));
+        assert!(!mt7925.setup && mt7925.bluetooth_on);
     }
 
     #[test]
@@ -1113,12 +1422,19 @@ mod tests {
         let path = std::env::var("MTKBT_DAT").expect("MTKBT_DAT");
         let container = std::fs::read(path).unwrap();
         // Chip, ROM version, flavor of each file the driver may have
-        let cases = [(0x7925u16, 0u32, 0u32), (0x7922, 0, 0), (0x7902, 0, 0), (0x7961, 1, 0), (0x7961, 1, FLAVOR_1A)];
+        let cases = [
+            (0x7925u16, 0u32, 0u32),
+            (0x7922, 0, 0),
+            (0x7902, 0, 0),
+            (0x7961, 1, 0),
+            (0x7961, 1, FLAVOR_1A),
+            (CHIP_MT6639, 0, 0),
+        ];
         let mut loaded = 0;
         for (chip_id, version, flavor) in cases {
             let name = firmware_name(chip_id, version, flavor != 0);
             let Some(file) = driver_container_file(&container, &name) else { continue };
-            let sections = parse_firmware(&file).unwrap();
+            let sections = parse_firmware(&file, chip_id).unwrap();
             let mut chip = Chip { id_79xx: chip_id as u32, fw_version: Ok(version), flavor: Ok(flavor), ..Chip::new() };
             let r = run(&mut chip, HashMap::from([(name.clone(), file)]));
             assert_eq!(r.result, Ok(Outcome::Loaded { firmware: name.clone(), detail: None }), "{name}");
@@ -1128,6 +1444,100 @@ mod tests {
             loaded += 1;
         }
         assert!(loaded > 0, "no MT79xx file in the container");
+    }
+
+    /// What an MT79xx run sends, as one fingerprint: commands (pipe and
+    /// bytes) and control transfers, in order
+    fn sequence(r: &sim::SimRun) -> (usize, usize, u64) {
+        let mut text = String::new();
+        for c in &r.commands {
+            text += &format!("{} {:02x?}\n", c.bulk, c.bytes);
+        }
+        for c in &r.controls {
+            text += &format!("{c:?}\n");
+        }
+        let hash = text.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x0100_0000_01b3));
+        (r.commands.len(), r.controls.len(), hash)
+    }
+
+    /// The MT79xx sequences are those of the loader before the MT7663 came
+    /// (fingerprints taken at commit 7f5ad7d5 with this same function)
+    #[test]
+    fn the_mt79xx_sequence_is_unchanged() {
+        let a = run(&mut Chip::new(), files(&[600, 250, 1]));
+        let b = run(&mut Chip { chip_id: 0x7925, id_79xx: 0, ..Chip::new() }, files(&[10]));
+        let both = HashMap::from([
+            ("BT_RAM_CODE_MT7961_1_2_hdr.bin".to_owned(), firmware(&[10])),
+            ("BT_RAM_CODE_MT7961_1a_2_hdr.bin".to_owned(), firmware(&[20])),
+        ]);
+        let c = run(&mut Chip { id_79xx: 0x7961, fw_version: Ok(1), flavor: Ok(0x80), ..Chip::new() }, both);
+        let d = run(&mut Chip { has: vec![0], busy: 2, lost_versions: 1, ..Chip::new() }, files(&[600, 300]));
+        assert_eq!(sequence(&a), (10, 30, 1196921624536549366));
+        assert_eq!(sequence(&b), (4, 11, 2799098120537372090));
+        assert_eq!(sequence(&c), (4, 13, 14035482706166086166));
+        assert_eq!(sequence(&d), (9, 24, 14989985001770669069));
+    }
+
+    /// Read Local Version refused (either event, any error status) or never
+    /// answered: the chip ID is read and the download goes on
+    #[test]
+    fn any_version_failure_goes_on_to_the_chip_id() {
+        struct Refusing(Chip, Vec<u8>);
+        impl SimController for Refusing {
+            fn command(&mut self, c: &[u8]) -> Vec<Vec<u8>> {
+                if sim::opcode(c) == OP_READ_LOCAL_VERSION {
+                    return vec![self.1.clone()];
+                }
+                self.0.command(c)
+            }
+            fn control(&mut self, r: &ControlRequest) -> Result<Vec<u8>, String> {
+                self.0.control(r)
+            }
+        }
+        for answer in [
+            command_complete(OP_READ_LOCAL_VERSION, 0x01, &[]),
+            command_complete(OP_READ_LOCAL_VERSION, 0x0C, &[]),
+            sim::command_status(OP_READ_LOCAL_VERSION, 0x0C),
+        ] {
+            let mut chip = Refusing(Chip::new(), answer);
+            let files = files(&[10]);
+            let mut loader = Loader::new(Box::new(move |name| files.get(name).cloned()));
+            let r = sim::run(&mut loader, &mut chip);
+            assert_eq!(r.result, Ok(Outcome::Loaded { firmware: NAME.into(), detail: None }));
+            assert!(chip.0.bluetooth_on);
+        }
+        let r = run(&mut Chip { lost_versions: u32::MAX, ..Chip::new() }, files(&[10]));
+        assert!(r.result.is_ok(), "{:?}", r.result);
+    }
+
+    /// The first chip ID register failing or of another size: the second
+    /// is read; neither naming a known chip: refused before any WMT command
+    #[test]
+    fn an_unreadable_first_chip_id_register_is_not_the_end() {
+        struct Stalling(Chip, Result<Vec<u8>, String>);
+        impl SimController for Stalling {
+            fn command(&mut self, c: &[u8]) -> Vec<Vec<u8>> {
+                self.0.command(c)
+            }
+            fn control(&mut self, r: &ControlRequest) -> Result<Vec<u8>, String> {
+                if (r.request, r.value, r.index) == (REQUEST_READ_REGISTER, 0x7001, 0x0200) {
+                    return self.1.clone();
+                }
+                self.0.control(r)
+            }
+        }
+        for first in [Err("stall".to_owned()), Ok(Vec::new()), Ok(vec![1, 2])] {
+            let files = files(&[10]);
+            let mut loader = Loader::new(Box::new(move |name| files.get(name).cloned()));
+            let mut chip = Stalling(Chip::new(), first.clone());
+            let r = sim::run(&mut loader, &mut chip);
+            assert_eq!(r.result, Ok(Outcome::Loaded { firmware: NAME.into(), detail: None }), "{first:?}");
+            let mut loader = Loader::new(Box::new(|_| None));
+            let mut chip = Stalling(Chip { id_79xx: 0x1234, ..Chip::new() }, first.clone());
+            let r = sim::run(&mut loader, &mut chip);
+            assert!(matches!(r.result, Err(LoadError::Unsupported(_))), "{:?}", r.result);
+            assert!(r.opcodes().iter().all(|&o| o != OP_WMT), "nothing sent to it");
+        }
     }
 
     #[test]

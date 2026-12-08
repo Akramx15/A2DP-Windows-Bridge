@@ -1,12 +1,23 @@
 name: Chip report
-description: An adapter BlueCaster cannot use yet (MediaTek, Qualcomm, …) — what its chip says, for whoever adds support
+description: What your adapter's chip says, whether BlueCaster works with it or not (MediaTek, Qualcomm, …)
 labels: ["chip support"]
 body:
   - type: markdown
     attributes:
       value: |
         Thanks! This report is what a contributor needs to add support for your adapter's chip ([Adding Chip Support](https://seiyafunaokajp.github.io/BlueCaster/chip-support)).
-        The window fills in most of it after **Read chip info** (Adapters screen, developer mode). Please attach the report file it showed in Explorer.
+        After **Read chip info** (Adapters screen, developer mode), **Report on GitHub** fills in most of this form, usually including the probe report.
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Does BlueCaster work with this adapter?
+      options:
+        - "Yes, it works (a confirmation)"
+        - "Partly: it connects, but with problems"
+        - "No: BlueCaster cannot use it"
+    validations:
+      required: true
 
   - type: input
     id: version
@@ -44,12 +55,12 @@ body:
     id: probe
     attributes:
       label: Probe report
-      description: Drag the probe-….json file here (the Explorer window BlueCaster opened). It contains the adapter's Bluetooth address and name, nothing about your headphones.
+      description: "If this field is empty or shows only a file name, drag the newest probe-….json file here from `%APPDATA%\\BlueCaster\\logs\\probe` (paste the path into Explorer's address bar). The report contains the adapter's Bluetooth address and name, nothing about your headphones."
     validations:
       required: true
 
   - type: textarea
     id: notes
     attributes:
-      label: Anything else
-      description: Does Windows' own Bluetooth work with it? The vendor's driver version (Device Manager), anything you tried.
+      label: What happens
+      description: "If it fails: the error message or what goes wrong. If it works: the headphones and codec you used. Also helpful: the vendor's driver version (Device Manager) and whether Windows' own Bluetooth works with it."

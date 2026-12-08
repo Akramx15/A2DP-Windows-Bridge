@@ -22,7 +22,7 @@ jobs:
         id: upstream
         run: |
           set -eu
-          latest=$(git ls-remote --tags --refs https://github.com/SeiyaFunaokaJP/A2DP-Windows-Bridge.git 'v*' \
+          latest=$(git ls-remote --tags --refs https://github.com/SeiyaFunaokaJP/BlueCaster.git 'v*' \
             | sed 's#.*refs/tags/##' | sort -V | tail -1)
           echo "tag=$latest" >> "$GITHUB_OUTPUT"
           echo "newest upstream tag: $latest"

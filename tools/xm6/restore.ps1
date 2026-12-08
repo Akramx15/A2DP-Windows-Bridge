@@ -7,7 +7,7 @@ working copies.
 .DESCRIPTION
 Sources live in two repositories:
 
-    Akramx15/A2DP-Windows-Bridge                       app fork, public
+    Akramx15/A2DP-Windows-Bridge                       app fork (BlueCaster XM6), public
     Akramx15/xm6-spatial-linux                         engine, private
 
 Everything that cannot be produced by a compiler alone (the prebuilt Sony
@@ -19,8 +19,8 @@ Python and the network.
 
 Steps:
   1. clones both repositories under -Root when they are missing,
-  2. copies the prebuilt stages to the settings folder (%APPDATA%\BlueCaster,
-     or %APPDATA%\A2DPWB on a pre-3.0 install),
+  2. copies the prebuilt stages to the settings folder (%APPDATA%\BlueCaster\stages,
+     or %APPDATA%\A2DPWB\stages on a pre-3.0 install),
   3. recreates the pinned Upmixer runtime
      (numpy 2.3.5 / scipy 1.16.3 / soundfile 0.13.1) in the settings folder's
      runtime\upmixer-venv,
@@ -30,7 +30,8 @@ Steps:
   6. re-verifies all five stages byte-for-byte.
 
 The application binaries themselves are not restored here: rebuild them with
-tools/xm6/apply-upstream.ps1 -SkipInstall, or install a release.
+`pwsh ./build.ps1` (or `cargo build --release --locked -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui`),
+or install a release into %LOCALAPPDATA%\BlueCaster.
 
 .PARAMETER Root
 Directory that holds (or will hold) both clones. Default: the parent of this
@@ -67,8 +68,9 @@ function Fail($text) { Write-Host "error: $text" -ForegroundColor Red; exit 1 }
 $repo = (git -C $PSScriptRoot rev-parse --show-toplevel).Trim()
 if (-not $Root) { $Root = Split-Path $repo -Parent }
 $forkUrl = 'https://github.com/Akramx15/A2DP-Windows-Bridge.git'
+$upstreamUrl = 'https://github.com/SeiyaFunaokaJP/BlueCaster.git'
 $engineUrl = 'https://github.com/Akramx15/xm6-spatial-linux.git'
-$forkDir = Join-Path $Root 'A2DP-Windows-Bridge'
+$forkDir = if (Test-Path (Join-Path $repo '.git')) { $repo } else { Join-Path $Root 'BlueCaster' }
 if (-not $EngineDir) { $EngineDir = Join-Path $Root 'xm6-spatial-linux' }
 $engineDir = $EngineDir
 # 3.0.0 renamed the settings folder; only a pre-3.0 install still has the old one
@@ -91,16 +93,16 @@ if (-not $SkipClone) {
     if (-not (Test-Path (Join-Path $forkDir '.git'))) {
         git clone $forkUrl $forkDir
         if ($LASTEXITCODE) { Fail "cloning $forkUrl failed" }
-        git -C $forkDir remote add upstream https://github.com/SeiyaFunaokaJP/A2DP-Windows-Bridge.git
+        git -C $forkDir remote add upstream $upstreamUrl
         git -C $forkDir fetch upstream --tags
-        git -C $forkDir checkout feat/xm6-360-spatial-engine-v2.0.2
-        if ($LASTEXITCODE) { Fail 'checking out the feature branch failed' }
+        git -C $forkDir checkout feat/xm6
+        if ($LASTEXITCODE) { Fail 'checking out feat/xm6 failed' }
     }
     else { Write-Host "  app clone already present" -ForegroundColor Yellow }
 
     Step 'initialising the codec submodules'
-    # libldac, libopenaptx, btstack, fdk-aac, lhdcv5-enc and opus are submodules:
-    # without them the Rust build stops at the first missing include.
+    # libldac, libopenaptx, btstack, fdk-aac, lhdcv5-enc, opus and ssc-enc are
+    # submodules: without them the Rust build stops at the first missing include.
     git -C $forkDir submodule update --init --recursive
     if ($LASTEXITCODE) { Fail 'git submodule update failed' }
 }
@@ -134,7 +136,7 @@ Write-Host "  $((Get-ChildItem $stagesDir -Directory).Count) stages"
 Step 're-pointing the profiles'
 $profilesPath = Join-Path $appData 'profiles.json'
 if (Test-Path $profilesPath) {
-    if (Get-Process a2dpwb, a2dpwb-core, bluecaster, bluecaster-core, bluecaster-ui -ErrorAction SilentlyContinue) {
+    if (Get-Process bluecaster, bluecaster-core, bluecaster-driver, a2dpwb, a2dpwb-core -ErrorAction SilentlyContinue) {
         Fail 'the application is running; close it and run this script again'
     }
     $raw = [IO.File]::ReadAllText($profilesPath)
@@ -145,7 +147,7 @@ if (Test-Path $profilesPath) {
     [IO.File]::WriteAllText($profilesPath, $raw, (New-Object System.Text.UTF8Encoding($false)))
     Write-Host "  profiles now point at $stagesDir"
 }
-else { Write-Host '  no profiles yet: import one in the app' -ForegroundColor Yellow }
+else { Write-Host '  no profiles yet: configure a device in the app' -ForegroundColor Yellow }
 
 Step 'verifying all five stages byte-for-byte'
 python (Join-Path $engineDir 'engine\win-port\qa\verify_win_pcm.py')
@@ -156,8 +158,8 @@ Write-Host @"
 Stages and runtime are in place. Next:
 
     cd $forkDir
-    git checkout feat/xm6-360-spatial-engine-v2.0.2
-    powershell -ExecutionPolicy Bypass -File tools/xm6/apply-upstream.ps1 -SkipInstall
+    git checkout feat/xm6
+    cargo build --release --locked -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 
-then start A2DP Windows Bridge and pick the xm6 profile.
+or install a release zip into $env:LOCALAPPDATA\BlueCaster, then start bluecaster.exe.
 "@ -ForegroundColor Green

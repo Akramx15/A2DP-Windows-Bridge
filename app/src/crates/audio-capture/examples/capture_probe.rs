@@ -120,13 +120,21 @@ fn main() -> Result<(), CaptureError> {
             Capture::open(&Source::RenderDevice { id: d.id.clone() }, &CaptureOptions::default()).map(|c| c.format());
         println!(
             "  {}{} {}  [{}]
-      mix rate {:?}, loopback format {:?}",
+      mix rate {:?}, loopback format {:?}, recording side {:?} at {:?} Hz",
             if d.is_default { "*" } else { " " },
-            if d.is_virtual { "v" } else { " " },
+            if d.is_virtual {
+                "v"
+            } else if d.is_display {
+                "d"
+            } else {
+                " "
+            },
             d.name,
             d.id,
             audio_capture::mix_rate(Some(&d.id)),
-            opened
+            opened,
+            d.capture_name,
+            d.capture_rate
         );
     }
     println!("default: {:?}, mix rate {:?}", audio_capture::default_render_device(), audio_capture::mix_rate(None));
@@ -141,12 +149,12 @@ fn main() -> Result<(), CaptureError> {
         println!("  {:>6}  {}  (find_process -> {:?})", a.process_id, a.name, audio_capture::find_process(&a.exe));
     }
 
-    let fill = CaptureOptions { preferred_rate: None, fill_silence: true };
+    let fill = CaptureOptions { preferred_rate: None, fill_silence: true, raw: false };
     run("system loopback", &Source::SystemLoopback, &fill);
     run(
         "system loopback at 44.1 kHz, no fill",
         &Source::SystemLoopback,
-        &CaptureOptions { preferred_rate: Some(44_100), fill_silence: false },
+        &CaptureOptions { preferred_rate: Some(44_100), fill_silence: false, raw: false },
     );
     if let Some(id) = audio_capture::default_render_device() {
         run("render device", &Source::RenderDevice { id }, &fill);

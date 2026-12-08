@@ -25,7 +25,6 @@ For detailed setup instructions, see the [GitHub Pages](https://seiyafunaokajp.g
 - Windows 10/11 (x64 or ARM64)
 - Rust (stable, 1.90 or later)
 - Visual Studio 2022 or later with C++ desktop workload (for the C libraries)
-- Node.js 22 and pnpm (for the UI)
 - Git
 - PowerShell 7 (for `build.ps1`) and Python 3.11 or later (for `tools/check_lang.py`)
 
@@ -34,20 +33,25 @@ For detailed setup instructions, see the [GitHub Pages](https://seiyafunaokajp.g
 ```bash
 git clone --recursive https://github.com/SeiyaFunaokaJP/BlueCaster.git
 cd BlueCaster
-cargo build --release -p bluecaster-core-exe -p bluecaster-driver
-cd app/src/ui && pnpm install && pnpm build && cd ../../..
-cargo build --release -p bluecaster-ui
+cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 ```
 
-**Before a pull request:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and in `app/src/ui` `pnpm exec tsc --noEmit` and `pnpm exec vitest run`; `pwsh ./build.ps1 -Test` builds and runs them all (with `cargo fmt --check`), plus `python tools/check_lang.py`. The design is described in [docs/v2-design.md](docs/v2-design.md) (Japanese).
+**Before a pull request:** `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` (the window's tests included); `pwsh ./build.ps1 -Test` builds and runs them all (with `cargo fmt --check`), plus `python tools/check_lang.py`.
 
 ## Pull Requests
 
+Development happens on the latest `develop-v*` branch (currently `develop-v3.x`), not on `main`.
+
 1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/my-feature`)
+2. Create a feature branch from the latest `develop-v*` branch:
+   ```bash
+   git remote add upstream https://github.com/SeiyaFunaokaJP/BlueCaster.git
+   git fetch upstream
+   git checkout -b feature/my-feature upstream/develop-v3.x
+   ```
 3. Commit your changes (`git commit -m "Add my feature"`)
 4. Push to the branch (`git push origin feature/my-feature`)
-5. Open a [Pull Request](https://github.com/SeiyaFunaokaJP/BlueCaster/pulls)
+5. Open a [Pull Request](https://github.com/SeiyaFunaokaJP/BlueCaster/pulls) against that same `develop-v*` branch
 
 Learning from GPL-licensed sources follows the
 [clean-room policy](docs/clean-room.md).

@@ -1,5 +1,5 @@
 //! Developer mode: a classic device's pairing as BlueCaster keeps it (the
-//! link key, and the LE keys derived from it while LE Audio is on) and the
+//! link key, and the LE keys derived from it) and the
 //! services the device lists. For everyone: taking over the link keys
 //! Windows' Bluetooth kept for the adapter BlueCaster now uses (issue #86:
 //! devices paired in Windows then connect without pairing again; the audio
@@ -64,14 +64,12 @@ pub fn pairing(state: &CoreState, addr: &str) -> Result<Value, ErrorInfo> {
         .iter()
         .find(|e| e.addr == addr)
         .map(|e| LinkKeyInfo { key: hex(&e.key), key_type: e.key_type.clamp(0, 255) as u8 });
-    // Held by the running stack (its bond file is open there); without its
-    // LE side, the bond as kept on disk (issue #86: a classic stream showed
-    // none of the earbuds' LE keys)
+    // Held by the running stack (its bond file is open there); without
+    // one, the bond as kept on disk
     let (le_keys, le_keys_missing) = match state.service.host().and_then(|h| h.le_keys(addr)) {
         Some(Ok(k)) => (Some(le_keys_info(k)), None),
-        Some(Err(bt_host::CtkdOutcome::NoLe)) | None => match stored_le_keys(&state.config_dir(), &addr) {
+        Some(Err(bt_host::CtkdOutcome::NoLe)) | None => match stored_le_keys(state, &addr) {
             Some(k) => (Some(le_keys_info(k)), None),
-            None if state.service.host().is_some() => (None, Some(LeKeysMissing::NoLe)),
             None => (None, Some(LeKeysMissing::NoStack)),
         },
         Some(Err(why)) => (None, Some(missing(why))),
@@ -81,9 +79,20 @@ pub fn pairing(state: &CoreState, addr: &str) -> Result<Value, ErrorInfo> {
 
 /// The kept LE bond whose public identity is the classic device `addr`
 /// (what the stack's lookup finds after a key derivation too); None without
-/// one or a readable file
-fn stored_le_keys(config: &Path, addr: &[u8; 6]) -> Option<bt_host::LeKeys> {
-    let bonds = bt_host::le_bond_file::read(&paths::le_bonds_file(config)).ok()?;
+/// one or a readable file. Each adapter has its own bonds: those of
+/// BlueCaster's adapter (the one on WinUSB, while it is the only one whose
+/// address is known), else the shared file's
+fn stored_le_keys(state: &CoreState, addr: &[u8; 6]) -> Option<bt_host::LeKeys> {
+    let (_, s) = state.snapshot();
+    let mut ours = s
+        .adapter
+        .adapters
+        .iter()
+        .filter(|a| a.driver == ipc::DriverKind::Winusb)
+        .filter_map(|a| a.address.as_deref().and_then(bt_host::parse_addr));
+    let adapter = ours.next().filter(|_| ours.next().is_none());
+    let shared = paths::le_bonds_file(&state.config_dir());
+    let bonds = bt_host::le_bond_file::read_for_adapter(&shared, adapter.as_ref()).ok()?;
     let b = bonds.into_iter().find(|b| b.addr_type == 0 && b.addr == *addr)?;
     let nonzero = |k: [u8; 16]| (k != [0; 16]).then_some(k);
     let ltk = nonzero(b.ltk);
@@ -99,7 +108,7 @@ fn stored_le_keys(config: &Path, addr: &[u8; 6]) -> Option<bt_host::LeKeys> {
 fn missing(why: bt_host::CtkdOutcome) -> LeKeysMissing {
     use bt_host::CtkdOutcome as O;
     match why {
-        O::NoLe => LeKeysMissing::NoLe,
+        O::NoLe => LeKeysMissing::NoStack,
         O::NotAsked => LeKeysMissing::NotAsked,
         O::Asking => LeKeysMissing::Asking,
         O::NotSecure => LeKeysMissing::NotSecure,
@@ -310,7 +319,8 @@ fn import_le_keys(state: &CoreState, result: &Value, same_pairing: &[[u8; 6]], p
 /// device.import_windows_pairings (not developer mode only since issue #86:
 /// it only reads Windows' keys, after an administrator prompt)
 pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[String]>) -> Result<Value, ErrorInfo> {
-    let radio = bt_host::addr_str(&address(adapter)?);
+    let radio_addr = address(adapter)?;
+    let radio = bt_host::addr_str(&radio_addr);
     // The devices ticked in the setup's list (issue #86)
     let only: Option<Vec<[u8; 6]>> = only.map(|list| list.iter().map(|a| address(a)).collect()).transpose()?;
     let (code, result) = crate::driver::run(&state.config_dir(), &["windows-keys", &radio])?;
@@ -328,7 +338,10 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
         .filter(|(a, _)| only.as_ref().is_none_or(|o| o.contains(a)))
         .collect();
     let dir = state.config_dir();
-    let have: Vec<([u8; 6], [u8; 16])> = link_keys(&dir).entries().iter().map(|e| (e.addr, e.key)).collect();
+    // That adapter's keys (each adapter has its own, bt_host::link_keys)
+    let shared = bluecaster_core::paths::link_keys_file(&dir);
+    let have: Vec<([u8; 6], [u8; 16])> =
+        bt_host::link_keys::entries_for_adapter(&shared, Some(&radio_addr)).iter().map(|e| (e.addr, e.key)).collect();
     let (mut imported, mut kept) = (Vec::new(), Vec::new());
     // The devices whose key now is Windows' (taken now or before): Windows'
     // LE keys of them come from the same pairing
@@ -346,7 +359,7 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
         let stored = match &host {
             Some(h) => h.store_link_key(addr, key, WINDOWS_KEY_TYPE),
             None => {
-                bt_host::link_keys::store(&bluecaster_core::paths::link_keys_file(&dir), &addr, &key, WINDOWS_KEY_TYPE);
+                bt_host::link_keys::store_for_adapter(&shared, Some(&radio_addr), &addr, &key, WINDOWS_KEY_TYPE);
                 true
             }
         };

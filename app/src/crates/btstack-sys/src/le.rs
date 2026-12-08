@@ -69,11 +69,17 @@ pub struct CigParams {
     pub cis: Vec<CisParams>,
 }
 
-/// LE Create BIG (le_audio_big_params_t; packing sequential)
+/// Broadcasts (advertising set + BIG) the shim holds at once
+/// (BLUECASTER_BROADCASTS in shim.c); a broadcast's slot is its BIG handle
+pub const BROADCAST_SLOTS: u8 = 4;
+
+/// LE Create BIG (le_audio_big_params_t)
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BigParams {
+    /// Also the broadcast slot (0..[`BROADCAST_SLOTS`]) whose advertising
+    /// set the BIG goes on
     pub big_handle: u8,
-    /// 1..=2 (MAX_NR_BIS)
+    /// 1..=4 (MAX_NR_BIS)
     pub num_bis: u8,
     pub sdu_interval_us: u32,
     pub max_sdu: u16,
@@ -81,6 +87,8 @@ pub struct BigParams {
     pub rtn: u8,
     /// PHY bit field (2 = LE 2M)
     pub phy: u8,
+    /// 0 sequential (the BIS one after the other), 1 interleaved
+    pub packing: u8,
     pub framing: u8,
     /// Broadcast_Code (encrypted BIG)
     pub code: Option<[u8; 16]>,
@@ -94,9 +102,14 @@ thread_local! {
     static ATT_DB_LENT: Cell<bool> = const { Cell::new(false) };
 }
 
+/// The longest SDU of [`Stack::cbm_send`] (shim.c BLUECASTER_CBM_SDU_MAX)
+pub const CBM_SDU_MAX: usize = 512;
+
 pub(crate) fn reset() {
     ATT_DB.with(|d| d.set(false));
     ATT_DB_LENT.with(|d| d.set(false));
+    // SAFETY: the stack is down; the shim's channel slots are plain data.
+    unsafe { ffi::bluecaster_cbm_reset() };
 }
 
 fn len16(data: &[u8]) -> Option<u16> {
@@ -128,6 +141,28 @@ impl Stack {
         transport::controller_iso()
     }
 
+    /// Hides the controller's address resolution from BTstack (the default
+    /// of every run; see crate::transport): off, BTstack keeps the
+    /// controller's resolving list with the IRKs of the LE bonds and turns
+    /// address resolution on, when the controller has it. Takes effect only
+    /// before [`Stack::hci_init`] / [`Stack::install_transport`]: false
+    /// afterwards.
+    pub fn set_address_resolution_hidden(&self, hidden: bool) -> bool {
+        let ok = transport::set_resolution_hidden(hidden);
+        if !ok {
+            tracing::warn!(target: "hci", "address resolution hidden: can only be changed before hci_init");
+        }
+        ok
+    }
+
+    /// Whether BTstack uses the controller's address resolution in this run:
+    /// not hidden, and the controller lists LE Set Address Resolution Enable
+    /// (an adapter known to list it wrongly does not count). None before the
+    /// controller's answer during HCI init.
+    pub fn controller_address_resolution(&self) -> Option<bool> {
+        transport::controller_resolution().map(|r| r && !transport::resolution_hidden())
+    }
+
     /// After hci_init (and l2cap_init): LE bonds in the TLV `store`
     /// (le_device_db_tlv; the PC's GATT server keeps its bonded clients'
     /// configurations there too; held until le_deinit), SM (LE Secure
@@ -140,6 +175,19 @@ impl Stack {
         // find the store set above.
         unsafe { ffi::bluecaster_le_init() };
         mark(INIT_LE);
+    }
+
+    /// After le_init, before any LE link: the LE TLV becomes `store` and
+    /// le_device_db reads its bonds from it anew (the bonds of the adapter
+    /// whose address HCI init has just read)
+    pub fn le_replace_store(&self, store: Box<dyn crate::TlvStore>) {
+        if !self.le_initialized() {
+            return;
+        }
+        crate::TLV.with(|t| *t.borrow_mut() = Some(store));
+        // SAFETY: on the BTstack thread after le_init; the TLV callbacks
+        // find the store set above.
+        unsafe { ffi::bluecaster_le_rescan_bonds() };
     }
 
     pub fn le_initialized(&self) -> bool {
@@ -189,6 +237,48 @@ impl Stack {
         let status = unsafe { ffi::gap_connect_cancel() };
         tracing::debug!(target: "le", "LE connect cancel: 0x{status:02X}");
         status
+    }
+
+    /// The controller connects by itself to a device of the accept list as
+    /// soon as that device advertises (keyboards and mice, issue #413);
+    /// ends with GAP_SUBEVENT_LE_CONNECTION_COMPLETE (no attempt of
+    /// [`Stack::le_connect`] in progress). Refused while one is. The address
+    /// is not logged: it is a keyboard's or mouse's.
+    pub fn le_auto_connect_start(&self, addr: &[u8; 6], addr_type: u8) -> u8 {
+        // SAFETY: on the BTstack thread; addr is 6 bytes (copied).
+        let status = unsafe { ffi::bluecaster_gap_auto_connection_start(addr_type, addr.as_ptr()) };
+        tracing::debug!(target: "le", "background connection: one device added (type {addr_type}): 0x{status:02X}");
+        status
+    }
+
+    /// Empties the accept list and ends the background connection
+    pub fn le_auto_connect_stop_all(&self) -> u8 {
+        // SAFETY: on the BTstack thread.
+        let status = unsafe { ffi::bluecaster_gap_auto_connection_stop_all() };
+        tracing::debug!(target: "le", "background connection stopped: 0x{status:02X}");
+        status
+    }
+
+    /// The scan interval and window of the next connection attempt (0.625
+    /// ms units)
+    pub fn le_connection_scan(&self, interval: u16, window: u16) {
+        // SAFETY: on the BTstack thread.
+        unsafe { ffi::bluecaster_gap_connection_scan(interval, window) }
+    }
+
+    /// The link parameters of the next connection attempt: the connection
+    /// interval range (1.25 ms units), the peripheral latency and the
+    /// supervision timeout (10 ms units)
+    pub fn le_connection_link(&self, min: u16, max: u16, latency: u16, supervision_timeout: u16) {
+        // SAFETY: on the BTstack thread.
+        unsafe { ffi::bluecaster_gap_connection_link(min, max, latency, supervision_timeout) }
+    }
+
+    /// The controller has LE (false while LE is hidden, and before HCI
+    /// init read its features)
+    pub fn le_supported(&self) -> bool {
+        // SAFETY: on the BTstack thread; reads hci.c's state.
+        !transport::le_hidden() && unsafe { ffi::bluecaster_le_supported() } != 0
     }
 
     pub fn connection_type(&self, con: u16) -> ConnectionType {
@@ -405,6 +495,20 @@ impl Stack {
         // SAFETY: as above.
         let status = unsafe { ffi::bluecaster_gatt_read_long_value(con, value_handle) };
         tracing::debug!(target: "le", "GATT read 0x{value_handle:04X} on 0x{con:04X}: 0x{status:02X}");
+        status
+    }
+
+    /// Every attribute of type `uuid16` between `start_handle` and
+    /// `end_handle` (ATT Read By Type; descriptors too): one
+    /// GATT_EVENT_CHARACTERISTIC_VALUE_QUERY_RESULT each, then
+    /// GATT_EVENT_QUERY_COMPLETE (ATT error 0x0A: there is none)
+    pub fn gatt_read_by_type(&self, con: u16, start_handle: u16, end_handle: u16, uuid16: u16) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        let status = unsafe { ffi::bluecaster_gatt_read_by_type(con, start_handle, end_handle, uuid16) };
+        tracing::debug!(target: "le", "GATT read by type 0x{uuid16:04X} in 0x{start_handle:04X}-0x{end_handle:04X} on 0x{con:04X}: 0x{status:02X}");
         status
     }
 
@@ -789,7 +893,9 @@ impl Stack {
     }
 
     /// One complete SDU as an HCI ISO data packet (no time stamp), at most
-    /// [`ISO_SDU_MAX`] bytes; call it on CIS can-send-now
+    /// [`ISO_SDU_MAX`] bytes. The caller keeps within the controller's ISO
+    /// buffers; [`crate::consts::BTSTACK_ACL_BUFFERS_FULL`]: BTstack's
+    /// packet buffer is taken, nothing was sent
     pub fn iso_send(&self, cis_handle: u16, sequence_number: u16, sdu: &[u8]) -> u8 {
         if !self.le_initialized() {
             return ERROR_CODE_COMMAND_DISALLOWED;
@@ -805,14 +911,96 @@ impl Stack {
         status
     }
 
+    // ---- LE credit based channels (after le_init) ----
+
+    /// Opens an LE credit based channel to `psm` on the LE link `con` (ASHA:
+    /// the PSM a hearing aid names). Ok: its local cid;
+    /// L2CAP_EVENT_CBM_CHANNEL_OPENED follows ([`crate::Source::L2capCbm`]).
+    pub fn cbm_connect(&self, con: u16, psm: u16) -> Result<u16, u8> {
+        if !self.le_initialized() {
+            return Err(ERROR_CODE_COMMAND_DISALLOWED);
+        }
+        let mut cid = 0u16;
+        // SAFETY: on the BTstack thread after le_init; `cid` outlives the call.
+        let status = unsafe { ffi::bluecaster_cbm_connect(con, psm, &mut cid) };
+        tracing::debug!(target: "le", "LE channel to PSM 0x{psm:04X} on 0x{con:04X}: 0x{status:02X}, cid 0x{cid:04X}");
+        if status == 0 { Ok(cid) } else { Err(status) }
+    }
+
+    /// One SDU on the channel `cid` (at most [`CBM_SDU_MAX`] bytes and the
+    /// peer's MTU). [`crate::consts::BTSTACK_ACL_BUFFERS_FULL`]: the SDU
+    /// before it is still going out (L2CAP_EVENT_PACKET_SENT tells when it
+    /// did), nothing was taken.
+    pub fn cbm_send(&self, cid: u16, sdu: &[u8]) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        if sdu.len() > CBM_SDU_MAX {
+            return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS;
+        }
+        // SAFETY: on the BTstack thread after le_init; the shim copies the SDU.
+        unsafe { ffi::bluecaster_cbm_send(cid, sdu.as_ptr(), sdu.len() as u16) }
+    }
+
+    /// Closes the channel (L2CAP_EVENT_CHANNEL_CLOSED follows)
+    pub fn cbm_disconnect(&self, cid: u16) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        unsafe { ffi::l2cap_disconnect(cid) }
+    }
+
+    /// Asks for new connection parameters on the LE link `con`: the interval
+    /// in 1.25 ms units, the latency in connection events, the supervision
+    /// timeout in 10 ms units, the connection event length in 0.625 ms
+    /// units. [`crate::consts::BTSTACK_ACL_BUFFERS_FULL`]: another command
+    /// is on its way, nothing was sent.
+    pub fn le_update_connection(&self, con: u16, interval: u16, latency: u16, timeout: u16, ce_length: u16) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        unsafe { ffi::bluecaster_le_update_connection(con, interval, latency, timeout, ce_length) }
+    }
+
+    /// Asks for the 2M PHY in both directions on the LE link `con`
+    pub fn le_prefer_2m_phy(&self, con: u16) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        unsafe { ffi::bluecaster_le_prefer_2m_phy(con) }
+    }
+
+    /// Asks for link layer PDUs of up to `tx_octets` on the LE link `con`
+    pub fn le_set_data_length(&self, con: u16, tx_octets: u8) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        unsafe { ffi::bluecaster_le_set_data_length(con, tx_octets) }
+    }
+
+    /// The connection interval of the LE link `con` in 1.25 ms units
+    pub fn le_connection_interval(&self, con: u16) -> Option<u16> {
+        if !self.le_initialized() {
+            return None;
+        }
+        // SAFETY: on the BTstack thread after le_init.
+        Some(unsafe { ffi::bluecaster_le_connection_interval(con) }).filter(|i| *i != 0)
+    }
+
     // ---- Broadcast: advertising and BIG (after le_init) ----
 
     /// Starts extended advertising (non-connectable, non-scannable, `adv`)
-    /// with periodic advertising (`pa`, the BASE) on one advertising set;
-    /// intervals in 0.625 ms (extended) / 1.25 ms (periodic) units. One set
-    /// at a time. Ok: the advertising handle.
+    /// with periodic advertising (`pa`, the BASE) on the advertising set of
+    /// broadcast slot `slot` (0..[`BROADCAST_SLOTS`], the handle of the BIG
+    /// [`Stack::big_create`] then puts on it); intervals in 0.625 ms
+    /// (extended) / 1.25 ms (periodic) units. Ok: the advertising handle.
     pub fn broadcast_advertise(
         &self,
+        slot: u8,
         sid: u8,
         adv_interval: (u16, u16),
         pa_interval: (u16, u16),
@@ -830,6 +1018,7 @@ impl Stack {
         // data into its static buffers.
         let status = unsafe {
             ffi::bluecaster_broadcast_advertise(
+                slot,
                 sid,
                 adv_interval.0,
                 adv_interval.1,
@@ -842,19 +1031,33 @@ impl Stack {
                 &mut handle,
             )
         };
-        tracing::debug!(target: "le", "broadcast advertising (SID {sid}, adv {adv:02X?}, periodic {pa:02X?}): 0x{status:02X}, handle {handle}");
+        tracing::debug!(target: "le", "broadcast advertising (slot {slot}, SID {sid}, adv {adv:02X?}, periodic {pa:02X?}): 0x{status:02X}, handle {handle}");
         if status == ERROR_CODE_SUCCESS { Ok(handle) } else { Err(status) }
     }
 
-    /// Stops the advertising of [`Stack::broadcast_advertise`] and removes
-    /// its set
-    pub fn broadcast_advertise_stop(&self) -> u8 {
+    /// Stops the advertising of [`Stack::broadcast_advertise`] in `slot` and
+    /// removes its set
+    pub fn broadcast_advertise_stop(&self, slot: u8) -> u8 {
         if !self.le_initialized() {
             return ERROR_CODE_COMMAND_DISALLOWED;
         }
         // SAFETY: on the BTstack thread after le_init.
-        let status = unsafe { ffi::bluecaster_broadcast_advertise_stop() };
-        tracing::debug!(target: "le", "broadcast advertising stop: 0x{status:02X}");
+        let status = unsafe { ffi::bluecaster_broadcast_advertise_stop(slot) };
+        tracing::debug!(target: "le", "broadcast advertising stop (slot {slot}): 0x{status:02X}");
+        status
+    }
+
+    /// Replaces the periodic advertising data (the BASE) of
+    /// [`Stack::broadcast_advertise`] in `slot` while it runs
+    pub fn broadcast_set_pa_data(&self, slot: u8, pa: &[u8]) -> u8 {
+        if !self.le_initialized() {
+            return ERROR_CODE_COMMAND_DISALLOWED;
+        }
+        let Some(len) = len16(pa) else { return ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS };
+        // SAFETY: on the BTstack thread after le_init; the shim copies the
+        // data into its static buffer.
+        let status = unsafe { ffi::bluecaster_broadcast_set_pa_data(slot, pa.as_ptr(), len) };
+        tracing::debug!(target: "le", "broadcast periodic data (slot {slot}, {pa:02X?}): 0x{status:02X}");
         status
     }
 
@@ -885,17 +1088,20 @@ impl Stack {
                 params.max_transport_latency_ms,
                 params.rtn,
                 params.phy,
+                params.packing,
                 params.framing,
                 code,
             )
         };
-        tracing::debug!(target: "le", "BIG create {} BIS, SDU {} us / {} bytes, latency {} ms, RTN {}, PHY {}, framing {}, encrypted {}: 0x{status:02X}",
+        tracing::debug!(target: "le", "BIG create {}: {} BIS, SDU {} us / {} bytes, latency {} ms, RTN {}, PHY {}, packing {}, framing {}, encrypted {}: 0x{status:02X}",
+            params.big_handle,
             params.num_bis,
             params.sdu_interval_us,
             params.max_sdu,
             params.max_transport_latency_ms,
             params.rtn,
             params.phy,
+            params.packing,
             params.framing,
             params.code.is_some()
         );

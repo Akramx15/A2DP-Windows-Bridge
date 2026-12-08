@@ -46,6 +46,14 @@ languages:
     name: Français
   - code: es
     name: Español
+  - code: uk
+    name: Українська
+  - code: ru
+    name: Русский
+  - code: tr
+    name: Türkçe
+  - code: pt-BR
+    name: Português (Brasil)
 
 defaults:
   - scope:
@@ -80,6 +88,22 @@ defaults:
       path: "es"
     values:
       lang: es
+  - scope:
+      path: "uk"
+    values:
+      lang: uk
+  - scope:
+      path: "ru"
+    values:
+      lang: ru
+  - scope:
+      path: "tr"
+    values:
+      lang: tr
+  - scope:
+      path: "pt-BR"
+    values:
+      lang: pt-BR
 
 exclude:
   - Gemfile

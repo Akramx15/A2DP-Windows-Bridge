@@ -144,8 +144,9 @@ pub fn big_created(packet: &[u8]) -> Option<BigCreated> {
     if gap_meta_subevent(packet)? != GAP_SUBEVENT_BIG_CREATED {
         return None;
     }
-    let n = *packet.get(5)? as usize;
-    let bis_handles = (0..n).map(|i| u16_at(packet, 6 + 2 * i)).collect::<Option<Vec<u16>>>()?;
+    // Bytes 5..7: iso_interval_1250us (since BTstack 1.8.3)
+    let n = *packet.get(7)? as usize;
+    let bis_handles = (0..n).map(|i| u16_at(packet, 8 + 2 * i)).collect::<Option<Vec<u16>>>()?;
     Some(BigCreated { status: *packet.get(3)?, big_handle: *packet.get(4)?, bis_handles })
 }
 
@@ -294,6 +295,46 @@ pub fn le_read_buffer_size_v2(packet: &[u8]) -> Option<LeBufferSizeV2> {
     })
 }
 
+/// L2CAP_EVENT_CBM_CHANNEL_OPENED (to the channel's handler)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CbmChannelOpened {
+    pub status: u8,
+    pub con: u16,
+    pub psm: u16,
+    pub local_cid: u16,
+    /// The longest SDU the peer takes
+    pub remote_mtu: u16,
+}
+
+pub fn cbm_channel_opened(packet: &[u8]) -> Option<CbmChannelOpened> {
+    if !event_is(packet, L2CAP_EVENT_CBM_CHANNEL_OPENED) {
+        return None;
+    }
+    Some(CbmChannelOpened {
+        status: *packet.get(2)?,
+        con: u16_at(packet, 10)?,
+        psm: u16_at(packet, 13)?,
+        local_cid: u16_at(packet, 15)?,
+        remote_mtu: u16_at(packet, 21)?,
+    })
+}
+
+/// L2CAP_EVENT_PACKET_SENT: the local cid
+pub fn l2cap_packet_sent(packet: &[u8]) -> Option<u16> {
+    if !event_is(packet, L2CAP_EVENT_PACKET_SENT) {
+        return None;
+    }
+    u16_at(packet, 2)
+}
+
+/// L2CAP_EVENT_CHANNEL_CLOSED: the local cid
+pub fn l2cap_channel_closed(packet: &[u8]) -> Option<u16> {
+    if !event_is(packet, L2CAP_EVENT_CHANNEL_CLOSED) {
+        return None;
+    }
+    u16_at(packet, 2)
+}
+
 /// HCI_EVENT_CIS_CAN_SEND_NOW (to the ISO handler)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CisCanSendNow {
@@ -314,6 +355,82 @@ pub fn cis_can_send_now(packet: &[u8]) -> Option<CisCanSendNow> {
         cis_handle: u16_at(packet, 4)?,
         stream_index: *packet.get(6)?,
         group_complete: *packet.get(7)? != 0,
+    })
+}
+
+/// HCI LE CIS Established (v1, or v2 with more fields after these): what
+/// the controller chose for a CIS (Vol 4 Part E 7.7.65.25)
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LeCisEstablished {
+    pub status: u8,
+    pub cis_handle: u16,
+    /// The longest time the PDUs of a CIG event take over all its CIS, and
+    /// over this CIS (both end at the same point, so their difference is
+    /// how long after the CIG event's start this CIS's events begin), us
+    pub cig_sync_delay: u32,
+    pub cis_sync_delay: u32,
+    /// Microseconds
+    pub transport_latency_c_to_p: u32,
+    pub transport_latency_p_to_c: u32,
+    /// 1: 1M, 2: 2M, 3: Coded
+    pub phy_c_to_p: u8,
+    pub phy_p_to_c: u8,
+    pub nse: u8,
+    pub bn_c_to_p: u8,
+    pub bn_p_to_c: u8,
+    /// Flush timeout in ISO intervals
+    pub ft_c_to_p: u8,
+    pub ft_p_to_c: u8,
+    pub max_pdu_c_to_p: u16,
+    pub max_pdu_p_to_c: u16,
+    /// 1.25 ms units
+    pub iso_interval: u16,
+}
+
+/// LE CIS Established subevent codes: v1, v2 (Core 5.4)
+const HCI_SUBEVENT_LE_CIS_ESTABLISHED: u8 = 0x19;
+const HCI_SUBEVENT_LE_CIS_ESTABLISHED_V2: u8 = 0x2A;
+
+pub fn le_cis_established(packet: &[u8]) -> Option<LeCisEstablished> {
+    if !event_is(packet, HCI_EVENT_LE_META) {
+        return None;
+    }
+    if !matches!(packet.get(2), Some(&(HCI_SUBEVENT_LE_CIS_ESTABLISHED | HCI_SUBEVENT_LE_CIS_ESTABLISHED_V2))) {
+        return None;
+    }
+    let u24 = |i: usize| -> Option<u32> {
+        Some(u32::from_le_bytes([*packet.get(i)?, *packet.get(i + 1)?, *packet.get(i + 2)?, 0]))
+    };
+    Some(LeCisEstablished {
+        status: *packet.get(3)?,
+        cis_handle: u16_at(packet, 4)? & 0x0FFF,
+        cig_sync_delay: u24(6)?,
+        cis_sync_delay: u24(9)?,
+        transport_latency_c_to_p: u24(12)?,
+        transport_latency_p_to_c: u24(15)?,
+        phy_c_to_p: *packet.get(18)?,
+        phy_p_to_c: *packet.get(19)?,
+        nse: *packet.get(20)?,
+        bn_c_to_p: *packet.get(21)?,
+        bn_p_to_c: *packet.get(22)?,
+        ft_c_to_p: *packet.get(23)?,
+        ft_p_to_c: *packet.get(24)?,
+        max_pdu_c_to_p: u16_at(packet, 25)?,
+        max_pdu_p_to_c: u16_at(packet, 27)?,
+        iso_interval: u16_at(packet, 29)?,
+    })
+}
+
+/// HCI Number Of Completed Packets: (handle, packets) per entry
+pub fn completed_packets(packet: &[u8]) -> impl Iterator<Item = (u16, u16)> + '_ {
+    let n = if event_is(packet, HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS) {
+        packet.get(2).copied().unwrap_or(0) as usize
+    } else {
+        0
+    };
+    (0..n).filter_map(move |i| {
+        let at = 3 + 4 * i;
+        Some((u16_at(packet, at)? & 0x0FFF, u16_at(packet, at + 2)?))
     })
 }
 
@@ -539,6 +656,17 @@ pub fn gatt_value_update(packet: &[u8]) -> Option<ValueUpdate<'_>> {
     })
 }
 
+/// GATT_EVENT_CHARACTERISTIC_VALUE_QUERY_RESULT (a result of
+/// [`crate::Stack::gatt_read_by_type`]): (connection, attribute handle,
+/// value)
+pub fn gatt_characteristic_value_query_result(packet: &[u8]) -> Option<(u16, u16, &[u8])> {
+    if !event_is(packet, GATT_EVENT_CHARACTERISTIC_VALUE_QUERY_RESULT) {
+        return None;
+    }
+    let len = u16_at(packet, 10)? as usize;
+    Some((u16_at(packet, 2)?, u16_at(packet, 8)?, packet.get(12..12 + len)?))
+}
+
 /// GATT_EVENT_QUERY_COMPLETE: (connection, ATT status)
 pub fn gatt_query_complete(packet: &[u8]) -> Option<(u16, u8)> {
     if !event_is(packet, GATT_EVENT_QUERY_COMPLETE) {
@@ -627,9 +755,10 @@ mod tests {
         let c = cis_created(&p).unwrap();
         assert_eq!((c.cig_id, c.cis_id, c.cis_handle, c.acl_handle, c.iso_interval_1250us), (1, 2, 0x60, 0x40, 8));
 
-        let p = [0xE7, 6, GAP_SUBEVENT_BIG_CREATED, 0, 0, 2, 0x10, 0x00, 0x11, 0x00];
+        // status, BIG handle, ISO interval (BTstack 1.8.3), BIS count, handles
+        let p = [0xE7, 10, GAP_SUBEVENT_BIG_CREATED, 0, 0, 8, 0, 2, 0x10, 0x00, 0x11, 0x00];
         assert_eq!(big_created(&p), Some(BigCreated { status: 0, big_handle: 0, bis_handles: vec![0x10, 0x11] }));
-        assert!(big_created(&p[..9]).is_none());
+        assert!(big_created(&p[..11]).is_none());
         assert_eq!(big_terminated(&[0xE7, 2, GAP_SUBEVENT_BIG_TERMINATED, 0]), Some(0));
         assert!(big_terminated(&p).is_none());
         let p = [HCI_EVENT_BIS_CAN_SEND_NOW, 4, 0, 1, 0x11, 0x00];

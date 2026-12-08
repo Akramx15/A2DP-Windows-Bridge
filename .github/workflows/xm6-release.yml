@@ -14,8 +14,12 @@ on:
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
   build:
+    name: Portable release (win64, MSVC)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -24,48 +28,52 @@ jobs:
           ref: ${{ inputs.tag || github.ref }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - uses: pnpm/action-setup@v4
-        with:
-          package_json_file: app/src/ui/package.json
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-          cache-dependency-path: app/src/ui/pnpm-lock.yaml
-      - name: UI
-        working-directory: app/src/ui
-        run: |
-          pnpm install --frozen-lockfile
-          pnpm build
       - name: Tags of extern/opus
         run: git -C extern/opus fetch --depth 1 --tags origin
       - name: Build
-        run: cargo build --release --workspace
+        run: cargo build --release --locked -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
       - name: Package
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $tag = "${{ inputs.tag || github.ref_name }}"
+          $zip = "BlueCaster-$tag-win64-portable.zip"
           New-Item -ItemType Directory -Force dist | Out-Null
-          $exes = Get-ChildItem -Path app/src -Recurse -Filter *.exe |
-            Where-Object { $_.FullName -match '\\release\\' }
-          foreach ($exe in $exes) { Copy-Item $exe.FullName dist }
-          Copy-Item AGENTS.md, README.md, LICENSE* dist -ErrorAction SilentlyContinue
-          Compress-Archive -Path dist\* -DestinationPath "a2dpwb-$tag-win-x64.zip" -Force
-          Get-FileHash "a2dpwb-$tag-win-x64.zip" -Algorithm SHA256 |
-            ForEach-Object { "$($_.Hash)  a2dpwb-$tag-win-x64.zip" } |
-            Set-Content SHA256SUMS.txt
+          foreach ($exe in 'bluecaster.exe', 'bluecaster-core.exe', 'bluecaster-driver.exe') {
+            $path = Join-Path 'target/release' $exe
+            if (-not (Test-Path $path)) { throw "missing $path" }
+            Copy-Item $path dist -Force
+          }
+          Copy-Item README.md, THIRD_PARTY_LICENSES.md, LICENSE* dist -Force
+          Copy-Item docs/XM6-FEATURE.md dist -Force
+          Compress-Archive -Path dist\* -DestinationPath $zip -Force
+          Get-FileHash $zip -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLowerInvariant())  $zip" } |
+            Set-Content SHA256SUMS.txt -Encoding ascii
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
-          prerelease: true
+          name: "BlueCaster ${{ inputs.tag || github.ref_name }} (XM6 Spatial Edition)"
+          prerelease: ${{ contains(inputs.tag || github.ref_name, 'alpha') || contains(inputs.tag || github.ref_name, 'beta') || contains(inputs.tag || github.ref_name, 'rc') }}
           files: |
-            a2dpwb-*-win-x64.zip
+            BlueCaster-*-win64-portable.zip
             SHA256SUMS.txt
           body: |
-            The XM6 spatial engine on top of upstream
-            `${{ inputs.tag || github.ref_name }}`.
+            ## BlueCaster XM6 Spatial Edition — `${{ inputs.tag || github.ref_name }}`
 
-            The stage binaries and the Upmixer runtime are not in this
-            archive: install them with `tools/xm6/restore.ps1`, then point the
-            profile at `%APPDATA%\A2DPWB\stages`.
+            Native GPUI build on top of upstream BlueCaster (no WebView2 or Node.js required), including the XM6 360 spatial engine pipeline, 96 kHz band-limited resampler, and automatic PC speaker mute while streaming.
+
+            ### Quick Install (Portable)
+            1. Download `BlueCaster-${{ inputs.tag || github.ref_name }}-win64-portable.zip` (optional: verify against `SHA256SUMS.txt`).
+            2. Extract all files into one folder (recommended: `%LOCALAPPDATA%\BlueCaster`), keeping `bluecaster.exe`, `bluecaster-core.exe`, and `bluecaster-driver.exe` together.
+            3. Run `bluecaster.exe` and follow the Setup Wizard to assign WinUSB to your Bluetooth adapter.
+
+            ### Spatial Stages Setup
+            The Sony 360RA stage binaries and the Upmixer Python runtime are not bundled in this archive (they live in the private engine repository). On a configured machine, restore them into `%APPDATA%\BlueCaster\stages`:
+
+            ```powershell
+            powershell -ExecutionPolicy Bypass -File tools/xm6/restore.ps1
+            ```
+
+            See `XM6-FEATURE.md` (included in the zip) and `README.md` for full documentation, CLI usage (`--spatial <exe>`), and Arabic quick-start instructions.

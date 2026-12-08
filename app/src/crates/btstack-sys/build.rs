@@ -49,6 +49,7 @@ const CLASSIC: &[&str] = &[
     "hfp.c",
     "hfp_ag.c",
     "hfp_gsm_model.c",
+    "hid_host.c",
     "sdp_client.c",
     "sdp_client_rfcomm.c",
     "sdp_server.c",
@@ -57,9 +58,9 @@ const CLASSIC: &[&str] = &[
 ];
 
 /// src/ble/*.c not built: LE bonds are kept in a TLV file
-/// (le_device_db_tlv.c), as in v1; sm.c is built from a patched copy
-/// ([`patched_sm`])
-const BLE_EXCLUDE: &[&str] = &["le_device_db_memory.c", "sm.c"];
+/// (le_device_db_tlv.c), as in v1; the others are built from patched copies
+/// ([`patched_sm`], [`patched_le_device_db`], [`patched_att_server`])
+const BLE_EXCLUDE: &[&str] = &["le_device_db_memory.c", "sm.c", "le_device_db_tlv.c", "att_server.c"];
 
 /// Bluedroid SBC encoder (Apache-2.0): mSBC for the headset microphone
 /// ([`add_voice_codecs`]), and the reference of feature "sbc-reference"
@@ -119,6 +120,7 @@ fn main() {
         "BTstack not found at {} (git submodule update --init extern/btstack)",
         btstack.display()
     );
+    extern_version::check(&manifest, "btstack", &btstack);
     let csrc = manifest.join("csrc");
 
     let mut build = cc::Build::new();
@@ -149,8 +151,10 @@ fn main() {
     // ENABLE_PRINTF_TO_LOG sends those lines to the HCI dump log instead
     // (HCI_DUMP_LOG_LEVEL_PRINT), for this file only
     let mut realtek = build.clone();
-    // csrc/realtek.c includes btstack_chipset_realtek.c (reads its firmware table)
-    realtek.define("ENABLE_PRINTF_TO_LOG", None).file(csrc.join("realtek.c"));
+    // csrc/realtek.c includes btstack_chipset_realtek.c (reads its firmware
+    // table), as patched_realtek writes it to OUT_DIR
+    let patched = patched_realtek(&btstack);
+    realtek.include(patched.parent().unwrap()).define("ENABLE_PRINTF_TO_LOG", None).file(csrc.join("realtek.c"));
     realtek.compile("btstack_realtek");
 
     let mut core: Vec<PathBuf> = std::fs::read_dir(btstack.join("src"))
@@ -158,6 +162,11 @@ fn main() {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.extension().is_some_and(|x| x == "c"))
         .filter(|p| !CORE_EXCLUDE.contains(&p.file_name().unwrap().to_str().unwrap()))
+        .map(|p| match p.file_name().and_then(|n| n.to_str()) {
+            Some("hci.c") => patched_hci(&btstack),
+            Some("l2cap.c") => patched_l2cap(&btstack),
+            _ => p,
+        })
         .collect();
     core.sort();
     build.files(&core);
@@ -170,10 +179,15 @@ fn main() {
     ble.sort();
     build.files(&ble);
     build.file(patched_sm(&btstack));
+    build.file(patched_le_device_db(&btstack));
+    build.file(patched_att_server(&btstack));
     build.files(CLASSIC.iter().map(|f| match *f {
         "a2dp.c" => patched_a2dp(&btstack),
+        "avdtp.c" => patched_avdtp(&btstack),
+        "avdtp_acceptor.c" => patched_avdtp_acceptor(&btstack),
         "avdtp_initiator.c" => patched_avdtp_initiator(&btstack),
         "avrcp_target.c" => patched_avrcp_target(&btstack),
+        "hfp_ag.c" => patched_hfp_ag(&btstack),
         f => btstack.join("src/classic").join(f),
     }));
     build.file(btstack.join("platform/windows/btstack_run_loop_windows.c"));
@@ -242,13 +256,356 @@ fn patched_a2dp(btstack: &Path) -> PathBuf {
     path
 }
 
+/// src/hci.c keeping a CIS that went down while its ISO data path was set
+/// up down, written to OUT_DIR.
+///
+/// BTstack 1.8.3 marks a CIS of a CIG ACTIVE when the controller confirms
+/// its LE Setup ISO Data Path, whatever happened in between. When the ACL
+/// dropped right after the first CIS came up (a tester's Realtek adapter),
+/// the CIS's Disconnection Complete arrived before that confirmation: the
+/// CIS was ACTIVE again, gap_cig_remove sent it an HCI Disconnect (Command
+/// Disallowed), waited for its disconnection forever and never removed the
+/// CIG. A CIS found IDLE there (its disconnection set that) stays IDLE, and
+/// its CIS created event carries Connection Failed to be Established.
+///
+/// A CIG whose CIS were never created (an earbud that rejected Enable after
+/// Set CIG Parameters) was not removed either: gap_cig_remove took their
+/// REQUESTED state for a live CIS and waited forever. The CIG stayed in the
+/// controller, and after a few such tries Set CIG Parameters failed with
+/// Connection Limit Exceeded (0x09). A REQUESTED CIS is discarded like an
+/// IDLE one, so LE Remove CIG goes out.
+fn patched_hci(btstack: &Path) -> PathBuf {
+    const FILE: &str = "hci.c";
+    let mut source = std::fs::read_to_string(btstack.join("src").join(FILE)).unwrap().replace("\r\n", "\n");
+    let proto = "static void hci_cis_handle_created(hci_iso_stream_t * iso_stream, uint8_t status);\n";
+    replace_once(
+        &mut source,
+        FILE,
+        proto,
+        &format!(
+            "{proto}static uint16_t hci_setup_cis_created(uint8_t * event, hci_iso_stream_t * iso_stream, uint8_t \
+             status);\n"
+        ),
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "                                if ((iso_stream->group_id == cig->cig_id) && (iso_stream->stream_id == cis_id)){\n\
+         \x20                                   iso_stream->state = HCI_ISO_STREAM_STATE_ACTIVE;\n\
+         \x20                                   hci_cis_handle_created(iso_stream, status);\n",
+        "                                if ((iso_stream->group_id == cig->cig_id) && (iso_stream->stream_id == cis_id)\n\
+         \x20                                   && (iso_stream->state == HCI_ISO_STREAM_STATE_IDLE)){\n\
+         \x20                                   /* BlueCaster: patched by btstack-sys build.rs (patched_hci) */\n\
+         \x20                                   uint8_t bluecaster_event[17];\n\
+         \x20                                   uint16_t bluecaster_pos = hci_setup_cis_created(bluecaster_event, iso_stream,\n\
+         \x20                                       ERROR_CODE_CONNECTION_FAILED_TO_BE_ESTABLISHED);\n\
+         \x20                                   hci_emit_btstack_event(bluecaster_event, bluecaster_pos, 0);\n\
+         \x20                               } else if ((iso_stream->group_id == cig->cig_id) && (iso_stream->stream_id == cis_id)){\n\
+         \x20                                   iso_stream->state = HCI_ISO_STREAM_STATE_ACTIVE;\n\
+         \x20                                   hci_cis_handle_created(iso_stream, status);\n",
+    );
+    let idle = "                            case HCI_ISO_STREAM_STATE_IDLE:\n\
+                \x20                               // Either never established or already disconnected, discard\n";
+    replace_once(
+        &mut source,
+        FILE,
+        idle,
+        &format!(
+            "{idle}                            case HCI_ISO_STREAM_STATE_REQUESTED: /* BlueCaster: patched by btstack-sys \
+             build.rs (patched_hci), never created */\n"
+        ),
+    );
+    patch_hci_media_flush(&mut source);
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// Media flush, part of [`patched_hci`]: `bluecaster_enable_media_flush`
+/// sets the controller's automatic flush timeout for the ACL links opened
+/// from then on, so a media packet the radio could not deliver within it is
+/// dropped instead of arriving late (with [`patched_l2cap`] and
+/// [`patched_avdtp`] only the A2DP media channel's packets are flushable).
+///
+/// BTstack sends every classic L2CAP packet non-flushable unless its link
+/// watchdog sets a flush timeout, and then it makes every packet flushable
+/// and drops the link on the first flush. With neither, a stall of the
+/// radio queues the audio of the stall in the controller and delivers it
+/// late in one go; the headphones keep it, and the delay it adds stays
+/// while sound plays (Realme Buds Air 8 Pro: 300 ms before walking away
+/// from the PC, ~755 ms after, with AAC; Windows' own stack does not do it).
+/// Here a flush keeps the link (logged at most once a second), and the
+/// timeout is written only if the controller takes non-flushable packets,
+/// so the signaling, AVRCP and HFP channels are never flushed.
+fn patch_hci_media_flush(source: &mut String) {
+    const FILE: &str = "hci.c";
+    let proto = "static void hci_cis_handle_created(hci_iso_stream_t * iso_stream, uint8_t status);\n";
+    replace_once(
+        source,
+        FILE,
+        proto,
+        &format!(
+            "{proto}/* BlueCaster: patched by btstack-sys build.rs (patch_hci_media_flush) */\n\
+             static bool bluecaster_media_flush;\n\
+             static uint32_t bluecaster_flush_count;\n\
+             static uint32_t bluecaster_flush_logged_ms;\n"
+        ),
+    );
+    let disconnect = "                log_info(\"Flush occurred, disconnect 0x%04x\", handle);\n\
+                      \x20               conn->state = SEND_DISCONNECT;\n";
+    replace_once(
+        source,
+        FILE,
+        disconnect,
+        &format!(
+            "                if (bluecaster_media_flush) {{\n\
+             \x20                   /* BlueCaster: patched by btstack-sys build.rs (patch_hci_media_flush): stale audio */\n\
+             \x20                   /* dropped by the controller, the link stays */\n\
+             \x20                   bluecaster_flush_count++;\n\
+             \x20                   uint32_t bluecaster_now = btstack_run_loop_get_time_ms();\n\
+             \x20                   if ((bluecaster_flush_logged_ms == 0u) || ((bluecaster_now - bluecaster_flush_logged_ms) >= 1000u)) {{\n\
+             \x20                       bluecaster_flush_logged_ms = bluecaster_now;\n\
+             \x20                       log_info(\"BlueCaster: the controller dropped stale audio on 0x%04x (%u packet(s) so far)\",\n\
+             \x20                           handle, (unsigned int) bluecaster_flush_count);\n\
+             \x20                   }}\n\
+             \x20                   break;\n\
+             \x20               }}\n\
+             {disconnect}"
+        ),
+    );
+    replace_once(
+        source,
+        FILE,
+        "if (hci_stack->automatic_flush_timeout != 0){",
+        "if ((hci_stack->automatic_flush_timeout != 0)\n\
+         \x20                       && (!bluecaster_media_flush || hci_non_flushable_packet_boundary_flag_supported())){ \
+         /* BlueCaster: patched by btstack-sys build.rs (patch_hci_media_flush) */",
+    );
+    let watchdog = "void gap_enable_link_watchdog(uint16_t timeout_ms){\n";
+    replace_once(
+        source,
+        FILE,
+        watchdog,
+        &format!(
+            "/* BlueCaster: patched by btstack-sys build.rs (patch_hci_media_flush) */\n\
+             void bluecaster_enable_media_flush(uint16_t timeout_ms){{\n\
+             \x20   hci_stack->automatic_flush_timeout = btstack_min(timeout_ms, 1279) * 8 / 5; // divide by 0.625\n\
+             \x20   bluecaster_media_flush = timeout_ms != 0u;\n\
+             \x20   bluecaster_flush_count = 0;\n\
+             \x20   bluecaster_flush_logged_ms = 0;\n\
+             }}\n\
+             bool bluecaster_media_flush_enabled(void){{\n\
+             \x20   return bluecaster_media_flush;\n\
+             }}\n\
+             uint32_t bluecaster_flush_occurred_count(void){{\n\
+             \x20   return bluecaster_flush_count;\n\
+             }}\n\
+             {watchdog}"
+        ),
+    );
+}
+
+/// Media flush, part of [`patched_l2cap`]: flushable packets on the channels
+/// BlueCaster names (see [`patch_hci_media_flush`]).
+///
+/// With media flush on, the classic packet boundary flag is "non-flushable"
+/// (0x00) for every channel but those marked with
+/// `bluecaster_l2cap_set_flushable` (the A2DP media channel, by
+/// [`patched_avdtp`]), which go out "automatically flushable" (0x02). A
+/// channel is unmarked when it is freed, so a reused CID starts plain.
+fn patch_l2cap_media_flush(source: &mut String) {
+    const FILE: &str = "l2cap.c";
+    replace_once(
+        source,
+        FILE,
+        "static uint8_t l2cap_classic_packet_boundary_flag(void){\n\
+         \x20   return (hci_non_flushable_packet_boundary_flag_supported() && (hci_automatic_flush_timeout() == 0)) ? 0x00 \
+         : 0x02;\n\
+         }\n",
+        "/* BlueCaster: patched by btstack-sys build.rs (patched_l2cap) */\n\
+         bool bluecaster_media_flush_enabled(void);\n\
+         #define BLUECASTER_FLUSHABLE_CIDS 8\n\
+         static uint16_t bluecaster_flushable_cids[BLUECASTER_FLUSHABLE_CIDS];\n\
+         void bluecaster_l2cap_set_flushable(uint16_t local_cid, bool flushable){\n\
+         \x20   int i;\n\
+         \x20   if (local_cid == 0) return;\n\
+         \x20   for (i = 0; i < BLUECASTER_FLUSHABLE_CIDS; i++){\n\
+         \x20       if (bluecaster_flushable_cids[i] == local_cid){\n\
+         \x20           if (!flushable) bluecaster_flushable_cids[i] = 0;\n\
+         \x20           return;\n\
+         \x20       }\n\
+         \x20   }\n\
+         \x20   if (!flushable) return;\n\
+         \x20   for (i = 0; i < BLUECASTER_FLUSHABLE_CIDS; i++){\n\
+         \x20       if (bluecaster_flushable_cids[i] == 0){\n\
+         \x20           bluecaster_flushable_cids[i] = local_cid;\n\
+         \x20           log_info(\"BlueCaster: L2CAP cid 0x%04x sends flushable packets (media flush %u)\", local_cid,\n\
+         \x20               (unsigned int) bluecaster_media_flush_enabled());\n\
+         \x20           return;\n\
+         \x20       }\n\
+         \x20   }\n\
+         }\n\
+         static bool bluecaster_l2cap_is_flushable(uint16_t local_cid){\n\
+         \x20   int i;\n\
+         \x20   for (i = 0; i < BLUECASTER_FLUSHABLE_CIDS; i++){\n\
+         \x20       if ((local_cid != 0) && (bluecaster_flushable_cids[i] == local_cid)) return true;\n\
+         \x20   }\n\
+         \x20   return false;\n\
+         }\n\
+         static uint8_t l2cap_classic_packet_boundary_flag(void){\n\
+         \x20   if (bluecaster_media_flush_enabled()){\n\
+         \x20       // only the channels marked flushable may be flushed\n\
+         \x20       return hci_non_flushable_packet_boundary_flag_supported() ? 0x00 : 0x02;\n\
+         \x20   }\n\
+         \x20   return (hci_non_flushable_packet_boundary_flag_supported() && (hci_automatic_flush_timeout() == 0)) ? 0x00 \
+         : 0x02;\n\
+         }\n\
+         static uint8_t bluecaster_l2cap_packet_boundary_flag(uint16_t local_cid){\n\
+         \x20   if (bluecaster_media_flush_enabled() && bluecaster_l2cap_is_flushable(local_cid)){\n\
+         \x20       return 0x02;\n\
+         \x20   }\n\
+         \x20   return l2cap_classic_packet_boundary_flag();\n\
+         }\n",
+    );
+    replace_once(
+        source,
+        FILE,
+        "    uint8_t packet_boundary_flag = l2cap_classic_packet_boundary_flag();\n",
+        "    uint8_t packet_boundary_flag = bluecaster_l2cap_packet_boundary_flag(channel->local_cid); /* BlueCaster */\n",
+    );
+    let free = "static void l2cap_free_channel_entry(l2cap_channel_t * channel){\n";
+    replace_once(
+        source,
+        FILE,
+        free,
+        &format!(
+            "{free}    bluecaster_l2cap_set_flushable(channel->local_cid, false); /* BlueCaster: patched_l2cap */\n"
+        ),
+    );
+}
+
+/// src/classic/avdtp.c marking the A2DP media channel flushable when it
+/// opens, written to OUT_DIR (see [`patch_hci_media_flush`])
+fn patched_avdtp(btstack: &Path) -> PathBuf {
+    const FILE: &str = "avdtp.c";
+    let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
+    let include = "#include \"classic/sdp_util.h\"\n";
+    replace_once(
+        &mut source,
+        FILE,
+        include,
+        &format!(
+            "{include}/* BlueCaster: patched by btstack-sys build.rs (patched_avdtp) */\n\
+             void bluecaster_l2cap_set_flushable(uint16_t local_cid, bool flushable);\n"
+        ),
+    );
+    let opened = "stream_endpoint->l2cap_media_cid = l2cap_event_channel_opened_get_local_cid(packet);";
+    replace_once(
+        &mut source,
+        FILE,
+        opened,
+        &format!("{opened} bluecaster_l2cap_set_flushable(stream_endpoint->l2cap_media_cid, true); /* BlueCaster */"),
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// l2cap.c with an outgoing SDP channel that asks for authentication and
+/// encryption first when the shim says so (`bluecaster_secure_sdp_to`): a
+/// connect then authenticates before its SDP query, as Windows does (issue
+/// #602). BTstack's own switch for this is global and cannot be turned off.
+/// Also flushable media packets ([`patch_l2cap_media_flush`]).
+fn patched_l2cap(btstack: &Path) -> PathBuf {
+    const FILE: &str = "l2cap.c";
+    let mut source = std::fs::read_to_string(btstack.join("src").join(FILE)).unwrap().replace("\r\n", "\n");
+    let proto = "static int l2cap_security_level_0_allowed_for_PSM(uint16_t psm);\n";
+    replace_once(
+        &mut source,
+        FILE,
+        proto,
+        &format!("{proto}int bluecaster_secure_sdp_to(const uint8_t * address, uint16_t psm);\n"),
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "\tconst gap_security_level_t security_level = l2cap_security_level_0_allowed_for_PSM(psm) ? LEVEL_0 : \
+         gap_get_security_level();\n\tlog_info(\"create channel addr",
+        "\t/* BlueCaster: patched by btstack-sys build.rs (patched_l2cap) */\n\
+         \tconst gap_security_level_t security_level = (l2cap_security_level_0_allowed_for_PSM(psm)\n\
+         \t    && !bluecaster_secure_sdp_to(address, psm)) ? LEVEL_0 : gap_get_security_level();\n\
+         \tlog_info(\"create channel addr",
+    );
+    patch_l2cap_media_flush(&mut source);
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
 fn replace_once(source: &mut String, file: &str, from: &str, to: &str) {
     replace_n(source, file, from, to, 1);
+}
+
+/// chipset/realtek/btstack_chipset_realtek.c taking an "RTBTCore" (v2)
+/// firmware over USB on a chip whose key ID reads 0, written to OUT_DIR as
+/// btstack_chipset_realtek_patched.c (csrc/realtek.c includes it).
+///
+/// BTstack stops such a download over USB ("Wrong key id"), although its
+/// own section parser handles key ID 0: it skips the security sections and
+/// takes the plain and dummy ones. Realtek's Windows driver treats key ID 0
+/// the same way (bt-host realtek_btnic: section 3 only for another key ID).
+/// A file with no section for the chip still fails, as "firmware_size == 0".
+fn patched_realtek(btstack: &Path) -> PathBuf {
+    const FILE: &str = "btstack_chipset_realtek.c";
+    let mut source = std::fs::read_to_string(btstack.join("chipset/realtek").join(FILE)).unwrap();
+    source.insert_str(0, "/* BlueCaster: patched by btstack-sys build.rs (patched_realtek) */\n");
+    replace_once(
+        &mut source,
+        FILE,
+        "if ((realtek_interface == REALTEK_INTERFACE_USB) && (key_id == 0)) {",
+        "if (0) { /* BlueCaster: key ID 0, a chip without a security key */",
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("btstack_chipset_realtek_patched.c");
+    std::fs::write(&path, source).unwrap();
+    println!("cargo:rerun-if-changed={}", btstack.join("chipset/realtek").join(FILE).display());
+    path
 }
 
 fn replace_n(source: &mut String, file: &str, from: &str, to: &str, n: usize) {
     assert_eq!(source.matches(from).count(), n, "{file} patch: `{from}` not found {n} time(s) (BTstack changed?)");
     *source = source.replace(from, to);
+}
+
+/// src/classic/avdtp_acceptor.c with its answer to a headset's stream
+/// endpoint discovery sized for every endpoint, written to OUT_DIR.
+///
+/// BTstack 1.8.3 builds that answer in a buffer on the stack for
+/// AVDTP_MAX_NUM_SEPS (10) endpoints and writes all the local ones into it
+/// without a bounds check. BlueCaster registers 12 (btstack_config.h): a
+/// headset that opens the A2DP connection itself and asks for them made the
+/// process end with a stack buffer overrun. The buffer holds 62 here, every
+/// SEID there is (0x01 - 0x3E), and the loop stops at its end.
+fn patched_avdtp_acceptor(btstack: &Path) -> PathBuf {
+    const FILE: &str = "avdtp_acceptor.c";
+    // LF patterns: a checkout with core.autocrlf (CI) has CRLF
+    let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
+    replace_once(
+        &mut source,
+        FILE,
+        "    uint8_t command[2+2*AVDTP_MAX_NUM_SEPS];\n",
+        "    /* BlueCaster: patched by btstack-sys build.rs (patched_avdtp_acceptor) */\n\
+         \x20   uint8_t command[2+2*62];\n",
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "        command[pos++] = (stream_endpoint->sep.seid << 2) | (stream_endpoint->sep.in_use<<1);\n",
+        "        if ((pos + 2) > (int) sizeof(command)) break;\n\
+         \x20       command[pos++] = (stream_endpoint->sep.seid << 2) | (stream_endpoint->sep.in_use<<1);\n",
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
 }
 
 /// src/classic/avdtp_initiator.c taking only the response to the command it
@@ -370,6 +727,93 @@ fn patched_avrcp_target(btstack: &Path) -> PathBuf {
     path
 }
 
+/// src/classic/hfp_ag.c holding a command that arrives before the answer to
+/// the previous one went out, written to OUT_DIR.
+///
+/// BTstack 1.8.3 answers such a command with ERROR ("Received a command while
+/// ok pending"). A WH-1000XM4 sends its battery level (AT+IPHONEACCEV) right
+/// after AT+XAPL, before our +XAPL and OK, and does not send it again: after
+/// about every other connection BlueCaster showed no battery. The bytes from
+/// the start of such a command line on are kept and parsed once OK or ERROR
+/// for the previous command has been sent. A line that started before (or
+/// more than the buffer holds) gets the ERROR as before.
+fn patched_hfp_ag(btstack: &Path) -> PathBuf {
+    const FILE: &str = "hfp_ag.c";
+    // LF patterns: a checkout with core.autocrlf (CI) has CRLF
+    let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
+    replace_once(
+        &mut source,
+        FILE,
+        "static void hfp_ag_run_for_context(hfp_connection_t *hfp_connection){\n",
+        r#"/* BlueCaster: patched by btstack-sys build.rs (patched_hfp_ag) */
+static void hfp_ag_handle_rfcomm_data(hfp_connection_t * hfp_connection, uint8_t *packet, uint16_t size);
+#define BLUECASTER_HELD_MAX 256
+static uint16_t bluecaster_held_cid;
+static uint16_t bluecaster_held_len;
+static uint8_t bluecaster_held[BLUECASTER_HELD_MAX];
+static bool bluecaster_holding(const hfp_connection_t * hfp_connection){
+    return (bluecaster_held_len > 0) && (bluecaster_held_cid == hfp_connection->rfcomm_cid);
+}
+/* Keeps received bytes for later; false if they don't fit */
+static bool bluecaster_hold(hfp_connection_t * hfp_connection, const uint8_t * data, uint16_t len){
+    if ((bluecaster_held_len > 0) && (bluecaster_held_cid != hfp_connection->rfcomm_cid)){
+        if (get_hfp_connection_context_for_rfcomm_cid(bluecaster_held_cid) != NULL) return false;
+        /* their connection is gone */
+        bluecaster_held_len = 0;
+    }
+    if (len > (BLUECASTER_HELD_MAX - bluecaster_held_len)) return false;
+    bluecaster_held_cid = hfp_connection->rfcomm_cid;
+    memcpy(&bluecaster_held[bluecaster_held_len], data, len);
+    bluecaster_held_len += len;
+    return true;
+}
+/* Parses the kept bytes once no OK or ERROR is waiting to be sent */
+static void bluecaster_release(hfp_connection_t * hfp_connection){
+    if (!bluecaster_holding(hfp_connection)) return;
+    if ((hfp_connection->ok_pending > 0) || (hfp_connection->send_error > 0)) return;
+    uint8_t data[BLUECASTER_HELD_MAX];
+    uint16_t len = bluecaster_held_len;
+    memcpy(data, bluecaster_held, len);
+    bluecaster_held_len = 0;
+    log_info("HFP AG: parsing %u bytes held while a response was pending", len);
+    hfp_ag_handle_rfcomm_data(hfp_connection, data, len);
+}
+
+static void hfp_ag_run_for_context(hfp_connection_t *hfp_connection){
+"#,
+    );
+    // Kept bytes first, before anything is sent: their answer follows the
+    // pending one
+    replace_once(
+        &mut source,
+        FILE,
+        "\tif (hfp_connection->rfcomm_cid == 0) return;\n",
+        "\tif (hfp_connection->rfcomm_cid == 0) return;\n\n    bluecaster_release(hfp_connection);\n",
+    );
+    // Before parsing a byte: hold it, and the rest of the packet, if bytes
+    // are held already (order), or if it starts a command line while a
+    // response is pending
+    replace_once(
+        &mut source,
+        FILE,
+        "        hfp_parse(hfp_connection, packet[pos], 0);\n",
+        r#"        if (bluecaster_holding(hfp_connection) ||
+            (((hfp_connection->ok_pending > 0) || (hfp_connection->send_error > 0)) &&
+             (hfp_connection->parser_state == HFP_PARSER_CMD_HEADER) && (hfp_connection->line_size == 0) &&
+             !hfp_parser_is_end_of_line(packet[pos]))){
+            if (bluecaster_hold(hfp_connection, &packet[pos], size - pos)){
+                log_info("HFP AG: holding a command until the pending response is sent");
+                return;
+            }
+        }
+        hfp_parse(hfp_connection, packet[pos], 0);
+"#,
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
 /// src/ble/sm.c with Cross-Transport Key Derivation from BR/EDR (issue #86),
 /// written to OUT_DIR.
 ///
@@ -380,17 +824,24 @@ fn patched_avrcp_target(btstack: &Path) -> PathBuf {
 /// with Secure Connections, BlueCaster as Central asks the device over the
 /// BR/EDR security manager channel (CID 7) for its IRK and identity
 /// address, and both sides derive the LE LTK from the link key. That runs
-/// only while the shim says so (bluecaster_ctkd_enabled: developer mode;
+/// only while the shim says so (bluecaster_ctkd_enabled: always since issue #86;
 /// SM itself runs only with LE Audio on), after a new pairing (BTstack's
 /// own trigger) or on a connection of a device with no keys from it yet
 /// (bluecaster_ctkd_wanted). A device that does not list CID 7 is not
 /// asked; a failure ends SMP on that link only, never the link.
 ///
-/// The other direction (a BR/EDR link key derived from an LE pairing) stays
-/// off, as before: BTstack would derive and store it whether or not the
-/// device distributes one, replacing the device's classic key. LE pairing
-/// keeps its key distribution and AuthReq of today (no LinkKey, no CT2),
-/// and SM never stores a link key.
+/// The other direction, a BR/EDR link key derived from an LE pairing (issue
+/// #86: a dual-mode device paired as LE Audio had no link key): LE pairing
+/// offers LinkKey and CT2 (BTstack's own key distribution and AuthReq with
+/// the flag), but SM derives the key only when the device agreed, i.e. the
+/// Pairing Request and Response both carry LinkKey in the initiator and the
+/// responder key distribution (Core Vol 3 Part H 3.6.1: only then does
+/// either side derive it; unpatched BTstack 1.8.x derives it on every LE
+/// Secure Connections bonding). h6, or h7 when both set CT2 (Part H
+/// 2.4.2.4), from the full LTK before it is masked (ESR09 E6405). SM then
+/// does not store it itself: it hands the outcome to Rust
+/// (bluecaster_rs_ctkd_from_le, see src/ctkd.rs), which keeps the key under
+/// a public identity address only.
 fn patched_sm(btstack: &Path) -> PathBuf {
     const FILE: &str = "sm.c";
     let mut source = std::fs::read_to_string(btstack.join("src/ble/sm.c")).unwrap();
@@ -400,7 +851,10 @@ fn patched_sm(btstack: &Path) -> PathBuf {
          #define ENABLE_CROSS_TRANSPORT_KEY_DERIVATION\n\
          int bluecaster_ctkd_enabled(void);\n\
          int bluecaster_ctkd_wanted(const unsigned char *addr);\n\
-         void bluecaster_ctkd_note(const unsigned char *addr, int what);\n",
+         void bluecaster_ctkd_note(const unsigned char *addr, int what);\n\
+         void bluecaster_ctkd_from_le(int why, int addr_type, const unsigned char *addr, const unsigned char *key,\n\
+                                      int key_type);\n\
+         static int bluecaster_link_key_agreed(void);\n",
     );
     // Why a link is not asked over, so the Services dialog can say (issue
     // #86): 1 not Secure Connections, 2 the device opened it, 3 no CID 7
@@ -444,20 +898,133 @@ fn patched_sm(btstack: &Path) -> PathBuf {
         "} else if (sm_conn->sm_pairing_requested){",
         "} else if (sm_conn->sm_pairing_requested || bluecaster_ctkd_wanted(sm_conn->sm_peer_address)){",
     );
-    // No link key derived from an LE pairing, none offered in it
+    // A link key from an LE pairing only when both sides agreed to it: the
+    // device derives one only then, so only then is ours the same as its
     let from_le = "static bool sm_ctkd_from_le(void) {";
-    replace_once(&mut source, FILE, from_le, &format!("{from_le}\n    if (setup != NULL) return false;"));
-    replace_once(&mut source, FILE, "flags |= SM_KEYDIST_LINK_KEY;", "/* BlueCaster: no LinkKey over LE */");
-    replace_once(&mut source, FILE, "auth_req |= SM_AUTHREQ_CT2;", "/* BlueCaster: no CT2 over LE */");
-    // Nor stored: after a derivation from BR/EDR, BTstack 1.8.1 stores the
-    // link key it read for it (setup->sm_link_key, most significant octet
-    // first for h6 / h7) back as a link key, byte-reversed and under the
-    // device's identity address. With a public identity that replaces the
-    // device's link key with a wrong one (the next connection fails
-    // authentication); with a random one it adds a stray key.
+    replace_once(
+        &mut source,
+        FILE,
+        from_le,
+        &format!(
+            "static int bluecaster_link_key_agreed(void) {{\n\
+             \x20   return (sm_pairing_packet_get_initiator_key_distribution(setup->sm_m_preq)\n\
+             \x20         & sm_pairing_packet_get_responder_key_distribution(setup->sm_m_preq)\n\
+             \x20         & sm_pairing_packet_get_initiator_key_distribution(setup->sm_s_pres)\n\
+             \x20         & sm_pairing_packet_get_responder_key_distribution(setup->sm_s_pres)\n\
+             \x20         & SM_KEYDIST_LINK_KEY) != 0;\n\
+             }}\n\
+             {from_le}\n    if (!bluecaster_link_key_agreed()) return false;"
+        ),
+    );
+    // Stored by Rust, not here (BTstack: under the identity address of any
+    // type, kept back when the stored key is authenticated and the derived
+    // one is not). BTstack 1.8.3 calls this after an LE bonding (both sides
+    // bondable) only; sm_init_setup resets sm_link_key_type for each LE
+    // pairing, so a key read for a derivation from BR/EDR never comes here.
+    // why: 0 derived, 1 no LE Secure Connections, 2 the device did not
+    // agree to LinkKey, 3 not derived otherwise. The key goes over in HCI
+    // order (least significant octet first; SM's h6 / h7 result is most
+    // significant first), as BTstack's own store and link_keys.txt keep it.
     let store = "static void sm_store_classic_bonding_information(sm_connection_t * sm_conn) {";
-    replace_once(&mut source, FILE, store, &format!("{store}\n    if (sm_conn != NULL) return;"));
+    replace_once(
+        &mut source,
+        FILE,
+        store,
+        &format!(
+            "{store}\n\
+             \x20   if (sm_conn != NULL) {{\n\
+             \x20       link_key_t bluecaster_key;\n\
+             \x20       int why = 3;\n\
+             \x20       memset(bluecaster_key, 0, sizeof(bluecaster_key));\n\
+             \x20       if (setup->sm_link_key_type != INVALID_LINK_KEY) {{\n\
+             \x20           why = 0;\n\
+             \x20           reverse_128(setup->sm_link_key, bluecaster_key);\n\
+             \x20       }} else if (!setup->sm_use_secure_connections) {{\n\
+             \x20           why = 1;\n\
+             \x20       }} else if (!bluecaster_link_key_agreed()) {{\n\
+             \x20           why = 2;\n\
+             \x20       }}\n\
+             \x20       bluecaster_ctkd_from_le(why, setup->sm_peer_addr_type, setup->sm_peer_address, bluecaster_key,\n\
+             \x20                               (int) setup->sm_link_key_type);\n\
+             \x20       return;\n\
+             \x20   }}"
+        ),
+    );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join("sm.c");
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// src/ble/le_device_db_tlv.c telling when a new bond takes the place of an
+/// old one, written to OUT_DIR.
+///
+/// With every entry taken, le_device_db_add writes the new bond over the one
+/// with the lowest sequence number (the one stored first; using a bond does
+/// not renew it) and tells nobody: the old device's CCC values then belong
+/// to the new device, and the old device fails to connect ("pairing failed")
+/// without a word in the log. Here the old bond is deleted as
+/// gap_delete_bonding would, with GAP_SUBEVENT_BONDING_DELETED
+/// (bluecaster_le_bond_evicted in shim.c, src/le_bonds.rs). A bond of a
+/// device that is connected stays: its link still refers to the entry.
+fn patched_le_device_db(btstack: &Path) -> PathBuf {
+    const FILE: &str = "le_device_db_tlv.c";
+    // LF patterns: a checkout with core.autocrlf (CI) has CRLF
+    let mut source = std::fs::read_to_string(btstack.join("src/ble").join(FILE)).unwrap().replace("\r\n", "\n");
+    source.insert_str(
+        0,
+        "/* BlueCaster: patched by btstack-sys build.rs (patched_le_device_db) */\n\
+         int bluecaster_le_bond_in_use(int index);\n\
+         void bluecaster_le_bond_evicted(int index, int addr_type, const unsigned char *addr);\n",
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "if ((index_for_lowest_seq_nr == -1) || (entry.seq_nr < lowest_seq_nr)){",
+        "if (((index_for_lowest_seq_nr == -1) || (entry.seq_nr < lowest_seq_nr)) && !bluecaster_le_bond_in_use(i)){",
+    );
+    replace_once(
+        &mut source,
+        FILE,
+        "        index_to_use = index_for_lowest_seq_nr;
+    } else {
+        // should not happen
+",
+        "        index_to_use = index_for_lowest_seq_nr;
+        le_device_db_entry_t evicted;
+        le_device_db_tlv_fetch(index_for_lowest_seq_nr, &evicted);
+        le_device_db_remove(index_for_lowest_seq_nr);
+        new_entry = true;
+        bluecaster_le_bond_evicted(index_for_lowest_seq_nr, evicted.addr_type, evicted.addr);
+    } else {
+        log_error(\"LE bond not stored: every bond belongs to a connected device\");
+",
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// src/ble/att_server.c with room for more than 256 CCC values (its TLV tag
+/// has one byte for the slot), written to OUT_DIR. The first 256 keep their
+/// tags (bluecaster_ccc_tag in shim.c).
+fn patched_att_server(btstack: &Path) -> PathBuf {
+    const FILE: &str = "att_server.c";
+    let mut source = std::fs::read_to_string(btstack.join("src/ble").join(FILE)).unwrap().replace("\r\n", "\n");
+    replace_once(
+        &mut source,
+        FILE,
+        "static uint32_t att_server_persistent_ccc_tag_for_index(uint8_t index){
+    return (((uint8_t)'B') << 24u) | (((uint8_t)'T') << 16u) | (((uint8_t)'C') << 8u) | index;
+}
+",
+        "/* BlueCaster: patched by btstack-sys build.rs (patched_att_server) */
+uint32_t bluecaster_ccc_tag(uint32_t slot);
+static uint32_t att_server_persistent_ccc_tag_for_index(uint32_t index){
+    return bluecaster_ccc_tag(index);
+}
+",
+    );
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();
     path
 }

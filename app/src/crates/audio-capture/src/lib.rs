@@ -17,6 +17,7 @@ mod format;
 mod gaps;
 mod loopback;
 mod mixer;
+mod remote;
 mod silence;
 mod tone;
 
@@ -28,16 +29,24 @@ pub use apps::{
     APP_CAPTURE_MIN_BUILD, AudioApp, app_capture_supported, audio_apps, find_process, process_exited, windows_build,
 };
 pub use devices::{
-    DeviceInfo, EndpointVolume, MixFormat, default_render_device, mic_capture_active, mic_recorders, mix_format,
-    mix_rate, render_devices, set_default_render_device,
+    DeviceInfo, EndpointVolume, MixFormat, capture_devices, default_capture_device, default_render_device,
+    mic_capture_active, mic_recorders, mix_format, mix_rate, paired_capture_device, render_devices,
+    set_default_capture_device, set_default_render_device,
 };
 pub use format::{DEFAULT_RATE, Format, SampleFormat};
 pub use mixer::{MixerApp, SYSTEM_SOUNDS, mixer_apps, set_mixer_app};
+pub use remote::{
+    AgentChannel, CAPTURE_RING_BYTES, CaptureAgent, CaptureWireError, CaptureWorker, Link, capture_agent_in_use,
+    use_capture_agent, valid_channel,
+};
+pub use test_signal as signal;
 pub use tone::RIGHT_HZ as TEST_TONE_RIGHT_HZ;
 pub use tone::{AMPLITUDE as TEST_TONE_AMPLITUDE, LEFT_HZ as TEST_TONE_LEFT_HZ};
+pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
+pub use win_sys::audio_policy::EndpointRole;
 
 /// Where the audio comes from (v1 CaptureMode, plus the test tone)
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Source {
     /// Loopback of the default render device (Console role), as it is when
     /// the capture is opened. A later change of the default device is not
@@ -49,12 +58,18 @@ pub enum Source {
     /// build >= [`APP_CAPTURE_MIN_BUILD`]). Float stereo at the requested
     /// rate (48 kHz by default), converted by Windows.
     Application { process_id: u32 },
+    /// This capture endpoint (a microphone, line in or a cable's recording
+    /// side), recorded as it is: Windows' recording level is in the audio
+    CaptureDevice { id: String },
     /// 1 kHz left / 1.5 kHz right, amplitude 0.5, f32 stereo, 10 ms blocks,
     /// paced in real time (48 kHz unless a rate is given)
     TestTone,
+    /// A test signal ([`signal::Signal`] in its text form) in place of the
+    /// tone, delivered the same way
+    Signal { text: String },
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CaptureOptions {
     /// Capture at this rate instead of the device's mix rate (WASAPI
     /// resamples); for Application capture and the test tone, their rate.
@@ -64,6 +79,11 @@ pub struct CaptureOptions {
     /// nothing, so the stream keeps flowing. Without it a silent device
     /// delivers nothing at all.
     pub fill_silence: bool,
+    /// A recording device as it is: a raw stream, past Windows' processing
+    /// (noise suppression, levelling), where the device allows it. For
+    /// measurements.
+    #[serde(default)]
+    pub raw: bool,
 }
 
 /// Receives the audio. Called on the capture thread, which runs at MMCSS
@@ -99,6 +119,9 @@ pub enum EndReason {
     Error(u32),
     /// The sink panicked
     Panicked,
+    /// The session agent that ran the source was lost (see
+    /// [`use_capture_agent`]); opening the source again uses the next one
+    AgentLost,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -125,15 +148,34 @@ pub enum CaptureError {
     Thread(String),
     #[error("the capture thread stopped unexpectedly")]
     ThreadGone,
+    /// A test signal whose text does not parse
+    #[error("test signal: {0}")]
+    Signal(String),
+    /// The capture agent failed (it did not start, answer or stay)
+    #[error("capture agent: {0}")]
+    Agent(String),
+    /// An error the capture agent's source reported, as its text
+    #[error("{message}")]
+    Remote { hresult: Option<u32>, message: String },
 }
+
+const AUDCLNT_E_DEVICE_IN_USE: u32 = 0x8889_000A;
 
 impl CaptureError {
     /// The Windows error code behind this error, if there is one
     pub fn hresult(&self) -> Option<u32> {
         match self {
             CaptureError::Activation { hresult, .. } | CaptureError::Windows { hresult, .. } => Some(*hresult),
+            CaptureError::Remote { hresult, .. } => *hresult,
             _ => None,
         }
+    }
+
+    /// Another app plays to the device in exclusive mode
+    /// (AUDCLNT_E_DEVICE_IN_USE). That audio bypasses Windows' mixer, so no
+    /// loopback capture can record it.
+    pub fn in_exclusive_use(&self) -> bool {
+        self.hresult() == Some(AUDCLNT_E_DEVICE_IN_USE)
     }
 
     pub(crate) fn windows(context: &'static str, code: i32, message: String) -> CaptureError {
@@ -212,41 +254,80 @@ pub(crate) fn register_mmcss() -> Option<win_sys::mmcss::MmcssGuard> {
 
 enum Backend {
     Loopback(loopback::Opened),
-    Tone,
+    /// The test tone, or a test signal in its place
+    Tone(Option<signal::Signal>),
+    /// Opened in the session agent (another process)
+    Remote(Box<dyn AgentChannel>),
 }
 
 /// An opened source, not started yet: the format is known, nothing is
 /// delivered. Dropping it closes the source.
 pub struct Capture {
     format: Format,
+    channel_mask: u32,
     backend: Option<Backend>,
 }
 
 impl Capture {
+    /// Opens `source`: in the session agent once one is installed
+    /// ([`use_capture_agent`]), else in this process
     pub fn open(source: &Source, options: &CaptureOptions) -> Result<Capture, CaptureError> {
-        let (format, backend) = match source {
+        if let Some(agent) = remote::agent() {
+            let (format, channel_mask, channel) = agent.open(source, options)?;
+            return Ok(Capture { format, channel_mask, backend: Some(Backend::Remote(channel)) });
+        }
+        Capture::open_local(source, options)
+    }
+
+    /// Opens `source` in this process, whether or not an agent is installed
+    pub fn open_local(source: &Source, options: &CaptureOptions) -> Result<Capture, CaptureError> {
+        let (format, channel_mask, backend) = match source {
             Source::SystemLoopback => {
                 let o = loopback::Opened::open(loopback::Target::Device(None), options)?;
-                (o.format, Backend::Loopback(o))
+                (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::RenderDevice { id } => {
                 if id.is_empty() {
                     return Err(CaptureError::DeviceNotFound(String::new()));
                 }
                 let o = loopback::Opened::open(loopback::Target::Device(Some(id.clone())), options)?;
-                (o.format, Backend::Loopback(o))
+                (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::Application { process_id } => {
                 let o = loopback::Opened::open(loopback::Target::Process(*process_id), options)?;
-                (o.format, Backend::Loopback(o))
+                (o.format, o.channel_mask, Backend::Loopback(o))
+            }
+            Source::CaptureDevice { id } => {
+                if id.is_empty() {
+                    return Err(CaptureError::DeviceNotFound(String::new()));
+                }
+                let o = loopback::Opened::open(loopback::Target::Input(id.clone()), options)?;
+                (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::TestTone => {
                 let rate = options.preferred_rate.filter(|&r| r >= 100).unwrap_or(DEFAULT_RATE);
                 tracing::debug!("audio source: test tone, requested {:?}, using {rate} Hz", options.preferred_rate);
-                (tone::format(rate), Backend::Tone)
+                let mask = if tone::quad() { tone::QUAD_MASK } else { loopback::STEREO_MASK };
+                (tone::format(rate), mask, Backend::Tone(None))
+            }
+            Source::Signal { text } => {
+                let s = signal::Signal::parse(text).map_err(CaptureError::Signal)?;
+                let rate = options.preferred_rate.filter(|&r| r >= 1000).unwrap_or(DEFAULT_RATE);
+                tracing::debug!(
+                    "audio source: test signal {s}, requested {:?}, using {rate} Hz",
+                    options.preferred_rate
+                );
+                let fmt = Format { sample_rate: rate, channels: 2, sample_format: SampleFormat::F32 };
+                (fmt, loopback::STEREO_MASK, Backend::Tone(Some(s)))
             }
         };
-        Ok(Capture { format, backend: Some(backend) })
+        Ok(Capture { format, channel_mask, backend: Some(backend) })
+    }
+
+    /// A source the session agent opened ([`CaptureAgent::open`]), not
+    /// started yet. `channel_mask`: as [`Capture::channel_mask`].
+    pub fn from_agent(format: Format, channel_mask: u32, channel: Box<dyn AgentChannel>) -> Capture {
+        Capture { format, channel_mask, backend: Some(Backend::Remote(channel)) }
     }
 
     /// The format the source will deliver
@@ -254,27 +335,37 @@ impl Capture {
         self.format
     }
 
+    /// The speakers of the delivered channels, in their interleaved order
+    /// (WAVEFORMATEXTENSIBLE dwChannelMask bits; 0 = not stated)
+    pub fn channel_mask(&self) -> u32 {
+        self.channel_mask
+    }
+
     /// Start delivering to `sink` on the capture thread
     pub fn start(mut self, sink: Box<dyn Sink>) -> Result<Running, CaptureError> {
         let format = self.format;
         let (thread, shared) = match self.backend.take().expect("backend present until start") {
             Backend::Loopback(o) => o.start(sink)?,
-            Backend::Tone => {
+            Backend::Remote(channel) => return remote::start(channel, format, sink),
+            Backend::Tone(signal) => {
                 let shared = Arc::new(Shared::default());
                 let thread_shared = shared.clone();
                 let rate = format.sample_rate;
+                match &signal {
+                    Some(s) => tracing::info!("audio source: test signal {s} at {rate} Hz"),
+                    None => tracing::info!("audio source: test tone at {rate} Hz"),
+                }
                 let thread = thread::Builder::new()
                     .name("test-tone".into())
                     .spawn(move || {
                         let _guard = PanicGuard(thread_shared.clone());
-                        tone::run(rate, sink, thread_shared)
+                        tone::run(rate, signal, sink, thread_shared)
                     })
                     .map_err(|e| CaptureError::Thread(e.to_string()))?;
-                tracing::info!("audio source: test tone at {rate} Hz");
                 (thread, shared)
             }
         };
-        Ok(Running { format, shared, thread: Some(thread) })
+        Ok(Running { format, shared, thread: Some(thread), remote: None })
     }
 }
 
@@ -299,6 +390,8 @@ pub struct Running {
     format: Format,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
+    /// The agent's channel, closed after the pump thread is joined
+    remote: Option<Box<dyn AgentChannel>>,
 }
 
 impl Running {
@@ -370,6 +463,8 @@ impl Drop for Running {
                 self.shared.end_reason.get()
             );
         }
+        // Then the agent's channel (its capture stops there)
+        drop(self.remote.take());
     }
 }
 
@@ -406,7 +501,7 @@ mod tests {
 
     #[test]
     fn test_tone_runs_in_real_time() {
-        let opts = CaptureOptions { preferred_rate: Some(44_100), fill_silence: false };
+        let opts = CaptureOptions { preferred_rate: Some(44_100), fill_silence: false, raw: false };
         let cap = Capture::open(&Source::TestTone, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));
@@ -458,6 +553,19 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_device_needs_a_recording_id() {
+        let open = |id: &str| Capture::open(&Source::CaptureDevice { id: id.into() }, &CaptureOptions::default());
+        assert!(matches!(open("").unwrap_err(), CaptureError::DeviceNotFound(_)));
+        let err = open("{0.0.1.00000000}.{00000000-0000-0000-0000-000000000000}").unwrap_err();
+        assert!(matches!(err, CaptureError::DeviceNotFound(_)), "{err}");
+        // An output device is not recorded from
+        if let Some(output) = default_render_device() {
+            let err = open(&output).unwrap_err();
+            assert!(matches!(err, CaptureError::DeviceNotFound(_)), "{err}");
+        }
+    }
+
+    #[test]
     fn missing_process_is_reported() {
         // PIDs are multiples of 4; this one is never in use
         let err = Capture::open(&Source::Application { process_id: 3 }, &CaptureOptions::default()).unwrap_err();
@@ -471,14 +579,21 @@ mod tests {
         }
         // A process without audio: the capture delivers only silence fill,
         // and ends once the process is gone
-        let mut child = std::process::Command::new("cmd").args(["/C", "ping -n 2 127.0.0.1 >NUL"]).spawn().unwrap();
-        let opts = CaptureOptions { preferred_rate: Some(44_100), fill_silence: true };
+        // CREATE_NO_WINDOW: no terminal window pops up on the desktop
+        let mut child = std::os::windows::process::CommandExt::creation_flags(
+            std::process::Command::new("cmd").args(["/C", "ping -n 2 127.0.0.1 >NUL"]),
+            0x0800_0000,
+        )
+        .spawn()
+        .unwrap();
+        let opts = CaptureOptions { preferred_rate: Some(44_100), fill_silence: true, raw: false };
         let cap = Capture::open(&Source::Application { process_id: child.id() }, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));
         let running = cap.start(Box::new(TestSink(counts.clone()))).unwrap();
         child.wait().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        // Windows reports the exit late on a busy machine
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
         while !running.ended() && std::time::Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
         }

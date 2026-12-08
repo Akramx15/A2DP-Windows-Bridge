@@ -44,6 +44,16 @@ pub struct DevOverrides {
     /// Audio waits unencoded while the send queue is backed up, so it goes
     /// out at the bit rate ABR has lowered to meanwhile (issue #279)
     pub encode_at_send: bool,
+    /// A link slow after a voice link keeps the full bit rate (the encoder
+    /// is not lowered; bt_host::esco_watch, issue #86)
+    pub keep_bitrate_on_slow_link: bool,
+    /// Headset mode's Auto looks for recording apps on the session's tick
+    /// (200 ms), as before its watcher thread (50 ms, woken at once)
+    pub auto_mic_tick_poll: bool,
+    /// ABR past Android's policy (#600): LHDC V5 climbs above 400 kbps, up
+    /// to the sink's and the MTU's maximum; LDAC climbs one quality step
+    /// per second of a drained queue instead of libldac's 2 to 6 s
+    pub abr_extended: bool,
 }
 
 /// Range of [`DevOverrides::queue_max_wait_ms`] (ms)
@@ -69,6 +79,9 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     ignore_sink_max: false,
     queue_max_wait_ms: 0,
     encode_at_send: false,
+    keep_bitrate_on_slow_link: false,
+    auto_mic_tick_poll: false,
+    abr_extended: false,
 });
 
 /// The overrides in force

@@ -11,9 +11,16 @@
 
 #![forbid(unsafe_code)]
 
+pub mod asha;
+pub mod channels;
 pub mod convert;
+pub mod crossfeed;
+pub mod eq;
+pub mod gain;
 pub mod le;
 pub mod le_rx;
+pub mod measure;
+pub mod mix;
 pub mod packetizer;
 pub mod resample;
 pub mod spatial;
@@ -94,6 +101,22 @@ pub struct PipelineConfig {
     /// True while the audio is to be sent as silence (the headphones'
     /// volume is 0, [`bt_host::BtHost::volume_is_zero`]); None: never
     pub mute: Option<Box<dyn Fn() -> bool + Send>>,
+    /// The playback EQ, applied before encoding while it is on; None: none
+    pub media_eq: Option<eq::EqHandle>,
+    /// Crossfeed, before the EQ, while it is on and the stream is stereo;
+    /// None: none
+    pub crossfeed: Option<crossfeed::CrossfeedHandle>,
+    /// Left and right swapped (the profile's "Swap L/R"), last before
+    /// encoding, while the stream is stereo; None: as they are
+    pub swap: Option<channels::ChannelsHandle>,
+    /// The matrix mixer (Developer > TWS) instead of keeping the front
+    /// left and right, with two outputs: the matrix first, then the
+    /// crossfeed and the EQ, then its stereo width, delays and polarity;
+    /// None: the fronts as they are
+    pub mix: Option<mix::MixHandle>,
+    /// The speakers of the input channels (dwChannelMask; 0 = the usual
+    /// ones of the channel count), for the mixer
+    pub channel_mask: u32,
 }
 
 /// The capture thread's end: copies captured audio into the ring
@@ -311,6 +334,9 @@ fn abr_per_packet(kind: CodecKind) -> bool {
 }
 
 const ABR_INTERVAL: Duration = Duration::from_millis(100);
+/// How often an encoder that times its packets by the link's clock is given
+/// the last reading of it (bt-host reads it with the link's other details)
+const LINK_CLOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 /// What an ABR encoder runs at now, for [`LinkStats::live_codec`]
 fn live_codec(encoder: &dyn Encoder) -> LiveCodec {
@@ -414,11 +440,28 @@ fn encode_thread(
     mut sink: MediaSink,
     control: &Control,
 ) -> MediaSink {
-    let PipelineConfig { mut encoder, input, channels, mtu, abr, spatial, resample, hold, mute, .. } = config;
+    let PipelineConfig {
+        mut encoder,
+        input,
+        channels,
+        mtu,
+        abr,
+        spatial,
+        resample,
+        hold,
+        mute,
+        media_eq,
+        crossfeed,
+        swap,
+        mix,
+        channel_mask,
+        ..
+    } = config;
     let _priority = thread_priority();
     let kind = encoder.kind();
     let fmt = encoder.pcm_format();
     let out_ch = channels.clamp(1, 2) as usize;
+    let swap = swap.filter(|_| out_ch == 2);
     let in_ch = input.channels as usize;
     let frame_bytes = input.frame_bytes();
     let per_encode = encoder.pcm_frames_per_encode();
@@ -426,17 +469,43 @@ fn encode_thread(
     // ~10 ms rounds, at least 128 frames (v1)
     let round_frames = (input.sample_rate as usize / 100).max(128);
     // The 96 kHz transport: resample around the engine (see below)
-    let resample_engine = resample.is_some() && spatial.is_some() && input.sample_rate == CAPTURE_RATE;
+    let resample_engine = resample.is_some_and(|cfg| cfg.capture_rate == CAPTURE_RATE)
+        && spatial.is_some()
+        && input.sample_rate == CAPTURE_RATE;
+    let max_spatial_frames =
+        (2 * spatial::ENGINE_FRAMES).max(round_frames.div_ceil(spatial::ENGINE_FRAMES) * spatial::ENGINE_FRAMES);
 
     // Preallocated: one round read and converted, plus the rest of the last
     let mut read_buf = vec![0u8; round_frames * frame_bytes];
     // A round the resampler feeds a 1024-frame engine block back through can
     // be twice that many frames, on top of the leftover of the last round
-    let batch = if resample_engine { 2 * spatial::ENGINE_FRAMES } else { round_frames };
+    let batch = if resample_engine {
+        2 * spatial::ENGINE_FRAMES
+    } else if spatial.is_some() {
+        round_frames.div_ceil(spatial::ENGINE_FRAMES) * spatial::ENGINE_FRAMES
+    } else {
+        round_frames
+    };
     let cap = (batch + per_encode) * out_ch;
     let mut pcm16: Vec<i16> = if fmt == PcmFormat::I16 { Vec::with_capacity(cap) } else { Vec::new() };
     let mut pcm32: Vec<i32> = if fmt == PcmFormat::I32 { Vec::with_capacity(cap) } else { Vec::new() };
     let mut encoded = vec![0u8; encoder.max_output_bytes().max(4096)];
+    // The playback EQ, and one round of audio as float for it
+    let mut eq = media_eq.map(|h| eq::EqProcessor::new(h, input.sample_rate, out_ch));
+    // Crossfeed, for stereo only
+    let mut xf = crossfeed.filter(|_| out_ch == 2).map(|h| crossfeed::CrossfeedProcessor::new(h, input.sample_rate));
+    // The matrix mixer, with two outputs
+    let mut mixer = mix.map(|h| {
+        tracing::info!("encode thread: matrix mixer: {in_ch} ch (mask 0x{channel_mask:x}), 2 outputs");
+        mix::Mixer::new(h, in_ch, channel_mask, mix::Outputs::Front, input.sample_rate)
+    });
+    let mut eq_buf = if eq.is_some() || xf.is_some() || mixer.is_some() {
+        vec![0f32; max_spatial_frames * out_ch]
+    } else {
+        Vec::new()
+    };
+    let mut eq_was_on = false;
+    let mut xf_was_on = false;
     let mut packetizer = Packetizer::new(kind, mtu, input.sample_rate);
     let mut timestamp: u32 = 0;
     let mut abr_last = Instant::now();
@@ -454,6 +523,12 @@ fn encode_thread(
     let mut rate = PacketRate::default();
     // Encode at send time: holding audio back now (for the log)
     let mut holding = false;
+    // The bit rate lowered for a slow link (LinkStats::slow_link)
+    let mut reduced = false;
+    // The encoder times its packets by the link's clock (aptX Adaptive
+    // source-timed): it gets each reading
+    let link_clock = encoder.wants_link_clock();
+    let mut link_clock_checked = Instant::now();
     tracing::debug!(
         "encode thread: {kind}, {:?} {} ch -> {fmt:?} {out_ch} ch at {} Hz, {per_encode} frames per encode, \
          {per_codec_frame} per codec frame (rtp timestamp step), rounds of {round_frames} frames, output buffer {} \
@@ -506,11 +581,13 @@ fn encode_thread(
     let mut engine_in: Vec<f32> = Vec::new();
     let mut engine_out: Vec<f32> = Vec::new();
     let mut up_out: Vec<f32> = Vec::new();
+    let mut spatial_bytes: Vec<u8> = Vec::new();
     if resampler.is_some() {
         captured = Vec::with_capacity(round_frames * 2);
         engine_in = Vec::with_capacity(round_frames);
         engine_out = Vec::with_capacity(spatial::ENGINE_FRAMES * 2);
         up_out = Vec::with_capacity(spatial::ENGINE_FRAMES * 4);
+        spatial_bytes = Vec::with_capacity(spatial::ENGINE_FRAMES * 16);
     }
 
     while !control.stop.load(Ordering::Acquire) {
@@ -557,21 +634,33 @@ fn encode_thread(
                     engine_in.clear();
                     engine_out.clear();
                     up_out.clear();
+                    spatial_bytes.clear();
                 }
             }
         }
         // The warmed stage takes over here, with no silent gap
-        if let Ok(Some(engine)) = stage_rx.try_recv() {
+        let mut warmed = None;
+        while let Ok(msg) = stage_rx.try_recv() {
+            if let Some(engine) = msg {
+                warmed = Some(engine);
+            }
+        }
+        if let Some(engine) = warmed
+            && spatial_cfg.is_some()
+        {
             tracing::info!("spatial engine: the warmed stage takes over");
             spatial_stage = Some(engine);
             resampler = match resample_cfg {
-                Some(_) if input.sample_rate == CAPTURE_RATE => Some((Downsample2::new(), Upsample2::new())),
+                Some(cfg) if cfg.capture_rate == CAPTURE_RATE && input.sample_rate == CAPTURE_RATE => {
+                    Some((Downsample2::new(), Upsample2::new()))
+                }
                 _ => None,
             };
             captured.clear();
             engine_in.clear();
             engine_out.clear();
             up_out.clear();
+            spatial_bytes.clear();
         }
         if control.reset.swap(false, Ordering::AcqRel) {
             tracing::debug!(
@@ -585,8 +674,9 @@ fn encode_thread(
             }
             pcm16.clear();
             pcm32.clear();
-            timestamp = 0;
-            packetizer.reset();
+            if let Some(m) = mixer.as_mut() {
+                m.reset();
+            }
             if let Some(s) = spatial_stage.as_mut() {
                 s.reset();
             }
@@ -598,6 +688,9 @@ fn encode_thread(
             engine_in.clear();
             engine_out.clear();
             up_out.clear();
+            spatial_bytes.clear();
+            timestamp = 0;
+            packetizer.reset();
             rate.reset();
             sink.stats().held_ms.store(0, Ordering::Relaxed);
             if abr {
@@ -607,6 +700,33 @@ fn encode_thread(
             abr_last = Instant::now();
         }
         control.report_overflows("encode thread", &mut overflow_report);
+        if link_clock && link_clock_checked.elapsed() >= LINK_CLOCK_INTERVAL {
+            link_clock_checked = Instant::now();
+            if let Some(reading) = sink.stats().piconet_clock() {
+                encoder.link_clock(reading);
+            }
+        }
+        let slow = sink.stats().slow_link.load(Ordering::Acquire);
+        if slow != reduced {
+            reduced = slow;
+            let done = encoder.reduce(slow);
+            // The new bit rate shows from the next packet (LiveCodec)
+            tracing::info!(
+                "encode thread: {} the bit rate for a slow link{}",
+                if slow { "lowering" } else { "restoring" },
+                if done { "" } else { ": not supported by this codec" }
+            );
+            if done {
+                if slow || abr {
+                    let now = live_codec(encoder.as_ref());
+                    live = Some(now);
+                    sink.stats().set_live_codec(Some(now));
+                } else {
+                    live = None;
+                    sink.stats().set_live_codec(None);
+                }
+            }
+        }
         if window.since.elapsed() >= SUMMARY_INTERVAL {
             window.report(encoder.as_ref(), &sink, encode_errors, timestamp);
         }
@@ -659,14 +779,6 @@ fn encode_thread(
             std::thread::park_timeout(Duration::from_millis(10));
             continue;
         }
-        if sink.is_streaming() {
-            let now = Instant::now();
-            if let Some(last) = last_round.replace(now) {
-                sink.stats().timing.encode_gap_us.record_duration(now - last);
-            }
-        } else {
-            last_round = None;
-        }
         let mut frames = available.min(round_frames);
         if resampler.is_some() {
             // The stage is 2:1 both ways: only whole pairs keep the frame
@@ -676,6 +788,14 @@ fn encode_thread(
                 std::thread::park_timeout(Duration::from_millis(10));
                 continue;
             }
+        }
+        if sink.is_streaming() {
+            let now = Instant::now();
+            if let Some(last) = last_round.replace(now) {
+                sink.stats().timing.encode_gap_us.record_duration(now - last);
+            }
+        } else {
+            last_round = None;
         }
         let bytes = frames * frame_bytes;
         if let Ok(chunk) = ring.read_chunk(bytes) {
@@ -693,7 +813,29 @@ fn encode_thread(
             // Zero is silence in every input sample format
             read_buf[..bytes].fill(0);
         }
+        // Developer > Measurements: the source's channel options, the spectrum
+        measure::process(&mut read_buf[..bytes], input.sample, in_ch, input.sample_rate);
         let raw = &read_buf[..bytes];
+        let eq_on = eq.as_mut().is_some_and(eq::EqProcessor::active);
+        if eq_on != eq_was_on {
+            eq_was_on = eq_on;
+            tracing::debug!("encode thread: EQ {}", if eq_on { "on" } else { "off" });
+        }
+        let xf_on = xf.as_mut().is_some_and(crossfeed::CrossfeedProcessor::active);
+        if xf_on != xf_was_on {
+            xf_was_on = xf_on;
+            tracing::debug!("encode thread: crossfeed {}", if xf_on { "on" } else { "off" });
+        }
+        let eq_now = if eq_on { eq.as_mut() } else { None };
+        let xf_now = if xf_on { xf.as_mut() } else { None };
+        // A mixer that changes nothing of a stereo stream is left out: the
+        // samples are then converted as without it, whatever their format
+        let mixer_now = mixer.as_mut().and_then(|m| {
+            m.refresh();
+            (!(out_ch == 2 && m.transparent())).then_some(m)
+        });
+        let stages = Stages { mixer: mixer_now, xf: xf_now, eq: eq_now };
+        let (from16, from32) = (pcm16.len(), pcm32.len());
         if let Some((down, up)) = resampler.as_mut() {
             // The capture goes to the engine at 48 kHz and the engine's output
             // comes back at the capture rate for the encoder, unmodified
@@ -704,35 +846,47 @@ fn encode_thread(
             engine_in.clear();
             down.process(&captured, &mut engine_in);
             engine_out.clear();
-            let processed = spatial_stage.as_mut().is_some_and(|s| s.process_f32(&engine_in, &mut engine_out));
-            match fmt {
-                PcmFormat::I16 if processed => {
-                    up_out.clear();
-                    up.process(&engine_out, &mut up_out);
-                    convert::append_i16_f32(&up_out, 2, out_ch, &mut pcm16);
+            if spatial_stage.as_mut().is_some_and(|s| s.process_f32(&engine_in, &mut engine_out)) {
+                up_out.clear();
+                up.process(&engine_out, &mut up_out);
+                spatial_bytes.clear();
+                for &s in &up_out {
+                    spatial_bytes.extend_from_slice(&s.to_le_bytes());
                 }
-                PcmFormat::I16 => convert::append_i16_f32(&captured, 2, out_ch, &mut pcm16),
-                PcmFormat::I32 if processed => {
-                    up_out.clear();
-                    up.process(&engine_out, &mut up_out);
-                    convert::append_i32_f32(&up_out, 2, out_ch, &mut pcm32);
+                if !spatial_bytes.is_empty() {
+                    convert_round(
+                        &spatial_bytes,
+                        SampleType::F32,
+                        2,
+                        out_ch,
+                        fmt,
+                        stages,
+                        &mut eq_buf,
+                        &mut pcm16,
+                        &mut pcm32,
+                    );
                 }
-                PcmFormat::I32 => convert::append_i32_f32(&captured, 2, out_ch, &mut pcm32),
+            } else {
+                convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
             }
         } else {
             // The spatial engine, when it runs, returns processed stereo
             // float32 (a constant one-block delay behind the capture).
             let staged = spatial_stage.as_mut().and_then(|s| s.process(raw, input.sample, in_ch));
-            match fmt {
-                PcmFormat::I16 => match &staged {
-                    Some(s) => convert::append_i16(s, SampleType::F32, 2, out_ch, &mut pcm16),
-                    None => convert::append_i16(raw, input.sample, in_ch, out_ch, &mut pcm16),
-                },
-                PcmFormat::I32 => match &staged {
-                    Some(s) => convert::append_i32(s, SampleType::F32, 2, out_ch, &mut pcm32),
-                    None => convert::append_i32(raw, input.sample, in_ch, out_ch, &mut pcm32),
-                },
+            match &staged {
+                Some(s) if s.is_empty() => {}
+                Some(s) => {
+                    convert_round(s, SampleType::F32, 2, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32)
+                }
+                None => {
+                    convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32)
+                }
             }
+        }
+        // Left and right swapped: the frames this round appended
+        if swap.as_ref().is_some_and(|h| h.get().swap) {
+            pcm16[from16..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
+            pcm32[from32..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
         }
 
         let queue_before = sink.depth() + held_packets;
@@ -796,12 +950,92 @@ fn encode_thread(
             let depth = sink.depth() + held;
             abr_round(encoder.as_mut(), &sink, abr_per_packet(kind), queue_before, depth, sent, &mut abr_last);
             publish_live(encoder.as_ref(), &sink, &mut live);
+        } else if reduced {
+            // LDAC reports the lowered bit rate only after a frame at it
+            publish_live(encoder.as_ref(), &sink, &mut live);
         }
     }
     sink.stats().held_ms.store(0, Ordering::Relaxed);
     tracing::debug!("encode thread: stopped at timestamp {timestamp}, {encode_errors} encode errors");
     sink.stats().set_live_codec(None);
     sink
+}
+
+/// What a round goes through between the capture and the encoder (each
+/// optional)
+struct Stages<'a> {
+    mixer: Option<&'a mut mix::Mixer>,
+    xf: Option<&'a mut crossfeed::CrossfeedProcessor>,
+    eq: Option<&'a mut eq::EqProcessor>,
+}
+
+/// One round's captured audio converted to what the encoder takes and
+/// appended to `pcm16` / `pcm32`, through the matrix mixer, the crossfeed
+/// and the playback EQ when given (`eq_buf`: room for the round as float).
+/// Without any the samples are converted directly, exactly as without them.
+#[allow(clippy::too_many_arguments)]
+fn convert_round(
+    raw: &[u8],
+    sample: SampleType,
+    in_ch: usize,
+    out_ch: usize,
+    fmt: PcmFormat,
+    stages: Stages<'_>,
+    eq_buf: &mut [f32],
+    pcm16: &mut Vec<i16>,
+    pcm32: &mut Vec<i32>,
+) {
+    let Stages { mut mixer, xf, eq } = stages;
+    if mixer.is_none() && xf.is_none() && eq.is_none() {
+        match fmt {
+            PcmFormat::I16 => convert::append_i16(raw, sample, in_ch, out_ch, pcm16),
+            PcmFormat::I32 => convert::append_i32(raw, sample, in_ch, out_ch, pcm32),
+        }
+        return;
+    }
+    let n = (raw.len() / (in_ch * sample.bytes()) * out_ch).min(eq_buf.len());
+    let buf = &mut eq_buf[..n];
+    match mixer.as_mut() {
+        // The matrix's two outputs (one: their mean)
+        Some(m) => {
+            let used = in_ch.min(le::MAX_INPUT);
+            let mut ch = [0.0f32; le::MAX_INPUT];
+            for (f, out) in buf.chunks_exact_mut(out_ch).enumerate() {
+                for (c, v) in ch[..used].iter_mut().enumerate() {
+                    *v = le::input_sample(raw, f * in_ch + c, sample);
+                }
+                let s = m.apply(&ch[..used]);
+                if out_ch == 2 {
+                    out.copy_from_slice(&s[..2]);
+                } else {
+                    out[0] = 0.5 * (s[0] + s[1]);
+                }
+            }
+        }
+        None => convert::to_f32(raw, sample, in_ch, out_ch, buf),
+    }
+    if let Some(xf) = xf {
+        xf.process(buf);
+    }
+    if let Some(eq) = eq {
+        eq.process(buf);
+    }
+    // The mixer's stereo width, delays and polarity, after the EQ as on LE
+    if let Some(m) = mixer {
+        for out in buf.chunks_exact_mut(out_ch) {
+            let mut all = [out[0], out[out_ch - 1], 0.0, 0.0];
+            m.post(&mut all);
+            if out_ch == 2 {
+                out.copy_from_slice(&all[..2]);
+            } else {
+                out[0] = 0.5 * (all[0] + all[1]);
+            }
+        }
+    }
+    match fmt {
+        PcmFormat::I16 => convert::append_f32_as_i16(buf, pcm16),
+        PcmFormat::I32 => convert::append_f32_as_i32(buf, pcm32),
+    }
 }
 
 /// Publishes what the ABR encoder runs at when it changed
@@ -1038,6 +1272,11 @@ mod tests {
             resample: None,
             hold: false,
             mute: None,
+            media_eq: None,
+            crossfeed: None,
+            swap: None,
+            mix: None,
+            channel_mask: 0,
         };
         let (pipeline, mut input) = Pipeline::start(config, sink, stats.clone());
         // Published before the stream info goes out
@@ -1100,6 +1339,11 @@ mod tests {
             resample: None,
             hold: false,
             mute: None,
+            media_eq: None,
+            crossfeed: None,
+            swap: None,
+            mix: None,
+            channel_mask: 0,
         };
         let (pipeline, _input) = Pipeline::start(config, sink, stats.clone());
         assert_eq!(stats.live_codec(), None);
@@ -1122,6 +1366,11 @@ mod tests {
             resample: None,
             hold: false,
             mute: None,
+            media_eq: None,
+            crossfeed: None,
+            swap: None,
+            mix: None,
+            channel_mask: 0,
         };
         let (pipeline, mut input) = Pipeline::start(config, sink, stats.clone());
         let audio = vec![0u8; 480 * 4];
@@ -1194,6 +1443,11 @@ mod tests {
             resample: None,
             hold: true,
             mute: None,
+            media_eq: None,
+            crossfeed: None,
+            swap: None,
+            mix: None,
+            channel_mask: 0,
         };
         let (pipeline, input) = Pipeline::start(config, sink, stats.clone());
         streaming.store(true, Ordering::Release);
@@ -1277,6 +1531,11 @@ mod tests {
                 let zero = zero.clone();
                 move || zero.load(Ordering::Acquire)
             })),
+            media_eq: None,
+            crossfeed: None,
+            swap: None,
+            mix: None,
+            channel_mask: 0,
         };
         let (pipeline, mut input) = Pipeline::start(config, sink, stats.clone());
         let audio: Vec<u8> = (0..480 * 2).flat_map(|i| (i as i16 + 1).to_le_bytes()).collect();
@@ -1294,5 +1553,391 @@ mod tests {
         assert!(pushed(&mut input));
         assert!(calls.loud.load(Ordering::Relaxed) > 0);
         assert!(pipeline.stop().is_some());
+    }
+
+    /// Keeps every sample it is given (16 or 32-bit as asked)
+    struct Recorder(PcmFormat, Arc<std::sync::Mutex<Vec<i64>>>);
+
+    impl Encoder for Recorder {
+        fn kind(&self) -> CodecKind {
+            CodecKind::Sbc
+        }
+        fn pcm_format(&self) -> PcmFormat {
+            self.0
+        }
+        fn pcm_frames_per_encode(&self) -> usize {
+            128
+        }
+        fn max_output_bytes(&self) -> usize {
+            16
+        }
+        fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
+            let mut kept = self.1.lock().unwrap();
+            match pcm {
+                Pcm::I16(s) => kept.extend(s.iter().map(|&v| i64::from(v))),
+                Pcm::I32(s) => kept.extend(s.iter().map(|&v| i64::from(v))),
+            }
+            out[0] = 0;
+            Ok(Encoded { bytes: 1, frames: 1 })
+        }
+        fn bitrate_kbps(&self) -> u32 {
+            0
+        }
+    }
+
+    /// What the encoder got from `audio` (whole encoder blocks), with or
+    /// without an EQ handle
+    fn encoded_through(audio: &[u8], input: InputFormat, fmt: PcmFormat, media_eq: Option<eq::EqHandle>) -> Vec<i64> {
+        encoded_with(audio, input, fmt, media_eq, None)
+    }
+
+    /// [`encoded_through`] with a crossfeed handle too
+    fn encoded_with(
+        audio: &[u8],
+        input: InputFormat,
+        fmt: PcmFormat,
+        media_eq: Option<eq::EqHandle>,
+        crossfeed: Option<crossfeed::CrossfeedHandle>,
+    ) -> Vec<i64> {
+        encoded_mixed(audio, input, fmt, media_eq, crossfeed, None)
+    }
+
+    /// [`encoded_with`] with a matrix mixer too
+    fn encoded_mixed(
+        audio: &[u8],
+        input: InputFormat,
+        fmt: PcmFormat,
+        media_eq: Option<eq::EqHandle>,
+        crossfeed: Option<crossfeed::CrossfeedHandle>,
+        mix: Option<mix::MixHandle>,
+    ) -> Vec<i64> {
+        encoded_all(audio, input, fmt, media_eq, crossfeed, mix, None)
+    }
+
+    /// [`encoded_mixed`] with the channels' swap too
+    fn encoded_all(
+        audio: &[u8],
+        input: InputFormat,
+        fmt: PcmFormat,
+        media_eq: Option<eq::EqHandle>,
+        crossfeed: Option<crossfeed::CrossfeedHandle>,
+        mix: Option<mix::MixHandle>,
+        swap: Option<channels::ChannelsHandle>,
+    ) -> Vec<i64> {
+        let stats = Arc::new(LinkStats::default());
+        let (sink, _consumer, _streaming) = bt_host::media::detached_queue(stats.clone());
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let config = PipelineConfig {
+            encoder: Box::new(Recorder(fmt, kept.clone())),
+            input,
+            channels: 2,
+            mtu: 600,
+            abr: false,
+            buffer: BufferPreset::Stable,
+            spatial: None,
+            resample: None,
+            hold: false,
+            mute: None,
+            media_eq,
+            crossfeed,
+            swap,
+            mix,
+            channel_mask: 0,
+        };
+        let (pipeline, mut capture) = Pipeline::start(config, sink, stats);
+        let frame = input.frame_bytes();
+        let frames = audio.len() / frame;
+        for chunk in audio.chunks(480 * frame) {
+            capture.push(chunk);
+        }
+        let want = frames / 128 * 128 * 2;
+        let until = Instant::now() + Duration::from_secs(10);
+        while kept.lock().unwrap().len() < want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pipeline.stop().is_some());
+        let out = kept.lock().unwrap().clone();
+        assert_eq!(out.len(), want);
+        out
+    }
+
+    fn test_audio(input: InputFormat, frames: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for n in 0..frames {
+            for c in 0..input.channels as usize {
+                let x = ((n as f64 * 0.0613 * (c + 1) as f64).sin() * 0.9) as f32;
+                match input.sample {
+                    SampleType::F32 => out.extend_from_slice(&x.to_le_bytes()),
+                    SampleType::I16 => out.extend_from_slice(&((x * 32767.0) as i16).to_le_bytes()),
+                    SampleType::I32 => out.extend_from_slice(&((f64::from(x) * 2147483647.0) as i32).to_le_bytes()),
+                }
+            }
+        }
+        out
+    }
+
+    /// The EQ off (or on with nothing to change) leaves what the encoder
+    /// gets bit for bit as without one, for every input and encoder format
+    #[test]
+    fn eq_off_is_bit_identical() {
+        let flat = eq::EqHandle::default();
+        flat.set(eq::EqSettings::new(true, &[dsp::EqBand::peaking(1000.0, 0.0, 1.0)]));
+        let off = eq::EqHandle::default();
+        off.set(eq::EqSettings::new(false, &[dsp::EqBand::peaking(1000.0, 12.0, 1.0)]));
+        for sample in [SampleType::F32, SampleType::I16, SampleType::I32] {
+            for (rate, channels) in [(44_100, 2), (48_000, 1), (96_000, 2)] {
+                let input = InputFormat { sample_rate: rate, channels, sample };
+                let audio = test_audio(input, 4800);
+                for fmt in [PcmFormat::I16, PcmFormat::I32] {
+                    let plain = encoded_through(&audio, input, fmt, None);
+                    assert_eq!(plain, encoded_through(&audio, input, fmt, Some(off.clone())), "{input:?} {fmt:?}");
+                    assert_eq!(plain, encoded_through(&audio, input, fmt, Some(flat.clone())), "{input:?} {fmt:?}");
+                }
+            }
+        }
+    }
+
+    /// The matrix mixer at its defaults leaves stereo bit for bit as
+    /// without it, for every input and encoder format; from 5.1 it brings
+    /// the centre into both sides (the fronts alone leave it out), and its
+    /// delay holds one side back
+    #[test]
+    fn matrix_mixer_at_the_encoder() {
+        for sample in [SampleType::F32, SampleType::I16, SampleType::I32] {
+            let input = InputFormat { sample_rate: 48_000, channels: 2, sample };
+            let audio = test_audio(input, 4800);
+            for fmt in [PcmFormat::I16, PcmFormat::I32] {
+                let plain = encoded_through(&audio, input, fmt, None);
+                let mixed = encoded_mixed(&audio, input, fmt, None, None, Some(mix::MixHandle::default()));
+                assert_eq!(plain, mixed, "{sample:?} {fmt:?}");
+            }
+        }
+        // 5.1: the centre only
+        let input = InputFormat { sample_rate: 48_000, channels: 6, sample: SampleType::F32 };
+        let mut centre = Vec::new();
+        for n in 0..4800 {
+            let x = ((n as f64 * 0.0613).sin() * 0.5) as f32;
+            for c in 0..6 {
+                centre.extend_from_slice(&(if c == 2 { x } else { 0.0 }).to_le_bytes());
+            }
+        }
+        let peak = |out: &[i64], c: usize| out.as_chunks::<2>().0.iter().map(|f| f[c].abs()).max().unwrap();
+        let plain = encoded_through(&centre, input, PcmFormat::I16, None);
+        assert_eq!((peak(&plain, 0), peak(&plain, 1)), (0, 0));
+        let h = mix::MixHandle::default();
+        let mixed = encoded_mixed(&centre, input, PcmFormat::I16, None, None, Some(h.clone()));
+        let (l, r) = (peak(&mixed, 0), peak(&mixed, 1));
+        // -3 dB of 0.5 into each side
+        assert!(l > 10_000 && l < 13_000 && l == r, "{l} {r}");
+        // 10 ms on the left: its first 480 frames are silent
+        let mut s = h.get();
+        s.delay_ms[0] = 10.0;
+        h.set(s);
+        let delayed = encoded_mixed(&centre, input, PcmFormat::I16, None, None, Some(h));
+        let head = |c: usize| delayed.as_chunks::<2>().0[..470].iter().map(|f| f[c].abs()).max().unwrap();
+        assert_eq!(head(0), 0);
+        assert!(head(1) > 1000);
+    }
+
+    /// Crossfeed off leaves the audio bit for bit as without it; on, a
+    /// left-only signal reaches the right side and the left gets quieter
+    #[test]
+    fn crossfeed_at_the_encoder() {
+        let off = crossfeed::CrossfeedHandle::default();
+        for sample in [SampleType::F32, SampleType::I16] {
+            let input = InputFormat { sample_rate: 48_000, channels: 2, sample };
+            let audio = test_audio(input, 4800);
+            for fmt in [PcmFormat::I16, PcmFormat::I32] {
+                let plain = encoded_through(&audio, input, fmt, None);
+                assert_eq!(plain, encoded_with(&audio, input, fmt, None, Some(off.clone())), "{input:?} {fmt:?}");
+            }
+        }
+        let on = crossfeed::CrossfeedHandle::default();
+        on.set(Some(crossfeed::CrossfeedSettings::DEFAULT));
+        let input = InputFormat { sample_rate: 48_000, channels: 2, sample: SampleType::F32 };
+        let mut left_only = Vec::new();
+        for n in 0..9600 {
+            let x = ((n as f64 * 2.0 * std::f64::consts::PI * 100.0 / 48_000.0).sin() * 0.5) as f32;
+            left_only.extend_from_slice(&x.to_le_bytes());
+            left_only.extend_from_slice(&0f32.to_le_bytes());
+        }
+        let out = encoded_with(&left_only, input, PcmFormat::I16, None, Some(on));
+        let peak = |c: usize| out.as_chunks::<2>().0.iter().skip(4800).map(|f| f[c].abs()).max().unwrap();
+        let (l, r) = (peak(0) as f64, peak(1) as f64);
+        assert!(r > 0.0 && l < 0.5 * 32767.0);
+        let feed = 20.0 * (l / r).log10();
+        assert!((feed - 4.5).abs() < 0.5, "feed {feed:.2} dB");
+    }
+
+    /// Swap L/R off leaves the audio as it is; on, each frame's left and
+    /// right trade places, for 16 and 32-bit encoders
+    #[test]
+    fn swapped_channels_at_the_encoder() {
+        let input = InputFormat { sample_rate: 48_000, channels: 2, sample: SampleType::F32 };
+        let audio = test_audio(input, 4800);
+        let h = channels::ChannelsHandle::default();
+        for fmt in [PcmFormat::I16, PcmFormat::I32] {
+            let plain = encoded_through(&audio, input, fmt, None);
+            h.set(channels::Channels::default());
+            assert_eq!(plain, encoded_all(&audio, input, fmt, None, None, None, Some(h.clone())), "{fmt:?}");
+            h.set(channels::Channels { swap: true, ..channels::Channels::default() });
+            let swapped = encoded_all(&audio, input, fmt, None, None, None, Some(h.clone()));
+            let back: Vec<i64> = swapped.as_chunks::<2>().0.iter().flat_map(|f| [f[1], f[0]]).collect();
+            assert_eq!(plain, back, "{fmt:?}");
+            assert_ne!(plain, swapped);
+        }
+    }
+
+    /// What the encoder gets with one point at +1 dB against what it gets
+    /// without the EQ, per frequency: the designed bell at the point, the
+    /// preamp everywhere else, up to 19 kHz, for float and 16-bit capture,
+    /// mono, stereo and 5.1
+    #[test]
+    fn eq_on_is_flat_away_from_its_point_at_the_encoder() {
+        use std::f64::consts::PI;
+        let freqs = [50.0f64, 200.0, 1000.0, 5000.0, 10_000.0, 15_000.0, 19_000.0];
+        let band = [dsp::EqBand::peaking(1000.0, 1.0, 1.41)];
+        for sample in [SampleType::F32, SampleType::I16] {
+            for (rate, channels) in [(44_100u32, 2u16), (48_000, 1), (48_000, 2), (48_000, 6), (96_000, 2)] {
+                let input = InputFormat { sample_rate: rate, channels, sample };
+                let r = f64::from(rate);
+                let frames = rate as usize;
+                let mut audio = Vec::new();
+                for n in 0..frames {
+                    for c in 0..channels as usize {
+                        let x: f64 = freqs
+                            .iter()
+                            .enumerate()
+                            .map(|(k, f)| 0.05 * (2.0 * PI * f * n as f64 / r + (k + c) as f64).sin())
+                            .sum();
+                        match sample {
+                            SampleType::F32 => audio.extend_from_slice(&(x as f32).to_le_bytes()),
+                            _ => audio.extend_from_slice(&((x * 32767.0) as i16).to_le_bytes()),
+                        }
+                    }
+                }
+                let h = eq::EqHandle::default();
+                h.set(eq::EqSettings::new(true, &band));
+                let plain = encoded_through(&audio, input, PcmFormat::I16, None);
+                let eqd = encoded_through(&audio, input, PcmFormat::I16, Some(h));
+                // A fifth of a second once settled: every multiple of 5 Hz is its own bin
+                let bin = |x: &[i64], c: usize, f: f64| {
+                    let (mut re, mut im) = (0.0f64, 0.0f64);
+                    for (n, s) in x.as_chunks::<2>().0.iter().enumerate().skip(frames / 2).take(frames / 5) {
+                        let w = 2.0 * PI * f * n as f64 / r;
+                        re += s[c] as f64 * w.cos();
+                        im -= s[c] as f64 * w.sin();
+                    }
+                    re.hypot(im)
+                };
+                let preamp = -eq::max_boost_db(&band, r);
+                for c in 0..2 {
+                    for f in freqs {
+                        let got = 20.0 * (bin(&eqd, c, f) / bin(&plain, c, f)).log10();
+                        let want = dsp::biquad::eq_response_db(&band, f, r) + preamp;
+                        assert!(
+                            (got - want).abs() < 0.1,
+                            "{sample:?} {rate} Hz {channels} ch: {got:+.3} dB at {f} Hz (designed {want:+.3}), channel {c}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn eq_on_changes_the_audio_and_stays_under_full_scale() {
+        let input = InputFormat { sample_rate: 48_000, channels: 2, sample: SampleType::F32 };
+        // Full scale
+        let audio: Vec<u8> = (0..9600)
+            .flat_map(|n| {
+                let x = if (n / 20) % 2 == 0 { 1.0f32 } else { -1.0 };
+                [x, -x]
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect();
+        let h = eq::EqHandle::default();
+        h.set(eq::EqSettings::new(true, &[dsp::EqBand::peaking(1200.0, 12.0, 1.0)]));
+        let plain = encoded_through(&audio, input, PcmFormat::I16, None);
+        let eqd = encoded_through(&audio, input, PcmFormat::I16, Some(h));
+        assert_ne!(plain, eqd);
+        let ceiling = (dsp::dynamics::db_to_lin(eq::CEILING_DB) * 32767.0) as i64 + 1;
+        assert!(eqd.iter().all(|v| v.abs() <= ceiling), "{:?}", eqd.iter().map(|v| v.abs()).max());
+    }
+
+    #[test]
+    fn convert_round_handles_full_spatial_upsampled_block_with_all_stages() {
+        let frames = 2 * spatial::ENGINE_FRAMES;
+        let out_ch = 2;
+        let raw: Vec<u8> =
+            (0..frames * out_ch).flat_map(|i| (((i as f32 * 0.01).sin()) * 0.25).to_le_bytes()).collect();
+        let eq_h = eq::EqHandle::default();
+        eq_h.set(eq::EqSettings::new(true, &[dsp::EqBand::peaking(1000.0, 3.0, 1.0)]));
+        let xf_h = crossfeed::CrossfeedHandle::default();
+        xf_h.set(Some(crossfeed::CrossfeedSettings::DEFAULT));
+        let mix_h = mix::MixHandle::default();
+
+        let mut eq = eq::EqProcessor::new(eq_h, 96_000, out_ch);
+        let mut xf = crossfeed::CrossfeedProcessor::new(xf_h, 96_000);
+        let mut mixer = mix::Mixer::new(mix_h, 2, 0, mix::Outputs::Front, 96_000);
+        assert!(eq.active());
+        assert!(xf.active());
+        let mut eq_buf = vec![0f32; frames * out_ch];
+        let mut pcm16 = Vec::with_capacity(frames * out_ch);
+        let mut pcm32 = Vec::new();
+        let stages = Stages { mixer: Some(&mut mixer), xf: Some(&mut xf), eq: Some(&mut eq) };
+        convert_round(&raw, SampleType::F32, 2, out_ch, PcmFormat::I16, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
+        assert_eq!(pcm16.len(), frames * out_ch);
+    }
+
+    #[test]
+    fn missing_spatial_engine_passes_audio_through_with_eq_and_swap() {
+        let input = InputFormat { sample_rate: 96_000, channels: 2, sample: SampleType::F32 };
+        let audio = test_audio(input, 960 * 4);
+        let eq_h = eq::EqHandle::default();
+        eq_h.set(eq::EqSettings::new(true, &[dsp::EqBand::peaking(1000.0, 6.0, 1.0)]));
+        let swap_h = channels::ChannelsHandle::default();
+        swap_h.set(channels::Channels { swap: true, ..channels::Channels::default() });
+
+        let stats = Arc::new(LinkStats::default());
+        let (sink, _consumer, _streaming) = bt_host::media::detached_queue(stats.clone());
+        let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let config = PipelineConfig {
+            encoder: Box::new(Recorder(PcmFormat::I16, kept.clone())),
+            input,
+            channels: 2,
+            mtu: 600,
+            abr: false,
+            buffer: BufferPreset::Stable,
+            spatial: Some(SpatialConfig {
+                exe: std::path::PathBuf::from("nonexistent-spatial-engine-binary.exe"),
+                program: std::path::PathBuf::from("nonexistent-spatial-engine-binary.exe"),
+                args: Vec::new(),
+                cwd: None,
+            }),
+            resample: Some(ResampleConfig { capture_rate: 96_000 }),
+            hold: false,
+            mute: None,
+            media_eq: Some(eq_h.clone()),
+            crossfeed: None,
+            swap: Some(swap_h.clone()),
+            mix: None,
+            channel_mask: 0,
+        };
+        let (pipeline, mut capture) = Pipeline::start(config, sink, stats);
+        let frame = input.frame_bytes();
+        for chunk in audio.chunks(960 * frame) {
+            capture.push(chunk);
+        }
+        let want = (960 * 4) / 128 * 128 * 2;
+        let until = Instant::now() + Duration::from_secs(10);
+        while kept.lock().unwrap().len() < want && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(pipeline.stop().is_some());
+        let got = kept.lock().unwrap().clone();
+        assert_eq!(got.len(), want);
+        let expected = encoded_all(&audio, input, PcmFormat::I16, Some(eq_h), None, None, Some(swap_h));
+        assert_eq!(got, expected);
     }
 }
