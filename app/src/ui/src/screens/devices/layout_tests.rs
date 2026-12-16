@@ -57,3 +57,52 @@ fn adding_devices_is_a_button_not_a_card(cx: &mut TestAppContext) {
     assert!(add, "the page has the button that opens the dialog");
     assert!(!scan, "the scan is in the dialog only");
 }
+
+#[gpui_kit::test]
+fn default_output_switching_can_be_turned_off_outside_developer_mode(cx: &mut TestAppContext) {
+    let mut s = snapshot();
+    s["settings"]["developer_mode"] = json!(false);
+    s["devices"] = json!([device(ADDR, "Headset")]);
+    s["profiles"] = json!([profile(
+        "Headset",
+        ADDR,
+        "Headset",
+        json!({
+            "capture_mode": "output",
+            "audio_device_id": "{aux}",
+            "audio_device_name": "Voicemeeter Aux Input",
+            "auto_switch_device": true
+        })
+    )]);
+    let mut h = Harness::start(cx, s);
+    h.answer(
+        "audio.devices",
+        crate::testing::Answer::Ok(json!([
+            {"id": "{main}", "name": "Voicemeeter Input", "is_default": true, "is_virtual": true},
+            {"id": "{aux}", "name": "Voicemeeter Aux Input", "is_default": false, "is_virtual": false}
+        ])),
+    );
+    h.answer("settings.set", crate::testing::Answer::Ok(serde_json::Value::Null));
+    let (w, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+    h.settle(cx);
+
+    // Both the All-audio-devices toggle and the per-device Default checkbox
+    // are shown without developer mode
+    let (global_shown, per_device_shown) = h.on(cx, w, |window, _| {
+        (window.try_find("auto-switch-output").is_some(), window.try_find("auto-switch").is_some())
+    });
+    assert!(global_shown, "All audio devices offers the default output switch option");
+    assert!(per_device_shown, "Output Source shows the per-device Default checkbox outside developer mode");
+
+    // Turning off the per-device Default checkbox saves auto_switch_device = false
+    h.on(cx, w, |window, cx| window.click("auto-switch", cx));
+    h.settle(cx);
+    assert_eq!(h.last_saved()["auto_switch_device"], json!(false));
+
+    // Turning off the global toggle saves auto_switch_output = false
+    h.on(cx, w, |window, cx| window.click("auto-switch-output", cx));
+    h.settle(cx);
+    let calls = h.calls("settings.set");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["settings"]["auto_switch_output"], json!(false));
+}

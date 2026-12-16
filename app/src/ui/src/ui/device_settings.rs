@@ -375,28 +375,28 @@ impl Render for DeviceSettings {
         let format = capture_format(&device_fields(&shown), &profiles, devices, &snap);
         let (source_icon, _) = capture_text(&shown);
         // Windows' default output while connected, beside the device it
-        // makes the default (developer mode; on for everyone else)
-        let default_out = app::devices_switch_shown(Some(&snap.settings)).then(|| {
+        // makes the default (also controlled globally under All audio devices)
+        let default_out = {
+            let global_on = snap.settings.auto_switch_output;
             let is_default = devices.iter().any(|d| d.id == self.f.audio_device_id && d.is_default);
-            let on = self.f.auto_switch_device;
-            let state = output_default_switch(
-                &self.f.capture_mode,
-                is_default,
-                on,
-                streaming_here(&snap, &self.device.address),
-            );
-            default_switch(
+            let on = global_on && self.f.auto_switch_device;
+            let state = if !global_on && app::switchable_source(&self.f.capture_mode) && !is_default {
+                DefaultSwitch::Free
+            } else {
+                output_default_switch(&self.f.capture_mode, is_default, on, streaming_here(&snap, &self.device.address))
+            };
+            Some(default_switch(
                 "auto-switch",
                 state,
                 on,
-                false,
+                !global_on,
                 t("capture.auto_switch"),
                 cx.listener(|this, v: &bool, _, cx| {
                     let v = *v;
                     this.apply(move |f| f.auto_switch_device = v, cx);
                 }),
-            )
-        });
+            ))
+        };
         let control = div()
             .flex()
             .flex_wrap()

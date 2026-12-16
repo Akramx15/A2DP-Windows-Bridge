@@ -176,6 +176,18 @@ fn all_devices(s: &Settings, cx: &gpui_kit::App) -> impl IntoElement + use<> {
             cx,
         ))
         .child(ui::toggle(
+            "auto-switch-output",
+            t("capture.auto_switch"),
+            None,
+            s.auto_switch_output,
+            false,
+            |v, _, cx| {
+                let v = *v;
+                app::save_settings(move |s| s.auto_switch_output = v, cx);
+            },
+            cx,
+        ))
+        .child(ui::toggle(
             "auto-reconnect",
             t("settings.auto_reconnect"),
             None,

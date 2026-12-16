@@ -239,6 +239,11 @@ pub struct Settings {
     /// released, so headphones turned off can go to a phone instead.
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
+    /// Make a chosen virtual or output device Windows' default output while
+    /// connected (on by default). Off: leave Windows' default output as it is
+    /// (for setups like Voicemeeter that keep their own default device).
+    #[serde(default = "default_true")]
+    pub auto_switch_output: bool,
     /// No VB-Cable when last looked: once it is there, it is taken into use
     /// one time (issue #86; the core's watch_cables)
     pub awaiting_vb_cable: bool,
@@ -613,6 +618,7 @@ impl Default for Settings {
             include_alphas: default_alphas(),
             media_keys: true,
             auto_reconnect: true,
+            auto_switch_output: true,
             awaiting_vb_cable: false,
             awaiting_hifi_cable: false,
             vb_cable_note_hidden: false,
@@ -887,11 +893,11 @@ impl Settings {
         self.mute_output && self.volume_mixer && self.debug_mode
     }
 
-    /// A profile's "Set as Windows default output/input while connected"
-    /// in force: as stored in developer mode, on for everyone else (issue
-    /// #86: apps without an output picker and the microphone need them)
+    /// A profile's "Set as Windows default output while connected" in force:
+    /// on only when both the global setting (`auto_switch_output`) and the
+    /// profile's own `auto_switch_device` (`stored`) are on.
     pub fn default_device_switch(&self, stored: bool) -> bool {
-        stored || !self.debug_mode
+        self.auto_switch_output && stored
     }
 
     /// A profile's source with the default output switch in force
@@ -1087,21 +1093,25 @@ mod tests {
     }
 
     #[test]
-    fn default_device_switch_counts_only_in_developer_mode() {
+    fn default_device_switch_respects_global_and_profile_setting() {
         use crate::stream::SourceRequest;
         let off = || SourceRequest::VirtualDevice { id: "{x}".into(), name: "CABLE".into(), auto_switch: false };
+        let on = || SourceRequest::VirtualDevice { id: "{x}".into(), name: "CABLE".into(), auto_switch: true };
         let out_off =
             || SourceRequest::OutputDevice { id: "{spk}".into(), name: "Speakers".into(), auto_switch: false };
+        let out_on = || SourceRequest::OutputDevice { id: "{spk}".into(), name: "Speakers".into(), auto_switch: true };
         let mut s = Settings::default();
-        assert!(s.default_device_switch(false));
-        assert_eq!(s.source_in_force(off()).default_switch(), Some("{x}"));
-        assert_eq!(s.source_in_force(out_off()).default_switch(), Some("{spk}"));
-        assert_eq!(s.source_in_force(SourceRequest::SystemLoopback), SourceRequest::SystemLoopback);
-        s.debug_mode = true;
         assert!(!s.default_device_switch(false));
         assert!(s.default_device_switch(true));
         assert_eq!(s.source_in_force(off()), off());
         assert_eq!(s.source_in_force(out_off()), out_off());
+        assert_eq!(s.source_in_force(on()).default_switch(), Some("{x}"));
+        assert_eq!(s.source_in_force(out_on()).default_switch(), Some("{spk}"));
+        assert_eq!(s.source_in_force(SourceRequest::SystemLoopback), SourceRequest::SystemLoopback);
+        s.auto_switch_output = false;
+        assert!(!s.default_device_switch(true));
+        assert_eq!(s.source_in_force(on()), off());
+        assert_eq!(s.source_in_force(out_on()), out_off());
     }
 
     #[test]

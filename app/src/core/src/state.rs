@@ -629,6 +629,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         include_alphas: s.include_alphas,
         media_keys: s.media_keys,
         auto_reconnect: s.auto_reconnect,
+        auto_switch_output: s.auto_switch_output,
         vb_cable_note_hidden: s.vb_cable_note_hidden,
         hifi_cable_note_hidden: s.hifi_cable_note_hidden,
         cables_dialog_shown: s.cables_dialog_shown,
@@ -918,6 +919,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.include_alphas = s.include_alphas;
     c.media_keys = s.media_keys;
     c.auto_reconnect = s.auto_reconnect;
+    c.auto_switch_output = s.auto_switch_output;
     c.vb_cable_note_hidden = s.vb_cable_note_hidden;
     c.hifi_cable_note_hidden = s.hifi_cable_note_hidden;
     c.cables_dialog_shown = s.cables_dialog_shown;
@@ -6417,6 +6419,7 @@ impl CoreState {
                     let developer_toggled = base.debug_mode != merged.debug_mode;
                     let measure_toggled = base.measurements() != merged.measurements();
                     let tws_off = base.tws_mixer() && !merged.tws_mixer();
+                    let switch_output_toggled = base.auto_switch_output != merged.auto_switch_output;
                     let sync_toggled =
                         base.volume_sync != merged.volume_sync || base.mutes_output() != merged.mutes_output();
                     // A device's equalizers switched off or on: the stream's
@@ -6468,6 +6471,18 @@ impl CoreState {
                     // off): the earbud shift and Mono, its tools, end
                     if tws_off {
                         me.end_channel_shift();
+                    }
+                    if switch_output_toggled {
+                        let (_, s) = me.snapshot();
+                        let list = profiles::load(&me.config_dir());
+                        let now = me.service.settings();
+                        if let Some(p) = s.stream.profile.as_deref().and_then(|n| list.iter().find(|p| p.name == n)) {
+                            let moved = me.service.change_source(now.source_in_force(p.source()));
+                            tracing::info!(
+                                "default output switching {}: stream source updated in place: {moved}",
+                                if now.auto_switch_output { "on" } else { "off" }
+                            );
+                        }
                     }
                     // Developer mode on / off: a classic stream of a profile
                     // saved as On switches between On and Auto in place

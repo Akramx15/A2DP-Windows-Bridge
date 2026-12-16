@@ -310,7 +310,7 @@ pub fn switchable_source(mode: &str) -> bool {
 }
 
 pub fn default_device_switch(s: Option<&Settings>, saved: Option<bool>) -> bool {
-    saved != Some(false) || !devices_switch_shown(s)
+    s.is_none_or(|s| s.auto_switch_output) && saved != Some(false)
 }
 
 /// Changes some settings: the core takes the whole object and sends it back
