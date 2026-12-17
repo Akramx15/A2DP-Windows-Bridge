@@ -931,6 +931,7 @@ En el registro, `signaling connection failed (0x66)` significa que los auricular
 
 #### Reconexión {#reconnecting}
 
-- BlueCaster restablece automáticamente una conexión perdida, hasta 10 intentos, y también al reanudarse el PC tras la suspensión.
+- BlueCaster restablece automáticamente una conexión perdida, y también al reanudarse el PC tras la suspensión.
+- Si los auriculares quedan fuera de alcance, BlueCaster lo sigue intentando durante unos 9 minutos. Después, los auriculares se vuelven a conectar cuando ellos mismos se conectan al PC.
 - BlueCaster vuelve a conectar los auriculares al iniciar sesión en Windows si seguían conectados al apagar o reiniciar el PC. Esto no ocurre después de **Desconectar** o **Salir**.
 - Desactive **Dispositivos de audio > Reconectar automáticamente** si cambia los auriculares entre el PC y un teléfono apagándolos y encendiéndolos. BlueCaster libera entonces el adaptador tras una conexión perdida. Vuelva a conectar los auriculares con **Conectar** en Inicio.

@@ -284,6 +284,16 @@ Windows has no public API for changing the default device. BlueCaster uses the u
 
 The microphone's **On** mode keeps the microphone open. An app that records an output device (OBS's audio output capture, for example) can then pick up the microphone there. **Auto** cannot tell who is listening to a sound card. Without developer mode, a device set to **On** behaves like **Auto**.
 
+### Reconnect when out of range {#away-reconnect}
+
+In developer mode, you choose on **Audio Devices** how often BlueCaster tries to reconnect headphones that went out of range. Outside developer mode, BlueCaster tries for about 9 minutes, less often over time.
+
+- **Limited**: BlueCaster makes the set number of **Attempts**, at the **Try every** interval.
+- **No limit**: BlueCaster keeps trying at the **Try every** interval while **Reconnect automatically** is on.
+- **Off**: BlueCaster makes only three quick attempts. After that, the headphones reconnect when they connect to the PC themselves.
+
+Each attempt can pull the headphones away from a phone they switched to in the meantime.
+
 ### Every audio device in the source lists {#every-audio-device}
 
 With **Developer > Features > Show every audio device in the source lists** on, the **Output Source** and **Input Source** lists offer every device:

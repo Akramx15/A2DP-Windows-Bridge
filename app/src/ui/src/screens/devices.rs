@@ -4,6 +4,7 @@
 //! source, default output switching), and a card to add one: scan for new
 //! ones or type an address. Profiles then pick from this list.
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, AsyncApp, Context, Entity, FontWeight, IntoElement, ParentElement as _, Render, ScrollAnchor,
     ScrollHandle, Styled as _, WeakEntity, Window, div,
@@ -187,6 +188,80 @@ fn all_devices(s: &Settings, cx: &gpui_kit::App) -> impl IntoElement + use<> {
             },
             cx,
         ))
+        .when(s.developer_mode, |d| d.children(away_reconnect(s, cx)))
+}
+
+/// Developer mode: the pages for headphones out of range after the quick
+/// attempts (everyone else gets about 9 minutes of them, as the core keeps)
+fn away_reconnect(s: &Settings, cx: &gpui_kit::App) -> [gpui_kit::Div; 3] {
+    let off = !s.auto_reconnect;
+    let mode = s.away_reconnect_mode.clone();
+    let modes = [
+        ("repeat", "settings.away_reconnect_repeat"),
+        ("unlimited", "settings.away_reconnect_unlimited"),
+        ("off", "settings.away_reconnect_off"),
+    ]
+    .into_iter()
+    .map(|(v, key)| ui::Choice::new(v.to_string(), t(key)))
+    .collect();
+    let minutes = [1u32, 2, 3, 5, 10, 15, 30, 60]
+        .into_iter()
+        .map(|m| ui::Choice::new(m, ui_model::t!("settings.away_reconnect_minutes_n", m)))
+        .collect();
+    let counts = [3u32, 5, 10, 20, 30, 60].into_iter().map(|n| ui::Choice::new(n, n.to_string())).collect();
+    [
+        ui::field(
+            t("settings.away_reconnect"),
+            None,
+            None,
+            ui::select_labelled(
+                "away-reconnect",
+                t("settings.away_reconnect"),
+                &mode,
+                modes,
+                off,
+                |v: &String, _, cx| {
+                    let v = v.clone();
+                    app::save_settings(move |s| s.away_reconnect_mode = v, cx);
+                },
+            ),
+            cx,
+        ),
+        ui::field(
+            t("settings.away_reconnect_interval"),
+            None,
+            None,
+            ui::select_labelled(
+                "away-reconnect-minutes",
+                t("settings.away_reconnect_interval"),
+                &s.away_reconnect_minutes,
+                minutes,
+                off || mode == "off",
+                |v: &u32, _, cx| {
+                    let v = *v;
+                    app::save_settings(move |s| s.away_reconnect_minutes = v, cx);
+                },
+            ),
+            cx,
+        ),
+        ui::field(
+            t("settings.away_reconnect_count"),
+            None,
+            None,
+            ui::select_labelled(
+                "away-reconnect-count",
+                t("settings.away_reconnect_count"),
+                &s.away_reconnect_count,
+                counts,
+                off || mode != "repeat",
+                |v: &u32, _, cx| {
+                    let v = *v;
+                    app::save_settings(move |s| s.away_reconnect_count = v, cx);
+                },
+            ),
+            cx,
+        ),
+    ]
 }
 
 impl Render for Devices {

@@ -629,6 +629,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         include_alphas: s.include_alphas,
         media_keys: s.media_keys,
         auto_reconnect: s.auto_reconnect,
+        away_reconnect_mode: s.away_reconnect_mode.clone(),
+        away_reconnect_minutes: s.away_reconnect_minutes,
+        away_reconnect_count: s.away_reconnect_count,
         vb_cable_note_hidden: s.vb_cable_note_hidden,
         hifi_cable_note_hidden: s.hifi_cable_note_hidden,
         cables_dialog_shown: s.cables_dialog_shown,
@@ -918,6 +921,12 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.include_alphas = s.include_alphas;
     c.media_keys = s.media_keys;
     c.auto_reconnect = s.auto_reconnect;
+    c.away_reconnect_mode = match s.away_reconnect_mode.as_str() {
+        m @ ("repeat" | "unlimited" | "off") => m.into(),
+        _ => base.away_reconnect_mode.clone(),
+    };
+    c.away_reconnect_minutes = s.away_reconnect_minutes.clamp(1, 60);
+    c.away_reconnect_count = s.away_reconnect_count.clamp(1, 1000);
     c.vb_cable_note_hidden = s.vb_cable_note_hidden;
     c.hifi_cable_note_hidden = s.hifi_cable_note_hidden;
     c.cables_dialog_shown = s.cables_dialog_shown;

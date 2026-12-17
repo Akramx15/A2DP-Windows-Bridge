@@ -249,6 +249,16 @@ Windows no tiene una API pública para cambiar el dispositivo predeterminado. Bl
 
 El modo **Activado** del micrófono mantiene el micrófono abierto. Así, una aplicación que graba un dispositivo de salida (por ejemplo, la captura de salida de audio de OBS) puede tomar el micrófono de ahí. **Auto** no puede saber quién escucha una tarjeta de sonido. Sin el modo de desarrollador, un dispositivo en **Activado** funciona como en **Auto**.
 
+### Reconectar fuera de alcance {#away-reconnect}
+
+En el modo de desarrollador, puede elegir en **Dispositivos de audio** con qué frecuencia BlueCaster intenta reconectar unos auriculares que quedaron fuera de alcance. Sin el modo de desarrollador, BlueCaster lo intenta durante unos 9 minutos, cada vez con menos frecuencia.
+
+- **Limitado**: BlueCaster hace el número de **Intentos** indicado, con el intervalo de **Intentar cada**.
+- **Sin límite**: BlueCaster sigue intentándolo con el intervalo de **Intentar cada** mientras **Reconectar automáticamente** está activado.
+- **Desactivado**: BlueCaster solo hace tres intentos rápidos. Después, los auriculares se vuelven a conectar cuando ellos mismos se conectan al PC.
+
+Cada intento puede quitarle los auriculares a un teléfono al que se hayan cambiado mientras tanto.
+
 ### Todos los dispositivos de audio en las listas de fuentes {#every-audio-device}
 
 Con **Desarrollador > Funciones > Mostrar todos los dispositivos de audio en las listas de fuentes** activado, las listas **Origen de salida** y **Origen de entrada** ofrecen todos los dispositivos:

@@ -249,6 +249,16 @@ Windows hat keine öffentliche API, um das Standardgerät zu ändern. BlueCaster
 
 Der Mikrofonmodus **An** hält das Mikrofon ständig offen. Eine App, die ein Ausgabegerät aufnimmt (etwa die Audioausgabeaufnahme von OBS), kann das Mikrofon dann dort abgreifen. **Auto** kann nicht erkennen, wer einer Soundkarte zuhört. Ohne Entwicklermodus verhält sich ein Gerät auf **An** wie auf **Auto**.
 
+### Außerhalb der Reichweite wieder verbinden {#away-reconnect}
+
+Im Entwicklermodus legen Sie unter **Audiogeräte** fest, wie oft BlueCaster Kopfhörer außer Reichweite wieder zu verbinden versucht. Außerhalb des Entwicklermodus versucht BlueCaster es etwa 9 Minuten lang, mit der Zeit seltener.
+
+- **Begrenzt**: BlueCaster versucht es so oft wie unter **Versuche** eingestellt, jeweils nach dem **Intervall**.
+- **Unbegrenzt**: BlueCaster versucht es jeweils nach dem **Intervall** weiter, solange **Automatisch wieder verbinden** eingeschaltet ist.
+- **Aus**: BlueCaster macht nur drei schnelle Versuche. Danach verbinden sich die Kopfhörer wieder, wenn sie selbst eine Verbindung zum PC aufbauen.
+
+Jeder Versuch kann die Kopfhörer von einem Smartphone wegholen, zu dem sie inzwischen gewechselt sind.
+
 ### Alle Audiogeräte in den Quelllisten {#every-audio-device}
 
 Ist **Entwickler > Funktionen > Alle Audiogeräte in den Quelllisten anzeigen** eingeschaltet, bieten die Listen **Ausgabequelle** und **Eingangsquelle** jedes Gerät an:

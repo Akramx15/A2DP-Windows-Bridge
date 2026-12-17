@@ -1881,6 +1881,18 @@ fn battery_low() -> u8 {
     20
 }
 
+fn away_reconnect_repeat() -> String {
+    "repeat".into()
+}
+
+fn away_reconnect_minutes() -> u32 {
+    1
+}
+
+fn away_reconnect_count() -> u32 {
+    10
+}
+
 /// Developer mode's overrides (codec::dev::DevOverrides)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -2334,6 +2346,16 @@ pub struct Settings {
     /// Off: the session ends and the adapter is released.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
+    /// Developer mode: pages for headphones out of range after the quick
+    /// attempts, "repeat" (`away_reconnect_count` of them), "unlimited" or
+    /// "off", `away_reconnect_minutes` apart. Outside developer mode: about
+    /// 9 minutes of pages, less often over time.
+    #[serde(default = "away_reconnect_repeat")]
+    pub away_reconnect_mode: String,
+    #[serde(default = "away_reconnect_minutes")]
+    pub away_reconnect_minutes: u32,
+    #[serde(default = "away_reconnect_count")]
+    pub away_reconnect_count: u32,
     /// The suggestion to install VB-CABLE was closed: Settings still offers it
     #[serde(default)]
     pub vb_cable_note_hidden: bool,

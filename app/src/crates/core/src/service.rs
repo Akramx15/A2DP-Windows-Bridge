@@ -1930,6 +1930,11 @@ impl Inner {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).auto_reconnect
     }
 
+    /// The pages for headphones out of range ([`Settings::away_reconnect`])
+    pub fn away_reconnect(&self) -> crate::settings::AwayReconnect {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).away_reconnect()
+    }
+
     pub fn saved_volume(&self, addr: &str) -> Option<u8> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok())

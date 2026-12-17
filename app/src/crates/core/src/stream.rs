@@ -16,6 +16,7 @@ use crate::health::{CaptureReading, StreamHealth};
 use crate::messages::{CodecStopKind, Msg};
 use crate::mute_output::OutputMute;
 use crate::service::Inner;
+use crate::settings::AwayReconnect;
 use crate::vendor;
 
 /// What to stream (from a profile, or the command line)
@@ -1314,24 +1315,37 @@ const AWAY_WAITS: [u64; 10] = [15, 30, 60, 60, 60, 60, 60, 60, 60, 60];
 /// commands (silent stalls set `stalled` only when a command is sent)
 const IDLE_CONTROLLER_CHECK: Duration = Duration::from_secs(30);
 
-/// `back_on`: the headphones were turned off and connected again
-fn reconnect_attempts(restarted: bool, back_on: bool) -> u32 {
+/// The attempts in all, None: no end while reconnecting is on (`away`
+/// unlimited). `back_on`: the headphones were turned off and connected
+/// again; `away`: the pages after the quick attempts (the developer setting)
+fn reconnect_attempts(restarted: bool, back_on: bool, away: AwayReconnect) -> Option<u32> {
     if restarted {
-        RESTART_ATTEMPTS
+        Some(RESTART_ATTEMPTS)
     } else if back_on {
-        LINK_LOSS_ATTEMPTS
+        Some(LINK_LOSS_ATTEMPTS)
     } else {
-        LINK_LOSS_ATTEMPTS + AWAY_WAITS.len() as u32
+        match away {
+            AwayReconnect::Standard => Some(LINK_LOSS_ATTEMPTS + AWAY_WAITS.len() as u32),
+            AwayReconnect::Repeat { times, .. } => Some(LINK_LOSS_ATTEMPTS + times),
+            AwayReconnect::Unlimited { .. } => None,
+            AwayReconnect::Off => Some(LINK_LOSS_ATTEMPTS),
+        }
     }
 }
 
 /// The wait before `attempt` (counted from 1), as [`reconnect_attempts`]
-fn reconnect_wait(attempt: u32, restarted: bool, back_on: bool) -> Duration {
+fn reconnect_wait(attempt: u32, restarted: bool, back_on: bool, away: AwayReconnect) -> Duration {
     if restarted || back_on {
         return RECONNECT_WAIT;
     }
-    let away = attempt.checked_sub(LINK_LOSS_ATTEMPTS + 1).and_then(|i| AWAY_WAITS.get(i as usize));
-    away.map_or(RECONNECT_WAIT, |&s| Duration::from_secs(s))
+    let Some(i) = attempt.checked_sub(LINK_LOSS_ATTEMPTS + 1) else {
+        return RECONNECT_WAIT;
+    };
+    match away {
+        AwayReconnect::Standard => AWAY_WAITS.get(i as usize).map_or(RECONNECT_WAIT, |&s| Duration::from_secs(s)),
+        AwayReconnect::Repeat { every, .. } | AwayReconnect::Unlimited { every } => every,
+        AwayReconnect::Off => RECONNECT_WAIT,
+    }
 }
 
 /// What the streaming loop does about the link
@@ -3687,15 +3701,23 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 tracing::info!("{why}, reconnecting");
                 restart_why = Some(why);
             }
-            restarted |= restart_why.is_some();
-            let attempts = reconnect_attempts(restarted, back_on);
-            if attempt >= attempts {
+            let away_policy = inner.away_reconnect();
+            // A new stack while paging without end keeps paging
+            let unlimited = matches!(away_policy, AwayReconnect::Unlimited { .. }) && attempt >= LINK_LOSS_ATTEMPTS;
+            restarted |= restart_why.is_some() && !unlimited;
+            let attempts = reconnect_attempts(restarted, back_on, away_policy);
+            if attempts.is_some_and(|n| attempt >= n) {
                 break;
             }
             attempt += 1;
-            inner.notify(lost_state, Msg::with("status.reconnect_attempt", &[&attempt, &attempts]));
-            let wait = reconnect_wait(attempt, restarted, back_on);
-            tracing::debug!("reconnect: attempt {attempt}/{attempts} in {} ms", wait.as_millis());
+            let wait = reconnect_wait(attempt, restarted, back_on, away_policy);
+            if let Some(n) = attempts {
+                inner.notify(lost_state, Msg::with("status.reconnect_attempt", &[&attempt, &n]));
+                tracing::debug!("reconnect: attempt {attempt}/{n} in {} ms", wait.as_millis());
+            } else {
+                inner.notify(lost_state, Msg::with("status.reconnect_attempt_unlimited", &[&attempt]));
+                tracing::debug!("reconnect: attempt {attempt} (no limit) in {} ms", wait.as_millis());
+            }
             // Out of range for a while: nothing is captured or encoded
             // meanwhile, and Windows plays through its own device
             let away = wait > RECONNECT_WAIT;
@@ -4062,17 +4084,37 @@ mod tests {
     #[test]
     fn headphones_out_of_range_are_tried_again_less_often() {
         // A lost link: three pages 3 s apart, then the slow ones
-        let attempts = reconnect_attempts(false, false);
+        let std = AwayReconnect::Standard;
+        let attempts = reconnect_attempts(false, false, std).unwrap();
         assert_eq!(attempts, 13);
-        let waits: Vec<u64> = (1..=attempts).map(|a| reconnect_wait(a, false, false).as_secs()).collect();
+        let waits: Vec<u64> = (1..=attempts).map(|a| reconnect_wait(a, false, false, std).as_secs()).collect();
         assert_eq!(waits, [3, 3, 3, 15, 30, 60, 60, 60, 60, 60, 60, 60, 60]);
         // Bounded: under ten minutes of waiting
         assert!(waits.iter().sum::<u64>() < 600);
         // Headphones turned back on, and a new stack: quick attempts only
-        assert_eq!(reconnect_attempts(false, true), LINK_LOSS_ATTEMPTS);
-        assert_eq!(reconnect_attempts(true, false), RESTART_ATTEMPTS);
-        assert!((1..=20).all(|a| reconnect_wait(a, false, true) == RECONNECT_WAIT));
-        assert!((1..=20).all(|a| reconnect_wait(a, true, false) == RECONNECT_WAIT));
+        assert_eq!(reconnect_attempts(false, true, std), Some(LINK_LOSS_ATTEMPTS));
+        assert_eq!(reconnect_attempts(true, false, std), Some(RESTART_ATTEMPTS));
+        assert!((1..=20).all(|a| reconnect_wait(a, false, true, std) == RECONNECT_WAIT));
+        assert!((1..=20).all(|a| reconnect_wait(a, true, false, std) == RECONNECT_WAIT));
+    }
+
+    #[test]
+    fn developer_mode_sets_the_out_of_range_pages() {
+        let every = Duration::from_secs(120);
+        // Repeat: the quick attempts, then `times` pages `every` apart
+        let repeat = AwayReconnect::Repeat { every, times: 4 };
+        assert_eq!(reconnect_attempts(false, false, repeat), Some(LINK_LOSS_ATTEMPTS + 4));
+        let waits: Vec<u64> = (1..=7).map(|a| reconnect_wait(a, false, false, repeat).as_secs()).collect();
+        assert_eq!(waits, [3, 3, 3, 120, 120, 120, 120]);
+        // Unlimited: no end, the same wait each time
+        let unlimited = AwayReconnect::Unlimited { every };
+        assert_eq!(reconnect_attempts(false, false, unlimited), None);
+        assert_eq!(reconnect_wait(500, false, false, unlimited), every);
+        // Off: the quick attempts only
+        assert_eq!(reconnect_attempts(false, false, AwayReconnect::Off), Some(LINK_LOSS_ATTEMPTS));
+        // Headphones turned back on and a new stack keep their quick attempts
+        assert_eq!(reconnect_attempts(false, true, unlimited), Some(LINK_LOSS_ATTEMPTS));
+        assert_eq!(reconnect_attempts(true, false, unlimited), Some(RESTART_ATTEMPTS));
     }
 
     #[test]

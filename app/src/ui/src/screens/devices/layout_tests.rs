@@ -98,3 +98,23 @@ fn default_output_switching_can_be_turned_off_outside_developer_mode(cx: &mut Te
     h.settle(cx);
     assert_eq!(h.last_saved()["auto_switch_device"], json!(false));
 }
+
+#[gpui_kit::test]
+fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppContext) {
+    for developer in [false, true] {
+        let mut s = snapshot();
+        s["settings"]["developer_mode"] = json!(developer);
+        s["settings"]["away_reconnect_mode"] = json!("unlimited");
+        let mut h = Harness::start(cx, s);
+        let (w, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+        h.settle(cx);
+        let (mode, minutes, count) = h.on(cx, w, |window, _| {
+            (
+                window.try_find("away-reconnect").is_some(),
+                window.try_find("away-reconnect-minutes").is_some(),
+                window.try_find("away-reconnect-count").is_some(),
+            )
+        });
+        assert_eq!((mode, minutes, count), (developer, developer, developer), "developer mode {developer}");
+    }
+}

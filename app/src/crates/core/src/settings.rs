@@ -68,6 +68,31 @@ fn default_device_order() -> String {
     "name".into()
 }
 
+fn default_away_reconnect() -> String {
+    "repeat".into()
+}
+fn default_away_minutes() -> u32 {
+    1
+}
+fn default_away_count() -> u32 {
+    10
+}
+
+/// The pages for headphones out of range after the quick attempts
+/// ([`Settings::away_reconnect`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayReconnect {
+    /// About 9 minutes, less often over time (everyone outside developer
+    /// mode)
+    Standard,
+    /// `times` pages, `every` apart
+    Repeat { every: std::time::Duration, times: u32 },
+    /// A page `every` apart for as long as reconnecting is on
+    Unlimited { every: std::time::Duration },
+    /// None: only headphones that connect by themselves come back
+    Off,
+}
+
 fn default_theme() -> String {
     "system".into()
 }
@@ -239,6 +264,15 @@ pub struct Settings {
     /// released, so headphones turned off can go to a phone instead.
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
+    /// Developer mode: the pages for headphones out of range, "repeat"
+    /// ([`Settings::away_reconnect_count`] of them), "unlimited" or "off",
+    /// [`Settings::away_reconnect_minutes`] apart ([`Settings::away_reconnect`])
+    #[serde(default = "default_away_reconnect")]
+    pub away_reconnect_mode: String,
+    #[serde(default = "default_away_minutes")]
+    pub away_reconnect_minutes: u32,
+    #[serde(default = "default_away_count")]
+    pub away_reconnect_count: u32,
     /// No VB-Cable when last looked: once it is there, it is taken into use
     /// one time (issue #86; the core's watch_cables)
     pub awaiting_vb_cable: bool,
@@ -613,6 +647,9 @@ impl Default for Settings {
             include_alphas: default_alphas(),
             media_keys: true,
             auto_reconnect: true,
+            away_reconnect_mode: default_away_reconnect(),
+            away_reconnect_minutes: default_away_minutes(),
+            away_reconnect_count: default_away_count(),
             awaiting_vb_cable: false,
             awaiting_hifi_cable: false,
             vb_cable_note_hidden: false,
@@ -887,6 +924,21 @@ impl Settings {
         self.mute_output && self.volume_mixer && self.debug_mode
     }
 
+    /// The pages for headphones out of range in force: as set in developer
+    /// mode, [`AwayReconnect::Standard`] for everyone else (a page takes
+    /// headphones from a phone they went to meanwhile)
+    pub fn away_reconnect(&self) -> AwayReconnect {
+        if !self.debug_mode {
+            return AwayReconnect::Standard;
+        }
+        let every = std::time::Duration::from_secs(60 * u64::from(self.away_reconnect_minutes.clamp(1, 60)));
+        match self.away_reconnect_mode.as_str() {
+            "unlimited" => AwayReconnect::Unlimited { every },
+            "off" => AwayReconnect::Off,
+            _ => AwayReconnect::Repeat { every, times: self.away_reconnect_count.clamp(1, 1000) },
+        }
+    }
+
     /// A profile's source as a stream takes it: the received audio only
     /// while the A2DP sink tool may run ([`Settings::received_source`]), the
     /// PC audio link only while it receives here (System Loopback without
@@ -1073,6 +1125,27 @@ mod tests {
         assert!(!s.adapter_filter_on());
         s.adapter_filter = true;
         assert!(s.adapter_filter_on());
+    }
+
+    #[test]
+    fn out_of_range_pages_follow_the_setting_in_developer_mode_only() {
+        use std::time::Duration;
+        let mut s =
+            Settings { away_reconnect_mode: "unlimited".into(), away_reconnect_minutes: 5, ..Settings::default() };
+        assert_eq!(s.away_reconnect(), AwayReconnect::Standard);
+        s.debug_mode = true;
+        assert_eq!(s.away_reconnect(), AwayReconnect::Unlimited { every: Duration::from_secs(300) });
+        s.away_reconnect_mode = "off".into();
+        assert_eq!(s.away_reconnect(), AwayReconnect::Off);
+        s.away_reconnect_mode = "repeat".into();
+        s.away_reconnect_minutes = 0;
+        assert_eq!(s.away_reconnect(), AwayReconnect::Repeat { every: Duration::from_secs(60), times: 10 });
+        // A settings file without the keys: the developer default
+        let read: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (read.away_reconnect_mode.as_str(), read.away_reconnect_minutes, read.away_reconnect_count),
+            ("repeat", 1, 10)
+        );
     }
 
     #[test]
