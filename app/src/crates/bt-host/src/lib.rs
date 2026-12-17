@@ -698,6 +698,16 @@ enum A2dpUp {
 
 /// The device configured and opened the stream on the current A2DP
 /// connection itself
+fn a2dp_up_from_state(s: &shared::State) -> Option<A2dpUp> {
+    if let Some(configured) = s.stream_config.clone() {
+        Some(A2dpUp::Stream(configured))
+    } else if s.connected {
+        Some(A2dpUp::Caps(s.remote_caps.clone()))
+    } else {
+        None
+    }
+}
+
 fn device_opened_stream(s: &shared::State) -> bool {
     s.stream_done == Some(true) && s.stream_config.is_some()
 }
@@ -2957,12 +2967,7 @@ impl BtHost {
             tracing::debug!("the A2DP connection of {} reported no capabilities", addr_str(&addr));
             return None;
         }
-        let s = self.shared.lock();
-        if s.connected {
-            Some(A2dpUp::Caps(s.remote_caps.clone()))
-        } else {
-            s.stream_config.clone().map(A2dpUp::Stream)
-        }
+        a2dp_up_from_state(&self.shared.lock())
     }
 
     /// Streams on the stream the device configured and opened itself, when
@@ -3254,5 +3259,25 @@ mod pairing_backup_tests {
         for bad in ["", "010203040506", "010203040506 - K 44", "010203040506 - X"] {
             assert!(PairingBackup::from_line(bad).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod a2dp_from_device_tests {
+    use super::*;
+
+    #[test]
+    fn device_configured_stream_takes_precedence_over_connected_caps() {
+        let mut s = shared::State::default();
+        assert!(a2dp_up_from_state(&s).is_none());
+
+        s.connected = true;
+        assert!(matches!(a2dp_up_from_state(&s), Some(A2dpUp::Caps(_))));
+
+        // Headphones (e.g. Bose QC 45) discovered capabilities AND opened a stream
+        // themselves before connect() ran: must report Stream so connect()
+        // replaces it instead of calling set_config() on an already-open stream.
+        s.stream_config = Some((6, None));
+        assert!(matches!(a2dp_up_from_state(&s), Some(A2dpUp::Stream((6, None)))));
     }
 }

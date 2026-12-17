@@ -2636,6 +2636,8 @@ impl HostApp {
                 self.shared.update(|s| {
                     s.streaming = false;
                     s.profiles_closing &= !CLOSING_SUSPEND;
+                    s.stream_config = None;
+                    s.stream_done = None;
                 });
             }
             Some(A2DP_SUBEVENT_STREAM_RELEASED) => {
@@ -2645,6 +2647,8 @@ impl HostApp {
                 self.shared.update(|s| {
                     s.streaming = false;
                     s.profiles_closing &= !CLOSING_SUSPEND;
+                    s.stream_config = None;
+                    s.stream_done = None;
                 });
             }
             Some(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED) => {
@@ -2713,6 +2717,8 @@ impl HostApp {
                     s.streaming = false;
                     s.disconnect_occurred = true;
                     s.link_lost_reason = 0;
+                    s.stream_config = None;
+                    s.stream_done = None;
                     s.released = true;
                 });
                 let _ = self.events.send(HostEvent::ConnectionLost);
