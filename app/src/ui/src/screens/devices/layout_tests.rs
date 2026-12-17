@@ -82,27 +82,19 @@ fn default_output_switching_can_be_turned_off_outside_developer_mode(cx: &mut Te
             {"id": "{aux}", "name": "Voicemeeter Aux Input", "is_default": false, "is_virtual": false}
         ])),
     );
-    h.answer("settings.set", crate::testing::Answer::Ok(serde_json::Value::Null));
     let (w, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
     h.settle(cx);
 
-    // Both the All-audio-devices toggle and the per-device Default checkbox
-    // are shown without developer mode
-    let (global_shown, per_device_shown) = h.on(cx, w, |window, _| {
-        (window.try_find("auto-switch-output").is_some(), window.try_find("auto-switch").is_some())
+    // The Default checkbox beside Output Source is there without developer
+    // mode; the settings have no switch of their own for it
+    let (per_device, global) = h.on(cx, w, |window, _| {
+        (window.try_find("auto-switch").is_some(), window.try_find("auto-switch-output").is_some())
     });
-    assert!(global_shown, "All audio devices offers the default output switch option");
-    assert!(per_device_shown, "Output Source shows the per-device Default checkbox outside developer mode");
+    assert!(per_device, "Output Source shows the Default checkbox outside developer mode");
+    assert!(!global, "no second, global switch");
 
-    // Turning off the per-device Default checkbox saves auto_switch_device = false
+    // Turning the checkbox off saves auto_switch_device = false
     h.on(cx, w, |window, cx| window.click("auto-switch", cx));
     h.settle(cx);
     assert_eq!(h.last_saved()["auto_switch_device"], json!(false));
-
-    // Turning off the global toggle saves auto_switch_output = false
-    h.on(cx, w, |window, cx| window.click("auto-switch-output", cx));
-    h.settle(cx);
-    let calls = h.calls("settings.set");
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["settings"]["auto_switch_output"], json!(false));
 }

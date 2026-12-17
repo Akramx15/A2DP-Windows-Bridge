@@ -241,10 +241,11 @@ LHDC V5 设置中的**重新请求 Hi-Res**会清除设备列出的内容和已�
 
 ### Windows 默认设备 {#developer-default-devices}
 
-在**音频设备**页面上，开发者模式会显示两个开关。不在开发者模式下时，这两个开关始终开启：
+在开发者模式下，**音频设备**页面的**输入源**下会显示**连接期间设为 Windows 默认输入设备**。此开关在设备连接期间，把线缆的录音端（*CABLE Output*）设为 Windows 默认麦克风。不在开发者模式下时，此开关始终开启。
 
-- **连接期间设为 Windows 默认输出设备**：使用虚拟设备或声音设备时（请参阅[连接期间的 Windows 默认输出](usage#default-output-while-connected)）。Windows 没有用于更改默认设备的公开 API。BlueCaster 与其他音频切换工具一样，使用未公开的 IPolicyConfig 接口（Windows 10 和 11）。
-- **输入源**下的**连接期间设为 Windows 默认输入设备**：在设备连接期间，把线缆的录音端（*CABLE Output*）设为 Windows 默认麦克风。
+对应的输出开关在任何模式下都会显示（请参阅[连接期间的 Windows 默认输出](usage#default-output-while-connected)）。
+
+Windows 没有用于更改默认设备的公开 API。BlueCaster 与其他音频切换工具一样，使用未公开的 IPolicyConfig 接口（Windows 10 和 11）。
 
 麦克风的**开**模式会让麦克风一直打开。这样，录制输出设备的应用（例如 OBS 的音频输出采集）就能从那里获取麦克风。**自动**无法判断是否有人在收听声卡。不在开发者模式下时，设为**开**的设备与**自动**效果相同。
 

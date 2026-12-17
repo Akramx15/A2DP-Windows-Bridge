@@ -347,7 +347,6 @@ mod tests {
         let ordinary = settings_call(|x| {
             x.media_keys = !x.media_keys;
             x.auto_reconnect = !x.auto_reconnect;
-            x.auto_switch_output = !x.auto_switch_output;
             x.language = "ja".into();
             // Among the adapters an administrator gave to BlueCaster
             x.adapter_id = "USB/VID_0001&PID_0002/1".into();

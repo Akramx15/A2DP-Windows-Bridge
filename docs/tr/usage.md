@@ -529,6 +529,7 @@ flowchart TD
 Sanal cihaz veya ses cihazı seçildiğinde BlueCaster, akış süresince seçilen cihazı Windows'un varsayılan çıkışı yapar. Böylece uygulamalar, Windows ayarlarını değiştirmeden bu cihaza çalar.
 
 - Akış durduğunda BlueCaster önceki varsayılan cihaza geri döner.
+- Kendi varsayılan çıkışınızı korumak için (örneğin Voicemeeter ile), **Çıkış kaynağı** listesinin yanındaki **Varsayılan** kutusunun işaretini kaldırın.
 - BlueCaster varsayılan iletişim cihazını (arama uygulamalarının kullandığı cihaz) değiştirmez.
 - Bazı uygulamalar yeniden başlatılana kadar önceki cihazda çalmaya devam eder.
 - BlueCaster beklenmedik şekilde kapanırsa varsayılan cihazı Windows ses ayarlarından geri değiştirin.

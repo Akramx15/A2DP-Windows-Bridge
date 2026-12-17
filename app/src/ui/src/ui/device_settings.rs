@@ -375,27 +375,27 @@ impl Render for DeviceSettings {
         let format = capture_format(&device_fields(&shown), &profiles, devices, &snap);
         let (source_icon, _) = capture_text(&shown);
         // Windows' default output while connected, beside the device it
-        // makes the default (also controlled globally under All audio devices)
+        // makes the default
         let default_out = {
-            let global_on = snap.settings.auto_switch_output;
             let is_default = devices.iter().any(|d| d.id == self.f.audio_device_id && d.is_default);
-            let on = global_on && self.f.auto_switch_device;
-            let state = if !global_on && app::switchable_source(&self.f.capture_mode) && !is_default {
-                DefaultSwitch::Free
-            } else {
-                output_default_switch(&self.f.capture_mode, is_default, on, streaming_here(&snap, &self.device.address))
-            };
-            Some(default_switch(
+            let on = self.f.auto_switch_device;
+            let state = output_default_switch(
+                &self.f.capture_mode,
+                is_default,
+                on,
+                streaming_here(&snap, &self.device.address),
+            );
+            default_switch(
                 "auto-switch",
                 state,
                 on,
-                !global_on,
+                false,
                 t("capture.auto_switch"),
                 cx.listener(|this, v: &bool, _, cx| {
                     let v = *v;
                     this.apply(move |f| f.auto_switch_device = v, cx);
                 }),
-            ))
+            )
         };
         let control = div()
             .flex()
@@ -419,7 +419,7 @@ impl Render for DeviceSettings {
                         super::icon_button("capture-refresh", IconName::ArrowSync, t("capture.app_refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                     )
-                    .children(default_out),
+                    .child(default_out),
             );
         // What the capture source does, in line with its label (each line of
         // the text a part of its own: no separator to get wrong in a language)

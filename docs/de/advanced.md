@@ -241,10 +241,11 @@ Ist **Entwickler > Funktionen > Crossfeed** eingeschaltet, hat jedes Gerät unte
 
 ### Windows-Standardgeräte {#developer-default-devices}
 
-Unter **Audiogeräte** zeigt der Entwicklermodus zwei Schalter, die außerhalb des Entwicklermodus immer eingeschaltet sind:
+Im Entwicklermodus zeigt **Audiogeräte** unter **Eingangsquelle** den Schalter **Bei Verbindung als Windows-Standardeingabe festlegen**. Dieser Schalter macht die Aufnahmeseite des Kabels (*CABLE Output*) zum Windows-Standardmikrofon, solange das Gerät verbunden ist. Außerhalb des Entwicklermodus ist der Schalter immer eingeschaltet.
 
-- **Bei Verbindung als Windows-Standardausgabe festlegen**, mit einem virtuellen Gerät oder einem Soundgerät (siehe [Windows-Standardausgabe während der Verbindung](usage#default-output-while-connected)). Windows hat keine öffentliche API, um das Standardgerät zu ändern. BlueCaster verwendet die undokumentierte Schnittstelle IPolicyConfig, wie andere Tools zum Umschalten von Audiogeräten auch (Windows 10 und 11).
-- **Bei Verbindung als Windows-Standardeingabe festlegen** unter **Eingangsquelle**: macht die Aufnahmeseite des Kabels (*CABLE Output*) zum Windows-Standardmikrofon, solange das Gerät verbunden ist.
+Der entsprechende Schalter für die Ausgabe erscheint in jedem Modus (siehe [Windows-Standardausgabe während der Verbindung](usage#default-output-while-connected)).
+
+Windows hat keine öffentliche API, um das Standardgerät zu ändern. BlueCaster verwendet die undokumentierte Schnittstelle IPolicyConfig, wie andere Tools zum Umschalten von Audiogeräten auch (Windows 10 und 11).
 
 Der Mikrofonmodus **An** hält das Mikrofon ständig offen. Eine App, die ein Ausgabegerät aufnimmt (etwa die Audioausgabeaufnahme von OBS), kann das Mikrofon dann dort abgreifen. **Auto** kann nicht erkennen, wer einer Soundkarte zuhört. Ohne Entwicklermodus verhält sich ein Gerät auf **An** wie auf **Auto**.
 

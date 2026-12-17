@@ -529,6 +529,7 @@ Capturar **Predeterminado de Windows** copia el audio, así que el audio tambié
 Con un dispositivo virtual o un dispositivo de sonido, BlueCaster convierte el dispositivo seleccionado en la salida predeterminada de Windows durante la transmisión. Así, las aplicaciones reproducen en él sin cambiar la configuración de Windows.
 
 - Al detenerse la transmisión, BlueCaster vuelve al dispositivo predeterminado anterior.
+- Para mantener su propia salida predeterminada (por ejemplo, con Voicemeeter), desactive la casilla **Predeterminado** junto a la lista **Origen de salida**.
 - BlueCaster no cambia el dispositivo de comunicación predeterminado (el que usan las aplicaciones de llamadas).
 - Algunas aplicaciones siguen reproduciendo en el dispositivo anterior hasta que se reinician.
 - Si BlueCaster se cierra de forma inesperada, vuelva a cambiar el dispositivo predeterminado en la configuración de Sonido de Windows.

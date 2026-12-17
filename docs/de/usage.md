@@ -529,6 +529,7 @@ Die Aufnahme von **Windows-Standard** kopiert den Ton, der Ton wird also auch au
 Mit einem virtuellen Gerät oder einem Soundgerät macht BlueCaster das ausgewählte Gerät während des Streamings zur Windows-Standardausgabe. So geben Apps darauf wieder, ohne dass Sie Windows-Einstellungen ändern müssen.
 
 - Endet das Streaming, stellt BlueCaster das vorherige Standardgerät wieder her.
+- Um Ihre eigene Standardausgabe zu behalten (etwa mit Voicemeeter), deaktivieren Sie **Standard** neben der Liste **Ausgabequelle**.
 - Das Standardkommunikationsgerät (von Telefonie-Apps verwendet) ändert BlueCaster nicht.
 - Manche Apps spielen weiter auf dem vorherigen Gerät, bis sie neu gestartet werden.
 - Wird BlueCaster unerwartet beendet, stellen Sie das Standardgerät in den Soundeinstellungen von Windows zurück.

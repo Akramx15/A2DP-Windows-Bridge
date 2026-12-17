@@ -696,8 +696,10 @@ enum A2dpUp {
     Stream((u8, Option<Vec<u8>>)),
 }
 
-/// The device configured and opened the stream on the current A2DP
-/// connection itself
+/// What an A2DP connection the device opened brought: the stream it
+/// configured itself first (replaced or taken over, never configured again:
+/// SBC XQ on headphones that opened their stream before we were ready),
+/// else the capabilities discovered
 fn a2dp_up_from_state(s: &shared::State) -> Option<A2dpUp> {
     if let Some(configured) = s.stream_config.clone() {
         Some(A2dpUp::Stream(configured))
@@ -708,6 +710,8 @@ fn a2dp_up_from_state(s: &shared::State) -> Option<A2dpUp> {
     }
 }
 
+/// The device configured and opened the stream on the current A2DP
+/// connection itself
 fn device_opened_stream(s: &shared::State) -> bool {
     s.stream_done == Some(true) && s.stream_config.is_some()
 }

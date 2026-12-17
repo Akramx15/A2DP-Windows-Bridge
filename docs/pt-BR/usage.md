@@ -529,6 +529,7 @@ Capturar o **Padrão do Windows** copia o áudio, então o áudio também toca n
 Com um dispositivo virtual ou um dispositivo de som, o BlueCaster torna o dispositivo selecionado a saída padrão do Windows durante a transmissão. Assim, os aplicativos reproduzem nele sem que você precise mudar as configurações do Windows.
 
 - Quando a transmissão para, o BlueCaster volta para o dispositivo padrão anterior.
+- Para manter sua própria saída padrão (com o Voicemeeter, por exemplo), desmarque **Padrão** ao lado da lista **Fonte de saída**.
 - O BlueCaster não muda o dispositivo de comunicação padrão (usado por aplicativos de chamada).
 - Alguns aplicativos continuam reproduzindo no dispositivo anterior até serem reiniciados.
 - Se o BlueCaster fechar inesperadamente, volte o dispositivo padrão nas configurações de Som do Windows.

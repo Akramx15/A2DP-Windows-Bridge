@@ -528,6 +528,7 @@ Capturing **Windows default** copies the audio, so the audio also plays on the d
 With a virtual device or a sound device, BlueCaster makes the selected device the Windows default output while streaming. Apps then play to it without changing Windows settings.
 
 - When streaming stops, BlueCaster switches back to the previous default device.
+- To keep your own default output (with Voicemeeter, for example), clear **Default** beside the **Output Source** list.
 - BlueCaster does not change the default communication device (used by calling apps).
 - Some apps keep playing on the previous device until they are restarted.
 - If BlueCaster exits unexpectedly, change the default device back in Windows Sound settings.

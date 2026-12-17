@@ -2334,10 +2334,6 @@ pub struct Settings {
     /// Off: the session ends and the adapter is released.
     #[serde(default = "yes")]
     pub auto_reconnect: bool,
-    /// Make a chosen virtual or output device Windows' default output while
-    /// connected (on by default). Off: leave Windows' default output as it is.
-    #[serde(default = "yes")]
-    pub auto_switch_output: bool,
     /// The suggestion to install VB-CABLE was closed: Settings still offers it
     #[serde(default)]
     pub vb_cable_note_hidden: bool,

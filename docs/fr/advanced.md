@@ -241,10 +241,11 @@ Avec **Développeur > Fonctionnalités > Crossfeed** activé, chaque appareil de
 
 ### Périphériques par défaut de Windows {#developer-default-devices}
 
-Dans **Périphériques audio**, le mode développeur affiche deux interrupteurs qui sont toujours activés hors du mode développeur :
+En mode développeur, **Périphériques audio** affiche **Définir comme entrée par défaut de Windows pendant la connexion** sous **Source d'entrée**. Cet interrupteur fait du côté enregistrement du câble (*CABLE Output*) le micro par défaut de Windows tant que l'appareil est connecté. Hors du mode développeur, l'interrupteur est toujours activé.
 
-- **Définir comme sortie par défaut de Windows pendant la connexion**, avec un périphérique virtuel ou un périphérique audio (voir [Sortie par défaut de Windows pendant la connexion](usage#default-output-while-connected)). Windows n'a pas d'API publique pour changer le périphérique par défaut. BlueCaster utilise l'interface non documentée IPolicyConfig, comme d'autres outils de changement de périphérique audio (Windows 10 et 11).
-- **Définir comme entrée par défaut de Windows pendant la connexion**, sous **Source d'entrée** : fait du côté enregistrement du câble (*CABLE Output*) le micro par défaut de Windows tant que l'appareil est connecté.
+L'interrupteur équivalent pour la sortie apparaît dans tous les modes (voir [Sortie par défaut de Windows pendant la connexion](usage#default-output-while-connected)).
+
+Windows n'a pas d'API publique pour changer le périphérique par défaut. BlueCaster utilise l'interface non documentée IPolicyConfig, comme d'autres outils de changement de périphérique audio (Windows 10 et 11).
 
 Le mode **Activé** du micro garde le micro ouvert. Une application qui enregistre un périphérique de sortie (par exemple la capture de sortie audio d'OBS) peut alors récupérer le micro à cet endroit. **Auto** ne peut pas savoir qui écoute une carte son. Sans le mode développeur, un appareil réglé sur **Activé** se comporte comme sur **Auto**.
 

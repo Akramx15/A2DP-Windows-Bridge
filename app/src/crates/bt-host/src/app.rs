@@ -2635,9 +2635,9 @@ impl HostApp {
                 self.send_link_reads(stack);
                 self.shared.update(|s| {
                     s.streaming = false;
+                    // A suspended stream stays configured and open: a
+                    // device's own one is still taken over, not configured
                     s.profiles_closing &= !CLOSING_SUSPEND;
-                    s.stream_config = None;
-                    s.stream_done = None;
                 });
             }
             Some(A2DP_SUBEVENT_STREAM_RELEASED) => {

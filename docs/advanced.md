@@ -276,10 +276,11 @@ In developer mode, LE Audio earbuds have a **Microphone earbud** setting on **Au
 
 ### Windows default devices {#developer-default-devices}
 
-On **Audio Devices**, developer mode shows two switches that are always on outside developer mode:
+In developer mode, **Audio Devices** shows **Set as Windows default input while connected** under **Input Source**. This switch makes the cable's recording side (*CABLE Output*) the Windows default microphone while the device is connected. Outside developer mode, the switch is always on.
 
-- **Set as Windows default output while connected**, with a virtual device or a sound device (see [Windows default output while connected](usage#default-output-while-connected)). Windows has no public API for changing the default device. BlueCaster uses the undocumented IPolicyConfig interface, as other audio switching tools do (Windows 10 and 11).
-- **Set as Windows default input while connected**, under **Input Source**: makes the cable's recording side (*CABLE Output*) the Windows default microphone while the device is connected.
+The matching output switch appears in every mode (see [Windows default output while connected](usage#default-output-while-connected)).
+
+Windows has no public API for changing the default device. BlueCaster uses the undocumented IPolicyConfig interface, as other audio switching tools do (Windows 10 and 11).
 
 The microphone's **On** mode keeps the microphone open. An app that records an output device (OBS's audio output capture, for example) can then pick up the microphone there. **Auto** cannot tell who is listening to a sound card. Without developer mode, a device set to **On** behaves like **Auto**.
 

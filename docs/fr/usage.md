@@ -529,6 +529,7 @@ Capturer la **Sortie par défaut de Windows** copie l'audio : l'audio est donc a
 Avec un périphérique virtuel ou un périphérique audio, BlueCaster fait du périphérique choisi la sortie par défaut de Windows pendant la diffusion. Les applications jouent alors vers lui sans que vous changiez les paramètres de Windows.
 
 - Quand la diffusion s'arrête, BlueCaster rétablit le périphérique par défaut précédent.
+- Pour garder votre propre sortie par défaut (avec Voicemeeter, par exemple), décochez **Par défaut** à côté de la liste **Source de sortie**.
 - BlueCaster ne modifie pas le périphérique de communication par défaut (utilisé par les applications d'appel).
 - Certaines applications continuent de jouer sur le périphérique précédent jusqu'à leur redémarrage.
 - Si BlueCaster se ferme de manière inattendue, rétablissez le périphérique par défaut dans les paramètres de son de Windows.

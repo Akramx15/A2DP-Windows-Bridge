@@ -66,11 +66,6 @@ media_keys: boolean,
  */
 auto_reconnect: boolean, 
 /**
- * Make a chosen virtual or output device Windows' default output while
- * connected (on by default). Off: leave Windows' default output as it is.
- */
-auto_switch_output: boolean, 
-/**
  * The suggestion to install VB-CABLE was closed: Settings still offers it
  */
 vb_cable_note_hidden: boolean, 

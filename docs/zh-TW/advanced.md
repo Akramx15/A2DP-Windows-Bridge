@@ -241,10 +241,11 @@ LHDC V5 設定中的 **重新要求 Hi-Res** 會清除裝置列出的內容，�
 
 ### Windows 預設裝置 {#developer-default-devices}
 
-在 **音訊裝置** 畫面上，開發人員模式會顯示兩個開關。開發人員模式關閉時，這兩個開關一律開啟：
+在開發人員模式下，**音訊裝置** 畫面的 **輸入來源** 下會顯示 **連線時設為 Windows 預設輸入**。此開關會在裝置連線期間，將線材的錄音端（*CABLE Output*）設為 Windows 預設麥克風。開發人員模式關閉時，此開關一律開啟。
 
-- **連線時設為 Windows 預設輸出**：使用虛擬裝置或音效裝置時（請參閱 [連線時的 Windows 預設輸出](usage#default-output-while-connected)）。Windows 沒有用來變更預設裝置的公開 API。BlueCaster 與其他音訊切換工具一樣，使用未公開的 IPolicyConfig 介面（Windows 10 與 11）。
-- **輸入來源** 下的 **連線時設為 Windows 預設輸入**：在裝置連線期間，將線材的錄音端（*CABLE Output*）設為 Windows 預設麥克風。
+對應的輸出開關在任何模式下都會顯示（請參閱 [連線時的 Windows 預設輸出](usage#default-output-while-connected)）。
+
+Windows 沒有用來變更預設裝置的公開 API。BlueCaster 與其他音訊切換工具一樣，使用未公開的 IPolicyConfig 介面（Windows 10 與 11）。
 
 麥克風的 **開啟** 模式會讓麥克風一直開啟。如此一來，錄製輸出裝置的應用程式（例如 OBS 的音訊輸出擷取）就能從那裡取得麥克風聲音。**自動** 無法判斷是否有程式在聽音效卡。開發人員模式關閉時，設為 **開啟** 的裝置會以 **自動** 模式運作。
 
