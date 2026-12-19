@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "このままでは、ヘッドホンに音を送っているデバイスにマイクの音が入ってしまいます。オーディオデバイス画面の「入力ソース」で別のデバイスを選んでください。",
   "status.headset_mic_failed": "ヘッドホンのマイクを開けませんでした。再生はそのまま続きます。",
+  "status.headset_mic_adapter_failed": "Bluetooth アダプターでマイクを接続できませんでした。再生はそのまま続きます。",
   "status.headset_mic_output_failed": "マイクの出力先を開けませんでした。再生はそのまま続きます。",
   "status.le_set_partial": "接続済み: 片方",
   "status.hearing_aid_one": "接続済み: 片方の補聴器",

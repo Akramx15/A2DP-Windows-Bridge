@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "这会把麦克风送入向耳机播放的设备。请在“音频设备”中选择其他输入源。",
   "status.headset_mic_failed": "耳机没有打开麦克风。播放不受影响。",
+  "status.headset_mic_adapter_failed": "蓝牙适配器无法连接麦克风。播放不受影响。",
   "status.headset_mic_output_failed": "无法打开麦克风输出。播放不受影响。",
   "status.le_set_partial": "已连接：单只",
   "status.hearing_aid_one": "已连接：单只助听器",

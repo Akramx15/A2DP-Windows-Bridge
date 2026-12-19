@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "Le micro serait envoyé vers le périphérique qui joue dans le casque. Choisissez une autre Source d'entrée dans Périphériques audio.",
   "status.headset_mic_failed": "Le casque n'a pas ouvert son micro. La lecture continue normalement.",
+  "status.headset_mic_adapter_failed": "L'adaptateur Bluetooth n'a pas pu connecter le micro. La lecture continue normalement.",
   "status.headset_mic_output_failed": "Impossible d'ouvrir la sortie du micro. La lecture continue normalement.",
   "status.le_set_partial": "Connecté : un écouteur",
   "status.hearing_aid_one": "Connecté : un appareil auditif",

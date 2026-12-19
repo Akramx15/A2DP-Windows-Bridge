@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "마이크 소리가 헤드폰으로 재생하는 장치로 들어가게 됩니다. 오디오 장치에서 다른 입력 소스를 선택하세요.",
   "status.headset_mic_failed": "헤드폰이 마이크를 열지 않았습니다. 재생은 정상적으로 계속됩니다.",
+  "status.headset_mic_adapter_failed": "Bluetooth 어댑터가 마이크를 연결하지 못했습니다. 재생은 정상적으로 계속됩니다.",
   "status.headset_mic_output_failed": "마이크 출력을 열지 못했습니다. 재생은 정상적으로 계속됩니다.",
   "status.le_set_partial": "연결됨: 한쪽",
   "status.hearing_aid_one": "연결됨: 보청기 한쪽",
