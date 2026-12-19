@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "Otro dispositivo está usando %s. Desconecte el dispositivo de audio del teléfono o del otro PC y vuelva a intentarlo.",
   "error.no_compatible_codec": "El dispositivo no tiene ningún códec compatible",
   "error.wasapi_init": "No se pudo iniciar la captura de audio",
+  "error.no_output_device": "Windows no tiene ningún dispositivo de salida de audio. Instale VB-CABLE en la pantalla Dispositivos de audio o active un dispositivo de salida en la configuración de sonido de Windows.",
   "error.codec_configure": "No se pudo configurar el códec",
   "error.codec_unsupported_refused": "El dispositivo de audio no admite %s. Elija otro códec o active la selección automática.",
   "error.codec_unlisted_refused": "El dispositivo de audio no admite estos ajustes de %s. En los ajustes del códec, muestre solo las opciones compatibles.",

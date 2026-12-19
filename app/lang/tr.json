@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "Başka bir cihaz %s codec'ini kullanıyor. Ses cihazının telefonunuzla veya başka bir bilgisayarla bağlantısını kesin, sonra yeniden deneyin.",
   "error.no_compatible_codec": "Cihazda uyumlu codec yok",
   "error.wasapi_init": "Ses yakalama başlatılamadı",
+  "error.no_output_device": "Windows'ta ses çıkış cihazı yok. Ses cihazları ekranından VB-CABLE'ı yükleyin veya Windows Ses ayarlarında bir çıkış cihazını etkinleştirin.",
   "error.codec_configure": "Codec ayarlanamadı",
   "error.codec_unsupported_refused": "Ses cihazı %s codec'ini desteklemiyor. Başka bir codec seçin veya otomatik seçimi açın.",
   "error.codec_unlisted_refused": "Ses cihazı bu %s ayarlarını desteklemiyor. Codec ayarlarında yalnızca desteklenen seçenekleri gösterin.",

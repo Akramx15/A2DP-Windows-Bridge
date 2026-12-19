@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "其他裝置正在使用 %s。請在手機或其他電腦上中斷音訊裝置的連線，然後再試一次。",
   "error.no_compatible_codec": "裝置沒有相容的編解碼器",
   "error.wasapi_init": "無法啟動音訊擷取",
+  "error.no_output_device": "Windows 沒有音效輸出裝置。請在「音訊裝置」畫面安裝 VB-CABLE，或在 Windows 音效設定中啟用輸出裝置。",
   "error.codec_configure": "無法設定編解碼器",
   "error.codec_unsupported_refused": "音訊裝置不支援 %s。請選擇其他編解碼器，或開啟自動選擇。",
   "error.codec_unlisted_refused": "音訊裝置不支援這些 %s 設定。請在編解碼器設定中改為只顯示支援的選項。",

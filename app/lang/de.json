@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "Ein anderes Gerät verwendet %s. Trennen Sie das Audiogerät von Ihrem Smartphone oder anderen PC und versuchen Sie es erneut.",
   "error.no_compatible_codec": "Das Gerät hat keinen kompatiblen Codec",
   "error.wasapi_init": "Audioaufnahme konnte nicht gestartet werden",
+  "error.no_output_device": "Windows hat kein Audioausgabegerät. VB-CABLE auf der Seite „Audiogeräte“ installieren oder in den Windows-Soundeinstellungen ein Ausgabegerät aktivieren.",
   "error.codec_configure": "Codec konnte nicht eingerichtet werden",
   "error.codec_unsupported_refused": "Das Audiogerät unterstützt %s nicht. Wählen Sie einen anderen Codec oder schalten Sie die automatische Auswahl ein.",
   "error.codec_unlisted_refused": "Das Audiogerät unterstützt diese Einstellungen für %s nicht. Lassen Sie in den Codec-Einstellungen nur unterstützte Optionen anzeigen.",

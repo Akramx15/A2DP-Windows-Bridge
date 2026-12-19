@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "其他设备正在使用 %s。请在手机或其他电脑上断开该音频设备，然后重试。",
   "error.no_compatible_codec": "设备没有兼容的编解码器",
   "error.wasapi_init": "无法启动音频捕获",
+  "error.no_output_device": "Windows 没有声音输出设备。请在“音频设备”界面安装 VB-CABLE，或在 Windows 声音设置中启用输出设备。",
   "error.codec_configure": "无法设置编解码器",
   "error.codec_unsupported_refused": "音频设备不支持 %s。请选择其他编解码器，或打开自动选择。",
   "error.codec_unlisted_refused": "音频设备不支持这些 %s 设置。请在编解码器设置中只显示支持的选项。",
