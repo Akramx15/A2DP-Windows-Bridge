@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "Dadurch würde das Mikrofon an das Gerät gesendet, das zum Kopfhörer wiedergibt. Wählen Sie unter „Audiogeräte“ eine andere Eingangsquelle.",
   "status.headset_mic_failed": "Der Kopfhörer hat sein Mikrofon nicht geöffnet. Die Wiedergabe läuft normal weiter.",
+  "status.headset_mic_adapter_failed": "Der Bluetooth-Adapter konnte das Mikrofon nicht verbinden. Die Wiedergabe läuft normal weiter.",
   "status.headset_mic_output_failed": "Die Mikrofonausgabe konnte nicht geöffnet werden. Die Wiedergabe läuft normal weiter.",
   "status.le_set_partial": "Verbunden: ein Ohrhörer",
   "status.hearing_aid_one": "Verbunden: ein Hörgerät",

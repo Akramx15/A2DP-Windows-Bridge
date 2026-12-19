@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "Isso enviaria o microfone ao dispositivo que reproduz áudio nos fones. Escolha outra fonte de entrada em Dispositivos de áudio.",
   "status.headset_mic_failed": "Os fones não abriram o microfone. A reprodução continua normalmente.",
+  "status.headset_mic_adapter_failed": "O adaptador Bluetooth não conseguiu conectar o microfone. A reprodução continua normalmente.",
   "status.headset_mic_output_failed": "Não foi possível abrir a saída do microfone. A reprodução continua normalmente.",
   "status.le_set_partial": "Conectado: um fone",
   "status.hearing_aid_one": "Conectado: um aparelho auditivo",

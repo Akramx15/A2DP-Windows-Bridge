@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "這會讓麥克風的聲音進入正在向耳機播放的裝置。請在「音訊裝置」中選擇其他輸入來源。",
   "status.headset_mic_failed": "耳機未開啟麥克風。播放仍正常進行。",
+  "status.headset_mic_adapter_failed": "藍牙介面卡無法連接麥克風。播放仍正常進行。",
   "status.headset_mic_output_failed": "無法開啟麥克風輸出。播放仍正常進行。",
   "status.le_set_partial": "已連線：單隻",
   "status.hearing_aid_one": "已連線：單隻助聽器",

@@ -3129,7 +3129,13 @@ enum HeadsetChange {
 /// Why the headset microphone did not open (the UI's MIC_NOTES): the stream
 /// plays on with it as its message
 fn is_mic_note(key: &str) -> bool {
-    matches!(key, "error.headset_mic_loop" | "status.headset_mic_failed" | "status.headset_mic_output_failed")
+    matches!(
+        key,
+        "error.headset_mic_loop"
+            | "status.headset_mic_failed"
+            | "status.headset_mic_adapter_failed"
+            | "status.headset_mic_output_failed"
+    )
 }
 
 /// Whether the microphone's codec chosen on a profile matters to its stream:

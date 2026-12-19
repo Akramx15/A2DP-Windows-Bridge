@@ -2083,6 +2083,7 @@
   "codec.g722": "G.722",
   "error.headset_mic_loop": "Bu ayar, mikrofon sesini kulaklığa ses gönderen cihaza yönlendirir. Ses cihazları bölümünde başka bir giriş kaynağı seçin.",
   "status.headset_mic_failed": "Kulaklık mikrofonunu açmadı. Çalma normal şekilde devam ediyor.",
+  "status.headset_mic_adapter_failed": "Bluetooth bağdaştırıcısı mikrofonu bağlayamadı. Çalma normal şekilde devam ediyor.",
   "status.headset_mic_output_failed": "Mikrofon çıkışı açılamadı. Çalma normal şekilde devam ediyor.",
   "status.le_set_partial": "Bağlandı: tek kulaklık",
   "status.hearing_aid_one": "Bağlandı: tek işitme cihazı",
