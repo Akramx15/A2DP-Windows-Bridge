@@ -251,7 +251,7 @@ O modo **Ativado** do microfone mantém o microfone aberto. Assim, um aplicativo
 
 ### Reconectar fora do alcance {#away-reconnect}
 
-No modo de desenvolvedor, você escolhe em **Dispositivos de áudio** com que frequência o BlueCaster tenta reconectar fones que saíram do alcance. Fora do modo de desenvolvedor, o BlueCaster tenta por cerca de 9 minutos, com intervalos cada vez maiores.
+No modo de desenvolvedor, você escolhe com que frequência o BlueCaster tenta reconectar fones que saíram do alcance. A configuração fica na guia **Desenvolvedor** de **Dispositivos de áudio > Todos os dispositivos de áudio**. Fora do modo de desenvolvedor, o BlueCaster tenta por cerca de 9 minutos, com intervalos cada vez maiores.
 
 - **Limitado**: o BlueCaster faz o número de **Tentativas** escolhido, no intervalo de **Tentar a cada**.
 - **Sem limite**: o BlueCaster continua tentando no intervalo de **Tentar a cada** enquanto **Reconectar automaticamente** estiver ativado.

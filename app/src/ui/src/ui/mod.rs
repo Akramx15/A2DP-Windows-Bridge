@@ -749,6 +749,13 @@ pub fn row() -> Div {
     div().flex().items_center().justify_between().gap(theme::S4).min_h(px(40.))
 }
 
+/// A [`setting_row`] (or a [`field`]) that belongs to the row above it,
+/// moved right to show it: a switch that needs the one above, or a value of
+/// the choice above. `id`: the indented row's, for tests.
+pub fn indented(id: impl Into<ElementId>, row: Div) -> Div {
+    div().flex().flex_col().ml(theme::S5).child(div().id(id).test_support().flex().flex_col().child(row))
+}
+
 /// A setting's line in a card: a [`row`] with a hairline above it from edge
 /// to edge of the card, as the lines of Windows' Settings. It pulls itself
 /// up by part of the card's gap: the hairline then has as much room above

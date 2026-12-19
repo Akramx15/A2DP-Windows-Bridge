@@ -270,6 +270,8 @@ O **Equalizador dos fones**, na parte de baixo da caixa de diálogo, controla o 
 - **Reconectar automaticamente** (consulte [Tempo limite de conexão](#connection-timeouts))
 - **Conectar ao último dispositivo usado ao iniciar** (consulte [Reconexão](#reconnecting))
 
+No modo de desenvolvedor, **Todos os dispositivos de áudio** também tem uma guia **Desenvolvedor**, onde você define como o BlueCaster reconecta fones que saíram do alcance (consulte [Reconectar fora do alcance](advanced#away-reconnect)).
+
 ### Diagnóstico
 
 A tela Diagnóstico mostra o desempenho da conexão e reúne o que um relatório de bug precisa.

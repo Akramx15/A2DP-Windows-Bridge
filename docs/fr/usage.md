@@ -270,6 +270,8 @@ Avertissements sous **Source d'entrée** :
 - **Reconnecter automatiquement** (voir [Délais de connexion dépassés](#connection-timeouts))
 - **Se connecter au dernier appareil utilisé au démarrage** (voir [Reconnexion](#reconnecting))
 
+En mode développeur, **Tous les appareils audio** comporte aussi un onglet **Développeur**, où vous définissez comment BlueCaster reconnecte un casque sorti de portée (voir [Reconnecter hors de portée](advanced#away-reconnect)).
+
 ### Diagnostic
 
 Diagnostic montre comment se comporte la liaison et rassemble ce dont un rapport de bogue a besoin.

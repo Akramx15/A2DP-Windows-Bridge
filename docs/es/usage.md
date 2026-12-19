@@ -270,6 +270,8 @@ Advertencias bajo **Origen de entrada**:
 - **Reconectar automáticamente** (consulte [Tiempos de espera de conexión](#connection-timeouts))
 - **Conectar al último dispositivo usado al iniciar** (consulte [Reconexión](#reconnecting))
 
+En el modo de desarrollador, **Todos los dispositivos de audio** también tiene una pestaña **Desarrollador**, donde puede definir cómo BlueCaster reconecta unos auriculares que quedaron fuera de alcance (consulte [Reconectar fuera de alcance](advanced#away-reconnect)).
+
 ### Diagnóstico
 
 Diagnóstico muestra cómo funciona el enlace y reúne lo que necesita un informe de errores.

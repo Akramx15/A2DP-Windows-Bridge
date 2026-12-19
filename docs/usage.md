@@ -269,6 +269,8 @@ Warnings under **Input Source**:
 - **Reconnect automatically** (see [Connection Timeouts](#connection-timeouts))
 - **Connect to the last used device at startup** (see [Reconnecting](#reconnecting))
 
+In developer mode, **All audio devices** also has a **Developer** tab, where you set how BlueCaster reconnects headphones that went out of range (see [Reconnect when out of range](advanced#away-reconnect)).
+
 ### Diagnostics
 
 Diagnostics shows how the link performs, and collects what a bug report needs.

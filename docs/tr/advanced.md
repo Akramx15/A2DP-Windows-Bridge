@@ -251,7 +251,7 @@ Mikrofonun **Açık** modu, mikrofonu açık tutar. Bu durumda bir çıkış cih
 
 ### Menzil dışındayken yeniden bağlan {#away-reconnect}
 
-Geliştirici modunda, menzil dışına çıkan kulaklığa BlueCaster'ın ne sıklıkla yeniden bağlanmayı deneyeceğini **Ses cihazları** ekranında seçebilirsiniz. Geliştirici modu dışında BlueCaster yaklaşık 9 dakika boyunca, giderek seyrekleşen aralıklarla dener.
+Geliştirici modunda, menzil dışına çıkan kulaklığa BlueCaster'ın ne sıklıkla yeniden bağlanmayı deneyeceğini seçebilirsiniz. Bu ayar, **Ses cihazları > Tüm ses cihazları** bölümündeki **Geliştirici** sekmesindedir. Geliştirici modu dışında BlueCaster yaklaşık 9 dakika boyunca, giderek seyrekleşen aralıklarla dener.
 
 - **Sınırlı**: BlueCaster, **Deneme aralığı** arayla **Deneme sayısı** kadar dener.
 - **Sınırsız**: BlueCaster, **Otomatik olarak yeniden bağlan** açık olduğu sürece **Deneme aralığı** arayla denemeye devam eder.

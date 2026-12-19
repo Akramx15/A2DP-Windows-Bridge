@@ -251,7 +251,7 @@ El modo **Activado** del micrófono mantiene el micrófono abierto. Así, una ap
 
 ### Reconectar fuera de alcance {#away-reconnect}
 
-En el modo de desarrollador, puede elegir en **Dispositivos de audio** con qué frecuencia BlueCaster intenta reconectar unos auriculares que quedaron fuera de alcance. Sin el modo de desarrollador, BlueCaster lo intenta durante unos 9 minutos, cada vez con menos frecuencia.
+En el modo de desarrollador, puede elegir con qué frecuencia BlueCaster intenta reconectar unos auriculares que quedaron fuera de alcance. El ajuste está en la pestaña **Desarrollador** de **Dispositivos de audio > Todos los dispositivos de audio**. Sin el modo de desarrollador, BlueCaster lo intenta durante unos 9 minutos, cada vez con menos frecuencia.
 
 - **Limitado**: BlueCaster hace el número de **Intentos** indicado, con el intervalo de **Intentar cada**.
 - **Sin límite**: BlueCaster sigue intentándolo con el intervalo de **Intentar cada** mientras **Reconectar automáticamente** está activado.
