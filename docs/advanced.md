@@ -291,7 +291,7 @@ The microphone's **On** mode keeps the microphone open. An app that records an o
 
 ### Reconnect when out of range {#away-reconnect}
 
-In developer mode, you choose on **Audio Devices** how often BlueCaster tries to reconnect headphones that went out of range. Outside developer mode, BlueCaster tries for about 9 minutes, less often over time.
+In developer mode, you choose how often BlueCaster tries to reconnect headphones that went out of range. The setting is on the **Developer** tab of **Audio Devices > All audio devices**. Outside developer mode, BlueCaster tries for about 9 minutes, less often over time.
 
 - **Limited**: BlueCaster makes the set number of **Attempts**, at the **Try every** interval.
 - **No limit**: BlueCaster keeps trying at the **Try every** interval while **Reconnect automatically** is on.

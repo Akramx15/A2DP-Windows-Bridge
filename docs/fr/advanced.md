@@ -251,7 +251,7 @@ Le mode **Activé** du micro garde le micro ouvert. Une application qui enregist
 
 ### Reconnecter hors de portée {#away-reconnect}
 
-En mode développeur, vous choisissez dans **Périphériques audio** à quelle fréquence BlueCaster tente de reconnecter un casque sorti de portée. Hors du mode développeur, BlueCaster essaie pendant environ 9 minutes, de moins en moins souvent.
+En mode développeur, vous choisissez à quelle fréquence BlueCaster tente de reconnecter un casque sorti de portée. Ce réglage se trouve dans l'onglet **Développeur** de **Périphériques audio > Tous les appareils audio**. Hors du mode développeur, BlueCaster essaie pendant environ 9 minutes, de moins en moins souvent.
 
 - **Limité** : BlueCaster fait le nombre de **Tentatives** choisi, à l'**Intervalle** choisi.
 - **Sans limite** : BlueCaster continue d'essayer à l'**Intervalle** choisi tant que **Reconnecter automatiquement** est activé.

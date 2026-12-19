@@ -251,7 +251,7 @@ Der Mikrofonmodus **An** hält das Mikrofon ständig offen. Eine App, die ein Au
 
 ### Außerhalb der Reichweite wieder verbinden {#away-reconnect}
 
-Im Entwicklermodus legen Sie unter **Audiogeräte** fest, wie oft BlueCaster Kopfhörer außer Reichweite wieder zu verbinden versucht. Außerhalb des Entwicklermodus versucht BlueCaster es etwa 9 Minuten lang, mit der Zeit seltener.
+Im Entwicklermodus legen Sie fest, wie oft BlueCaster Kopfhörer außer Reichweite wieder zu verbinden versucht. Die Einstellung finden Sie auf der Registerkarte **Entwickler** unter **Audiogeräte > Alle Audiogeräte**. Außerhalb des Entwicklermodus versucht BlueCaster es etwa 9 Minuten lang, mit der Zeit seltener.
 
 - **Begrenzt**: BlueCaster versucht es so oft wie unter **Versuche** eingestellt, jeweils nach dem **Intervall**.
 - **Unbegrenzt**: BlueCaster versucht es jeweils nach dem **Intervall** weiter, solange **Automatisch wieder verbinden** eingeschaltet ist.

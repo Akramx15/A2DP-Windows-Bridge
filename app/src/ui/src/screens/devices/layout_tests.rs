@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::Devices;
 use crate::testing::{Harness, device, profile, snapshot};
+use crate::ui::codec_dev::SettingsTab;
 
 const ADDR: &str = "0A:00:00:00:00:03";
 
@@ -99,6 +100,15 @@ fn default_output_switching_can_be_turned_off_outside_developer_mode(cx: &mut Te
     assert_eq!(h.last_saved()["auto_switch_device"], json!(false));
 }
 
+/// Which of the card's rows for every audio device the window shows
+fn shown(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, ids: &[&'static str]) -> Vec<bool> {
+    let ids = ids.to_vec();
+    h.on(cx, w, move |window, _| ids.iter().map(|id| window.try_find(*id).is_some()).collect())
+}
+
+const EVERYONE: [&str; 5] = ["volume-sync", "volume-indicator", "media-keys", "auto-reconnect", "connect-at-startup"];
+const AWAY: [&str; 3] = ["away-reconnect", "away-reconnect-minutes", "away-reconnect-count"];
+
 #[gpui_kit::test]
 fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppContext) {
     for developer in [false, true] {
@@ -106,15 +116,40 @@ fn out_of_range_reconnecting_is_set_in_developer_mode_only(cx: &mut TestAppConte
         s["settings"]["developer_mode"] = json!(developer);
         s["settings"]["away_reconnect_mode"] = json!("unlimited");
         let mut h = Harness::start(cx, s);
-        let (w, _) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+        let (w, d) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
         h.settle(cx);
-        let (mode, minutes, count) = h.on(cx, w, |window, _| {
-            (
-                window.try_find("away-reconnect").is_some(),
-                window.try_find("away-reconnect-minutes").is_some(),
-                window.try_find("away-reconnect-count").is_some(),
-            )
-        });
-        assert_eq!((mode, minutes, count), (developer, developer, developer), "developer mode {developer}");
+
+        // Settings first: everyone's rows, the tabs in developer mode only
+        assert_eq!(shown(&mut h, cx, w, &["devices-settings-tabs"]), [developer], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [true; 5], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &AWAY), [false; 3], "developer mode {developer}");
+
+        // The Developer tab: the out-of-range rows instead (a Developer tab
+        // left open shows Settings once developer mode is off)
+        h.on(cx, w, |_, cx| d.update(cx, |d, cx| d.select_tab(SettingsTab::Developer, cx)));
+        h.settle(cx);
+        assert_eq!(shown(&mut h, cx, w, &AWAY), [developer; 3], "developer mode {developer}");
+        assert_eq!(shown(&mut h, cx, w, &EVERYONE), [!developer; 5], "developer mode {developer}");
     }
+}
+
+#[gpui_kit::test]
+fn child_rows_are_indented_under_their_parent(cx: &mut TestAppContext) {
+    let mut s = snapshot();
+    s["settings"]["developer_mode"] = json!(true);
+    let mut h = Harness::start(cx, s);
+    let (w, d) = h.open_sized(cx, (900., 700.), |window, cx| cx.new(|cx| Devices::new(window, cx)));
+    h.settle(cx);
+    // The tabs start where the card's rows start
+    let left = |h: &mut Harness, cx: &mut TestAppContext, id: &'static str| {
+        h.on(cx, w, move |window, _| window.find(id).bounds().left())
+    };
+    let edge = left(&mut h, cx, "devices-settings-tabs");
+    assert!(left(&mut h, cx, "volume-indicator-row") > edge, "the volume indicator is under Volume Sync");
+
+    h.on(cx, w, |_, cx| d.update(cx, |d, cx| d.select_tab(SettingsTab::Developer, cx)));
+    h.settle(cx);
+    let minutes = left(&mut h, cx, "away-reconnect-minutes-row");
+    assert!(minutes > edge, "Try every is under the mode");
+    assert_eq!(left(&mut h, cx, "away-reconnect-count-row"), minutes, "Attempts lines up with Try every");
 }
