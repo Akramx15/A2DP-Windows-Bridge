@@ -374,6 +374,9 @@ pub enum AdapterIssue {
     /// A restore left the adapter on WinUSB because a driver package
     /// another tool generated for it outranks Windows' Bluetooth driver
     GeneratedPackage,
+    /// On BlueCaster's own driver while that is turned off (developer
+    /// mode): no stack opens it until it is restored or the driver is on
+    OwnDriverOff,
 }
 
 /// What adapter.repair does (administrator prompt)

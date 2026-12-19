@@ -37,6 +37,7 @@ pub mod driver;
 pub(crate) mod fake;
 #[cfg(test)]
 mod fake_driver;
+pub mod probe;
 #[cfg(test)]
 mod scenarios;
 pub mod winusb;

@@ -1373,6 +1373,7 @@ fn adapter_health(
     d: &win_sys::usb_adapters::UsbDevice,
     radios: &[win_sys::bt_radios::WindowsRadio],
     packages: Option<&ipc::AdapterDriverPackages>,
+    own_driver: bool,
 ) -> Option<ipc::AdapterHealth> {
     use bluecaster_core::adapter_health::Facts;
     let id = d.instance_id.as_str();
@@ -1394,7 +1395,7 @@ fn adapter_health(
         claim_failed,
         repair_failed: memo.is_some(),
         generated_left: crate::driver::restore_left(id) && generated,
-        ..Facts::of(d)
+        ..Facts::of(d, own_driver)
     };
     let (health, over) = with_memo(memo, &facts, d.driver_kind.is_bluecaster());
     if over {
@@ -1439,11 +1440,14 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     let packages: Vec<Option<ipc::AdapterDriverPackages>> =
         adapters.iter().map(|a| crate::driver::driver_packages(config_dir, &a.device)).collect();
     // What keeps each adapter from working, before `radios` is taken apart
-    let health: Vec<Option<ipc::AdapterHealth>> =
-        adapters.iter().zip(&packages).map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref())).collect();
+    let health: Vec<Option<ipc::AdapterHealth>> = adapters
+        .iter()
+        .zip(&packages)
+        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver()))
+        .collect();
     // An adapter nothing has open tells its address itself (issue #786)
     if let Some(busy) = busy {
-        bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy);
+        bluecaster_core::adapter::read_free_addresses(config_dir, &adapters, busy, settings.own_driver());
     }
     // Two of one model: the address an earlier version kept per VID:PID
     // is not known to be either's

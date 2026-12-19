@@ -154,10 +154,11 @@ pub struct AdapterChoice {
 /// The adapters the shared radio may open, as it names them: Intel's and
 /// MediaTek's on WinUSB. bt-host runs only these vendors' loaders before
 /// the shared transport opens the adapter; a MediaTek chip its loader does
-/// not know (firmware.vendor_unsupported) is left out.
+/// not know (firmware.vendor_unsupported) is left out. WinUSB only: the
+/// shared radio has no BlueCaster driver link yet (docs/driver-method-dev.md).
 pub fn adapter_choices(list: &[AdapterInfo]) -> Vec<AdapterChoice> {
     list.iter()
-        .filter(|a| a.driver.usable() && shared_radio_vendor(a))
+        .filter(|a| a.driver == ipc::DriverKind::Winusb && shared_radio_vendor(a))
         .map(|a| AdapterChoice { value: format!("{:04X}:{:04X}", a.vid, a.pid), label: adapter_name(a) })
         .collect()
 }

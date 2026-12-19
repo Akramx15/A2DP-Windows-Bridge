@@ -130,6 +130,8 @@ on_both_links!(
     command_out_event_and_acl_in,
     sco_alt_setting_follows_the_links,
     adapter_on_another_driver_is_not_opened,
+    idle_adapter_is_probed,
+    idle_adapter_tells_its_address,
 );
 
 fn generic_adapter_opens_and_closes<H: Harness>() {
@@ -217,6 +219,28 @@ fn adapter_on_another_driver_is_not_opened<H: Harness>() {
     assert!(e.contains(&format!("with the {name} driver")), "{e}");
     assert!(matches!(last_open_failure(), Some(OpenFailure::WrongDriver { .. })));
     assert!(state.log().is_empty());
+}
+
+fn idle_adapter_is_probed<H: Harness>() {
+    let (link, state) = H::make(vec![adapter::<H>(0x0A12, 0x0001, false)]);
+    let id = link.list().unwrap()[0].instance_id.clone();
+    let probe = super::probe::probe_interface(&link, &id).unwrap();
+    assert_eq!(probe.class, win_sys::usb_adapters::UsbClass::BLUETOOTH);
+    assert!(probe.hci_endpoints);
+    assert_eq!(probe.num_endpoints, 3);
+    assert_eq!(state.log()[..2], strings(&["open 0A12:0001", "claim 0"]));
+    assert!(super::probe::probe_interface(&link, r"USB\VID_0A12&PID_0001\other").is_err());
+}
+
+fn idle_adapter_tells_its_address<H: Harness>() {
+    let (link, state) = H::make(vec![adapter::<H>(0x0A12, 0x0001, false)]);
+    let id = link.list().unwrap()[0].instance_id.clone();
+    // An unrelated event first, then Command Complete of Read_BD_ADDR
+    state.push_in(super::fake::EVENT_IN, &[0x13, 0x01, 0x00]);
+    state.push_in(super::fake::EVENT_IN, &[0x0E, 0x0A, 0x01, 0x09, 0x10, 0x00, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11]);
+    let address = super::probe::read_bd_addr(&link, &id, Duration::from_secs(2)).unwrap();
+    assert_eq!(address, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
+    assert!(state.log().contains(&"command [09, 10, 00]".to_owned()), "{:?}", state.log());
 }
 
 // ---- The driver link only ----
