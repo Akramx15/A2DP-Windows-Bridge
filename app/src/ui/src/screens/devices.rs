@@ -161,9 +161,14 @@ fn all_devices(
                 .child(t("ui.devices.all_title")),
         )
         .when(s.developer_mode, |d| d.child(tabs(tab, on_select)))
-        .map(|d| match tab {
-            SettingsTab::Settings => d.children(all_settings(s, cx)),
-            SettingsTab::Developer => d.children(away_reconnect(s, cx)),
+        .map(|d| {
+            let rows: Vec<gpui_kit::Div> = match tab {
+                SettingsTab::Settings => all_settings(s, cx).into(),
+                SettingsTab::Developer => away_reconnect(s, cx).into(),
+            };
+            // Under the tabs' own line: no second line above the first row
+            let tabs = s.developer_mode;
+            d.children(rows.into_iter().enumerate().map(|(i, r)| if tabs && i == 0 { ui::first_row(r) } else { r }))
         })
 }
 

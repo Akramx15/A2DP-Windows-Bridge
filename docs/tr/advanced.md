@@ -37,7 +37,7 @@ Aşağıdakiler için ilgili ayarı da açmanız gerekir:
 
 ## Geliştirici {#developer}
 
-**Geliştirici** ekranı, cihazları test etmek ve sorun gidermek içindir. Ekrandaki bazı ayarlar yalnızca belirli cihazlarla çalışır. Ekranda beş sekme bulunur: **Özellikler**, **Akış**, **Bağdaştırıcılar**, **Günlük kaydı** ve **Hata ayıklama**.
+**Geliştirici** ekranı, cihazları test etmek ve sorun gidermek içindir. Ekrandaki bazı ayarlar yalnızca belirli cihazlarla çalışır. Ekranda dört sekme bulunur: **Özellikler**, **Akış**, **Günlük kaydı** ve **Hata ayıklama**. Bağdaştırıcı ayarları **Bağdaştırıcılar** sayfasındadır.
 
 Geliştirici modunda menüde **Araçlar** ekranı da görünür. Bu ekranda hangi araçların bulunacağını **Araçlar > Araçları seçin** bölümünden belirleyebilirsiniz.
 
@@ -111,6 +111,8 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 
 ### Bağdaştırıcılar {#developer-adapters}
+
+Bu ayarlar **Bağdaştırıcılar** sayfasının **Geliştirici** sekmesindedir.
 
 - **Wi-Fi kanallarından kaçınma için birleşik mod** (bkz. [Birleşik mod](#afh-blend)).
 - **RTL8761B dışındaki Realtek yongalarında bağdaştırıcı sürücüsündeki üretici yazılımını kullan**.
@@ -377,7 +379,7 @@ Geliştirici modunda cihaz kartı ayrıca **Bildirilen üretici** satırını g�
 
 ### Birleşik mod {#afh-blend}
 
-**Geliştirici > Bağdaştırıcılar > Wi-Fi kanallarından kaçınma için birleşik mod** açıkken **Wi-Fi kanallarından kaçın** ayrıca **Hafif**, **Orta** veya **Güçlü** düzeyleriyle **Birleşik** seçeneğini sunar. Birleşik mod, Otomatik'in kaçındığı kanallara ek olarak iki sinyalin parazite işaret ettiği Bluetooth kanallarından da kaçınır:
+**Bağdaştırıcılar > Geliştirici > Wi-Fi kanallarından kaçınma için birleşik mod** açıkken **Wi-Fi kanallarından kaçın** ayrıca **Hafif**, **Orta** veya **Güçlü** düzeyleriyle **Birleşik** seçeneğini sunar. Birleşik mod, Otomatik'in kaçındığı kanallara ek olarak iki sinyalin parazite işaret ettiği Bluetooth kanallarından da kaçınır:
 
 - 11 MHz içinde duyulan Wi-Fi ağları: -90 dBm'den itibaren hesaba katılır, -50 dBm'de tam ağırlık taşır.
 - Bağdaştırıcının kendisinin, kanalı son kanal haritalarının dışında ne sıklıkla bıraktığı.
