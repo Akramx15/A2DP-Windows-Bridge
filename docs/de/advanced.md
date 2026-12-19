@@ -37,7 +37,7 @@ Für Folgendes muss zusätzlich ein eigener Schalter eingeschaltet sein:
 
 ## Entwickler {#developer}
 
-Die Seite **Entwickler** dient zum Testen von Geräten und zur Fehlersuche. Manche ihrer Einstellungen funktionieren nur mit bestimmten Geräten. Die Seite hat fünf Registerkarten: **Funktionen**, **Stream**, **Adapter**, **Protokollierung** und **Debug**.
+Die Seite **Entwickler** dient zum Testen von Geräten und zur Fehlersuche. Manche ihrer Einstellungen funktionieren nur mit bestimmten Geräten. Die Seite hat vier Registerkarten: **Funktionen**, **Stream**, **Protokollierung** und **Debug**. Die Adaptereinstellungen finden Sie auf der Seite **Adapter**.
 
 Im Entwicklermodus zeigt das Menü außerdem die Seite **Tools**. Welche Tools sie anbietet, wählen Sie unter **Tools > Tools auswählen**.
 
@@ -111,6 +111,8 @@ Auf der Registerkarte **Stream** legen Sie unter **Hersteller** fest, ob BlueCas
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 
 ### Adapter {#developer-adapters}
+
+Diese Einstellungen finden Sie auf der Registerkarte **Entwickler** der Seite **Adapter**.
 
 - **Modus „Kombiniert“ beim Meiden von WLAN-Kanälen** (siehe [Kombiniert](#afh-blend)).
 - **Firmware aus dem Adaptertreiber für Realtek-Chips außer RTL8761B verwenden**.
@@ -377,7 +379,7 @@ Im Entwicklermodus zeigt die Gerätekarte zusätzlich **Gemeldeter Hersteller**:
 
 ### Kombiniert {#afh-blend}
 
-Ist **Entwickler > Adapter > Modus „Kombiniert“ beim Meiden von WLAN-Kanälen** eingeschaltet, bietet **WLAN-Kanäle meiden** zusätzlich **Kombiniert** mit **Mild**, **Mittel** oder **Streng**. Kombiniert meidet, was Automatisch meidet, und dazu Bluetooth-Kanäle, bei denen zwei Signale auf Störungen hindeuten:
+Ist **Adapter > Entwickler > Modus „Kombiniert“ beim Meiden von WLAN-Kanälen** eingeschaltet, bietet **WLAN-Kanäle meiden** zusätzlich **Kombiniert** mit **Mild**, **Mittel** oder **Streng**. Kombiniert meidet, was Automatisch meidet, und dazu Bluetooth-Kanäle, bei denen zwei Signale auf Störungen hindeuten:
 
 - WLAN-Netze, die innerhalb von 11 MHz zu hören sind, gezählt ab -90 dBm, voll bei -50 dBm.
 - Wie oft der Adapter selbst den Kanal in seinen letzten Kanalkarten ausgelassen hat.

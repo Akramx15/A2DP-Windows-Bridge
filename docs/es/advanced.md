@@ -37,7 +37,7 @@ Estos elementos necesitan además su propio interruptor:
 
 ## Desarrollador {#developer}
 
-La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos. La pantalla tiene cinco pestañas: **Funciones**, **Transmisión**, **Adaptador**, **Registro** y **Depuración**.
+La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos. La pantalla tiene cuatro pestañas: **Funciones**, **Transmisión**, **Registro** y **Depuración**. Los ajustes del adaptador están en la página **Adaptador**.
 
 En el modo de desarrollador, el menú muestra además la pantalla **Herramientas**. Las herramientas que ofrece se eligen en **Herramientas > Elegir herramientas**.
 
@@ -111,6 +111,8 @@ En la pestaña **Transmisión**, **Fabricantes** define si BlueCaster usa los pr
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 
 ### Adaptador {#developer-adapters}
+
+Estas opciones están en la pestaña **Desarrollador** de la página **Adaptador**.
 
 - **Modo combinado para evitar canales Wi-Fi** (consulte [Combinado](#afh-blend)).
 - **Cargar el firmware desde el controlador del adaptador en chips Realtek que no sean RTL8761B**.
@@ -377,7 +379,7 @@ En el modo de desarrollador, la tarjeta del dispositivo también muestra **Fabri
 
 ### Combinado {#afh-blend}
 
-Con **Desarrollador > Adaptador > Modo combinado para evitar canales Wi-Fi** activado, **Evitar canales Wi-Fi** ofrece además **Combinado**, con **Suave**, **Medio** o **Estricto**. Combinado evita lo mismo que Automático y, además, los canales Bluetooth en los que dos señales indican interferencias:
+Con **Adaptador > Desarrollador > Modo combinado para evitar canales Wi-Fi** activado, **Evitar canales Wi-Fi** ofrece además **Combinado**, con **Suave**, **Medio** o **Estricto**. Combinado evita lo mismo que Automático y, además, los canales Bluetooth en los que dos señales indican interferencias:
 
 - Las redes Wi-Fi que se detectan a menos de 11 MHz. Cuentan a partir de -90 dBm, y por completo a -50 dBm.
 - La frecuencia con la que el propio adaptador ha dejado fuera el canal en sus mapas de canales recientes.

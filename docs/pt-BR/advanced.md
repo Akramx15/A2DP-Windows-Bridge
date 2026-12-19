@@ -37,7 +37,7 @@ Estes itens também precisam da opção correspondente ativada:
 
 ## Desenvolvedor {#developer}
 
-A tela **Desenvolvedor** serve para testar dispositivos e solucionar problemas. Algumas configurações da tela funcionam apenas com determinados dispositivos. A tela tem cinco guias: **Recursos**, **Transmissão**, **Adaptadores**, **Registro de eventos** e **Depuração**.
+A tela **Desenvolvedor** serve para testar dispositivos e solucionar problemas. Algumas configurações da tela funcionam apenas com determinados dispositivos. A tela tem quatro guias: **Recursos**, **Transmissão**, **Registro de eventos** e **Depuração**. As configurações do adaptador ficam na página **Adaptadores**.
 
 No modo de desenvolvedor, o menu também mostra a tela **Ferramentas**. Escolha as ferramentas que ela oferece em **Ferramentas > Escolher ferramentas**.
 
@@ -111,6 +111,8 @@ Na guia **Transmissão**, em **Fabricantes**, você define se o BlueCaster usa o
 - Essas configurações não são usadas enquanto o modo de desenvolvedor estiver desativado.
 
 ### Adaptadores {#developer-adapters}
+
+Essas opções ficam na guia **Desenvolvedor** da página **Adaptadores**.
 
 - **Modo combinado para evitar canais Wi-Fi** (consulte [Combinado](#afh-blend)).
 - **Usar o firmware do driver do adaptador em chips Realtek, exceto o RTL8761B**.
@@ -377,7 +379,7 @@ No modo de desenvolvedor, o cartão do dispositivo também mostra **Fabricante i
 
 ### Combinado {#afh-blend}
 
-Com **Desenvolvedor > Adaptadores > Modo combinado para evitar canais Wi-Fi** ativado, **Evitar canais Wi-Fi** também oferece **Combinado**, com **Leve**, **Médio** ou **Forte**. O modo Combinado evita os mesmos canais que o Automático e também os canais Bluetooth em que dois indícios apontam interferência:
+Com **Adaptadores > Desenvolvedor > Modo combinado para evitar canais Wi-Fi** ativado, **Evitar canais Wi-Fi** também oferece **Combinado**, com **Leve**, **Médio** ou **Forte**. O modo Combinado evita os mesmos canais que o Automático e também os canais Bluetooth em que dois indícios apontam interferência:
 
 - Redes Wi-Fi detectadas a até 11 MHz, contadas a partir de -90 dBm e com peso total a -50 dBm.
 - Quantas vezes o próprio adaptador deixou o canal de fora nos mapas de canais recentes.

@@ -37,7 +37,7 @@ Les éléments suivants ont aussi chacun leur propre interrupteur :
 
 ## Développeur {#developer}
 
-L'écran **Développeur** sert à tester des appareils et à résoudre des problèmes. Certains de ses réglages ne fonctionnent qu'avec certains appareils. L'écran a cinq onglets : **Fonctionnalités**, **Flux**, **Adaptateur**, **Journalisation** et **Débogage**.
+L'écran **Développeur** sert à tester des appareils et à résoudre des problèmes. Certains de ses réglages ne fonctionnent qu'avec certains appareils. L'écran a quatre onglets : **Fonctionnalités**, **Flux**, **Journalisation** et **Débogage**. Les réglages de l'adaptateur se trouvent sur la page **Adaptateur**.
 
 En mode développeur, le menu affiche aussi l'écran **Outils**. Choisissez les outils qu'il propose dans **Outils > Choisir les outils**.
 
@@ -111,6 +111,8 @@ Dans l'onglet **Flux**, **Fabricants** définit si BlueCaster utilise les protoc
 - Ces réglages ne sont pas utilisés tant que le mode développeur est désactivé.
 
 ### Adaptateur {#developer-adapters}
+
+Ces réglages se trouvent dans l’onglet **Développeur** de la page **Adaptateur**.
 
 - **Mode combiné pour éviter les canaux Wi-Fi** (voir [Combiné](#afh-blend)).
 - **Utiliser le firmware du pilote de l'adaptateur pour les puces Realtek autres que RTL8761B**.
@@ -377,7 +379,7 @@ En mode développeur, la fiche de l'appareil affiche aussi **Fabricant indiqué*
 
 ### Combiné {#afh-blend}
 
-Avec **Développeur > Adaptateur > Mode combiné pour éviter les canaux Wi-Fi** activé, **Éviter les canaux Wi-Fi** propose aussi **Combiné**, avec **Légère**, **Moyenne** ou **Forte**. Combiné évite ce qu'Auto évite, plus les canaux Bluetooth où deux indices signalent des interférences :
+Avec **Adaptateur > Développeur > Mode combiné pour éviter les canaux Wi-Fi** activé, **Éviter les canaux Wi-Fi** propose aussi **Combiné**, avec **Légère**, **Moyenne** ou **Forte**. Combiné évite ce qu'Auto évite, plus les canaux Bluetooth où deux indices signalent des interférences :
 
 - Les réseaux Wi-Fi captés à moins de 11 MHz, pris en compte à partir de -90 dBm, et pleinement à -50 dBm.
 - La fréquence à laquelle l'adaptateur lui-même a écarté le canal dans ses cartes de canaux récentes.
