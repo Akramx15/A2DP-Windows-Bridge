@@ -1101,7 +1101,7 @@ impl Inner {
         self.settle_repair(state, refusal);
         // A microphone that did not open (playback goes on): what went over
         // the air too
-        let mic_failed = msg.key == "status.headset_mic_failed";
+        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
         if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
             let dir = crate::paths::recorder_dir(&self.opts.config_dir);
             let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
@@ -2959,6 +2959,7 @@ impl Service {
             }
         }
         self.hid_setting_changed(old.hid_host());
+        self.inner.hid_virtual_keyboard_changed(old.virtual_keyboard());
         self.apply_pc_link();
         self.apply_game_settings(&old);
     }

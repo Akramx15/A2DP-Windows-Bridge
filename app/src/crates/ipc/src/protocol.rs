@@ -2220,6 +2220,10 @@ pub struct DevFeatures {
     /// Developer > Tools > Bit rate test: steps the stream through bit
     /// rates and counts the drops of each (issue #897)
     pub rate_test: bool,
+    /// Keyboards and mice (developer mode): a Magic Keyboard connected
+    /// through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
+    /// so Apple's own keyboard drivers work with it
+    pub virtual_keyboard: bool,
 }
 
 impl DevFeatures {
@@ -2243,6 +2247,7 @@ impl DevFeatures {
         pc_link: true,
         gaia: true,
         rate_test: true,
+        virtual_keyboard: true,
     };
 }
 
@@ -3307,7 +3312,8 @@ pub enum Event {
         profiles: Vec<Profile>,
         active_profile: Option<String>,
     },
-    Settings(Settings),
+    /// Boxed: by far the largest event
+    Settings(Box<Settings>),
     Update(UpdateState),
     /// Subscription (diag.subscribe link)
     Link(LinkSample),

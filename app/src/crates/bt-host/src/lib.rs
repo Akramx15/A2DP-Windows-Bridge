@@ -753,6 +753,26 @@ pub struct BtHost {
     outputs: Arc<outputs::OutputsShared>,
 }
 
+/// The firmware loader the shared radio's adapter runs before the shared
+/// radio opens it again
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SharedRadioLoader {
+    Intel,
+    MediaTek,
+}
+
+/// The loader for the shared radio's adapter of this USB ID; None for the
+/// chips it does not run on (the start then fails at HCI init)
+fn shared_radio_loader(vid: u16, pid: u16) -> Option<SharedRadioLoader> {
+    match chips::vendor_for_usb(vid, pid, None) {
+        chips::ChipVendor::Intel => Some(SharedRadioLoader::Intel),
+        chips::ChipVendor::MediaTek if chips::chip_supported(chips::ChipVendor::MediaTek, vid, pid) => {
+            Some(SharedRadioLoader::MediaTek)
+        }
+        _ => None,
+    }
+}
+
 /// The transport; `voice` (HostConfig::voice): USB carries SCO over
 /// interface 1 (an H2 transport), otherwise it has no SCO path at all
 fn backend(
@@ -762,9 +782,10 @@ fn backend(
 ) -> Box<dyn HciBackend> {
     match transport {
         TransportConfig::Tcp(addr) => Box::new(TcpH4::new(addr.clone())),
-        TransportConfig::SharedRadio { adapter, peers } => {
-            Box::new(hci_transport::shared::SharedRadio::new(adapter, peers, on_shared_radio))
-        }
+        TransportConfig::SharedRadio { adapter, peers } => Box::new(
+            hci_transport::shared::SharedRadio::new(adapter, peers, on_shared_radio)
+                .with_mediatek(chips::mediatek_usb_ids().collect()),
+        ),
         TransportConfig::Usb(sel) => {
             let mut sel = sel.clone();
             // Realtek controllers BTstack's driver knows, and a few others
@@ -1063,17 +1084,20 @@ impl BtHost {
                             stack.install_transport(backend);
                             app.start_tool(stack, make);
                         } else if let TransportConfig::SharedRadio { adapter, .. } = &transport
-                            && let Ok(selector) = UsbSelector::from_arg(adapter)
-                            && selector.vid_pid.is_some_and(|(vid, pid)| {
-                                chips::vendor_for_usb(vid, pid, None) == chips::ChipVendor::Intel
-                            })
+                            && let Ok(mut selector) = UsbSelector::from_arg(adapter)
+                            && let Some(loader) = selector.vid_pid.and_then(|(vid, pid)| shared_radio_loader(vid, pid))
                         {
-                            // The shared radio on an Intel adapter: its
-                            // firmware loads over WinUSB first, then the
-                            // shared radio opens it again (after_loader)
+                            // The shared radio on an Intel or MediaTek
+                            // adapter: its firmware loads over WinUSB first,
+                            // then the shared radio opens it again
+                            // (after_loader)
                             app.after_loader = Some(backend);
+                            selector.mediatek.extend(chips::mediatek_usb_ids());
                             stack.install_transport(Box::new(UsbTransport::new(selector)));
-                            app.start_intel_loader(stack);
+                            match loader {
+                                SharedRadioLoader::Intel => app.start_intel_loader(stack),
+                                SharedRadioLoader::MediaTek => app.start_mediatek_loader(stack),
+                            }
                         } else if intel_loader && !virtual_controller {
                             // Intel controllers boot into a bootloader and
                             // need ibt-*.sfi / .ddc before HCI init; the
@@ -2561,6 +2585,16 @@ impl BtHost {
         self.post(move |app, s| app.hid.disconnect(s, addr));
     }
 
+    /// Shows the connected classic keyboard `addr` to Windows as a virtual
+    /// USB keyboard (developer mode; None: none). Only for a model
+    /// [`hci_transport::usb_hid::serves`] names; see
+    /// `HidHost::virtual_keyboard`.
+    pub fn hid_virtual_keyboard(&self, addr: Option<[u8; 6]>) {
+        if self.hid_on {
+            self.post(move |app, _| app.hid.virtual_keyboard(addr));
+        }
+    }
+
     /// The user adds the keyboard or mouse `addr`: until
     /// [`BtHost::hid_pairing_end`], its pairing may show a number the user
     /// types on it ([`HidEvent::Passkey`]). Every other device pairs as
@@ -3320,5 +3354,26 @@ mod a2dp_from_device_tests {
         // replaces it instead of calling set_config() on an already-open stream.
         s.stream_config = Some((6, None));
         assert!(matches!(a2dp_up_from_state(&s), Some(A2dpUp::Stream((6, None)))));
+    }
+}
+
+#[cfg(test)]
+mod shared_radio_loader_tests {
+    use super::{SharedRadioLoader, shared_radio_loader};
+
+    #[test]
+    fn intel_and_known_mediatek_chips_load_their_firmware_first() {
+        assert_eq!(shared_radio_loader(0x8087, 0x0033), Some(SharedRadioLoader::Intel));
+        // MT7922 (AMD RZ616, #983), and one under a module maker's VID
+        assert_eq!(shared_radio_loader(0x0E8D, 0x0616), Some(SharedRadioLoader::MediaTek));
+        assert_eq!(shared_radio_loader(0x0489, 0xE0D8), Some(SharedRadioLoader::MediaTek));
+    }
+
+    #[test]
+    fn other_chips_get_no_loader() {
+        // A MediaTek chip the loader does not know (MT7630), Realtek, Qualcomm
+        assert_eq!(shared_radio_loader(0x0E8D, 0x7630), None);
+        assert_eq!(shared_radio_loader(0x0BDA, 0x8771), None);
+        assert_eq!(shared_radio_loader(0x0CF3, 0xE300), None);
     }
 }
