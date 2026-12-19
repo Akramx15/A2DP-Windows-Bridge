@@ -123,12 +123,13 @@ impl UsbDevice {
     /// A function of this composite device on WinUSB while the device
     /// itself is not: WinUSB was given to one interface (Zadig's "List All
     /// Devices" lists them) instead of the device BlueCaster opens (issue
-    /// #674). The first such function.
+    /// #674). The first such function. BlueCaster's own driver on a
+    /// function counts the same.
     pub fn winusb_function(&self) -> Option<&UsbFunction> {
-        if self.driver_kind == DriverKind::WinUsb {
+        if self.driver_kind.is_bluecaster() {
             return None;
         }
-        self.functions.iter().find(|f| f.driver_kind == DriverKind::WinUsb)
+        self.functions.iter().find(|f| f.driver_kind.is_bluecaster())
     }
 
     /// The name to show: the product string the device reports, else
@@ -176,7 +177,7 @@ impl UsbDevice {
     /// adapter without a driver is caught only by a VID known to bt-host's
     /// chip table, which the caller adds.
     pub fn looks_like_bluetooth(&self) -> bool {
-        self.driver_kind == DriverKind::WinUsb || self.says_bluetooth()
+        self.driver_kind.is_bluecaster() || self.says_bluetooth()
     }
 
     /// The device itself or its driver says Bluetooth: the Bluetooth class
@@ -185,6 +186,8 @@ impl UsbDevice {
     /// devices too (a USB-C dock's Billboard Device, class 11).
     pub fn says_bluetooth(&self) -> bool {
         self.driver_kind == DriverKind::Bluetooth
+            // BlueCaster's own driver runs Bluetooth adapters only
+            || self.driver_kind == DriverKind::OwnDriver
             || self.has_bluetooth_compat_id()
             || self.usb_class == Some(UsbClass::BLUETOOTH)
             || self.winusb_bluetooth().is_some()
@@ -1179,6 +1182,11 @@ mod tests {
         // list said otherwise, the device is what counts
         d.driver_kind = DriverKind::WinUsb;
         assert_eq!(d.winusb_function(), None);
+        // BlueCaster's own driver on MI_01 counts the same
+        d.driver_kind = DriverKind::Other;
+        d.functions[0] = function(0, "BTHUSB");
+        d.functions[1] = function(1, "BlueCasterUsb");
+        assert_eq!(d.winusb_function().map(|f| (f.interface, f.driver_kind)), Some((Some(1), DriverKind::OwnDriver)));
     }
 
     /// Read-only enumeration; WinUSB devices in use (e.g. by v1) are only

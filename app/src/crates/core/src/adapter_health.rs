@@ -74,7 +74,8 @@ pub fn assess(f: &Facts) -> Option<AdapterHealth> {
     if !s.present {
         return None;
     }
-    let winusb = f.driver == Some(DriverKind::WinUsb);
+    // Bound to BlueCaster by either method (WinUSB or its own driver)
+    let winusb = f.driver.is_some_and(DriverKind::is_bluecaster);
     // Issue #674: WinUSB on the composite adapter's first function
     if f.winusb_function.is_some() {
         return health(AdapterIssue::WrongNode, msg("error.adapter_wrong_node"), Some(RepairAction::MoveDriver));
@@ -146,7 +147,10 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
             if adapters.is_empty() {
                 return Some(msg("error.adapter_none"));
             }
-            adapters.iter().any(|a| a.facts.driver != Some(DriverKind::WinUsb)).then(|| msg("error.adapter_not_winusb"))
+            adapters
+                .iter()
+                .any(|a| !a.facts.driver.is_some_and(DriverKind::is_bluecaster))
+                .then(|| msg("error.adapter_not_winusb"))
         }
         OpenFailure::WrongDriver { instance_id, .. } => {
             Some(health_of(instance_id).unwrap_or_else(|| msg("error.adapter_not_winusb")))
