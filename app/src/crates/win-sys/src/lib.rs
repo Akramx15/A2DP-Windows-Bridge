@@ -9,6 +9,7 @@ pub mod audio_notify;
 pub mod audio_policy;
 pub mod authenticode;
 pub mod autostart;
+pub mod binding;
 pub mod bt_keys;
 pub mod bt_paired;
 pub mod bt_radios;

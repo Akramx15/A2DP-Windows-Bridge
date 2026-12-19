@@ -720,7 +720,7 @@ pub(crate) fn check_adapter(id: &str) -> Result<(), Msg> {
         tracing::warn!("second adapter: not connected");
         return Err(Msg::new(UNAVAILABLE));
     };
-    if a.device.driver_kind != win_sys::driver::DriverKind::WinUsb {
+    if !a.device.driver_kind.is_bluecaster() {
         tracing::warn!(
             "second adapter: {:04X}:{:04X} uses driver {:?}, not WinUSB",
             a.device.vid,

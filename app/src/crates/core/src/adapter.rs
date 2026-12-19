@@ -193,7 +193,7 @@ fn hidden_by_filter(d: &UsbDevice, realtek: bool) -> Option<&'static str> {
     if d.says_bluetooth() || realtek || known_adapter_id(d.vid, d.pid) {
         return None;
     }
-    if d.driver_kind == win_sys::driver::DriverKind::WinUsb && d.other_class() {
+    if d.driver_kind.is_bluecaster() && d.other_class() {
         return Some("on WinUSB, but its class is not a Bluetooth adapter's");
     }
     if d.vendor_function() {
@@ -322,8 +322,7 @@ pub fn chosen_present(id: &str, filter: bool) -> bool {
         return true;
     }
     let present = adapters(false, filter);
-    let winusb: Vec<&Adapter> =
-        present.iter().filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb).collect();
+    let winusb: Vec<&Adapter> = present.iter().filter(|a| a.device.driver_kind.is_bluecaster()).collect();
     chosen_adapter(&winusb, id).is_some()
 }
 
@@ -332,8 +331,7 @@ pub fn chosen_present(id: &str, filter: bool) -> bool {
 /// "VID:PID", or empty for any adapter.
 pub fn free_winusb_present(id: &str, filter: bool) -> bool {
     let present = adapters(false, filter);
-    let mut free =
-        present.iter().filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb && !a.device.in_use());
+    let mut free = present.iter().filter(|a| a.device.driver_kind.is_bluecaster() && !a.device.in_use());
     let id = id.trim();
     if id.is_empty() {
         return free.next().is_some();
@@ -408,7 +406,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     };
     let winusb: Vec<&Adapter> = present
         .iter()
-        .filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb)
+        .filter(|a| a.device.driver_kind.is_bluecaster())
         .filter(|a| !excluded.iter().any(|x| a.device.instance_id.eq_ignore_ascii_case(x)))
         .collect();
     tracing::debug!(
@@ -1077,7 +1075,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String]) {
     let known = Known::load(dir);
     let free: Vec<&Adapter> = present
         .iter()
-        .filter(|a| a.device.driver_kind == win_sys::driver::DriverKind::WinUsb && !a.device.device_path.is_empty())
+        .filter(|a| a.device.driver_kind.is_bluecaster() && !a.device.device_path.is_empty())
         .filter(|a| !asked.contains(&place_key(&a.device.instance_id)))
         .filter(|a| !busy.iter().any(|b| b.eq_ignore_ascii_case(&a.device.instance_id)))
         .filter(|a| {
