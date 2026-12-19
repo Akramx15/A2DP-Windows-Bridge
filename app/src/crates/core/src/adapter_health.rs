@@ -168,6 +168,9 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
             claim.then(|| msg("error.adapter_restart_pending"))
         }
         OpenFailure::NoHciEndpoints { .. } => Some(msg("error.adapter_wrong_interface")),
+        // The adapter's state says nothing about a link method this
+        // version lacks
+        OpenFailure::LinkUnavailable { .. } => None,
     }
 }
 
@@ -202,6 +205,7 @@ pub fn failure_summary(failure: &OpenFailure) -> String {
         OpenFailure::Open { refusal, code, .. } => format!("open refused ({refusal:?}, error {code:?})"),
         OpenFailure::Claim { refusal, code, .. } => format!("interface 0 refused ({refusal:?}, error {code:?})"),
         OpenFailure::NoHciEndpoints { .. } => "interface 0 has no HCI endpoints".into(),
+        OpenFailure::LinkUnavailable { method } => format!("link method {method:?} not available"),
     }
 }
 
@@ -372,6 +376,10 @@ mod tests {
             diagnosed(OpenFailure::NoHciEndpoints { instance_id: ID.into() }, &ok).as_deref(),
             Some("error.adapter_wrong_interface")
         );
+        // A link method this version lacks: the adapter's state tells nothing
+        let unavailable = OpenFailure::LinkUnavailable { method: hci_transport::LinkMethod::Driver };
+        assert_eq!(diagnosed(unavailable.clone(), &ok), None);
+        assert_eq!(failure_summary(&unavailable), "link method Driver not available");
         // No failure recorded (another transport): no diagnosis
         assert_eq!(diagnose_start(None, &ok), None);
     }

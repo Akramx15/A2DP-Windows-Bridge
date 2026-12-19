@@ -287,6 +287,8 @@ const CROSSED_LINK_TIMEOUT: Duration = Duration::from_secs(5);
 /// How to reach the controller
 #[derive(Debug, Clone)]
 pub enum TransportConfig {
+    /// A USB adapter; the selector's `link` says how it is reached (WinUSB
+    /// or BlueCaster's driver)
     Usb(UsbSelector),
     /// H4 over TCP, "host:port" (tools/emu)
     Tcp(String),
@@ -795,7 +797,7 @@ fn backend(
             // MediaTek modules under their maker's VID: the MediaTek path
             // for ISO data (#674)
             sel.mediatek.extend(chips::mediatek_usb_ids());
-            Box::new(UsbTransport::new(sel).with_sco(voice))
+            hci_transport::usb_backend(sel, voice)
         }
     }
 }

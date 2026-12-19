@@ -1,7 +1,8 @@
 //! HCI transports for BTstack ([`btstack_sys::HciBackend`]):
 //!
-//! - [`usb::UsbTransport`]: a USB Bluetooth controller bound to WinUSB,
-//!   driven through `nusb` (HCI over USB, "H2")
+//! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
+//!   "H2") through a [`usb_link::UsbLink`]: WinUSB through `nusb`, or
+//!   BlueCaster's own driver
 //! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
 //! - [`shared::SharedRadio`]: a WinUSB controller shared with Windows'
 //!   BLE peripherals (experimental), wrapping [`usb::UsbTransport`]
@@ -17,9 +18,11 @@ pub mod shared;
 pub mod tcp;
 pub mod usb;
 pub mod usb_hid;
+pub mod usb_link;
 
 pub use tcp::TcpH4;
-pub use usb::{UsbCandidate, UsbSelector, UsbTransport};
+pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};
+pub use usb_link::LinkMethod;
 
 /// The USB threads audio waits for raise their priority (MMCSS "Pro Audio"
 /// on Windows, as the encode thread) through a hook core installs, so this
