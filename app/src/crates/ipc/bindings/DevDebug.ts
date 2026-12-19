@@ -64,6 +64,22 @@ auracast_keep_big_with_links: boolean,
  */
 auracast_check_receivers: boolean, 
 /**
+ * Auracast: the receivers (addresses) whose media commands reach the
+ * PC's player while a broadcast runs; the others' are ignored
+ */
+auracast_control_receivers: Array<string>, 
+/**
+ * Auracast: each earbud of a set (one receiver each) has its own
+ * volume; off: a set's earbuds move together
+ */
+auracast_set_volume_apart: boolean, 
+/**
+ * Auracast: the volume buttons of a receiver that may control the
+ * player move the broadcast's volume (stream.set_volume's), its own
+ * level put back; off: they set its own volume
+ */
+auracast_sync_master_volume: boolean, 
+/**
  * LE Audio jitter buffer: frames over the prefill base at the
  * start (0..=7); None: the default (3)
  */

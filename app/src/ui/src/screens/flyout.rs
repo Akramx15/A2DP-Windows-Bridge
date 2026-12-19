@@ -14,7 +14,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use ipc::{ErrorInfo, StreamState};
 use ui_model::i18n::{t, tm};
@@ -67,8 +67,13 @@ pub struct Flyout {
     /// While an Auracast broadcast runs: its receivers (auracast.receivers)
     receivers: Vec<ipc::AuracastReceiverStatus>,
     rx_list: Entity<crate::ui::receivers::ReceiverList>,
+    /// More headphones' TWS pair, while there is one
+    tws: Entity<crate::ui::tws_pair::TwsPairControls>,
     _poll: gpui_kit::Task<()>,
 }
+
+/// The receivers' list at most (logical px): six rows, then it scrolls
+const RX_LIST_MAX_HEIGHT: f32 = 580.;
 
 /// How often the receivers are read while a broadcast runs
 const RECEIVERS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -148,6 +153,7 @@ impl Flyout {
             seen,
             receivers: Vec::new(),
             rx_list: cx.new(|_| crate::ui::receivers::ReceiverList::new("fly-rx", true)),
+            tws: cx.new(|cx| crate::ui::tws_pair::TwsPairControls::new("fly-tws", cx)),
             _poll: poll,
         }
     }
@@ -188,7 +194,9 @@ impl Flyout {
         // the title's place, no battery, codec or microphone. While it runs
         // or starts only: one that ended in an error keeps its name until
         // the next stream, and Connect is for the device again
-        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state));
+        // Or the last one, to start again (nothing ran after it)
+        let again = crate::ui::stream::idle_broadcast(snap);
+        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state)).or(again.as_ref());
         let parts = if broadcast.is_some() { FlyoutParts { battery: false, ..parts } } else { parts };
         let entry = entry.filter(|_| broadcast.is_none());
 
@@ -458,13 +466,74 @@ impl Render for Flyout {
                 // As on Home: the volume while a device is in use
                 if parts.volume {
                     body.push(self.volume.clone().into_any_element());
+                    // A broadcast: the controlling speaker's buttons move this volume
+                    if broadcasting(self.core.read(cx)) {
+                        let sync =
+                            self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
+                        body.push(
+                            div()
+                                .id("fly-sync-volume")
+                                .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_sync_master_volume_hint")))
+                                .child(
+                                    gpui_kit::component::checkbox::Checkbox::new("fly-sync-volume-box")
+                                        .label(t("ui.dev.auracast_sync_master_volume"))
+                                        .checked(sync)
+                                        .on_change(|v: &bool, _, cx| {
+                                            let v = *v;
+                                            app::save_settings(
+                                                move |s| s.dev_debug.auracast_sync_master_volume = v,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                 }
                 body.push(self.actions(cx).into_any_element());
+                // More headphones' TWS pair: its two sides, their volumes
+                if self.core.read(cx).snap().and_then(crate::ui::tws_pair::pair_output).is_some() {
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::S2)
+                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(t("ui.dev.multi_tws")))
+                            .child(self.tws.clone())
+                            .into_any_element(),
+                    );
+                }
                 // A broadcast's receivers: what each does, its channels, Reconnect
                 if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
                     let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
-                    self.rx_list.update(cx, |l, cx| l.set(rows, true, cx));
-                    body.push(self.rx_list.clone().into_any_element());
+                    let sync =
+                        self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
+                    let (allowed, apart) = self
+                        .core
+                        .read(cx)
+                        .snap()
+                        .map(|s| {
+                            (
+                                s.settings.dev_debug.auracast_control_receivers.clone(),
+                                s.settings.dev_debug.auracast_set_volume_apart,
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.rx_list.update(cx, |l, cx| {
+                        l.set_apart(apart, cx);
+                        l.set_sync(sync, cx);
+                        l.set(rows, true, cx);
+                        l.set_allowed(&allowed, cx);
+                    });
+                    // Up to 5.1's six receivers; more scroll
+                    body.push(
+                        div()
+                            .id("fly-rx")
+                            .max_h(px(RX_LIST_MAX_HEIGHT))
+                            .overflow_y_scrollbar()
+                            .child(self.rx_list.clone())
+                            .into_any_element(),
+                    );
                 }
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());

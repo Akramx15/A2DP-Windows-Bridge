@@ -273,6 +273,10 @@ pub struct Settings {
     pub away_reconnect_minutes: u32,
     #[serde(default = "default_away_count")]
     pub away_reconnect_count: u32,
+    /// Every start connects `last_profile`, also after the user's
+    /// Disconnect or Exit (Discussion #834). Off: only a session still
+    /// running as BlueCaster stopped is connected again (`resume_session`).
+    pub connect_at_startup: bool,
     /// No VB-Cable when last looked: once it is there, it is taken into use
     /// one time (issue #86; the core's watch_cables)
     pub awaiting_vb_cable: bool,
@@ -388,6 +392,11 @@ pub struct Settings {
     /// `adapter_id` for the next scan or connection; empty: the same as
     /// everything else
     pub auracast_adapter_id: String,
+    /// The adapter a broadcast's assistants connect to its receivers through
+    /// (developer mode), its instance ID: a process of its own
+    /// (assist_child) while the broadcast runs on the core's adapter; empty:
+    /// the broadcast's own adapter
+    pub auracast_assist_adapter_id: String,
     /// Adapters > "Hide devices that are not Bluetooth adapters" (on by
     /// default): the adapter list leaves out USB devices that only look
     /// like one (a dock's Billboard Device on WinUSB, a chip's debug
@@ -514,6 +523,18 @@ pub struct DevDebug {
     /// Auracast assistant: while the broadcast runs, receivers not found,
     /// not playing again or with their link closed are looked at again
     pub auracast_check_receivers: bool,
+    /// Auracast: the receivers (addresses) whose buttons and ear detection
+    /// control the PC's player while a broadcast runs; the others' media
+    /// commands are ignored then
+    pub auracast_control_receivers: Vec<String>,
+    /// Auracast: each earbud of a set (one receiver each) has its own
+    /// volume; off: the set's earbuds move together
+    pub auracast_set_volume_apart: bool,
+    /// Auracast: the volume buttons of a receiver that may control the
+    /// player (auracast_control_receivers) move the broadcast's volume, its
+    /// own level put back (the balance kept); off: they set its own volume
+    #[serde(default)]
+    pub auracast_sync_master_volume: bool,
     /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
@@ -650,6 +671,7 @@ impl Default for Settings {
             away_reconnect_mode: default_away_reconnect(),
             away_reconnect_minutes: default_away_minutes(),
             away_reconnect_count: default_away_count(),
+            connect_at_startup: false,
             awaiting_vb_cable: false,
             awaiting_hifi_cable: false,
             vb_cable_note_hidden: false,
@@ -681,6 +703,7 @@ impl Default for Settings {
             realtek_custom_firmware: false,
             adapter_id: String::new(),
             auracast_adapter_id: String::new(),
+            auracast_assist_adapter_id: String::new(),
             afh: default_afh(),
             remote_sink: String::new(),
             last_profile: String::new(),
@@ -872,6 +895,11 @@ impl Settings {
     /// may be a stream's source: developer mode with Features > A2DP sink on
     pub fn a2dp_sink(&self) -> bool {
         self.debug_mode && self.dev_features.a2dp_sink
+    }
+
+    /// Developer > Tools > Bit rate test offered (issue #897)
+    pub fn rate_test(&self) -> bool {
+        self.debug_mode && self.dev_features.rate_test
     }
 
     /// The TWS mixer (Developer > Tools) in force for the streams to a

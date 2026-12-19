@@ -104,10 +104,12 @@ pub fn access(m: &Method) -> Access {
         | Method::AuracastSetSource { .. }
         | Method::AuracastSetQuality { .. }
         | Method::AuracastReconnectReceiver { .. }
+        | Method::AuracastMuteReceiver { .. }
         | Method::AuracastSetReceiverVolume { .. }
         | Method::AuracastAnnounce { .. }
         | Method::AuracastSetFollowVolume { .. }
         | Method::AuracastFollowVolume
+        | Method::AuracastVolume
         | Method::AuracastLastStart
         | Method::MeasureSignal
         | Method::MeasureSetSignal { .. }
@@ -173,6 +175,8 @@ pub fn access(m: &Method) -> Access {
         Method::SinkStart { .. } => Admin,
         // The way out, and what it shows
         Method::SinkStop | Method::SinkStatus => Open,
+        // Changes only the encoder of the stream that plays, for a while
+        Method::RateTestPlan | Method::RateTestStart { .. } | Method::RateTestStop => Open,
         // PC audio link: asking the local networks who receives, closing
         // pairing and forgetting a PC change nothing others could use
         Method::PcLinkScan { .. } | Method::PcLinkPairingClose | Method::PcLinkForget { .. } => Open,
@@ -182,7 +186,7 @@ pub fn access(m: &Method) -> Access {
         // Connects the service to any device the client names
         Method::OutputsAdd { .. } => Admin,
         // Only headphones added already
-        Method::OutputsRemove { .. } | Method::OutputsOffset { .. } | Method::OutputsCodec { .. } => Open,
+        Method::OutputsRemove { .. } | Method::OutputsOffset { .. } | Method::OutputsCodec { .. } | Method::OutputsChannel { .. } | Method::OutputsTws { .. } | Method::OutputsVolume { .. } => Open,
         Method::MicTestRecord
         | Method::MicTestStop
         | Method::MicTestPlay

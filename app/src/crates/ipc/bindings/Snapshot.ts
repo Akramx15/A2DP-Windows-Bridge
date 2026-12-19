@@ -12,6 +12,7 @@ import type { HidRolledBack } from "./HidRolledBack";
 import type { OutputState } from "./OutputState";
 import type { PcLinkState } from "./PcLinkState";
 import type { Profile } from "./Profile";
+import type { RateTestState } from "./RateTestState";
 import type { Settings } from "./Settings";
 import type { SinkState } from "./SinkState";
 import type { StreamStatus } from "./StreamStatus";
@@ -107,6 +108,11 @@ sink: SinkState | null,
  */
 outputs: Array<OutputState>, 
 /**
+ * More headphones: what the stream's own headphones play of the sound
+ * ("stereo", "left", "right", "mono"; empty: stereo)
+ */
+outputs_channel: string, 
+/**
  * PC audio link (developer mode), while its role is not "off"
  */
 pc_link: PcLinkState | null, 
@@ -114,6 +120,11 @@ pc_link: PcLinkState | null,
  * Developer > Tools > GAIA while it is shown (gaia.watch)
  */
 gaia: GaiaState | null, 
+/**
+ * Developer > Tools > Bit rate test: the test running or the last one's
+ * results
+ */
+rate_test: RateTestState | null, 
 /**
  * The core runs as a Windows service: its data folder is protected.
  * `config_dir` and `log_dir` are empty, results name files in the

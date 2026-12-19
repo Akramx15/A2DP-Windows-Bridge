@@ -45,7 +45,7 @@ const PA_SYNC_FAILED: u8 = 3;
 const BIG_BAD_CODE: u8 = 3;
 
 /// One receiver to tell
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Job {
     /// "XX:XX:XX:XX:XX:XX", the address it advertises with (its identity)
     pub address: String,
@@ -75,6 +75,13 @@ pub struct Job {
     /// told again past [`RESYNC_TRIES`] ([`RESYNC_LATER`]). Each look opens
     /// an LE link beside the BIG for a few seconds.
     pub check: bool,
+    /// Its media commands (MCP, AVRCP buttons) reach the PC's player while
+    /// the broadcast runs; off: ignored (an earbud put in its case paused
+    /// the music for every receiver)
+    pub control: bool,
+    /// Another earbud of the set of the receiver at this address, told
+    /// with it ([`with_set_members`])
+    pub set_of: Option<String>,
 }
 
 /// With [`Job::leave`]: how long a receiver plays all the BIS it was asked
@@ -99,10 +106,22 @@ const SLOW_TIMEOUT: u16 = 2000;
 /// How long after the slow link was asked its interval is logged
 const SLOW_CHECK_AFTER: Duration = Duration::from_secs(5);
 
-/// `BLUECASTER_AURACAST_ASSIST_FAST=1` (a test knob): the links keep the
-/// interval they were set up with
+/// The assistants run on an adapter of their own (the second adapter's
+/// process): their links take no air from a BIG there
+static OWN_ADAPTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The assistants of this process run on an adapter without the broadcast:
+/// their links keep the interval they were set up with (receivers closed
+/// links slowed to 300 ms after a few minutes, 0x13)
+pub fn set_own_adapter(on: bool) {
+    OWN_ADAPTER.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// The links keep the interval they were set up with: on an adapter of
+/// their own, or `BLUECASTER_AURACAST_ASSIST_FAST=1` (a test knob)
 fn slow_link_off() -> bool {
-    std::env::var("BLUECASTER_AURACAST_ASSIST_FAST").is_ok_and(|v| v.trim() == "1")
+    OWN_ADAPTER.load(std::sync::atomic::Ordering::Acquire)
+        || std::env::var("BLUECASTER_AURACAST_ASSIST_FAST").is_ok_and(|v| v.trim() == "1")
 }
 
 /// A receiver that played and lost its BIS (the BIG set up again after slow
@@ -133,6 +152,16 @@ const REJOIN_FOR: Duration = Duration::from_secs(30);
 /// How often a receiver's link is checked while the broadcast runs; down at
 /// two checks in a row, it is connected again
 const LINK_CHECK_EVERY: Duration = Duration::from_secs(1);
+/// A receiver that closed its link by itself (0x13) while it played: shown
+/// playing ([`LINK_CLOSED_BY_IT`]), as it goes on doing (the speakers seen
+/// so close it 2-5 min after Add Source and stop advertising), and looked
+/// for this often, without "looking" / "not found" in its state
+const UNLINKED_LOOK_EVERY: Duration = Duration::from_secs(60);
+/// Its detail then (shown translated by the app)
+pub const LINK_CLOSED_BY_IT: &str = "link closed by it";
+/// HCI reason: Remote User Terminated Connection
+const REMOTE_USER_TERMINATED: u8 = 0x13;
+
 /// A receiver not reached again is looked for once more after this long:
 /// some closed the slow link by themselves (0x13) and kept the source, and
 /// without a link one that does not resync after the BIG is set up again
@@ -230,6 +259,8 @@ pub fn job_for(
         code,
         leave: false,
         check: false,
+        control: false,
+        set_of: None,
         channels: channels.iter().map(|c| c.trim().to_ascii_uppercase()).collect(),
         volume: None,
         config: None,
@@ -237,7 +268,7 @@ pub fn job_for(
 }
 
 /// What a receiver does now
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     /// Waiting for its turn (another receiver is being connected)
     Waiting,
@@ -255,6 +286,9 @@ pub enum Phase {
     Done,
     NotFound,
     NoBass,
+    /// It refused pairing (out of pairing mode): looked for again only when
+    /// asked ([`reconnect`])
+    Refused,
     Failed,
 }
 
@@ -272,13 +306,14 @@ impl Phase {
             Phase::Done => "done",
             Phase::NotFound => "not_found",
             Phase::NoBass => "no_bass",
+            Phase::Refused => "refused",
             Phase::Failed => "failed",
         }
     }
 }
 
 /// A receiver of the broadcast and what it does
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Receiver {
     pub address: String,
     pub name: String,
@@ -297,6 +332,11 @@ pub struct Receiver {
     /// Its battery level (%), read once connected when it has a Battery
     /// Service
     pub battery: Option<u8>,
+    /// [`Job::set_of`]
+    pub set_of: Option<String>,
+    /// Off its BIS by its own button or by [`mute`]: not told again until
+    /// it plays or is unmuted
+    pub muted: bool,
 }
 
 /// The receivers of the last [`Assistants::start`], and its number: the
@@ -304,6 +344,168 @@ pub struct Receiver {
 /// for one that looks for its receiver), and their receivers are no longer
 /// these
 static RECEIVERS: Mutex<(u64, Vec<Receiver>)> = Mutex::new((0, Vec::new()));
+
+/// What the app asks of a receiver ([`reconnect`], [`mute`],
+/// [`set_volume`]) while its assistant runs in another process
+/// ([`crate::assist_child`]): carried there
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Ask {
+    Reconnect(String),
+    Mute(String, bool),
+    Volume(String, u8),
+    /// A channel's name spoken on its output (auracast.announce): mono
+    /// samples at `rate` Hz, for an output the other process sends
+    Announce {
+        channel: String,
+        rate: u32,
+        samples: Vec<i16>,
+    },
+}
+
+/// Carries an [`Ask`] to the assistants of another process; false: not
+/// carried
+pub type AskElsewhere = Arc<dyn Fn(&Ask) -> bool + Send + Sync>;
+
+/// Set while the broadcast's assistants run in another process
+static ELSEWHERE: Mutex<Option<(u64, AskElsewhere)>> = Mutex::new(None);
+
+fn elsewhere() -> Option<AskElsewhere> {
+    let current = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).0;
+    ELSEWHERE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|(run, _)| *run == current)
+        .map(|(_, f)| f.clone())
+}
+
+/// A receiver of the broadcast running
+fn known(address: &str) -> bool {
+    RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).1.iter().any(|r| r.address.eq_ignore_ascii_case(address.trim()))
+}
+
+/// The receivers of assistants that run in another process: a new start
+/// listed as waiting, as [`Assistants::start`] lists its own, with the
+/// asks for them carried by `ask`. Returns its run ([`show_receivers`]).
+pub fn begin_elsewhere(jobs: &[Job], ask: AskElsewhere) -> u64 {
+    let mut list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    list.0 += 1;
+    list.1 = jobs.iter().map(waiting).collect();
+    *ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner()) = Some((list.0, ask));
+    bt_host::set_silenced_receivers(silenced(jobs));
+    list.0
+}
+
+/// What the assistants of another process report of their receivers, as
+/// theirs; nothing once another start replaced `run`
+pub fn show_receivers(run: u64, receivers: Vec<Receiver>) {
+    let mut list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    if list.0 == run {
+        list.1 = receivers;
+    }
+}
+
+/// The assistants of another process ended: the asks are no longer
+/// carried there, and the receivers' buttons work again (unless another
+/// start took over)
+pub fn end_elsewhere(run: u64) {
+    let mut slot = ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|(r, _)| *r == run) {
+        *slot = None;
+        if !superseded(run) {
+            bt_host::set_silenced_receivers(Vec::new());
+        }
+    }
+}
+
+/// Receivers whose assistants run in another process beside this one's
+/// (5.1 on two adapters: the rear's on the second adapter,
+/// [`crate::surround_rear`]): the run of [`RECEIVERS`] they belong to,
+/// their list, and where the asks for them go
+struct Apart {
+    run: u64,
+    list: Vec<Receiver>,
+    ask: AskElsewhere,
+}
+
+static APART: Mutex<Option<Apart>> = Mutex::new(None);
+
+/// The receivers of `jobs` are told by another process's assistants,
+/// beside those of `run` ([`Assistants::run`]) here: listed as waiting,
+/// the asks for them carried by `ask`
+pub fn begin_apart(run: u64, jobs: &[Job], ask: AskElsewhere) {
+    *APART.lock().unwrap_or_else(|e| e.into_inner()) =
+        Some(Apart { run, list: jobs.iter().map(waiting).collect(), ask });
+}
+
+/// What the other process reports of the receivers of [`begin_apart`]
+pub fn show_apart(run: u64, receivers: Vec<Receiver>) {
+    if let Some(a) = APART.lock().unwrap_or_else(|e| e.into_inner()).as_mut().filter(|a| a.run == run) {
+        a.list = receivers;
+    }
+}
+
+/// The receivers of [`begin_apart`] as last reported
+pub fn apart_receivers(run: u64) -> Vec<Receiver> {
+    APART
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|a| a.run == run)
+        .map(|a| a.list.clone())
+        .unwrap_or_default()
+}
+
+fn end_apart(run: u64) {
+    let mut slot = APART.lock().unwrap_or_else(|e| e.into_inner());
+    if slot.as_ref().is_some_and(|a| a.run == run) {
+        *slot = None;
+    }
+}
+
+/// Plays a channel's name on an output of the broadcast's other process
+/// (5.1 on two adapters); false: none runs, or it was not carried
+pub fn announce_apart(channel: &str, rate: u32, samples: Vec<i16>) -> bool {
+    let current = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).0;
+    let ask =
+        APART.lock().unwrap_or_else(|e| e.into_inner()).as_ref().filter(|a| a.run == current).map(|a| a.ask.clone());
+    ask.is_some_and(|ask| ask(&Ask::Announce { channel: channel.to_owned(), rate, samples }))
+}
+
+/// The receivers of [`begin_apart`] of the broadcast running
+fn apart_now() -> Vec<Receiver> {
+    let current = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).0;
+    apart_receivers(current)
+}
+
+/// Where an ask for the receiver at `address` goes when the other
+/// process tells it
+fn apart_for(address: &str) -> Option<AskElsewhere> {
+    let current = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).0;
+    APART
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .filter(|a| a.run == current && a.list.iter().any(|r| r.address.eq_ignore_ascii_case(address.trim())))
+        .map(|a| a.ask.clone())
+}
+
+/// A receiver's entry before its assistant starts
+fn waiting(j: &Job) -> Receiver {
+    Receiver {
+        address: j.address.clone(),
+        name: j.name.clone(),
+        asked: j.bis.clone(),
+        channels: j.channels.clone(),
+        volume: None,
+        phase: Phase::Waiting,
+        bis: Vec::new(),
+        detail: String::new(),
+        battery: None,
+        set_of: j.set_of.clone(),
+        muted: false,
+    }
+}
 
 /// Receivers asked to be connected again ([`reconnect`]): the start they
 /// belong to and their indexes
@@ -314,6 +516,12 @@ static KICKS: Mutex<(u64, Vec<usize>)> = Mutex::new((0, Vec::new()));
 /// connected to if its link was closed, and told the source again if it
 /// does not play. False: no such receiver.
 pub fn reconnect(address: &str) -> bool {
+    if let Some(f) = apart_for(address) {
+        return f(&Ask::Reconnect(address.trim().to_string()));
+    }
+    if let Some(f) = elsewhere() {
+        return known(address) && f(&Ask::Reconnect(address.trim().to_string()));
+    }
     let (run, index) = {
         let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
@@ -331,6 +539,46 @@ pub fn reconnect(address: &str) -> bool {
     true
 }
 
+/// Mute / unmute asked for receivers ([`mute`]): the start they belong to,
+/// their indexes and whether muted
+static MUTES: Mutex<(u64, Vec<(usize, bool)>)> = Mutex::new((0, Vec::new()));
+
+/// Asks the assistant of the receiver at `address` (of the broadcast
+/// running) to take it off its BIS (it keeps the PA: muted, not told again)
+/// or to put it back on them. False: no such receiver.
+pub fn mute(address: &str, muted: bool) -> bool {
+    if let Some(f) = apart_for(address) {
+        return f(&Ask::Mute(address.trim().to_string(), muted));
+    }
+    if let Some(f) = elsewhere() {
+        return known(address) && f(&Ask::Mute(address.trim().to_string(), muted));
+    }
+    let (run, index) = {
+        let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
+            return false;
+        };
+        (list.0, index)
+    };
+    let mut asks = MUTES.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.0 != run {
+        *asks = (run, Vec::new());
+    }
+    asks.1.retain(|(x, _)| *x != index);
+    asks.1.push((index, muted));
+    true
+}
+
+/// [`mute`] asked for the receiver at `i` (once): muted or not
+fn take_mute(i: At) -> Option<bool> {
+    let mut asks = MUTES.lock().unwrap_or_else(|e| e.into_inner());
+    if asks.0 != i.run {
+        return None;
+    }
+    let pos = asks.1.iter().position(|(x, _)| *x == i.index)?;
+    Some(asks.1.remove(pos).1)
+}
+
 /// The volume each receiver of a start is to have (VCP Volume_Setting) and
 /// whether it changed since its assistant last looked ([`set_volume`])
 static VOLUMES: Mutex<(u64, Vec<WantedVolume>)> = Mutex::new((0, Vec::new()));
@@ -344,6 +592,12 @@ type WantedVolume = (Option<u8>, bool);
 /// else it is connected to for it; kept for each connection after. False:
 /// no such receiver.
 pub fn set_volume(address: &str, setting: u8) -> bool {
+    if let Some(f) = apart_for(address) {
+        return f(&Ask::Volume(address.trim().to_string(), setting));
+    }
+    if let Some(f) = elsewhere() {
+        return known(address) && f(&Ask::Volume(address.trim().to_string(), setting));
+    }
     let (run, index) = {
         let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
         let Some(index) = list.1.iter().position(|r| r.address.eq_ignore_ascii_case(address.trim())) else {
@@ -427,7 +681,9 @@ fn take_kick(i: At) -> bool {
 
 /// The receivers of the broadcast running (or of the last one)
 pub fn receivers() -> Vec<Receiver> {
-    RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).1.clone()
+    let mut list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner()).1.clone();
+    list.extend(apart_now());
+    list
 }
 
 /// A receiver's place in [`RECEIVERS`]: the start it belongs to and its index
@@ -472,6 +728,20 @@ pub type Out = Arc<dyn Fn(&str) + Send + Sync>;
 pub struct Assistants {
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
+    /// Its run of [`RECEIVERS`]
+    run: u64,
+    /// The assistants run in another process instead
+    remote: Option<Box<dyn Remote>>,
+    /// More assistants in another process, beside these ([`begin_apart`])
+    apart: Option<Box<dyn Remote>>,
+}
+
+/// Assistants that run in another process ([`crate::assist_child`])
+pub trait Remote: Send {
+    /// Tells them to take the sources off and go, without waiting
+    fn signal_stop(&self);
+    /// [`Remote::signal_stop`] and waits for them to end
+    fn stop(self: Box<Self>);
 }
 
 impl Assistants {
@@ -485,30 +755,33 @@ impl Assistants {
         jobs: Vec<Job>,
         out: Out,
     ) -> Assistants {
+        let host: Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync> = Arc::new(host);
+        let side = Arc::new(OnHost(host.clone()));
+        Assistants::start_apart(move || host(), side, jobs, out)
+    }
+
+    /// [`Assistants::start`] with the receivers connected through `host`
+    /// and the broadcast told by `side`: the stack of another adapter
+    /// (`--assist-host`, [`crate::assist_child`]), its broadcast running in
+    /// the core
+    pub fn start_apart(
+        host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+        side: Arc<dyn BroadcastSide>,
+        jobs: Vec<Job>,
+        out: Out,
+    ) -> Assistants {
         let stop = Arc::new(AtomicBool::new(false));
         let run = {
             let mut list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
             list.0 += 1;
-            list.1 = jobs
-                .iter()
-                .map(|j| Receiver {
-                    address: j.address.clone(),
-                    name: j.name.clone(),
-                    asked: j.bis.clone(),
-                    channels: j.channels.clone(),
-                    volume: None,
-                    phase: Phase::Waiting,
-                    bis: Vec::new(),
-                    detail: String::new(),
-                    battery: None,
-                })
-                .collect();
+            list.1 = jobs.iter().map(waiting).collect();
             *VOLUMES.lock().unwrap_or_else(|e| e.into_inner()) =
                 (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
+        bt_host::set_silenced_receivers(silenced(&jobs));
         if jobs.is_empty() {
-            return Assistants { stop, threads: Vec::new() };
+            return Assistants { stop, threads: Vec::new(), run, remote: None, apart: None };
         }
         let host = Arc::new(host);
         let turn = Arc::new(Mutex::new(()));
@@ -518,15 +791,15 @@ impl Assistants {
             .enumerate()
             .filter_map(|(index, job)| {
                 let i = At { run, index };
-                let (host, stop, turn, start, out) =
-                    (host.clone(), stop.clone(), turn.clone(), start.clone(), out.clone());
+                let (host, side, stop, turn, start, out) =
+                    (host.clone(), side.clone(), stop.clone(), turn.clone(), start.clone(), out.clone());
                 std::thread::Builder::new()
                     .name("le-assist".into())
                     .spawn(move || {
                         let stopped = || stop.load(Ordering::Acquire);
                         let until = Instant::now() + BROADCAST_TIMEOUT;
                         let host = loop {
-                            if let Some(h) = host().filter(|h| !h.le_broadcast_groups().is_empty()) {
+                            if let Some(h) = host().filter(|_| !side.groups().is_empty()) {
                                 break Some(h);
                             }
                             if stopped() || Instant::now() > until {
@@ -535,7 +808,7 @@ impl Assistants {
                             std::thread::sleep(Duration::from_millis(100));
                         };
                         match host {
-                            Some(h) => assist(&h, i, &job, &stopped, &turn, &start, &*out),
+                            Some(h) => assist(&h, &*side, i, &job, &stopped, &turn, &start, &*out),
                             None => {
                                 if !stopped() {
                                     out(&format!("Assistant {}: the broadcast did not start", job.address));
@@ -548,12 +821,57 @@ impl Assistants {
                     .ok()
             })
             .collect();
-        Assistants { stop, threads }
+        Assistants { stop, threads, run, remote: None, apart: None }
     }
 
-    /// Tells each assistant to take the source off its receiver and go
+    /// Its run of the receivers (for [`begin_apart`])
+    pub fn run(&self) -> u64 {
+        self.run
+    }
+
+    /// With the assistants of another process beside (their receivers
+    /// [`begin_apart`]'s for this run)
+    pub fn with_apart(mut self, apart: Box<dyn Remote>) -> Assistants {
+        self.apart = Some(apart);
+        self
+    }
+
+    /// The assistants of a broadcast that run in another process
+    /// ([`begin_elsewhere`] gave `run`)
+    pub fn elsewhere(run: u64, remote: Box<dyn Remote>) -> Assistants {
+        Assistants {
+            stop: Arc::new(AtomicBool::new(false)),
+            threads: Vec::new(),
+            run,
+            remote: Some(remote),
+            apart: None,
+        }
+    }
+
+    /// Tells each assistant to take the source off its receiver and go;
+    /// the receivers' buttons work again (unless another broadcast's
+    /// assistants took over)
     pub fn signal_stop(&self) {
+        if let Some(r) = &self.remote {
+            r.signal_stop();
+        }
+        if let Some(r) = &self.apart {
+            r.signal_stop();
+        }
         self.stop.store(true, Ordering::Release);
+        if !superseded(self.run) {
+            bt_host::set_silenced_receivers(Vec::new());
+        }
+    }
+
+    /// Assistants replaced by a new broadcast's: [`Assistants::signal_stop`],
+    /// and those in another process are waited for on a thread of their own
+    /// (ended past their limit), so that their adapter is freed for the next
+    pub fn replace(self) {
+        self.signal_stop();
+        if self.is_remote() {
+            let _ = std::thread::Builder::new().name("le-assist-replaced".into()).spawn(move || self.stop());
+        }
     }
 
     /// [`Assistants::signal_stop`] and waits for them, at most `limit` (one
@@ -569,12 +887,96 @@ impl Assistants {
         }
     }
 
+    /// They run in another process, on an adapter of their own
+    pub fn is_remote(&self) -> bool {
+        self.remote.is_some() || self.apart.is_some()
+    }
+
     /// [`Assistants::signal_stop`] and waits for them
-    pub fn stop(self) {
+    pub fn stop(mut self) {
         self.signal_stop();
+        if let Some(r) = self.remote.take() {
+            r.stop();
+            end_elsewhere(self.run);
+        }
+        if let Some(r) = self.apart.take() {
+            r.stop();
+            end_apart(self.run);
+        }
         for t in self.threads {
             let _ = t.join();
         }
+    }
+}
+
+/// The broadcast the receivers are told of, as an assistant sees it: on
+/// the stack the assistant connects through ([`OnHost`]), or in the core
+/// while the assistant runs on an adapter of its own ([`crate::assist_child`])
+pub trait BroadcastSide: Send + Sync {
+    /// The broadcasts once their BIGs are up; empty otherwise
+    fn groups(&self) -> Vec<BroadcastGroup>;
+    /// The broadcasting adapter's public address ([0; 6]: not known), of
+    /// which the advertisers' addresses are made
+    fn public(&self) -> [u8; 6];
+    /// Its BIGs were set up, or their rounds dipped, within `within`
+    /// ([`bt_host::big_disturbed_within`])
+    fn set_up_within(&self, within: Duration) -> bool;
+    /// The public address of the adapter that runs broadcast `broadcast`
+    /// of [`BroadcastSide::groups`]
+    fn public_of(&self, _broadcast: usize) -> [u8; 6] {
+        self.public()
+    }
+}
+
+/// The broadcast on `host`'s stack
+pub fn on_host(host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static) -> Arc<dyn BroadcastSide> {
+    Arc::new(OnHost(Arc::new(host)))
+}
+
+/// Two adapters' broadcasts as one list: this one's (`own`), then the
+/// other's (5.1 as 1.1 + 4.0: the assistants of the 1.1 adapter tell all
+/// the receivers). Up when both are.
+pub struct Both {
+    pub own: Arc<dyn BroadcastSide>,
+    pub other: Arc<dyn BroadcastSide>,
+}
+
+impl BroadcastSide for Both {
+    fn groups(&self) -> Vec<BroadcastGroup> {
+        let (own, other) = (self.own.groups(), self.other.groups());
+        if own.is_empty() || other.is_empty() {
+            return Vec::new();
+        }
+        own.into_iter().chain(other).collect()
+    }
+
+    fn public(&self) -> [u8; 6] {
+        self.own.public()
+    }
+
+    fn set_up_within(&self, within: Duration) -> bool {
+        self.own.set_up_within(within) || self.other.set_up_within(within)
+    }
+
+    fn public_of(&self, broadcast: usize) -> [u8; 6] {
+        if broadcast < self.own.groups().len() { self.own.public() } else { self.other.public() }
+    }
+}
+
+/// The broadcast on the stack the assistant runs on
+struct OnHost(Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync>);
+
+impl BroadcastSide for OnHost {
+    fn groups(&self) -> Vec<BroadcastGroup> {
+        (self.0)().map(|h| h.le_broadcast_groups()).unwrap_or_default()
+    }
+
+    fn public(&self) -> [u8; 6] {
+        (self.0)().and_then(|h| h.local_address()).and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6])
+    }
+
+    fn set_up_within(&self, within: Duration) -> bool {
+        bt_host::big_disturbed_within(within)
     }
 }
 
@@ -591,35 +993,54 @@ struct Link {
     vcs: Option<(u16, u16)>,
     /// Notifications of its Volume State: its own buttons change it
     volume_watch: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Notifications of its Battery Level: shown as it changes
+    battery_watch: Option<mpsc::Receiver<Vec<u8>>>,
+    /// Its PACS Sink Audio Locations, when it tells them
+    locations: Option<u32>,
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
-fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Option<VolumeState> {
-    let s = host.le_read(id, vcs.0).ok().and_then(|v| VolumeState::parse(&v))?;
+/// Err: the ATT error, [`bt_host::LE_NO_ANSWER`] for none, 0 for a value
+/// that is no Volume State
+fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
+    let s = VolumeState::parse(&host.le_read(id, vcs.0)?).ok_or(0)?;
     update(i, |r| r.volume = Some(s.setting));
-    Some(s)
+    Ok(s)
 }
 
 /// Sets the receiver's own volume (and unmutes it above 0): Set Absolute
 /// Volume with the Change_Counter just read, once more after an Invalid
-/// Change Counter (it moved meanwhile)
-fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) {
+/// Change Counter (it moved meanwhile). false: it gave no answer (left
+/// alone after that: a speaker such as the Avantree Harmony hangs on it and
+/// drops the link at the next BASS write)
+fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) -> bool {
     use le_audio::vcp_scale::{ATT_ERROR_INVALID_CHANGE_COUNTER, OP_UNMUTE, cp_set_absolute_volume, cp_simple};
     let Some(vcs) = link.vcs else {
         out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
-        return;
+        return true;
     };
+    let setting = in_range(setting);
     for _ in 0..2 {
-        let Some(s) = read_volume(host, i, link.id, vcs) else { return };
+        let s = match read_volume(host, i, link.id, vcs) {
+            Ok(s) => s,
+            Err(e) if hangs(host, link, e) => {
+                out(&format!("Assistant {who}: no answer to the volume read; left alone from now"));
+                return false;
+            }
+            Err(e) => {
+                out(&format!("Assistant {who}: volume not read (0x{e:02X})"));
+                return true;
+            }
+        };
         if s.setting == setting && (!s.mute || setting == 0) {
-            return;
+            return true;
         }
         if s.setting != setting {
             match host.le_write(link.id, vcs.1, cp_set_absolute_volume(s.change_counter, setting).to_vec()) {
                 Err(ATT_ERROR_INVALID_CHANGE_COUNTER) => continue,
                 Err(e) => {
                     out(&format!("Assistant {who}: volume not set (0x{e:02X})"));
-                    return;
+                    return !hangs(host, link, e);
                 }
                 Ok(()) => out(&format!("Assistant {who}: volume {} -> {setting} of 255", s.setting)),
             }
@@ -631,24 +1052,185 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
         // No read back: each GATT operation takes a connection event beside
         // the BIG; the Volume State notification tells the new volume
         update(i, |r| r.volume = Some(setting));
-        return;
+        return true;
     }
     out(&format!("Assistant {who}: volume not set (the change counter kept moving)"));
+    true
 }
 
-/// On each connection: the volume asked for, else the one it has, read
-fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str)) {
-    match wanted_volume(i) {
+/// On each connection, after its source is told: the volume asked for,
+/// else the one it has, read. `answers` false: it gave no answer before,
+/// left alone; set false when it gives none now
+fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str), answers: &mut bool) {
+    if !*answers {
+        return;
+    }
+    *answers = match wanted_volume(i) {
         Some(v) => write_volume(host, i, link, v, who, out),
+        None => match link.vcs.map(|vcs| read_volume(host, i, link.id, vcs)) {
+            None => true,
+            Some(Err(e)) => !hangs(host, link, e),
+            // Out of 1..99 % while its buttons move the broadcast's volume
+            Some(Ok(s)) if in_range(s.setting) != s.setting => write_volume(host, i, link, s.setting, who, out),
+            Some(Ok(_)) => true,
+        },
+    };
+}
+
+/// A GATT request on `link` failed with `e` because the receiver hangs on
+/// it: no answer while its link stays up (a link that went down tells
+/// nothing of that)
+fn hangs(host: &BtHost, link: &Link, e: u8) -> bool {
+    e == bt_host::LE_NO_ANSWER && host.le_connected(link.id)
+}
+
+/// A Broadcast Receive State told; the state when it has a source
+/// A receiver leaving its BIS this long after the BIGs were set up (or
+/// later) left them by itself: its own mute or pause button (HomeBuddy,
+/// Xiaomi Buds 5), not told again. Sooner it lost them so: told again.
+const SET_UP_SETTLES: Duration = Duration::from_secs(10);
+/// A receiver out of its BIS (PA kept) this long paused or muted itself;
+/// shorter, the BIG dropped it for a moment (seen for 0.1..0.6 s). Longer
+/// waits miss a pause pressed and let go of soon (HomeBuddy at 3 s).
+const OWN_PAUSE_AFTER: Duration = Duration::from_secs(1);
+
+/// It may control the player (Developer > Debug's
+/// auracast_control_receivers)
+fn controls(address: &str) -> bool {
+    let Some(a) = bt_host::parse_addr(address) else { return false };
+    match &*FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) {
+        Some(list) => !list.contains(&a),
+        None => !bt_host::receiver_silenced(&a),
+    }
+}
+
+/// The second adapter's process: the receivers not let to control the
+/// player, as the core told them (None: this process's own list)
+static FED_SILENCED: Mutex<Option<Vec<[u8; 6]>>> = Mutex::new(None);
+
+pub fn set_fed_silenced(list: Option<Vec<[u8; 6]>>) {
+    *FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// A receiver let to control the player moves the broadcast's volume with
+/// its own buttons; its own level is put back (Developer > Debug's
+/// auracast_sync_master_volume)
+static SYNC_MASTER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_sync_master_volume(on: bool) {
+    SYNC_MASTER.store(on, std::sync::atomic::Ordering::Release);
+}
+
+pub fn sync_master_volume() -> bool {
+    SYNC_MASTER.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Where a step of the broadcast's volume goes (the second adapter's
+/// process: to the core); None: [`crate::broadcast_volume`] here
+type MasterStep = Arc<dyn Fn(i16) + Send + Sync>;
+static MASTER_FORWARD: Mutex<Option<MasterStep>> = Mutex::new(None);
+
+pub fn set_master_forward(forward: Option<MasterStep>) {
+    *MASTER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = forward;
+}
+
+/// Moves the broadcast's volume (0..=127) by `delta`
+pub fn master_step(delta: i16) {
+    let forward = MASTER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    match forward {
+        Some(f) => f(delta),
         None => {
-            if let Some(vcs) = link.vcs {
-                read_volume(host, i, link.id, vcs);
-            }
+            let max = i16::from(crate::broadcast_volume::MAX_LEVEL);
+            let level = (i16::from(crate::broadcast_volume::level()) + delta).clamp(0, max);
+            crate::broadcast_volume::set_level(level as u8);
         }
     }
 }
 
-/// A Broadcast Receive State told; the state when it has a source
+/// A receiver's volume step (0..=255) as a step of the broadcast's
+/// (0..=127), at least one. At its end (0 or 255) the step was cut short:
+/// `last` (its steps before) is taken.
+fn master_delta(from: u8, to: u8, last: &mut i16) -> i16 {
+    let raw = i16::from(to) - i16::from(from);
+    if to == 0 || to == 255 {
+        return raw.signum() * *last;
+    }
+    let d = raw / 2;
+    let d = if d == 0 { raw.signum() } else { d };
+    *last = d.abs().max(1);
+    d
+}
+
+/// Volume_Setting at 1 % and 99 %
+const SYNC_LOW: u8 = 3;
+const SYNC_HIGH: u8 = 252;
+
+/// While its buttons move the broadcast's volume ([`sync_master_volume`])
+/// each receiver is kept within 1..99 %: one at 0 or 100 % could not step
+/// that way any more (all of them, so that their levels stay alike)
+fn in_range(setting: u8) -> u8 {
+    if sync_master_volume() { setting.clamp(SYNC_LOW, SYNC_HIGH) } else { setting }
+}
+
+/// A receiver that plays on but paused the player itself (JBL Tour Pro 3
+/// keeps its BIS and sends PAUSE): "paused on it" beside its state, until
+/// it sends PLAY
+fn set_paused_by_command(i: At, address: &str) {
+    const PAUSED: &str = "paused on it";
+    // The player's last Play / Pause came from it or another earbud of
+    // its set, and was Pause
+    let set = set_addresses(i, address);
+    let paused = bt_host::last_player_command()
+        .is_some_and(|(from, op)| op == le_audio::mcp_model::OP_PAUSE && set.contains(&from));
+    update(i, |r| {
+        if r.phase != Phase::Playing {
+            return;
+        }
+        if paused && r.detail.is_empty() {
+            r.detail = PAUSED.into();
+        } else if !paused && r.detail == PAUSED {
+            r.detail.clear();
+        }
+    });
+}
+
+/// The receiver at `i` and the other earbuds of its set
+/// ([`Job::set_of`]), as addresses
+fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut out: Vec<[u8; 6]> = bt_host::parse_addr(address).into_iter().collect();
+    if list.0 != i.run {
+        return out;
+    }
+    let head = list.1.get(i.index).and_then(|r| r.set_of.clone()).unwrap_or_else(|| address.to_string());
+    for r in &list.1 {
+        let member =
+            r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
+        if member
+            && let Some(a) = bt_host::parse_addr(&r.address)
+            && !out.contains(&a)
+        {
+            out.push(a);
+        }
+    }
+    out
+}
+
+/// All its BIS left (none, not "failed to synchronize") with the PA kept
+fn left_its_bis(s: &bass::ReceiveState) -> bool {
+    s.pa_sync == PA_SYNCHRONIZED && !s.subgroups.is_empty() && s.subgroups.iter().all(|g| g.bis_sync == 0)
+}
+
+/// A Broadcast Receive State notified: one cut at the link's MTU (two
+/// subgroups with metadata: 25 bytes of JBL Tour Pro 3's) is read whole,
+/// as BASS has a client do
+fn whole(host: &BtHost, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
+    if bass::parse_receive_state(&v).is_ok() {
+        return v;
+    }
+    host.le_read(id, handle).ok().filter(|r| r.len() > v.len()).unwrap_or(v)
+}
+
 fn show_state(out: &dyn Fn(&str), who: &str, handle: u16, v: &[u8]) -> Option<bass::ReceiveState> {
     match bass::parse_receive_state(v) {
         Ok(None) => {
@@ -679,6 +1261,22 @@ fn connect(
     out: &dyn Fn(&str),
     keep: Option<u32>,
 ) -> Option<Link> {
+    connect_as(host, i, who, cancel, turn, out, keep, false)
+}
+
+/// [`connect`]; `quiet`: its state is left as it is while it is looked for
+/// and connected to (one shown playing whose link it closed)
+#[allow(clippy::too_many_arguments)]
+fn connect_as(
+    host: &BtHost,
+    i: At,
+    who: &str,
+    cancel: &dyn Fn() -> bool,
+    turn: &Mutex<()>,
+    out: &dyn Fn(&str),
+    keep: Option<u32>,
+    quiet: bool,
+) -> Option<Link> {
     use le_audio::defs::{UUID_CHR_BASS_CONTROL_POINT, UUID_CHR_BROADCAST_RECEIVE_STATE, UUID_SERVICE_BASS};
     // Battery Service, Battery Level
     const UUID_SERVICE_BATTERY: u16 = 0x180F;
@@ -694,33 +1292,47 @@ fn connect(
         return None;
     }
     out(&format!("Assistant {who}: looking for it..."));
-    set_phase(i, Phase::Looking, "");
+    if !quiet {
+        set_phase(i, Phase::Looking, "");
+    }
     let Some(found) = host.le_find(parsed, FIND_TIMEOUT) else {
         out(&format!("Assistant {who}: not seen advertising in {} s", FIND_TIMEOUT.as_secs()));
-        set_phase(i, Phase::NotFound, "");
+        if !quiet {
+            set_phase(i, Phase::NotFound, "");
+        }
         return None;
     };
-    set_phase(i, Phase::Connecting, "");
+    if !quiet {
+        set_phase(i, Phase::Connecting, "");
+    }
     let id = match host.le_connect_bare(found.addr, &found.name, CONNECT_TIMEOUT) {
         Ok(id) => id,
         Err(e) => {
             out(&format!("Assistant {who}: cannot connect: {e}"));
-            set_phase(i, Phase::Failed, &e);
+            match e.strip_prefix(bt_host::LE_PAIRING_REFUSED) {
+                // Its phase says it: "reason 0x05" beside it
+                Some(rest) => set_phase(i, Phase::Refused, rest.trim().trim_matches(['(', ')'])),
+                None => set_phase(i, Phase::Failed, &e),
+            }
             return None;
         }
     };
     let services = host.le_services(id);
-    // Its battery level, when it tells it (shown with its state)
-    if let Some(level) = services
+    // Its battery level, when it tells it (shown with its state), and as
+    // it changes while it is connected
+    let battery = services
         .iter()
         .filter(|s| s.uuid16 == UUID_SERVICE_BATTERY)
         .flat_map(|s| &s.chars)
         .find(|c| c.uuid16 == UUID_CHR_BATTERY_LEVEL)
-        .and_then(|c| host.le_read(id, c.value_handle).ok())
-        .and_then(|v| v.first().copied())
-        .filter(|l| *l <= 100)
+        .map(|c| c.value_handle);
+    // Read now, then as it tells it changes (when it does)
+    let battery_watch = battery.and_then(|h| host.le_watch(id, h).ok());
+    if let Some(level) =
+        battery.and_then(|h| host.le_read(id, h).ok()).and_then(|v| v.first().copied()).filter(|l| *l <= 100)
     {
-        out(&format!("Assistant {who}: battery {level}%"));
+        let told = if battery_watch.is_some() { "" } else { " (not told as it changes)" };
+        out(&format!("Assistant {who}: battery {level}%{told}"));
         update(i, |r| r.battery = Some(level));
     }
     let Some(svc) = services.iter().find(|s| s.uuid16 == UUID_SERVICE_BASS) else {
@@ -761,7 +1373,16 @@ fn connect(
         Some((of(le_audio::vcp_scale::UUID_VOLUME_STATE)?, of(le_audio::vcp_scale::UUID_VOLUME_CONTROL_POINT)?))
     });
     let volume_watch = vcs.and_then(|(state, _)| host.le_watch(id, state).ok());
-    let link = Link { id, cp, watches, kept, vcs, volume_watch };
+    // Where it plays: an earbud of a set takes only its side's BIS
+    let locations = services
+        .iter()
+        .filter(|s| s.uuid16 == le_audio::defs::UUID_SERVICE_PACS)
+        .flat_map(|s| &s.chars)
+        .find(|c| c.uuid16 == le_audio::defs::UUID_CHR_SINK_AUDIO_LOCATIONS)
+        .and_then(|c| host.le_read(id, c.value_handle).ok())
+        .and_then(|v| <[u8; 4]>::try_from(v.get(..4)?).ok())
+        .map(u32::from_le_bytes);
+    let link = Link { id, cp, watches, kept, vcs, volume_watch, battery_watch, locations };
     link.show_changes(who, out);
     out(&format!("Assistant {who}: ready"));
     set_phase(i, Phase::Ready, "");
@@ -794,10 +1415,14 @@ impl Link {
 
 /// The source to add: waits for the broadcast's BIGs; Err (why) when the
 /// job's broadcast or BIS are not there
-fn source_of(host: &BtHost, job: &Job, stopped: &dyn Fn() -> bool) -> Result<(BroadcastGroup, bass::Source), String> {
+fn source_of(
+    side: &dyn BroadcastSide,
+    job: &Job,
+    stopped: &dyn Fn() -> bool,
+) -> Result<(BroadcastGroup, bass::Source), String> {
     let until = Instant::now() + BROADCAST_TIMEOUT;
     let groups = loop {
-        let g = host.le_broadcast_groups();
+        let g = side.groups();
         if !g.is_empty() {
             break g;
         }
@@ -809,8 +1434,7 @@ fn source_of(host: &BtHost, job: &Job, stopped: &dyn Fn() -> bool) -> Result<(Br
     let Some(g) = groups.into_iter().nth(job.broadcast) else {
         return Err(format!("the layout has fewer than {} broadcast(s)", job.broadcast + 1));
     };
-    let public = host.local_address().and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6]);
-    let (addr, random) = g.advertiser_address(public);
+    let (addr, random) = g.advertiser_address(side.public_of(job.broadcast));
     let wanted: u32 = job.bis.iter().filter(|&&b| b > 0).fold(0, |m, &b| m | 1 << (b - 1));
     let bis_sync: Vec<u32> = g
         .subgroup_bis()
@@ -842,9 +1466,11 @@ pub struct Candidate {
     pub bass: Option<bool>,
 }
 
-/// The saved LE Audio devices (le_audio_devices.txt), each with whether it
-/// has BASS as far as known: those with first, then not known, then
-/// without; by name within each
+/// The saved LE Audio devices (le_audio_devices.txt), and the classic ones
+/// whose LE side has BASS without LE Audio streaming (an Auracast receiver
+/// only, [`crate::le_gatt_check::Outcome::BroadcastSink`]), each with
+/// whether it has BASS as far as known: those with first, then not known,
+/// then without; by name within each
 pub fn candidates(config_dir: &std::path::Path) -> Vec<Candidate> {
     let cache = crate::paths::pairing_dir(config_dir).join(bt_host::le_gatt_cache::FILE_NAME);
     const BASS: &str = "0000184f-0000-1000-8000-00805f9b34fb";
@@ -855,6 +1481,17 @@ pub fn candidates(config_dir: &std::path::Path) -> Vec<Candidate> {
             Candidate { address: d.address, name: d.name, bass }
         })
         .collect();
+    let codecs = crate::devices::load_codecs(config_dir);
+    for d in crate::devices::load(config_dir) {
+        // BASS as the codec record tells it, or among the GATT services kept
+        // at its last LE connection (a BASS-only speaker such as the
+        // Avantree Harmony has only the latter)
+        let sink = codecs.get(&d.address.to_uppercase()).and_then(|k| k.le_gatt).and_then(|r| r.bass) == Some(true)
+            || bt_host::le_gatt_cache::service_uuids(&cache, &d.address).is_some_and(|u| u.iter().any(|s| s == BASS));
+        if sink && !list.iter().any(|c| c.address.eq_ignore_ascii_case(&d.address)) {
+            list.push(Candidate { address: d.address, name: d.name, bass: Some(true) });
+        }
+    }
     let rank = |b: Option<bool>| match b {
         Some(true) => 0,
         None => 1,
@@ -886,6 +1523,117 @@ fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
     !synced.is_empty() && asked.iter().all(|b| synced.contains(b))
 }
 
+/// The receivers whose media commands are ignored while the broadcast runs:
+/// those not let to control it ([`Job::control`])
+fn silenced(jobs: &[Job]) -> Vec<[u8; 6]> {
+    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_host::parse_addr(&j.address)).collect()
+}
+
+/// The setting of the receivers let to control the player changed: those
+/// of the broadcast running (or last run) not in `allowed` are ignored
+/// from now on, while it is on air
+pub fn apply_control(allowed: &[String]) {
+    let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
+    let silenced = list
+        .1
+        .iter()
+        .filter(|r| !allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address)))
+        .filter_map(|r| bt_host::parse_addr(&r.address))
+        .collect();
+    bt_host::set_silenced_receivers(silenced);
+}
+
+/// The Audio Location bit of an output named as the API names it (FL,
+/// RR, ...); 0: none (mono, subwoofer)
+fn location_bit(name: &str) -> u32 {
+    match channel_source(name) {
+        Some(ChannelSource::Left) => 0x01,
+        Some(ChannelSource::Right) => 0x02,
+        Some(ChannelSource::Center) => 0x04,
+        Some(ChannelSource::RearLeft) => 0x10,
+        Some(ChannelSource::RearRight) => 0x20,
+        _ => 0,
+    }
+}
+
+/// Audio Locations on the left: front, back, front-left-of-centre, side,
+/// top front, top back, top side
+const LEFT_SIDE: u32 = 0x1 | 0x10 | 0x40 | 0x400 | 0x1000 | 0x10000 | 0x40000;
+/// Their right counterparts
+const RIGHT_SIDE: u32 = LEFT_SIDE << 1;
+
+/// The BIS (and their outputs) of `job` at the receiver's own locations:
+/// an earbud of JBL Tour Pro 3 (FR) asked for BIS 1 (FL) and 2 (FR) took
+/// BIS 1, the first allowed, not its side's. None at its locations: those
+/// on its side when it has one side only (the earbuds as the rear pair, RL
+/// RR, at FL and FR). Unchanged when it tells no location, none of the
+/// job's outputs matches, or all do.
+fn narrow_to(job: &Job, locations: Option<u32>) -> Option<Job> {
+    let loc = locations.filter(|&l| l != 0)?;
+    if job.channels.len() != job.bis.len() {
+        return None;
+    }
+    let at = |want: u32| -> Vec<usize> {
+        (0..job.bis.len()).filter(|&k| location_bit(&job.channels[k]) & want != 0).collect()
+    };
+    let mut keep = at(loc);
+    if keep.is_empty() {
+        let side = match (loc & LEFT_SIDE != 0, loc & RIGHT_SIDE != 0) {
+            (true, false) => LEFT_SIDE,
+            (false, true) => RIGHT_SIDE,
+            _ => 0,
+        };
+        keep = at(side);
+    }
+    if keep.is_empty() || keep.len() == job.bis.len() {
+        return None;
+    }
+    Some(Job {
+        bis: keep.iter().map(|&k| job.bis[k]).collect(),
+        channels: keep.iter().map(|&k| job.channels[k].clone()).collect(),
+        ..job.clone()
+    })
+}
+
+/// [`narrow_to`], told and shown with the receiver
+fn own_side(i: At, job: &Job, locations: Option<u32>, out: &dyn Fn(&str)) -> Job {
+    let Some(own) = narrow_to(job, locations) else { return job.clone() };
+    out(&format!(
+        "Assistant {}: its locations 0x{:08X}: BIS {:?} of {:?} only",
+        job.address,
+        locations.unwrap_or(0),
+        own.bis,
+        job.bis
+    ));
+    update(i, |r| {
+        r.asked = own.bis.clone();
+        r.channels = own.channels.clone();
+    });
+    own
+}
+
+/// A set's other members as receivers of their own, with the same BIS and
+/// settings: each earbud of JBL Tour Pro 3 is a receiver with its own BASS
+/// and takes its side's BIS by its location; told only one of them, the
+/// other stayed silent (until it took the source from its twin after a
+/// trip to the case). `group_of`: the members of the set an address
+/// belongs to, with it.
+pub fn with_set_members(jobs: Vec<Job>, group_of: impl Fn(&str) -> Option<Vec<String>>) -> Vec<Job> {
+    let mut all: Vec<Job> = Vec::with_capacity(jobs.len());
+    for j in &jobs {
+        all.push(j.clone());
+        for m in group_of(&j.address).unwrap_or_default() {
+            let m = m.trim().to_ascii_uppercase();
+            if all.iter().chain(&jobs).any(|x| x.address == m) {
+                continue;
+            }
+            // Right after it: shown under its name
+            all.push(Job { address: m, volume: None, set_of: Some(j.address.clone()), ..j.clone() });
+        }
+    }
+    all
+}
+
 /// The phase of the receiver at `i` now
 fn phase_of(i: At) -> Option<Phase> {
     let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
@@ -898,6 +1646,7 @@ fn phase_of(i: At) -> Option<Phase> {
 /// None: the broadcast stopped first.
 fn connect_later(
     host: &BtHost,
+    side: &dyn BroadcastSide,
     i: At,
     job: &Job,
     stopped: &dyn Fn() -> bool,
@@ -910,7 +1659,7 @@ fn connect_later(
     // the broadcast's end
     let mut gone_since: Option<Instant> = None;
     loop {
-        if host.le_broadcast_groups().is_empty() {
+        if side.groups().is_empty() {
             if gone_since.get_or_insert_with(Instant::now).elapsed() >= GONE_AFTER {
                 return None;
             }
@@ -921,7 +1670,8 @@ fn connect_later(
             return None;
         }
         let kicked = take_kick(i);
-        let hopeless = matches!(phase_of(i), Some(Phase::NoBass));
+        // Asking again would get the same no, holding a link beside the BIG
+        let hopeless = matches!(phase_of(i), Some(Phase::NoBass | Phase::Refused));
         if kicked || (job.check && !hopeless && Instant::now() >= next) {
             out(&format!("Assistant {who}: looking for it again{}", if kicked { " (asked)" } else { "" }));
             if let Some(l) = connect(host, i, who, stopped, turn, out, None) {
@@ -934,8 +1684,10 @@ fn connect_later(
 }
 
 /// One receiver from connection to stop (see the module's description)
+#[allow(clippy::too_many_arguments)]
 fn assist(
     host: &BtHost,
+    side: &dyn BroadcastSide,
     i: At,
     job: &Job,
     stopped: &dyn Fn() -> bool,
@@ -945,17 +1697,22 @@ fn assist(
 ) {
     let who = job.address.as_str();
     let first = connect(host, i, who, stopped, turn, out, None);
-    let mut plan = first.as_ref().map(|_| source_of(host, job, stopped));
+    let mut own = first.as_ref().map(|l| own_side(i, job, l.locations, out));
+    let mut plan = own.as_ref().map(|j| source_of(side, j, stopped));
     start.wait();
     let mut link = match first {
         Some(l) => l,
         None => {
             // Not reached with the others: joins while the broadcast runs
-            let Some(l) = connect_later(host, i, job, stopped, turn, out) else { return };
-            plan = Some(source_of(host, job, stopped));
+            let Some(l) = connect_later(host, side, i, job, stopped, turn, out) else { return };
+            let j = own_side(i, job, l.locations, out);
+            plan = Some(source_of(side, &j, stopped));
+            own = Some(j);
             l
         }
     };
+    let own = own.unwrap_or_else(|| job.clone());
+    let job = &own;
     let (g, source) = match plan {
         Some(Ok(p)) if !stopped() => p,
         other => {
@@ -971,8 +1728,8 @@ fn assist(
         }
     };
     let (mut id, mut cp) = (link.id, link.cp);
-    // Its own volume before it plays
-    settle_volume(host, i, &link, who, out);
+    // Its Volume Control answers (see write_volume)
+    let mut vcs_answers = true;
     link.show_changes(who, out);
     out(&format!(
         "Assistant {who}: Add Source \"{}\" (Broadcast_ID 0x{:06X}, SID {}, {} address, BIS_Sync {:08X?})",
@@ -987,6 +1744,9 @@ fn assist(
         out(&format!("Assistant {who}: Add Source refused (0x{e:02X})"));
         set_phase(i, Phase::Failed, &format!("Add Source refused (0x{e:02X})"));
     }
+    // Its own volume after the source: a receiver that hangs on it (no
+    // answer) has the broadcast already
+    settle_volume(host, i, &link, who, out, &mut vcs_answers);
     let mut source_id = None;
     let mut code_sent = false;
     let mut seen_groups = false;
@@ -1004,12 +1764,27 @@ fn assist(
     let mut lost_since: Option<Instant> = None;
     // Lost with the PA too (not synchronized to it any more)
     let mut lost_pa = false;
+    // It left its BIS by itself (its pause) and may control the player:
+    // left as it is until it plays again
+    let mut paused = false;
+    // Off its BIS by itself or by [`mute`]: not told again
+    let mut muted = false;
+    // Since when it is out of its BIS with the PA kept: its own pause once
+    // that lasted OWN_PAUSE_AFTER (a moment out is the BIG's doing)
+    let mut out_of_bis: Option<Instant> = None;
+    // Its volume being put back to this (its buttons moved the broadcast's)
+    let mut restoring: Option<u8> = None;
+    // Its volume buttons' step, as the broadcast's
+    let mut volume_step: i16 = 8;
     let mut resyncs = 0u32;
     let mut last_resync: Option<Instant> = None;
     // The link down at this many checks in a row; when to connect again
     let mut link_check = Instant::now();
     let mut down_checks = 0u32;
     let mut reconnect_at: Option<Instant> = None;
+    // It closed the link by itself while it played: shown playing, looked
+    // for every [`UNLINKED_LOOK_EVERY`]
+    let mut unlinked = false;
     // Receive states read when it was connected again
     let mut read: Vec<(u16, Vec<u8>)> = Vec::new();
     // [`Job::check`] with [`Job::leave`]: when its closed link was last
@@ -1042,9 +1817,38 @@ fn assist(
                 }
             }
         }
+        // Muted or unmuted from the app: off its BIS (PA kept) or back on
+        if let Some(m) = take_mute(i) {
+            match source_id {
+                Some(sid) if !left && host.le_connected(id) => {
+                    let bis = if m { vec![0; source.bis_sync.len()] } else { source.bis_sync.clone() };
+                    out(&format!("Assistant {who}: {} as asked", if m { "muted" } else { "unmuted" }));
+                    let w = bass::modify_source(sid, source.pa_sync, source.pa_interval, &bis);
+                    if let Err(e) = host.le_write(id, cp, w) {
+                        out(&format!("Assistant {who}: Modify Source refused (0x{e:02X})"));
+                    }
+                    // Shown its own pause (Xiaomi Buds 5 without control):
+                    // shown playing, it comes back to its BIS only on that
+                    if !m
+                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && host.le_resume_receiver(a)
+                    {
+                        out(&format!("Assistant {who}: shown playing again (its own pause was kept to it)"));
+                    }
+                    // Its own pause is over once muted from here: no Play at its return
+                    (muted, paused) = (m, false);
+                    update(i, |r| r.muted = m);
+                    (lost_since, resyncs, last_resync) = (None, 0, None);
+                }
+                _ => out(&format!(
+                    "Assistant {who}: not connected with the source: {} not sent",
+                    if m { "mute" } else { "unmute" }
+                )),
+            }
+        }
         if let Some(v) = take_volume(i) {
-            if !left && host.le_connected(id) {
-                write_volume(host, i, &link, v, who, out);
+            if !left && host.le_connected(id) && vcs_answers {
+                vcs_answers = write_volume(host, i, &link, v, who, out);
             } else if left {
                 volume_look = true;
             }
@@ -1058,7 +1862,7 @@ fn assist(
                 read = std::mem::take(&mut l.kept);
                 (id, cp) = (l.id, l.cp);
                 link = l;
-                settle_volume(host, i, &link, who, out);
+                settle_volume(host, i, &link, who, out, &mut vcs_answers);
                 left = false;
                 rejoined = Some(Instant::now());
                 (down_checks, reconnect_at) = (0, None);
@@ -1078,11 +1882,42 @@ fn assist(
         }
         // Its volume changed on the speaker (or by a write): shown as it
         // is, and one changed on the speaker is kept as its own
+        // Its battery level as it changes
+        if let Some(rx) = &link.battery_watch {
+            while let Ok(v) = rx.try_recv() {
+                if let Some(&level) = v.first().filter(|l| **l <= 100) {
+                    update(i, |r| r.battery = Some(level));
+                }
+            }
+        }
         if let Some(rx) = &link.volume_watch {
             while let Ok(v) = rx.try_recv() {
                 if let Some(s) = VolumeState::parse(&v) {
                     let mut was = None;
                     update(i, |r| was = r.volume.replace(s.setting));
+                    // Its own level put back (below): told back, nothing more
+                    if restoring.take() == Some(s.setting) {
+                        continue;
+                    }
+                    // Its buttons move the broadcast's volume, its own level
+                    // is put back: the balance stays
+                    if let Some(w) = was.filter(|w| *w != s.setting)
+                        && sync_master_volume()
+                        && controls(&job.address)
+                    {
+                        let delta = master_delta(w, s.setting, &mut volume_step);
+                        let w = in_range(w);
+                        out(&format!(
+                            "Assistant {who}: its volume {w} -> {}: the broadcast's volume {delta:+}, its own put back",
+                            s.setting
+                        ));
+                        master_step(delta);
+                        restoring = Some(w);
+                        if !write_volume(host, i, &link, w, who, out) {
+                            restoring = None;
+                        }
+                        continue;
+                    }
                     if was.is_some_and(|w| w != s.setting) {
                         keep_volume(i, s.setting);
                         if let Some(config) = &job.config
@@ -1094,10 +1929,18 @@ fn assist(
                 }
             }
         }
+        // The option turned on while it plays: into 1..99 %
+        if vcs_answers && restoring.is_none() && link.vcs.is_some() {
+            let mut now = None;
+            update(i, |r| now = r.volume);
+            if let Some(v) = now.filter(|v| in_range(*v) != *v) {
+                vcs_answers = write_volume(host, i, &link, v, who, out);
+            }
+        }
         let mut got = std::mem::take(&mut read);
         for (h, rx) in &link.watches {
             while let Ok(v) = rx.try_recv() {
-                got.push((*h, v));
+                got.push((*h, whole(host, link.id, *h, v)));
             }
         }
         for (h, v) in got {
@@ -1126,10 +1969,43 @@ fn assist(
                     playing_since = Some(Instant::now());
                 }
                 if phase == Phase::Playing {
-                    if resyncs > 0 {
+                    if resyncs > 0 || paused {
                         out(&format!("Assistant {who}: it plays again"));
                     }
+                    // Back from its own pause: the player goes on
+                    // Not when its control was taken away meanwhile
+                    if paused
+                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && !bt_host::receiver_silenced(&a)
+                    {
+                        host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
+                    }
+                    (paused, muted, out_of_bis) = (false, false, None);
+                    update(i, |r| r.muted = false);
                     played = true;
+                    (lost_since, resyncs, last_resync) = (None, 0, None);
+                } else if played && left_its_bis(&s) && (muted || !side.set_up_within(SET_UP_SETTLES)) {
+                    if !muted && out_of_bis.get_or_insert_with(Instant::now).elapsed() < OWN_PAUSE_AFTER {
+                        // Looked at again below, without a new state
+                    } else if !muted {
+                        out_of_bis = None;
+                        muted = true;
+                        update(i, |r| r.muted = true);
+                        if controls(&job.address) {
+                            out(&format!(
+                                "Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"
+                            ));
+                            // It sends no command (Xiaomi Buds 5): the player pauses
+                            if let Some(a) = bt_host::parse_addr(&job.address) {
+                                host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                            }
+                            paused = true;
+                        } else {
+                            out(&format!(
+                                "Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"
+                            ));
+                        }
+                    }
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                 } else if played && matches!(phase, Phase::Synced | Phase::Added) {
                     // Without the PA too it is told the same way (its link
@@ -1141,6 +2017,14 @@ fn assist(
                 }
                 all_asked = plays_all_asked(&job.bis, &bis);
                 set_bis(i, bis);
+                // Left its BIS by itself: paused (let to control the player)
+                // or muted on it (told again)
+                let detail = match () {
+                    _ if phase != Phase::Synced => detail,
+                    _ if paused => "paused on it",
+                    _ if muted => "muted on it",
+                    _ => detail,
+                };
                 set_phase(i, phase, detail);
                 if s.big_encryption == 1 && !code_sent {
                     match &job.code {
@@ -1158,6 +2042,30 @@ fn assist(
                 }
             }
         }
+        // Out of its BIS a while: its own pause or mute, unless the BIGs
+        // were set up again meanwhile (then it is told again)
+        if !muted && out_of_bis.is_some_and(|t| t.elapsed() >= OWN_PAUSE_AFTER) {
+            out_of_bis = None;
+            if side.set_up_within(SET_UP_SETTLES + OWN_PAUSE_AFTER) {
+                lost_since.get_or_insert_with(Instant::now);
+            } else {
+                muted = true;
+                update(i, |r| r.muted = true);
+                if controls(&job.address) {
+                    out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
+                    // It sends no command (Xiaomi Buds 5): the player pauses
+                    if let Some(a) = bt_host::parse_addr(&job.address) {
+                        host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
+                    }
+                    paused = true;
+                } else {
+                    out(&format!("Assistant {who}: it left the BIS with the PA kept (muted on it): left as it is"));
+                }
+                set_phase(i, Phase::Synced, if paused { "paused on it" } else { "muted on it" });
+            }
+        }
+        // Its PAUSE / PLAY to the player come between its states
+        set_paused_by_command(i, &job.address);
         let wait = if all_asked { LEAVE_AFTER } else { LEAVE_AFTER_OTHER_BIS };
         if job.leave && !left && playing_since.is_some_and(|t| t.elapsed() >= wait) {
             out(&format!("Assistant {who}: it plays; closing the link (the receiver keeps the broadcast)"));
@@ -1193,14 +2101,25 @@ fn assist(
         }
         if !left && down_checks >= 2 && reconnect_at.is_none_or(|t| Instant::now() >= t) {
             if reconnect_at.is_none() {
-                out(&format!("Assistant {who}: its link went down; connecting again"));
+                let reason = host.le_down_reason(id);
+                unlinked = playing_since.is_some() && reason == Some(REMOTE_USER_TERMINATED);
+                if unlinked {
+                    out(&format!(
+                        "Assistant {who}: it closed the link while playing (0x13); shown playing, looked for every {} s",
+                        UNLINKED_LOOK_EVERY.as_secs()
+                    ));
+                    set_phase(i, Phase::Playing, LINK_CLOSED_BY_IT);
+                } else {
+                    out(&format!("Assistant {who}: its link went down; connecting again"));
+                }
             }
-            match connect(host, i, who, stopped, turn, out, Some(g.broadcast_id)) {
+            match connect_as(host, i, who, stopped, turn, out, Some(g.broadcast_id), unlinked) {
                 Some(mut l) => {
+                    unlinked = false;
                     read = std::mem::take(&mut l.kept);
                     (id, cp) = (l.id, l.cp);
                     link = l;
-                    settle_volume(host, i, &link, who, out);
+                    settle_volume(host, i, &link, who, out, &mut vcs_answers);
                     (down_checks, reconnect_at) = (0, None);
                     (lost_since, resyncs, last_resync) = (None, 0, None);
                     // Slowed again once it plays
@@ -1214,7 +2133,10 @@ fn assist(
                         (source_id, code_sent) = (None, false);
                     }
                 }
-                None => reconnect_at = Some(Instant::now() + RECONNECT_EVERY),
+                None => {
+                    let every = if unlinked { UNLINKED_LOOK_EVERY } else { RECONNECT_EVERY };
+                    reconnect_at = Some(Instant::now() + every);
+                }
             }
             continue;
         }
@@ -1272,9 +2194,10 @@ fn assist(
                     modify(&source.bis_sync);
                 }
                 Resync::ReAdd => {
-                    if let Err(e) = host.le_write(id, cp, bass::remove_source(sid)) {
-                        out(&format!("Assistant {who}: Remove Source refused (0x{e:02X})"));
-                    }
+                    // PA off first: a receiver synchronized to it keeps the
+                    // source on a bare Remove (Xiaomi Buds 5 then held two
+                    // sources of the broadcast and played neither)
+                    take_off(host, id, cp, sid, source.bis_sync.len(), who, out);
                     std::thread::sleep(Duration::from_millis(500));
                     if let Err(e) = host.le_write(id, cp, bass::add_source(&source)) {
                         out(&format!("Assistant {who}: Add Source refused (0x{e:02X})"));
@@ -1285,7 +2208,7 @@ fn assist(
             }
         }
         // The broadcast gone (stopped elsewhere): nothing left to play
-        let up = !host.le_broadcast_groups().is_empty();
+        let up = !side.groups().is_empty();
         if up {
             seen_groups = true;
         } else if seen_groups {
@@ -1342,6 +2265,118 @@ mod tests {
     use le_audio::broadcast::{PairMode, SingleMode};
 
     use super::*;
+
+    #[test]
+    fn a_volume_step_at_the_end_takes_the_steps_before() {
+        let mut last = 8;
+        assert_eq!(master_delta(191, 223, &mut last), 16);
+        assert_eq!(last, 16);
+        assert_eq!(master_delta(252, 255, &mut last), 16);
+        assert_eq!(master_delta(3, 0, &mut last), -16);
+        assert_eq!(master_delta(100, 101, &mut last), 1);
+    }
+
+    #[test]
+    fn a_classic_device_with_bass_only_is_a_candidate() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-bass-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::devices::save(&dir, "00:11:22:33:44:01", "Speaker").unwrap();
+        crate::devices::save(&dir, "00:11:22:33:44:02", "Headphones").unwrap();
+        let mut codecs = std::collections::BTreeMap::new();
+        let sink = crate::le_gatt_check::Record::after(None, 1, crate::le_gatt_check::Outcome::BroadcastSink);
+        let none = crate::le_gatt_check::Record::after(None, 1, crate::le_gatt_check::Outcome::NoLeAudio);
+        codecs.insert(
+            "00:11:22:33:44:01".to_string(),
+            crate::stream::KnownCodecs { le_gatt: sink, ..Default::default() },
+        );
+        codecs.insert(
+            "00:11:22:33:44:02".to_string(),
+            crate::stream::KnownCodecs { le_gatt: none, ..Default::default() },
+        );
+        crate::devices::save_codecs(&dir, &codecs).unwrap();
+        let list = candidates(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(list, [Candidate { address: "00:11:22:33:44:01".into(), name: "Speaker".into(), bass: Some(true) }]);
+    }
+
+    fn job(address: &str, control: bool) -> Job {
+        Job {
+            address: address.into(),
+            name: "JBL".into(),
+            broadcast: 0,
+            bis: vec![1, 2],
+            channels: vec!["FL".into(), "FR".into()],
+            volume: Some(90),
+            config: None,
+            code: None,
+            leave: false,
+            check: true,
+            control,
+            set_of: None,
+        }
+    }
+
+    #[test]
+    fn each_earbud_of_a_set_is_told_with_the_same_bis() {
+        let set = ["24:C4:06:41:21:6F".to_string(), "24:c4:06:44:32:ef".to_string()];
+        let group_of = |a: &str| set.iter().any(|m| m.eq_ignore_ascii_case(a)).then(|| set.to_vec());
+        let jobs = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("11:22:33:44:55:66", true)], group_of);
+        let addresses: Vec<&str> = jobs.iter().map(|j| j.address.as_str()).collect();
+        // The twin right after the earbud chosen
+        assert_eq!(addresses, ["24:C4:06:41:21:6F", "24:C4:06:44:32:EF", "11:22:33:44:55:66"]);
+        // The twin: same BIS and settings, its own volume unknown
+        assert_eq!(jobs[1].bis, [1, 2]);
+        assert!(jobs[1].check && !jobs[1].control);
+        assert_eq!(jobs[1].volume, None);
+        assert_eq!(jobs[1].set_of.as_deref(), Some("24:C4:06:41:21:6F"));
+        // Both earbuds chosen: neither twice
+        let both = with_set_members(vec![job("24:C4:06:41:21:6F", false), job("24:C4:06:44:32:EF", false)], group_of);
+        assert_eq!(both.len(), 2);
+    }
+
+    #[test]
+    fn an_earbud_is_asked_only_its_side() {
+        let j = job("24:C4:06:44:32:EF", false);
+        let right = narrow_to(&j, Some(0x2)).unwrap();
+        assert_eq!((right.bis, right.channels), (vec![2], vec!["FR".to_string()]));
+        // A stereo receiver, one at no output's location, one telling none: as asked
+        assert_eq!(narrow_to(&j, Some(0x3)), None);
+        assert_eq!(narrow_to(&j, Some(0x30)), None);
+        assert_eq!(narrow_to(&j, None), None);
+        // The earbuds as the rear pair: by their side
+        let rear = Job { bis: vec![3, 4], channels: vec!["RL".into(), "RR".into()], ..j };
+        assert_eq!(narrow_to(&rear, Some(0x1)).unwrap().bis, [3]);
+        assert_eq!(narrow_to(&rear, Some(0x2)).unwrap().bis, [4]);
+        // A stereo receiver at the front locations: as asked
+        assert_eq!(narrow_to(&rear, Some(0x3)), None);
+    }
+
+    #[test]
+    fn a_pause_is_its_bis_left_with_the_pa_kept() {
+        let state = |pa_sync, bis_sync| bass::ReceiveState {
+            source_id: 1,
+            addr_type: 0,
+            addr: [0; 6],
+            adv_sid: 1,
+            broadcast_id: 0x81BE8E,
+            pa_sync,
+            big_encryption: 0,
+            bad_code: None,
+            subgroups: vec![bass::ReceiveSubgroup { bis_sync, metadata: Vec::new() }],
+        };
+        assert!(left_its_bis(&state(PA_SYNCHRONIZED, 0)));
+        // Failed to synchronize, the PA lost too, still playing: not its pause
+        assert!(!left_its_bis(&state(PA_SYNCHRONIZED, 0xFFFF_FFFF)));
+        assert!(!left_its_bis(&state(0, 0)));
+        assert!(!left_its_bis(&state(PA_SYNCHRONIZED, 0x4)));
+    }
+
+    #[test]
+    fn only_receivers_not_let_to_control_are_silenced() {
+        let jobs = [job("24:C4:06:41:21:6F", false), job("11:22:33:44:55:66", true)];
+        assert_eq!(silenced(&jobs), [[0x24, 0xC4, 0x06, 0x41, 0x21, 0x6F]]);
+    }
 
     fn ch(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
@@ -1421,5 +2456,98 @@ mod tests {
             ],
         };
         assert_eq!(synced_bis(&s), [1, 3]);
+    }
+
+    /// 5.1 on two adapters: the rear's receivers are told the first
+    /// broadcast, the front's the second
+    #[test]
+    fn surround_receivers_go_to_their_broadcast() {
+        use le_audio::broadcast::SingleMode;
+        let layout = BroadcastLayout::Single(SingleMode::SurroundPair);
+        let of = |c: &str| {
+            let j = job_for(layout, "00:11:22:33:44:55", "", &ch(&[c]), None).unwrap();
+            (j.broadcast, j.bis)
+        };
+        assert_eq!(of("SUB"), (0, vec![1]));
+        assert_eq!(of("RL"), (0, vec![2]));
+        assert_eq!(of("RR"), (0, vec![3]));
+        assert_eq!(of("FL"), (1, vec![1]));
+        assert_eq!(of("C"), (1, vec![3]));
+    }
+
+    /// 5.1 as 1.1 + 4.0: the 1.1 adapter's broadcast, then the other's,
+    /// each with its adapter's address; up when both are
+    #[test]
+    fn both_adapters_broadcasts_are_one_list() {
+        struct Side(Vec<BroadcastGroup>, [u8; 6]);
+        impl BroadcastSide for Side {
+            fn groups(&self) -> Vec<BroadcastGroup> {
+                self.0.clone()
+            }
+            fn public(&self) -> [u8; 6] {
+                self.1
+            }
+            fn set_up_within(&self, _: Duration) -> bool {
+                false
+            }
+        }
+        let group = |name: &str| BroadcastGroup {
+            big_handle: 0,
+            sid: 1,
+            name: name.into(),
+            broadcast_id: 1,
+            bis: 0..2,
+            subgroup_size: 1,
+            lead: 1,
+        };
+        let both = Both {
+            own: Arc::new(Side(vec![group("Sub")], [1; 6])),
+            other: Arc::new(Side(vec![group("Quad")], [2; 6])),
+        };
+        let names: Vec<_> = both.groups().into_iter().map(|g| g.name).collect();
+        assert_eq!(names, ["Sub", "Quad"]);
+        assert_eq!((both.public_of(0), both.public_of(1)), ([1; 6], [2; 6]));
+        let half = Both { own: Arc::new(Side(vec![group("Sub")], [1; 6])), other: Arc::new(Side(Vec::new(), [0; 6])) };
+        assert!(half.groups().is_empty());
+    }
+
+    /// The receivers of another process's assistants are listed beside
+    /// these, and the asks for them go there
+    #[test]
+    fn receivers_apart_are_listed_and_asked_there() {
+        struct Other;
+        impl Remote for Other {
+            fn signal_stop(&self) {}
+            fn stop(self: Box<Self>) {}
+        }
+        let a = Assistants::start(|| None, Vec::new(), Arc::new(|_: &str| {}));
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let ask: AskElsewhere = {
+            let asked = asked.clone();
+            Arc::new(move |x: &Ask| {
+                asked.lock().unwrap().push(x.clone());
+                true
+            })
+        };
+        let rear = job_for(
+            BroadcastLayout::Single(le_audio::broadcast::SingleMode::SurroundRear),
+            "AA:BB:CC:DD:EE:01",
+            "Rear L",
+            &ch(&["RL"]),
+            None,
+        )
+        .unwrap();
+        begin_apart(a.run(), std::slice::from_ref(&rear), ask);
+        assert!(receivers().iter().any(|r| r.address == rear.address && r.phase == Phase::Waiting));
+        assert!(mute("aa:bb:cc:dd:ee:01", true));
+        assert_eq!(*asked.lock().unwrap(), [Ask::Mute("aa:bb:cc:dd:ee:01".into(), true)]);
+        assert!(!mute("AA:BB:CC:DD:EE:02", true));
+        let playing = Receiver { phase: Phase::Playing, ..waiting(&rear) };
+        show_apart(a.run(), vec![playing.clone()]);
+        assert!(receivers().contains(&playing));
+        let a = a.with_apart(Box::new(Other));
+        assert!(a.is_remote());
+        a.stop();
+        assert!(receivers().iter().all(|r| r.address != rear.address));
     }
 }

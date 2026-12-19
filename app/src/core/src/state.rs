@@ -47,6 +47,11 @@ pub struct BalloonRequest {
 /// settings.json key (kept among the unknown ones): the "still running in
 /// the tray" hint was shown once
 const TRAY_HINT_SHOWN: &str = "tray_hint_shown";
+/// The broadcast's level (0..127) and whether it follows the Windows
+/// volume, kept between runs of the app (a broadcast started at full
+/// volume was easily too loud)
+const AURACAST_VOLUME: &str = "auracast_volume";
+const AURACAST_FOLLOW: &str = "auracast_follow_volume";
 
 /// The low-battery balloon is shown again only after the level was back
 /// this much above the setting's level (charged)
@@ -74,6 +79,12 @@ const IDLE_LISTEN_RETRY: Duration = Duration::from_secs(300);
 
 /// How long [`CoreState::resume_last_session`] waits for a USB adapter after
 /// the core started, and how often it looks
+/// [`CoreState::watch_le_returning`]: one scan round (the quiet scan, a
+/// tenth of the time on air), the pause after it, and the pause while it
+/// is not the time to watch
+const LE_WATCH_ROUND: Duration = Duration::from_secs(30);
+const LE_WATCH_NEXT: Duration = Duration::from_millis(500);
+const LE_WATCH_NOT_NOW: Duration = Duration::from_secs(5);
 const RESUME_ADAPTER_WAIT: Duration = Duration::from_secs(60);
 const RESUME_ADAPTER_TICK: Duration = Duration::from_secs(2);
 
@@ -237,21 +248,64 @@ fn find_classic_profile(profiles: &[CoreProfile], last_profile: &str, address: &
 }
 
 /// The stack is worth keeping up while nothing streams: reconnecting is on
-/// and a classic device is saved that may connect by itself
+/// and a device is saved that may connect by itself (classic), or that the
+/// idle watch connects when it asks to (LE Audio, Discussion #834)
 fn wants_idle_listen(settings: &CoreSettings, profiles: &[CoreProfile], state: StreamState) -> bool {
     settings.setup_done
         && settings.auto_reconnect
         && matches!(state, StreamState::Idle | StreamState::Error)
-        && profiles.iter().any(|p| !p.le_audio)
+        && profiles.iter().any(|p| !p.le_audio || (settings.le_audio() && !p.hearing_aid))
+}
+
+/// The members of the saved device at `address` (itself, or each earbud of
+/// its set)
+fn le_members(sets: &le_sets::KnownSets, address: &str) -> Vec<String> {
+    sets.group_of(address).map_or_else(|| vec![address.to_uppercase()], <[String]>::to_vec)
+}
+
+/// The addresses [`CoreState::watch_le_returning`] watches for: each saved
+/// LE Audio device's members (either earbud may ask), once each
+fn le_watch_addresses(profiles: &[CoreProfile], sets: &le_sets::KnownSets) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in profiles.iter().filter(|p| p.le_audio && !p.hearing_aid) {
+        for m in le_members(sets, &p.device_address) {
+            if !out.iter().any(|a| a.eq_ignore_ascii_case(&m)) {
+                out.push(m);
+            }
+        }
+    }
+    out
+}
+
+/// The LE Audio profile of the device one of whose members is at
+/// `address`: the last one used, else its first
+fn find_le_profile(
+    profiles: &[CoreProfile],
+    last_profile: &str,
+    address: &str,
+    sets: &le_sets::KnownSets,
+) -> Option<String> {
+    let members = le_members(sets, address);
+    let of_device = |p: &&CoreProfile| {
+        p.le_audio && !p.hearing_aid && members.iter().any(|m| m.eq_ignore_ascii_case(&p.device_address))
+    };
+    let last = profiles.iter().filter(of_device).find(|p| p.name == last_profile);
+    last.or_else(|| profiles.iter().find(of_device)).map(|p| p.name.clone())
 }
 
 /// The profile [`CoreState::resume_last_session`] connects: the last one,
-/// when its session was still running as BlueCaster stopped, reconnecting
-/// is on and nothing was started since
-fn session_to_resume(settings: &CoreSettings, profiles: &[CoreProfile], state: StreamState) -> Option<String> {
+/// when its session was still running as BlueCaster stopped and
+/// reconnecting is on, or on every start with "connect at startup" on
+/// (Discussion #834; `first`: the core's first try since it started), and
+/// nothing was started since
+fn session_to_resume(
+    settings: &CoreSettings,
+    profiles: &[CoreProfile],
+    state: StreamState,
+    first: bool,
+) -> Option<String> {
     (settings.setup_done
-        && settings.auto_reconnect
-        && settings.resume_session
+        && ((settings.auto_reconnect && settings.resume_session) || (first && settings.connect_at_startup))
         && matches!(state, StreamState::Idle | StreamState::Error)
         && profiles.iter().any(|p| p.name == settings.last_profile))
     .then(|| settings.last_profile.clone())
@@ -279,6 +333,12 @@ pub(crate) fn err(code: &str, key: &str) -> ErrorInfo {
     ErrorInfo { code: code.into(), message: Msg::new(key) }
 }
 
+/// A refused rate_test.plan or rate_test.start: its code is also its
+/// message's language key
+fn rate_test_error(code: &'static str) -> ErrorInfo {
+    err(code, code)
+}
+
 /// A request whose parameters do not make sense (ipc.error.bad_request)
 /// More headphones (developer mode) as the clients see them
 fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
@@ -295,6 +355,9 @@ fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
             added_ms: o.added_ms,
             codec_choice: o.choice.map(|k| k.key().into()),
             codecs: o.codecs.iter().map(|k| k.key().into()).collect(),
+            channel: o.pick.key().into(),
+            tws: o.tws.map(|p| ipc::OutputPair { swap: p.swap, mono: p.mono, shift_us: p.shift_us, linked: p.linked }),
+            volume: o.volume,
         })
         .collect()
 }
@@ -632,6 +695,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         away_reconnect_mode: s.away_reconnect_mode.clone(),
         away_reconnect_minutes: s.away_reconnect_minutes,
         away_reconnect_count: s.away_reconnect_count,
+        connect_at_startup: s.connect_at_startup,
         vb_cable_note_hidden: s.vb_cable_note_hidden,
         hifi_cable_note_hidden: s.hifi_cable_note_hidden,
         cables_dialog_shown: s.cables_dialog_shown,
@@ -670,9 +734,11 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             abr_extended: s.dev_overrides.abr_extended,
             controller_media_max: s.dev_overrides.controller_media_max,
             silence_behind: s.dev_overrides.silence_behind,
+            idle_suspend_secs: s.dev_overrides.idle_suspend_secs,
             lhdcv5_bitrate_kbps: s.dev_overrides.lhdcv5_bitrate_kbps,
             opus_bitrate_kbps: s.dev_overrides.opus_bitrate_kbps,
             opus05_bitrate_kbps: s.dev_overrides.opus05_bitrate_kbps,
+            media_flush_off: s.dev_overrides.media_flush_off,
         },
         dev_vendors: s
             .dev_vendors
@@ -714,6 +780,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
             auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
             auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+            auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+            auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
+            auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
             le_buffer_margin: s.dev_debug.le_buffer_margin,
             le_buffer_trim: s.dev_debug.le_buffer_trim,
             le_send_lead: s.dev_debug.le_send_lead,
@@ -732,6 +801,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         realtek_custom_firmware: s.realtek_custom_firmware,
         adapter_id: s.adapter_id.clone(),
         auracast_adapter_id: s.auracast_adapter_id.clone(),
+        auracast_assist_adapter_id: s.auracast_assist_adapter_id.clone(),
         adapter_filter: s.adapter_filter,
         afh: s.afh.clone(),
         remote_sink: s.remote_sink.clone(),
@@ -819,6 +889,9 @@ fn stream_only_dev(base: &CoreSettings, mut m: CoreSettings) -> CoreSettings {
     d.auracast_big_interleaved = b.auracast_big_interleaved;
     d.auracast_keep_big_with_links = b.auracast_keep_big_with_links;
     d.auracast_check_receivers = b.auracast_check_receivers;
+    d.auracast_control_receivers = b.auracast_control_receivers.clone();
+    d.auracast_set_volume_apart = b.auracast_set_volume_apart;
+    d.auracast_sync_master_volume = b.auracast_sync_master_volume;
     d.le_buffer_margin = b.le_buffer_margin;
     d.le_buffer_trim = b.le_buffer_trim;
     d.le_send_lead = b.le_send_lead;
@@ -927,6 +1000,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     };
     c.away_reconnect_minutes = s.away_reconnect_minutes.clamp(1, 60);
     c.away_reconnect_count = s.away_reconnect_count.clamp(1, 1000);
+    c.connect_at_startup = s.connect_at_startup;
     c.vb_cable_note_hidden = s.vb_cable_note_hidden;
     c.hifi_cable_note_hidden = s.hifi_cable_note_hidden;
     c.cables_dialog_shown = s.cables_dialog_shown;
@@ -969,9 +1043,11 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         abr_extended: s.dev_overrides.abr_extended,
         controller_media_max: s.dev_overrides.controller_media_max.min(codec::dev::CONTROLLER_MEDIA_MAX),
         silence_behind: s.dev_overrides.silence_behind,
+        idle_suspend_secs: s.dev_overrides.idle_suspend_secs,
         lhdcv5_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.lhdcv5_bitrate_kbps, codec::dev::LHDCV5_KBPS),
         opus_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus_bitrate_kbps, codec::dev::OPUS_KBPS),
         opus05_bitrate_kbps: codec::dev::clamp_kbps(s.dev_overrides.opus05_bitrate_kbps, codec::dev::OPUS_KBPS),
+        media_flush_off: s.dev_overrides.media_flush_off,
     };
     // Known vendors and options only, defaults left out
     c.dev_vendors = s
@@ -1018,6 +1094,9 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_big_interleaved: s.dev_debug.auracast_big_interleaved,
         auracast_keep_big_with_links: s.dev_debug.auracast_keep_big_with_links,
         auracast_check_receivers: s.dev_debug.auracast_check_receivers,
+        auracast_control_receivers: s.dev_debug.auracast_control_receivers.clone(),
+        auracast_set_volume_apart: s.dev_debug.auracast_set_volume_apart,
+        auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
         le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
@@ -1036,6 +1115,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.realtek_custom_firmware = s.realtek_custom_firmware;
     c.adapter_id = s.adapter_id.trim().to_string();
     c.auracast_adapter_id = s.auracast_adapter_id.trim().to_string();
+    c.auracast_assist_adapter_id = s.auracast_assist_adapter_id.trim().to_string();
     c.adapter_filter = s.adapter_filter;
     c.afh = s.afh.clone();
     c.remote_sink = s.remote_sink.clone();
@@ -1145,6 +1225,10 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
         ChipVendor::Realtek => match bt_host::realtek_btnic::adapter_chip(vid, pid) {
             Some(("RTL8852BD", _)) => "firmware.vendor_realtek_driver",
             Some(_) => "firmware.vendor_realtek_driver_other",
+            // A chip with its firmware in flash (RTL8761C)
+            None if chips::realtek_other_chip(vid, pid).is_some_and(|c| c.built_in_firmware) => {
+                "firmware.vendor_realtek_builtin"
+            }
             None => return None,
         },
         ChipVendor::Unknown => return None,
@@ -2100,6 +2184,9 @@ pub fn broadcast_quality(
         other => Err(bad_request("stream.bad_quality", method, format!("unknown quality \"{other}\""))),
     };
     let preset = preset_of(quality)?;
+    // A rear at another sample rate than the front's is left to the
+    // broadcast (bluecaster_core::broadcast_config): one audio stream for
+    // both takes the front's, 5.1 on two adapters each its own
     let rear_preset = rear_quality.map(preset_of).transpose()?;
     let latency = match latency {
         None => bt_host::BroadcastLatency::Normal,
@@ -2171,6 +2258,11 @@ pub fn broadcast_request(b: &BroadcastStream, legacy_max_media_payload: u16) -> 
 /// How long a stop waits for the receivers to be told (one still looking
 /// for its receiver goes on its own)
 const ASSISTANT_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// The same for assistants on their own adapter (assist_child): their
+/// process takes the sources off, then ends (or is ended) and frees the
+/// adapter before Bluetooth may go back to it
+const ASSISTANT_CHILD_STOP_WAIT: std::time::Duration =
+    bluecaster_core::assist_child::EXIT_WAIT.saturating_add(std::time::Duration::from_secs(2));
 
 /// The assistants' jobs of stream.start_broadcast's receivers, for the
 /// layout `req` broadcasts; error stream.bad_receiver for a channel it has
@@ -2267,6 +2359,8 @@ fn auracast_receivers(
                 bis: r.bis,
                 detail: r.detail,
                 battery: r.battery,
+                set_of: r.set_of,
+                muted: r.muted,
             })
             .collect(),
     }
@@ -3208,6 +3302,13 @@ impl CoreState {
             let _ = settings.save(&dir);
             service.set_settings(settings.clone());
         }
+        // The broadcast's level and follow as last set
+        if let Some(level) = settings.other.get(AURACAST_VOLUME).and_then(Value::as_u64) {
+            bluecaster_core::broadcast_volume::set_level(level.min(127) as u8);
+        }
+        if let Some(follow) = settings.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) {
+            bluecaster_core::broadcast_volume::set_follow(follow);
+        }
         let legacy = settings.legacy_max_media_payload();
         let profiles: Vec<Profile> = profiles::load(&dir).iter().map(|p| to_ipc_profile(p, legacy)).collect();
         let active = Some(settings.last_profile.clone()).filter(|n| profiles.iter().any(|p| &p.name == n));
@@ -3246,8 +3347,10 @@ impl CoreState {
             hotkeys_failed: Vec::new(),
             sink: None,
             outputs: Vec::new(),
+            outputs_channel: String::new(),
             pc_link: service.pc_link_status(),
             gaia: None,
+            rate_test: service.rate_test_status(),
             capture: None,
             // Set by logging::init, first thing in main
             clock_ms: crate::logging::hub().clock(),
@@ -3423,8 +3526,10 @@ impl CoreState {
                 Event::HidHealth(h) => s.hid_health = h.clone(),
                 Event::Sink(v) => s.sink = v.clone(),
                 Event::Outputs(v) => s.outputs = v.clone(),
+                Event::OutputsChannel(v) => s.outputs_channel = v.clone(),
                 Event::PcLink(v) => s.pc_link = v.clone(),
                 Event::Gaia(v) => s.gaia = v.clone(),
+                Event::RateTest(v) => s.rate_test = v.clone(),
                 Event::HotkeysFailed(v) => s.hotkeys_failed = v.clone(),
                 // Not state: no revision
                 Event::Link(_)
@@ -3537,7 +3642,9 @@ impl CoreState {
             if let Some(v) = &s.stream.voice {
                 lines.push(voice_line(&lang, &v.codec));
             }
-            if let Some(b) = s.stream.battery {
+            // Not a broadcast's: it has none (a receiver's own classic link,
+            // HomeBuddy's HFP, reported one beside it)
+            if let Some(b) = s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()) {
                 let template = bluecaster_core::messages::translate(&lang, "ui.home.battery", "Battery %d%%");
                 lines.push(bluecaster_core::messages::format_printf(&template, &[b.to_string()]));
             }
@@ -3558,7 +3665,11 @@ impl CoreState {
             language: lang,
             noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
             noise: buds.and_then(|b| b.noise),
-            battery: tray_battery(s.stream.battery, streaming, &s.settings),
+            battery: tray_battery(
+                s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()),
+                streaming,
+                &s.settings,
+            ),
         });
     }
 
@@ -3931,6 +4042,18 @@ impl CoreState {
                 let v = to_ipc_outputs(&self.service);
                 if v != s.outputs {
                     self.publish(Event::Outputs(v));
+                }
+                let c = self.service.outputs_primary_pick().key().to_string();
+                if c != s.outputs_channel {
+                    self.publish(Event::OutputsChannel(c));
+                }
+                return;
+            }
+            // The bit rate test (developer mode)
+            ServiceEvent::RateTest => {
+                let v = self.service.rate_test_status();
+                if v != s.rate_test {
+                    self.publish(Event::RateTest(v));
                 }
                 return;
             }
@@ -4699,11 +4822,19 @@ impl CoreState {
         // Each speaker's own volume as last set: their balance stays
         let config = self.config_dir();
         let volumes = bluecaster_core::auracast_assist::saved_volumes(&config);
-        let jobs: Vec<_> = assistant_jobs(b, &req)?
+        // Each earbud of a set is told too (JBL Tour Pro 3: one BASS each)
+        let sets = self.service.known_le_sets();
+        let jobs = bluecaster_core::auracast_assist::with_set_members(assistant_jobs(b, &req)?, |a| {
+            sets.group_of(a).map(<[String]>::to_vec)
+        });
+        // Only the receivers named in the setting control the player
+        let allowed = &settings.dev_debug.auracast_control_receivers;
+        let jobs: Vec<_> = jobs
             .into_iter()
             .map(|j| {
                 let volume = volumes.get(&j.address).copied();
-                bluecaster_core::auracast_assist::Job { check, volume, config: Some(config.clone()), ..j }
+                let control = allowed.iter().any(|a| a.eq_ignore_ascii_case(&j.address));
+                bluecaster_core::auracast_assist::Job { check, volume, control, config: Some(config.clone()), ..j }
             })
             .collect();
         req.source = settings.received_source(req.source);
@@ -4714,10 +4845,40 @@ impl CoreState {
         if let Some(follow) = b.follow_volume {
             bluecaster_core::broadcast_volume::set_follow(follow);
         }
+        self.remember_broadcast_volume();
         tracing::info!("broadcast \"{}\": quality {}, source {}", b.name, b.quality, req.source);
+        // 5.1 on two adapters: the rear on the assistants' adapter, asked
+        // for before the stream starts (it waits for the rear)
+        let rear = self.rear_apart(&req);
+        let start = bluecaster_core::surround_rear::expect_rear(rear.is_some());
         self.begin_stream(req, None);
-        self.start_assistants(jobs);
+        self.start_assistants(jobs, rear.map(|(spec, wire)| (spec, wire, start)));
         Ok(())
+    }
+
+    /// The rear of a 5.1 broadcast on two adapters and the adapter it goes
+    /// on (the assistants'); None: one adapter's broadcast
+    fn rear_apart(
+        &self,
+        req: &StreamRequest,
+    ) -> Option<(bluecaster_core::assist_child::ChildSpec, bluecaster_core::surround_rear::WireRear)> {
+        let le = req.le.as_ref()?;
+        let config = bluecaster_core::broadcast_config(le).ok()?;
+        config.half(0)?;
+        let Some(spec) = self.service.assist_child_spec() else {
+            tracing::info!("Auracast: 5.1 on one adapter (no second adapter set for the assistant): two BIGs");
+            return None;
+        };
+        match bluecaster_core::surround_rear::WireRear::new(&config, &req.source) {
+            Ok(rear) => {
+                tracing::info!("Auracast: 5.1 on two adapters: the rear on the assistant's adapter, the front here");
+                Some((spec, rear))
+            }
+            Err(why) => {
+                tracing::warn!("Auracast: 5.1 on one adapter: {why}");
+                None
+            }
+        }
     }
 
     /// The saved LE Audio devices an assistant can tell, read again once
@@ -4739,11 +4900,15 @@ impl CoreState {
 
     /// The assistants of a new broadcast (none: the receivers listed are
     /// cleared); those of one before are told to stop
-    fn start_assistants(&self, jobs: Vec<bluecaster_core::auracast_assist::Job>) {
+    fn start_assistants(
+        &self,
+        jobs: Vec<bluecaster_core::auracast_assist::Job>,
+        rear: Option<(bluecaster_core::assist_child::ChildSpec, bluecaster_core::surround_rear::WireRear, u64)>,
+    ) {
         use bluecaster_core::auracast_assist::Assistants;
         let mut slot = self.assistants.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(old) = slot.take() {
-            old.signal_stop();
+            old.replace();
         }
         if !jobs.is_empty() {
             tracing::info!("Auracast assistant: {} receiver(s)", jobs.len());
@@ -4753,7 +4918,43 @@ impl CoreState {
         let addresses: Vec<String> = jobs.iter().map(|j| j.address.clone()).collect();
         let out: bluecaster_core::auracast_assist::Out =
             Arc::new(move |line: &str| tracing::info!("{}", assistant_log_line(line, &addresses)));
-        *slot = Some(Assistants::start(move || service.host(), jobs, out));
+        // 5.1 on two adapters: each adapter's assistants tell the receivers
+        // of its own broadcast (each the first and only of its adapter)
+        if let Some((spec, wire, start)) = rear {
+            let all = wire.serves_all();
+            let (rear_jobs, front_jobs): (Vec<_>, Vec<_>) = jobs.into_iter().partition(|j| all || j.broadcast == 0);
+            let front_jobs: Vec<_> =
+                front_jobs.into_iter().map(|j| bluecaster_core::auracast_assist::Job { broadcast: 0, ..j }).collect();
+            tracing::info!(
+                "Auracast assistant: {} receiver(s) of the rear on the second adapter, {} of the front here",
+                rear_jobs.len(),
+                front_jobs.len()
+            );
+            let local = {
+                let service = service.clone();
+                Assistants::start(move || service.host(), front_jobs, out.clone())
+            };
+            let apart = bluecaster_core::assist_child::start_rear(
+                spec,
+                move || service.host(),
+                rear_jobs,
+                wire,
+                start,
+                local.run(),
+                out,
+            );
+            *slot = Some(local.with_apart(apart));
+            return;
+        }
+        // On an adapter of their own when one is set (developer mode)
+        let started = match self.service.assist_child_spec().filter(|_| !jobs.is_empty()) {
+            Some(spec) => {
+                tracing::info!("Auracast assistant: on its own adapter");
+                bluecaster_core::assist_child::start(spec, move || service.host(), jobs, out)
+            }
+            None => Assistants::start(move || service.host(), jobs, out),
+        };
+        *slot = Some(started);
     }
 
     /// The stream running goes on under its profile's new name (a save that
@@ -4777,7 +4978,7 @@ impl CoreState {
         // assistants take the source off them and let go of their links (a
         // new broadcast starts its own after this)
         if let Some(old) = self.assistants.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            old.signal_stop();
+            old.replace();
         }
         // The profile's playback EQ and LE Audio channels (none for a
         // stream without one)
@@ -5037,6 +5238,7 @@ impl CoreState {
         // A broadcast's level: its receivers have no volume of ours
         if bluecaster_core::broadcast_volume::live() {
             bluecaster_core::broadcast_volume::set_level(volume);
+            self.remember_broadcast_volume();
             return;
         }
         if let Some(h) = self.service.host() {
@@ -5161,7 +5363,10 @@ impl CoreState {
         let assistants = self.assistants.lock().unwrap_or_else(|e| e.into_inner()).take();
         std::thread::spawn(move || {
             if let Some(a) = assistants {
-                a.stop_within(ASSISTANT_STOP_WAIT);
+                // On an adapter of their own, which may be the one Bluetooth
+                // goes back to: their process ends and frees it first
+                let limit = if a.is_remote() { ASSISTANT_CHILD_STOP_WAIT } else { ASSISTANT_STOP_WAIT };
+                a.stop_within(limit);
             }
             service.disconnect_for(ticket);
         });
@@ -5218,6 +5423,78 @@ impl CoreState {
             .expect("spawning the idle listen thread");
     }
 
+    /// LE Audio headphones never connect by themselves: when turned on, they
+    /// announce that they want to, and the PC connects. While nothing
+    /// streams and reconnecting is on, a quiet scan watches for saved ones
+    /// that do so, and their profile starts (Discussion #834). Headphones
+    /// that only advertise (in use with a phone) are left alone.
+    pub fn watch_le_returning(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let spawned = std::thread::Builder::new().name("le-idle-watch".into()).spawn(move || {
+            std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
+            loop {
+                let Some(state) = weak.upgrade() else { return };
+                let pause = match state.le_watch_once() {
+                    true => LE_WATCH_NEXT,
+                    false => LE_WATCH_NOT_NOW,
+                };
+                drop(state);
+                std::thread::sleep(pause);
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("idle: cannot spawn the LE Audio watch: {e}");
+        }
+    }
+
+    /// One round of [`CoreState::watch_le_returning`]: false when it is not
+    /// the time to watch (something runs, nothing to watch for)
+    fn le_watch_once(&self) -> bool {
+        let settings = self.service.settings();
+        let (state, codec_stop) = self.with_snapshot(|s| (s.stream.state, s.stream.codec_stop.is_some()));
+        if !settings.setup_done
+            || !settings.auto_reconnect
+            || !settings.le_audio()
+            || codec_stop
+            || !matches!(state, StreamState::Idle | StreamState::Error)
+        {
+            return false;
+        }
+        let dir = self.config_dir();
+        let sets = le_sets::KnownSets::of(le_sets::load(&dir));
+        let list = profiles::load(&dir);
+        let addrs: Vec<[u8; 6]> =
+            le_watch_addresses(&list, &sets).iter().filter_map(|a| bt_host::parse_addr(a)).collect();
+        if addrs.is_empty() {
+            return false;
+        }
+        let started = Instant::now();
+        let Some(addr) = self.service.watch_le_returning(&addrs, LE_WATCH_ROUND) else {
+            // Watched the whole round, or not now (no stack yet, a start)
+            return started.elapsed() >= LE_WATCH_NEXT;
+        };
+        let manual = *self.manual_disconnect.lock().unwrap_or_else(|e| e.into_inner());
+        if !allow_device_back(true, manual) {
+            tracing::debug!("LE Audio: a saved device asked to connect right after Disconnect: ignored");
+            return true;
+        }
+        let settings = self.service.settings();
+        match find_le_profile(&list, &settings.last_profile, &bt_host::addr_str(&addr), &sets) {
+            Some(name) if !self.service.is_running() && !self.service.is_scanning() => {
+                tracing::info!(
+                    "a saved LE Audio device asks to connect: starting {}",
+                    bluecaster_core::diag::quoted(&name)
+                );
+                if let Err(e) = self.start_profile(&name) {
+                    tracing::warn!("the profile of the LE Audio device does not start: {}", e.message.key);
+                }
+            }
+            Some(_) => {}
+            None => tracing::debug!("LE Audio: the device that asks to connect has no profile"),
+        }
+        true
+    }
+
     /// Settings.resume_session, saved when it changes
     fn remember_session(&self, running: bool) {
         let _tx = self.service.settings_tx();
@@ -5235,21 +5512,30 @@ impl CoreState {
     /// restarted (issue #829): once, a few seconds after the core started
     /// (service mode: after the user signed in, when the agent connected),
     /// as soon as an adapter is there. Only with reconnecting on, and not
-    /// after Disconnect or Exit. The headphones are paged this one time;
-    /// after that, idle listening waits for them to connect by themselves.
+    /// after Disconnect or Exit. With "connect at startup" on (Discussion
+    /// #834), the core's first call connects the last device in any case;
+    /// a later one (the user's agent connected again) does not. The
+    /// headphones are paged this one time; after that, idle listening waits
+    /// for them to connect by themselves.
     pub fn resume_last_session(self: &Arc<Self>) {
+        static TRIED: AtomicBool = AtomicBool::new(false);
+        let first = !TRIED.swap(true, Ordering::AcqRel);
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new().name("resume-session".into()).spawn(move || {
             std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
             let started = Instant::now();
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                let Some(name) = state.session_to_resume() else { return };
+                let Some(name) = state.session_to_resume(first) else { return };
                 if state.service.adapter_available() {
-                    tracing::info!(
-                        "start: connecting {} again, it was in use when BlueCaster last stopped",
-                        bluecaster_core::diag::quoted(&name)
-                    );
+                    if state.service.settings().resume_session {
+                        tracing::info!(
+                            "start: connecting {} again, it was in use when BlueCaster last stopped",
+                            bluecaster_core::diag::quoted(&name)
+                        );
+                    } else {
+                        tracing::info!("start: connecting the last device {}", bluecaster_core::diag::quoted(&name));
+                    }
                     if let Err(e) = state.start_profile(&name) {
                         tracing::warn!("start: the last session does not start: {}", e.message.key);
                     }
@@ -5268,9 +5554,9 @@ impl CoreState {
         }
     }
 
-    fn session_to_resume(&self) -> Option<String> {
+    fn session_to_resume(&self, first: bool) -> Option<String> {
         let state = self.with_snapshot(|s| s.stream.state);
-        session_to_resume(&self.service.settings(), &profiles::load(&self.config_dir()), state)
+        session_to_resume(&self.service.settings(), &profiles::load(&self.config_dir()), state, first)
     }
 
     fn wants_idle_listen(&self) -> bool {
@@ -5481,6 +5767,25 @@ impl CoreState {
         }
         self.service.set_settings(s);
         self.publish(Event::Crashes(Vec::new()));
+    }
+
+    /// The broadcast's level and follow saved as they are now (when changed)
+    fn remember_broadcast_volume(&self) {
+        let level = bluecaster_core::broadcast_volume::level();
+        let follow = bluecaster_core::broadcast_volume::follows();
+        let _tx = self.service.settings_tx();
+        let mut s = self.service.settings();
+        if s.other.get(AURACAST_VOLUME).and_then(Value::as_u64) == Some(u64::from(level))
+            && s.other.get(AURACAST_FOLLOW).and_then(Value::as_bool) == Some(follow)
+        {
+            return;
+        }
+        s.other.insert(AURACAST_VOLUME.into(), Value::from(level));
+        s.other.insert(AURACAST_FOLLOW.into(), Value::Bool(follow));
+        if let Err(e) = s.save(&self.config_dir()) {
+            tracing::warn!("cannot save the settings: {e}");
+        }
+        self.service.set_settings(s);
     }
 
     /// The UI hid its window to the tray (app.hidden_to_tray): v1's "still
@@ -6122,7 +6427,10 @@ impl CoreState {
                 }
                 let (_, s) = self.snapshot();
                 let streaming = s.stream.broadcast.is_some() && s.stream.state == StreamState::Streaming;
-                let on = streaming && pipeline::le::announce(source, samples, rate);
+                // Here, else (5.1 on two adapters) the other process's output
+                let on = streaming
+                    && (pipeline::le::announce(source, samples.clone(), rate)
+                        || bluecaster_core::auracast_assist::announce_apart(&channel, rate, samples));
                 tracing::info!(
                     "IPC: auracast.announce {channel}: {}",
                     if on {
@@ -6145,6 +6453,16 @@ impl CoreState {
                 tracing::info!(
                     "IPC: auracast.set_receiver_volume {volume}%: {}",
                     if asked { "asked" } else { "kept for its next broadcast" }
+                );
+                Ok(Value::Bool(asked))
+            }
+            Method::AuracastMuteReceiver { address, muted } => {
+                self.developer_only()?;
+                let asked = bluecaster_core::auracast_assist::mute(&address, muted);
+                tracing::info!(
+                    "IPC: auracast.mute_receiver {}: {}",
+                    if muted { "mute" } else { "unmute" },
+                    if asked { "asked" } else { "not a receiver of the broadcast" }
                 );
                 Ok(Value::Bool(asked))
             }
@@ -6186,11 +6504,16 @@ impl CoreState {
             Method::AuracastSetFollowVolume { follow } => {
                 self.developer_only()?;
                 bluecaster_core::broadcast_volume::set_follow(follow);
+                self.remember_broadcast_volume();
                 Ok(Value::Bool(follow && self.service.broadcast_follows()))
             }
             Method::AuracastFollowVolume => {
                 self.developer_only()?;
                 Ok(Value::Bool(bluecaster_core::broadcast_volume::follows()))
+            }
+            Method::AuracastVolume => {
+                self.developer_only()?;
+                Ok(Value::from(bluecaster_core::broadcast_volume::level()))
             }
             Method::AuracastLastStart => {
                 self.developer_only()?;
@@ -7034,6 +7357,27 @@ impl CoreState {
                 .await
             }
             Method::SinkStatus => Ok(json(&self.service.sink_status())),
+            // The bit rate test (developer mode, issue #897)
+            Method::RateTestPlan => {
+                self.feature_only(CoreSettings::rate_test)?;
+                self.service.rate_test_plan().map(|p| json(&p)).map_err(rate_test_error)
+            }
+            Method::RateTestStart { steps, step_secs, long_secs } => {
+                self.feature_only(CoreSettings::rate_test)?;
+                // A test that runs ends first (its session puts the settings
+                // back): a worker thread
+                blocking(Box::new(move |me| {
+                    me.service.rate_test_start(steps, step_secs, long_secs).map(|s| json(&s)).map_err(rate_test_error)
+                }))
+                .await
+            }
+            Method::RateTestStop => {
+                blocking(Box::new(move |me| {
+                    me.service.rate_test_stop();
+                    Ok(Value::Null)
+                }))
+                .await
+            }
             // PC audio link: discovery and pairing block for seconds (worker
             // threads; the link keeps one scan and one pairing at a time)
             Method::PcLinkScan { host } => {
@@ -7077,16 +7421,18 @@ impl CoreState {
                 }))
                 .await
             }
-            Method::OutputsAdd { address } => {
+            Method::OutputsAdd { address, tws } => {
                 self.developer_only()?;
                 if !self.service.settings().multi_output() {
                     return Err(err("developer.off", "ipc.error.developer_only"));
                 }
                 let addr = bt_host::parse_addr(address.trim())
                     .ok_or_else(|| bad_request("outputs.address", "outputs.add", format!("\"{address}\"")))?;
-                self.service.outputs_add(addr, String::new()).map_err(|e| {
+                self.service.outputs_add(addr, String::new(), tws).map_err(|e| {
                     if e == bluecaster_core::OUTPUT_IS_STREAM {
                         err("outputs.stream", "ipc.error.output_is_stream")
+                    } else if e == "tws" {
+                        err("outputs.tws", "ipc.error.failed")
                     } else {
                         err("outputs.full", "ipc.error.failed")
                     }
@@ -7121,6 +7467,24 @@ impl CoreState {
                 };
                 if let Some(addr) = bt_host::parse_addr(address.trim()) {
                     self.service.outputs_codec(addr, choice);
+                }
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsTws { swap, mono, shift_us, linked } => {
+                self.service.outputs_pair(swap, mono, shift_us, linked);
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsVolume { address, volume } => {
+                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                    self.service.outputs_volume(addr, volume);
+                }
+                Ok(json(&to_ipc_outputs(&self.service)))
+            }
+            Method::OutputsChannel { address, channel } => {
+                let pick = pipeline::channels::Pick::from_key(channel.trim())
+                    .ok_or_else(|| bad_request("outputs.channel", "outputs.channel", format!("\"{channel}\"")))?;
+                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                    self.service.outputs_pick(addr, pick);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
             }
@@ -7422,6 +7786,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_rear_at_another_sample_rate_is_left_to_the_broadcast() {
+        // bluecaster_core::broadcast_config takes the front's for one audio
+        // stream, keeps it for 5.1 on two adapters
+        let (front, rear, _) = broadcast_quality("hq", Some("mq"), None, "t").unwrap();
+        assert_eq!(front, "48_4_2");
+        assert!(rear.is_some_and(|r| !r.starts_with("48_")));
+        let (_, rear, _) = broadcast_quality("hq", Some("48_2"), None, "t").unwrap();
+        assert_eq!(rear, Some("48_2_2"));
+    }
+
+    #[test]
     fn a_receivers_volume_goes_between_percent_and_vcp_and_back() {
         assert_eq!(
             (volume_setting(0), volume_setting(50), volume_setting(100), volume_setting(200)),
@@ -7567,8 +7942,8 @@ mod tests {
 
     #[test]
     fn auracast_set_quality_reads_the_quality_as_a_start_does() {
-        let q = broadcast_quality("48_6", Some("sq"), Some("low"), "auracast.set_quality").unwrap();
-        assert_eq!(q, ("48_6_2", Some(bluecaster_core::BROADCAST_PRESET_SQ), bt_host::BroadcastLatency::Low));
+        let q = broadcast_quality("48_6", Some("48_2"), Some("low"), "auracast.set_quality").unwrap();
+        assert_eq!(q, ("48_6_2", Some("48_2_2"), bt_host::BroadcastLatency::Low));
         let q = broadcast_quality("hq", None, None, "auracast.set_quality").unwrap();
         assert_eq!(q, (bluecaster_core::BROADCAST_PRESET_HQ, None, bt_host::BroadcastLatency::Normal));
         let code = |q, r, l| broadcast_quality(q, r, l, "auracast.set_quality").map_err(|e| e.code).err();
@@ -9275,7 +9650,7 @@ mod tests {
         // The maker its Device ID record gives, once read
         assert_eq!(remote_chip(&d).unwrap().device_id, None);
         d.device_id = Some(bt_host::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
-        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107"));
+        assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107, chip maker"));
         let only_id = bt_host::LinkDetails { device_id: d.device_id, ..Default::default() };
         assert!(remote_chip(&only_id).is_some_and(|c| c.company.is_none() && c.device_id.is_some()));
         d.central = Some(true);
@@ -9444,6 +9819,9 @@ mod tests {
             vendor_note(ChipVendor::Realtek, 0x13D3, 0x3618).unwrap().key,
             "firmware.vendor_realtek_driver_other"
         );
+        // RTL8761C: built-in firmware; RTL8922D: no loader yet
+        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0B05, 0x1BF6).unwrap().key, "firmware.vendor_realtek_builtin");
+        assert_eq!(vendor_note(ChipVendor::Realtek, 0x0BDA, 0x88F1).unwrap().key, "firmware.vendor_unsupported");
         // ROM dongles and Wi-Fi-loaded combos: a note, never "unsupported"
         assert_eq!(vendor_note(ChipVendor::Barrot, 0x33FA, 0x0010).unwrap().key, "firmware.vendor_barrot");
         assert_eq!(vendor_note(ChipVendor::Marvell, 0x1286, 0x204C).unwrap().key, "firmware.vendor_marvell");
@@ -9513,6 +9891,7 @@ mod tests {
                 le_audio_asked: false,
                 le_gatt: None,
                 vendor: None,
+                other_maker: false,
                 probed: None,
                 assumed: Vec::new(),
                 switch_asked: Vec::new(),
@@ -10182,6 +10561,16 @@ mod tests {
     }
 
     #[test]
+    fn idle_suspend_defaults_off_and_round_trips_in_seconds() {
+        let base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
+        let mut ui = to_ipc_settings(&base);
+        assert_eq!(ui.dev_overrides.idle_suspend_secs, 0);
+        ui.dev_overrides.idle_suspend_secs = 3;
+        let saved = merge_settings(&base, &ui);
+        assert_eq!(to_ipc_settings(&saved).dev_overrides.idle_suspend_secs, 3);
+    }
+
+    #[test]
     fn developer_mode_off_turns_the_hid_host_off_for_good() {
         let on = CoreSettings { debug_mode: true, hid_host: true, ..CoreSettings::default() };
         let mut ui = to_ipc_settings(&on);
@@ -10555,20 +10944,46 @@ mod tests {
         // themselves, so idle listening cannot bring them back
         let le = CoreProfile { name: "PX8 | LE".into(), le_audio: true, ..CoreProfile::default() };
         let list = std::slice::from_ref(&le);
-        assert_eq!(session_to_resume(&settings, list, StreamState::Idle).as_deref(), Some("PX8 | LE"));
-        assert_eq!(session_to_resume(&settings, list, StreamState::Error).as_deref(), Some("PX8 | LE"));
+        assert_eq!(session_to_resume(&settings, list, StreamState::Idle, true).as_deref(), Some("PX8 | LE"));
+        assert_eq!(session_to_resume(&settings, list, StreamState::Error, true).as_deref(), Some("PX8 | LE"));
         // Something connected meanwhile (the headphones by themselves)
-        assert_eq!(session_to_resume(&settings, list, StreamState::Connecting), None);
-        assert_eq!(session_to_resume(&settings, list, StreamState::Streaming), None);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Connecting, true), None);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Streaming, true), None);
         // After Disconnect or Exit, with reconnecting off, before the setup
         // is done, or with the profile gone
         let stopped = CoreSettings { resume_session: false, ..settings.clone() };
-        assert_eq!(session_to_resume(&stopped, list, StreamState::Idle), None);
+        assert_eq!(session_to_resume(&stopped, list, StreamState::Idle, true), None);
         let off = CoreSettings { auto_reconnect: false, ..settings.clone() };
-        assert_eq!(session_to_resume(&off, list, StreamState::Idle), None);
+        assert_eq!(session_to_resume(&off, list, StreamState::Idle, true), None);
         let new = CoreSettings { setup_done: false, ..settings.clone() };
-        assert_eq!(session_to_resume(&new, list, StreamState::Idle), None);
-        assert_eq!(session_to_resume(&settings, &[], StreamState::Idle), None);
+        assert_eq!(session_to_resume(&new, list, StreamState::Idle, true), None);
+        assert_eq!(session_to_resume(&settings, &[], StreamState::Idle, true), None);
+    }
+
+    #[test]
+    fn connect_at_startup_connects_after_disconnect_too() {
+        // Discussion #834: the last device on every start, also after
+        // Disconnect or Exit and with reconnecting off
+        let settings = CoreSettings {
+            setup_done: true,
+            auto_reconnect: false,
+            resume_session: false,
+            connect_at_startup: true,
+            last_profile: "WH-1000XM5 | LDAC".into(),
+            ..CoreSettings::default()
+        };
+        let p = CoreProfile { name: "WH-1000XM5 | LDAC".into(), ..CoreProfile::default() };
+        let list = std::slice::from_ref(&p);
+        assert_eq!(session_to_resume(&settings, list, StreamState::Idle, true).as_deref(), Some("WH-1000XM5 | LDAC"));
+        // Not while something runs, before the setup is done, or with the
+        // profile gone
+        assert_eq!(session_to_resume(&settings, list, StreamState::Streaming, true), None);
+        let new = CoreSettings { setup_done: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&new, list, StreamState::Idle, true), None);
+        assert_eq!(session_to_resume(&settings, &[], StreamState::Idle, true), None);
+        // Off: only the session running at shutdown
+        let off = CoreSettings { connect_at_startup: false, ..settings.clone() };
+        assert_eq!(session_to_resume(&off, list, StreamState::Idle, true), None);
     }
 
     #[test]
@@ -10585,15 +11000,20 @@ mod tests {
         assert!(wants_idle_listen(&settings, list, StreamState::Idle));
         assert!(wants_idle_listen(&settings, list, StreamState::Error));
         // Not beside a stream, with reconnecting off (the adapter stays
-        // released), before the setup is done, or with LE Audio devices only
+        // released), or before the setup is done
         assert!(!wants_idle_listen(&settings, list, StreamState::Streaming));
         assert!(!wants_idle_listen(&settings, list, StreamState::Connecting));
         let off = CoreSettings { auto_reconnect: false, ..settings.clone() };
         assert!(!wants_idle_listen(&off, list, StreamState::Idle));
         let new = CoreSettings { setup_done: false, ..settings.clone() };
         assert!(!wants_idle_listen(&new, list, StreamState::Idle));
-        let le_only = CoreProfile { le_audio: true, ..classic };
-        assert!(!wants_idle_listen(&settings, &[le_only], StreamState::Idle));
+        // LE Audio devices only: the idle watch connects them when they ask
+        // (Discussion #834); not a hearing aid alone
+        let le_only = CoreProfile { le_audio: true, ..classic.clone() };
+        assert!(settings.le_audio());
+        assert!(wants_idle_listen(&settings, &[le_only], StreamState::Idle));
+        let aid = CoreProfile { le_audio: true, hearing_aid: true, ..classic };
+        assert!(!wants_idle_listen(&settings, &[aid], StreamState::Idle));
 
         // Manual stop grace blocks immediate DeviceBack bounce, allows later ones
         assert!(allow_device_back(true, None));
@@ -10602,5 +11022,39 @@ mod tests {
             assert!(allow_device_back(true, Some(before)));
         }
         assert!(allow_device_back(false, Some(Instant::now())));
+    }
+
+    #[test]
+    fn le_watch_covers_each_earbud_and_finds_its_profile() {
+        let sets = le_sets::KnownSets::of(vec![vec!["AA:00:00:00:00:01".into(), "AA:00:00:00:00:02".into()]]);
+        let le = |name: &str, addr: &str| CoreProfile {
+            name: name.into(),
+            device_address: addr.into(),
+            le_audio: true,
+            ..CoreProfile::default()
+        };
+        let list = vec![
+            le("Buds | LE", "aa:00:00:00:00:01"),
+            le("Buds | LE game", "AA:00:00:00:00:01"),
+            le("Speaker | LE", "BB:00:00:00:00:01"),
+            CoreProfile {
+                name: "Bose | SBC".into(),
+                device_address: "CC:00:00:00:00:01".into(),
+                ..CoreProfile::default()
+            },
+            CoreProfile { hearing_aid: true, ..le("Aid", "DD:00:00:00:00:01") },
+        ];
+        // Both earbuds of the set, the speaker; not the classic device or
+        // the hearing aid
+        assert_eq!(le_watch_addresses(&list, &sets), ["AA:00:00:00:00:01", "AA:00:00:00:00:02", "BB:00:00:00:00:01"]);
+        // The other earbud asks: the device's last profile, else its first
+        assert_eq!(
+            find_le_profile(&list, "Buds | LE game", "AA:00:00:00:00:02", &sets).as_deref(),
+            Some("Buds | LE game")
+        );
+        assert_eq!(find_le_profile(&list, "Bose | SBC", "AA:00:00:00:00:02", &sets).as_deref(), Some("Buds | LE"));
+        assert_eq!(find_le_profile(&list, "", "BB:00:00:00:00:01", &sets).as_deref(), Some("Speaker | LE"));
+        assert_eq!(find_le_profile(&list, "", "CC:00:00:00:00:01", &sets), None);
+        assert_eq!(find_le_profile(&list, "", "DD:00:00:00:00:01", &sets), None);
     }
 }

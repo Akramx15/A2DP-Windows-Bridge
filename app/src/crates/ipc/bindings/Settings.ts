@@ -73,6 +73,11 @@ auto_reconnect: boolean,
  */
 away_reconnect_mode: string, away_reconnect_minutes: number, away_reconnect_count: number, 
 /**
+ * Every start connects the last device, also after Disconnect or Exit
+ * (off by default)
+ */
+connect_at_startup: boolean, 
+/**
  * The suggestion to install VB-CABLE was closed: Settings still offers it
  */
 vb_cable_note_hidden: boolean, 
@@ -191,6 +196,12 @@ adapter_id: string,
  * one everything else uses
  */
 auracast_adapter_id: string, 
+/**
+ * The adapter a broadcast's assistants reach its receivers through
+ * (developer mode), an AdapterInfo::instance_id: a process of its own
+ * beside the broadcast; empty: the broadcast's own adapter
+ */
+auracast_assist_adapter_id: string, 
 /**
  * auto, off, or Wi-Fi channels such as "6,11"
  */

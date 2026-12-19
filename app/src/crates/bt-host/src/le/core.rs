@@ -73,6 +73,11 @@ const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
 /// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
 /// pairing of its own turns ours down with it (HomeBuddy speakers)
 const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
+/// SMP Pairing Failed reasons asked again in vain: Pairing
+/// Not Supported (earbuds out of pairing mode: Xiaomi Buds 5 kept the link
+/// and left the second request unanswered until the connect timed out, 20 s
+/// each time beside a broadcast), Repeated Attempts
+const SMP_NOT_ASKED_AGAIN: [u8; 2] = [0x05, 0x09];
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -619,6 +624,23 @@ impl<'a> LeCtx<'a> {
     /// The running stream, None when idle
     pub fn stream_status(&self) -> Option<LeStreamStatus> {
         self.core.status.clone()
+    }
+
+    /// The device on `con` when it is a receiver of the broadcast whose
+    /// media commands are ignored ([`crate::receiver_silenced`]): its
+    /// address, or the identity its address resolves to
+    pub(crate) fn silenced_peer(&self, con: u16) -> Option<[u8; 6]> {
+        let d = self.device_by_handle(con)?;
+        let addr = d.addr.addr;
+        let identity = self.resolved_identity(&addr).map(|a| a.addr);
+        [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
+    }
+
+    /// The device on `con`: the identity its address resolves to, else
+    /// its address
+    pub(crate) fn peer_identity(&self, con: u16) -> Option<[u8; 6]> {
+        let addr = self.device_by_handle(con)?.addr.addr;
+        Some(self.resolved_identity(&addr).map_or(addr, |a| a.addr))
     }
 
     /// The "media keys" setting (MCP refuses commands while it is off, as
@@ -2343,7 +2365,7 @@ impl<'a> LeCtx<'a> {
                         self.core.hid_blocked.push(a);
                         end_adding(self);
                         self.fail_connect(id, format!("pairing refused (reason 0x{:02x})", c.reason));
-                    } else if d.pair_attempts < 2 {
+                    } else if d.pair_attempts < 2 && !SMP_NOT_ASKED_AGAIN.contains(&c.reason) {
                         tracing::warn!(
                             "LE Audio: {addr}: pairing failed (0x{:02x}, reason 0x{:02x}), trying again",
                             c.status,
@@ -2825,6 +2847,32 @@ fn parse_ad(r: &mut LeScanResult, data: &[u8]) {
             r.note = "audio appearance, LE Audio not advertised".into();
         }
     }
+    // Developer mode: nothing of LE Audio advertised, but a name that tells
+    // the LE side of a dual-mode device (a Philips TAZ6000 advertises
+    // "Philips TAZ6000-LE" with its name and maker data only): a candidate
+    // as well, connecting tells. A name is no proof, so not for everyone.
+    if !r.le_audio && r.connectable && LE_SIDE_NAMES.load(Ordering::Relaxed) && le_side_name(&r.name) {
+        r.le_audio = true;
+        r.appearance_only = r.rsi.is_none();
+        if r.note.is_empty() {
+            r.note = "LE side by its name, LE Audio not advertised".into();
+        }
+    }
+}
+
+/// [`set_le_side_names`]
+static LE_SIDE_NAMES: AtomicBool = AtomicBool::new(false);
+
+/// Developer mode: a connectable advertiser whose name ends like an LE
+/// side's ("-LE", " LEA") is listed as LE Audio, without advertising it
+pub fn set_le_side_names(on: bool) {
+    LE_SIDE_NAMES.store(on, Ordering::Relaxed);
+}
+
+/// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
+fn le_side_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    ["-LE", " LE", "_LE", "-LEA", " LEA", "_LEA"].iter().any(|s| n.len() > s.len() && n.ends_with(s))
 }
 
 // ============================================================================
@@ -3584,6 +3632,20 @@ mod tests {
     }
 
     #[test]
+    fn only_a_targeted_or_directed_advert_asks_to_connect() {
+        let adv =
+            |extended, event_type| Some(super::super::LeAdvertType { extended, event_type, ..Default::default() });
+        let general = LeScanResult { connectable: true, advert: adv(false, 0), ..LeScanResult::default() };
+        assert!(!general.asks_to_connect());
+        assert!(LeScanResult { targeted: true, ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(false, 1), ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(true, 0x0005), ..general.clone() }.asks_to_connect());
+        assert!(!LeScanResult { advert: adv(true, 0x0001), ..general.clone() }.asks_to_connect());
+        // Not connectable: nothing to connect to
+        assert!(!LeScanResult { connectable: false, targeted: true, ..general }.asks_to_connect());
+    }
+
+    #[test]
     fn advertising_data_is_parsed_as_v1() {
         let mut r = LeScanResult { connectable: true, ..LeScanResult::default() };
         // Flags, ASCS service data (targeted, sink contexts 0x0006), CAS
@@ -3610,6 +3672,23 @@ mod tests {
         // ... until its other report advertises PACS
         parse_ad(&mut e, &[3, 0x03, 0x50, 0x18]);
         assert!(e.le_audio && !e.appearance_only);
+        // A name that tells an LE side, nothing else: a candidate too (in
+        // developer mode)
+        set_le_side_names(true);
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        let mut ad = vec![2, 0x01, 0x06, 19, 0x09];
+        ad.extend_from_slice(b"Philips TAZ6000-LE");
+        parse_ad(&mut n, &ad);
+        assert!(n.le_audio && n.appearance_only);
+        assert_eq!(n.note, "LE side by its name, LE Audio not advertised");
+        // Not connectable, or an ordinary name: not listed
+        let mut n = LeScanResult::default();
+        parse_ad(&mut n, &ad);
+        assert!(!n.le_audio);
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        parse_ad(&mut n, &[6, 0x09, b'T', b'A', b'B', b'L', b'E']);
+        assert!(!n.le_audio);
+        assert!(le_side_name("Buds LEA") && le_side_name("x_le") && !le_side_name("LE") && !le_side_name("APPLE"));
         // Fast Pair data and a bare CAS scan response, no name (issue #86):
         // not listed; with a name it is
         let mut c = LeScanResult { connectable: true, ..LeScanResult::default() };
