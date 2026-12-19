@@ -82,6 +82,7 @@
   "error.codec_sep_in_use": "%s は別のデバイスが使用中です。スマートフォンやほかの PC とオーディオデバイスの接続を切ってから、もう一度お試しください。",
   "error.no_compatible_codec": "このデバイスで使えるコーデックがありません",
   "error.wasapi_init": "オーディオキャプチャを開始できませんでした",
+  "error.no_output_device": "Windows にサウンドの出力デバイスがありません。[オーディオデバイス] 画面で VB-CABLE をインストールするか、Windows のサウンド設定で出力デバイスを有効にしてください。",
   "error.codec_configure": "コーデックを設定できませんでした",
   "error.codec_unsupported_refused": "オーディオデバイスが %s に対応していません。別のコーデックを選ぶか、自動選択をオンにしてください。",
   "error.codec_unlisted_refused": "オーディオデバイスがこの %s の設定に対応していません。コーデックの設定で、対応しているオプションだけを表示してください。",

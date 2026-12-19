@@ -943,6 +943,10 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
             tracing::error!("audio capture: {e}");
             let key = if matches!(request, SourceRequest::VirtualDevice { .. }) {
                 "error.virtual_capture_init"
+            } else if matches!(e, CaptureError::NoDevice) {
+                // System Loopback on a PC where Windows has no output device
+                // at all (no speakers, no virtual cable): #982
+                "error.no_output_device"
             } else {
                 "error.wasapi_init"
             };
