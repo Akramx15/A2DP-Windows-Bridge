@@ -305,7 +305,10 @@ pub const BUNDLE_NOT_ATTACHED: &str = "\u{26a0}\u{fe0f} Not attached yet";
 /// as if the file were attached already
 fn bundle_placeholder(name: &str) -> String {
     format!(
-        "{BUNDLE_NOT_ATTACHED}: drag {name} into this box.\nThe file's folder is open in File Explorer (check the taskbar)."
+        "{BUNDLE_NOT_ATTACHED}: drag {name} into this box.\n\
+         The file's folder is open in File Explorer (check the taskbar).\n\
+         If the upload fails or you'd rather keep the file private, email the file instead. \
+         The address is on the maintainer's GitHub profile."
     )
 }
 
@@ -624,6 +627,10 @@ mod tests {
         let bundle = get(&url, "bundle").unwrap();
         assert!(bundle.starts_with(BUNDLE_NOT_ATTACHED), "{bundle}");
         assert!(bundle.contains("bluecaster-diag-20261022_120000.zip"), "{bundle}");
+        assert!(
+            bundle.ends_with("email the file instead. The address is on the maintainer's GitHub profile."),
+            "{bundle}"
+        );
         // The log field is a code block already: no fence of its own
         assert_eq!(
             get(&url, "logs").as_deref(),
