@@ -1,11 +1,16 @@
 # BlueCaster: who reviews what. The ruleset on main and develop-v* asks for
 # a code owner's review, so a pull request that changes a file owned here
 # waits for that owner. Patterns listed later win. A pattern with no owner
-# needs no code owner review: those paths are LE Audio, Auracast and
-# multi-speaker code, which their maintainer merges once CI passes.
+# needs no code owner review: translations, docs, and the LE Audio,
+# Auracast and multi-speaker code, which their maintainer merges once CI
+# passes.
 
 # Everything else, including CI and this file
 *                                               @SeiyaFunaokaJP
+
+# Translations and documentation
+/app/lang/
+/docs/
 
 # LE Audio, Auracast and multi-speaker playback
 /app/src/crates/le-audio/
@@ -28,5 +33,3 @@
 /tools/emu/multi_tests.py
 /tools/a2dp_decode/le_audio_decode.cpp
 /tools/a2dp_decode/le_game_codec.h
-/docs/auracast-modes.md
-/docs/le-audio-dev.md
