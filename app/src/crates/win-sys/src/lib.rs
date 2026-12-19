@@ -19,6 +19,7 @@ pub mod crash;
 pub mod device_health;
 pub mod dpapi;
 pub mod driver;
+pub mod driver_port;
 pub mod elevation;
 pub mod environment;
 pub mod file_dialog;
