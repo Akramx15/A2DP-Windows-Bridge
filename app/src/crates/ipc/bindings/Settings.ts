@@ -66,6 +66,13 @@ media_keys: boolean,
  */
 auto_reconnect: boolean, 
 /**
+ * Developer mode: pages for headphones out of range after the quick
+ * attempts, "repeat" (`away_reconnect_count` of them), "unlimited" or
+ * "off", `away_reconnect_minutes` apart. Outside developer mode: about
+ * 9 minutes of pages, less often over time.
+ */
+away_reconnect_mode: string, away_reconnect_minutes: number, away_reconnect_count: number, 
+/**
  * Every start connects the last device, also after Disconnect or Exit
  * (off by default)
  */

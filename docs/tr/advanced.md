@@ -241,12 +241,23 @@ LHDC V5 ayarlarındaki **Hi-Res'i yeniden iste**, cihazın bildirdiklerini ve Bl
 
 ### Windows varsayılan cihazları {#developer-default-devices}
 
-Geliştirici modu, **Ses cihazları** ekranında, geliştirici modu dışında her zaman açık olan iki anahtarı gösterir:
+Geliştirici modunda **Ses cihazları** ekranı, **Giriş kaynağı** altında **Bağlıyken Windows varsayılan girişi yap** anahtarını gösterir. Bu anahtar, cihaz bağlıyken kablonun kayıt tarafını (*CABLE Output*) Windows'un varsayılan mikrofonu yapar. Geliştirici modu dışında anahtar her zaman açıktır.
 
-- Sanal bir cihaz veya ses cihazı için **Bağlıyken Windows varsayılan çıkışı yap** (bkz. [Bağlıyken Windows varsayılan çıkışı](usage#default-output-while-connected)). Windows'ta varsayılan cihazı değiştirmek için genel bir API yoktur. BlueCaster, diğer ses değiştirme araçları gibi belgelenmemiş IPolicyConfig arabirimini kullanır (Windows 10 ve 11).
-- **Giriş kaynağı** altında **Bağlıyken Windows varsayılan girişi yap**: Cihaz bağlıyken kablonun kayıt tarafını (*CABLE Output*) Windows'un varsayılan mikrofonu yapar.
+Çıkış için olan eşdeğer anahtar her modda görünür (bkz. [Bağlıyken Windows varsayılan çıkışı](usage#default-output-while-connected)).
+
+Windows'ta varsayılan cihazı değiştirmek için genel bir API yoktur. BlueCaster, diğer ses değiştirme araçları gibi belgelenmemiş IPolicyConfig arabirimini kullanır (Windows 10 ve 11).
 
 Mikrofonun **Açık** modu, mikrofonu açık tutar. Bu durumda bir çıkış cihazını kaydeden uygulama (örneğin OBS'nin ses çıkışı yakalaması) mikrofonun sesini oradan alabilir. **Otomatik**, bir ses kartını kimin dinlediğini anlayamaz. Geliştirici modu kapalıyken **Açık** olarak ayarlanmış bir cihaz **Otomatik** gibi davranır.
+
+### Menzil dışındayken yeniden bağlan {#away-reconnect}
+
+Geliştirici modunda, menzil dışına çıkan kulaklığa BlueCaster'ın ne sıklıkla yeniden bağlanmayı deneyeceğini **Ses cihazları** ekranında seçebilirsiniz. Geliştirici modu dışında BlueCaster yaklaşık 9 dakika boyunca, giderek seyrekleşen aralıklarla dener.
+
+- **Sınırlı**: BlueCaster, **Deneme aralığı** arayla **Deneme sayısı** kadar dener.
+- **Sınırsız**: BlueCaster, **Otomatik olarak yeniden bağlan** açık olduğu sürece **Deneme aralığı** arayla denemeye devam eder.
+- **Kapalı**: BlueCaster yalnızca üç hızlı deneme yapar. Bundan sonra kulaklık, bilgisayara kendisi bağlandığında yeniden bağlanır.
+
+Her deneme, kulaklığı bu arada geçtiği telefondan geri alabilir.
 
 ### Kaynak listelerinde tüm ses cihazları {#every-audio-device}
 

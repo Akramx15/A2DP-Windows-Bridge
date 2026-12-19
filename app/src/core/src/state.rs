@@ -692,6 +692,9 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         include_alphas: s.include_alphas,
         media_keys: s.media_keys,
         auto_reconnect: s.auto_reconnect,
+        away_reconnect_mode: s.away_reconnect_mode.clone(),
+        away_reconnect_minutes: s.away_reconnect_minutes,
+        away_reconnect_count: s.away_reconnect_count,
         connect_at_startup: s.connect_at_startup,
         vb_cable_note_hidden: s.vb_cable_note_hidden,
         hifi_cable_note_hidden: s.hifi_cable_note_hidden,
@@ -991,6 +994,12 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.include_alphas = s.include_alphas;
     c.media_keys = s.media_keys;
     c.auto_reconnect = s.auto_reconnect;
+    c.away_reconnect_mode = match s.away_reconnect_mode.as_str() {
+        m @ ("repeat" | "unlimited" | "off") => m.into(),
+        _ => base.away_reconnect_mode.clone(),
+    };
+    c.away_reconnect_minutes = s.away_reconnect_minutes.clamp(1, 60);
+    c.away_reconnect_count = s.away_reconnect_count.clamp(1, 1000);
     c.connect_at_startup = s.connect_at_startup;
     c.vb_cable_note_hidden = s.vb_cable_note_hidden;
     c.hifi_cable_note_hidden = s.hifi_cable_note_hidden;
@@ -3491,7 +3500,7 @@ impl CoreState {
                 let (stream, profiles, settings) = match &event {
                     Event::Stream(st) => (st, &s.profiles, &s.settings),
                     Event::Profiles { profiles, .. } => (&s.stream, profiles, &s.settings),
-                    Event::Settings(x) => (&s.stream, &s.profiles, x),
+                    Event::Settings(x) => (&s.stream, &s.profiles, &**x),
                     _ => unreachable!(),
                 };
                 input = Some(default_input_want(stream, profiles, settings.developer_mode));
@@ -3506,7 +3515,7 @@ impl CoreState {
                     s.profiles = profiles.clone();
                     s.active_profile = active_profile.clone();
                 }
-                Event::Settings(x) => s.settings = x.clone(),
+                Event::Settings(x) => s.settings = (**x).clone(),
                 Event::Update(u) => s.update = u.clone(),
                 Event::Capture(c) => s.capture = c.clone(),
                 Event::V1Running(b) => s.v1_running = *b,
@@ -3980,7 +3989,7 @@ impl CoreState {
             ServiceEvent::LeSideAdded => {
                 let now = to_ipc_settings(&self.service.settings());
                 if now != s.settings {
-                    self.publish(Event::Settings(now));
+                    self.publish(Event::Settings(Box::new(now)));
                 }
                 self.refresh_devices();
                 return;
@@ -4065,7 +4074,7 @@ impl CoreState {
                 let now = self.service.settings();
                 if now.pc_link.paired != s.settings.pc_link.paired || now.pc_link.send_to != s.settings.pc_link.send_to
                 {
-                    self.publish(Event::Settings(to_ipc_settings(&now)));
+                    self.publish(Event::Settings(Box::new(to_ipc_settings(&now))));
                 }
                 return;
             }
@@ -4164,7 +4173,7 @@ impl CoreState {
         let settings = self.service.reload_saved();
         crate::logging::set_dev(&settings.log());
         self.apply_crossfeed();
-        self.publish(Event::Settings(to_ipc_settings(&settings)));
+        self.publish(Event::Settings(Box::new(to_ipc_settings(&settings))));
         let legacy = settings.legacy_max_media_payload();
         let profiles: Vec<Profile> =
             profiles::load(&self.config_dir()).iter().map(|p| to_ipc_profile(p, legacy)).collect();
@@ -4447,7 +4456,7 @@ impl CoreState {
         self.service.set_settings(s);
         // Developer mode on / off: the crossfeed of the profile in use
         self.apply_crossfeed();
-        self.publish(Event::Settings(ui));
+        self.publish(Event::Settings(Box::new(ui)));
         // Turned off: the keyboards and mice found are out of date
         if !hid_on && !self.snapshot().1.hid_candidates.is_empty() {
             self.publish(Event::HidCandidates(Vec::new()));

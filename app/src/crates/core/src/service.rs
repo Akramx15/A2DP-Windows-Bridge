@@ -25,7 +25,7 @@ use crate::stream::{self, SourceRequest, StreamInfo, StreamRequest, StreamState}
 pub const OUTPUT_IS_STREAM: &str = "the stream's own headphones";
 
 /// Wait for the controller to answer when checking a stack before use
-const CONTROLLER_PROBE: Duration = Duration::from_secs(2);
+pub(crate) const CONTROLLER_PROBE: Duration = Duration::from_secs(2);
 /// Time for a USB adapter to come back after resume before it is opened
 const RESUME_SETTLE: Duration = Duration::from_secs(3);
 /// Waiting for the resume after the adapter went away for sleep: ticks of
@@ -1947,6 +1947,11 @@ impl Inner {
         self.settings.lock().unwrap_or_else(|e| e.into_inner()).auto_reconnect
     }
 
+    /// The pages for headphones out of range ([`Settings::away_reconnect`])
+    pub fn away_reconnect(&self) -> crate::settings::AwayReconnect {
+        self.settings.lock().unwrap_or_else(|e| e.into_inner()).away_reconnect()
+    }
+
     pub fn saved_volume(&self, addr: &str) -> Option<u8> {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
         s.saved_volumes.get(&addr.to_uppercase()).and_then(|&v| u8::try_from(v).ok())
@@ -2825,6 +2830,7 @@ impl Service {
                         tracing::debug!("power: second resume notification ignored");
                     }
                     bt_host::expect_transport_loss(false);
+                    inner.wake_tick();
                 }
             }
         });
@@ -4073,19 +4079,20 @@ impl Service {
         if !self.inner.auto_reconnect() || self.inner.power.suspending() || self.is_running() || self.is_scanning() {
             return IdleListen::NotNow;
         }
-        if self.host().is_some() {
-            return IdleListen::Listening;
-        }
-        if self.inner.opts.hci_tcp.is_none()
+        let had_host = self.host().is_some();
+        if !had_host
+            && self.inner.opts.hci_tcp.is_none()
             && !crate::adapter::free_winusb_present(&self.inner.adapter_to_open(), self.inner.adapter_filter())
         {
             return IdleListen::NoAdapter;
         }
         // A start or a stop that is under way starts the stack itself
-        if self.control.try_lock().is_err() {
+        let Ok(_control) = self.control.try_lock() else {
             return IdleListen::NotNow;
+        };
+        if !had_host {
+            tracing::info!("idle: starting BTstack for saved headphones that connect by themselves");
         }
-        tracing::info!("idle: starting BTstack for saved headphones that connect by themselves");
         match self.inner.ensure_host() {
             Ok(_) => IdleListen::Listening,
             Err(m) => {

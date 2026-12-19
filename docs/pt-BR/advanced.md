@@ -241,12 +241,23 @@ Com **Desenvolvedor > Recursos > Crossfeed** ativado, cada dispositivo em **Disp
 
 ### Dispositivos padrão do Windows {#developer-default-devices}
 
-Em **Dispositivos de áudio**, o modo de desenvolvedor mostra duas opções que ficam sempre ativadas fora do modo de desenvolvedor:
+No modo de desenvolvedor, **Dispositivos de áudio** mostra **Definir como entrada padrão do Windows enquanto conectado** em **Fonte de entrada**. Essa opção torna o lado de gravação do cabo (*CABLE Output*) o microfone padrão do Windows enquanto o dispositivo está conectado. Fora do modo de desenvolvedor, a opção fica sempre ativada.
 
-- **Definir como saída padrão do Windows enquanto conectado**, com um dispositivo virtual ou um dispositivo de som (consulte [Saída padrão do Windows enquanto conectado](usage#default-output-while-connected)). O Windows não tem uma API pública para alterar o dispositivo padrão. O BlueCaster usa a interface não documentada IPolicyConfig, como fazem outras ferramentas de troca de dispositivo de áudio (Windows 10 e 11).
-- **Definir como entrada padrão do Windows enquanto conectado**, em **Fonte de entrada**: torna o lado de gravação do cabo (*CABLE Output*) o microfone padrão do Windows enquanto o dispositivo está conectado.
+A opção equivalente para a saída aparece em todos os modos (consulte [Saída padrão do Windows enquanto conectado](usage#default-output-while-connected)).
+
+O Windows não tem uma API pública para alterar o dispositivo padrão. O BlueCaster usa a interface não documentada IPolicyConfig, como fazem outras ferramentas de troca de dispositivo de áudio (Windows 10 e 11).
 
 O modo **Ativado** do microfone mantém o microfone aberto. Assim, um aplicativo que grava um dispositivo de saída (por exemplo, a captura de saída de áudio do OBS) pode captar o microfone nesse dispositivo. O modo **Automático** não consegue saber quem está ouvindo uma placa de som. Sem o modo de desenvolvedor, um dispositivo definido como **Ativado** funciona como **Automático**.
+
+### Reconectar fora do alcance {#away-reconnect}
+
+No modo de desenvolvedor, você escolhe em **Dispositivos de áudio** com que frequência o BlueCaster tenta reconectar fones que saíram do alcance. Fora do modo de desenvolvedor, o BlueCaster tenta por cerca de 9 minutos, com intervalos cada vez maiores.
+
+- **Limitado**: o BlueCaster faz o número de **Tentativas** escolhido, no intervalo de **Tentar a cada**.
+- **Sem limite**: o BlueCaster continua tentando no intervalo de **Tentar a cada** enquanto **Reconectar automaticamente** estiver ativado.
+- **Desativado**: o BlueCaster faz só três tentativas rápidas. Depois disso, os fones reconectam quando eles mesmos se conectam ao PC.
+
+Cada tentativa pode tirar os fones de um celular para o qual eles mudaram nesse meio-tempo.
 
 ### Todos os dispositivos de áudio nas listas de fontes {#every-audio-device}
 
