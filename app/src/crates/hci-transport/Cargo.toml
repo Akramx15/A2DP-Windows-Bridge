@@ -13,5 +13,9 @@ nusb = "0.2.8"
 # SCO over WinUSB isochronous pipes (usb.rs), the FFI side
 win-sys.workspace = true
 
+[dev-dependencies]
+# Upstream::for_test (usb_link::fake)
+btstack-sys = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

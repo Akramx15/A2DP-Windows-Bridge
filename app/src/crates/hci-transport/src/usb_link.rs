@@ -31,6 +31,8 @@ pub use win_sys::usb_isoch::{PipeInfo, WaitHandle, Win32Error};
 use crate::usb::{OpenRefusal, UsbCandidate};
 
 pub mod driver;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod winusb;
 
 /// How the adapter is reached
