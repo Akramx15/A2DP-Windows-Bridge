@@ -2132,7 +2132,7 @@
   "error.own_driver_not_confirmed": "请先选中复选框。",
   "error.driver_package_missing": "此版本的 BlueCaster 尚未包含 BlueCaster 驱动程序。要使用 WinUSB，请在“开发者 > 适配器”中关闭 BlueCaster 驱动程序。",
   "error.driver_other_method": "请先恢复适配器的原始驱动程序。",
-  "error.own_driver_bound_off": "此适配器使用 BlueCaster 驱动程序，但 BlueCaster 驱动程序已关闭。请在“适配器”页面选择“恢复原始驱动程序”。",
+  "error.own_driver_bound_off": "此适配器使用的 BlueCaster 驱动程序已关闭。请在“适配器”页面选择“恢复原始驱动程序”。",
   "error.own_driver_unknown": "BlueCaster 无法检查是否已安装 BlueCaster 驱动程序。请重启 Windows，然后重试。",
   "error.own_driver_version": "此电脑上的 BlueCaster 驱动程序与此版本的 BlueCaster 不匹配。请更新 BlueCaster，或在“适配器”页面选择“恢复原始驱动程序”。",
   "error.hid.wrong_code": "代码错误或已过期。请输入新代码。",

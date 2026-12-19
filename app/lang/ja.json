@@ -2132,7 +2132,7 @@
   "error.own_driver_not_confirmed": "先にチェック ボックスをオンにしてください。",
   "error.driver_package_missing": "このバージョンの BlueCaster には、まだ BlueCaster ドライバーが含まれていません。WinUSB を使うには、開発者 > アダプター で BlueCaster ドライバーをオフにしてください。",
   "error.driver_other_method": "先にアダプターを元のドライバーに戻してください。",
-  "error.own_driver_bound_off": "このアダプターは BlueCaster ドライバーを使っていますが、BlueCaster ドライバーはオフになっています。アダプター ページで「元のドライバーに戻す」を選んでください。",
+  "error.own_driver_bound_off": "このアダプターが使っている BlueCaster ドライバーはオフになっています。アダプター ページで「元のドライバーに戻す」を選んでください。",
   "error.own_driver_unknown": "BlueCaster ドライバーがインストールされているかを確認できませんでした。Windows を再起動してから、もう一度お試しください。",
   "error.own_driver_version": "この PC の BlueCaster ドライバーは、このバージョンの BlueCaster に対応していません。BlueCaster を更新するか、アダプター ページで「元のドライバーに戻す」を選んでください。",
   "error.hid.wrong_code": "コードが正しくないか、有効期限が切れています。新しいコードを入力してください。",

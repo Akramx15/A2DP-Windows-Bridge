@@ -2132,7 +2132,7 @@
   "error.own_driver_not_confirmed": "Aktivieren Sie zuerst das Kontrollkästchen.",
   "error.driver_package_missing": "Diese Version von BlueCaster enthält den BlueCaster-Treiber noch nicht. Schalten Sie den BlueCaster-Treiber unter „Entwickler > Adapter“ aus, um WinUSB zu verwenden.",
   "error.driver_other_method": "Stellen Sie zuerst den Originaltreiber des Adapters wieder her.",
-  "error.own_driver_bound_off": "Dieser Adapter verwendet den BlueCaster-Treiber, der ausgeschaltet ist. Wählen Sie auf der Seite „Adapter“ „Originaltreiber wiederherstellen“.",
+  "error.own_driver_bound_off": "Dieser Adapter verwendet den BlueCaster-Treiber, der aber ausgeschaltet ist. Wählen Sie auf der Seite „Adapter“ „Originaltreiber wiederherstellen“.",
   "error.own_driver_unknown": "BlueCaster konnte nicht prüfen, ob der BlueCaster-Treiber installiert ist. Starten Sie Windows neu, und versuchen Sie es dann erneut.",
   "error.own_driver_version": "Der BlueCaster-Treiber auf diesem PC passt nicht zu dieser Version von BlueCaster. Aktualisieren Sie BlueCaster, oder wählen Sie auf der Seite „Adapter“ „Originaltreiber wiederherstellen“.",
   "error.hid.wrong_code": "Der Code ist falsch oder abgelaufen. Geben Sie den neuen Code ein.",
