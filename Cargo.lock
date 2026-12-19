@@ -9801,6 +9801,7 @@ dependencies = [
 name = "win-sys"
 version = "3.1.9"
 dependencies = [
+ "driver-proto",
  "nusb",
  "thiserror 2.0.21",
  "tokio",

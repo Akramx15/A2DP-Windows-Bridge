@@ -115,6 +115,10 @@ pub struct Guid {
 pub const INTERFACE_GUID: Guid =
     Guid { data1: 0x1F73_149B, data2: 0xFB1B, data3: 0x4487, data4: [0xA8, 0xE0, 0x65, 0xB7, 0x65, 0x6E, 0x25, 0x07] };
 
+/// [`INTERFACE_GUID`] as text, the way the registry, the INF and SetupAPI
+/// write it (a test keeps the two equal)
+pub const INTERFACE_GUID_STR: &str = "{1F73149B-FB1B-4487-A8E0-65B7656E2507}";
+
 impl core::fmt::Display for Guid {
     /// `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`, as INFs and the registry
     /// write GUIDs
@@ -1003,6 +1007,7 @@ mod tests {
     #[test]
     fn guid_prints_as_windows_does() {
         assert_eq!(format!("{INTERFACE_GUID}"), "{1F73149B-FB1B-4487-A8E0-65B7656E2507}");
+        assert_eq!(format!("{INTERFACE_GUID}"), INTERFACE_GUID_STR);
     }
 
     #[test]

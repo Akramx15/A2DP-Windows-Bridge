@@ -13,17 +13,18 @@
 
 /// The service name of BlueCaster's own driver: a device whose service is
 /// this one is bound to it (driver::DriverKind::OwnDriver)
-pub const OWN_DRIVER_SERVICE: &str = "BlueCasterUsb";
+pub const OWN_DRIVER_SERVICE: &str = driver_proto::SERVICE_NAME;
 
 /// The device interface GUID BlueCaster's own driver registers for each
 /// adapter it runs, the way BlueCaster finds and opens those adapters.
 /// Distinct from driver::INTERFACE_GUID (the one written for WinUSB).
-pub const OWN_DRIVER_INTERFACE_GUID: &str = "{1F73149B-FB1B-4487-A8E0-65B7656E2507}";
+pub const OWN_DRIVER_INTERFACE_GUID: &str = driver_proto::INTERFACE_GUID_STR;
 
 /// The folder beside bluecaster-driver.exe that holds the own driver's
-/// package, and the package's INF in it
+/// package, and the package's INF in it (the names come from driver-proto,
+/// the contract the driver is built against)
 pub const OWN_DRIVER_FOLDER: &str = "driver";
-pub const OWN_DRIVER_INF: &str = "bluecasterusb.inf";
+pub const OWN_DRIVER_INF: &str = driver_proto::INF_NAME;
 
 /// How an adapter is bound to BlueCaster
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
