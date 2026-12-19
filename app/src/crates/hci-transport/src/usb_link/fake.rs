@@ -20,8 +20,8 @@ use crate::usb::UsbCandidate;
 
 /// The event pipe of the adapters made here: a Command Complete for HCI
 /// Reset is put there when the command goes out
-const EVENT_IN: u8 = 0x81;
-const HCI_RESET: [u8; 3] = [0x03, 0x0C, 0x00];
+pub(super) const EVENT_IN: u8 = 0x81;
+pub(super) const HCI_RESET: [u8; 3] = [0x03, 0x0C, 0x00];
 
 /// What the link was asked, and what the IN pipes have to give
 #[derive(Default)]
@@ -30,11 +30,11 @@ pub(crate) struct FakeState {
     inbound: Mutex<HashMap<u8, VecDeque<Vec<u8>>>>,
     arrived: Condvar,
     /// Endpoints GET_STATUS reports halted
-    halted: Mutex<Vec<u8>>,
+    pub(super) halted: Mutex<Vec<u8>>,
 }
 
 impl FakeState {
-    fn note(&self, entry: String) {
+    pub(super) fn note(&self, entry: String) {
         self.log.lock().unwrap().push(entry);
     }
 
@@ -52,7 +52,7 @@ impl FakeState {
         *self.halted.lock().unwrap() = addresses.to_vec();
     }
 
-    fn take_in(&self, address: u8, timeout: Duration) -> Option<Vec<u8>> {
+    pub(super) fn take_in(&self, address: u8, timeout: Duration) -> Option<Vec<u8>> {
         let deadline = Instant::now() + timeout;
         let mut inbound = self.inbound.lock().unwrap();
         loop {
@@ -438,182 +438,5 @@ impl IsochOutStream for FakeIsoch {
 
     fn abort(&mut self) -> bool {
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use btstack_sys::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
-    use btstack_sys::{HciBackend, Upstream, UpstreamTap};
-
-    use super::*;
-    use crate::usb::{OpenFailure, UsbSelector, UsbTransport, last_open_failure};
-    use crate::usb_link::driver::DriverLink;
-
-    /// The open-failure and last-opened records are process-wide
-    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
-    #[derive(Default)]
-    struct Received {
-        packets: Mutex<Vec<(u8, Vec<u8>)>>,
-        arrived: Condvar,
-    }
-
-    impl UpstreamTap for Received {
-        fn deliver(&self, packet_type: u8, packet: &[u8]) {
-            self.packets.lock().unwrap().push((packet_type, packet.to_vec()));
-            self.arrived.notify_all();
-        }
-    }
-
-    impl Received {
-        fn wait_for(&self, packet: (u8, Vec<u8>)) -> bool {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut packets = self.packets.lock().unwrap();
-            while !packets.contains(&packet) {
-                let left = deadline.saturating_duration_since(Instant::now());
-                if left.is_zero() {
-                    return false;
-                }
-                packets = self.arrived.wait_timeout(packets, left).unwrap().0;
-            }
-            true
-        }
-    }
-
-    fn opened(spec: FakeSpec, sco: bool) -> (UsbTransport<FakeLink>, Arc<FakeState>, Arc<Received>) {
-        let link = FakeLink::new(vec![spec]);
-        let state = link.state.clone();
-        let received = Arc::new(Received::default());
-        let mut usb = UsbTransport::with_link(link, UsbSelector::default()).with_sco(sco);
-        usb.open(Upstream::for_test(received.clone())).expect("open");
-        (usb, state, received)
-    }
-
-    /// Waits until the link was asked `entry` (the writer threads)
-    fn wait_logged(state: &FakeState, entry: &str) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !state.log().iter().any(|e| e == entry) {
-            assert!(Instant::now() < deadline, "{entry} not seen: {:?}", state.log());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn strings(s: &[&str]) -> Vec<String> {
-        s.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn generic_adapter_opens_and_closes() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut usb, state, _) = opened(FakeSpec::adapter(0x0A12, 0x0001, false), true);
-        assert_eq!(crate::usb::last_opened(), Some((0x0A12, 0x0001)));
-        // Every HCI pipe cleared, interface 1 claimed and back at alt 0
-        assert_eq!(
-            state.log(),
-            strings(&["open 0A12:0001", "claim 0", "clear 0x81", "clear 0x82", "clear 0x02", "claim 1", "alt 1=0"])
-        );
-        usb.close();
-        // HCI Reset on close; SCO was never started, so no alt change
-        let log = state.log();
-        assert_eq!(log[7..], strings(&["command [03, 0c, 00]"]));
-    }
-
-    #[test]
-    fn mediatek_adapter_keeps_running_pipes_and_takes_interface_2() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let spec = FakeSpec::adapter(0x0E8D, 0x7925, true);
-        let link = FakeLink::new(vec![spec]);
-        let state = link.state.clone();
-        state.set_halted(&[0x82]);
-        let mut usb = UsbTransport::with_link(link, UsbSelector::default());
-        usb.open(Upstream::for_test(Arc::new(Received::default()))).expect("open");
-        // Only the halted pipe is cleared; no SCO (not offered), ISO on
-        // interface 2's larger alternate setting
-        assert_eq!(
-            state.log(),
-            strings(&[
-                "open 0E8D:7925",
-                "claim 0",
-                "get_status 0x81",
-                "get_status 0x82",
-                "clear 0x82",
-                "get_status 0x02",
-                "claim 2",
-                "alt 2=1",
-            ])
-        );
-        usb.close();
-        let log = state.log();
-        assert_eq!(log[8..], strings(&["alt 2=0", "command [03, 0c, 00]"]));
-    }
-
-    #[test]
-    fn command_out_event_and_acl_in() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut usb, state, received) = opened(FakeSpec::adapter(0x0A12, 0x0001, false), false);
-        // Read Local Version Information: a class request to the device
-        assert!(usb.can_send(HCI_COMMAND_DATA_PACKET));
-        assert!(usb.send(HCI_COMMAND_DATA_PACKET, &[0x01, 0x10, 0x00]));
-        wait_logged(&state, "command [01, 10, 00]");
-        let complete = vec![0x0E, 0x04, 0x01, 0x01, 0x10, 0x00];
-        state.push_in(0x81, &complete);
-        assert!(received.wait_for((HCI_EVENT_PACKET, complete)));
-        // ACL in on the bulk IN pipe, ACL out on the bulk OUT pipe
-        let acl = vec![0x01, 0x20, 0x04, 0x00, 1, 2, 3, 4];
-        state.push_in(0x82, &acl);
-        assert!(received.wait_for((HCI_ACL_DATA_PACKET, acl.clone())));
-        assert!(usb.send(HCI_ACL_DATA_PACKET, &acl));
-        wait_logged(&state, "out 0x02 [01, 20, 04, 00, 01, 02, 03, 04]");
-        usb.close();
-    }
-
-    #[test]
-    fn sco_alt_setting_follows_the_links() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let (mut usb, state, _) = opened(FakeSpec::adapter(0x0A12, 0x0001, false), true);
-        assert!(usb.is_h2());
-        assert!(!usb.sco_ready());
-        let before = state.log().len();
-        // One 16-bit link: alt 2 (17-byte packets), 3 ms per read
-        usb.set_sco_config(0x0060, 1);
-        assert!(usb.sco_ready());
-        assert_eq!(state.log()[before..], strings(&["alt 1=2", "isoch_in 0x83 8x3x17", "isoch_out 0x03 20x258"]));
-        // The same again changes nothing
-        usb.set_sco_config(0x0060, 1);
-        assert_eq!(state.log().len(), before + 3);
-        // No links: alt 0
-        usb.set_sco_config(0x0060, 0);
-        assert!(!usb.sco_ready());
-        assert_eq!(state.log()[before + 3..], strings(&["alt 1=0"]));
-        usb.close();
-    }
-
-    #[test]
-    fn adapter_on_another_driver_is_not_opened() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let mut spec = FakeSpec::adapter(0x0A12, 0x0001, false);
-        spec.driver = "BTHUSB";
-        let link = FakeLink::new(vec![spec]);
-        let state = link.state.clone();
-        let mut usb = UsbTransport::with_link(link, UsbSelector::default());
-        let e = usb.open(Upstream::for_test(Arc::new(Received::default()))).unwrap_err();
-        assert!(e.contains("with the Fake driver"), "{e}");
-        assert!(matches!(last_open_failure(), Some(OpenFailure::WrongDriver { .. })));
-        assert!(state.log().is_empty());
-    }
-
-    #[test]
-    fn driver_link_is_not_available_yet() {
-        let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-        let mut usb = UsbTransport::with_link(DriverLink, UsbSelector::default());
-        let e = usb.open(Upstream::for_test(Arc::new(Received::default()))).unwrap_err();
-        assert!(e.contains("not available"), "{e}");
-        assert_eq!(last_open_failure(), Some(OpenFailure::LinkUnavailable { method: LinkMethod::Driver }));
-        // And through the selector, as bt-host makes it
-        let selector = UsbSelector { link: LinkMethod::Driver, ..Default::default() };
-        let mut backend = crate::usb::usb_backend(selector, true);
-        assert!(backend.open(Upstream::for_test(Arc::new(Received::default()))).is_err());
-        assert!(!backend.sco_ready());
     }
 }

@@ -18,7 +18,13 @@ use crate::usb::UsbCandidate;
 
 impl From<nusb::Error> for LinkError {
     fn from(e: nusb::Error) -> LinkError {
-        LinkError { refusal: e.kind().into(), code: e.os_error(), message: e.to_string(), detail: format!("{e:?}") }
+        LinkError {
+            refusal: e.kind().into(),
+            code: e.os_error(),
+            mismatch: None,
+            message: e.to_string(),
+            detail: format!("{e:?}"),
+        }
     }
 }
 

@@ -110,11 +110,11 @@ use nusb::transfer::{Buffer, ControlIn, ControlOut, ControlType, Recipient, Tran
 use win_sys::usb_isoch::{self, Event, Win32Error};
 
 use crate::reassembly::Reassembler;
-use crate::usb_link::driver::DriverLink;
+use crate::usb_link::driver::{DriverLink, SystemPort};
 use crate::usb_link::winusb::WinUsbLink;
 use crate::usb_link::{
-    FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe, UsbLink,
-    current_descriptor,
+    FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe,
+    Unavailable, UsbLink, current_descriptor,
 };
 
 /// The claimed interface type of link `L`
@@ -411,9 +411,12 @@ pub enum OpenFailure {
     /// Interface 0 lacks the HCI event and ACL endpoints: not the
     /// Bluetooth interface
     NoHciEndpoints { instance_id: String },
-    /// The link method chosen cannot be used at all (the driver link
-    /// before it exists)
-    LinkUnavailable { method: LinkMethod },
+    /// The link method chosen cannot be used at all (the BlueCaster driver
+    /// is not installed)
+    LinkUnavailable { method: LinkMethod, reason: Unavailable },
+    /// The BlueCaster driver runs the adapter, but its version does not
+    /// match this app's: one of the two needs an update
+    DriverMismatch { instance_id: String, mismatch: driver_proto::Mismatch },
 }
 
 static LAST_FAILURE: Mutex<Option<OpenFailure>> = Mutex::new(None);
@@ -1130,7 +1133,9 @@ impl UsbTransport<WinUsbLink> {
 pub fn usb_backend(selector: UsbSelector, sco: bool) -> Box<dyn HciBackend> {
     match selector.link {
         LinkMethod::WinUsb => Box::new(UsbTransport::with_link(WinUsbLink, selector).with_sco(sco)),
-        LinkMethod::Driver => Box::new(UsbTransport::with_link(DriverLink, selector).with_sco(sco)),
+        LinkMethod::Driver => {
+            Box::new(UsbTransport::with_link(DriverLink::<SystemPort>::default(), selector).with_sco(sco))
+        }
     }
 }
 
@@ -1400,8 +1405,8 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
         tracing::debug!("USB: opening an adapter ({:?})", self.selector);
         if let Err(e) = self.link.available() {
             tracing::warn!(target: "hci", "USB: {e}");
-            set_open_failure(Some(OpenFailure::LinkUnavailable { method: self.link.method() }));
-            return Err(e);
+            set_open_failure(Some(OpenFailure::LinkUnavailable { method: self.link.method(), reason: e.clone() }));
+            return Err(e.to_string());
         }
         let candidates = self.find().inspect_err(|_| {
             if last_open_failure().is_none() {
@@ -1425,7 +1430,10 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
                 .link
                 .open(&info)
                 .map_err(|e| {
-                    let f = failure(|i, r, c| OpenFailure::Open { instance_id: i, refusal: r, code: c }, &e);
+                    let f = match e.mismatch {
+                        Some(mismatch) => OpenFailure::DriverMismatch { instance_id: instance_id.clone(), mismatch },
+                        None => failure(|i, r, c| OpenFailure::Open { instance_id: i, refusal: r, code: c }, &e),
+                    };
                     (format!("cannot open {vid:04X}:{pid:04X}: {e}"), f)
                 })
                 .and_then(|device| {
