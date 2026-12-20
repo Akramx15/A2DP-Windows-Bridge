@@ -37,7 +37,7 @@ The following also need their own switch:
 
 ## Developer {#developer}
 
-The **Developer** screen is for testing devices and troubleshooting. Some of its settings work only with certain devices. The screen has five tabs: **Features**, **Stream**, **Adapters**, **Logging** and **Debug**.
+The **Developer** screen is for testing devices and troubleshooting. Some of its settings work only with certain devices. The screen has four tabs: **Features**, **Stream**, **Logging** and **Debug**. The adapter settings are on the **Adapters** page.
 
 In developer mode, the menu also shows the **Tools** screen. Choose the tools it offers under **Tools > Choose tools**.
 
@@ -112,6 +112,8 @@ On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own pro
 - These settings are not used while developer mode is off.
 
 ### Adapters {#developer-adapters}
+
+These settings are on the **Developer** tab of the **Adapters** page.
 
 - **Blend mode for avoiding Wi-Fi channels** (see [Blend](#afh-blend)).
 - **Use firmware from the adapter's driver for Realtek chips other than RTL8761B**.
@@ -291,7 +293,7 @@ The microphone's **On** mode keeps the microphone open. An app that records an o
 
 ### Reconnect when out of range {#away-reconnect}
 
-In developer mode, you choose on **Audio Devices** how often BlueCaster tries to reconnect headphones that went out of range. Outside developer mode, BlueCaster tries for about 9 minutes, less often over time.
+In developer mode, you choose how often BlueCaster tries to reconnect headphones that went out of range. The setting is on the **Developer** tab of **Audio Devices > All audio devices**. Outside developer mode, BlueCaster tries for about 9 minutes, less often over time.
 
 - **Limited**: BlueCaster makes the set number of **Attempts**, at the **Try every** interval.
 - **No limit**: BlueCaster keeps trying at the **Try every** interval while **Reconnect automatically** is on.
@@ -417,7 +419,7 @@ In developer mode, the device card also shows **Reported maker**: the maker that
 
 ### Blend {#afh-blend}
 
-With **Developer > Adapters > Blend mode for avoiding Wi-Fi channels** on, **Avoid Wi-Fi channels** also offers **Blend**, with **Mild**, **Medium** or **Strong**. Blend avoids what Auto avoids, plus Bluetooth channels where two signals point to interference:
+With **Adapters > Developer > Blend mode for avoiding Wi-Fi channels** on, **Avoid Wi-Fi channels** also offers **Blend**, with **Mild**, **Medium** or **Strong**. Blend avoids what Auto avoids, plus Bluetooth channels where two signals point to interference:
 
 - Wi-Fi networks heard within 11 MHz, counted from -90 dBm, in full at -50 dBm.
 - How often the adapter itself left the channel out of its recent channel maps.

@@ -270,6 +270,8 @@ Listenin üstündeki **Tüm ses cihazları**, tüm cihazlar için geçerli olan 
 - **Otomatik olarak yeniden bağlan** (bkz. [Bağlantı zaman aşımları](#connection-timeouts))
 - **Başlangıçta son kullanılan cihaza bağlan** (bkz. [Yeniden bağlanma](#reconnecting))
 
+Geliştirici modunda **Tüm ses cihazları** bölümünde bir de **Geliştirici** sekmesi bulunur. Burada BlueCaster'ın menzil dışına çıkan kulaklığa nasıl yeniden bağlanacağını belirleyebilirsiniz (bkz. [Menzil dışındayken yeniden bağlan](advanced#away-reconnect)).
+
 ### Tanılama
 
 Tanılama ekranı bağlantının nasıl çalıştığını gösterir ve hata raporu için gerekenleri toplar.

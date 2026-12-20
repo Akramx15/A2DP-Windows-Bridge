@@ -270,6 +270,8 @@ Der **Kopfhörer-Equalizer** unten im Dialog steuert den eigenen Equalizer der O
 - **Automatisch wieder verbinden** (siehe [Zeitüberschreitungen beim Verbinden](#connection-timeouts))
 - **Beim Start mit dem zuletzt verwendeten Gerät verbinden** (siehe [Erneut verbinden](#reconnecting))
 
+Im Entwicklermodus hat **Alle Audiogeräte** zusätzlich die Registerkarte **Entwickler**. Dort legen Sie fest, wie BlueCaster Kopfhörer außer Reichweite wieder verbindet (siehe [Außerhalb der Reichweite wieder verbinden](advanced#away-reconnect)).
+
 ### Diagnose
 
 Diagnose zeigt, wie gut die Verbindung läuft, und sammelt, was ein Fehlerbericht braucht.
