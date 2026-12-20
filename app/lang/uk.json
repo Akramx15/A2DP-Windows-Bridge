@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "Спільне використання LE-пристроїв з Windows (лише Intel і MediaTek)",
   "ui.adapter.shared_needs_adapter": "Для спільного використання з Windows потрібен адаптер Intel або MediaTek із драйвером WinUSB.",
   "ui.adapter.shared_adapter": "Адаптер WinUSB",
+  "ui.adapter.shared_needs_adapter_own": "Для спільного використання з Windows потрібен адаптер Intel або MediaTek із драйвером WinUSB або BlueCaster.",
+  "ui.adapter.shared_adapter_own": "Адаптер",
   "ui.adapter.shared_peer": "Адреса пристрою BLE",
   "ui.adapter.shared_state_idle": "Не запущено",
   "ui.adapter.shared_idle": "Спільне використання почнеться під час наступного запуску класичного Bluetooth-аудіо.",

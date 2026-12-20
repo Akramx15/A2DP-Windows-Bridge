@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "LE-Peripheriegeräte mit Windows teilen (nur Intel und MediaTek)",
   "ui.adapter.shared_needs_adapter": "Zum Teilen mit Windows ist ein Intel- oder MediaTek-Adapter mit WinUSB-Treiber erforderlich.",
   "ui.adapter.shared_adapter": "WinUSB-Adapter",
+  "ui.adapter.shared_needs_adapter_own": "Zum Teilen mit Windows ist ein Intel- oder MediaTek-Adapter mit WinUSB- oder BlueCaster-Treiber erforderlich.",
+  "ui.adapter.shared_adapter_own": "Adapter",
   "ui.adapter.shared_peer": "Adresse des BLE-Geräts",
   "ui.adapter.shared_state_idle": "Läuft nicht",
   "ui.adapter.shared_idle": "Die Freigabe beginnt beim nächsten Start von klassischem Bluetooth-Audio.",

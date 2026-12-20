@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "Compartilhar periféricos LE com o Windows (somente Intel e MediaTek)",
   "ui.adapter.shared_needs_adapter": "Para compartilhar com o Windows, é preciso um adaptador Intel ou MediaTek com o driver WinUSB.",
   "ui.adapter.shared_adapter": "Adaptador WinUSB",
+  "ui.adapter.shared_needs_adapter_own": "Para compartilhar com o Windows, é preciso um adaptador Intel ou MediaTek com o driver WinUSB ou o do BlueCaster.",
+  "ui.adapter.shared_adapter_own": "Adaptador",
   "ui.adapter.shared_peer": "Endereço do periférico BLE",
   "ui.adapter.shared_state_idle": "Não está em execução",
   "ui.adapter.shared_idle": "O compartilhamento inicia na próxima transmissão de áudio clássico.",

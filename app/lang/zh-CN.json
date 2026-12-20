@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "与 Windows 共享 LE 外设（仅限 Intel 和 MediaTek）",
   "ui.adapter.shared_needs_adapter": "要与 Windows 共享，需要使用 WinUSB 驱动程序的 Intel 或 MediaTek 适配器。",
   "ui.adapter.shared_adapter": "WinUSB 适配器",
+  "ui.adapter.shared_needs_adapter_own": "要与 Windows 共享，需要使用 WinUSB 或 BlueCaster 驱动程序的 Intel 或 MediaTek 适配器。",
+  "ui.adapter.shared_adapter_own": "适配器",
   "ui.adapter.shared_peer": "低功耗蓝牙外设地址",
   "ui.adapter.shared_state_idle": "未运行",
   "ui.adapter.shared_idle": "下次启动经典蓝牙音频时开始共享。",

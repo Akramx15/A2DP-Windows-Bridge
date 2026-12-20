@@ -1308,7 +1308,12 @@ impl Inner {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let le_in_use = self.le_wanted() || self.asha_wanted() || s.hid_host();
         match s.shared_radio() {
-            Some((adapter, _)) if !le_in_use => adapter,
+            Some((adapter, _))
+                if !le_in_use
+                    && crate::adapter::shared_radio_link(&adapter, s.adapter_filter_on(), s.own_driver()).is_some() =>
+            {
+                adapter
+            }
             _ => self.wanted_adapter(),
         }
     }
@@ -1409,21 +1414,22 @@ impl Inner {
         }
         let le_in_use = le_on || asha_on || s.hid_host();
         let sharing = s.shared_radio().filter(|_| shared_radio && !le_in_use);
-        // The shared radio reaches its adapter over WinUSB only: one on
-        // BlueCaster's own driver runs without sharing
-        let sharing = sharing.filter(|(adapter, _)| {
-            let own = crate::adapter::on_own_driver(adapter, s.adapter_filter_on());
-            if own {
-                tracing::warn!("shared radio: skipped, its adapter is on BlueCaster's own driver (WinUSB only)");
+        // The shared radio reaches its adapter through the link it is bound
+        // to; one on BlueCaster's own driver while that is off runs without
+        // sharing
+        let sharing = sharing.and_then(|(adapter, peers)| {
+            let link = crate::adapter::shared_radio_link(&adapter, s.adapter_filter_on(), s.own_driver());
+            if link.is_none() {
+                tracing::warn!("shared radio: skipped, its adapter is on BlueCaster's own driver, which is off");
             }
-            !own
+            link.map(|link| (adapter, peers, link))
         });
         if shared_radio && sharing.is_none() && s.shared_radio().is_some() && le_in_use {
             tracing::info!("shared radio: skipped while LE Audio, hearing aids or keyboards and mice are on");
         }
         let transport = match (&self.opts.hci_tcp, sharing) {
             (Some(addr), _) => TransportConfig::Tcp(addr.clone()),
-            (None, Some((adapter, peers))) => TransportConfig::SharedRadio { adapter, peers },
+            (None, Some((adapter, peers, link))) => TransportConfig::SharedRadio { adapter, peers, link },
             // bt-host adds the adapters it knows to `known`; never the A2DP
             // sink tool's own adapter (developer mode)
             (None, None) => {

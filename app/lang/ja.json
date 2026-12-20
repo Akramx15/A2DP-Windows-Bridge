@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "LE 周辺機器を Windows と共有（Intel と MediaTek のみ）",
   "ui.adapter.shared_needs_adapter": "Windows との共有には、WinUSB ドライバーを使用する Intel または MediaTek アダプターが必要です。",
   "ui.adapter.shared_adapter": "WinUSB アダプター",
+  "ui.adapter.shared_needs_adapter_own": "Windows との共有には、WinUSB ドライバーか BlueCaster ドライバーを使用する Intel または MediaTek アダプターが必要です。",
+  "ui.adapter.shared_adapter_own": "アダプター",
   "ui.adapter.shared_peer": "BLE 周辺機器のアドレス",
   "ui.adapter.shared_state_idle": "停止中",
   "ui.adapter.shared_idle": "次回クラシック Bluetooth オーディオを開始したときに共有を開始します。",

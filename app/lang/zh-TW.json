@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "與 Windows 共用 LE 周邊裝置（僅限 Intel 和 MediaTek）",
   "ui.adapter.shared_needs_adapter": "若要與 Windows 共用，需要使用 WinUSB 驅動程式的 Intel 或 MediaTek 介面卡。",
   "ui.adapter.shared_adapter": "WinUSB 介面卡",
+  "ui.adapter.shared_needs_adapter_own": "若要與 Windows 共用，需要使用 WinUSB 或 BlueCaster 驅動程式的 Intel 或 MediaTek 介面卡。",
+  "ui.adapter.shared_adapter_own": "介面卡",
   "ui.adapter.shared_peer": "低功耗藍牙周邊位址",
   "ui.adapter.shared_state_idle": "未執行",
   "ui.adapter.shared_idle": "下次啟動傳統藍牙音訊時開始共用。",

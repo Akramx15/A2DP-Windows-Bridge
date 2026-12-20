@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "Общий доступ Windows к LE-устройствам (только Intel и MediaTek)",
   "ui.adapter.shared_needs_adapter": "Для общего доступа Windows нужен адаптер Intel или MediaTek с драйвером WinUSB.",
   "ui.adapter.shared_adapter": "Адаптер WinUSB",
+  "ui.adapter.shared_needs_adapter_own": "Для общего доступа с Windows нужен адаптер Intel или MediaTek с драйвером WinUSB или BlueCaster.",
+  "ui.adapter.shared_adapter_own": "Адаптер",
   "ui.adapter.shared_peer": "Адрес устройства BLE",
   "ui.adapter.shared_state_idle": "Не запущено",
   "ui.adapter.shared_idle": "Общий доступ начнётся при следующем запуске классического Bluetooth-аудио.",

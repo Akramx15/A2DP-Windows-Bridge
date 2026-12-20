@@ -1516,6 +1516,8 @@
   "ui.adapter.shared_radio": "LE 주변 장치를 Windows와 공유 (Intel 및 MediaTek 전용)",
   "ui.adapter.shared_needs_adapter": "Windows와 공유하려면 WinUSB 드라이버를 사용하는 Intel 또는 MediaTek 어댑터가 필요합니다.",
   "ui.adapter.shared_adapter": "WinUSB 어댑터",
+  "ui.adapter.shared_needs_adapter_own": "Windows와 공유하려면 WinUSB 드라이버나 BlueCaster 드라이버를 사용하는 Intel 또는 MediaTek 어댑터가 필요합니다.",
+  "ui.adapter.shared_adapter_own": "어댑터",
   "ui.adapter.shared_peer": "BLE 주변 기기 주소",
   "ui.adapter.shared_state_idle": "실행 중이 아님",
   "ui.adapter.shared_idle": "다음 클래식 블루투스 오디오 시작 시 공유를 시작합니다.",
