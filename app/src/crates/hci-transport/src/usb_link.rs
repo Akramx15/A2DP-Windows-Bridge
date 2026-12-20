@@ -8,8 +8,8 @@
 //!
 //! - [`winusb::WinUsbLink`]: the adapter on WinUSB, through `nusb` and
 //!   win-sys (isochronous pipes, raw control transfers)
-//! - [`driver::DriverLink`]: the adapter on BlueCaster's own driver; not
-//!   available yet, its open fails
+//! - [`driver::DriverLink`]: the adapter on BlueCaster's own driver
+//!   (`BlueCasterUsb`), through the IOCTLs of the driver-proto crate
 //!
 //! The method list of [`UsbLink`], [`LinkDevice`], [`LinkInterface`],
 //! [`LinkPipe`], [`IsochInStream`] and [`IsochOutStream`] is every USB
@@ -18,7 +18,9 @@
 //!
 //! nusb's descriptor parser and transfer types ([`Buffer`], [`Completion`],
 //! [`TransferError`], [`ControlIn`], [`ControlOut`]) are the vocabulary of
-//! these traits for every link; only [`winusb`] does I/O through nusb.
+//! these traits for every link (plain data types: any link can make
+//! them); only [`winusb`] does I/O through nusb. The isochronous streams'
+//! [`WaitHandle`]s are win-sys events, which every link on Windows has.
 
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -33,6 +35,11 @@ use crate::usb::{OpenRefusal, UsbCandidate};
 pub mod driver;
 #[cfg(test)]
 pub(crate) mod fake;
+#[cfg(test)]
+mod fake_driver;
+pub mod probe;
+#[cfg(test)]
+mod scenarios;
 pub mod winusb;
 
 /// How the adapter is reached
@@ -45,12 +52,32 @@ pub enum LinkMethod {
     Driver,
 }
 
+/// Why a link cannot be used at all
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unavailable {
+    /// BlueCaster's driver is not installed on this PC
+    NotInstalled,
+    /// Windows could not be asked whether it is (the error)
+    Unknown(String),
+}
+
+impl std::fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Unavailable::NotInstalled => f.write_str("the BlueCaster driver is not installed"),
+            Unavailable::Unknown(e) => write!(f, "cannot tell whether the BlueCaster driver is installed: {e}"),
+        }
+    }
+}
+
 /// A refused open, claim, alternate setting, endpoint or clear halt
 #[derive(Clone)]
 pub struct LinkError {
     pub refusal: OpenRefusal,
     /// The Win32 error, if any
     pub code: Option<u32>,
+    /// The driver answered, but this app cannot work with its version
+    pub mismatch: Option<driver_proto::Mismatch>,
     message: String,
     /// What `{:?}` shows (the WinUSB link: nusb's error as it was logged)
     detail: String,
@@ -60,7 +87,12 @@ impl LinkError {
     pub fn new(refusal: OpenRefusal, code: Option<u32>, message: impl Into<String>) -> LinkError {
         let message = message.into();
         let detail = format!("LinkError {{ refusal: {refusal:?}, code: {code:?}, message: {message:?} }}");
-        LinkError { refusal, code, message, detail }
+        LinkError { refusal, code, mismatch: None, message, detail }
+    }
+
+    /// The driver of version `mismatch` was refused
+    pub fn mismatch(mismatch: driver_proto::Mismatch) -> LinkError {
+        LinkError { mismatch: Some(mismatch), ..LinkError::new(OpenRefusal::Other, None, mismatch.to_string()) }
     }
 }
 
@@ -109,7 +141,7 @@ pub trait UsbLink: Send + 'static {
     fn driver_name(&self) -> &'static str;
 
     /// Err: this link cannot be used at all (why, for the log and the UI)
-    fn available(&self) -> Result<(), String> {
+    fn available(&self) -> Result<(), Unavailable> {
         Ok(())
     }
 

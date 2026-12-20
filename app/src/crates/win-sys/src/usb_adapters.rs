@@ -481,7 +481,7 @@ fn probe_interface(path: &str) -> Result<InterfaceProbe, String> {
 }
 
 /// HCI Read_BD_ADDR (OGF 4, OCF 9), no parameters
-const READ_BD_ADDR: [u8; 3] = [0x09, 0x10, 0x00];
+pub const READ_BD_ADDR: [u8; 3] = [0x09, 0x10, 0x00];
 
 /// The Bluetooth address of a WinUSB adapter no program has open, in the
 /// order it is written ("E8" first): one HCI Read_BD_ADDR and its answer,
@@ -569,8 +569,9 @@ fn ask_bd_addr(usb: WINUSB_INTERFACE_HANDLE, timeout: Duration) -> Result<[u8; 6
 
 /// The answer to Read_BD_ADDR in a stream of HCI events: the address, or
 /// the controller's error status; None while it has not come. Whole events
-/// before it are dropped from `stream`, a part of one stays.
-fn bd_addr_answer(stream: &mut Vec<u8>) -> Option<Result<[u8; 6], u8>> {
+/// before it are dropped from `stream`, a part of one stays. Shared with
+/// the read through BlueCaster's own driver (hci-transport).
+pub fn bd_addr_answer(stream: &mut Vec<u8>) -> Option<Result<[u8; 6], u8>> {
     const COMMAND_COMPLETE: u8 = 0x0E;
     const COMMAND_STATUS: u8 = 0x0F;
     let opcode = &READ_BD_ADDR[..2];

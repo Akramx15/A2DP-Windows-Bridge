@@ -4,8 +4,9 @@
 //!   "H2") through a [`usb_link::UsbLink`]: WinUSB through `nusb`, or
 //!   BlueCaster's own driver
 //! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
-//! - [`shared::SharedRadio`]: a WinUSB controller shared with Windows'
-//!   BLE peripherals (experimental), wrapping [`usb::UsbTransport`]
+//! - [`shared::SharedRadio`]: a USB controller shared with Windows' BLE
+//!   peripherals (experimental), wrapping [`usb::UsbTransport`] on the
+//!   adapter's link
 //!
 //! Both deliver whole HCI packets: they reassemble events and ACL packets
 //! that arrive split over several transfers or reads.

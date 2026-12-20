@@ -263,7 +263,13 @@ pub fn driver_text(d: DriverKind) -> DriverText {
 /// How an adapter is given to BlueCaster: BlueCaster's own driver once
 /// developer mode has it turned on (after its warning), else WinUSB
 pub fn assign_method(s: Option<&Settings>) -> BindingMethod {
-    if s.is_some_and(|s| s.developer_mode && s.own_driver) { BindingMethod::Driver } else { BindingMethod::Winusb }
+    if s.is_some_and(own_driver_on) { BindingMethod::Driver } else { BindingMethod::Winusb }
+}
+
+/// BlueCaster's own driver is in force: turned on in developer mode, as the
+/// core applies it (Settings::own_driver)
+pub fn own_driver_on(s: &Settings) -> bool {
+    s.developer_mode && s.own_driver
 }
 
 /// The request that gives the adapter to BlueCaster by `method`: WinUSB's
