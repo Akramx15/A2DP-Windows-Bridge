@@ -8,6 +8,7 @@ Nothing here loads a driver on the host. Every driver step runs in the guest ove
 
   kit                 Make the test certificate, the SSH key and the guest kit (out\kit)
   start | stop        Start the VM / shut it down (stop -Hard: power off)
+  restart             Restart the guest and wait for SSH
   status              VM running, SSH reachable, driver service, dump waiting
   wait                Wait until the guest answers over SSH
   snapshot [name]     Take a snapshot (default: Snapshot in the config)
@@ -26,7 +27,7 @@ Nothing here loads a driver on the host. Every driver step runs in the guest ove
 [CmdletBinding()]
 param(
     [Parameter(Position = 0, Mandatory)]
-    [ValidateSet('kit', 'start', 'stop', 'status', 'wait', 'snapshot', 'revert', 'sign', 'deploy',
+    [ValidateSet('kit', 'start', 'stop', 'restart', 'status', 'wait', 'snapshot', 'revert', 'sign', 'deploy',
                  'run', 'verifier', 'dump', 'kd')]
     [string]$Action,
     [Parameter(Position = 1, ValueFromRemainingArguments)]
@@ -103,7 +104,8 @@ function Get-Target { "$($Cfg.GuestUser)@$(Get-GuestIp)" }
 
 function Get-GuestSshArgs([string]$Script) {
     # Encoded, so quotes survive the trip through the guest's shell.
-    $wrapped = "`$ErrorActionPreference='Stop'; & { $Script }; exit `$LASTEXITCODE"
+    # No progress records: over SSH they arrive as CLIXML noise.
+    $wrapped = "`$ErrorActionPreference='Stop'; `$ProgressPreference='SilentlyContinue'; & { $Script }; exit `$LASTEXITCODE"
     $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($wrapped))
     (Get-SshArgs) + @((Get-Target), "powershell -NoProfile -NonInteractive -EncodedCommand $enc")
 }
@@ -294,6 +296,8 @@ $svc = Get-Service BlueCasterUsb -ErrorAction SilentlyContinue
     }
 
     'wait' { Wait-Guest; Write-Host 'Guest is up.' }
+
+    'restart' { Restart-Guest; Write-Host 'Guest is up.' }
 
     'snapshot' {
         $name = if ($Rest) { $Rest[0] } else { $Cfg.Snapshot }

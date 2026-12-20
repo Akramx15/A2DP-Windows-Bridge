@@ -87,6 +87,7 @@ never loads a driver on the host. Every driver step runs in the guest over SSH.
 |---|---|
 | `kit` | Makes the test certificate, the SSH key and `out\kit` |
 | `start`, `stop [-Hard]` | Starts the VM and waits for SSH; shuts it down (`-Hard`: power off) |
+| `restart` | Restarts the guest and waits for SSH |
 | `status` | VM running, SSH reachable, driver service, dump waiting, test signing, Verifier |
 | `wait` | Waits until the guest answers over SSH |
 | `snapshot [name]`, `revert [name]` | Takes a snapshot; restores one and starts the VM |
