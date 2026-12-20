@@ -458,12 +458,17 @@ did not pair again. Results:
   microphone test, A2DP resumed at LDAC 990 kbps within 2 s. Every
   pending transfer ended with `CANCELLED` (see open point 10). There was
   no Verifier stop and no crash dump.
-- **Not run yet.** Restoring and binding through the service
-  (`adapter.restore_driver`, `adapter.assign`) stopped at the Windows
-  elevation prompt. The prompt was not confirmed, and after about 2
-  minutes the core reported `error.uac_cancelled`. Stopping the
-  service during a voice link was not tested either: the headphones
-  stopped answering pages.
+- **Restore through the service.** With a user signed in and the
+  elevation prompt confirmed, `adapter.restore_driver` put the adapter
+  back on the vendor's driver. A prompt that nobody confirms ends after
+  about 2 minutes with `error.uac_cancelled`. The adapter then went back
+  onto BlueCasterUsb with `bluecaster-driver.exe assign`, and the service
+  streamed LDAC 990 kbps again.
+- **Service stop during a voice link.** With Driver Verifier on, the
+  service stopped in 527 ms while a voice link was up. The 13 pending
+  isochronous transfers ended with `CANCELLED`, and the service
+  reconnected and streamed 9 s after the next start.
+- **Not run yet.** Binding through the service (`adapter.assign`).
 
 Two app bugs turned up and were fixed:
 
