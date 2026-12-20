@@ -91,8 +91,12 @@ foreach ($store in 'Root', 'TrustedPublisher') {
 
 # --- OpenSSH server ---------------------------------------------------------
 Write-Step 'OpenSSH server'
-$cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
-if ($cap.State -ne 'Installed') {
+# Skip the install when sshd is already there (Optional features, or the
+# Win32-OpenSSH MSI). Add-WindowsCapability downloads from Windows Update
+# and can take several minutes without any output.
+if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
+    Write-Host 'Installing from Windows Update. This can take several minutes.'
+    $cap = Get-WindowsCapability -Online -Name 'OpenSSH.Server*' | Select-Object -First 1
     Add-WindowsCapability -Online -Name $cap.Name | Out-Null
 }
 Set-Service sshd -StartupType Automatic
