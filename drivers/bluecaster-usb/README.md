@@ -1,13 +1,15 @@
 # BlueCasterUsb: USB pass-through driver (KMDF)
 
-> **Status: first bring-up done in a VM, not yet used by the app.** The
-> driver builds without warnings with WDK 10.0.26100 and the current
+> **Status: first bring-up done in a VM; the BlueCaster service runs on the driver.**
+> The driver builds without warnings with WDK 10.0.26100 and the current
 > windows-drivers-rs crates. The driver package passes stampinf, InfVerif
 > and Inf2Cat. On 2026-12-20 the driver ran in a VMware test VM (Windows 11)
 > on a full-speed adapter (TP-Link UB500, RTL8761BU), both with and without
 > Driver Verifier. Steps 1 to 5 of the bring-up below passed, with no blue
-> screen and no Verifier stop. The app has not run on the driver yet, and no
-> high-speed adapter or physical PC has been tried.
+> screen and no Verifier stop. The same day, the BlueCaster service brought
+> the adapter up through the driver (see [The app on the driver](#the-app-on-the-driver)).
+> No headphones have been connected yet, and no high-speed adapter or
+> physical PC has been tried.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -336,3 +338,39 @@ do.
 5. Sleep and resume with the handle open; `CYCLE_PORT`.
 6. A high-speed adapter (MediaTek MT79xx: interface 2 interrupt pipes for
    LE Audio ISO data) and a SuperSpeed port.
+
+## The app on the driver
+
+On 2026-12-20 the real BlueCaster service ran on the driver in the test VM,
+with and without Driver Verifier. Nobody was signed in to the VM. The steps
+were:
+
+1. Install the service from the deployed app folder (`AppFiles`, with
+   `bluecaster-core.exe` and `bluecaster-driver.exe`) with
+   `bluecaster-core.exe --service-setup install`.
+2. Turn on developer mode (`settings.set`) and the BlueCaster driver switch
+   (`adapter.own_driver_enable` with `risk_understood`). Each request went
+   to the service through the helper
+   `"C:\Program Files\BlueCaster Service\bluecaster-core.exe" --request <JSON>`,
+   run in the elevated SSH session.
+3. Bind the adapter with `bluecaster-driver.exe assign` from the test
+   folder. The service's own `adapter.assign` needs a session agent, so it
+   fails while nobody is signed in (`no session agent is connected`).
+4. Make the service start its stack while idle: setup done,
+   reconnecting on, and one saved profile. Idle listening does not page any device.
+
+Results:
+
+- The service opened the adapter through the driver and initialized it:
+  HCI Reset, Realtek setup, local version, address read, `HCI ready` after
+  180 to 510 ms.
+- **The firmware download did not run.** The chip kept its firmware from
+  the vendor driver through a `CYCLE_PORT` and through a restart of the
+  VM, so the service logged "firmware already running" each time. A
+  download needs the adapter to lose power, for example by unplugging it.
+- A service stop, a service restart, a Windows shutdown and
+  `adapter.restart` each closed the adapter cleanly (HCI Reset on close in
+  about 10 ms) and opened it again.
+- A core run as an ordinary user (`runas /trustlevel:0x20000`) reported
+  `error.own_driver_needs_service`, not "in use", while the service held
+  the adapter.
