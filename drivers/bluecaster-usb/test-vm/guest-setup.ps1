@@ -30,13 +30,19 @@ Run even when the PC does not look like a VMware virtual machine.
 #>
 [CmdletBinding()]
 param(
-    [string]$KitDir = $PSScriptRoot,
+    [string]$KitDir,
     [string]$KdnetHostIp,
     [int]$KdnetPort = 50000,
     [switch]$Force
 )
 
 $ErrorActionPreference = 'Stop'
+
+# Windows PowerShell 5.1 leaves $PSScriptRoot empty in parameter defaults
+# when the script runs with -File, so resolve the folder here.
+if (-not $KitDir) {
+    $KitDir = if ($PSScriptRoot) { $PSScriptRoot } else { Split-Path -Parent $MyInvocation.MyCommand.Path }
+}
 
 function Write-Step([string]$Text) { Write-Host "==> $Text" -ForegroundColor Cyan }
 
