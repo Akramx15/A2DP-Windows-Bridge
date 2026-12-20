@@ -1,9 +1,13 @@
 # BlueCasterUsb: USB pass-through driver (KMDF)
 
-> **Status: builds, not yet run.** The driver builds with WDK 10.0.26100
-> and the current windows-drivers-rs crates, without warnings. Its package
-> passes stampinf, InfVerif and Inf2Cat. The driver has not been loaded or run on
-> any PC yet. The next step is the first hardware bring-up below.
+> **Status: first bring-up done in a VM, not yet used by the app.** The
+> driver builds without warnings with WDK 10.0.26100 and the current
+> windows-drivers-rs crates. The driver package passes stampinf, InfVerif
+> and Inf2Cat. On 2026-12-20 the driver ran in a VMware test VM (Windows 11)
+> on a full-speed adapter (TP-Link UB500, RTL8761BU), both with and without
+> Driver Verifier. Steps 1 to 5 of the bring-up below passed, with no blue
+> screen and no Verifier stop. The app has not run on the driver yet, and no
+> high-speed adapter or physical PC has been tried.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -133,7 +137,7 @@ The steps:
    `DI_FLAGSEX_ALLOWEXCLUDEDDRVS`), build the **class** driver list
    (`SPDIT_CLASSDRIVER`, class `USBDevice`, changing the device's class first
    where Windows needs that, exactly as for WinUSB) and select the
-   "BlueCaster USB Bluetooth adapter" model.
+   "BlueCaster Bluetooth adapter" model.
 3. `DiInstallDevice`. Then wait for the device interface
    `driver_proto::INTERFACE_GUID` to appear.
 4. Restore works as it does for WinUSB: reinstall the recorded driver, or
@@ -253,17 +257,25 @@ fails at once instead of waiting.
 
 ## Open points
 
-These need hardware to settle:
+The first bring-up (VM, full-speed adapter) settled some of these points. The
+rest need a high-speed adapter, a physical PC or the app.
 
-1. **Who may open the device.** The INF sets no security, so the
-   `USBDevice` class default applies. The app's core opens the device,
-   either as the LocalSystem service or as the signed-in user's process.
-   Decide on an SDDL (for example SYSTEM and Administrators only, or the
-   interactive user too) before a release.
+1. **Who may open the device: decided.** The INF sets the device's security
+   to `D:P(A;;GA;;;SY)(A;;GA;;;BA)` with `FILE_DEVICE_SECURE_OPEN`, so only
+   SYSTEM and Administrators can open the device. The app's service runs as
+   SYSTEM and opens it. A core that runs as an ordinary user process cannot
+   use the driver method. Checked in the VM: SYSTEM and an elevated
+   administrator can open the device. A token whose Administrators group is
+   deny-only, as in a non-elevated process, gets access denied. Windows
+   applies the INF's security at install time, so changing the security
+   means installing the package again.
 2. **`ISOCH_CONTINUE`**: WinUSB fails a continued transfer that cannot
-   follow the previous one; with the ASAP flag the USB stack sends what is
-   still on time and drops the late packets. Check SCO audio on a
-   full-speed and a high-speed adapter.
+   follow on from the previous one. With the ASAP flag, the USB stack sends
+   the packets that are still on time and drops the late ones. In the VM, a
+   stream with gaps between rounds got a few IN packets with
+   `USBD_STATUS_BAD_START_FRAME` (0xC0000A00), and every transfer succeeded.
+   Still to check: SCO audio over a real voice link, on a full-speed and a
+   high-speed adapter.
 3. **High-speed isochronous OUT padding**: the zero-length packets that pad
    a write to whole frames have `Offset` equal to the transfer length.
    Microsoft's docs do not say whether the stack accepts that. Check on a
@@ -276,19 +288,43 @@ These need hardware to settle:
    Check that a refused setting leaves the interface usable.
 6. **`CONTROL_RAW`** with reserved type or recipient bits: whether the USB
    stack sends such SETUP packets unchanged.
-7. **`RESET_PIPE`** is sent without aborting first; check whether the USB
-   stack refuses it with transfers pending.
-8. **D0 exit** with an operation that holds `ops` for more than 10 s
-   purges only the default target and leaves the pipes to the operation.
-   The pipes' transfers end when the adapter powers down. Check this by
-   putting the PC to sleep during a setting change.
+7. **`RESET_PIPE`** is sent without an abort first. Settled for bulk IN in
+   the VM: the USB stack accepts the reset while a read is pending and
+   cancels that read (`CANCELLED`).
+8. **D0 exit** while an operation holds `ops` for more than 10 s purges
+   only the default target and leaves the pipes to that operation. The
+   pipes' transfers end when the adapter powers down. To check this, put
+   the PC to sleep during a setting change. In the VM, sleep (S1) suspends
+   the whole VM, and the adapter comes back as a new device on resume. The
+   open handle's transfers then ended with `DEVICE_NOT_CONNECTED` and a new
+   open worked, but that run did not test D0 exit on its own. Check D0 exit
+   on a physical PC.
 9. **Interfaces**: at most 16, claims by table index below 32; at most 4
    configurations are read at start.
+10. **An isochronous write ended by a setting change or a close** can
+    complete with `ADAPTER_HARDWARE_ERROR` (Win32 57) instead of
+    `CANCELLED`. This happened to the one write in progress in about every
+    other run. The USBD status behind the error is not known yet. Finding
+    it needs a kernel debugger or a trace of the URB's status. Reads in the
+    same situation end with `CANCELLED`.
+11. **`CYCLE_PORT`** returns as soon as the hub has the request, and the
+    removal follows later. In the VM, the old handle failed with
+    `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
+    cycle ended with `CANCELLED`, not `DEVICE_NOT_CONNECTED`. A caller has
+    to wait for the device to disappear and come back before opening it
+    again.
+12. **Unplugging** with transfers pending is untested. VMware cannot
+    disconnect a USB device that the VM connected on its own, and
+    disabling the device with a handle open only asks for a restart.
+    `CYCLE_PORT` covered the surprise-removal path instead.
 
 ## First hardware bring-up
 
-On the test PC, with Driver Verifier (standard settings plus I/O
-verification) and a kernel debugger attached:
+Run these steps on the test PC, with Driver Verifier (standard settings
+plus I/O verification) and a kernel debugger attached. `driver_bringup.exe` runs
+steps 1 to 5 (see [test-vm/README.md](test-vm/README.md), "Bring-up
+checks"). Steps 1 to 5 passed in the VM on 2026-12-20; step 6 is still to
+do.
 
 1. Bind to a full-speed adapter (RTL8761B class). Open, `GET_VERSION`,
    `GET_DEVICE_INFO`, `GET_CONFIG_DESCRIPTOR`.

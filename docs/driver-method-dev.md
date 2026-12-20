@@ -19,15 +19,19 @@ are available side by side:
 
 Status:
 
-- **The driver has never been compiled, loaded or run.** It was written
-  without the Windows Driver Kit (WDK). See
+- **The driver builds and passed its first bring-up in a test VM** on a
+  full-speed adapter, with Driver Verifier. The app has not run on the
+  driver yet. See
   [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
+- **Only the service opens the device.** Only SYSTEM and Administrators can
+  open the driver's device, so a core that runs as an ordinary user process
+  cannot use the driver method.
 - **No release ships the driver package.** Until a signed package exists,
   BlueCaster refuses to bind an adapter to the driver
   (`error.driver_package_missing`). WinUSB behaves exactly as before.
 - **Verified**: the app side only, against an in-memory driver (unit tests)
-  and on the emulator (WinUSB path). Nothing has run on a real adapter with
-  the driver yet. See [What is verified](#what-is-verified).
+  and on the emulator (WinUSB path). The app has not run on a real adapter
+  with the driver yet. See [What is verified](#what-is-verified).
 
 ## Three layers
 
@@ -199,8 +203,8 @@ changes a layout.
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
-| The driver (`drivers/bluecaster-usb`) | Builds; never loaded |
-| Any real adapter on the driver | Not tested |
+| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys) |
+| The app on a real adapter on the driver | Not tested |
 
 ## Once driver signing is available
 
