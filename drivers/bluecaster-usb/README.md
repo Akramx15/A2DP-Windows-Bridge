@@ -1,15 +1,15 @@
 # BlueCasterUsb: USB pass-through driver (KMDF)
 
-> **Status: first bring-up done in a VM; the BlueCaster service runs on the driver.**
+> **Status: first audio over the driver in a VM.**
 > The driver builds without warnings with WDK 10.0.26100 and the current
 > windows-drivers-rs crates. The driver package passes stampinf, InfVerif
 > and Inf2Cat. On 2026-12-20 the driver ran in a VMware test VM (Windows 11)
 > on a full-speed adapter (TP-Link UB500, RTL8761BU), both with and without
 > Driver Verifier. Steps 1 to 5 of the bring-up below passed, with no blue
-> screen and no Verifier stop. The same day, the BlueCaster service brought
-> the adapter up through the driver (see [The app on the driver](#the-app-on-the-driver)).
-> No headphones have been connected yet, and no high-speed adapter or
-> physical PC has been tried.
+> screen and no Verifier stop. The BlueCaster service then streamed LDAC to
+> Sony headphones through the driver and opened an mSBC voice link (see
+> [The app on the driver](#the-app-on-the-driver)). The driver has not been
+> tried on a high-speed adapter or a physical PC yet.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -275,9 +275,9 @@ rest need a high-speed adapter, a physical PC or the app.
    follow on from the previous one. With the ASAP flag, the USB stack sends
    the packets that are still on time and drops the late ones. In the VM, a
    stream with gaps between rounds got a few IN packets with
-   `USBD_STATUS_BAD_START_FRAME` (0xC0000A00), and every transfer succeeded.
-   Still to check: SCO audio over a real voice link, on a full-speed and a
-   high-speed adapter.
+   `USBD_STATUS_BAD_START_FRAME` (0xC0000A00), but every transfer succeeded.
+   A real mSBC voice link on the full-speed adapter ran for 38 s with no
+   failed isochronous packet. Still to check: a high-speed adapter.
 3. **High-speed isochronous OUT padding**: the zero-length packets that pad
    a write to whole frames have `Offset` equal to the transfer length.
    Microsoft's docs do not say whether the stack accepts that. Check on a
@@ -308,7 +308,9 @@ rest need a high-speed adapter, a physical PC or the app.
     `CANCELLED`. This happened to the one write in progress in about every
     other run. The USBD status behind the error is not known yet. Finding
     it needs a kernel debugger or a trace of the URB's status. Reads in the
-    same situation end with `CANCELLED`.
+    same situation end with `CANCELLED`. When the app closed a real voice
+    link, every transfer returned and the app logged no error. Only one close
+    was tested.
 11. **`CYCLE_PORT`** returns as soon as the hub has the request, and the
     removal follows later. In the VM, the old handle failed with
     `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
@@ -374,3 +376,47 @@ Results:
 - A core run as an ordinary user (`runas /trustlevel:0x20000`) reported
   `error.own_driver_needs_service`, not "in use", while the service held
   the adapter.
+
+### Headphones
+
+Later that day the service connected to Sony headphones through the driver.
+The headphones were already paired with the same adapter on the host PC.
+Their link key, their entry in `devices.txt` and one profile were copied
+into the service's data folder, so the test used the existing pairing and
+did not pair again. Results:
+
+- **Connection.** The stored key worked, and the link was encrypted. Connecting took about 1.1 s.
+- **LDAC at 990 kbps.** The test tone (`stream.start_custom`, source
+  `tone`) streamed at 96 kHz and 24 bits. The tone was audible in the headphones. System audio
+  (the profile, loopback capture through the session agent) streamed at
+  48 kHz. Over 60 s, each 10 s window sent about 1,876 ACL packets
+  (1.28 MB). USB errors stayed at 0, and the controller never held more
+  than its 6 ACL buffers. The encoder kept up in real
+  time with no errors, and its queue never held more than 11 packets.
+- **Stop and start.** In three stop and start cycles, the link closed and
+  reconnected in about 5 s each time.
+- **mSBC voice link.** The microphone test (`mic_test.record`) suspended
+  A2DP and opened an eSCO link with mSBC on interface 1. The link ran for
+  38 s. Each 10 s window carried about 3,334 isochronous packets in each
+  direction, with no USB error and no failed isochronous packet. When the SCO
+  thread stopped, every transfer had returned, and A2DP resumed at LDAC
+  990 kbps. About 1.5% of the received packets had over-the-air errors.
+- **Service stop while streaming.** The service stopped in about 0.5 s
+  and closed the stream and the adapter cleanly. When the service started
+  again, the stream reconnected.
+- **Driver Verifier.** With Driver Verifier on, the tone streamed for 60 s
+  with the same counters, and a stop and start cycle and a service stop
+  while streaming both worked. There was no Verifier stop and no crash dump. The voice
+  link was not run with Driver Verifier on: the microphone test needs a
+  profile stream, and a profile stream needs a signed-in user.
+
+Two app bugs turned up and were fixed:
+
+- The test tone opened in the session agent, so a service with nobody
+  signed in could not play it. Generated sources now always open in the
+  core (`opens_here` in `audio-capture`).
+- The microphone test failed when the running stack had no voice. The test
+  gave up before the stream started again on a stack with voice, and that
+  stack then came up without voice too. The voice link now waits for the
+  new stack (`waits_for_voice_stack` in the core's `voice.rs`). This bug
+  does not depend on the driver.

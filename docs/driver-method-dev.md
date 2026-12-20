@@ -211,7 +211,8 @@ changes a layout.
 | A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
 | Realtek firmware download over the driver | Not tested: the chip kept its firmware through a port cycle and a restart of the VM |
 | Binding through the service (`adapter.assign`) | Not tested: binding needs a signed-in user, whose session agent runs the driver helper |
-| Headphones, SCO voice, streaming | Not tested |
+| Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
+| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. Not run with Driver Verifier on |
 
 ## Once driver signing is available
 
