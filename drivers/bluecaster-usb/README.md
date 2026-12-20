@@ -308,19 +308,27 @@ rest need a high-speed adapter, a physical PC or the app.
     `CANCELLED`. This happened to the one write in progress in about every
     other run. The USBD status behind the error is not known yet. Finding
     it needs a kernel debugger or a trace of the URB's status. Reads in the
-    same situation end with `CANCELLED`. When the app closed a real voice
-    link, every transfer returned and the app logged no error. Only one close
-    was tested.
+    same situation end with `CANCELLED`. The app closed a real voice link
+    five times, four of them with Driver Verifier on. Each time, every
+    transfer returned and the app logged no error. Until 2026-12-21 the
+    core did not log the result of a transfer that ended at a stop, so a
+    57 there would not have shown up. The core now logs each such error at
+    debug level ("SCO write ended by the stop", "abort of pipe"). No voice
+    link has run with that logging yet.
 11. **`CYCLE_PORT`** returns as soon as the hub has the request, and the
     removal follows later. In the VM, the old handle failed with
     `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
     cycle ended with `CANCELLED`, not `DEVICE_NOT_CONNECTED`. A caller has
     to wait for the device to disappear and come back before opening it
     again.
-12. **Unplugging** with transfers pending is untested. VMware cannot
-    disconnect a USB device that the VM connected on its own, and
-    disabling the device with a handle open only asks for a restart.
-    `CYCLE_PORT` covered the surprise-removal path instead.
+12. **Unplugging** with transfers pending has not been deliberately
+    tested. VMware cannot disconnect a USB device that the VM connected on
+    its own, and disabling the device with a handle open only asks for a
+    restart. `CYCLE_PORT` covered the surprise-removal path instead. On
+    2026-12-21, with Driver Verifier on, the host lost the adapter's hub
+    while the service held the adapter open. The pending reads failed with
+    Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
+    voice link was up at the time.
 
 ## First hardware bring-up
 
@@ -406,9 +414,26 @@ did not pair again. Results:
   again, the stream reconnected.
 - **Driver Verifier.** With Driver Verifier on, the tone streamed for 60 s
   with the same counters, and a stop and start cycle and a service stop
-  while streaming both worked. There was no Verifier stop and no crash dump. The voice
-  link was not run with Driver Verifier on: the microphone test needs a
-  profile stream, and a profile stream needs a signed-in user.
+  while streaming both worked. There was no Verifier stop and no crash dump.
+- **Voice link with Driver Verifier.** On 2026-12-21, with a user signed
+  in, the profile streamed system audio at LDAC 990 kbps and the
+  microphone test opened the mSBC voice link four times. Two links ran for
+  33 s and 38 s and then ended normally. A2DP resumed at LDAC 990 kbps
+  about 0.1 s after each link closed. In two more runs, `stream.stop` ended
+  the stream while the voice link was up. Each 10 s window carried 3,123 to
+  3,335 SCO packets in and 3,328 to 3,335 out. Writes never failed. One
+  window had 5 failed reads, and two windows had one failed isochronous
+  packet. Each time the SCO thread stopped, every transfer had returned.
+  The core logged no Win32 57, but at that time it did not log errors
+  from transfers that ended at a stop (see open point 10). There was no
+  Verifier stop and no crash dump.
+- **Adapter lost with Driver Verifier.** Later that day the adapter
+  dropped off the host's USB bus together with other devices on the same
+  hub, while the service held the adapter open. VMware's log shows the
+  host losing the hub, so the driver did not cause the drop. The event and
+  ACL reads failed with Win32 57 and then `DEVICE_NOT_CONNECTED` (1167).
+  The driver unloaded with no Verifier stop and no crash dump. This is the
+  closest test of an unplug so far.
 
 Two app bugs turned up and were fixed:
 

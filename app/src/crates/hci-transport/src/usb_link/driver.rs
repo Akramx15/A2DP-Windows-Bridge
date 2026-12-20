@@ -840,13 +840,23 @@ impl<F: PortFile> Slots<F> {
             tracing::debug!("USB: abort of pipe 0x{:02x}: error {e}", self.pipe);
         }
         let mut all = true;
+        // How the transfers pending at the abort ended (open point 10 in
+        // drivers/bluecaster-usb/README.md: a write can end with 57)
+        let (mut done, mut errors) = (0usize, Vec::new());
         for slot in 0..self.ios.len() {
             let Some(io) = self.ios[slot].as_mut() else { continue };
             let _ = finish(io, CANCEL_WAIT);
-            if self.complete(slot).is_none() {
-                all = false;
+            match self.complete(slot) {
+                Some(Ok(_)) => done += 1,
+                Some(Err(e)) => errors.push(e),
+                None => all = false,
             }
         }
+        tracing::debug!(
+            "USB: abort of pipe 0x{:02x}: {done} transfer(s) completed, {} ended with errors {errors:?}",
+            self.pipe,
+            errors.len()
+        );
         all
     }
 }

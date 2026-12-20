@@ -212,7 +212,8 @@ changes a layout.
 | Realtek firmware download over the driver | Not tested: the chip kept its firmware through a port cycle and a restart of the VM |
 | Binding through the service (`adapter.assign`) | Not tested: binding needs a signed-in user, whose session agent runs the driver helper |
 | Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
-| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. Not run with Driver Verifier on |
+| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: four voice links of up to 38 s, two of them ended by a stream stop. Writes never failed, every transfer returned at each close, and there was no Verifier stop |
+| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop |
 
 ## Once driver signing is available
 

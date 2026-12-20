@@ -1066,7 +1066,10 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
                     stats.in_bytes += bytes;
                     stats.bad_iso_packets += failed as u64;
                 }
-                Err(_) if shared.stop.load(Ordering::Acquire) => break,
+                Err(e) if shared.stop.load(Ordering::Acquire) => {
+                    tracing::debug!("USB: SCO read ended by the stop: error {e}");
+                    break;
+                }
                 Err(e) => {
                     stats.in_errors += 1;
                     in_errors_in_a_row += 1;
@@ -1077,6 +1080,9 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
                     }
                     if in_errors_in_a_row == SCO_IN_WARN_ERRORS {
                         tracing::warn!(target: "hci", "USB: SCO reads keep failing (error {e})");
+                    } else if stats.in_errors <= 3 {
+                        // The first few of each stats interval, for the error codes
+                        tracing::debug!("USB: SCO read {slot} failed: error {e}");
                     } else {
                         tracing::trace!("USB: SCO read {slot} failed: error {e}");
                     }
@@ -1088,10 +1094,17 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
             out_oldest = (out_oldest + 1) % n_out;
             match result {
                 Ok(_) => stats.out_packets += 1,
-                Err(_) if shared.stop.load(Ordering::Acquire) => break,
+                Err(e) if shared.stop.load(Ordering::Acquire) => {
+                    tracing::debug!("USB: SCO write ended by the stop: error {e}");
+                    break;
+                }
                 Err(e) => {
                     stats.out_errors += 1;
-                    tracing::trace!("USB: SCO write failed: error {e}");
+                    if stats.out_errors <= 3 {
+                        tracing::debug!("USB: SCO write failed: error {e}");
+                    } else {
+                        tracing::trace!("USB: SCO write failed: error {e}");
+                    }
                     if sco_device_gone(e) {
                         tracing::debug!("USB: SCO write: error {e}, the adapter is gone");
                         break;
