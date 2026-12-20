@@ -3,7 +3,9 @@
 //! it opens reaches the transport's set_sco_config, as a legacy Setup
 //! Synchronous Connection's does (build.rs, patch_hci_enhanced_sco).
 //! Without the patch BTstack had no SCO entry for the link: Synchronous
-//! Connection Complete found none and set_sco_config never came.
+//! Connection Complete found none and set_sco_config never came, and
+//! gap_disconnect refused the link (Unknown Connection Identifier), so the
+//! eSCO link stayed up next to the music after the microphone failed.
 
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -22,6 +24,8 @@ struct Controller {
     upstream: Mutex<Option<Upstream>>,
     /// set_sco_config calls: voice setting, connections
     sco_config: Mutex<Vec<(u16, u8)>>,
+    /// Opcodes and parameters of the commands BTstack sent
+    commands: Mutex<Vec<(u16, Vec<u8>)>>,
 }
 
 impl Controller {
@@ -48,7 +52,7 @@ fn answer(opcode: u16) -> Vec<u8> {
 
 /// Answered with Command Status, as the controller does
 fn has_command_status(opcode: u16) -> bool {
-    matches!(opcode, 0x0405 | 0x0409 | 0x0428 | 0x0429 | 0x043D | 0x043E)
+    matches!(opcode, 0x0405 | 0x0406 | 0x0409 | 0x0428 | 0x0429 | 0x043D | 0x043E)
 }
 
 struct Scripted(Arc<Controller>);
@@ -68,6 +72,7 @@ impl HciBackend for Scripted {
     fn send(&mut self, packet_type: u8, packet: &[u8]) -> bool {
         if packet_type == HCI_COMMAND_DATA_PACKET {
             let opcode = u16::from_le_bytes([packet[0], packet[1]]);
+            self.0.commands.lock().unwrap().push((opcode, packet[3..].to_vec()));
             if has_command_status(opcode) {
                 let mut cs = vec![HCI_EVENT_COMMAND_STATUS, 4, 0, 1];
                 cs.extend_from_slice(&opcode.to_le_bytes());
@@ -89,10 +94,18 @@ impl HciBackend for Scripted {
     }
 }
 
+/// What the app does on its next wake
+enum Action {
+    /// A whole HCI command
+    Command(Vec<u8>),
+    /// gap_disconnect of a handle
+    Disconnect(u16),
+}
+
 struct VoiceApp {
     working: mpsc::Sender<()>,
-    /// Commands to send on the next wake, with their status back
-    commands: mpsc::Receiver<Vec<u8>>,
+    /// Actions for the next wake, with their status back
+    actions: mpsc::Receiver<Action>,
     status: mpsc::Sender<u8>,
 }
 
@@ -107,8 +120,12 @@ impl App for VoiceApp {
         }
     }
     fn on_wake(&mut self, s: &Stack) {
-        while let Ok(command) = self.commands.try_recv() {
-            let _ = self.status.send(s.cmd_raw(&command));
+        while let Ok(action) = self.actions.try_recv() {
+            let status = match action {
+                Action::Command(command) => s.cmd_raw(&command),
+                Action::Disconnect(handle) => s.disconnect(handle),
+            };
+            let _ = self.status.send(status);
         }
     }
     fn on_timer(&mut self, _s: &Stack, _id: u32) {}
@@ -159,7 +176,7 @@ fn wait_sco_config(c: &Controller, count: usize) -> Vec<(u16, u8)> {
 }
 
 #[test]
-fn an_enhanced_setup_reaches_set_sco_config() {
+fn an_enhanced_setup_reaches_set_sco_config_and_can_be_closed() {
     let controller = Arc::new(Controller::default());
     let (tx, rx) = mpsc::channel();
     let (rtx, rrx) = mpsc::channel();
@@ -174,7 +191,7 @@ fn an_enhanced_setup_reaches_set_sco_config() {
             s.add_hci_event_handler();
             s.power_on().unwrap();
             rtx.send(remote).unwrap();
-            Box::new(VoiceApp { working: tx, commands: crx, status: stx })
+            Box::new(VoiceApp { working: tx, actions: crx, status: stx })
         })
         .unwrap();
     });
@@ -195,7 +212,7 @@ fn an_enhanced_setup_reaches_set_sco_config() {
     controller.deliver(HCI_EVENT_PACKET, &cc);
     std::thread::sleep(Duration::from_millis(50));
 
-    ctx.send(enhanced_setup_msbc()).unwrap();
+    ctx.send(Action::Command(enhanced_setup_msbc())).unwrap();
     remote.wake();
     assert_eq!(srx.recv_timeout(Duration::from_secs(5)).unwrap(), 0, "Enhanced Setup refused");
 
@@ -212,6 +229,21 @@ fn an_enhanced_setup_reaches_set_sco_config() {
     // 0x0043: 8-bit transparent, as a legacy setup for mSBC (USB alt 1)
     let calls = wait_sco_config(&controller, 1);
     assert_eq!(calls.last(), Some(&(0x0043, 1)), "{calls:x?}");
+
+    // The audio connection closed (as bt-host does when SCO cannot flow):
+    // an HCI Disconnect goes out for the SCO link
+    ctx.send(Action::Disconnect(SCO)).unwrap();
+    remote.wake();
+    assert_eq!(srx.recv_timeout(Duration::from_secs(5)).unwrap(), 0, "gap_disconnect refused");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let sent = controller.commands.lock().unwrap().clone();
+        if sent.iter().any(|(op, p)| *op == 0x0406 && p.get(..2) == Some(&SCO.to_le_bytes()[..])) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "no Disconnect for the SCO link: {sent:x?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 
     remote.request_exit();
     thread.join().unwrap();

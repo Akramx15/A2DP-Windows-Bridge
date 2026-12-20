@@ -512,6 +512,11 @@ fn patch_hci_media_flush(source: &mut String) {
 /// the USB transport never selected interface 1's alternate setting, and
 /// bt-host closed the audio connection ("the adapter's SCO interface does
 /// not run"). A controller with the legacy commands only (CSR8510) worked.
+/// Closing it failed too: gap_disconnect found no entry for the SCO handle
+/// and sent nothing, so the eSCO link stayed up next to the music (8 s to
+/// 3.5 min in the report, until the headphones or a restart ended it). Its
+/// reserved slots kept the ACL link at 3-slot packets: LDAC lost about half
+/// its packets and the sound cut out.
 ///
 /// The entry takes a voice setting derived from the enhanced parameters
 /// (transparent data: 0x0043, as hfp.c's legacy setup; linear PCM: 8 or
