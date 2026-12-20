@@ -214,6 +214,25 @@ fn sco_in_transfer<'a>(
     failed
 }
 
+/// The USBD statuses of a failed IN transfer's packets, for the log: each
+/// distinct status in hex with its count, "-" when none failed or the link
+/// reports no per-packet results
+fn failed_packet_statuses<'a>(packets: impl IntoIterator<Item = Result<&'a [u8], i32>>) -> String {
+    let mut seen: Vec<(i32, usize)> = Vec::new();
+    for p in packets {
+        if let Err(status) = p {
+            match seen.iter_mut().find(|(s, _)| *s == status) {
+                Some((_, n)) => *n += 1,
+                None => seen.push((status, 1)),
+            }
+        }
+    }
+    if seen.is_empty() {
+        return "-".into();
+    }
+    seen.iter().map(|(s, n)| format!("0x{:08X} x{n}", *s as u32)).collect::<Vec<_>>().join(", ")
+}
+
 /// Isochronous packets a write of `len` bytes takes at `packet_len` bytes
 /// per packet (WinUSB cuts writes at MaximumBytesPerInterval)
 fn sco_out_packets(len: usize, packet_len: usize) -> usize {
@@ -1081,8 +1100,12 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
                     if in_errors_in_a_row == SCO_IN_WARN_ERRORS {
                         tracing::warn!(target: "hci", "USB: SCO reads keep failing (error {e})");
                     } else if stats.in_errors <= 3 {
-                        // The first few of each stats interval, for the error codes
-                        tracing::debug!("USB: SCO read {slot} failed: error {e}");
+                        // The first few of each stats interval, for the error
+                        // codes and the packets' USBD statuses behind them
+                        tracing::debug!(
+                            "USB: SCO read {slot} failed: error {e}, packet statuses {}",
+                            failed_packet_statuses(reader.input.packets(slot))
+                        );
                     } else {
                         tracing::trace!("USB: SCO read {slot} failed: error {e}");
                     }
@@ -1238,7 +1261,10 @@ fn no_adapter_error(driver: &str, named: bool, wrong_driver: &[UsbCandidate]) ->
             "no Bluetooth adapter with the {driver} driver found; on their own drivers, not used: {}",
             wrong_driver.iter().map(id).collect::<Vec<_>>().join(", ")
         ),
-        None => format!("no Bluetooth adapter with the {driver} driver found"),
+        // No adapter on any driver: naming the link's driver would suggest
+        // one on another driver, and a core with the own driver on opens
+        // the WinUSB link when it finds no adapter at all
+        None => "no Bluetooth adapter found".to_owned(),
     }
 }
 
@@ -2357,6 +2383,17 @@ mod tests {
     }
 
     #[test]
+    fn failed_packets_list_each_status_once() {
+        let late = 0xC004_0000_u32 as i32;
+        let bad_start = 0xC000_0A00_u32 as i32;
+        let data = [1u8; 9];
+        let packets = [Err(late), Ok(&data[..]), Err(late), Err(bad_start)];
+        assert_eq!(failed_packet_statuses(packets), "0xC0040000 x2, 0xC0000A00 x1");
+        assert_eq!(failed_packet_statuses([Ok(&data[..])]), "-");
+        assert_eq!(failed_packet_statuses(Vec::<Result<&[u8], i32>>::new()), "-");
+    }
+
+    #[test]
     fn sco_in_failed_packet_drops_the_partial_one() {
         let a = sco_packet(0x0102, &[1; 24]);
         let b = sco_packet(0x0102, &[2; 24]);
@@ -2450,7 +2487,9 @@ mod tests {
             no_adapter_error("WinUSB", true, &[intel]),
             "adapter 8087:0026 (BTHUSB) is not on the WinUSB driver"
         );
-        assert_eq!(no_adapter_error("WinUSB", false, &[]), "no Bluetooth adapter with the WinUSB driver found");
+        // None at all: no driver is named, whichever link looked
+        assert_eq!(no_adapter_error("WinUSB", false, &[]), "no Bluetooth adapter found");
+        assert_eq!(no_adapter_error("BlueCaster driver", false, &[]), "no Bluetooth adapter found");
     }
 
     #[test]

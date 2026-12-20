@@ -209,11 +209,11 @@ changes a layout.
 | The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
 | A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
-| Realtek firmware download over the driver | Not tested: the chip kept its firmware through a port cycle and a restart of the VM |
-| Binding through the service (`adapter.assign`) | Not tested: binding needs a signed-in user, whose session agent runs the driver helper |
+| Realtek firmware download over the driver | In the VM, with Driver Verifier on: after the adapter lost power, the service downloaded the patch in 0.45 s and the firmware started |
+| Binding through the service (`adapter.assign`, `adapter.restore_driver`) | Not tested: with a user signed in, the request stopped at the elevation prompt, which was not confirmed |
 | Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
-| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: four voice links of up to 38 s, two of them ended by a stream stop. Writes never failed, every transfer returned at each close, and there was no Verifier stop |
-| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop |
+| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads fail while a link runs (driver README, open point 10) |
+| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check |
 
 ## Once driver signing is available
 

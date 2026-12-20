@@ -8,8 +8,10 @@
 > Driver Verifier. Steps 1 to 5 of the bring-up below passed, with no blue
 > screen and no Verifier stop. The BlueCaster service then streamed LDAC to
 > Sony headphones through the driver and opened an mSBC voice link (see
-> [The app on the driver](#the-app-on-the-driver)). The driver has not been
-> tried on a high-speed adapter or a physical PC yet.
+> [The app on the driver](#the-app-on-the-driver)). On 2026-12-21 the
+> service downloaded the Realtek firmware through the driver, and six voice
+> links closed under Driver Verifier with every pending transfer cancelled.
+> The driver has not been tried on a high-speed adapter or a physical PC yet.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -303,18 +305,23 @@ rest need a high-speed adapter, a physical PC or the app.
    on a physical PC.
 9. **Interfaces**: at most 16, claims by table index below 32; at most 4
    configurations are read at start.
-10. **An isochronous write ended by a setting change or a close** can
-    complete with `ADAPTER_HARDWARE_ERROR` (Win32 57) instead of
-    `CANCELLED`. This happened to the one write in progress in about every
-    other run. The USBD status behind the error is not known yet. Finding
-    it needs a kernel debugger or a trace of the URB's status. Reads in the
-    same situation end with `CANCELLED`. The app closed a real voice link
-    five times, four of them with Driver Verifier on. Each time, every
-    transfer returned and the app logged no error. Until 2026-12-21 the
-    core did not log the result of a transfer that ended at a stop, so a
-    57 there would not have shown up. The core now logs each such error at
-    debug level ("SCO write ended by the stop", "abort of pipe"). No voice
-    link has run with that logging yet.
+10. **Isochronous transfers that end with Win32 57.** In the bring-up, an
+    isochronous write ended by a setting change or a close sometimes
+    completed with `ADAPTER_HARDWARE_ERROR` (Win32 57). The app has not
+    seen this. On 2026-12-21, with Driver Verifier on, six real voice links
+    closed: four by `stream.stop` and two by ending the microphone test.
+    The core logged how each pending transfer ended. All 47 pending reads
+    and all 28 pending writes ended with `CANCELLED` (Win32 995).
+    While a link runs, a few isochronous reads fail with Win32 57. In 4 of
+    the 6 links, 1 to 5 reads failed in some 10 s windows. Writes never
+    failed. The driver maps any USBD status it does not know to 57. The most
+    likely cause is a read whose packets all came too late
+    (`USBD_STATUS_ISOCH_REQUEST_FAILED`), but this is not confirmed. For the
+    first failed reads in each window, the core now logs each packet's USBD
+    status ("packet statuses"). No voice link has run with that logging
+    yet. Once the status is known, decide whether such a read should
+    succeed with its failed packets marked, like a read with only some late
+    packets.
 11. **`CYCLE_PORT`** returns as soon as the hub has the request, and the
     removal follows later. In the VM, the old handle failed with
     `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
@@ -328,7 +335,11 @@ rest need a high-speed adapter, a physical PC or the app.
     2026-12-21, with Driver Verifier on, the host lost the adapter's hub
     while the service held the adapter open. The pending reads failed with
     Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
-    voice link was up at the time.
+    voice link was up at the time. When the adapter came back, the core
+    found it at its next adapter check. That check runs every 5 minutes
+    while no adapter is present. Windows registered the adapter 79 s before
+    the core opened it. On both the driver and WinUSB, the core gets no
+    notification when an adapter arrives.
 
 ## First hardware bring-up
 
@@ -374,10 +385,14 @@ Results:
 - The service opened the adapter through the driver and initialized it:
   HCI Reset, Realtek setup, local version, address read, `HCI ready` after
   180 to 510 ms.
-- **The firmware download did not run.** The chip kept its firmware from
+- **Firmware download.** On 2026-12-20 the chip kept its firmware from
   the vendor driver through a `CYCLE_PORT` and through a restart of the
-  VM, so the service logged "firmware already running" each time. A
-  download needs the adapter to lose power, for example by unplugging it.
+  VM, so the service logged "firmware already running" each time. On
+  2026-12-21 the adapter lost power and was plugged in again. The service
+  then downloaded the Realtek patch (29,124 bytes from the vendor's driver
+  package) through the driver in 0.45 s, with Driver Verifier on. The LMP
+  subversion changed from 0x8761 to 0xC761, and `HCI ready` came 1.23 s
+  after the open.
 - A service stop, a service restart, a Windows shutdown and
   `adapter.restart` each closed the adapter cleanly (HCI Reset on close in
   about 10 ms) and opened it again.
@@ -434,6 +449,21 @@ did not pair again. Results:
   ACL reads failed with Win32 57 and then `DEVICE_NOT_CONNECTED` (1167).
   The driver unloaded with no Verifier stop and no crash dump. This is the
   closest test of an unplug so far.
+- **Back after the replug.** The service reopened the adapter
+  automatically at its next 5-minute check and downloaded the firmware.
+  The headphones then connected and streamed LDAC at 990 kbps.
+- **Voice links closed with logging.** Later on 2026-12-21, still with
+  Driver Verifier on, six voice links ran for 20 s to 36 s. Four ended by
+  `stream.stop` and two by ending the microphone test. After each
+  microphone test, A2DP resumed at LDAC 990 kbps within 2 s. Every
+  pending transfer ended with `CANCELLED` (see open point 10). There was
+  no Verifier stop and no crash dump.
+- **Not run yet.** Restoring and binding through the service
+  (`adapter.restore_driver`, `adapter.assign`) stopped at the Windows
+  elevation prompt. The prompt was not confirmed, and after about 2
+  minutes the core reported `error.uac_cancelled`. Stopping the
+  service during a voice link was not tested either: the headphones
+  stopped answering pages.
 
 Two app bugs turned up and were fixed:
 

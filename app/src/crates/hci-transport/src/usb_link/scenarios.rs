@@ -369,7 +369,8 @@ fn driver_kept_out_by_its_security_needs_the_service() {
 fn driver_installed_without_adapters_finds_none() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (result, _) = open_driver(FakeDriverPort::new(Vec::new()));
-    assert!(result.unwrap_err().contains("BlueCaster driver"));
+    // No adapter on any driver: the message names none
+    assert_eq!(result.unwrap_err(), "no Bluetooth adapter found");
     assert_eq!(last_open_failure(), Some(OpenFailure::NoneFound));
 }
 
