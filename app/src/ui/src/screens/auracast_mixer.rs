@@ -217,6 +217,21 @@ impl AuracastMixer {
         cx.notify();
     }
 
+    /// Reads the mixer again (another core or the calibration set it)
+    pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some((rear, sub)) = self.layout() {
+            self.load(rear, sub, window, cx);
+        }
+    }
+
+    /// Changes the mixer from elsewhere (classic surround's levels): heard
+    /// at once, saved
+    pub fn edit(&mut self, f: impl FnOnce(&mut AuracastMix), cx: &mut Context<Self>) {
+        let Some(mut mix) = self.mix().cloned() else { return };
+        f(&mut mix);
+        self.send(mix, cx);
+    }
+
     /// The mixer's state as last read (None until then)
     pub fn state(&self) -> Option<&AuracastMixState> {
         self.state.as_ref()
@@ -659,13 +674,18 @@ impl AuracastMixer {
         if !p.builtin {
             self.preset_name.update(cx, |s, cx| s.set_value(p.name.clone(), window, cx));
         }
-        // Solo and mute stay as they are (a preset has none)
+        // Solo and mute stay as they are (a preset has none), and so do
+        // the speakers' own settings: their delays, levels and polarity
+        // (set by hand or by the calibration to where they stand)
         let mix = match self.mix().cloned() {
             Some(cur) => AuracastMix {
                 solo_in: cur.solo_in,
                 mute_in: cur.mute_in,
                 solo_out: cur.solo_out,
                 mute_out: cur.mute_out,
+                delay_ms: cur.delay_ms,
+                out_db: cur.out_db,
+                invert: cur.invert,
                 ..p.mix
             },
             None => p.mix,

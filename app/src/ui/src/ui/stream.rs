@@ -1040,8 +1040,12 @@ pub fn quality_now(cx: &App) -> Option<LinkQuality> {
 /// Four bars and the quality's label; draw it from a view that redraws on
 /// [`CoreEvent::Link`] ([`QualityIndicator`] does)
 pub fn quality_indicator(cx: &App) -> AnyElement {
+    quality_bars("quality", quality_now(cx), cx)
+}
+
+/// Four bars and the label of a link quality (`q`: none known)
+pub fn quality_bars(id: &'static str, q: Option<LinkQuality>, cx: &App) -> AnyElement {
     let p = *cx.palette();
-    let q = quality_now(cx);
     let label = quality_label(q.as_ref());
     let (st, st_text) = match q.as_ref().map(|q| q.status) {
         Some(QualityStatus::Good) => (p.good, p.good_text),
@@ -1051,7 +1055,7 @@ pub fn quality_indicator(cx: &App) -> AnyElement {
     };
     let level = q.as_ref().map_or(0, |q| q.level);
     div()
-        .id("quality")
+        .id(id)
         .flex()
         .items_center()
         .gap(theme::S2)

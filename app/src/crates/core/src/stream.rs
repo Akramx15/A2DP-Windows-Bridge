@@ -2281,6 +2281,9 @@ struct TwsLive;
 impl Drop for TwsLive {
     fn drop(&mut self) {
         crate::matrix_mix::set_live(crate::matrix_mix::Target::Tws, None);
+        if crate::matrix_mix::classic_part() != pipeline::mix::StereoPart::Front {
+            crate::matrix_mix::set_live(crate::matrix_mix::Target::Auracast, None);
+        }
     }
 }
 
@@ -2418,17 +2421,20 @@ fn start_pipeline_from(
         tracing::info!("encode at send time: audio waits unencoded while the send queue is backed up (developer mode)");
     }
     // The TWS matrix mixer (developer mode, Features > TWS), when turned on: with two
-    // outputs, for the source's channels as their count has them
-    let mix = crate::matrix_mix::tws_for_stream(&crate::paths::config_dir());
+    // outputs, for the source's channels as their count has them. Classic
+    // surround: the Auracast mixer's fronts or rear (4.0).
+    let mix = crate::matrix_mix::a2dp_mix(&crate::paths::config_dir());
+    let classic = mix.as_ref().is_some_and(|(_, t)| *t == crate::matrix_mix::Target::Auracast);
     crate::matrix_mix::set_live(
-        crate::matrix_mix::Target::Tws,
+        mix.as_ref().map_or(crate::matrix_mix::Target::Tws, |(_, t)| *t),
         mix.as_ref().map(|_| crate::matrix_mix::Live {
             channels: usize::from(format.channels),
             mask,
-            rear: false,
+            rear: classic,
             sub: ipc::AuracastSub::None,
         }),
     );
+    let mix = mix.map(|(h, _)| h);
     Pipeline::start_from(
         PipelineConfig {
             encoder,
