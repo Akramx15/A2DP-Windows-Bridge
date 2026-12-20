@@ -23,6 +23,8 @@ trait Harness {
     type L: UsbLink;
     /// The driver service the link takes adapters from
     const DRIVER: &'static str;
+    /// The link method the core picks for an adapter on that driver
+    const METHOD: LinkMethod;
     fn make(specs: Vec<FakeSpec>) -> (Self::L, Arc<FakeState>);
 }
 
@@ -32,6 +34,7 @@ struct Fake;
 impl Harness for Fake {
     type L = FakeLink;
     const DRIVER: &'static str = "Fake";
+    const METHOD: LinkMethod = LinkMethod::WinUsb;
     fn make(specs: Vec<FakeSpec>) -> (FakeLink, Arc<FakeState>) {
         let link = FakeLink::new(specs);
         let state = link.state.clone();
@@ -45,6 +48,7 @@ struct Driver;
 impl Harness for Driver {
     type L = DriverLink<FakeDriverPort>;
     const DRIVER: &'static str = driver_proto::SERVICE_NAME;
+    const METHOD: LinkMethod = LinkMethod::Driver;
     fn make(specs: Vec<FakeSpec>) -> (DriverLink<FakeDriverPort>, Arc<FakeState>) {
         let port = FakeDriverPort::new(specs);
         let state = port.state.clone();
@@ -132,6 +136,7 @@ on_both_links!(
     adapter_on_another_driver_is_not_opened,
     idle_adapter_is_probed,
     idle_adapter_tells_its_address,
+    shared_radio_opens_its_adapter_through_the_link,
 );
 
 fn generic_adapter_opens_and_closes<H: Harness>() {
@@ -241,6 +246,41 @@ fn idle_adapter_tells_its_address<H: Harness>() {
     let address = super::probe::read_bd_addr(&link, &id, Duration::from_secs(2)).unwrap();
     assert_eq!(address, [0x11, 0x22, 0x33, 0x44, 0x55, 0x66]);
     assert!(state.log().contains(&"command [09, 10, 00]".to_owned()), "{:?}", state.log());
+}
+
+/// The shared radio opens its adapter ("VID:PID") through the link the
+/// core picked for it, and passes this host's packets both ways
+fn shared_radio_opens_its_adapter_through_the_link<H: Harness>() {
+    // Another adapter first: the shared radio takes its own by USB IDs
+    let (link, state) = H::make(vec![adapter::<H>(0x0A12, 0x0001, false), adapter::<H>(0x8087, 0x0033, false)]);
+    let mut link = Some(link);
+    let selectors = Arc::new(Mutex::new(Vec::new()));
+    let seen = selectors.clone();
+    let opener: crate::shared::AdapterOpener = Box::new(move |selector: UsbSelector| {
+        seen.lock().unwrap().push((selector.vid_pid, selector.link));
+        let link = link.take().expect("opened once");
+        Box::new(UsbTransport::with_link(link, selector)) as Box<dyn HciBackend>
+    });
+    let mut radio = crate::shared::SharedRadio::new("8087:0033", &[], None).with_link(H::METHOD).with_opener(opener);
+    let received = Arc::new(Received::default());
+    radio.open(Upstream::for_test(received.clone())).expect("open");
+    assert_eq!(*selectors.lock().unwrap(), [(Some((0x8087, 0x0033)), H::METHOD)]);
+    assert_eq!(crate::usb::last_opened(), Some((0x8087, 0x0033)));
+    assert_eq!(state.log()[0], "open 8087:0033");
+    // A command through the broker to the adapter, its answer back
+    assert!(radio.send(HCI_COMMAND_DATA_PACKET, &[0x01, 0x10, 0x00]));
+    wait_logged(&state, "command [01, 10, 00]");
+    let complete = vec![0x0E, 0x04, 0x01, 0x01, 0x10, 0x00];
+    state.push_in(0x81, &complete);
+    assert!(received.wait_for((HCI_EVENT_PACKET, complete)));
+    // Classic audio: ACL out on the bulk OUT pipe
+    let acl = vec![0x01, 0x20, 0x04, 0x00, 1, 2, 3, 4];
+    assert!(radio.send(HCI_ACL_DATA_PACKET, &acl));
+    wait_logged(&state, "out 0x02 [01, 20, 04, 00, 01, 02, 03, 04]");
+    // Diagnostics read the adapter's descriptors through the link
+    assert!(radio.usb_descriptors().is_some());
+    radio.close();
+    wait_logged(&state, "command [03, 0c, 00]");
 }
 
 // ---- The driver link only ----
