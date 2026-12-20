@@ -28,7 +28,8 @@ it, so building the app never needs the WDK.
 > [!CAUTION]
 > **A bug in a kernel driver crashes Windows (blue screen), and can corrupt
 > data on the disk.** Load this driver **only on a separate test PC** that
-> holds nothing you would miss, never on the PC you develop on.
+> holds nothing you would miss, never on the PC you develop on. A VMware VM
+> works too: [test-vm/README.md](test-vm/README.md) shows how to run one from the host.
 >
 > - Test-signing mode (`bcdedit /set testsigning on`) lowers the security of
 >   the whole PC. Turn it on only on the test PC, and turn it off again when
