@@ -59,6 +59,18 @@ foreach ($f in $cer, $pub) {
     if (-not (Test-Path $f)) { throw "Missing $f. Copy the whole kit folder from the host (vm.ps1 kit)." }
 }
 
+# Work on local copies: an elevated process can be refused files in a
+# synced folder such as OneDrive (E_ACCESSDENIED).
+$local = 'C:\bc-test\kit'
+New-Item -ItemType Directory -Force -Path $local | Out-Null
+try {
+    Copy-Item $cer, $pub $local -Force
+} catch {
+    throw "Cannot read the kit in $KitDir ($($_.Exception.Message)). Copy the kit folder to C:\ (outside OneDrive) and run the script from there."
+}
+$cer = Join-Path $local 'bluecaster-test.cer'
+$pub = Join-Path $local 'host.pub'
+
 # --- Test signing -----------------------------------------------------------
 Write-Step 'Test-signing mode'
 $secureBoot = $false
@@ -72,8 +84,10 @@ if ($LASTEXITCODE -ne 0) { throw "bcdedit /set testsigning on failed ($LASTEXITC
 
 # --- Test certificate -------------------------------------------------------
 Write-Step 'Trust the test certificate'
-Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
-Import-Certificate -FilePath $cer -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+foreach ($store in 'Root', 'TrustedPublisher') {
+    $out = & certutil.exe -f -addstore $store $cer
+    if ($LASTEXITCODE -ne 0) { throw "certutil -addstore $store failed ($LASTEXITCODE): $($out -join ' ')" }
+}
 
 # --- OpenSSH server ---------------------------------------------------------
 Write-Step 'OpenSSH server'
