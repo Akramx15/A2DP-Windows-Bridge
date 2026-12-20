@@ -138,10 +138,11 @@ if (-not (Test-Path $keys) -or -not (Select-String -Path $keys -SimpleMatch $key
 }
 & icacls.exe $keys /inheritance:r /grant 'Administrators:F' /grant 'SYSTEM:F' | Out-Null
 
-if (-not (Get-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -ErrorAction SilentlyContinue)) {
-    New-NetFirewallRule -Name 'OpenSSH-Server-In-TCP' -DisplayName 'OpenSSH Server (sshd)' `
-        -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 | Out-Null
-}
+# Our own rule for every network profile: the rules OpenSSH installs may
+# cover only private networks, and a new VM network is often public.
+Remove-NetFirewallRule -Name 'BlueCaster-TestVM-SSH' -ErrorAction SilentlyContinue
+New-NetFirewallRule -Name 'BlueCaster-TestVM-SSH' -DisplayName 'SSH for the BlueCaster test VM' `
+    -Enabled True -Direction Inbound -Protocol TCP -Action Allow -LocalPort 22 -Profile Any | Out-Null
 Restart-Service sshd
 
 # --- Crash dumps ------------------------------------------------------------
