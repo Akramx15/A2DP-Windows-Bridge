@@ -1,7 +1,8 @@
 ;
 ; bluecasterusb.inx: BlueCaster's USB pass-through driver (KMDF)
 ;
-; NEVER INSTALLED OR TESTED: written without the WDK (see README.md).
+; Passes stampinf, InfVerif and Inf2Cat; not yet installed or tested on
+; hardware (see README.md).
 ;
 ; The .inx goes through stampinf (DriverVer, $ARCH$, $KMDFVERSION$) when the
 ; package is built. The model matches no real device on purpose: the app's

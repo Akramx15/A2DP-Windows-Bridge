@@ -2,12 +2,6 @@
 //! contexts, attribute and config initialisers (the WDF_*_INIT macros of
 //! the C headers, which bindgen does not generate), the spin lock guard and
 //! request buffer access.
-//!
-//! UNVERIFIED (whole module): struct, field and enum names follow the WDF
-//! headers as wdk-sys's bindgen output spells them in the windows-drivers-rs
-//! samples (`_WDF_EXECUTION_LEVEL::WdfExecutionLevelInheritFromParent`,
-//! `..Default::default()` on bindgen structs). Check each against the
-//! wdk-sys version in Cargo.toml.
 
 use core::mem::size_of;
 use core::ptr::null_mut;
@@ -43,8 +37,8 @@ macro_rules! context {
                 Size: core::mem::size_of::<wdk_sys::WDF_OBJECT_CONTEXT_TYPE_INFO>() as wdk_sys::ULONG,
                 ContextName: concat!(stringify!($ty), "\0").as_ptr().cast(),
                 ContextSize: core::mem::size_of::<$ty>(),
-                // UNVERIFIED: a static may take its own address in its
-                // initialiser (`&raw const`); the echo sample does the same.
+                // Its own address, as WDF_DECLARE_CONTEXT_TYPE sets it; the
+                // getter passes UniqueType, as WDF_GET_CONTEXT_TYPE_INFO does
                 UniqueType: &raw const $info.0,
                 EvtDriverGetUniqueContextType: None,
             });
@@ -90,6 +84,20 @@ pub fn attributes_parent(parent: WDFOBJECT) -> WDF_OBJECT_ATTRIBUTES {
     let mut a = attributes();
     a.ParentObject = parent;
     a
+}
+
+// ---- I/O targets ----
+
+/// WdfUsbTargetPipeGetIoTarget: a FORCEINLINE in wdfusb.h, not in the
+/// function table, that returns the pipe handle itself as the target
+pub fn pipe_target(pipe: wdk_sys::WDFUSBPIPE) -> wdk_sys::WDFIOTARGET {
+    pipe.cast()
+}
+
+/// WdfUsbTargetDeviceGetIoTarget: a FORCEINLINE in wdfusb.h that returns
+/// the USB device handle itself as its default (control pipe) target
+pub fn device_target(usb: wdk_sys::WDFUSBDEVICE) -> wdk_sys::WDFIOTARGET {
+    usb.cast()
 }
 
 // ---- Send options ----
@@ -217,19 +225,40 @@ pub fn complete(request: WDFREQUEST, st: NtStatus, information: usize) {
 /// Interrupt time in 100 ns units (KeQueryInterruptTime), for the transfer
 /// timeouts' "did it run out" test
 pub fn now_100ns() -> u64 {
-    // SAFETY: callable at any IRQL; no arguments.
-    // UNVERIFIED: KeQueryInterruptTime is a header inline on x64 that reads
-    // KUSER_SHARED_DATA; if wdk-sys has no binding, read
-    // KUSER_SHARED_DATA.InterruptTime (0xFFFFF78000000008) instead.
-    unsafe { wdk_sys::ntddk::KeQueryInterruptTime() }
+    // On x64 and ARM64, wdm.h defines KeQueryInterruptTime() as a macro (no
+    // kernel export, so no binding): a volatile 64-bit read of
+    // SharedInterruptTime = KI_USER_SHARED_DATA (0xFFFFF78000000000) + 0x8.
+    const SHARED_INTERRUPT_TIME: usize = 0xFFFF_F780_0000_0008;
+    // SAFETY: KUSER_SHARED_DATA is mapped at that address in every kernel
+    // context at any IRQL; the field is 8-byte aligned, so the read is a
+    // single access, as in the macro.
+    unsafe { core::ptr::read_volatile(SHARED_INTERRUPT_TIME as *const u64) }
+}
+
+/// Waits until `count` is 0 or `limit_ms` have passed (PASSIVE_LEVEL).
+/// Bounded by elapsed time: each sleep lasts at least a clock tick
+/// (about 15.6 ms by default), not the 1 ms asked for.
+pub fn wait_until_zero(count: &core::sync::atomic::AtomicU32, limit_ms: u32) -> bool {
+    let start = now_100ns();
+    let limit = limit_ms as u64 * 10_000;
+    loop {
+        if count.load(core::sync::atomic::Ordering::Acquire) == 0 {
+            return true;
+        }
+        if now_100ns().wrapping_sub(start) >= limit {
+            return false;
+        }
+        sleep_ms(1);
+    }
 }
 
 /// Sleeps the calling thread (PASSIVE_LEVEL only)
 pub fn sleep_ms(ms: u32) {
     let mut interval: i64 = -(ms as i64) * 10_000;
     // SAFETY: PASSIVE_LEVEL (every caller is a passive-queue handler, file
-    // cleanup or a PnP callback); interval is a valid pointer.
-    unsafe {
+    // cleanup or a PnP callback); interval is a valid pointer. Not
+    // alertable, so it returns STATUS_SUCCESS when the time is up.
+    let _ = unsafe {
         wdk_sys::ntddk::KeDelayExecutionThread(
             wdk_sys::_MODE::KernelMode as i8,
             0,

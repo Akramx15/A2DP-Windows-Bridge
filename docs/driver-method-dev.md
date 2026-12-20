@@ -199,7 +199,7 @@ changes a layout.
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
-| The driver (`drivers/bluecaster-usb`) | Never compiled, never loaded |
+| The driver (`drivers/bluecaster-usb`) | Builds; never loaded |
 | Any real adapter on the driver | Not tested |
 
 ## Once driver signing is available
@@ -210,8 +210,8 @@ changes a layout.
    attestation signing through the Microsoft Hardware Dev Center (Partner
    Center Hardware Dashboard, which requires an EV certificate to register)
    or WHQL.
-2. **Build.** Build the driver with the WDK and settle every `UNVERIFIED:`
-   in its source (README, "Open points").
+2. **Build.** Done: the driver builds with the WDK (`cargo wdk build`, see
+   the driver's README, "Building"). The remaining open points need hardware.
 3. **Hardware bring-up** on a separate test PC with Driver Verifier and a
    kernel debugger: follow "First hardware bring-up" in
    [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).

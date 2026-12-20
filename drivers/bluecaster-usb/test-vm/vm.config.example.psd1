@@ -15,7 +15,8 @@
     GuestIp      = ''
 
     # Driver package, relative to drivers\bluecaster-usb (or absolute).
-    Package      = 'target\debug\bluecasterusb_package'
+    # The release build: a debug build has stack frames over 4 KB.
+    Package      = 'target\release\bluecasterusb_package'
     # App build to copy beside the package (bluecaster-driver.exe binds the adapter).
     # Empty: copy only the driver package.
     AppDir       = ''

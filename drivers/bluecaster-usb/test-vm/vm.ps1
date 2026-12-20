@@ -185,7 +185,7 @@ function Invoke-Sign {
     $cert = Get-TestCert
     if (-not $cert) { throw "No test certificate yet. Run: .\vm.ps1 kit" }
     $src = Resolve-FromDriverDir $Cfg.Package
-    if (-not (Test-Path (Join-Path $src '*.inf'))) { throw "No driver package in $src. Build the driver first (cargo make)." }
+    if (-not (Test-Path (Join-Path $src '*.inf'))) { throw "No driver package in $src. Build the driver first (cargo wdk build --profile release --sign-mode off)." }
 
     $pkg = Join-Path $Out 'pkg'
     if (Test-Path $pkg) { Remove-Item $pkg -Recurse -Force }

@@ -1,10 +1,9 @@
 # BlueCasterUsb: USB pass-through driver (KMDF)
 
-> **Status: never compiled.** This driver was written without the Windows
-> Driver Kit (WDK) and has never been built, loaded or run. Every call whose
-> exact windows-drivers-rs spelling could not be checked is marked
-> `// UNVERIFIED:` in the source. Treat the first build as a port, not a
-> rebuild.
+> **Status: builds, not yet run.** The driver builds with WDK 10.0.26100
+> and the current windows-drivers-rs crates, without warnings. Its package
+> passes stampinf, InfVerif and Inf2Cat. The driver has not been loaded or run on
+> any PC yet. The next step is the first hardware bring-up below.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -53,27 +52,39 @@ and skips what is already there. `.\setup-host.ps1 -Check` only reports.
   `LIBCLANG_PATH` pointing at its `bin` folder. The windows-drivers-rs
   README names LLVM 17.0.6 (LLVM 18 breaks ARM64 bindings).
 - The Rust toolchain from the repository's `rust-toolchain.toml`.
-- `cargo-make` (the windows-drivers-rs samples' flow) or `cargo-wdk` (the
-  newer flow). Use whichever the windows-drivers-rs version in `Cargo.toml`
-  documents, and align the five `wdk*` crate versions with that sample.
+- `cargo-wdk` (`cargo install --locked cargo-wdk`), the windows-drivers-rs
+  build tool. Keep the five `wdk*` crate versions in `Cargo.toml` on the same
+  windows-drivers-rs release.
 
 ## Building
 
 ```powershell
 cd drivers\bluecaster-usb
-cargo make            # or: cargo wdk build
+cargo wdk build --profile release --sign-mode off
 ```
 
-The package lands in `target\<profile>\bluecasterusb_package\`:
+The package lands in `target\release\bluecasterusb_package\`:
 `bluecasterusb.sys`, `bluecasterusb.inf` (from the `.inx` via stampinf),
-`bluecasterusb.cat` and the PDB. The cargo-make flow also test-signs the
-package with the WDK test certificate.
+`bluecasterusb.cat` (Inf2Cat) and the PDB. Use the release build on the
+test PC: the debug build has stack frames larger than 4 KB, and a kernel
+stack is only 24 KB on x64.
+
+`--sign-mode off` leaves the files unsigned. `test-vm\vm.ps1 sign` signs
+them with the test VM's own certificate. Without that flag, cargo-wdk signs
+them with its own self-signed test certificate.
+
+`cargo make` (the older flow, see `Makefile.toml`) builds the same package,
+but it needs permission to create symbolic links (Developer Mode or an
+elevated shell). With current Cargo, its scripts can also fail to link
+(LNK1104) because their paths exceed 260 characters.
 
 ### Tests
 
-`status.rs` and `descriptors.rs` are pure and have unit tests, but `build.rs`
-needs the WDK even for `cargo test`, so they run only where the driver
-builds. The contract's own tests run anywhere:
+`status.rs` and `descriptors.rs` are pure and have unit tests. The tests
+compile (`cargo clippy --all-targets`), but they do not run yet: the test
+program links the kernel libraries too, and those clash with the user-mode
+C runtime (LNK2005). Running them requires moving the two modules into their
+own crate. The contract's own tests run anywhere:
 `cargo test -p driver-proto` from the repository root.
 
 ## Signing
@@ -198,7 +209,8 @@ from the I/O manager, results are clamped to the buffers.
 `DEVICE_NOT_CONNECTED` once the adapter is gone, or `IO_TIMEOUT` when the
 transfer's own timeout ran out); `USBD_STATUS_TIMEOUT` becomes
 `IO_TIMEOUT`; device gone and stopped targets become `DEVICE_NOT_CONNECTED`;
-anything else is `ADAPTER_HARDWARE_ERROR`. Isochronous IN results carry each
+a transfer refused by a pipe that a setting change is replacing becomes
+`CANCELLED`; anything else is `ADAPTER_HARDWARE_ERROR`. Isochronous IN results carry each
 packet's raw USBD status, as WinUSB's packet descriptors do.
 
 ### Isochronous streams
@@ -212,11 +224,13 @@ packet's raw USBD status, as WinUSB's packet descriptors do.
 - WRITE cuts the data into packets of the pipe's bytes per interval
   (`check::isoch_out_packets`); on high speed the zero-length padding
   packets to whole frames all start at the end of the data.
-- Start frame: always `USBD_START_ISO_TRANSFER_ASAP`. With transfers pending
-  the stack continues the stream; with none it starts at the next possible
-  frame. An explicit start frame was not chosen because the lead each host
-  controller needs is undocumented and a near frame fails the transfer
-  (see `isoch.rs`).
+- Start frame: always `USBD_START_ISO_TRANSFER_ASAP`. The stack tracks the
+  next frame of the stream, and each transfer continues from it. Packets of
+  a late transfer are not sent. After 1024 idle frames, the
+  next transfer starts as soon as possible again. An explicit start frame
+  was not chosen because the lead each host controller needs is
+  undocumented, and a frame out of range fails the whole transfer (see
+  `isoch.rs`).
 - Each sent transfer holds WDF references on the stream object and its
   slot's URB memory, so a late completion never touches freed memory.
 - A setting change or release on the interface, unregister, cleanup and D0
@@ -230,8 +244,8 @@ packet's raw USBD status, as WinUSB's packet descriptors do.
 | `EvtFileCleanup` (handle closed) | under `ops`: handle marked closed (queued requests get `CANCELLED`), streams ended (abort, drain, delete), each claimed interface stopped, drained, put back on alt 0 and restarted. Alt 0 on close differs from WinUSB: an isochronous setting reserves bus bandwidth, and the next session starts from a known state |
 | `EvtFileClose` | open flag cleared, the next open may come |
 | `EvtDeviceSurpriseRemoval` | `gone` set: new requests fail with `DEVICE_NOT_CONNECTED` |
-| `EvtDeviceD0Exit` | `gone` set; under `ops` (bounded wait of 10 s) every pipe target and the default target are stopped with `WdfIoTargetCancelSentIo` and drained; the open handle's streams are deleted |
-| `EvtDeviceD0Entry` | generation +1 (a handle from before is dead and has to be reopened), targets restarted, `gone` cleared |
+| `EvtDeviceD0Exit` | `gone` set; under `ops` (bounded wait of 10 s) every pipe target and the default target are purged (`WdfIoTargetPurgeIoAndWait`) and drained; the open handle's streams are deleted. If `ops` stays busy, only the default target is purged |
+| `EvtDeviceD0Entry` | generation +1 (a handle from before is dead and has to be reopened), targets restarted (a target that fails to start fails D0 entry), `gone` cleared |
 | `EvtDeviceReleaseHardware` | interface table emptied; WDF deletes interface and pipe objects. The USB device object and start-time facts stay for the next start |
 
 All queues are not power managed, so a request while the adapter is away
@@ -239,30 +253,36 @@ fails at once instead of waiting.
 
 ## Open points
 
-These need the WDK or hardware to settle:
+These need hardware to settle:
 
-1. **Every `UNVERIFIED:` in the source**: crate versions and the `usb`
-   feature of wdk-sys; bindgen names of WDF unions (`Settings.Parallel`,
-   `Types.MultiInterface`, `Types.Interface`, `WDF_MEMORY_DESCRIPTOR.u`,
-   `WDF_USB_CONTROL_SETUP_PACKET.Generic`); URB structure field names;
-   `GET_ISO_URB_SIZE`; the GUID static
-   `GUID_USB_CAPABILITY_DEVICE_CONNECTION_SUPER_SPEED_COMPATIBLE`;
-   `KeQueryInterruptTime`; `WdfObjectReferenceActual`; the context-info
-   static that points at itself; `USBD_STATUS_*` values.
+1. **Who may open the device.** The INF sets no security, so the
+   `USBDevice` class default applies. The app's core opens the device,
+   either as the LocalSystem service or as the signed-in user's process.
+   Decide on an SDDL (for example SYSTEM and Administrators only, or the
+   interactive user too) before a release.
 2. **`ISOCH_CONTINUE`**: WinUSB fails a continued transfer that cannot
-   follow the previous one; with the ASAP flag the USB stack schedules it
-   anyway. Check SCO audio on a full-speed and a high-speed adapter.
-3. **`WdfIoTargetStop(CancelSentIo)`** is expected to wait for sent requests;
-   the drain loops are a safety net. Check that they never wait.
-4. **A failed `WdfUsbInterfaceSelectSetting`** is assumed to keep the old
-   pipe objects.
-5. **`CONTROL_RAW`** with reserved type or recipient bits: whether the USB
+   follow the previous one; with the ASAP flag the USB stack sends what is
+   still on time and drops the late packets. Check SCO audio on a
+   full-speed and a high-speed adapter.
+3. **High-speed isochronous OUT padding**: the zero-length packets that pad
+   a write to whole frames have `Offset` equal to the transfer length.
+   Microsoft's docs do not say whether the stack accepts that. Check on a
+   high-speed adapter.
+4. **`WdfIoTargetPurge(IoAndWait)`** waits for sent requests; the drain
+   loops (at most 10 s, by elapsed time) are a safety net. Check that they
+   never wait.
+5. **A failed `WdfUsbInterfaceSelectSetting`**: the driver then re-reads the
+   interface's pipes from WDF instead of keeping the old handles.
+   Check that a refused setting leaves the interface usable.
+6. **`CONTROL_RAW`** with reserved type or recipient bits: whether the USB
    stack sends such SETUP packets unchanged.
-6. **`RESET_PIPE`** is sent without aborting first; check whether the USB
+7. **`RESET_PIPE`** is sent without aborting first; check whether the USB
    stack refuses it with transfers pending.
-7. **D0 exit** stops the pipes without `ops` if an operation holds it for
-   more than 10 s; that path races a setting change.
-8. **Interfaces**: at most 16, claims by table index below 32; at most 4
+8. **D0 exit** with an operation that holds `ops` for more than 10 s
+   purges only the default target and leaves the pipes to the operation.
+   The pipes' transfers end when the adapter powers down. Check this by
+   putting the PC to sleep during a setting change.
+9. **Interfaces**: at most 16, claims by table index below 32; at most 4
    configurations are read at start.
 
 ## First hardware bring-up
