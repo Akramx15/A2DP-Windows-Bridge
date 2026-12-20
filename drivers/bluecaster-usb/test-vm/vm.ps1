@@ -234,6 +234,23 @@ switch ($Action) {
         Copy-Item "$KeyFile.pub" (Join-Path $kit 'host.pub') -Force
 
         Copy-Item (Join-Path $Here 'guest-setup.ps1') $kit -Force
+
+        Write-Step 'OpenSSH server MSI for the guest'
+        if (-not (Get-ChildItem $kit -Filter 'OpenSSH-Win64-*.msi')) {
+            [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+            $rel = Invoke-RestMethod 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest' `
+                -Headers @{ 'User-Agent' = 'bluecaster-test-vm' }
+            $asset = $rel.assets | Where-Object { $_.name -like 'OpenSSH-Win64-*.msi' } | Select-Object -First 1
+            if (-not $asset) { throw "No OpenSSH-Win64 MSI in Win32-OpenSSH $($rel.tag_name)." }
+            $msi = Join-Path $kit $asset.name
+            Invoke-WebRequest $asset.browser_download_url -OutFile $msi -UseBasicParsing
+            $sig = Get-AuthenticodeSignature $msi
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+                Remove-Item $msi
+                throw "The downloaded MSI is not signed by Microsoft ($($sig.Status))."
+            }
+            Write-Host "Added $($asset.name)."
+        }
         Write-Host ''
         Write-Host "Kit ready: $kit" -ForegroundColor Green
         Write-Host 'Copy that folder into the guest (drag and drop) and run guest-setup.ps1 there as administrator.'

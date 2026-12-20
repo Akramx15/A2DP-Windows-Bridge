@@ -95,15 +95,23 @@ Write-Step 'OpenSSH server'
 # (Add-WindowsCapability) goes through Windows Update and is often slow or
 # fails while Windows adds language features after setup.
 if (-not (Get-Service sshd -ErrorAction SilentlyContinue)) {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'Arm64' } else { 'Win64' }
-    $rel = Invoke-RestMethod 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest' `
-        -Headers @{ 'User-Agent' = 'bluecaster-test-vm' }
-    $asset = $rel.assets | Where-Object { $_.name -like "OpenSSH-$arch-*.msi" } | Select-Object -First 1
-    if (-not $asset) { throw "No OpenSSH-$arch MSI in Win32-OpenSSH $($rel.tag_name)." }
-    $msi = Join-Path 'C:\bc-test' $asset.name
-    Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)"
-    Invoke-WebRequest $asset.browser_download_url -OutFile $msi -UseBasicParsing
+    # vm.ps1 kit puts the MSI into the kit; download it only when it is missing.
+    $kitMsi = Get-ChildItem $KitDir -Filter "OpenSSH-$arch-*.msi" -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($kitMsi) {
+        $msi = Join-Path 'C:\bc-test' $kitMsi.Name
+        Copy-Item $kitMsi.FullName $msi -Force
+        Write-Host "Using $($kitMsi.Name) from the kit"
+    } else {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/PowerShell/Win32-OpenSSH/releases/latest' `
+            -Headers @{ 'User-Agent' = 'bluecaster-test-vm' }
+        $asset = $rel.assets | Where-Object { $_.name -like "OpenSSH-$arch-*.msi" } | Select-Object -First 1
+        if (-not $asset) { throw "No OpenSSH-$arch MSI in Win32-OpenSSH $($rel.tag_name)." }
+        $msi = Join-Path 'C:\bc-test' $asset.name
+        Write-Host "Downloading $($asset.name) ($([math]::Round($asset.size / 1MB, 1)) MB)"
+        Invoke-WebRequest $asset.browser_download_url -OutFile $msi -UseBasicParsing
+    }
 
     $sig = Get-AuthenticodeSignature $msi
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
