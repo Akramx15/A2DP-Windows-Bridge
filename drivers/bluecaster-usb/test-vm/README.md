@@ -99,7 +99,7 @@ never loads a driver on the host. Every driver step runs in the guest over SSH.
 | `restart` | Restarts the guest and waits for SSH |
 | `status` | VM running, SSH reachable, driver service, dump waiting, test signing, Verifier |
 | `wait` | Waits until the guest answers over SSH |
-| `snapshot [name]`, `revert [name]` | Takes a snapshot; restores one and starts the VM |
+| `snapshot [name]`, `revert [name]` | Shuts the VM down and takes a snapshot; restores one and starts the VM |
 | `sign` | Signs the package's `.sys` and `.cat` with the test certificate, into `out\pkg` |
 | `deploy` | `sign`, copies the package (and `AppFiles`) to `C:\bc-test\app`, runs `pnputil /add-driver` |
 | `run <command>` | Runs a PowerShell command in the guest and returns its exit code |

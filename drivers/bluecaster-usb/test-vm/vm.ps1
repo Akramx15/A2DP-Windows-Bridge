@@ -301,8 +301,14 @@ $svc = Get-Service BlueCasterUsb -ErrorAction SilentlyContinue
 
     'snapshot' {
         $name = if ($Rest) { $Rest[0] } else { $Cfg.Snapshot }
+        # A running VM's snapshot saves all its memory (minutes for 16 GB) and
+        # reverts into that running state. Take it powered off instead.
+        if (Test-VmRunning) {
+            Write-Step 'Shutting the VM down first'
+            Invoke-Vmrun @('stop', $Cfg.Vmx, 'soft') | Out-Null
+        }
         Invoke-Vmrun @('snapshot', $Cfg.Vmx, $name) | Out-Null
-        Write-Host "Snapshot '$name' taken."
+        Write-Host "Snapshot '$name' taken (VM off; .\vm.ps1 start to continue)."
     }
 
     'revert' {
