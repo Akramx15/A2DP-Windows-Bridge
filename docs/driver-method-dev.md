@@ -81,6 +81,12 @@ The core decides per adapter, from what the adapter is bound to
   and the firmware loaders.
 - A chip tool's adapter (probe, script) uses the link of that adapter
   (`link_for_instance`).
+- The shared radio's adapter (stored as VID:PID) uses the link of a free
+  adapter with those IDs, one on WinUSB first (`shared_radio_link`). The
+  shared transport and its Intel or MediaTek firmware loader both open
+  the adapter through that link (`TransportConfig::SharedRadio::link`,
+  `usb_backend`). If every adapter with those IDs is on BlueCaster driver
+  while the switch is off, the stack runs without sharing.
 - While the switch is off, an adapter on BlueCaster driver is never opened.
   The adapter stays listed as **BlueCaster driver**. Its card explains why
   (`AdapterIssue::OwnDriverOff`, `error.own_driver_bound_off`) and offers
@@ -117,7 +123,8 @@ reads a stall, a cancel or a gone adapter the same way on both links.
 
 The scenarios in `usb_link/scenarios.rs` run the same on the WinUSB-style
 fake link and on the driver link over an in-memory driver. Both must
-produce the same log of requests to the adapter.
+produce the same log of requests to the adapter. One scenario opens the
+shared radio's adapter through each link.
 
 ## No-regression audit
 
@@ -143,7 +150,7 @@ the driver method covers it:
 | Vendor-class adapter registration | Driver link probe; adapters on BlueCaster driver also count as known |
 | Idle address read (two adapters of one model) | Driver link (`usb_link::probe::read_bd_addr`), while the switch is on |
 | A2DP sink tool and Auracast assistant on a second adapter | Shared; the child reads the main settings' switch |
-| Shared radio (Windows BLE sharing) | **Missing.** WinUSB only: its adapter list leaves out adapters on BlueCaster driver, and the core runs without sharing when the configured adapter is on BlueCaster driver |
+| Shared radio (Windows BLE sharing) and its firmware loader | Shared: `SharedRadio` and the loader open the adapter through `usb_backend` with the link the core picked. Its adapter list includes adapters on BlueCaster driver while the switch is on |
 | `CYCLE_PORT` from the app (no administrator rights) | **Missing**, but WinUSB has no such path either |
 
 None of this has run on a real adapter with the driver yet.
@@ -189,6 +196,7 @@ changes a layout.
 | `driver-proto` (layouts, checks, handshake) | Unit tests |
 | Driver link against an in-memory driver | Unit tests (`usb_link/scenarios.rs`, both links) |
 | Link choice, health rules, messages | Unit tests (`adapter.rs`, `adapter_health.rs`) |
+| Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
 | The driver (`drivers/bluecaster-usb`) | Never compiled, never loaded |
