@@ -5,8 +5,7 @@
 //! screens/diagnostics/sharing_panel.rs).
 
 use ipc::{
-    AdapterInfo, DriverKind, NearbyLeDevice, Settings, SharedRadioLink, SharedRadioPeer, SharedRadioStatus,
-    SharedRadioTransit,
+    AdapterInfo, NearbyLeDevice, Settings, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit,
 };
 
 use crate::format::parse_address;
@@ -158,7 +157,7 @@ pub struct AdapterChoice {
 /// not know (firmware.vendor_unsupported) is left out.
 pub fn adapter_choices(list: &[AdapterInfo]) -> Vec<AdapterChoice> {
     list.iter()
-        .filter(|a| a.driver == DriverKind::Winusb && shared_radio_vendor(a))
+        .filter(|a| a.driver.usable() && shared_radio_vendor(a))
         .map(|a| AdapterChoice { value: format!("{:04X}:{:04X}", a.vid, a.pid), label: adapter_name(a) })
         .collect()
 }
@@ -438,7 +437,7 @@ pub fn transit_chart_shown(status: Option<&SharedRadioStatus>, history: &Sharing
 
 #[cfg(test)]
 mod tests {
-    use ipc::Msg;
+    use ipc::{DriverKind, Msg};
 
     use super::*;
 
