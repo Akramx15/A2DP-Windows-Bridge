@@ -2136,6 +2136,7 @@
   "error.driver_other_method": "Restaure primero el controlador original del adaptador.",
   "error.own_driver_bound_off": "Este adaptador usa el controlador de BlueCaster, que está desactivado. Elija Restaurar el controlador original en la página Adaptador.",
   "error.own_driver_unknown": "BlueCaster no pudo comprobar si el controlador de BlueCaster está instalado. Reinicie Windows y vuelva a intentarlo.",
+  "error.own_driver_needs_service": "Añada el servicio de BlueCaster para usar el controlador de BlueCaster.",
   "error.own_driver_version": "El controlador de BlueCaster de este equipo no coincide con esta versión de BlueCaster. Actualice BlueCaster o elija Restaurar el controlador original en la página Adaptador.",
   "error.hid.wrong_code": "El código no es correcto o ha caducado. Escriba el código nuevo.",
   "error.hid.off": "Active primero la compatibilidad con teclado y ratón Bluetooth en la pantalla Desarrollador.",

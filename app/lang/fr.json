@@ -2136,6 +2136,7 @@
   "error.driver_other_method": "Restaurez d'abord le pilote d'origine de l'adaptateur.",
   "error.own_driver_bound_off": "Cet adaptateur utilise le pilote BlueCaster, qui est désactivé. Choisissez Restaurer le pilote d'origine sur la page Adaptateur.",
   "error.own_driver_unknown": "BlueCaster n'a pas pu vérifier si le pilote BlueCaster est installé. Redémarrez Windows, puis réessayez.",
+  "error.own_driver_needs_service": "Ajoutez le service BlueCaster pour utiliser le pilote BlueCaster.",
   "error.own_driver_version": "Le pilote BlueCaster de ce PC ne correspond pas à cette version de BlueCaster. Mettez à jour BlueCaster ou choisissez Restaurer le pilote d'origine sur la page Adaptateur.",
   "error.hid.wrong_code": "Le code est incorrect ou a expiré. Tapez le nouveau code.",
   "error.hid.off": "Activez d'abord la prise en charge du clavier et de la souris Bluetooth sur l'écran Développeur.",

@@ -351,6 +351,21 @@ fn driver_not_installed_is_said_so() {
 }
 
 #[test]
+fn driver_kept_out_by_its_security_needs_the_service() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut port = FakeDriverPort::new(vec![adapter::<Driver>(0x0A12, 0x0001, false)]);
+    port.may_open = Some(false);
+    let (result, state) = open_driver(port);
+    assert!(result.is_err());
+    // Not "in use" (the open's error 5): said before any open
+    assert_eq!(
+        last_open_failure(),
+        Some(OpenFailure::LinkUnavailable { method: LinkMethod::Driver, reason: Unavailable::NeedsService })
+    );
+    assert!(state.log().is_empty());
+}
+
+#[test]
 fn driver_installed_without_adapters_finds_none() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let (result, _) = open_driver(FakeDriverPort::new(Vec::new()));
