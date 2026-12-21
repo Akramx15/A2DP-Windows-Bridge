@@ -19,8 +19,6 @@ test-signal.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true
-# examples/latency_probe.rs: IAudioClient3 loopback, which wasapi does not wrap
-windows = { version = "0.62", features = ["Win32_Media_Audio", "Win32_System_Com"] }
 tracing-subscriber.workspace = true
 
 [lints]

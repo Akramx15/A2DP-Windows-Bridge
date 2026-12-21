@@ -15,6 +15,10 @@
 //! Per packet it records the frames, the gap since the previous packet and
 //! the packet's age when read: the QPC time of the read (IAudioClock) minus
 //! the QPC time of the packet's first frame (IAudioCaptureClient).
+//!
+//! Loopback itself cannot be opened at a shorter period: Windows refuses
+//! IAudioClient3::InitializeSharedAudioStream with the loopback flag
+//! (0x88890021, measured 2026-12-22), so the probe does not try it.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -97,15 +101,7 @@ fn main() {
             measure(&device, APP_BUFFER_HNS, secs, rate);
             println!("-- same, loopback asking for the smallest buffer (0)");
             measure(&device, 0, secs, rate);
-            println!("-- same, loopback itself through IAudioClient3 at {min} frames");
-            measure_iac3(&device, min, secs, rate);
         }
-    }
-    println!("\n== C: loopback through IAudioClient3 at {min} frames, silence played with a plain shared stream");
-    {
-        let _player = Player::start(&device, None);
-        current("current engine period now");
-        measure_iac3(&device, min, secs, rate);
     }
     current("\ncurrent engine period after the probe");
 
@@ -161,98 +157,6 @@ fn record(id: &str, low_latency: bool, secs: u64) {
         frames as f64 * 1000.0 / f64::from(rate) / calls.max(1) as f64,
         frames as f64 * 100.0 / (f64::from(rate) * secs as f64)
     );
-}
-
-/// Loopback initialised by IAudioClient3::InitializeSharedAudioStream with
-/// the loopback flag (which the wasapi crate does not pass), read raw
-fn measure_iac3(device: &wasapi::Device, period: u32, secs: u64, rate: u32) {
-    use windows::Win32::Media::Audio::{
-        AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK, IAudioCaptureClient, IAudioClient3,
-        IAudioClock,
-    };
-    use windows::core::Interface;
-    let client = device.get_iaudioclient().expect("client");
-    let mix = client.get_mixformat().expect("mix");
-    let raw = client.as_iaudioclient().clone();
-    let Ok(c3) = raw.cast::<IAudioClient3>() else {
-        println!("   no IAudioClient3");
-        return;
-    };
-    // SAFETY: the format pointer outlives the call; the client is fresh
-    let r = unsafe {
-        c3.InitializeSharedAudioStream(
-            AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
-            period,
-            mix.as_waveformatex_ref(),
-            None,
-        )
-    };
-    if let Err(e) = r {
-        println!("   IAudioClient3 loopback Initialize failed: {e}");
-        return;
-    }
-    let event = client.set_get_eventhandle().expect("event");
-    // SAFETY: plain COM calls on an initialised client
-    let (capture, clock, buffer) = unsafe {
-        (
-            raw.GetService::<IAudioCaptureClient>().expect("capture"),
-            raw.GetService::<IAudioClock>().expect("clock"),
-            raw.GetBufferSize().unwrap_or(0),
-        )
-    };
-    let _mmcss = win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::Audio).ok();
-    // SAFETY: as above
-    unsafe { raw.Start().expect("start") };
-    let mut frames = Vec::new();
-    let mut gaps = Vec::new();
-    let mut ages = Vec::new();
-    let mut last: Option<Instant> = None;
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(secs) {
-        let _ = event.wait_for_event(100);
-        loop {
-            // SAFETY: the buffer is released before the next GetBuffer
-            let got = unsafe {
-                let n = capture.GetNextPacketSize().unwrap_or(0);
-                if n == 0 {
-                    None
-                } else {
-                    let mut data = std::ptr::null_mut();
-                    let mut n = 0u32;
-                    let mut flags = 0u32;
-                    let mut pos = 0u64;
-                    let mut qpc = 0u64;
-                    if capture.GetBuffer(&mut data, &mut n, &mut flags, Some(&mut pos), Some(&mut qpc)).is_err() {
-                        None
-                    } else {
-                        let _ = capture.ReleaseBuffer(n);
-                        let mut p = 0u64;
-                        let mut now = 0u64;
-                        let _ = clock.GetPosition(&mut p, Some(&mut now));
-                        Some((n, qpc, now))
-                    }
-                }
-            };
-            let Some((n, qpc, now_qpc)) = got else { break };
-            let now = Instant::now();
-            if start.elapsed() < Duration::from_millis(500) {
-                last = Some(now);
-                continue;
-            }
-            frames.push(f64::from(n));
-            if let Some(l) = last.replace(now) {
-                gaps.push((now - l).as_secs_f64() * 1000.0);
-            }
-            if now_qpc >= qpc {
-                ages.push((now_qpc - qpc) as f64 / 10_000.0);
-            }
-        }
-    }
-    // SAFETY: as above
-    unsafe {
-        let _ = raw.Stop();
-    }
-    report(buffer, period as i64 * 10_000_000 / i64::from(rate), &frames, &gaps, &ages, rate);
 }
 
 fn report(buffer: u32, buffer_hns: i64, frames: &[f64], gaps: &[f64], ages: &[f64], rate: u32) {
