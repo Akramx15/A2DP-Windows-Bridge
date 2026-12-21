@@ -2136,6 +2136,7 @@
   "error.driver_other_method": "請先還原介面卡的原始驅動程式。",
   "error.own_driver_bound_off": "此介面卡使用的 BlueCaster 驅動程式已關閉。請在「介面卡」頁面選擇「還原原始驅動程式」。",
   "error.own_driver_unknown": "BlueCaster 無法檢查是否已安裝 BlueCaster 驅動程式。請重新啟動 Windows，然後再試一次。",
+  "error.own_driver_needs_service": "若要使用 BlueCaster 驅動程式，請新增 BlueCaster 服務。",
   "error.own_driver_version": "此電腦上的 BlueCaster 驅動程式與此版本的 BlueCaster 不相符。請更新 BlueCaster，或在「介面卡」頁面選擇「還原原始驅動程式」。",
   "error.hid.wrong_code": "代碼錯誤或已過期。請輸入新代碼。",
   "error.hid.off": "請先在「開發者」頁面開啟藍牙鍵盤和滑鼠支援。",

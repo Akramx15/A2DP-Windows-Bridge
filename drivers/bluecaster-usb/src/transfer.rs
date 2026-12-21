@@ -25,8 +25,7 @@ use crate::file::FileContext;
 use crate::status::{self, NtStatus};
 use crate::wdf::{self, context};
 
-/// usb.h values the driver puts into URBs.
-/// UNVERIFIED: compare with wdk-sys's constants of the same names.
+/// usb.h values the driver puts into URBs, pinned to wdk-sys's constants
 pub mod urb {
     pub const FUNCTION_BULK_OR_INTERRUPT_TRANSFER: u16 = 0x0009;
     pub const FUNCTION_ISOCH_TRANSFER: u16 = 0x000A;
@@ -35,12 +34,24 @@ pub mod urb {
     pub const SHORT_TRANSFER_OK: u32 = 0x0000_0002;
     pub const START_ISO_TRANSFER_ASAP: u32 = 0x0000_0004;
     pub const DEFAULT_PIPE_TRANSFER: u32 = 0x0000_0008;
+
+    const _: () = {
+        assert!(FUNCTION_BULK_OR_INTERRUPT_TRANSFER as u32 == wdk_sys::URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER);
+        assert!(FUNCTION_ISOCH_TRANSFER as u32 == wdk_sys::URB_FUNCTION_ISOCH_TRANSFER);
+        assert!(FUNCTION_CONTROL_TRANSFER_EX as u32 == wdk_sys::URB_FUNCTION_CONTROL_TRANSFER_EX);
+        assert!(TRANSFER_DIRECTION_IN == wdk_sys::USBD_TRANSFER_DIRECTION_IN);
+        assert!(SHORT_TRANSFER_OK == wdk_sys::USBD_SHORT_TRANSFER_OK);
+        assert!(START_ISO_TRANSFER_ASAP == wdk_sys::USBD_START_ISO_TRANSFER_ASAP);
+        assert!(DEFAULT_PIPE_TRANSFER == wdk_sys::USBD_DEFAULT_PIPE_TRANSFER);
+    };
 }
 
 /// What a sent request needs at completion
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum Kind {
+    /// A zeroed context (WDF zero-fills it); never written by the driver
+    #[allow(dead_code)]
     None = 0,
     Control = 1,
     Pipe = 2,
@@ -137,7 +148,9 @@ fn create_urb(ctx: &DeviceContext, request: WDFREQUEST) -> Result<(WDFMEMORY, PU
     Ok((memory, urb))
 }
 
-fn send(request: WDFREQUEST, target: WDFIOTARGET, timeout_ms: u32) -> Result<(), NtStatus> {
+/// Sends a formatted request; Err: not sent, complete it with this
+/// (contract) status
+pub fn send(ctx: &DeviceContext, request: WDFREQUEST, target: WDFIOTARGET, timeout_ms: u32) -> Result<(), NtStatus> {
     let mut options = wdf::send_options(timeout_ms);
     let options_ptr: *mut wdk_sys::WDF_REQUEST_SEND_OPTIONS =
         if timeout_ms != 0 { &raw mut options } else { null_mut() };
@@ -148,7 +161,8 @@ fn send(request: WDFREQUEST, target: WDFIOTARGET, timeout_ms: u32) -> Result<(),
         return Ok(());
     }
     // SAFETY: the request was not sent, so it is still ours.
-    Err(unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, request) })
+    let st = unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, request) };
+    Err(status::not_sent(st, ctx.is_gone()))
 }
 
 // ---- Control ----
@@ -173,9 +187,8 @@ pub fn control(
     }
     // SAFETY: urb points at a zeroed URB union of the right size owned by
     // `memory`; only the control-transfer member is written.
-    // UNVERIFIED: field names of _URB_CONTROL_TRANSFER_EX / _URB_HEADER.
     unsafe {
-        let t = &mut (*urb).UrbControlTransferEx;
+        let t = &mut (*urb).__bindgen_anon_1.UrbControlTransferEx;
         t.Hdr.Length = size_of::<wdk_sys::_URB_CONTROL_TRANSFER_EX>() as u16;
         t.Hdr.Function = urb::FUNCTION_CONTROL_TRANSFER_EX;
         t.Hdr.Status = 0;
@@ -192,7 +205,7 @@ pub fn control(
         call_unsafe_wdf_function_binding!(WdfUsbTargetDeviceFormatRequestForUrb, ctx.usb, request, memory, null_mut())
     };
     if !status::succeeded(st) {
-        return Err(st);
+        return Err(status::not_sent(st, ctx.is_gone()));
     }
     // SAFETY: request ours, not sent yet.
     let rctx = unsafe { request_context(request) };
@@ -212,11 +225,9 @@ pub fn control(
         timeout_ms: req.timeout_ms,
     };
     set_completion(request, completed);
-    // SAFETY: usb live.
-    let target = unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetDeviceGetIoTarget, ctx.usb) };
     // A WDF timeout a second after the URB's, in case a controller ignores
     // the URB timeout; either way the app sees IO_TIMEOUT
-    send(request, target, req.timeout_ms.saturating_add(1000))
+    send(ctx, request, wdf::device_target(ctx.usb), req.timeout_ms.saturating_add(1000))
 }
 
 // ---- Bulk and interrupt ----
@@ -267,9 +278,8 @@ fn send_pipe(
     // while the in-flight count is raised).
     let handle = unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetPipeWdmGetPipeHandle, pipe) };
     // SAFETY: urb is a zeroed URB union owned by `memory`.
-    // UNVERIFIED: field names of _URB_BULK_OR_INTERRUPT_TRANSFER.
     unsafe {
-        let t = &mut (*urb).UrbBulkOrInterruptTransfer;
+        let t = &mut (*urb).__bindgen_anon_1.UrbBulkOrInterruptTransfer;
         t.Hdr.Length = size_of::<wdk_sys::_URB_BULK_OR_INTERRUPT_TRANSFER>() as u16;
         t.Hdr.Function = urb::FUNCTION_BULK_OR_INTERRUPT_TRANSFER;
         t.Hdr.Status = 0;
@@ -284,7 +294,7 @@ fn send_pipe(
         call_unsafe_wdf_function_binding!(WdfUsbTargetPipeFormatRequestForUrb, pipe, request, memory, null_mut())
     };
     if !status::succeeded(st) {
-        return Err(st);
+        return Err(status::not_sent(st, ctx.is_gone()));
     }
     // SAFETY: request ours, not sent yet.
     let rctx = unsafe { request_context(request) };
@@ -304,9 +314,7 @@ fn send_pipe(
         timeout_ms,
     };
     set_completion(request, completed);
-    // SAFETY: pipe live.
-    let target = unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetPipeGetIoTarget, pipe) };
-    send(request, target, timeout_ms)
+    send(ctx, request, wdf::pipe_target(pipe), timeout_ms)
 }
 
 pub type Completion = unsafe extern "C" fn(WDFREQUEST, WDFIOTARGET, PWDF_REQUEST_COMPLETION_PARAMS, WDFCONTEXT);
@@ -349,11 +357,11 @@ unsafe extern "C" fn completed(
     let (usbd, transferred) = unsafe {
         match rctx.kind {
             Kind::Control => {
-                let t = &(*rctx.urb).UrbControlTransferEx;
+                let t = &(*rctx.urb).__bindgen_anon_1.UrbControlTransferEx;
                 (t.Hdr.Status, t.TransferBufferLength as usize)
             }
             _ => {
-                let t = &(*rctx.urb).UrbBulkOrInterruptTransfer;
+                let t = &(*rctx.urb).__bindgen_anon_1.UrbBulkOrInterruptTransfer;
                 (t.Hdr.Status, t.TransferBufferLength as usize)
             }
         }

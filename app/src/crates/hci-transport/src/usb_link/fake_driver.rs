@@ -26,6 +26,9 @@ pub(crate) struct FakeDriverPort {
     specs: Vec<Arc<FakeSpec>>,
     pub(crate) version: VersionInfo,
     pub(crate) installed: bool,
+    /// What [`DriverPort::may_open`] answers; Some(false) refuses opens too,
+    /// with the error the device's security gives
+    pub(crate) may_open: Option<bool>,
 }
 
 impl FakeDriverPort {
@@ -37,6 +40,7 @@ impl FakeDriverPort {
             specs: specs.into_iter().map(Arc::new).collect(),
             version: VersionInfo::current([0, 1, 0, 0]),
             installed: true,
+            may_open: Some(true),
         }
     }
 }
@@ -66,7 +70,14 @@ impl DriverPort for FakeDriverPort {
             .collect())
     }
 
+    fn may_open(&self) -> Option<bool> {
+        self.may_open
+    }
+
     fn open(&self, path: &str) -> Result<FakeFile, Win32Error> {
+        if self.may_open == Some(false) {
+            return Err(win32::ACCESS_DENIED);
+        }
         let index: usize = path.rsplit('#').next().and_then(|i| i.parse().ok()).ok_or(win32::FILE_NOT_FOUND)?;
         let spec = self.specs.get(index).ok_or(win32::FILE_NOT_FOUND)?.clone();
         self.state.note(format!("open {:04X}:{:04X}", spec.vid, spec.pid));

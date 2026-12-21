@@ -83,6 +83,8 @@ fn transfer_error(code: Win32Error) -> TransferError {
     }
 }
 
+/// ERROR_ACCESS_DENIED is a second open of the device (in use): a process
+/// the device's security keeps out never gets here (`available`)
 fn refusal(code: Win32Error) -> OpenRefusal {
     match code {
         win32::ACCESS_DENIED | win32::SHARING_VIOLATION | win32::BUSY => OpenRefusal::Busy,
@@ -118,15 +120,30 @@ impl<P: DriverPort> UsbLink for DriverLink<P> {
 
     fn available(&self) -> Result<(), Unavailable> {
         // A device on the driver answers for it; otherwise the service
-        match self.port.devices() {
-            Ok(d) if !d.is_empty() => return Ok(()),
-            Ok(_) => {}
-            Err(e) => tracing::debug!("USB: listing the BlueCaster driver's devices failed: {e}"),
+        let installed = match self.port.devices() {
+            Ok(d) if !d.is_empty() => true,
+            Ok(_) => false,
+            Err(e) => {
+                tracing::debug!("USB: listing the BlueCaster driver's devices failed: {e}");
+                false
+            }
+        };
+        if !installed {
+            match self.port.installed() {
+                Ok(true) => {}
+                Ok(false) => return Err(Unavailable::NotInstalled),
+                Err(e) => return Err(Unavailable::Unknown(e)),
+            }
         }
-        match self.port.installed() {
-            Ok(true) => Ok(()),
-            Ok(false) => Err(Unavailable::NotInstalled),
-            Err(e) => Err(Unavailable::Unknown(e)),
+        // Decided here, not from the open's error 5: the driver answers a
+        // second open of a device with that too (in use, OpenRefusal::Busy)
+        match self.port.may_open() {
+            Some(false) => Err(Unavailable::NeedsService),
+            Some(true) => Ok(()),
+            None => {
+                tracing::debug!("USB: cannot tell whether this process may open the BlueCaster driver's devices");
+                Ok(())
+            }
         }
     }
 
@@ -823,13 +840,23 @@ impl<F: PortFile> Slots<F> {
             tracing::debug!("USB: abort of pipe 0x{:02x}: error {e}", self.pipe);
         }
         let mut all = true;
+        // How the transfers pending at the abort ended (open point 10 in
+        // drivers/bluecaster-usb/README.md: a write can end with 57)
+        let (mut done, mut errors) = (0usize, Vec::new());
         for slot in 0..self.ios.len() {
             let Some(io) = self.ios[slot].as_mut() else { continue };
             let _ = finish(io, CANCEL_WAIT);
-            if self.complete(slot).is_none() {
-                all = false;
+            match self.complete(slot) {
+                Some(Ok(_)) => done += 1,
+                Some(Err(e)) => errors.push(e),
+                None => all = false,
             }
         }
+        tracing::debug!(
+            "USB: abort of pipe 0x{:02x}: {done} transfer(s) completed, {} ended with errors {errors:?}",
+            self.pipe,
+            errors.len()
+        );
         all
     }
 }
@@ -951,5 +978,27 @@ mod tests {
         assert_eq!(refusal(1167), OpenRefusal::Disconnected);
         assert_eq!(class_of(&[r"USB\Class_E0&SubClass_01&Prot_01".into()]), (0xE0, 1, 1));
         assert_eq!(class_of(&[]), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_process_the_devices_keep_out_needs_the_service() {
+        use crate::usb_link::fake::FakeSpec;
+        use crate::usb_link::fake_driver::FakeDriverPort;
+        let spec = || FakeSpec { driver: driver_proto::SERVICE_NAME, ..FakeSpec::adapter(0x0A12, 0x0001, false) };
+        let link = |specs: Vec<FakeSpec>, installed: bool, may_open: Option<bool>| {
+            let mut port = FakeDriverPort::new(specs);
+            port.installed = installed;
+            port.may_open = may_open;
+            DriverLink::with_port(port)
+        };
+        // The service (LocalSystem) or an elevated administrator
+        assert_eq!(link(vec![spec()], true, Some(true)).available(), Ok(()));
+        // Anyone else: with an adapter on the driver, or only the driver
+        assert_eq!(link(vec![spec()], true, Some(false)).available(), Err(Unavailable::NeedsService));
+        assert_eq!(link(Vec::new(), true, Some(false)).available(), Err(Unavailable::NeedsService));
+        // No driver at all comes first
+        assert_eq!(link(Vec::new(), false, Some(false)).available(), Err(Unavailable::NotInstalled));
+        // Cannot be checked: the open tells
+        assert_eq!(link(vec![spec()], true, None).available(), Ok(()));
     }
 }

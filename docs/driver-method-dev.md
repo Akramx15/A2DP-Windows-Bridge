@@ -19,15 +19,21 @@ are available side by side:
 
 Status:
 
-- **The driver has never been compiled, loaded or run.** It was written
-  without the Windows Driver Kit (WDK). See
+- **The driver builds and passed its first bring-up in a test VM** on a
+  full-speed adapter, with Driver Verifier. In the same VM, the BlueCaster
+  service brought the adapter up through the driver. No headphones have
+  been connected yet. See "The app on the driver" in
   [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
+- **Only the service opens the device.** Only SYSTEM and Administrators can
+  open the driver's device, so a core that runs as an ordinary user process
+  cannot use the driver method.
 - **No release ships the driver package.** Until a signed package exists,
   BlueCaster refuses to bind an adapter to the driver
   (`error.driver_package_missing`). WinUSB behaves exactly as before.
-- **Verified**: the app side only, against an in-memory driver (unit tests)
-  and on the emulator (WinUSB path). Nothing has run on a real adapter with
-  the driver yet. See [What is verified](#what-is-verified).
+- **Verified**: the app side against an in-memory driver (unit tests) and
+  on the emulator (WinUSB path). On a real adapter with the driver, only
+  starting and stopping the adapter have been tested so far. See
+  [What is verified](#what-is-verified).
 
 ## Three layers
 
@@ -153,7 +159,8 @@ the driver method covers it:
 | Shared radio (Windows BLE sharing) and its firmware loader | Shared: `SharedRadio` and the loader open the adapter through `usb_backend` with the link the core picked. Its adapter list includes adapters on BlueCaster driver while the switch is on |
 | `CYCLE_PORT` from the app (no administrator rights) | **Missing**, but WinUSB has no such path either |
 
-None of this has run on a real adapter with the driver yet.
+On a real adapter with the driver, only open, close and HCI Reset on close
+have run so far, in the test VM (see [What is verified](#what-is-verified)).
 
 ## Safety model
 
@@ -199,8 +206,14 @@ changes a layout.
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
-| The driver (`drivers/bluecaster-usb`) | Never compiled, never loaded |
-| Any real adapter on the driver | Not tested |
+| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys) |
+| The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
+| A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
+| Realtek firmware download over the driver | In the VM, with Driver Verifier on: after the adapter lost power, the service downloaded the patch in 0.45 s and the firmware started |
+| Binding through the service (`adapter.assign`, `adapter.restore_driver`) | In the VM: `adapter.restore_driver` put the adapter back on the vendor's driver, and `adapter.assign` bound the adapter to the driver again. Each needed the user to confirm the elevation prompt |
+| Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
+| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads fail while a link runs (driver README, open point 10) |
+| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check |
 
 ## Once driver signing is available
 
@@ -210,15 +223,17 @@ changes a layout.
    attestation signing through the Microsoft Hardware Dev Center (Partner
    Center Hardware Dashboard, which requires an EV certificate to register)
    or WHQL.
-2. **Build.** Build the driver with the WDK and settle every `UNVERIFIED:`
-   in its source (README, "Open points").
+2. **Build.** Done: the driver builds with the WDK (`cargo wdk build`, see
+   the driver's README, "Building"). The remaining open points need hardware.
 3. **Hardware bring-up** on a separate test PC with Driver Verifier and a
    kernel debugger: follow "First hardware bring-up" in
    [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
 4. **Release pipeline.** Add a step that builds the driver, submits it for
    signing, and puts the signed package (`bluecasterusb.inf`, `.sys`,
    `.cat`) into a `driver` folder beside `bluecaster-driver.exe` in both
-   architectures' installers.
+   architectures' installers. Service setup also copies that folder into
+   the service folder (`SERVICE_DIRS`), because in service mode the
+   agent runs the helper from the service folder.
 5. **App.** Once the package ships, `error.driver_package_missing` stops
    appearing and the switch can bind adapters. Keep the switch in developer
    mode until real adapters have run on the driver.
