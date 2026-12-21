@@ -115,7 +115,7 @@ const SQUARE: f32 = 26.;
 
 /// A square button with its icon alone (no label: no side padding, the
 /// icon fits); `on`: highlighted; `narrow`: the flyout's small one
-fn square(id: String, glyph: IconName, on: bool, narrow: bool) -> Button {
+pub(crate) fn square(id: String, glyph: IconName, on: bool, narrow: bool) -> Button {
     let b = Button::new(SharedString::from(id));
     let b = if on { b.primary() } else { b };
     if narrow { b.icon(ui::icon(glyph).xsmall()).with_size(px(SQUARE)) } else { b.icon(ui::icon(glyph)) }

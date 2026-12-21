@@ -9,6 +9,8 @@ pub mod cable_notes;
 pub mod capture_picker;
 pub mod channel_shift;
 pub mod charts;
+pub mod classic_levels;
+pub mod classic_speakers;
 pub mod codec_cards;
 pub mod codec_details;
 pub mod codec_dev;
