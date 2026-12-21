@@ -597,7 +597,7 @@
   "ui.dev.hid_enable_confirm": "Turn on",
   "ui.dev.own_driver": "BlueCaster driver for adapters (experimental)",
   "ui.dev.usb_priority_completions": "Receive USB completions on audio-priority threads",
-  "ui.dev.usb_priority_completions_hint": "Keeps delay low when the PC is busy. WinUSB adapters only. Takes effect the next time the adapter starts.",
+  "ui.dev.usb_priority_completions_hint": "Keeps audio delay low when the PC is busy. WinUSB adapters only. Takes effect the next time the adapter starts.",
   "ui.dev.own_driver_title": "Turn on BlueCaster driver?",
   "ui.dev.own_driver_lead": "BlueCaster driver runs as part of Windows. A fault in the driver can crash the whole PC, not just BlueCaster.",
   "ui.dev.own_driver_risk_untested": "BlueCaster driver is experimental. It hasn't been tested with your PC or your adapter.",
