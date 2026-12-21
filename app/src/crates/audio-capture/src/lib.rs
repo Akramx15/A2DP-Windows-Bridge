@@ -38,7 +38,7 @@ pub use format::{DEFAULT_RATE, Format, SampleFormat};
 pub use mixer::{MixerApp, SYSTEM_SOUNDS, mixer_apps, set_mixer_app};
 pub use remote::{
     AgentChannel, CAPTURE_RING_BYTES, CaptureAgent, CaptureWireError, CaptureWorker, Link, capture_agent_in_use,
-    use_capture_agent, valid_channel,
+    generate_in_agent, use_capture_agent, valid_channel,
 };
 pub use test_signal as signal;
 pub use tone::RIGHT_HZ as TEST_TONE_RIGHT_HZ;
@@ -287,16 +287,21 @@ pub struct Capture {
 /// Whether `source` always opens in this process, even with a session agent
 /// installed: the received audio is decoded here, and the test tone and the
 /// measurement signals are generated here. A service without a signed-in
-/// user can then still play them.
-fn opens_here(source: &Source) -> bool {
-    matches!(source, Source::Received | Source::PcLink | Source::TestTone | Source::Signal { .. })
+/// user can then still play them. Tests can send the generated ones
+/// through the agent (`generated_in_agent`, [`generate_in_agent`]).
+fn opens_here(source: &Source, generated_in_agent: bool) -> bool {
+    match source {
+        Source::Received | Source::PcLink => true,
+        Source::TestTone | Source::Signal { .. } => !generated_in_agent,
+        _ => false,
+    }
 }
 
 impl Capture {
     /// Opens `source`: in the session agent once one is installed
     /// ([`use_capture_agent`]), else in this process
     pub fn open(source: &Source, options: &CaptureOptions) -> Result<Capture, CaptureError> {
-        if let Some(agent) = remote::agent().filter(|_| !opens_here(source)) {
+        if let Some(agent) = remote::agent().filter(|_| !opens_here(source, remote::generated_in_agent())) {
             let (format, channel_mask, channel) = agent.open(source, options)?;
             return Ok(Capture { format, channel_mask, backend: Some(Backend::Remote(channel)) });
         }
@@ -550,15 +555,24 @@ mod tests {
 
     #[test]
     fn generated_and_received_sources_never_need_the_session_agent() {
-        assert!(opens_here(&Source::TestTone));
-        assert!(opens_here(&Source::Signal { text: "sweep".into() }));
-        assert!(opens_here(&Source::Received));
-        assert!(opens_here(&Source::PcLink));
+        assert!(opens_here(&Source::TestTone, false));
+        assert!(opens_here(&Source::Signal { text: "sweep".into() }, false));
+        assert!(opens_here(&Source::Received, false));
+        assert!(opens_here(&Source::PcLink, false));
         // What Windows plays is only reachable in the user's session
-        assert!(!opens_here(&Source::SystemLoopback));
-        assert!(!opens_here(&Source::RenderDevice { id: "x".into() }));
-        assert!(!opens_here(&Source::CaptureDevice { id: "x".into() }));
-        assert!(!opens_here(&Source::Application { process_id: 1 }));
+        assert!(!opens_here(&Source::SystemLoopback, false));
+        assert!(!opens_here(&Source::RenderDevice { id: "x".into() }, false));
+        assert!(!opens_here(&Source::CaptureDevice { id: "x".into() }, false));
+        assert!(!opens_here(&Source::Application { process_id: 1 }, false));
+    }
+
+    #[test]
+    fn tests_can_send_the_generated_sources_through_the_agent() {
+        assert!(!opens_here(&Source::TestTone, true));
+        assert!(!opens_here(&Source::Signal { text: "sweep".into() }, true));
+        // The received audio is decoded here all the same
+        assert!(opens_here(&Source::Received, true));
+        assert!(opens_here(&Source::PcLink, true));
     }
 
     #[test]

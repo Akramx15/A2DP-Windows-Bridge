@@ -62,6 +62,20 @@ pub fn use_capture_agent(agent: Arc<dyn CaptureAgent>) {
     let _ = AGENT.set(agent);
 }
 
+static GENERATED_IN_AGENT: AtomicBool = AtomicBool::new(false);
+
+/// Tests: the test tone and the measurement signals run in the session
+/// agent too, so a test without a sound device still goes through the
+/// agent's capture. Off by default: they are generated in this process,
+/// and a service plays them with nobody signed in.
+pub fn generate_in_agent(on: bool) {
+    GENERATED_IN_AGENT.store(on, Ordering::Relaxed);
+}
+
+pub(crate) fn generated_in_agent() -> bool {
+    GENERATED_IN_AGENT.load(Ordering::Relaxed)
+}
+
 /// Whether captures run in an agent
 pub fn capture_agent_in_use() -> bool {
     AGENT.get().is_some()
