@@ -628,7 +628,14 @@ impl gpui_kit::RenderOnce for RxVolumeView {
             .flex()
             .items_center()
             .gap(theme::S2)
-            .child(div().flex_1().min_w_0().child(Slider::new(&slider).accessibility_label(t("volume.label"))))
+            .child({
+                let s = slider.clone();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_scroll(move |ev, window, cx| ui::wheel::scroll_slider(&s, false, ev, window, cx))
+                    .child(Slider::new(&slider).accessibility_label(t("volume.label")))
+            })
             .child(
                 div()
                     .flex_none()
