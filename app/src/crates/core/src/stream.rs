@@ -738,6 +738,7 @@ impl AppSource {
             fill_silence: true,
             raw: false,
             silence_behind: codec::dev::overrides().silence_behind,
+            low_latency: codec::dev::overrides().low_latency_capture,
         };
         let started = Capture::open(&Source::Application { process_id: pid }, &options)
             .and_then(|c| c.start(Box::new(input.clone())));
@@ -937,6 +938,7 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
         fill_silence: *request != SourceRequest::TestTone,
         raw: false,
         silence_behind: codec::dev::overrides().silence_behind,
+        low_latency: codec::dev::overrides().low_latency_capture,
     };
     match open_or_recording_side(&source, &options) {
         Ok((c, side)) => Ok(Some((DeviceSource::new(source, options, side), c))),
@@ -3851,6 +3853,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             inner.stream_info(info.clone());
         }
         discontinuities.tick(active.running().map_or(0, Running::discontinuities));
+        let period = active.running().and_then(Running::period).map_or(0, |p| p.as_micros() as u32);
+        host.stats().capture_period_us.store(period, std::sync::atomic::Ordering::Relaxed);
         health.tick(|| active.health());
 
         // Sleep, or an adapter that stopped working, leaves a stack that
@@ -4387,6 +4391,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     headset.end(inner, &host);
     health.finish(active.health());
     active.stop();
+    host.stats().capture_period_us.store(0, std::sync::atomic::Ordering::Relaxed);
     if let Some(p) = pipeline.take()
         && let Some(s) = p.stop()
     {

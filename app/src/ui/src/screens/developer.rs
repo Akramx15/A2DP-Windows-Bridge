@@ -1342,6 +1342,13 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     |s, v| s.dev_overrides.silence_behind = v,
                 ),
                 switch(
+                    "dev-low-latency-capture",
+                    "ui.dev.low_latency_capture",
+                    Some("ui.dev.low_latency_capture_hint"),
+                    |s| s.dev_overrides.low_latency_capture,
+                    |s, v| s.dev_overrides.low_latency_capture = v,
+                ),
+                switch(
                     "dev-encode-at-send",
                     "ui.dev.encode_at_send",
                     Some("ui.dev.encode_at_send_hint"),

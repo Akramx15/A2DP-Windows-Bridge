@@ -98,6 +98,12 @@ pub struct CaptureOptions {
     /// which a fill up to the moment has covered already
     #[serde(default)]
     pub silence_behind: bool,
+    /// A recording device at the shortest period its driver offers in
+    /// shared mode (developer mode), where Windows need not convert the
+    /// format; the usual 10 ms otherwise. Loopback keeps 10 ms whatever is
+    /// asked: Windows refuses a shorter one for it.
+    #[serde(default)]
+    pub low_latency: bool,
 }
 
 /// Receives the audio. Called on the capture thread, which runs at MMCSS
@@ -230,6 +236,8 @@ pub(crate) struct Shared {
     /// Longest wait between two captured packets since the owner last
     /// took it (µs)
     packet_gap_us: AtomicU64,
+    /// The audio one packet of the source holds (µs; 0 = not known yet)
+    period_us: AtomicU64,
 }
 
 impl Shared {
@@ -497,6 +505,15 @@ impl Running {
     pub fn take_packet_gap(&self) -> std::time::Duration {
         std::time::Duration::from_micros(self.shared.packet_gap_us.swap(0, Ordering::Relaxed))
     }
+
+    /// The audio one captured packet holds: what the capture adds to the
+    /// latency at most. None where the source does not tell.
+    pub fn period(&self) -> Option<std::time::Duration> {
+        match self.shared.period_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(std::time::Duration::from_micros(us)),
+        }
+    }
 }
 
 impl Drop for Running {
@@ -563,8 +580,13 @@ mod tests {
 
     #[test]
     fn test_tone_runs_in_real_time() {
-        let opts =
-            CaptureOptions { preferred_rate: Some(44_100), fill_silence: false, raw: false, silence_behind: false };
+        let opts = CaptureOptions {
+            preferred_rate: Some(44_100),
+            fill_silence: false,
+            raw: false,
+            silence_behind: false,
+            low_latency: false,
+        };
         let cap = Capture::open(&Source::TestTone, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));
@@ -649,8 +671,13 @@ mod tests {
         )
         .spawn()
         .unwrap();
-        let opts =
-            CaptureOptions { preferred_rate: Some(44_100), fill_silence: true, raw: false, silence_behind: false };
+        let opts = CaptureOptions {
+            preferred_rate: Some(44_100),
+            fill_silence: true,
+            raw: false,
+            silence_behind: false,
+            low_latency: false,
+        };
         let cap = Capture::open(&Source::Application { process_id: child.id() }, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));

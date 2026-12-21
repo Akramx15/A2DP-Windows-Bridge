@@ -273,6 +273,10 @@ fn link_sample(
         link_details: link_details(&link).map(Box::new),
         capture_discontinuities: Some(since.capture_discontinuities),
         capture_lost: Some(since.capture_lost),
+        capture_period_ms: match stats.capture_period_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(f64::from(us) / 1000.0),
+        },
         voice: voice.then_some(true),
         voice_rx: voice.then(|| VoiceRxCounters {
             packets: stats.voice_rx_packets.load(Ordering::Relaxed),
