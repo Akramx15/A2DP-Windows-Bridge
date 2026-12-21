@@ -14,7 +14,13 @@ Cargo.toml.orig, LICENSE-APACHE, LICENSE-MIT, README.md. Left out: .github/,
 .cargo/ (a wasm32 rustflags setting), Cargo.lock, .gitignore,
 .cargo_vcs_info.json, .cargo-ok.
 
-Changed (the only change):
+Changed:
+- src/timing.rs (new), src/lib.rs, src/platform/windows_winusb/device.rs
+  and transfer.rs: an opt-in measurement of how long a completion waits
+  between the thread-pool callback and the thread that takes it
+  (nusb::timing::start / stop). Off by default; while off, one relaxed
+  atomic load per completion. Used by hci-transport's winusb_link_timing
+  example.
 - src/device.rs: a Windows-only accessor Interface::winusb_handle(), the
   WINUSB_INTERFACE_HANDLE of the claimed interface. hci-transport uses it for
   the isochronous SCO pipes of a Bluetooth adapter's interface 1
@@ -23,6 +29,6 @@ Changed (the only change):
   0.2.8 does not wrap. Its OVERLAPPED structures set the low bit of hEvent,
   so nusb's thread-pool completion callback never sees them.
 
-To update: copy the new release the same way and apply the accessor again
+To update: copy the new release the same way and apply both changes again
 (or drop the vendored copy once nusb has isochronous transfers or exposes
 the handle).
