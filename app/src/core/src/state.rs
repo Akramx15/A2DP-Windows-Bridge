@@ -7806,6 +7806,7 @@ impl CoreState {
                 Ok(Value::Bool(on))
             }
             Method::ClassicLink => {
+                self.developer_only()?;
                 let list: Vec<ipc::LinkSample> =
                     self.recent_link.lock().unwrap_or_else(|e| e.into_inner()).iter().cloned().collect();
                 Ok(serde_json::to_value(list).unwrap_or(Value::Null))

@@ -4262,7 +4262,7 @@ pub enum Method {
         mic: Option<String>,
     },
     /// Between cores: this core's streams click on the measurement's
-    /// schedule (`epoch_us`: µs since the Unix epoch as text; none: no
+    /// schedule (`epoch_us`: µs on the performance counter as text; none: no
     /// clicks), the left channel the `left`-th speaker of four, the right
     /// the `right`-th
     /// Developer mode: measures the four speakers with the recording

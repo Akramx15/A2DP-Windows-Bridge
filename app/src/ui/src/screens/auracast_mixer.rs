@@ -674,20 +674,24 @@ impl AuracastMixer {
         if !p.builtin {
             self.preset_name.update(cx, |s, cx| s.set_value(p.name.clone(), window, cx));
         }
-        // Solo and mute stay as they are (a preset has none), and so do
-        // the speakers' own settings: their delays, levels and polarity
-        // (set by hand or by the calibration to where they stand)
+        // Solo and mute stay as they are (a preset has none). A built-in
+        // preset has no delays, levels or polarity either: the speakers'
+        // own stay (set by hand or by the calibration to where they stand).
+        // A saved preset brings its own.
         let mix = match self.mix().cloned() {
-            Some(cur) => AuracastMix {
-                solo_in: cur.solo_in,
-                mute_in: cur.mute_in,
-                solo_out: cur.solo_out,
-                mute_out: cur.mute_out,
-                delay_ms: cur.delay_ms,
-                out_db: cur.out_db,
-                invert: cur.invert,
-                ..p.mix
-            },
+            Some(cur) => {
+                let keep = p.builtin;
+                AuracastMix {
+                    solo_in: cur.solo_in,
+                    mute_in: cur.mute_in,
+                    solo_out: cur.solo_out,
+                    mute_out: cur.mute_out,
+                    delay_ms: if keep { cur.delay_ms } else { p.mix.delay_ms.clone() },
+                    out_db: if keep { cur.out_db } else { p.mix.out_db.clone() },
+                    invert: if keep { cur.invert } else { p.mix.invert.clone() },
+                    ..p.mix
+                }
+            }
             None => p.mix,
         };
         self.change(mix, window, cx);

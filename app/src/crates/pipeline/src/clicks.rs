@@ -1,5 +1,5 @@
 //! Classic surround's delay measurement: short clicks added to a stream's
-//! left and right channel on a schedule of the system clock, which every
+//! left and right channel on a schedule of the performance counter, which every
 //! process of the machine shares. Each core's encode threads add them at the
 //! frames captured at the clicks' times (the capture ring knows when its
 //! frames came), so a microphone at the listener hears when each speaker
@@ -10,10 +10,9 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
-/// The clicks' schedule: every `period_us` from `epoch_us` (µs since the
-/// Unix epoch), the left channel's `left_us` and the right's `right_us`
+/// The clicks' schedule: every `period_us` from `epoch_us` (µs on
+/// [`now_us`]), the left channel's `left_us` and the right's `right_us`
 /// later (none: no click on that side)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Schedule {
@@ -37,9 +36,10 @@ const LEVEL: f32 = 0.25;
 const FROM_HZ: f64 = 1_000.0;
 const TO_HZ: f64 = 5_000.0;
 
-/// Now in µs since the Unix epoch (the system clock, precise on Windows)
+/// Now in µs on the performance counter: never set or slewed by time sync,
+/// and the same in every process of this PC (both cores of classic surround)
 pub fn now_us() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64)
+    win_sys::perf::steady_us()
 }
 
 /// Starts (or with none stops) the clicks of this process's streams

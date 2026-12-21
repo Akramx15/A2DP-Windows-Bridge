@@ -2275,13 +2275,22 @@ fn source_mix(source: &SourceRequest) -> Option<audio_capture::MixFormat> {
 }
 
 /// Clears what the TWS mixer shows of a classic stream's capture when the
-/// stream ends ([`start_pipeline`] sets it)
-struct TwsLive;
+/// stream ends ([`start_pipeline`] sets it). Classic surround's part is
+/// taken as the stream starts: what it clears is what that start set.
+struct TwsLive {
+    classic: bool,
+}
+
+impl TwsLive {
+    fn new() -> TwsLive {
+        TwsLive { classic: crate::matrix_mix::classic_part() != pipeline::mix::StereoPart::Front }
+    }
+}
 
 impl Drop for TwsLive {
     fn drop(&mut self) {
         crate::matrix_mix::set_live(crate::matrix_mix::Target::Tws, None);
-        if crate::matrix_mix::classic_part() != pipeline::mix::StereoPart::Front {
+        if self.classic {
             crate::matrix_mix::set_live(crate::matrix_mix::Target::Auracast, None);
         }
     }
@@ -3441,7 +3450,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // The TWS mixer in developer mode only; what it shows of the capture
     // goes when the stream does
     crate::matrix_mix::set_tws_in_force(inner.tws_mixer());
-    let _tws_live = TwsLive;
+    let _tws_live = TwsLive::new();
     let (pipeline, input) = start_pipeline(encoder, format, mask, channels, mtu, sink, &host);
     let input = SharedInput(Arc::new(Mutex::new(input)));
     let Some(mut active) = start_source(opened, &source, preferred, &input) else {

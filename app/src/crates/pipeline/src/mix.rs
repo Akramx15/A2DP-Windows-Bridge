@@ -1278,6 +1278,7 @@ impl Mixer {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn a_stream_with_its_own_part_shares_the_settings_but_not_the_part() {
@@ -1289,8 +1290,6 @@ mod tests {
         h.set(MixSettings { center_db: -3.0, ..MixSettings::default() });
         assert_eq!(rear.get(), h.get());
     }
-
-    use super::*;
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 2e-3
