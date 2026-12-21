@@ -213,6 +213,33 @@ pub fn output_mdl(request: WDFREQUEST, output_len: usize) -> Result<Option<wdk_s
     Ok(Some(mdl))
 }
 
+/// A partial MDL for the first `len` bytes of `full` (IoAllocateMdl +
+/// IoBuildPartialMdl, at or below DISPATCH_LEVEL); free it with IoFreeMdl
+/// once the USB stack is done with it. None: out of memory.
+///
+/// # Safety
+/// `full` is a valid, locked MDL of at least `len` bytes, and `len` > 0.
+pub unsafe fn partial_mdl(full: wdk_sys::PMDL, len: usize) -> Option<wdk_sys::PMDL> {
+    // SAFETY: per the caller (MmGetMdlVirtualAddress).
+    let va = unsafe { (*full).StartVa.cast::<u8>().add((*full).ByteOffset as usize) };
+    // SAFETY: IoAllocateMdl at <= DISPATCH_LEVEL; no IRP.
+    let partial = unsafe { wdk_sys::ntddk::IoAllocateMdl(va.cast(), len as u32, 0, 0, null_mut()) };
+    if partial.is_null() {
+        return None;
+    }
+    // SAFETY: both MDLs valid; the range lies inside `full`.
+    unsafe { wdk_sys::ntddk::IoBuildPartialMdl(full, partial, va.cast(), len as u32) };
+    Some(partial)
+}
+
+/// Interrupt time in 100 ns units, precise (KeQueryInterruptTimePrecise):
+/// the clock QueryInterruptTimePrecise reads in user mode
+pub fn interrupt_time_precise() -> u64 {
+    let mut qpc: u64 = 0;
+    // SAFETY: any IRQL; qpc is a valid out pointer.
+    unsafe { wdk_sys::ntddk::KeQueryInterruptTimePrecise(&raw mut qpc) }
+}
+
 /// Completes a request
 pub fn complete(request: WDFREQUEST, st: NtStatus, information: usize) {
     // SAFETY: the caller owns the request (dispatched to it, or returned by
