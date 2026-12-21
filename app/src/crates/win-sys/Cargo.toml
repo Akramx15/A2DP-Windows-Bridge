@@ -63,6 +63,9 @@ features = [
     "Win32_System_Memory",
     "Win32_System_IO",
     "Win32_System_LibraryLoader",
+    # driver_port.rs: QueryInterruptTimePrecise, the clock of the driver's
+    # read completion times
+    "Win32_System_WindowsProgramming",
     "Win32_System_ProcessStatus",
     "Win32_Media_Audio",
     "Win32_Media_Audio_Endpoints",

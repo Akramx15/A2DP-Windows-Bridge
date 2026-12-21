@@ -15,9 +15,22 @@
 //!
 //! Errors keep WinUSB's codes (driver_proto::status), so the transport
 //! reads a stall, a cancel or a gone adapter the same on both links.
+//!
+//! Timing, for the lowest delay the driver allows:
+//! - the pipe threads run at the priority of the transport threads they
+//!   serve (`crate::thread_priority`: MMCSS "Pro Audio" in the service).
+//!   An event read the pipe thread picks up late delays Number Of
+//!   Completed Packets, and with it the next media packet.
+//! - with a driver of protocol 1.1 ([`driver_proto::CAP_READ_TIME`]),
+//!   interface 0's reads carry the time the driver completed them, so the
+//!   link measures how late the app picked each one up ([`take_read_timing`],
+//!   the stream health log)
+//! - [`set_direct_submit`] (Developer > Debug, off by default): transfers
+//!   start on the thread that submits them, as nusb does for WinUSB,
+//!   instead of on the pipe thread; one thread switch less per transfer
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
@@ -57,16 +70,108 @@ const CONFIG_FIRST_READ: usize = 1024;
 const PIPE_POLL: Duration = Duration::from_millis(100);
 /// How long a closing pipe waits for its cancelled transfers
 const PIPE_STOP_WAIT: Duration = Duration::from_secs(2);
+/// A read's lateness above this is a clock that does not match (ignored)
+const READ_LATE_MAX_US: u64 = 10_000_000;
+
+/// Transfers start on the submitting thread ([`set_direct_submit`])
+static DIRECT_SUBMIT: AtomicBool = AtomicBool::new(false);
+
+/// Developer > Debug: start each transfer on the thread that submits it
+/// instead of handing it to the pipe thread first. Read when the adapter
+/// opens next.
+pub fn set_direct_submit(on: bool) {
+    if DIRECT_SUBMIT.swap(on, Ordering::AcqRel) != on {
+        tracing::info!(
+            "USB: BlueCaster driver transfers start on the {} thread",
+            if on { "submitting" } else { "pipe" }
+        );
+    }
+}
+
+/// How late reads of one kind were picked up: counters since the last
+/// [`take_read_timing`]
+struct Lateness {
+    reads: AtomicU64,
+    sum_us: AtomicU64,
+    max_us: AtomicU64,
+    /// The pipe thread's part: from the driver's completion to the pipe
+    /// thread seeing it
+    pipe_max_us: AtomicU64,
+}
+
+impl Lateness {
+    const fn new() -> Lateness {
+        Lateness {
+            reads: AtomicU64::new(0),
+            sum_us: AtomicU64::new(0),
+            max_us: AtomicU64::new(0),
+            pipe_max_us: AtomicU64::new(0),
+        }
+    }
+
+    fn take(&self) -> Option<ReadTiming> {
+        let reads = self.reads.swap(0, Ordering::Relaxed);
+        let sum = self.sum_us.swap(0, Ordering::Relaxed);
+        let max = self.max_us.swap(0, Ordering::Relaxed);
+        let pipe_max = self.pipe_max_us.swap(0, Ordering::Relaxed);
+        (reads > 0).then(|| ReadTiming {
+            reads,
+            avg: Duration::from_micros(sum / reads),
+            max: Duration::from_micros(max),
+            pipe_max: Duration::from_micros(pipe_max),
+        })
+    }
+}
+
+/// Interface 0's event reads (Number Of Completed Packets among them) and
+/// ACL / ISO data reads
+static EVENT_READS: Lateness = Lateness::new();
+static ACL_READS: Lateness = Lateness::new();
+
+/// How late the app picked up reads the driver had completed: from the
+/// driver's completion time ([`driver_proto::PIPE_READ_TIME`]) to the
+/// transport's reader taking the data
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadTiming {
+    pub reads: u64,
+    pub avg: Duration,
+    pub max: Duration,
+    /// The longest part of that the link's own pipe thread took
+    pub pipe_max: Duration,
+}
+
+/// Event reads and ACL reads since the last call; None: no timed read (a
+/// driver before protocol 1.1, the WinUSB link, or nothing read)
+pub fn take_read_timing() -> (Option<ReadTiming>, Option<ReadTiming>) {
+    (EVENT_READS.take(), ACL_READS.take())
+}
+
+/// µs from `completed` (the driver's interrupt time) to now; None for a
+/// time that cannot be right
+fn late_us(completed: u64) -> Option<u64> {
+    let now = win_sys::driver_port::interrupt_time_precise();
+    let us = now.checked_sub(completed)? / 10;
+    (completed != 0 && us <= READ_LATE_MAX_US).then_some(us)
+}
 
 /// Adapters on BlueCaster's own driver, through port `P`
 #[derive(Debug, Clone, Default)]
 pub struct DriverLink<P: DriverPort = SystemPort> {
     port: Arc<P>,
+    /// Transfers start on the submitting thread; None: as
+    /// [`set_direct_submit`] says when a device opens
+    direct: Option<bool>,
 }
 
 impl<P: DriverPort> DriverLink<P> {
     pub fn with_port(port: P) -> DriverLink<P> {
-        DriverLink { port: Arc::new(port) }
+        DriverLink { port: Arc::new(port), direct: None }
+    }
+
+    /// Transfers start on the submitting thread (or not), whatever
+    /// [`set_direct_submit`] says
+    pub fn with_direct_submit(self, on: bool) -> DriverLink<P> {
+        DriverLink { direct: Some(on), ..self }
     }
 }
 
@@ -174,7 +279,8 @@ impl<P: DriverPort> UsbLink for DriverLink<P> {
 
     fn open(&self, device: &FoundDevice<String>) -> Result<DriverDevice<P::File>, LinkError> {
         let file = self.port.open(&device.token).map_err(|e| link_error("cannot open the driver's device", e))?;
-        DriverDevice::new(Arc::new(file))
+        let direct = self.direct.unwrap_or_else(|| DIRECT_SUBMIT.load(Ordering::Acquire));
+        DriverDevice::new(Arc::new(file), direct)
     }
 }
 
@@ -184,10 +290,20 @@ pub struct DriverDevice<F: PortFile> {
     info: DeviceInfo,
     /// Each configuration's descriptor by index
     configs: Vec<Arc<Vec<u8>>>,
+    timing: PipeTiming,
+}
+
+/// How this device's pipes start and time their transfers, fixed at open
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct PipeTiming {
+    /// The driver offers [`driver_proto::PIPE_READ_TIME`]
+    read_time: bool,
+    /// [`set_direct_submit`]
+    direct: bool,
 }
 
 impl<F: PortFile> DriverDevice<F> {
-    fn new(file: Arc<F>) -> Result<DriverDevice<F>, LinkError> {
+    fn new(file: Arc<F>, direct: bool) -> Result<DriverDevice<F>, LinkError> {
         let version = call(&*file, ioctl::GET_VERSION, &[], vec![0; VersionInfo::SIZE], QUERY_TIMEOUT)
             .map_err(|e| link_error("the driver did not answer the version request", e))?;
         let version = VersionInfo::decode(&version).ok_or(LinkError::mismatch(driver_proto::Mismatch::NotOurs))?;
@@ -213,7 +329,13 @@ impl<F: PortFile> DriverDevice<F> {
         for index in 0..info.num_configurations.max(1) {
             configs.push(Arc::new(config_descriptor(&*file, index)?));
         }
-        Ok(DriverDevice { file, info, configs })
+        let timing = PipeTiming { read_time: version.capabilities & driver_proto::CAP_READ_TIME != 0, direct };
+        tracing::debug!(
+            "USB: read completion times {}, transfers start on the {} thread",
+            if timing.read_time { "on" } else { "not offered by the driver" },
+            if timing.direct { "submitting" } else { "pipe" }
+        );
+        Ok(DriverDevice { file, info, configs, timing })
     }
 
     fn active(&self) -> Option<&Arc<Vec<u8>>> {
@@ -274,7 +396,13 @@ impl<F: PortFile> LinkDevice for DriverDevice<F> {
         let request = InterfaceRequest { interface: number, ..Default::default() }.to_bytes();
         call(&*self.file, ioctl::CLAIM_INTERFACE, &request, Vec::new(), STATE_TIMEOUT)
             .map_err(|e| link_error(&format!("cannot claim interface {number}"), e))?;
-        let inner = Arc::new(InterfaceInner { file: self.file.clone(), number, alt: AtomicU8::new(0), config });
+        let inner = Arc::new(InterfaceInner {
+            file: self.file.clone(),
+            number,
+            alt: AtomicU8::new(0),
+            config,
+            timing: self.timing,
+        });
         let alt = call(&*self.file, ioctl::GET_ALT_SETTING, &request, vec![0; InterfaceRequest::SIZE], STATE_TIMEOUT)
             .ok()
             .and_then(|b| InterfaceRequest::decode(&b))
@@ -291,6 +419,7 @@ struct InterfaceInner<F: PortFile> {
     number: u8,
     alt: AtomicU8,
     config: Arc<Vec<u8>>,
+    timing: PipeTiming,
 }
 
 impl<F: PortFile> InterfaceInner<F> {
@@ -328,7 +457,7 @@ impl<F: PortFile> DriverInterface<F> {
             a.endpoints().find(|e| e.address() == address).map(|e| (e.transfer_type(), e.max_packet_size()))
         });
         match endpoint {
-            Some((t, max_packet)) if t == kind => Ok(DriverPipe::new(self.0.clone(), address, max_packet)),
+            Some((t, max_packet)) if t == kind => Ok(DriverPipe::new(self.0.clone(), address, max_packet, kind)),
             _ => Err(LinkError::new(
                 OpenRefusal::Other,
                 Some(win32::INVALID_PARAMETER),
@@ -526,25 +655,77 @@ enum InFlight<I> {
     },
 }
 
-#[derive(Default)]
-struct PipeQueue {
+/// How a pipe's transfers go to the driver: fixed when it is made
+#[derive(Debug, Clone, Copy)]
+struct PipeSetup {
+    address: u8,
+    /// Reads carry their completion time ([`driver_proto::PIPE_READ_TIME`])
+    timed: bool,
+}
+
+impl PipeSetup {
+    fn is_in(self) -> bool {
+        self.address & 0x80 != 0
+    }
+
+    /// Starts one transfer of `buffer` (a read: its requested length)
+    fn start<F: PortFile>(self, file: &F, buffer: Buffer) -> InFlight<F::Io> {
+        let requested = buffer.requested_len();
+        let mut data = buffer.into_vec();
+        let (code, flags) = if self.is_in() {
+            data.clear();
+            // The driver writes the completion time after the data
+            let time = if self.timed { driver_proto::READ_TIME_LEN } else { 0 };
+            data.resize(requested + time, 0);
+            (ioctl::READ_PIPE, if self.timed { driver_proto::PIPE_READ_TIME } else { 0 })
+        } else {
+            (ioctl::WRITE_PIPE, 0)
+        };
+        let request = PipeRequest { pipe: self.address, flags, ..Default::default() }.to_bytes();
+        match file.start(code, &request, data) {
+            Ok(io) => InFlight::Started { io, requested },
+            Err(code) => InFlight::Refused { requested, code },
+        }
+    }
+}
+
+/// A completion and, for a timed read, the driver's completion time
+type Done = (Completion, Option<u64>);
+
+struct PipeQueue<I> {
     /// Submitted, not yet started
     start: VecDeque<Buffer>,
-    done: VecDeque<Completion>,
+    /// Started by the submitting thread ([`PipeTiming::direct`]), not yet
+    /// taken by the pipe thread
+    started: VecDeque<InFlight<I>>,
+    done: VecDeque<Done>,
     waker: Option<Waker>,
     cancel: bool,
     stop: bool,
 }
 
-struct PipeShared {
-    queue: Mutex<PipeQueue>,
+impl<I> Default for PipeQueue<I> {
+    fn default() -> Self {
+        PipeQueue {
+            start: VecDeque::new(),
+            started: VecDeque::new(),
+            done: VecDeque::new(),
+            waker: None,
+            cancel: false,
+            stop: false,
+        }
+    }
+}
+
+struct PipeShared<I> {
+    queue: Mutex<PipeQueue<I>>,
     completed: Condvar,
     /// Wakes the pipe thread: something submitted, cancel or stop
     kick: Event,
 }
 
-impl PipeShared {
-    fn lock(&self) -> MutexGuard<'_, PipeQueue> {
+impl<I> PipeShared<I> {
+    fn lock(&self) -> MutexGuard<'_, PipeQueue<I>> {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -552,16 +733,25 @@ impl PipeShared {
 /// A bulk or interrupt pipe on the driver
 pub struct DriverPipe<F: PortFile> {
     interface: Arc<InterfaceInner<F>>,
-    address: u8,
+    setup: PipeSetup,
     max_packet: usize,
     /// Submitted and not yet returned by a completion
     pending: usize,
-    shared: Arc<PipeShared>,
+    /// Where its timed reads are counted
+    lateness: Option<&'static Lateness>,
+    shared: Arc<PipeShared<F::Io>>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl<F: PortFile> DriverPipe<F> {
-    fn new(interface: Arc<InterfaceInner<F>>, address: u8, max_packet: usize) -> DriverPipe<F> {
+    fn new(interface: Arc<InterfaceInner<F>>, address: u8, max_packet: usize, kind: TransferType) -> DriverPipe<F> {
+        // Interface 0's reads: HCI events and ACL / ISO data
+        let lateness = match (interface.number, address & 0x80 != 0, kind) {
+            (0, true, TransferType::Interrupt) => Some(&EVENT_READS),
+            (0, true, TransferType::Bulk) => Some(&ACL_READS),
+            _ => None,
+        };
+        let setup = PipeSetup { address, timed: lateness.is_some() && interface.timing.read_time };
         let shared = Arc::new(PipeShared {
             queue: Mutex::new(PipeQueue::default()),
             completed: Condvar::new(),
@@ -571,11 +761,27 @@ impl<F: PortFile> DriverPipe<F> {
             let (file, shared) = (interface.file.clone(), shared.clone());
             std::thread::Builder::new()
                 .name(format!("usb-drv-0x{address:02x}"))
-                .spawn(move || pipe_loop(&*file, address, &shared))
+                .spawn(move || {
+                    // It hands the transport its completions: as urgent as
+                    // the thread waiting for them
+                    let _priority = crate::thread_priority("USB driver pipe");
+                    pipe_loop(&*file, setup, lateness, &shared)
+                })
                 .map_err(|e| tracing::error!("USB: no thread for pipe 0x{address:02x}: {e}"))
                 .ok()
         };
-        DriverPipe { interface, address, max_packet, pending: 0, shared, thread }
+        DriverPipe { interface, setup, max_packet, pending: 0, lateness, shared, thread }
+    }
+
+    /// A completion taken from the queue: counts a timed read's lateness
+    fn take(&mut self, (c, time): Done) -> Completion {
+        self.pending -= 1;
+        if let (Some(lateness), Some(us)) = (self.lateness, time.and_then(late_us)) {
+            lateness.reads.fetch_add(1, Ordering::Relaxed);
+            lateness.sum_us.fetch_add(us, Ordering::Relaxed);
+            lateness.max_us.fetch_max(us, Ordering::Relaxed);
+        }
+        c
     }
 }
 
@@ -593,9 +799,16 @@ impl<F: PortFile> Drop for DriverPipe<F> {
     }
 }
 
-/// A completed request as the transport's completion
-fn completion<I: PortIo>(io: &mut I, result: Result<u32, Win32Error>, is_in: bool, requested: usize) -> Completion {
+/// A completed request as the transport's completion, and a timed read's
+/// completion time
+fn completion<I: PortIo>(io: &mut I, result: Result<u32, Win32Error>, setup: PipeSetup, requested: usize) -> Done {
     let mut data = io.take_buffer();
+    let is_in = setup.is_in();
+    let time = (setup.timed && result.is_ok()).then(|| driver_proto::read_time(&data)).flatten();
+    if setup.timed && is_in {
+        // The bytes after the data are the time
+        data.truncate(requested);
+    }
     let n = result.map_or(0, |n| (n as usize).min(data.len()));
     if is_in {
         data.truncate(n);
@@ -604,33 +817,25 @@ fn completion<I: PortIo>(io: &mut I, result: Result<u32, Win32Error>, is_in: boo
     if is_in && buffer.capacity() >= requested {
         buffer.set_requested_len(requested);
     }
-    Completion { buffer, actual_len: n, status: result.map(|_| ()).map_err(transfer_error) }
+    (Completion { buffer, actual_len: n, status: result.map(|_| ()).map_err(transfer_error) }, time)
 }
 
 /// The pipe thread: starts what was submitted, in order, and hands back
 /// completions in the same order
-fn pipe_loop<F: PortFile>(file: &F, address: u8, shared: &PipeShared) {
-    let is_in = address & 0x80 != 0;
-    let code = if is_in { ioctl::READ_PIPE } else { ioctl::WRITE_PIPE };
+fn pipe_loop<F: PortFile>(file: &F, setup: PipeSetup, lateness: Option<&'static Lateness>, shared: &PipeShared<F::Io>) {
+    let address = setup.address;
     let request = pipe_request(address);
     let mut in_flight: VecDeque<InFlight<F::Io>> = VecDeque::new();
     let mut stopping: Option<Instant> = None;
     loop {
-        let (start, cancel, stop) = {
+        let (started, start, cancel, stop) = {
             let mut q = shared.lock();
-            (std::mem::take(&mut q.start), std::mem::take(&mut q.cancel), q.stop)
+            (std::mem::take(&mut q.started), std::mem::take(&mut q.start), std::mem::take(&mut q.cancel), q.stop)
         };
+        // A pipe uses one of the two queues: their order is the submit order
+        in_flight.extend(started);
         for buffer in start {
-            let requested = buffer.requested_len();
-            let mut data = buffer.into_vec();
-            if is_in {
-                data.clear();
-                data.resize(requested, 0);
-            }
-            match file.start(code, &request, data) {
-                Ok(io) => in_flight.push_back(InFlight::Started { io, requested }),
-                Err(code) => in_flight.push_back(InFlight::Refused { requested, code }),
-            }
+            in_flight.push_back(setup.start(file, buffer));
         }
         if cancel {
             // ABORT_PIPE ends what the driver has queued, CancelIoEx the rest
@@ -653,14 +858,20 @@ fn pipe_loop<F: PortFile>(file: &F, address: u8, shared: &PipeShared) {
                 None => break,
                 Some(InFlight::Refused { requested, code }) => {
                     let (requested, code) = (*requested, *code);
-                    Completion { buffer: Buffer::new(requested), actual_len: 0, status: Err(transfer_error(code)) }
+                    (
+                        Completion { buffer: Buffer::new(requested), actual_len: 0, status: Err(transfer_error(code)) },
+                        None,
+                    )
                 }
                 Some(InFlight::Started { io, requested }) => {
                     let Some(result) = io.poll() else { break };
                     let requested = *requested;
-                    completion(io, result, is_in, requested)
+                    completion(io, result, setup, requested)
                 }
             };
+            if let (Some(lateness), Some(us)) = (lateness, c.1.and_then(late_us)) {
+                lateness.pipe_max_us.fetch_max(us, Ordering::Relaxed);
+            }
             in_flight.pop_front();
             returned.push(c);
         }
@@ -698,7 +909,7 @@ fn pipe_loop<F: PortFile>(file: &F, address: u8, shared: &PipeShared) {
 
 impl<F: PortFile> LinkPipe for DriverPipe<F> {
     fn address(&self) -> u8 {
-        self.address
+        self.setup.address
     }
 
     fn max_packet_size(&self) -> usize {
@@ -711,7 +922,14 @@ impl<F: PortFile> LinkPipe for DriverPipe<F> {
 
     fn submit(&mut self, buffer: Buffer) {
         self.pending += 1;
-        self.shared.lock().start.push_back(buffer);
+        if self.interface.timing.direct {
+            // Started here; the pipe thread only collects it. Pushed in
+            // submit order (submit takes &mut self), so completions keep it.
+            let started = self.setup.start(&*self.interface.file, buffer);
+            self.shared.lock().started.push_back(started);
+        } else {
+            self.shared.lock().start.push_back(buffer);
+        }
         self.shared.kick.set();
     }
 
@@ -729,8 +947,7 @@ impl<F: PortFile> LinkPipe for DriverPipe<F> {
         loop {
             if let Some(c) = q.done.pop_front() {
                 drop(q);
-                self.pending -= 1;
-                return Some(c);
+                return Some(self.take(c));
             }
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -745,8 +962,7 @@ impl<F: PortFile> LinkPipe for DriverPipe<F> {
         match q.done.pop_front() {
             Some(c) => {
                 drop(q);
-                self.pending -= 1;
-                Poll::Ready(c)
+                Poll::Ready(self.take(c))
             }
             None => {
                 q.waker = Some(cx.waker().clone());
@@ -756,9 +972,9 @@ impl<F: PortFile> LinkPipe for DriverPipe<F> {
     }
 
     fn clear_halt(&mut self) -> Result<(), LinkError> {
-        call(&*self.interface.file, ioctl::RESET_PIPE, &pipe_request(self.address), Vec::new(), STATE_TIMEOUT)
+        call(&*self.interface.file, ioctl::RESET_PIPE, &pipe_request(self.setup.address), Vec::new(), STATE_TIMEOUT)
             .map(|_| ())
-            .map_err(|e| link_error(&format!("cannot clear pipe 0x{:02x}", self.address), e))
+            .map_err(|e| link_error(&format!("cannot clear pipe 0x{:02x}", self.setup.address), e))
     }
 }
 
