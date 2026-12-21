@@ -2277,12 +2277,24 @@ fn source_mix(source: &SourceRequest) -> Option<audio_capture::MixFormat> {
 }
 
 /// Clears what the TWS mixer shows of a classic stream's capture when the
-/// stream ends ([`start_pipeline`] sets it)
-struct TwsLive;
+/// stream ends ([`start_pipeline`] sets it). Classic surround's part is
+/// taken as the stream starts: what it clears is what that start set.
+struct TwsLive {
+    classic: bool,
+}
+
+impl TwsLive {
+    fn new() -> TwsLive {
+        TwsLive { classic: crate::matrix_mix::classic_part() != pipeline::mix::StereoPart::Front }
+    }
+}
 
 impl Drop for TwsLive {
     fn drop(&mut self) {
         crate::matrix_mix::set_live(crate::matrix_mix::Target::Tws, None);
+        if self.classic {
+            crate::matrix_mix::set_live(crate::matrix_mix::Target::Auracast, None);
+        }
     }
 }
 
@@ -2420,17 +2432,20 @@ fn start_pipeline_from(
         tracing::info!("encode at send time: audio waits unencoded while the send queue is backed up (developer mode)");
     }
     // The TWS matrix mixer (developer mode, Features > TWS), when turned on: with two
-    // outputs, for the source's channels as their count has them
-    let mix = crate::matrix_mix::tws_for_stream(&crate::paths::config_dir());
+    // outputs, for the source's channels as their count has them. Classic
+    // surround: the Auracast mixer's fronts or rear (4.0).
+    let mix = crate::matrix_mix::a2dp_mix(&crate::paths::config_dir());
+    let classic = mix.as_ref().is_some_and(|(_, t)| *t == crate::matrix_mix::Target::Auracast);
     crate::matrix_mix::set_live(
-        crate::matrix_mix::Target::Tws,
+        mix.as_ref().map_or(crate::matrix_mix::Target::Tws, |(_, t)| *t),
         mix.as_ref().map(|_| crate::matrix_mix::Live {
             channels: usize::from(format.channels),
             mask,
-            rear: false,
+            rear: classic,
             sub: ipc::AuracastSub::None,
         }),
     );
+    let mix = mix.map(|(h, _)| h);
     Pipeline::start_from(
         PipelineConfig {
             encoder,
@@ -3437,7 +3452,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // The TWS mixer in developer mode only; what it shows of the capture
     // goes when the stream does
     crate::matrix_mix::set_tws_in_force(inner.tws_mixer());
-    let _tws_live = TwsLive;
+    let _tws_live = TwsLive::new();
     let (pipeline, input) = start_pipeline(encoder, format, mask, channels, mtu, sink, &host);
     let input = SharedInput(Arc::new(Mutex::new(input)));
     let Some(mut active) = start_source(opened, &source, preferred, &input) else {

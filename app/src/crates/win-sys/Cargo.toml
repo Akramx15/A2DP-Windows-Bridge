@@ -49,6 +49,8 @@ features = [
     "Win32_System_StationsAndDesktops",
     "Win32_System_Pipes",
     "Win32_System_Power",
+    # perf.rs: a clock every process shares (classic surround's clicks)
+    "Win32_System_Performance",
     "Win32_System_RemoteDesktop",
     "Win32_System_Registry",
     "Win32_System_SystemInformation",

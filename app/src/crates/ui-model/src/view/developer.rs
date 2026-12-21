@@ -150,7 +150,7 @@ pub fn tool_switches() -> Vec<FeatureSwitch> {
         ),
         switch(
             "dev-feature-auracast",
-            "ui.dev.auracast",
+            "ui.dev.speakers_tool",
             Some("ui.dev.auracast_intro"),
             |s| s.dev_features.auracast,
             |s, v| s.dev_features.auracast = v,

@@ -714,7 +714,7 @@ impl Developer {
         let shown = self.shown_tool(cx);
         let label = |tool: Tool| match tool {
             Tool::Hid => t("ui.dev.peripherals_tab"),
-            Tool::Auracast => t("ui.dev.auracast"),
+            Tool::Auracast => t("ui.dev.speakers_tool"),
             Tool::Tws => t("ui.dev.tws"),
             Tool::Receiver => t("receiver.title"),
             Tool::Chip => t("ui.dev.chip"),
