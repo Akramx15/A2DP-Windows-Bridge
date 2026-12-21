@@ -2,10 +2,10 @@ use std::{
     collections::{btree_map::Entry, BTreeMap, VecDeque},
     ffi::c_void,
     io,
-    mem::{self, size_of_val, transmute},
+    mem::{self, size_of, size_of_val, transmute},
     os::windows::io::{AsRawHandle, OwnedHandle, RawHandle},
     ptr::{self, null_mut},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     task::{Context, Poll},
     time::Duration,
 };
@@ -25,8 +25,10 @@ use windows_sys::Win32::{
     },
     System::{
         Threading::{
-            CancelThreadpoolIo, CloseThreadpoolIo, CreateThreadpoolIo, StartThreadpoolIo,
-            PTP_CALLBACK_INSTANCE, PTP_IO, PTP_TIMER,
+            CancelThreadpoolIo, CloseThreadpoolIo, CreateThreadpool, CreateThreadpoolIo,
+            SetThreadpoolThreadMaximum, SetThreadpoolThreadMinimum, StartThreadpoolIo,
+            PTP_CALLBACK_INSTANCE, PTP_IO, PTP_TIMER, TP_CALLBACK_ENVIRON_V3,
+            TP_CALLBACK_PRIORITY_NORMAL,
         },
         IO::{CancelIoEx, OVERLAPPED},
     },
@@ -281,12 +283,13 @@ impl WinusbFileHandle {
         let handle = create_file(path)
             .map_err(|e| Error::new_os(ErrorKind::Other, "failed to open device", e).log_debug())?;
 
+        let environment = private_pool_environment();
         let threadpool_io = unsafe {
             CreateThreadpoolIo(
                 raw_handle(&handle),
                 Some(io_callback),
                 null_mut(),
-                null_mut(),
+                environment.map_or(ptr::null(), |e| &e.0 as *const TP_CALLBACK_ENVIRON_V3),
             )
         };
 
@@ -412,6 +415,41 @@ impl Drop for WinusbFileHandle {
     }
 }
 
+/// The callback environment of crate::io_pool's private pool (prototype)
+struct PoolEnvironment(TP_CALLBACK_ENVIRON_V3);
+
+// SAFETY: written once, then only read (by CreateThreadpoolIo)
+unsafe impl Send for PoolEnvironment {}
+unsafe impl Sync for PoolEnvironment {}
+
+/// The private pool's environment, made on first use; None: the default pool
+fn private_pool_environment() -> Option<&'static PoolEnvironment> {
+    static ENVIRONMENT: OnceLock<Option<PoolEnvironment>> = OnceLock::new();
+    let config = crate::io_pool::config()?;
+    ENVIRONMENT
+        .get_or_init(|| {
+            // SAFETY: no reserved argument; the pool lives for the process
+            let pool = unsafe { CreateThreadpool(ptr::null()) };
+            if pool == 0 {
+                warn!("CreateThreadpool failed: completions stay on the default pool");
+                return None;
+            }
+            unsafe {
+                SetThreadpoolThreadMaximum(pool, config.threads);
+                SetThreadpoolThreadMinimum(pool, config.threads);
+            }
+            // InitializeThreadpoolEnvironment + SetThreadpoolCallbackPool
+            Some(PoolEnvironment(TP_CALLBACK_ENVIRON_V3 {
+                Version: 3,
+                Pool: pool,
+                CallbackPriority: TP_CALLBACK_PRIORITY_NORMAL,
+                Size: size_of::<TP_CALLBACK_ENVIRON_V3>() as u32,
+                ..Default::default()
+            }))
+        })
+        .as_ref()
+}
+
 unsafe extern "system" fn io_callback(
     _instance: PTP_CALLBACK_INSTANCE,
     _context: *mut c_void,
@@ -420,6 +458,15 @@ unsafe extern "system" fn io_callback(
     bytes_transferred: usize,
     _io: PTP_IO,
 ) {
+    thread_local! {
+        static STARTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    if !STARTED.get() {
+        STARTED.set(true);
+        if let Some(config) = crate::io_pool::config() {
+            (config.on_thread)();
+        }
+    }
     let t = overlapped as *mut TransferData;
     {
         // SAFETY: OS is done with the transfer, but we may be sharing access with `timer callback`

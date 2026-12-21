@@ -5,12 +5,14 @@
 //! the adapter on WinUSB and nothing else holding it.
 //!
 //! ```text
-//! winusb_link_timing [commands] [priority | normal]
+//! winusb_link_timing [commands] [priority | normal | pool]
 //! ```
 //!
 //! `priority` (the default): the transport threads take MMCSS "Pro Audio",
 //! as in the service; `normal`: they keep normal priority. nusb's
-//! completions arrive on Windows' thread pool, which this does not change.
+//! completions arrive on the process's default thread pool. `pool`
+//! (prototype): as `priority`, and nusb's completions run on a private
+//! pool of 2 threads at MMCSS "Pro Audio" (nusb::io_pool).
 //!
 //! Prints, numbers only:
 //! - the round trip of each command (send to its Command Complete reaching
@@ -67,6 +69,13 @@ fn pro_audio(_thread: &'static str) -> Box<dyn std::any::Any> {
     Box::new(win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::ProAudio).ok())
 }
 
+/// A thread of nusb's private pool: Pro Audio for as long as it lives
+fn pro_audio_pool_thread() {
+    if let Ok(guard) = win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::ProAudio) {
+        std::mem::forget(guard);
+    }
+}
+
 /// "n, avg, p50, p99, max" of `samples` in ms
 fn spread(samples: &mut [Duration]) -> String {
     if samples.is_empty() {
@@ -89,7 +98,11 @@ fn spread(samples: &mut [Duration]) -> String {
 fn main() {
     let mut args = std::env::args().skip(1);
     let commands: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(500);
-    let priority = args.next().is_none_or(|m| m != "normal");
+    let mode = args.next().unwrap_or_else(|| "priority".into());
+    let priority = mode != "normal";
+    if mode == "pool" {
+        nusb::io_pool::use_private(2, pro_audio_pool_thread);
+    }
     let _main = priority.then(|| {
         hci_transport::set_thread_priority_hook(pro_audio);
         pro_audio("main")
@@ -101,7 +114,11 @@ fn main() {
         println!("FAIL  open: {e}");
         std::process::exit(1);
     }
-    println!("WinUSB, transport threads at {} priority", if priority { "Pro Audio" } else { "normal" });
+    println!(
+        "WinUSB, transport threads at {} priority, completions on the {} pool",
+        if priority { "Pro Audio" } else { "normal" },
+        if mode == "pool" { "private Pro Audio" } else { "default" }
+    );
     nusb::timing::start();
     let started = Instant::now();
     let mut round_trips = Vec::with_capacity(commands as usize);
