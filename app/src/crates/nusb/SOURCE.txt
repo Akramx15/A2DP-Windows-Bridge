@@ -21,11 +21,20 @@ Changed:
   (nusb::timing::start / stop). Off by default; while off, one relaxed
   atomic load per completion. Used by hci-transport's winusb_link_timing
   example.
-- src/io_pool.rs (new), src/lib.rs, src/platform/windows_winusb/device.rs
-  (prototype): nusb::io_pool::use_private puts the completions of devices
-  opened afterwards on a private thread pool whose threads run a given
-  function first (the example raises them to MMCSS). Unused unless called;
-  the product does not call it.
+- src/io_pool.rs and src/platform/windows_winusb/private_pool.rs (new),
+  src/lib.rs, windows_winusb/mod.rs, and one argument of CreateThreadpoolIo
+  in windows_winusb/device.rs: nusb::io_pool::set puts the completions of
+  devices opened afterwards on a private thread pool of a fixed size,
+  whose threads each run a given function first (BlueCaster's core raises
+  them to MMCSS "Pro Audio", see hci-transport's
+  usb_link::winusb::set_completion_pool). The pool is made once and lives
+  as long as the process. If it cannot be made, or a thread's function
+  fails, devices use the default pool (io_pool::last_open says Fallback).
+  Without a call to set, nusb uses the default pool as upstream does.
+  Why: on the default pool, under CPU load (driver test VM, 8 busy
+  processes, 3 x 5000 HCI commands), the command round trip was avg 5.4
+  ms, p99 7.9 ms; on the private pool avg 3.0 ms, p99 4.5 ms (idle: 2.8
+  ms both).
 - src/device.rs: a Windows-only accessor Interface::winusb_handle(), the
   WINUSB_INTERFACE_HANDLE of the claimed interface. hci-transport uses it for
   the isochronous SCO pipes of a Bluetooth adapter's interface 1

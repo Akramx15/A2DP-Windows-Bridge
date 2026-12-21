@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "代碼",
   "ui.dev.hid_enable_confirm": "開啟",
   "ui.dev.own_driver": "為介面卡使用 BlueCaster 驅動程式（實驗性）",
+  "ui.dev.usb_priority_completions": "在音訊優先順序執行緒上接收 USB 完成通知",
+  "ui.dev.usb_priority_completions_hint": "電腦忙碌時也能維持低延遲。僅限 WinUSB 介面卡。下次啟動介面卡時生效。",
   "ui.dev.own_driver_title": "要開啟 BlueCaster 驅動程式嗎？",
   "ui.dev.own_driver_lead": "BlueCaster 驅動程式在 Windows 內部執行。驅動程式一旦發生錯誤，影響的可能是整部電腦，而不只是 BlueCaster。",
   "ui.dev.own_driver_risk_untested": "BlueCaster 驅動程式是實驗性功能，尚未在您的電腦或介面卡上測試過。",

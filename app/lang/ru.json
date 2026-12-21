@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "Код",
   "ui.dev.hid_enable_confirm": "Включить",
   "ui.dev.own_driver": "Драйвер BlueCaster для адаптеров (экспериментально)",
+  "ui.dev.usb_priority_completions": "Получать завершения USB в потоках с аудиоприоритетом",
+  "ui.dev.usb_priority_completions_hint": "Снижает задержку при высокой загрузке ПК. Только адаптеры WinUSB. Вступает в силу при следующем запуске адаптера.",
   "ui.dev.own_driver_title": "Включить драйвер BlueCaster?",
   "ui.dev.own_driver_lead": "Драйвер BlueCaster работает внутри самой Windows. Ошибка в нём может затронуть весь компьютер, а не только BlueCaster.",
   "ui.dev.own_driver_risk_untested": "Драйвер BlueCaster экспериментальный. Он не проверялся с вашим компьютером и вашим адаптером.",

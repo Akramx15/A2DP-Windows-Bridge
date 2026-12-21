@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "コード",
   "ui.dev.hid_enable_confirm": "オンにする",
   "ui.dev.own_driver": "アダプターに BlueCaster ドライバーを使う（実験的）",
+  "ui.dev.usb_priority_completions": "USB の完了通知をオーディオ優先度のスレッドで受け取る",
+  "ui.dev.usb_priority_completions_hint": "PC の負荷が高いときも遅延を低く抑えます。WinUSB のアダプターのみ。次にアダプターを起動したときから反映されます。",
   "ui.dev.own_driver_title": "BlueCaster ドライバーをオンにしますか？",
   "ui.dev.own_driver_lead": "BlueCaster ドライバーは Windows の内部で動作します。不具合があると、BlueCaster だけでなく PC 全体に影響することがあります。",
   "ui.dev.own_driver_risk_untested": "BlueCaster ドライバーは実験的な機能です。お使いの PC やアダプターでの動作は確認されていません。",

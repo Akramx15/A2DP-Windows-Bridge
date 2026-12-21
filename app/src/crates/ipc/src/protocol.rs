@@ -2325,6 +2325,11 @@ pub struct DevDebug {
     /// LE Audio on the MediaTek adapter's bulk pipe, not its interrupt
     /// interface
     pub mtk_iso_bulk: bool,
+    /// WinUSB adapters: completions on Windows' default thread pool, not on
+    /// the private pool of audio-priority threads (on by default). Read when
+    /// the adapter opens next
+    #[serde(default)]
+    pub usb_priority_completions_off: bool,
     /// Outgoing ISO packets zero-padded to this length; 0: the default
     pub mtk_iso_pad: u16,
     /// One HCI command after init, in hex ("FD98 08 01"); empty: none
