@@ -596,7 +596,7 @@
   "ui.dev.hid_code_input": "Код",
   "ui.dev.hid_enable_confirm": "Увімкнути",
   "ui.dev.own_driver": "Драйвер BlueCaster для адаптерів (експериментально)",
-  "ui.dev.driver_direct_submit": "Надсилати USB-передачі без зміни потоку",
+  "ui.dev.driver_direct_submit": "Запускати USB-передачі без перемикання потоків",
   "ui.dev.driver_direct_submit_hint": "Може трохи зменшити затримку. З навушниками ще не перевірено.",
   "ui.dev.own_driver_title": "Увімкнути драйвер BlueCaster?",
   "ui.dev.own_driver_lead": "Драйвер BlueCaster працює всередині самої Windows. Помилка в ньому може вплинути на весь ПК, а не лише на BlueCaster.",

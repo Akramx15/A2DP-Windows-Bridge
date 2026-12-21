@@ -596,7 +596,7 @@
   "ui.dev.hid_code_input": "代碼",
   "ui.dev.hid_enable_confirm": "開啟",
   "ui.dev.own_driver": "為介面卡使用 BlueCaster 驅動程式（實驗性）",
-  "ui.dev.driver_direct_submit": "不切換執行緒傳送 USB 傳輸",
+  "ui.dev.driver_direct_submit": "啟動 USB 傳輸時不切換執行緒",
   "ui.dev.driver_direct_submit_hint": "可能會稍微降低延遲。尚未在耳機上測試。",
   "ui.dev.own_driver_title": "要開啟 BlueCaster 驅動程式嗎？",
   "ui.dev.own_driver_lead": "BlueCaster 驅動程式在 Windows 內部執行。驅動程式一旦發生錯誤，影響的可能是整部電腦，而不只是 BlueCaster。",

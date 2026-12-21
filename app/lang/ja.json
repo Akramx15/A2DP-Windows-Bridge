@@ -596,7 +596,7 @@
   "ui.dev.hid_code_input": "コード",
   "ui.dev.hid_enable_confirm": "オンにする",
   "ui.dev.own_driver": "アダプターに BlueCaster ドライバーを使う（実験的）",
-  "ui.dev.driver_direct_submit": "スレッドを切り替えずに USB 転送を送る",
+  "ui.dev.driver_direct_submit": "スレッドを切り替えずに USB 転送を開始する",
   "ui.dev.driver_direct_submit_hint": "遅延がわずかに減る場合があります。ヘッドホンではまだテストしていません。",
   "ui.dev.own_driver_title": "BlueCaster ドライバーをオンにしますか？",
   "ui.dev.own_driver_lead": "BlueCaster ドライバーは Windows の内部で動作します。不具合があると、BlueCaster だけでなく PC 全体に影響することがあります。",

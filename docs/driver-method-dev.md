@@ -202,33 +202,34 @@ behaves like 1.0 for an app that never sets `PIPE_READ_TIME`.
 
 ## Timing
 
-What the driver method does for delay, beyond what WinUSB does:
+What the driver method adds over WinUSB to keep delay low:
 
 - **Pipe threads at audio priority.** The driver link runs one thread per
-  bulk or interrupt pipe (`usb-drv-0xNN`). It starts the transfers and
-  hands their completions to the transport. These threads use the same
-  priority hook as the transport's own threads (MMCSS "Pro Audio" in the
-  service). An event read that waits behind other work delays Number Of
-  Completed Packets, and with it the next media packet.
+  bulk or interrupt pipe (`usb-drv-0xNN`). Each pipe thread starts the
+  pipe's transfers and passes their completions to the transport. These
+  threads use the same priority hook as the transport's own threads (MMCSS
+  "Pro Audio" in the service). An event read that waits behind other work
+  delays Number Of Completed Packets, and with it the next media packet.
 - **Read completion times** (protocol 1.1). Interface 0's reads carry the
   time the driver completed them (`PIPE_READ_TIME`). The link measures how
   late the event and ACL readers picked each one up. The stream health
   line in the log shows the result as "driver: event reads picked up <= x
-  ms (avg, pipe thread, reads), ACL reads <= y ms". The line has numbers
-  only. WinUSB and 1.0 drivers show nothing there.
-- **Transfers without a thread switch.** **Developer > Adapters > Send USB
+  ms (avg, pipe thread, reads), ACL reads <= y ms". The line contains
+  only numbers. WinUSB and 1.0 drivers show nothing there.
+- **Transfers without a thread switch.** **Developer > Adapters > Start USB
   transfers without a thread switch** (`DevDebug::driver_direct_submit`,
   off by default) starts each transfer on the thread that submits it, as
-  nusb does on WinUSB. Without the switch, the pipe thread starts it, one
-  thread switch later. The switch is read when the adapter opens next.
+  nusb does on WinUSB. With the switch off, the pipe thread starts the
+  transfer one thread switch later. The switch takes effect the next time
+  the adapter opens.
 
 The scenarios in `usb_link/scenarios.rs` run the driver link three ways:
-as it is, with transfers started on the submitting thread, and on a 1.0
+by default, with transfers started on the submitting thread, and on a 1.0
 driver.
 
 Measured on 2026-12-22 in the test VM with Driver Verifier on (full-speed
 adapter, 4 virtual CPUs). The `driver_link_timing` example of
-hci-transport sends HCI commands one after the other and reads each
+hci-transport sends HCI commands one after another and reads each
 Command Complete, with 8 busy processes at normal priority:
 
 | Pipe threads | Event read picked up after the driver completed it | Command round trip |
@@ -239,10 +240,10 @@ Command Complete, with 8 busy processes at normal priority:
 | Everything at normal priority | avg 21 ms, max 98 to 166 ms | avg 79 ms |
 
 Without load, both ways of starting transfers picked reads up after 0.13
-to 0.15 ms on average and 0.9 ms at most. Starting transfers on the submitting thread did not help:
-the event reader then also issues the next read, so a slow
-`DeviceIoControl` delays the pickup of the completion after it. That is
-why the switch stays off by default.
+to 0.15 ms on average and 0.9 ms at most. Starting transfers on the
+submitting thread did not help. The event reader then also issues the
+next read, so a slow `DeviceIoControl` call delays picking up the
+completion that follows. That is why the switch stays off by default.
 
 ## What is verified
 

@@ -596,7 +596,7 @@
   "ui.dev.hid_code_input": "Код",
   "ui.dev.hid_enable_confirm": "Включить",
   "ui.dev.own_driver": "Драйвер BlueCaster для адаптеров (экспериментально)",
-  "ui.dev.driver_direct_submit": "Отправлять USB-передачи без смены потока",
+  "ui.dev.driver_direct_submit": "Запускать USB-передачи без переключения потоков",
   "ui.dev.driver_direct_submit_hint": "Может немного уменьшить задержку. С наушниками ещё не проверено.",
   "ui.dev.own_driver_title": "Включить драйвер BlueCaster?",
   "ui.dev.own_driver_lead": "Драйвер BlueCaster работает внутри самой Windows. Ошибка в нём может затронуть весь компьютер, а не только BlueCaster.",

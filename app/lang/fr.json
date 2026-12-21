@@ -596,7 +596,7 @@
   "ui.dev.hid_code_input": "Code",
   "ui.dev.hid_enable_confirm": "Activer",
   "ui.dev.own_driver": "Pilote BlueCaster pour les adaptateurs (expérimental)",
-  "ui.dev.driver_direct_submit": "Envoyer les transferts USB sans changer de thread",
+  "ui.dev.driver_direct_submit": "Démarrer les transferts USB sans changer de thread",
   "ui.dev.driver_direct_submit_hint": "Peut réduire légèrement la latence. Pas encore testé avec un casque.",
   "ui.dev.own_driver_title": "Activer le pilote BlueCaster ?",
   "ui.dev.own_driver_lead": "Le pilote BlueCaster s'exécute au cœur de Windows. Une erreur dans ce pilote peut affecter tout le PC, pas seulement BlueCaster.",
