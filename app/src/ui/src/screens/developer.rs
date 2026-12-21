@@ -1541,7 +1541,18 @@ fn adapter_sections() -> Vec<Section> {
             "bluetooth",
             Place::Adapter,
             "ui.dev.group_bluetooth",
-            adapter_switches().into_iter().map(|f| Row::Switch(f, enabled)).collect(),
+            adapter_switches()
+                .into_iter()
+                .map(|f| Row::Switch(f, enabled))
+                // On unless turned off: saved as usb_priority_completions_off
+                .chain([switch(
+                    "dev-usb-priority-completions",
+                    "ui.dev.usb_priority_completions",
+                    Some("ui.dev.usb_priority_completions_hint"),
+                    |s| !s.dev_debug.usb_priority_completions_off,
+                    |s, v| s.dev_debug.usb_priority_completions_off = !v,
+                )])
+                .collect(),
         ),
         Section::keyed(
             "mtk",

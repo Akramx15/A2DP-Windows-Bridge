@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "Code",
   "ui.dev.hid_enable_confirm": "Activer",
   "ui.dev.own_driver": "Pilote BlueCaster pour les adaptateurs (expérimental)",
+  "ui.dev.usb_priority_completions": "Recevoir les fins de transfert USB sur des threads à priorité audio",
+  "ui.dev.usb_priority_completions_hint": "Limite la latence quand le PC est très sollicité. WinUSB uniquement. S'applique au prochain démarrage de l'adaptateur.",
   "ui.dev.own_driver_title": "Activer le pilote BlueCaster ?",
   "ui.dev.own_driver_lead": "Le pilote BlueCaster s'exécute au cœur de Windows. Une erreur dans ce pilote peut affecter tout le PC, pas seulement BlueCaster.",
   "ui.dev.own_driver_risk_untested": "Le pilote BlueCaster est expérimental. Il n'a pas été testé avec votre PC ni avec votre adaptateur.",

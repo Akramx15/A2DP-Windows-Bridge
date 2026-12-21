@@ -64,6 +64,25 @@ fn pro_audio_but_pipes(thread: &'static str) -> Box<dyn std::any::Any> {
     if thread == "USB driver pipe" { Box::new(()) } else { pro_audio(thread) }
 }
 
+/// "n, avg, p50, p99, max" of samples in ms
+fn spread(samples: &mut [Duration]) -> String {
+    if samples.is_empty() {
+        return "no samples".into();
+    }
+    samples.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+    let avg = samples.iter().sum::<Duration>() / samples.len() as u32;
+    format!(
+        "{} samples, avg {:.3} ms, p50 {:.3} ms, p99 {:.3} ms, max {:.3} ms",
+        samples.len(),
+        ms(avg),
+        ms(at(0.5)),
+        ms(at(0.99)),
+        ms(samples[samples.len() - 1])
+    )
+}
+
 fn show(what: &str, t: Option<ReadTiming>) {
     match t {
         Some(t) => println!(
@@ -104,7 +123,7 @@ fn main() {
     );
     let _ = take_read_timing();
     let started = Instant::now();
-    let mut round_trip_max = Duration::ZERO;
+    let mut round_trips = Vec::with_capacity(commands as usize);
     let mut failed = 0u64;
     for i in 1..=commands {
         // Read Local Version Information
@@ -117,17 +136,13 @@ fn main() {
             failed += 1;
             break;
         }
-        round_trip_max = round_trip_max.max(at.elapsed());
+        round_trips.push(at.elapsed());
     }
     let elapsed = started.elapsed();
     let (event_reads, acl_reads) = take_read_timing();
     usb.close();
-    println!(
-        "{commands} commands in {:.0} ms (avg {:.3} ms each, max {:.3} ms), {failed} without an answer",
-        elapsed.as_secs_f64() * 1000.0,
-        elapsed.as_secs_f64() * 1000.0 / commands as f64,
-        round_trip_max.as_secs_f64() * 1000.0
-    );
+    println!("{commands} commands in {:.0} ms, {failed} without an answer", elapsed.as_secs_f64() * 1000.0);
+    println!("round trip: {}", spread(&mut round_trips));
     show("event reads", event_reads);
     show("ACL reads", acl_reads);
     std::process::exit(i32::from(failed > 0 || event_reads.is_none()));

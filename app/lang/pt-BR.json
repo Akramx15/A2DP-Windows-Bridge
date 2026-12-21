@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "Código",
   "ui.dev.hid_enable_confirm": "Ativar",
   "ui.dev.own_driver": "Driver do BlueCaster para adaptadores (experimental)",
+  "ui.dev.usb_priority_completions": "Receber as notificações de conclusão USB em threads com prioridade de áudio",
+  "ui.dev.usb_priority_completions_hint": "Mantém a latência baixa com o PC ocupado. Só adaptadores WinUSB. Entra em vigor na próxima inicialização do adaptador.",
   "ui.dev.own_driver_title": "Ativar o driver do BlueCaster?",
   "ui.dev.own_driver_lead": "O driver do BlueCaster é executado dentro do próprio Windows. Uma falha nele pode afetar o PC inteiro, não só o BlueCaster.",
   "ui.dev.own_driver_risk_untested": "O driver do BlueCaster é experimental. Ele não foi testado com o seu PC nem com o seu adaptador.",
