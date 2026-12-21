@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "코드",
   "ui.dev.hid_enable_confirm": "켜기",
   "ui.dev.own_driver": "어댑터에 BlueCaster 드라이버 사용(실험적)",
+  "ui.dev.driver_direct_submit": "스레드 전환 없이 USB 전송 보내기",
+  "ui.dev.driver_direct_submit_hint": "지연이 약간 줄어들 수 있습니다. 헤드폰에서는 아직 테스트하지 않았습니다.",
   "ui.dev.own_driver_title": "BlueCaster 드라이버를 켜시겠습니까?",
   "ui.dev.own_driver_lead": "BlueCaster 드라이버는 Windows 내부에서 실행됩니다. 드라이버에 문제가 생기면 BlueCaster뿐 아니라 PC 전체에 영향을 줄 수 있습니다.",
   "ui.dev.own_driver_risk_untested": "BlueCaster 드라이버는 실험적인 기능입니다. 사용 중인 PC나 어댑터에서는 테스트되지 않았습니다.",

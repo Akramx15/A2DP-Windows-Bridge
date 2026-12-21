@@ -795,6 +795,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             le_game_flush_timeout: s.dev_debug.le_game_flush_timeout,
             le_game_presentation_ms: s.dev_debug.le_game_presentation_ms,
             le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
+            driver_direct_submit: s.dev_debug.driver_direct_submit,
         },
         bt_chip_pid: s.bt_chip_pid,
         bt_chip_fw_stem: s.bt_chip_fw_stem.clone(),
@@ -1110,6 +1111,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         le_game_flush_timeout: s.dev_debug.le_game_flush_timeout.min(8),
         le_game_presentation_ms: s.dev_debug.le_game_presentation_ms.min(40),
         le_mic_retry_same_link: s.dev_debug.le_mic_retry_same_link,
+        driver_direct_submit: s.dev_debug.driver_direct_submit,
     };
     c.bt_chip_pid = s.bt_chip_pid;
     c.bt_chip_fw_stem = s.bt_chip_fw_stem.clone();

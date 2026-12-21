@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "Code",
   "ui.dev.hid_enable_confirm": "Turn on",
   "ui.dev.own_driver": "BlueCaster driver for adapters (experimental)",
+  "ui.dev.driver_direct_submit": "Send USB transfers without a thread switch",
+  "ui.dev.driver_direct_submit_hint": "Can lower the delay slightly. Not tested with headphones yet.",
   "ui.dev.own_driver_title": "Turn on BlueCaster driver?",
   "ui.dev.own_driver_lead": "BlueCaster driver runs as part of Windows. A fault in the driver can crash the whole PC, not just BlueCaster.",
   "ui.dev.own_driver_risk_untested": "BlueCaster driver is experimental. It hasn't been tested with your PC or your adapter.",

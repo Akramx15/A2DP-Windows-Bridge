@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "代码",
   "ui.dev.hid_enable_confirm": "打开",
   "ui.dev.own_driver": "为适配器使用 BlueCaster 驱动程序（实验性）",
+  "ui.dev.driver_direct_submit": "不切换线程发送 USB 传输",
+  "ui.dev.driver_direct_submit_hint": "可能会略微降低延迟。尚未在耳机上测试。",
   "ui.dev.own_driver_title": "要打开 BlueCaster 驱动程序吗？",
   "ui.dev.own_driver_lead": "BlueCaster 驱动程序在 Windows 内部运行。驱动程序一旦出现故障，影响的可能是整台电脑，而不只是 BlueCaster。",
   "ui.dev.own_driver_risk_untested": "BlueCaster 驱动程序是实验性功能，尚未在你的电脑或适配器上测试过。",

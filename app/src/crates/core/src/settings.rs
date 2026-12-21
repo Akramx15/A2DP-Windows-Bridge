@@ -580,6 +580,11 @@ pub struct DevDebug {
     /// Game Mode's presentation delay in ms, the time the headphones have
     /// to decode a frame (kept within what they take); 0: the preset's
     pub le_game_presentation_ms: u8,
+    /// BlueCaster driver: each USB transfer starts on the thread that
+    /// submits it, not on the pipe's own thread
+    /// (hci_transport::usb_link::driver::set_direct_submit). Read when the
+    /// adapter opens next
+    pub driver_direct_submit: bool,
 }
 
 impl DevDebug {

@@ -135,4 +135,10 @@ le_game_flush_timeout: number,
  * Game Mode's presentation delay in ms, kept within what the
  * headphones take; 0: the preset's (10 ms, 13 for true wireless)
  */
-le_game_presentation_ms: number, };
+le_game_presentation_ms: number, 
+/**
+ * BlueCaster driver: each USB transfer starts on the thread that
+ * submits it, not on the pipe's own thread. Read when the adapter
+ * opens next
+ */
+driver_direct_submit: boolean, };

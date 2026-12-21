@@ -596,6 +596,8 @@
   "ui.dev.hid_code_input": "Código",
   "ui.dev.hid_enable_confirm": "Activar",
   "ui.dev.own_driver": "Controlador de BlueCaster para adaptadores (experimental)",
+  "ui.dev.driver_direct_submit": "Enviar transferencias USB sin cambiar de subproceso",
+  "ui.dev.driver_direct_submit_hint": "Puede reducir un poco el retraso. Aún no se ha probado con auriculares.",
   "ui.dev.own_driver_title": "¿Activar el controlador de BlueCaster?",
   "ui.dev.own_driver_lead": "El controlador de BlueCaster se ejecuta dentro del propio Windows. Un fallo en este controlador puede afectar a todo el PC, no solo a BlueCaster.",
   "ui.dev.own_driver_risk_untested": "El controlador de BlueCaster es experimental. No se ha probado con su PC ni con su adaptador.",

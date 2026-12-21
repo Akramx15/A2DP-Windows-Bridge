@@ -2714,6 +2714,7 @@ fn apply_dev_overrides(settings: &Settings) {
         bulk: debug.mtk_iso_bulk,
         pad_to: debug.mtk_iso_pad.into(),
     });
+    hci_transport::usb_link::driver::set_direct_submit(debug.driver_direct_submit);
     let command = bt_host::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: command not sent: {e}");
         None
