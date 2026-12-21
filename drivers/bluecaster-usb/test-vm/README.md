@@ -194,6 +194,17 @@ the repository's `target\release`. Commands in the guest:
 | `sleep <s>` | Puts the guest to sleep with transfers pending. VMware suspends the whole VM when the guest sleeps; run `.\vm.ps1 start` to resume the VM |
 | `open-filtered` | Opens the device as a non-elevated process would; the device must refuse the open |
 
+With a protocol 1.1 driver, `hci` also checks reads that carry their
+completion time (`PIPE_READ_TIME`).
+
+`driver_link_timing.exe` (`cargo build --release -p hci-transport
+--example driver_link_timing`, `examples\driver_link_timing.exe` in
+`AppFiles`) opens the adapter through the app's driver link and measures
+how late event reads are picked up: `driver_link_timing 1000 pipe
+priority`. `normal` and `old` instead of `priority` compare thread
+priorities, `direct` instead of `pipe` starts transfers on the submitting
+thread.
+
 VMware cannot unplug a USB device that the VM connected on its own
 (`vmrun disconnectNamedDevice` refuses). `cycle` stands in for an unplug.
 

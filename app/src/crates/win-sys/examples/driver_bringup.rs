@@ -21,9 +21,9 @@ use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
 use driver_proto::{
-    ConfigRequest, ControlRequest, DeviceInfo, INTERFACE_GUID, ISOCH_CONTINUE, InterfaceRequest, IsochRegister,
-    IsochStream, IsochTransfer, PIPE_BULK, PIPE_INTERRUPT, PIPE_ISOCHRONOUS, PipeEntry, PipeRequest, Speed,
-    VersionInfo, Wire, ioctl, isoch_read_len, isoch_read_packets, status,
+    CAP_READ_TIME, ConfigRequest, ControlRequest, DeviceInfo, INTERFACE_GUID, ISOCH_CONTINUE, InterfaceRequest,
+    IsochRegister, IsochStream, IsochTransfer, PIPE_BULK, PIPE_INTERRUPT, PIPE_ISOCHRONOUS, PIPE_READ_TIME, PipeEntry,
+    PipeRequest, READ_TIME_LEN, Speed, VersionInfo, Wire, ioctl, isoch_read_len, isoch_read_packets, status,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID, NTSTATUS, RtlNtStatusToDosError,
@@ -281,6 +281,15 @@ impl Io {
         v.truncate(n);
         v
     }
+
+    /// The bytes returned and the whole buffer (a timed read's time is at
+    /// its end)
+    fn take_whole(&mut self) -> (usize, Vec<u8>) {
+        if self.pending {
+            return (0, Vec::new());
+        }
+        (self.bytes(), std::mem::take(&mut *self.buffer))
+    }
 }
 
 impl Drop for Io {
@@ -310,6 +319,11 @@ fn interface_req(interface: u8, alt: u8) -> [u8; 4] {
 
 fn pipe_req(pipe: u8, timeout_ms: u32) -> [u8; 12] {
     PipeRequest { pipe, reserved: [0; 3], flags: 0, timeout_ms }.to_bytes()
+}
+
+/// A transfer with `flags` (driver_proto::PIPE_READ_TIME), no timeout
+fn pipe_req_flags(pipe: u8, flags: u32) -> [u8; 12] {
+    PipeRequest { pipe, reserved: [0; 3], flags, timeout_ms: 0 }.to_bytes()
 }
 
 fn hci_command(dev: &Device, opcode: u16, params: &[u8]) -> Status {
@@ -477,6 +491,63 @@ fn read_layout(r: &mut Report, dev: &Device) -> Option<(Layout, DeviceInfo)> {
     Some((layout, info))
 }
 
+/// Protocol 1.1: reads that carry their completion time (PIPE_READ_TIME),
+/// on the claimed interface 0 after HCI Reset
+fn read_time(r: &mut Report, dev: &Device, l: &Layout) {
+    let caps = dev.call(ioctl::GET_VERSION, &[], vec![0; VersionInfo::SIZE]).ok().and_then(|b| VersionInfo::decode(&b));
+    if !caps.is_some_and(|v| v.capabilities & CAP_READ_TIME != 0) {
+        r.note("driver without CAP_READ_TIME (protocol 1.0): read time checks skipped");
+        return;
+    }
+    let timed = pipe_req_flags(l.event_in, PIPE_READ_TIME);
+    // An event read with its time: Read Local Version's Command Complete
+    let mut io = dev.start(ioctl::READ_PIPE, &timed, vec![0; 260 + READ_TIME_LEN]);
+    let before = win_sys::driver_port::interrupt_time_precise();
+    r.expect("HCI Read Local Version (timed read)", hci_command(dev, 0x1001, &[]), status::SUCCESS);
+    let st = io.finish(WAIT);
+    let after = win_sys::driver_port::interrupt_time_precise();
+    let (n, whole) = io.take_whole();
+    let time = driver_proto::read_time(&whole).unwrap_or(0);
+    let event_ok = (6..=260).contains(&n) && whole[0] == 0x0E && whole[3..5] == [0x01, 0x10];
+    r.check(
+        "timed event read: data, then the completion time",
+        st.ok() && event_ok && whole.len() == 260 + READ_TIME_LEN,
+        format_args!("{st}, {n} bytes, event {:02X?}", &whole[..n.min(6)]),
+    );
+    r.check(
+        "completion time between the command and the pickup",
+        before <= time && time <= after,
+        format_args!(
+            "{} us after the command, picked up {} us later",
+            time.saturating_sub(before) / 10,
+            after.saturating_sub(time) / 10
+        ),
+    );
+    // A timed read that is cancelled (its partial MDL freed on that path)
+    let mut io = dev.start(ioctl::READ_PIPE, &pipe_req_flags(l.acl_in, PIPE_READ_TIME), vec![0; 1024 + READ_TIME_LEN]);
+    let still = io.wait(LINGER).is_none();
+    io.cancel();
+    let st = io.wait(WAIT).unwrap_or(NO_ANSWER);
+    r.check("timed bulk IN read stays pending, then cancels", still && st.is(status::CANCELLED), st);
+    // Refused: on a write, without room for data, with an unknown bit
+    let acl = vec![0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+    r.expect(
+        "PIPE_READ_TIME on a write",
+        dev.status_of(ioctl::WRITE_PIPE, &pipe_req_flags(l.acl_out, PIPE_READ_TIME), acl),
+        status::INVALID_PARAMETER,
+    );
+    r.expect(
+        "timed read with no room for data",
+        dev.status_of(ioctl::READ_PIPE, &timed, vec![0; READ_TIME_LEN]),
+        status::INVALID_PARAMETER,
+    );
+    r.expect(
+        "read with an unknown flag",
+        dev.status_of(ioctl::READ_PIPE, &pipe_req_flags(l.event_in, 1 << 1), vec![0; 64]),
+        status::INVALID_PARAMETER,
+    );
+}
+
 // ---- Steps ----
 
 fn basic(r: &mut Report, path: &str) -> Option<(Layout, DeviceInfo)> {
@@ -579,6 +650,7 @@ fn hci(r: &mut Report, path: &str, l: &Layout) {
         Ok(p) => r.check("Command Complete (Read Local Version)", false, format_args!("{p:02X?}")),
         Err(e) => r.check("Command Complete (Read Local Version)", false, e),
     };
+    read_time(r, &dev, l);
 
     // ACL: no remote device, so bulk IN stays pending; test its ends
     r.expect(

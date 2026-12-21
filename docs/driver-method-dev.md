@@ -117,7 +117,7 @@ of `driver-proto` (its crate docs hold the full table):
 | `LinkInterface::control_out_raw` | `CONTROL_OUT` with `CONTROL_RAW` (reserved type or recipient) |
 | `LinkInterface::isoch_pipes` | `QUERY_PIPES` |
 | `LinkInterface::isoch_in` / `isoch_out` | `ISOCH_REGISTER`, ended by `ISOCH_UNREGISTER` |
-| `LinkPipe::submit` | `READ_PIPE` / `WRITE_PIPE`, one overlapped IOCTL per transfer |
+| `LinkPipe::submit` | `READ_PIPE` / `WRITE_PIPE`, one overlapped IOCTL per transfer (interface 0's reads with `PIPE_READ_TIME` on a 1.1 driver) |
 | `LinkPipe::cancel_all` | `ABORT_PIPE` + `CancelIoEx` |
 | `LinkPipe::clear_halt` | `RESET_PIPE` |
 | `IsochInStream::submit` / `IsochOutStream::submit` | `ISOCH_READ` / `ISOCH_WRITE` (`ISOCH_CONTINUE`) |
@@ -196,6 +196,54 @@ sends `GET_VERSION` first:
 A minor version only adds IOCTLs or capability bits. A major version
 changes a layout.
 
+Protocol 1.1 adds `CAP_READ_TIME`, which is optional. The app opens a 1.0
+driver as before and only goes without the read timing below. A 1.1 driver
+behaves like 1.0 for an app that never sets `PIPE_READ_TIME`.
+
+## Timing
+
+What the driver method does for delay, beyond what WinUSB does:
+
+- **Pipe threads at audio priority.** The driver link runs one thread per
+  bulk or interrupt pipe (`usb-drv-0xNN`). It starts the transfers and
+  hands their completions to the transport. These threads use the same
+  priority hook as the transport's own threads (MMCSS "Pro Audio" in the
+  service). An event read that waits behind other work delays Number Of
+  Completed Packets, and with it the next media packet.
+- **Read completion times** (protocol 1.1). Interface 0's reads carry the
+  time the driver completed them (`PIPE_READ_TIME`). The link measures how
+  late the event and ACL readers picked each one up. The stream health
+  line in the log shows the result as "driver: event reads picked up <= x
+  ms (avg, pipe thread, reads), ACL reads <= y ms". The line has numbers
+  only. WinUSB and 1.0 drivers show nothing there.
+- **Transfers without a thread switch.** **Developer > Adapters > Send USB
+  transfers without a thread switch** (`DevDebug::driver_direct_submit`,
+  off by default) starts each transfer on the thread that submits it, as
+  nusb does on WinUSB. Without the switch, the pipe thread starts it, one
+  thread switch later. The switch is read when the adapter opens next.
+
+The scenarios in `usb_link/scenarios.rs` run the driver link three ways:
+as it is, with transfers started on the submitting thread, and on a 1.0
+driver.
+
+Measured on 2026-12-22 in the test VM with Driver Verifier on (full-speed
+adapter, 4 virtual CPUs). The `driver_link_timing` example of
+hci-transport sends HCI commands one after the other and reads each
+Command Complete, with 8 busy processes at normal priority:
+
+| Pipe threads | Event read picked up after the driver completed it | Command round trip |
+|---|---|---|
+| Normal priority (before), transport threads at Pro Audio | avg 65 ms, max 170 to 179 ms | avg 79 ms, max 266 ms |
+| Pro Audio (now) | avg 0.15 ms, max 1.7 to 2.0 ms | avg 3.2 ms |
+| Pro Audio, transfers without a thread switch | avg 0.19 to 0.20 ms, max 13 to 19 ms | avg 3.2 ms |
+| Everything at normal priority | avg 21 ms, max 98 to 166 ms | avg 79 ms |
+
+Without load, both ways of starting transfers picked reads up after 0.13
+to 0.15 ms on average and 0.9 ms at most. Starting transfers on the submitting thread did not help:
+the event reader then also issues the next read, so a slow
+`DeviceIoControl` delays the pickup of the completion after it. That is
+why the switch stays off by default.
+
 ## What is verified
 
 | Part | State |
@@ -206,7 +254,8 @@ changes a layout.
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
-| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys) |
+| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier |
+| Driver link timing on the driver | In the VM: the `driver_link_timing` example of hci-transport (see [Timing](#timing)) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
 | A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
 | Realtek firmware download over the driver | In the VM, with Driver Verifier on: after the adapter lost power, the service downloaded the patch in 0.45 s and the firmware started |

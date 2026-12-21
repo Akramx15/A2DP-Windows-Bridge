@@ -194,7 +194,7 @@ up (else `CANCELLED`). Input lengths must equal the structure's
 | `GET_ALT_SETTING` | default | interface claimed | nothing: current alt from the table |
 | `QUERY_PIPES` | default | interface claimed; setting exists; output ≥ n × 12 | nothing: parsed from the cached descriptor (any setting) |
 | `CONTROL_IN` / `CONTROL_OUT` | default | `check::control` (direction, wLength = buffer, timeout, flags, forbidden requests) | `URB_FUNCTION_CONTROL_TRANSFER_EX` (timeout in the URB, a WDF timeout 1 s later as backstop) to the default target |
-| `READ_PIPE` / `WRITE_PIPE` | default | `check::pipe_transfer`; pipe in a claimed interface's current setting; bulk or interrupt; direction; interface not changing (`DEVICE_BUSY`) | `URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER` on the app's MDL; WDF send timeout when `timeout_ms` > 0 |
+| `READ_PIPE` / `WRITE_PIPE` | default | `check::pipe_transfer`; pipe in a claimed interface's current setting; bulk or interrupt; direction; interface not changing (`DEVICE_BUSY`) | `URB_FUNCTION_BULK_OR_INTERRUPT_TRANSFER` on the app's MDL; WDF send timeout when `timeout_ms` > 0. A read with `PIPE_READ_TIME` (protocol 1.1) reads into a partial MDL of all but the last 8 bytes; the completion routine writes `KeQueryInterruptTimePrecise` there |
 | `ISOCH_READ` / `ISOCH_WRITE` | default | stream is this handle's; `check::isoch_transfer`; direction; READ output = `isoch_read_len`, WRITE 1..=slot length; slot free (`DEVICE_BUSY`) | the slot's `URB_FUNCTION_ISOCH_TRANSFER`, ASAP |
 | `CLAIM_INTERFACE` | passive | interface exists | nothing |
 | `RELEASE_INTERFACE` | passive | claimed | ends its streams, stops and drains its pipes, back to alt 0, restarts |
