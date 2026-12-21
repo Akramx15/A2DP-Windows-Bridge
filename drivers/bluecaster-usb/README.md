@@ -468,7 +468,11 @@ did not pair again. Results:
   service stopped in 527 ms while a voice link was up. The 13 pending
   isochronous transfers ended with `CANCELLED`, and the service
   reconnected and streamed 9 s after the next start.
-- **Not run yet.** Binding through the service (`adapter.assign`).
+- **Binding through the service.** With the adapter on the vendor's
+  driver and the elevation prompt confirmed, `adapter.assign` bound the
+  adapter to BlueCasterUsb in 7 s. The service opened the adapter 5 s
+  later and streamed LDAC 990 kbps. While the driver changed, one open
+  attempt of the idle service failed, and the next one succeeded.
 
 Two app bugs turned up and were fixed:
 
