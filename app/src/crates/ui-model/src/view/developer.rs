@@ -324,7 +324,6 @@ pub fn adapter_debug_changed(d: &DevDebug) -> bool {
         || d.mtk_iso_queue != none.mtk_iso_queue
         || d.mtk_command_before_reset != none.mtk_command_before_reset
         || d.mtk_register != none.mtk_register
-        || d.driver_direct_submit != none.driver_direct_submit
 }
 
 /// Developer > Stream > LE Audio's experiments changed: Debug's but the
@@ -339,7 +338,6 @@ pub fn le_debug_changed(d: &DevDebug) -> bool {
         mtk_command_before_reset: none.mtk_command_before_reset,
         mtk_register: none.mtk_register.clone(),
         le_keys_to_windows: none.le_keys_to_windows,
-        driver_direct_submit: none.driver_direct_submit,
         ..d.clone()
     };
     le != none
@@ -845,9 +843,6 @@ mod tests {
         d = no_debug();
         d.le_rtn_p_to_c = Some(0);
         assert!(!adapter_debug_changed(&d) && le_debug_changed(&d));
-        d = no_debug();
-        d.driver_direct_submit = true;
-        assert!(adapter_debug_changed(&d) && !le_debug_changed(&d));
         let mut s = settings();
         assert!(!overrides_changed(&s.dev_overrides) && !log_changed(&s));
         s.dev_overrides.packet_dump = true;

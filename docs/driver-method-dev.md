@@ -216,16 +216,9 @@ What the driver method adds over WinUSB to keep delay low:
   line in the log shows the result as "driver: event reads picked up <= x
   ms (avg, pipe thread, reads), ACL reads <= y ms". The line contains
   only numbers. WinUSB and 1.0 drivers show nothing there.
-- **Transfers without a thread switch.** **Developer > Adapters > Start USB
-  transfers without a thread switch** (`DevDebug::driver_direct_submit`,
-  off by default) starts each transfer on the thread that submits it, as
-  nusb does on WinUSB. With the switch off, the pipe thread starts the
-  transfer one thread switch later. The switch takes effect the next time
-  the adapter opens.
 
-The scenarios in `usb_link/scenarios.rs` run the driver link three ways:
-by default, with transfers started on the submitting thread, and on a 1.0
-driver.
+The scenarios in `usb_link/scenarios.rs` run the driver link on a 1.1 and
+on a 1.0 driver.
 
 Measured on 2026-12-22 in the test VM with Driver Verifier on (full-speed
 adapter, 4 virtual CPUs). The `driver_link_timing` example of
@@ -236,14 +229,12 @@ Command Complete, with 8 busy processes at normal priority:
 |---|---|---|
 | Normal priority (before), transport threads at Pro Audio | avg 65 ms, max 170 to 179 ms | avg 79 ms, max 266 ms |
 | Pro Audio (now) | avg 0.15 ms, max 1.7 to 2.0 ms | avg 3.2 ms |
-| Pro Audio, transfers without a thread switch | avg 0.19 to 0.20 ms, max 13 to 19 ms | avg 3.2 ms |
+| Pro Audio, transfers started on the submitting thread (not kept) | avg 0.19 to 0.20 ms, max 13 to 19 ms | avg 3.2 ms |
 | Everything at normal priority | avg 21 ms, max 98 to 166 ms | avg 79 ms |
 
-Without load, both ways of starting transfers picked reads up after 0.13
-to 0.15 ms on average and 0.9 ms at most. Starting transfers on the
-submitting thread did not help. The event reader then also issues the
-next read, so a slow `DeviceIoControl` call delays picking up the
-completion that follows. That is why the switch stays off by default.
+Without load, reads were picked up after 0.13 to 0.15 ms on average and
+0.9 ms at most. Starting transfers on the submitting thread was measured
+and not kept: it gave no gain, and its maximum under load was worse.
 
 ## What is verified
 

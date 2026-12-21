@@ -200,10 +200,8 @@ completion time (`PIPE_READ_TIME`).
 `driver_link_timing.exe` (`cargo build --release -p hci-transport
 --example driver_link_timing`, `examples\driver_link_timing.exe` in
 `AppFiles`) opens the adapter through the app's driver link and measures
-how late event reads are picked up: `driver_link_timing 1000 pipe
-priority`. `normal` and `old` instead of `priority` compare thread
-priorities, `direct` instead of `pipe` starts transfers on the submitting
-thread.
+how late event reads are picked up: `driver_link_timing 1000 priority`.
+`normal` and `old` instead of `priority` compare thread priorities.
 
 VMware cannot unplug a USB device that the VM connected on its own
 (`vmrun disconnectNamedDevice` refuses). `cycle` stands in for an unplug.

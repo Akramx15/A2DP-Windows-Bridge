@@ -1534,21 +1534,7 @@ fn adapter_sections() -> Vec<Section> {
             "bluetooth",
             Place::Adapter,
             "ui.dev.group_bluetooth",
-            adapter_switches()
-                .into_iter()
-                .map(|f| Row::Switch(f, enabled))
-                // Only with the driver on
-                .chain([Row::Switch(
-                    FeatureSwitch {
-                        id: "dev-driver-direct-submit",
-                        label: "ui.dev.driver_direct_submit",
-                        hint: Some("ui.dev.driver_direct_submit_hint"),
-                        get: |s| s.dev_debug.driver_direct_submit,
-                        set: |s, v| s.dev_debug.driver_direct_submit = v,
-                    },
-                    |s| !s.own_driver,
-                )])
-                .collect(),
+            adapter_switches().into_iter().map(|f| Row::Switch(f, enabled)).collect(),
         ),
         Section::keyed(
             "mtk",

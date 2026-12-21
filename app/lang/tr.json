@@ -596,8 +596,6 @@
   "ui.dev.hid_code_input": "Kod",
   "ui.dev.hid_enable_confirm": "Aç",
   "ui.dev.own_driver": "Bağdaştırıcılar için BlueCaster sürücüsü (deneysel)",
-  "ui.dev.driver_direct_submit": "USB aktarımlarını iş parçacığı değiştirmeden başlat",
-  "ui.dev.driver_direct_submit_hint": "Gecikmeyi biraz azaltabilir. Kulaklıklarla henüz test edilmedi.",
   "ui.dev.own_driver_title": "BlueCaster sürücüsü açılsın mı?",
   "ui.dev.own_driver_lead": "BlueCaster sürücüsü doğrudan Windows'un içinde çalışır. Sürücüdeki bir hata yalnızca BlueCaster'ı değil, tüm bilgisayarı etkileyebilir.",
   "ui.dev.own_driver_risk_untested": "BlueCaster sürücüsü deneyseldir. Bilgisayarınızla veya bağdaştırıcınızla test edilmedi.",

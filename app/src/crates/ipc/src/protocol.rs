@@ -2151,11 +2151,6 @@ pub struct DevDebug {
     /// headphones take; 0: the preset's (10 ms, 13 for true wireless)
     #[serde(default)]
     pub le_game_presentation_ms: u8,
-    /// BlueCaster driver: each USB transfer starts on the thread that
-    /// submits it, not on the pipe's own thread. Read when the adapter
-    /// opens next
-    #[serde(default)]
-    pub driver_direct_submit: bool,
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,

@@ -7,11 +7,10 @@
 //! nothing else holding it.
 //!
 //! ```text
-//! driver_link_timing [commands] [pipe | direct] [priority | normal | old]
+//! driver_link_timing [commands] [priority | normal | old]
 //! ```
 //!
-//! `direct`: transfers start on the submitting thread
-//! (DriverLink::with_direct_submit). `priority` (the default): the pipe and
+//! `priority` (the default): the pipe and
 //! transport threads take MMCSS "Pro Audio", as in the service; `normal`:
 //! they keep normal priority, for comparison; `old`: only the transport
 //! threads take it, the pipe threads stay normal (the link before its pipe
@@ -81,7 +80,6 @@ fn show(what: &str, t: Option<ReadTiming>) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let commands: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(500);
-    let direct = args.next().is_some_and(|a| a == "direct");
     let mode = args.next().unwrap_or_else(|| "priority".into());
     let priority = mode != "normal";
     let _main = priority.then(|| {
@@ -90,15 +88,14 @@ fn main() {
     });
 
     let events = Arc::new(Events::default());
-    let link = DriverLink::<SystemPort>::default().with_direct_submit(direct);
+    let link = DriverLink::<SystemPort>::default();
     let mut usb = UsbTransport::with_link(link, UsbSelector::default());
     if let Err(e) = usb.open(Upstream::for_test(events.clone())) {
         println!("FAIL  open: {e}");
         std::process::exit(1);
     }
     println!(
-        "transfers start on the {} thread, threads at {} priority",
-        if direct { "submitting" } else { "pipe" },
+        "threads at {} priority",
         match mode.as_str() {
             "normal" => "normal",
             "old" => "Pro Audio but the pipe threads at normal",

@@ -596,8 +596,6 @@
   "ui.dev.hid_code_input": "Code",
   "ui.dev.hid_enable_confirm": "Einschalten",
   "ui.dev.own_driver": "BlueCaster-Treiber für Adapter (experimentell)",
-  "ui.dev.driver_direct_submit": "USB-Übertragungen ohne Threadwechsel starten",
-  "ui.dev.driver_direct_submit_hint": "Kann die Verzögerung etwas verringern. Mit Kopfhörern noch nicht getestet.",
   "ui.dev.own_driver_title": "BlueCaster-Treiber einschalten?",
   "ui.dev.own_driver_lead": "Der BlueCaster-Treiber läuft direkt in Windows. Ein Fehler darin kann den ganzen PC betreffen, nicht nur BlueCaster.",
   "ui.dev.own_driver_risk_untested": "Der BlueCaster-Treiber ist experimentell. Er wurde nicht mit Ihrem PC oder Ihrem Adapter getestet.",

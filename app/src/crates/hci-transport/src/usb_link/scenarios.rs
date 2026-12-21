@@ -1,8 +1,8 @@
 //! The transport's scenarios, run the same on both links: the WinUSB-style
 //! fake link ([`super::fake`]) and the driver link over the in-memory
-//! driver ([`super::fake_driver`]), the latter also with transfers started
-//! on the submitting thread and on a driver of protocol 1.0. Both write one log of what the adapter
-//! was asked, so each scenario expects the same entries from either link.
+//! driver ([`super::fake_driver`]), the latter also on a driver of protocol
+//! 1.0. Both write one log of what the adapter was asked, so each scenario
+//! expects the same entries from either link.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -53,21 +53,7 @@ impl Harness for Driver {
     fn make(specs: Vec<FakeSpec>) -> (DriverLink<FakeDriverPort>, Arc<FakeState>) {
         let port = FakeDriverPort::new(specs);
         let state = port.state.clone();
-        (DriverLink::with_port(port).with_direct_submit(false), state)
-    }
-}
-
-/// The driver link with transfers started on the submitting thread
-/// (driver::set_direct_submit)
-struct DriverDirect;
-
-impl Harness for DriverDirect {
-    type L = DriverLink<FakeDriverPort>;
-    const DRIVER: &'static str = driver_proto::SERVICE_NAME;
-    const METHOD: LinkMethod = LinkMethod::Driver;
-    fn make(specs: Vec<FakeSpec>) -> (DriverLink<FakeDriverPort>, Arc<FakeState>) {
-        let (link, state) = Driver::make(specs);
-        (link.with_direct_submit(true), state)
+        (DriverLink::with_port(port), state)
     }
 }
 
@@ -83,7 +69,7 @@ impl Harness for Driver10 {
         port.version.protocol_minor = 0;
         port.version.capabilities &= !driver_proto::CAP_READ_TIME;
         let state = port.state.clone();
-        (DriverLink::with_port(port).with_direct_submit(false), state)
+        (DriverLink::with_port(port), state)
     }
 }
 
@@ -154,12 +140,6 @@ macro_rules! on_both_links {
             fn driver_link() {
                 let _one = super::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
                 super::$name::<super::Driver>();
-            }
-
-            #[test]
-            fn driver_link_direct_submit() {
-                let _one = super::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-                super::$name::<super::DriverDirect>();
             }
 
             #[test]
@@ -434,19 +414,13 @@ fn read_timing_of_one_event_and_acl_read<H: Harness>() -> (Option<ReadTiming>, O
 #[test]
 fn reads_through_the_driver_tell_how_late_they_were_picked_up() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    for direct in [false, true] {
-        let (events, acl) = if direct {
-            read_timing_of_one_event_and_acl_read::<DriverDirect>()
-        } else {
-            read_timing_of_one_event_and_acl_read::<Driver>()
-        };
-        // The event, and the Command Complete of the HCI Reset on close
-        let events = events.expect("timed event reads");
-        assert!(events.reads >= 2, "{events:?}");
-        assert!(events.pipe_max <= events.max && events.avg <= events.max, "{events:?}");
-        assert!(events.max < Duration::from_secs(5), "{events:?}");
-        assert!(acl.expect("timed ACL reads").reads >= 1);
-    }
+    let (events, acl) = read_timing_of_one_event_and_acl_read::<Driver>();
+    // The event, and the Command Complete of the HCI Reset on close
+    let events = events.expect("timed event reads");
+    assert!(events.reads >= 2, "{events:?}");
+    assert!(events.pipe_max <= events.max && events.avg <= events.max, "{events:?}");
+    assert!(events.max < Duration::from_secs(5), "{events:?}");
+    assert!(acl.expect("timed ACL reads").reads >= 1);
     // A 1.0 driver has no completion times: nothing counted, nothing broken
     assert_eq!(read_timing_of_one_event_and_acl_read::<Driver10>(), (None, None));
 }
