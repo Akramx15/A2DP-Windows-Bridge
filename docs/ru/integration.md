@@ -18,7 +18,7 @@ nav_order: 2.7
 Инструменты, которые это делают, перечислены на странице [Совместимые инструменты](works-with).
 
 {: .warning }
-> Протокол ещё может меняться от версии к версии. Точное описание протокола — [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) и сгенерированные из него типы TypeScript в [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). Эта страница объясняет, как ими пользоваться, но не перечисляет все поля.
+> Протокол ещё может меняться от версии к версии. Точное описание протокола — [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) и сгенерированные из него типы TypeScript в [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Эта страница объясняет, как ими пользоваться, но не перечисляет все поля.
 
 ## Содержание
 {: .no_toc .text-delta }

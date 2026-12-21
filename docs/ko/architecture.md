@@ -134,7 +134,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 코드는 Cargo 워크스페이스 하나(저장소 루트의 `Cargo.toml`)로, 다섯 계층으로 나뉩니다.
 
 - 각 계층은 그 아래 계층에만 의존합니다.
-- **라이브러리**: `app/src/crates/`.
+- **라이브러리**: `crates/`.
 - **프로그램**: `app/src/core`, `app/src/ui`, `app/src/driver`.
 - 외부에서 가져온 `aptx-adaptive` 크레이트는 `codec`의 경로 종속성이며 워크스페이스에는 포함되지 않습니다.
 - `unsafe` 코드는 `*-sys` 크레이트와 `win-sys`에만 허용됩니다. 그 밖의 모든 크레이트에는 `#![forbid(unsafe_code)]`가 지정되어 있습니다.
@@ -555,7 +555,7 @@ AAC와 SBC는 A2DP 사양에 정의된 표준 A2DP 코덱 ID를 사용합니다.
   - 각 `-sys` 크레이트는 `build.rs`에서 `extern/`의 git 서브모듈에 있는 C 라이브러리를 MSVC로 컴파일합니다.
   - CMake로 빌드하는 것은 개발자 도구 `tools/a2dp_decode`뿐입니다.
 - **창**도 다른 부분처럼 Rust로 작성되어 있어, Cargo만으로 `bluecaster.exe`를 빌드합니다.
-- **타사 도구용 TypeScript 타입**: `cargo test -p ipc export_bindings`가 Rust 타입에서 IPC 프로토콜의 TypeScript 타입을 생성해 `app/src/crates/ipc/bindings`에 둡니다.
+- **타사 도구용 TypeScript 타입**: `cargo test -p ipc export_bindings`가 Rust 타입에서 IPC 프로토콜의 TypeScript 타입을 생성해 `crates/platform/ipc/bindings`에 둡니다.
 - **언어 파일**(`app/lang/*.json`): 창과 코어의 트레이 메뉴가 함께 씁니다.
 - **릴리스**: `installer/build-release.ps1`이 설치 프로그램(Inno Setup, `installer/BlueCaster.iss`), 포터블 zip, 업데이터 매니페스트를 만듭니다. [빌드](building)를 참고하세요.
 

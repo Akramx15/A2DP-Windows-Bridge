@@ -134,7 +134,7 @@ USB-транспорт зберігає кроки відновлення, як�
 Код — це один робочий простір Cargo (`Cargo.toml` у корені репозиторію) із п'яти рівнів.
 
 - Кожен рівень залежить лише від рівнів під ним.
-- **Бібліотеки**: `app/src/crates/`.
+- **Бібліотеки**: `crates/`.
 - **Програми**: `app/src/core`, `app/src/ui` і `app/src/driver`.
 - Запозичений крейт `aptx-adaptive` — залежність `codec` за шляхом і не входить до робочого простору.
 - Лише крейти `*-sys` і `win-sys` можуть містити код `unsafe`. Усі інші крейти мають `#![forbid(unsafe_code)]`.
@@ -555,7 +555,7 @@ AAC і SBC використовують стандартні ідентифік�
   - Кожен крейт `-sys` компілює свою бібліотеку C з підмодуля git у `extern/` за допомогою MSVC у `build.rs`.
   - CMake потрібен лише для інструмента розробника `tools/a2dp_decode`.
 - **Вікно** написано на Rust, як і решту програми, тому `bluecaster.exe` збирає лише Cargo.
-- **Типи TypeScript** для сторонніх інструментів: `cargo test -p ipc export_bindings` генерує з типів Rust типи TypeScript протоколу IPC у `app/src/crates/ipc/bindings`.
+- **Типи TypeScript** для сторонніх інструментів: `cargo test -p ipc export_bindings` генерує з типів Rust типи TypeScript протоколу IPC у `crates/platform/ipc/bindings`.
 - **Мовні файли** (`app/lang/*.json`): їх використовують і вікно, і меню ядра в області сповіщень.
 - **Випуск**: `installer/build-release.ps1` створює інсталятор (Inno Setup, `installer/BlueCaster.iss`), портативний ZIP-архів і маніфест оновлювача. Див. [Збирання](building).
 

@@ -134,7 +134,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 代码是一个 Cargo 工作区（仓库根目录的 `Cargo.toml`），分为五层。
 
 - 每一层只依赖其下方的层。
-- **库**：`app/src/crates/`。
+- **库**：`crates/`。
 - **程序**：`app/src/core`、`app/src/ui` 和 `app/src/driver`。
 - 内置的 `aptx-adaptive` crate 是 `codec` 的路径依赖，不在工作区内。
 - 只有 `*-sys` crate 和 `win-sys` 可以包含 `unsafe` 代码。其他所有 crate 都带有 `#![forbid(unsafe_code)]`。
@@ -555,7 +555,7 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
   - 每个 `-sys` crate 在 `build.rs` 中用 MSVC 从 `extern/` 中的 git 子模块编译其 C 库。
   - 只有开发者工具 `tools/a2dp_decode` 使用 CMake 构建。
 - **窗口**与其他部分一样用 Rust 编写，因此只用 Cargo 即可构建 `bluecaster.exe`。
-- 供第三方工具使用的 **TypeScript 类型**：`cargo test -p ipc export_bindings` 会根据 Rust 类型生成 IPC 协议的 TypeScript 类型，输出到 `app/src/crates/ipc/bindings`。
+- 供第三方工具使用的 **TypeScript 类型**：`cargo test -p ipc export_bindings` 会根据 Rust 类型生成 IPC 协议的 TypeScript 类型，输出到 `crates/platform/ipc/bindings`。
 - **语言文件**（`app/lang/*.json`）：窗口和核心的托盘菜单都使用这些文件。
 - **发布**：`installer/build-release.ps1` 生成安装程序（Inno Setup，`installer/BlueCaster.iss`）、便携版 zip 和更新程序清单。请参阅[构建](building)。
 

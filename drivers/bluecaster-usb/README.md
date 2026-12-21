@@ -21,7 +21,7 @@ pipes, alternate settings, pipe abort and reset, and isochronous streams. Every
 HCI rule, chip quirk and stream policy stays in the app.
 
 The contract between app and driver is the
-[`driver-proto`](../../app/src/crates/driver-proto/src/lib.rs) crate: device
+[`driver-proto`](../../crates/transport/driver-proto/src/lib.rs) crate: device
 interface GUID, version handshake, IOCTL codes, request layouts, completion
 statuses, and the `check` functions every request passes before the driver
 touches the device. This crate depends on it by path, so both sides always
@@ -117,7 +117,7 @@ The INF matches no real device (`USB\BLUECASTER_USB_PASSTHROUGH`, plus
 Device Manager does not offer it. The app's binder (elevated, as
 `bluecaster-driver.exe` is today) installs it on the one adapter the user
 chooses, the same way it installs `winusb.inf` now
-(`app/src/crates/win-sys/src/driver.rs`). The binding side and this
+(`crates/platform/win-sys/src/driver.rs`). The binding side and this
 package agree on these, kept in `driver_proto` (`SERVICE_NAME`,
 `INTERFACE_GUID`, `INF_NAME`):
 

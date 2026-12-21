@@ -46,22 +46,22 @@ The emulator's checks parse the log lines, so do not reword them.
 
 | Path | What |
 |------|------|
-| `app/src/crates/le-audio/` | Pure logic, no BTstack, `#![forbid(unsafe_code)]`. Modules: see [below](#the-le-audio-crate) |
-| `app/src/crates/lc3-sys/` | liblc3 (`extern/btstack/3rd-party/lc3-google`, Apache-2.0) built with `cc`; `Lc3Encoder` |
-| `app/src/crates/codec/src/lc3.rs` | LC3 behind the `codec` crate's `lc3` feature (not a `CodecKind`) |
-| `app/src/crates/btstack-sys/` | The LE configuration and the Stack's LE API: see [below](#le-parts-of-btstack-sys) |
-| `app/src/crates/hci-transport/src/usb.rs` | HCI ISO data on the ACL bulk endpoints, as in v1 and Linux btusb. OUT: the bulk ACL slot. IN: passed up as ACL; `hci.c` reclassifies by CIS handle |
-| `app/src/crates/bt-host/src/le/` | The LE core: see [below](#the-le-core-in-bt-host) |
-| `app/src/crates/bt-host/src/le/modules/` | The profiles: `csip.rs`, `vcp.rs`, `mcp.rs`, `ccp.rs`, `tmap_gmap.rs`, `bas.rs`. `mod.rs` registers them in v1's order: CSIP, VCP, MCP, CCP, TMAP / GMAP, then BAS |
-| `app/src/crates/pipeline/src/le.rs` | The LE encode thread: capture -> stereo downmix -> linear resampling to the LC3 rate -> LC3 per channel -> SDU set per frame into the `LeSduSink` |
-| `app/src/crates/pipeline/src/le_rx.rs` | The headset microphone: the "le-decode" thread (jitter buffer by sequence number, LC3 decoding with PLC, mono mix) and its output trait `PcmOut` |
-| `app/src/crates/core/src/le_stream.rs` | The session of an LE Audio profile (v1 `a2dp_service_le_audio.cpp`): connect, start, VolumeSync, re-setup after a loss (3 times), the `error.le_audio_*` messages. Also the headset microphone (`LeMicPath`) into the output that `voice.rs` resolves |
-| `app/src/crates/session-host/src/host/media/smtc.rs` | MCP's Windows backend (System Media Transport Controls, media keys). `host/media.rs` runs it in the session agent with `--session-agent` |
-| `app/src/crates/core/src/service.rs` | `HostConfig.le_audio` from the setting or the CLI; the deferred toggle; `scan_devices` (classic + LE entries; also the CLI's `--scan` with `--le-audio`); `le_stream()` |
-| `app/src/crates/core/src/devices.rs` | `le_audio_devices.txt` (`load_le` / `save_le` / `remove_le`) |
+| `crates/profiles/le-audio/` | Pure logic, no BTstack, `#![forbid(unsafe_code)]`. Modules: see [below](#the-le-audio-crate) |
+| `crates/codecs/lc3-sys/` | liblc3 (`extern/btstack/3rd-party/lc3-google`, Apache-2.0) built with `cc`; `Lc3Encoder` |
+| `crates/codecs/codec/src/lc3.rs` | LC3 behind the `codec` crate's `lc3` feature (not a `CodecKind`) |
+| `crates/stack/btstack-sys/` | The LE configuration and the Stack's LE API: see [below](#le-parts-of-btstack-sys) |
+| `crates/transport/hci-transport/src/usb.rs` | HCI ISO data on the ACL bulk endpoints, as in v1 and Linux btusb. OUT: the bulk ACL slot. IN: passed up as ACL; `hci.c` reclassifies by CIS handle |
+| `crates/stack/bt-host/src/le/` | The LE core: see [below](#the-le-core-in-bt-host) |
+| `crates/stack/bt-host/src/le/modules/` | The profiles: `csip.rs`, `vcp.rs`, `mcp.rs`, `ccp.rs`, `tmap_gmap.rs`, `bas.rs`. `mod.rs` registers them in v1's order: CSIP, VCP, MCP, CCP, TMAP / GMAP, then BAS |
+| `crates/processing/pipeline/src/le.rs` | The LE encode thread: capture -> stereo downmix -> linear resampling to the LC3 rate -> LC3 per channel -> SDU set per frame into the `LeSduSink` |
+| `crates/processing/pipeline/src/le_rx.rs` | The headset microphone: the "le-decode" thread (jitter buffer by sequence number, LC3 decoding with PLC, mono mix) and its output trait `PcmOut` |
+| `crates/app/core/src/le_stream.rs` | The session of an LE Audio profile (v1 `a2dp_service_le_audio.cpp`): connect, start, VolumeSync, re-setup after a loss (3 times), the `error.le_audio_*` messages. Also the headset microphone (`LeMicPath`) into the output that `voice.rs` resolves |
+| `crates/platform/session-host/src/host/media/smtc.rs` | MCP's Windows backend (System Media Transport Controls, media keys). `host/media.rs` runs it in the session agent with `--session-agent` |
+| `crates/app/core/src/service.rs` | `HostConfig.le_audio` from the setting or the CLI; the deferred toggle; `scan_devices` (classic + LE entries; also the CLI's `--scan` with `--le-audio`); `le_stream()` |
+| `crates/app/core/src/devices.rs` | `le_audio_devices.txt` (`load_le` / `save_le` / `remove_le`) |
 | `app/src/core/src/cli.rs` | `--le-audio`, `--le-device`, `--le-preset`, `--le-low-latency`, `--le-scan`, `--le-sim-volume`, `--mcp-dry-run`, `--ccp-sim`, `--ccp-console` (v1 `le_audio_cli.cpp`'s flow and lines); `--headset-mic`, `--mic-output` (the microphone) |
-| `app/src/core/src/state.rs`, `resident.rs` | The UI's state: LE settings, LE devices, `le_scanning`, `StreamInfo.le`, `LinkSample.iso`, `settings.set`'s `le_audio_deferred`. Diagnostics section `[LE Audio (experimental)]` (`crates/core/src/diag.rs`) |
-| `app/src/ui/src/`, `app/src/crates/ui-model/src/` | The LE parts of the window: see [below](#ui) |
+| `app/src/core/src/state.rs`, `resident.rs` | The UI's state: LE settings, LE devices, `le_scanning`, `StreamInfo.le`, `LinkSample.iso`, `settings.set`'s `le_audio_deferred`. Diagnostics section `[LE Audio (experimental)]` (`crates/app/core/src/diag.rs`) |
+| `app/src/ui/src/`, `crates/app/ui-model/src/` | The LE parts of the window: see [below](#ui) |
 | `tools/a2dp_decode/le_audio_decode.cpp` | `bluecaster_decode --le-audio` |
 | `tools/emu/emu_le_audio_sink.py`, `tools/emu/le_audio/` | Bumble LE Audio sink(s). `le_audio/<profile>.py` = the sink side of each profile; `le_audio/mic.py` + `mic_frames.py` = the headset microphone (`--mic`) |
 | `tools/emu/lea_probe.py` | Research probe on a real WinUSB adapter (not the emulator): poses as a real headset (its PACS records, Qualcomm vendor PACs included) and logs what a source configures (ASE Control Point writes decoded, CIS parameters, SDU sizes; the first SDUs of each CIS saved). For vendor codecs over LE (aptX Lite / Adaptive) |
@@ -102,7 +102,7 @@ The emulator's checks parse the log lines, so do not reword them.
 
 ### The LE core in `bt-host`
 
-Files in `app/src/crates/bt-host/src/le/`:
+Files in `crates/stack/bt-host/src/le/`:
 
 - `mod.rs`: public types
 - `api.rs`: `BtHost::le_*`, worker side
@@ -522,7 +522,7 @@ In core `le_stream.rs`, the `PcmOut` pushes into one of these:
   writes `x-2.wav`, ...
 
 Before the stream asks for the conversational configuration, the output is
-resolved and checked as for a classic device (`crates/core/src/voice.rs`:
+resolved and checked as for a classic device (`crates/app/core/src/voice.rs`:
 `resolve_mic_output`, `mic_conflict`):
 
 - With no output device, or one that the stream captures (feedback loop),

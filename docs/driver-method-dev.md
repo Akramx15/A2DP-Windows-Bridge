@@ -74,7 +74,7 @@ flowchart TB
 ### Who decides the link
 
 The core decides per adapter, from what the adapter is bound to
-(`DriverKind`), in `crates/core/src/adapter.rs` (`configure`, `usable`,
+(`DriverKind`), in `crates/app/core/src/adapter.rs` (`configure`, `usable`,
 `pick_link`):
 
 - An adapter on WinUSB opens through `WinUsbLink`.

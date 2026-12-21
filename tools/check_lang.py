@@ -4,8 +4,8 @@
 Reports keys missing from or unknown to each language, and strings whose
 printf conversions (%s, %.1f, %%, ...) differ from English. Missing keys are
 warnings (the app falls back to English); a conversion mismatch is an error,
-since the window's printf (app/src/crates/ui-model/src/i18n.rs) and the core's
-format_printf (app/src/crates/core/src/messages.rs) would fill in the wrong
+since the window's printf (crates/app/ui-model/src/i18n.rs) and the core's
+format_printf (crates/app/core/src/messages.rs) would fill in the wrong
 argument.
 
 English tooltips and hints over HINT_LIMIT characters are errors too: say what

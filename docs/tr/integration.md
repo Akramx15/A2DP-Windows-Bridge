@@ -18,7 +18,7 @@ nav_order: 2.7
 Bunu yapan araçlar [Uyumlu araçlar](works-with) sayfasında listelenir.
 
 {: .warning }
-> Protokol sürümler arasında hâlâ değişebilir. Protokolün esas kaynağı [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) dosyası ve bu dosyadan oluşturulan, [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings) içindeki TypeScript türleridir. Bu sayfa, bunların nasıl kullanılacağını açıklar ancak tüm alanları listelemez.
+> Protokol sürümler arasında hâlâ değişebilir. Protokolün esas kaynağı [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) dosyası ve bu dosyadan oluşturulan, [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) içindeki TypeScript türleridir. Bu sayfa, bunların nasıl kullanılacağını açıklar ancak tüm alanları listelemez.
 
 ## İçindekiler
 {: .no_toc .text-delta }

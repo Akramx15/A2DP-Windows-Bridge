@@ -151,7 +151,7 @@ CHILD_LINE = re.compile(r'^sink: on, discoverable, second adapter process (\d+)$
 # How long the second adapter's process may take to end after a stop
 CHILD_END_S = 8
 VOLUME = 64
-# The tool's volume curve (crates/core/src/sink.rs): (v / 127)^2
+# The tool's volume curve (crates/app/core/src/sink.rs): (v / 127)^2
 VOLUME_GAIN = (VOLUME / 127) ** 2
 TOTALS = re.compile(r'^sink: totals: codec (.*), (\d+) packets, (\d+) lost, (\d+) errors, (\d+) late$', re.M)
 # The end of a stream may lack the tone: the replay's last packets, and

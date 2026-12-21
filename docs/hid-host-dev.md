@@ -74,16 +74,16 @@ Turning the feature off:
 
 | Part | Where |
 | --- | --- |
-| Report descriptor parser, decoder, key map, `SendInput` | `app/src/crates/hid-input`, `win-sys/src/input_inject.rs` |
+| Report descriptor parser, decoder, key map, `SendInput` | `crates/profiles/hid-input`, `win-sys/src/input_inject.rs` |
 | Shared engine: allow-list, counters, release of held keys | `bt-host/src/hid.rs` |
 | Classic HID host (BTstack `hid_host`) | `bt-host/src/hid.rs`, `btstack-sys/csrc/shim.c` |
 | LE host (HID over GATT) as an LE module | `bt-host/src/le/modules/hogp.rs` |
 | Pairing with a number shown | `bt-host/src/hid/pairing.rs`, `btstack-sys/csrc/shim.c` |
 | Keyboard lights | `hid-input/src/leds.rs`, `bt-host/src/hid.rs`, `hogp.rs` |
-| Guard against held keys | `win-sys/src/hid_guard.rs`, `crates/core/src/hid.rs` |
-| Where input goes (this process, the input helper, or counted only) | `hid-input/src/sink.rs`, `crates/input-helper`, `win-sys/src/input_desktop.rs` |
-| Setting, device list, confirmation, keeping the stack up | `crates/core/src/hid.rs` |
-| IPC (`hid.*`), settings rules | `crates/ipc/src/protocol.rs`, `core/src/state.rs` |
+| Guard against held keys | `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
+| Where input goes (this process, the input helper, or counted only) | `hid-input/src/sink.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
+| Setting, device list, confirmation, keeping the stack up | `crates/app/core/src/hid.rs` |
+| IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
 | UI | `ui/src/screens/hid_host.rs`, `hid_enable_dialog.rs` |
 
 The code follows these rules:
@@ -106,7 +106,7 @@ mice only. No LE Audio service, scan entry or UI state appears.
 
 Two checks keep a change from leaving the user without a working keyboard
 or mouse. The checks work like Windows' "Keep these display settings?" prompt
-(`crates/core/src/hid/check.rs`).
+(`crates/app/core/src/hid/check.rs`).
 
 ### What counts as delivered
 
@@ -373,13 +373,13 @@ UAC prompts and administrator windows.
 ### Stage 1: capture agent
 
 Stage 1 is done. With `--capture-agent`, a second process captures the audio
-and passes it to the core through shared memory (`crates/pcm-link`,
+and passes it to the core through shared memory (`crates/audio/pcm-link`,
 `audio-capture/src/remote.rs`, `win-sys/src/shm.rs`). This second process is
 the agent (`bluecaster-core.exe --agent`).
 
 ### Stage 2: session host
 
-The foundation of stage 2 is done too: `crates/session-host`.
+The foundation of stage 2 is done too: `crates/platform/session-host`.
 
 - With `--session-agent`, the core serves the agent pipe
   `\\.\pipe\bluecaster-agent-<user SID><instance>`. `--capture-agent` still works.
@@ -466,7 +466,7 @@ core keeps all its data in that folder instead of the user's folder.
 - In service mode, the core encrypts the pairing keys for its own account
   (`dpapi::Scope::Service`).
 - The window keeps its log in the user's folder.
-- `crates/core/src/service_data.rs` lists where each file lives.
+- `crates/app/core/src/service_data.rs` lists where each file lives.
 
 #### Moving the user's data
 
@@ -628,7 +628,7 @@ through the agent (group `handover`, `core/src/handover.rs`).
 - The UI cannot read the core's `verbose.json` and `settings.json`.
 - While the UI is connected to the service, the UI's log level follows the
   snapshot's `verbose` and developer mode's `dev_log.always_verbose`
-  (`crates/ui-host/src/logging.rs`).
+  (`crates/app/ui-host/src/logging.rs`).
 
 #### Exit
 
@@ -766,7 +766,7 @@ keyboards and mice add the service.
 
 `bluecaster-core.exe --service-setup <install|update|remove> [--remove-data]`
 (`core/src/service_setup.rs`) runs elevated from the per-user folder. The
-window starts the tool (`crates/ui-host/src/service.rs`), so Windows shows its
+window starts the tool (`crates/app/ui-host/src/service.rs`), so Windows shows its
 own prompt.
 
 - **Install and update**: the tool copies the files from its own folder into
@@ -850,7 +850,7 @@ For the real service, every check requires the service folder's core, never
 
 - While the service is not added, the window starts and uses the per-user core as before.
 - Once the service is added, the window uses only the service pipe and never
-  starts a core of its own beside the service (`crates/ui-host/src/connection.rs`).
+  starts a core of its own beside the service (`crates/app/ui-host/src/connection.rs`).
 - If the service is stopped or has another version, the window shows a status instead.
 - While the tool adds or removes the service, the window waits for the new
   core instead of closing when the old core sends Bye.

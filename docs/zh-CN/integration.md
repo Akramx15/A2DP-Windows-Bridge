@@ -18,7 +18,7 @@ nav_order: 2.7
 实现了这些功能的工具列在[配合使用的工具](works-with)页面上。
 
 {: .warning }
-> 协议在不同版本之间仍可能变化。一切以 [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) 以及由它生成、位于 [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings) 的 TypeScript 类型为准。本页说明如何使用它们，不会列出每个字段。
+> 协议在不同版本之间仍可能变化。一切以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) 以及由它生成、位于 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 类型为准。本页说明如何使用它们，不会列出每个字段。
 
 ## 目录
 {: .no_toc .text-delta }
