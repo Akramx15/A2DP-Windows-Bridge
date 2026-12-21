@@ -258,6 +258,7 @@ impl Measurement {
             fill_silence: false,
             raw: true,
             silence_behind: false,
+            low_latency: false,
         };
         let capture = audio_capture::Capture::open(&source, &options).map_err(|e| match e {
             audio_capture::CaptureError::DeviceNotFound(_) => "recording device not found".to_string(),

@@ -1493,6 +1493,10 @@ def finish(run, what, args):
         print(f'\nFailed: {" ".join(failed)}')
     if flaky:
         print(f'Passed only when run again: {" ".join(flaky)}')
+        # On GitHub Actions, an annotation on the run's summary page, so a
+        # flaky case stays visible although the step passes
+        if os.environ.get('GITHUB_ACTIONS') == 'true':
+            print(f'::warning title=Emulator {what}::Passed only when run again: {" ".join(flaky)}')
     print(f'\n{passed}/{len(results)} {what} passed. Details: {args.out}')
     sys.exit(0 if passed == len(results) else 1)
 

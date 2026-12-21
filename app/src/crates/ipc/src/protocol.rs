@@ -2267,6 +2267,10 @@ pub struct DevOverrides {
     /// Applies the next time the headphones connect
     #[serde(default)]
     pub media_flush_off: bool,
+    /// A recording device as the source at the shortest period its driver
+    /// offers. Applies to the next stream
+    #[serde(default)]
+    pub low_latency_capture: bool,
 }
 
 /// le_mode "both": one device's choices (Settings.device_modes)
@@ -3238,6 +3242,12 @@ pub struct LinkSample {
     #[ts(optional = nullable, type = "number | null")]
     #[serde(default)]
     pub capture_lost: Option<u64>,
+    /// The audio one captured packet holds (ms): what the capture adds to
+    /// the latency at most. None while no capture runs or the source does
+    /// not tell
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub capture_period_ms: Option<f64>,
     /// The channels the link hops over: 10 bytes, bit n = Bluetooth
     /// channel n (2402 + n MHz). Null while there is no reading.
     #[ts(optional = nullable)]
