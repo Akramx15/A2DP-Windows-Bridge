@@ -670,7 +670,7 @@
   "ui.dev.silence_behind": "Sessizlik doldurmayı yarım periyot geciktir",
   "ui.dev.silence_behind_hint": "Ses yeniden başladığında gecikmenin artmasını önler. Sonraki akışta geçerli.",
   "ui.dev.low_latency_capture": "Kayıt cihazlarını en kısa periyotla yakala",
-  "ui.dev.low_latency_capture_hint": "Sürücü izin veriyorsa gecikmeyi azaltır. Ses kesintilerine yol açabilir. Sonraki akışta geçerli.",
+  "ui.dev.low_latency_capture_hint": "Ses sürücüsü izin veriyorsa gecikmeyi azaltır. Ses kesintilerine yol açabilir. Sonraki akışta geçerli.",
   "ui.dev.media_flush_off": "Geciken sesi atmak yerine gönder",
   "ui.dev.media_flush_off_hint": "Geciken ses, akış yeniden başlayana kadar süren bir gecikme ekler. Kulaklığın bir sonraki bağlantısında geçerli olur.",
   "ui.dev.encode_at_send": "Gönderme anında kodla",
