@@ -497,9 +497,18 @@ impl Render for VolumeControl {
                     .disabled(disabled)
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_mute(cx))),
             )
-            .child(div().flex_1().min_w_0().child(Slider::new(&self.slider).disabled(disabled).accessibility_label(
-                if disabled { format!("{}: {}", t("volume.label"), t("ui.volume.unknown")) } else { t("volume.label") },
-            )))
+            .child({
+                let slider = self.slider.clone();
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .on_scroll(move |ev, window, cx| ui::wheel::scroll_slider(&slider, disabled, ev, window, cx))
+                    .child(Slider::new(&self.slider).disabled(disabled).accessibility_label(if disabled {
+                        format!("{}: {}", t("volume.label"), t("ui.volume.unknown"))
+                    } else {
+                        t("volume.label")
+                    }))
+            })
             .child(div().min_w(px(48.)).text_right().text_color(p.text).child(if disabled {
                 "–".to_owned()
             } else {

@@ -32,6 +32,7 @@ pub mod receivers;
 pub mod signal_chain;
 pub mod stream;
 pub mod tws_pair;
+pub mod wheel;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
