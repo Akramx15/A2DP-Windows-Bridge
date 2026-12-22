@@ -31,17 +31,16 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+pub use bt_api::outputs::{MAX_OUTPUTS, OutputLink, OutputStream};
 use bt_api::{CapsObserver, EndpointDef, RemoteSeps, SetConfiguration};
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, AvdtpState, Remote, Stack};
 
 use crate::events::{addr_at, addr_str, hci_error_string, le16, subevent, u8_at};
-use crate::media::{MediaPacket, MediaSink, RTP_HEADER_SIZE, StreamingFlag};
+use crate::media::{MediaPacket, RTP_HEADER_SIZE, StreamingFlag};
 use crate::stats::LinkStats;
 use crate::{BtHost, ConfigureError, ConnectFailure};
 
-/// Further headphones beside the stream's at most
-pub const MAX_OUTPUTS: usize = 3;
 /// The source's endpoints take slots 0..12, the A2DP sink tool's 12..21
 const FIRST_SLOT: usize = 21;
 /// Endpoints of one set (the stack's source endpoints, at most 12)
@@ -54,30 +53,34 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 const STREAM_TIMEOUT: Duration = Duration::from_secs(10);
 const JOB_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// A further headphone's connection as the core sees it
-#[derive(Debug, Clone, Default)]
-pub struct OutputLink {
-    /// The slot is in use (connecting or connected)
-    pub used: bool,
-    /// The capability discovery ended: Ok, or why the connection failed
-    pub connect_done: Option<Result<(), ConnectFailure>>,
-    pub caps: RemoteSeps,
-    /// SET_CONFIGURATION answered: the stream is open, or refused
-    pub stream_done: Option<bool>,
-    /// START answered
-    pub start_done: Option<bool>,
-    /// Media payload size of the open stream
-    pub mtu: u16,
-    pub connected: bool,
-    pub streaming: bool,
-    /// The connection closed after it was up (released, or the link lost)
-    pub closed: bool,
-    /// Its AVRCP is up (control asked for)
-    pub avrcp: bool,
-    /// Its absolute volume (0..127) as set or reported; None: unknown
-    pub volume: Option<u8>,
+/// A slot's state: its connection, which the core reads, and what only the
+/// BTstack thread needs
+#[derive(Debug, Default)]
+struct SlotState {
+    link: OutputLink,
     /// A volume to send once AVRCP is free
     volume_request: Option<u8>,
+}
+
+impl std::ops::Deref for SlotState {
+    type Target = OutputLink;
+
+    fn deref(&self) -> &OutputLink {
+        &self.link
+    }
+}
+
+impl std::ops::DerefMut for SlotState {
+    fn deref_mut(&mut self) -> &mut OutputLink {
+        &mut self.link
+    }
+}
+
+impl SlotState {
+    /// A slot taken anew
+    fn used() -> SlotState {
+        SlotState { link: OutputLink { used: true, ..Default::default() }, volume_request: None }
+    }
 }
 
 /// What a further headphone's AVRCP event asks of the stream's handling
@@ -95,23 +98,23 @@ pub(crate) enum AvrcpTaken {
 /// What the core and the BTstack thread share of the slots
 #[derive(Debug, Default)]
 pub struct OutputsShared {
-    slots: Mutex<[OutputLink; MAX_OUTPUTS]>,
+    slots: Mutex<[SlotState; MAX_OUTPUTS]>,
     cv: Condvar,
 }
 
 impl OutputsShared {
-    fn lock(&self) -> MutexGuard<'_, [OutputLink; MAX_OUTPUTS]> {
+    fn lock(&self) -> MutexGuard<'_, [SlotState; MAX_OUTPUTS]> {
         self.slots.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn update(&self, i: usize, f: impl FnOnce(&mut OutputLink)) {
+    fn update(&self, i: usize, f: impl FnOnce(&mut SlotState)) {
         f(&mut self.lock()[i]);
         self.cv.notify_all();
     }
 
     /// The slot's state now
     pub fn get(&self, i: usize) -> OutputLink {
-        self.lock().get(i).cloned().unwrap_or_default()
+        self.lock().get(i).map(|s| s.link.clone()).unwrap_or_default()
     }
 
     /// Waits until `done` holds for slot `i`; false at the timeout
@@ -286,7 +289,7 @@ impl Outputs {
                     media_streaming,
                     stats,
                 });
-                self.shared.update(i, |s| *s = OutputLink { used: true, ..Default::default() });
+                self.shared.update(i, |s| *s = SlotState::used());
                 Ok(())
             }
             Err(status) => {
@@ -727,15 +730,6 @@ impl Outputs {
     }
 }
 
-/// A further headphone the core streams to: its slot and its end of the
-/// media queue
-pub struct OutputStream {
-    pub slot: usize,
-    pub caps: RemoteSeps,
-    pub media: MediaSink,
-    pub stats: Arc<LinkStats>,
-}
-
 impl BtHost {
     /// Connects a further headphone (developer mode, [`crate::outputs`])
     /// beside the stream: its A2DP connection and capability discovery.
@@ -751,7 +745,7 @@ impl BtHost {
                 return Err(ConnectFailure::Other);
             };
             // Taken now: another connect does not get the same one
-            slots[i] = OutputLink { used: true, ..Default::default() };
+            slots[i] = SlotState::used();
             i
         };
         let stats = Arc::new(LinkStats::default());
@@ -760,7 +754,7 @@ impl BtHost {
             self.call(JOB_TIMEOUT, move |app, s| app.outputs.open(s, slot, addr, control, consumer, flag, stats));
         let stats = media.stats().clone();
         if !matches!(opened, Some(Ok(()))) {
-            shared.update(slot, |s| *s = OutputLink::default());
+            shared.update(slot, |s| *s = SlotState::default());
             tracing::info!("more headphones: {} not connecting ({opened:?})", addr_str(&addr));
             return Err(ConnectFailure::Other);
         }

@@ -7,7 +7,8 @@ use std::time::Duration;
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
     A2dpSource, Asha, AshaLink, Auracast, Avrcp, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
-    LeUnicast, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
+    LeUnicast, NearbyLe, OutputLink, OutputStream, Outputs, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool,
+    Voice,
 };
 
 use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
@@ -632,5 +633,31 @@ impl Avrcp for BtHost {
 
     fn set_media_keys(&self, enabled: bool) {
         BtHost::set_media_keys(self, enabled)
+    }
+}
+
+impl Outputs for BtHost {
+    fn output_connect(&self, addr: [u8; 6], control: bool) -> Result<OutputStream, ConnectFailure> {
+        BtHost::output_connect(self, addr, control)
+    }
+
+    fn output_configure(&self, slot: usize, config: &SetConfiguration) -> Result<u16, ConfigureError> {
+        BtHost::output_configure(self, slot, config)
+    }
+
+    fn output_start(&self, slot: usize) -> bool {
+        BtHost::output_start(self, slot)
+    }
+
+    fn output_set_volume(&self, slot: usize, volume: u8) {
+        BtHost::output_set_volume(self, slot, volume)
+    }
+
+    fn output_link(&self, slot: usize) -> OutputLink {
+        BtHost::output_link(self, slot)
+    }
+
+    fn output_close(&self, slot: usize) {
+        BtHost::output_close(self, slot)
     }
 }

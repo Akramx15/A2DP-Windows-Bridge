@@ -16,6 +16,7 @@
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
 //! - [`le_stream`]: what LE Audio streams and broadcasts share
+//! - [`outputs`]: more headphones beside the stream's, role [`Outputs`]
 //! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
 //! - [`rfcomm`]: RFCOMM client channels and service UUIDs
 //! - [`l2cap`]: classic L2CAP channels on a PSM
@@ -49,6 +50,7 @@ pub mod host;
 pub mod l2cap;
 pub mod le;
 pub mod le_stream;
+pub mod outputs;
 pub mod pairing;
 pub mod rfcomm;
 pub mod sdp;
@@ -77,6 +79,7 @@ pub use le::{
     LeScanResult,
 };
 pub use le_stream::{LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus};
+pub use outputs::{MAX_OUTPUTS, OutputLink, OutputStream, Outputs};
 pub use pairing::{CtkdOutcome, ImportedLeBond, LeBondAdded, Pairing, PairingBackup};
 pub use rfcomm::{
     RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink, parse_uuid, uuid_str,
