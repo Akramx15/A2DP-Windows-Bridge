@@ -24,9 +24,12 @@
 //! be added here, and no rule of one codec: a codec goes into its own crate
 //! with its encoder, its packet rules ([`PacketRules`], which its encoder
 //! hands out with [`Encoder::packet_rules`]), its descriptor and its
-//! negotiation (how it reads its codec information), gets a row in
-//! a2dp-caps's codec table, a feature here, a line in [`descriptor`] and in
-//! [`negotiation`], and its place in caps's endpoint lists.
+//! negotiation (how it reads its codec information), its part of the
+//! encoder setup ([`FamilyPeer`], re-exported in [`peer`]) and its options
+//! ([`Negotiate::options`], which profiles, the UI and stream requests carry
+//! by key), gets a row in a2dp-caps's codec table, a feature here, a line in
+//! [`descriptor`] and in [`negotiation`], and its place in caps's endpoint
+//! lists.
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
