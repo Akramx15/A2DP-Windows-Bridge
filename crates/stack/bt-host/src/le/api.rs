@@ -29,34 +29,18 @@ use super::{
 };
 use crate::BtHost;
 
+pub use bt_api::central::{
+    LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_LINK, LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED,
+    LE_SECURING_CUT,
+};
+pub use bt_api::le::LE_NO_ANSWER;
+
 /// v1 Core::run's default
 const RUN_TIMEOUT: Duration = Duration::from_secs(3);
 /// The whole BAP set-up (v1)
 const START_TIMEOUT: Duration = Duration::from_secs(45);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-/// [`BtHost::le_connect_within`]: the link did not come up
-pub const LE_NO_LINK: &str = "no answer at that address";
-/// [`BtHost::le_connect_within`]: the link went down (or SM timed out)
-/// while the stored key secured it: the bond is fine, another try may do
-pub const LE_SECURING_CUT: &str = "the link went down while it was being secured";
-/// [`BtHost::le_connect_with_keys`]: the device wanted a new pairing (or
-/// refused the stored key), which that connection does not do
-pub const LE_PAIRING_NOT_ASKED: &str = "the device wanted to pair, which was not asked for";
-/// [`BtHost::le_connect`]: the device turned the pairing down (and may
-/// have closed the link), with its SMP reason after it: it keeps a pairing
-/// of its own until it is put in pairing mode or reset
-pub const LE_PAIRING_REFUSED: &str = "the device refused pairing";
-/// [`BtHost::le_connect`]: BTstack sets up one LE connection at a time
-pub const LE_CONNECT_BUSY: &str = "another LE connection is being set up";
-/// [`BtHost::le_connect`]: the link went down before it was secured or
-/// ready, with the HCI reason after it ("(0x3e)")
-pub const LE_LINK_DOWN: &str = "the link went down during setup";
-/// [`BtHost::le_connect`]: nothing ended the attempt before its timeout
-pub const LE_CONNECT_TIMED_OUT: &str = "no answer (timeout)";
-/// [`BtHost::le_read`]: the device is gone or gave no answer (not an ATT
-/// error); bt-api's
-pub use bt_api::le::LE_NO_ANSWER;
 /// Waits look at the cancel this often
 const POLL: Duration = Duration::from_millis(50);
 const FIND_POLL: Duration = Duration::from_millis(100);

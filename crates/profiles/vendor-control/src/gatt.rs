@@ -312,7 +312,7 @@ fn busy(host: &dyn VendorHost, addr: [u8; 6]) -> Option<&'static str> {
 pub(super) fn busy_elsewhere(host: &dyn VendorHost) -> Option<&'static str> {
     if host.le_devices().iter().any(|d| d.connected && d.has_ascs) {
         Some("an LE Audio device is connected")
-    } else if host.le_broadcast_streaming() {
+    } else if host.le_radio_taken() {
         Some("a broadcast runs")
     } else {
         None
@@ -331,7 +331,7 @@ pub(super) fn open(
     place: &GattPlace,
     sink: RfcommSink,
 ) -> Option<Result<u32, RfcommError>> {
-    if !host.le_ready() && !host.asha_ready() {
+    if !host.gatt_ready() {
         tracing::info!(target: LOG_TARGET, "earbuds control: Bluetooth LE is not running, the earbuds' LE control is not reached");
         return Some(Err(RfcommError::ServiceNotFound));
     }
@@ -495,7 +495,7 @@ pub(super) fn open_advertised(
     place: &Advertised,
     sink: RfcommSink,
 ) -> Option<Result<u32, RfcommError>> {
-    if !host.le_ready() && !host.asha_ready() {
+    if !host.gatt_ready() {
         tracing::info!(target: LOG_TARGET, "earbuds control: Bluetooth LE is not running, the earbuds' LE control is not reached");
         return Some(Err(RfcommError::ServiceNotFound));
     }

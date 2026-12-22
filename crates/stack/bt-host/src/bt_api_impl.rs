@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared,
-    SinkTool, Voice,
+    DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup,
+    SinkShared, SinkTool, Voice,
 };
 
 use crate::{
@@ -57,6 +57,14 @@ impl L2cap for BtHost {
 }
 
 impl GattClient for BtHost {
+    fn gatt_ready(&self) -> bool {
+        BtHost::le_ready(self) || BtHost::asha_ready(self)
+    }
+
+    fn le_radio_taken(&self) -> bool {
+        BtHost::le_broadcast_streaming(self)
+    }
+
     fn le_scan(&self, duration: Duration) -> Vec<LeScanResult> {
         BtHost::le_scan(self, duration)
     }
@@ -108,6 +116,14 @@ impl GattClient for BtHost {
     fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
         BtHost::le_watch(self, device, value_handle)
     }
+
+    fn le_watch_any(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        BtHost::le_watch_any(self, device, value_handle)
+    }
+
+    fn le_read(&self, device: LeDeviceId, value_handle: u16) -> Result<Vec<u8>, u8> {
+        BtHost::le_read(self, device, value_handle)
+    }
 }
 
 impl Sdp for BtHost {
@@ -119,18 +135,6 @@ impl Sdp for BtHost {
 impl HostInfo for BtHost {
     fn local_address(&self) -> Option<String> {
         BtHost::local_address(self)
-    }
-
-    fn le_ready(&self) -> bool {
-        BtHost::le_ready(self)
-    }
-
-    fn asha_ready(&self) -> bool {
-        BtHost::asha_ready(self)
-    }
-
-    fn le_broadcast_streaming(&self) -> bool {
-        BtHost::le_broadcast_streaming(self)
     }
 }
 
@@ -277,5 +281,95 @@ impl Discovery for BtHost {
 
     fn remote_name(&self, addr: [u8; 6]) -> Option<String> {
         BtHost::remote_name(self, addr)
+    }
+}
+
+impl LeCentral for BtHost {
+    fn le_ready(&self) -> bool {
+        BtHost::le_ready(self)
+    }
+
+    fn le_find(&self, addr: [u8; 6], timeout: Duration) -> Option<LeScanResult> {
+        BtHost::le_find(self, addr, timeout)
+    }
+
+    fn le_find_any(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
+        BtHost::le_find_any(self, addrs, timeout)
+    }
+
+    fn le_find_any_avoiding(
+        &self,
+        addrs: &[[u8; 6]],
+        avoid: &[[u8; 6]],
+        timeout: Duration,
+    ) -> Option<(usize, LeScanResult)> {
+        BtHost::le_find_any_avoiding(self, addrs, avoid, timeout)
+    }
+
+    fn le_find_any_quietly(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
+        BtHost::le_find_any_quietly(self, addrs, timeout)
+    }
+
+    fn le_watch_returning(
+        &self,
+        addrs: &[[u8; 6]],
+        timeout: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(usize, LeScanResult)> {
+        BtHost::le_watch_returning(self, addrs, timeout, stop)
+    }
+
+    fn le_connect(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
+        BtHost::le_connect(self, addr, name, timeout)
+    }
+
+    fn le_connect_within(
+        &self,
+        addr: LeAddr,
+        name: &str,
+        link: Duration,
+        timeout: Duration,
+    ) -> Result<LeDeviceId, String> {
+        BtHost::le_connect_within(self, addr, name, link, timeout)
+    }
+
+    fn le_connect_bare(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
+        BtHost::le_connect_bare(self, addr, name, timeout)
+    }
+
+    fn le_connect_with_keys(&self, addr: LeAddr, timeout: Duration) -> Result<LeDeviceId, String> {
+        BtHost::le_connect_with_keys(self, addr, timeout)
+    }
+
+    fn le_disconnect_all(&self) {
+        BtHost::le_disconnect_all(self)
+    }
+
+    fn le_cancelled(&self) -> bool {
+        BtHost::le_cancelled(self)
+    }
+
+    fn le_set_link_interval(&self, device: LeDeviceId, interval: u16, timeout: u16) -> Result<(), u8> {
+        BtHost::le_set_link_interval(self, device, interval, timeout)
+    }
+
+    fn le_down_reason(&self, device: LeDeviceId) -> Option<u8> {
+        BtHost::le_down_reason(self, device)
+    }
+
+    fn le_link_interval(&self, device: LeDeviceId) -> Option<u16> {
+        BtHost::le_link_interval(self, device)
+    }
+
+    fn le_known_sets(&self) -> Vec<(u32, Vec<[u8; 6]>)> {
+        BtHost::le_known_sets(self)
+    }
+
+    fn le_remote_volume(&self) -> Option<u8> {
+        BtHost::le_remote_volume(self)
+    }
+
+    fn le_request_volume(&self, level: u8) -> bool {
+        BtHost::le_request_volume(self, level)
     }
 }

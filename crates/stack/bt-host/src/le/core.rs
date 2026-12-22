@@ -402,16 +402,7 @@ pub(crate) struct ConnectResult {
     pub reason: u8,
 }
 
-/// The parameters a link starts with
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LeLinkParams {
-    /// Connection interval, 1.25 ms units
-    pub interval: u16,
-    /// Connection events the peripheral may skip
-    pub latency: u16,
-    /// Supervision timeout, 10 ms units
-    pub supervision_timeout: u16,
-}
+pub use bt_api::central::LeLinkParams;
 
 /// How a connection attempt sets the link up
 #[derive(Clone, Copy, Debug, Default)]
