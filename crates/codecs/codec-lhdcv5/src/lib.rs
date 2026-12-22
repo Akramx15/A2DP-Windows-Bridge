@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{LHDCV5, LhdcV5Codec};
 

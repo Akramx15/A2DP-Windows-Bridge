@@ -1,7 +1,10 @@
 //! LHDC V5's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{Asks, CodecKind, Negotiate, Quality, Remote, StreamAsk};
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup, StreamAsk};
+
+use crate::a2dp;
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
 
@@ -18,15 +21,35 @@ impl Negotiate for LhdcV5Codec {
         CodecKind::LhdcV5
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::local_endpoint())
+    }
+
+    fn accept(&self, offer: &Offer) -> Accept {
+        a2dp::accept(offer)
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        a2dp::widen(offer);
+    }
+
+    fn listed(&self, offer: &Offer) -> Listed {
+        a2dp::listed(offer)
+    }
+
     /// 44.1 / 48 / 96 / 192 kHz as the sink lists them, preferring the rate
     /// asked for
     fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        remote.pick_lhdcv5_sample_rate(preferred)
+        a2dp::pick_rate(remote.offer(CodecKind::LhdcV5), preferred)
     }
 
     /// 24-bit when the sink lists it, unless 16-bit is wanted
     fn bits(&self, remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
-        if !want_16 && remote.lhdcv5_24bit() { 24 } else { 16 }
+        if !want_16 && a2dp::lists_24bit(remote.offer(CodecKind::LhdcV5)) { 24 } else { 16 }
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        a2dp::configure(offer, setup)
     }
 
     fn abr_capable(&self) -> bool {
@@ -55,7 +78,7 @@ impl Codec for LhdcV5Codec {
         asks: Asks,
         peer: &mut PeerParams,
     ) -> Vec<String> {
-        peer.lhdcv5_low_latency = remote.lhdcv5_low_latency(asks);
+        peer.lhdcv5_low_latency = a2dp::low_latency(remote.offer(CodecKind::LhdcV5), asks);
         Vec::new()
     }
 

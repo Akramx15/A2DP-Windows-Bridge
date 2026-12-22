@@ -85,9 +85,6 @@ pub trait Remote {
     fn aac_max_bitrate(&self) -> u32;
     fn pick_aptxad_sample_rate(&self, wanted: u32, quality: Quality) -> u32;
     fn aptxad_r2(&self) -> bool;
-    fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32;
-    fn lhdcv5_24bit(&self) -> bool;
-    fn lhdcv5_low_latency(&self, asks: Asks) -> bool;
     fn sbc_params(&self, kind: CodecKind, wanted: SbcParams) -> (SbcParams, Vec<String>);
 }
 

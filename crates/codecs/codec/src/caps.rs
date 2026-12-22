@@ -17,27 +17,6 @@ use crate::{Accept, AutoOrder, CodecKind, Offer, Setup, negotiation};
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
 
-// LHDC V5 (Android a2dp_vendor_lhdcv5_constants.h): 11 bytes
-//   P6 rates 0x20 44.1k 0x10 48k 0x04 96k 0x01 192k
-//   P7 bit depth 0x04 16 0x02 24, bits 7..4 bit rate limits
-//   P8 version bitmap (0x01 V5 ver.1), 0x10 5 ms frames
-const LHDCV5_INFO_LEN: usize = 11;
-pub const LHDCV5_SR_44100: u8 = 0x20;
-pub const LHDCV5_SR_48000: u8 = 0x10;
-pub const LHDCV5_SR_96000: u8 = 0x04;
-pub const LHDCV5_SR_192000: u8 = 0x01;
-const LHDCV5_SR_MASK: u8 = 0x35;
-const LHDCV5_BITS_16: u8 = 0x04;
-const LHDCV5_BITS_24: u8 = 0x02;
-const LHDCV5_BITS_MASK: u8 = 0x07;
-const LHDCV5_BITRATE_LIMITS_MASK: u8 = 0xF0;
-const LHDCV5_VERSION_1: u8 = 0x01;
-const LHDCV5_VERSION_MASK: u8 = 0x0F;
-const LHDCV5_FRAME_5MS: u8 = 0x10;
-const LHDCV5_CAPS_P8: u8 = LHDCV5_VERSION_1 | LHDCV5_FRAME_5MS;
-/// P9[6] Low Latency (A2DP_LHDCV5_FEATURE_LL)
-const LHDCV5_FEATURE_LL: u8 = 0x40;
-
 // aptX Adaptive (AKS-Logic/aptx-adaptive-linux spec/a2dp-integration.md §1,
 // §7G-§7J; the public CodeAurora / LineageOS headers): 40 bytes, the vendor
 // header then
@@ -109,11 +88,12 @@ const AAC_MAX_BITRATE: u32 = 256_000;
 
 /// The codecs whose family reads their own codec information: the others
 /// are read here until they move
-const OWN_READING: [CodecKind; 8] = [
+const OWN_READING: [CodecKind; 9] = [
     CodecKind::Ldac,
     CodecKind::AptxHd,
     CodecKind::AptxLl,
     CodecKind::Aptx,
+    CodecKind::LhdcV5,
     CodecKind::Opus,
     CodecKind::Opus05,
     CodecKind::FastStream,
@@ -128,15 +108,6 @@ fn reads_own(kind: CodecKind) -> bool {
 /// The endpoints of the built-in codecs, in v1's order (endpoint slots)
 pub fn local_endpoints() -> Vec<LocalEndpoint> {
     let mut eps = Vec::new();
-    let vendor = |kind: CodecKind, vid: u32, cid: u16, len: usize, caps_tail: &[u8], config_tail: &[u8]| {
-        let mut caps = vendor_header(vid, cid);
-        caps.extend_from_slice(caps_tail);
-        caps.resize(len, 0);
-        let mut config = vendor_header(vid, cid);
-        config.extend_from_slice(config_tail);
-        config.resize(len, 0);
-        LocalEndpoint { kind, codec_type: CODEC_TYPE_VENDOR, caps, config }
-    };
     if CodecKind::Ldac.available() {
         eps.extend(negotiation(CodecKind::Ldac).local_endpoint());
     }
@@ -166,14 +137,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
         });
     }
     if CodecKind::LhdcV5.available() {
-        eps.push(vendor(
-            CodecKind::LhdcV5,
-            LHDCV5_VENDOR_ID,
-            LHDCV5_CODEC_ID,
-            LHDCV5_INFO_LEN,
-            &[LHDCV5_SR_MASK, LHDCV5_BITS_16 | LHDCV5_BITS_24, LHDCV5_CAPS_P8],
-            &[LHDCV5_SR_48000, LHDCV5_BITS_24, LHDCV5_CAPS_P8],
-        ));
+        eps.extend(negotiation(CodecKind::LhdcV5).local_endpoint());
     }
     eps.extend(negotiation(CodecKind::FastStream).local_endpoint());
     for kind in [CodecKind::Opus, CodecKind::Opus05] {
@@ -250,15 +214,12 @@ pub struct RemoteCaps {
     pub aac: Option<RemoteSep>,
     /// The AAC SEP's capabilities, when reported
     pub aac_caps: Option<AacCapabilities>,
-    pub lhdcv5: Option<RemoteSep>,
     /// aptX Adaptive offered (usable or not, for messages)
     pub aptx_adaptive: bool,
     /// aptX Adaptive at 48 kHz stereo, and its codec information (as
     /// reported: up to 30 bytes)
     pub aptxad: Option<RemoteSep>,
     pub aptxad_info: Vec<u8>,
-    /// LHDC V5 codec information (11 bytes) when usable
-    pub lhdcv5_info: [u8; LHDCV5_INFO_LEN],
     /// SEP discovery: audio sink SEPs, and how many of them were in use (a
     /// codec streaming to another device is missing from the above)
     pub audio_sinks: u8,
@@ -285,6 +246,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
@@ -292,7 +254,6 @@ impl RemoteCaps {
             CodecKind::Sbc => self.sbc,
             CodecKind::SbcXq => self.sbc.filter(|_| self.sbc_caps.is_some_and(|c| c.allows_xq())),
             CodecKind::Aac => self.aac.filter(|_| self.aac_caps.is_none_or(|c| c.usable())),
-            CodecKind::LhdcV5 => self.lhdcv5,
             CodecKind::AptxAdaptive => self.aptxad,
         }
     }
@@ -497,21 +458,6 @@ impl RemoteCaps {
             }
             return VendorCapability::Taken(CodecKind::AptxAdaptive);
         }
-        if vid == LHDCV5_VENDOR_ID && cid == LHDCV5_CODEC_ID {
-            let usable = info.len() >= LHDCV5_INFO_LEN
-                && info[6] & LHDCV5_SR_MASK != 0
-                && info[7] & (LHDCV5_BITS_16 | LHDCV5_BITS_24) != 0
-                && info[8] & LHDCV5_VERSION_MASK & LHDCV5_VERSION_1 != 0
-                && info[8] & LHDCV5_FRAME_5MS != 0;
-            if !usable || !CodecKind::LhdcV5.available() {
-                return VendorCapability::Ignored(CodecKind::LhdcV5, "version / frame length / rates");
-            }
-            if self.lhdcv5.is_none() {
-                self.lhdcv5 = Some(RemoteSep { seid });
-                self.lhdcv5_info.copy_from_slice(&info[..LHDCV5_INFO_LEN]);
-            }
-            return VendorCapability::Taken(CodecKind::LhdcV5);
-        }
         match CodecKind::from_vendor_ids(vid, cid) {
             Some(kind) if reads_own(kind) => self.take(kind, seid, info),
             _ => VendorCapability::Unknown { vendor_id: vid, codec_id: cid },
@@ -578,26 +524,26 @@ impl RemoteCaps {
     }
 
     pub fn lhdcv5_rates(&self) -> u8 {
-        self.lhdcv5_info[6] & LHDCV5_SR_MASK
+        codec_lhdcv5::a2dp::rates(self.offer_or_none(CodecKind::LhdcV5))
     }
 
     pub fn lhdcv5_24bit(&self) -> bool {
-        self.lhdcv5_info[7] & LHDCV5_BITS_24 != 0
+        codec_lhdcv5::a2dp::lists_24bit(self.offer_or_none(CodecKind::LhdcV5))
     }
 
     pub fn lhdcv5_bitrate_limits(&self) -> u8 {
-        self.lhdcv5_info[7] & LHDCV5_BITRATE_LIMITS_MASK
+        codec_lhdcv5::a2dp::bitrate_limits(self.offer_or_none(CodecKind::LhdcV5))
     }
 
     /// The sink lists LHDC V5 low latency (P9[6])
     pub fn lhdcv5_lists_low_latency(&self) -> bool {
-        self.lhdcv5_info[9] & LHDCV5_FEATURE_LL != 0
+        codec_lhdcv5::a2dp::lists_low_latency(self.offer_or_none(CodecKind::LhdcV5))
     }
 
     /// LHDC V5 low latency goes into the configuration: asked for and
     /// listed by the sink
     pub fn lhdcv5_low_latency(&self, asks: Asks) -> bool {
-        asks.lhdcv5_low_latency && self.lhdcv5_lists_low_latency()
+        codec_lhdcv5::a2dp::low_latency(self.offer_or_none(CodecKind::LhdcV5), asks)
     }
 
     /// The sample rates the sink lists for `kind`, lowest first, as the
@@ -605,32 +551,19 @@ impl RemoteCaps {
     /// aptX Adaptive lists 96 kHz only when the sink can take it
     /// ([`Self::aptxad_96k`]); Opus and Opus 05 are 48 kHz.
     pub fn listed_sample_rates(&self, kind: CodecKind) -> Vec<u32> {
-        let from_bits = |table: &[(u8, u32)], bits: u8| {
-            let mut r: Vec<u32> = table.iter().filter(|&&(b, _)| bits & b != 0).map(|&(_, r)| r).collect();
-            r.sort_unstable();
-            r
-        };
         match kind {
             _ if !self.has(kind) => Vec::new(),
             k @ (CodecKind::Ldac
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
             | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).rates,
             CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::Aac => self.aac_caps.map(|c| c.sample_rates()).unwrap_or_default(),
-            CodecKind::LhdcV5 => from_bits(
-                &[
-                    (LHDCV5_SR_44100, 44100),
-                    (LHDCV5_SR_48000, 48000),
-                    (LHDCV5_SR_96000, 96000),
-                    (LHDCV5_SR_192000, 192000),
-                ],
-                self.lhdcv5_rates(),
-            ),
             CodecKind::AptxAdaptive => {
                 if self.aptxad_96k() {
                     vec![48000, 96000]
@@ -655,15 +588,7 @@ impl RemoteCaps {
         if reads_own(kind) {
             return if self.has(kind) { negotiation(kind).listed(self.offer_or_none(kind)).depths } else { Vec::new() };
         }
-        if kind != CodecKind::LhdcV5 || !self.has(kind) {
-            return Vec::new();
-        }
-        let bits = self.lhdcv5_info[7] & LHDCV5_BITS_MASK;
-        [(LHDCV5_BITS_16, 16), (LHDCV5_BITS_24, 24)]
-            .into_iter()
-            .filter(|&(b, _)| bits & b != 0)
-            .map(|(_, d)| d)
-            .collect()
+        Vec::new()
     }
 
     /// The largest bit rate (bps) the sink lists for `kind`: AAC's bit rate
@@ -675,17 +600,12 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
             | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
             CodecKind::Aac => self.aac_caps.map_or(0, |c| c.bit_rate),
-            CodecKind::LhdcV5 => match self.lhdcv5_bitrate_limits() & 0x30 {
-                0x10 => 400_000,
-                0x20 => 500_000,
-                0x30 => 900_000,
-                _ => 0,
-            },
             _ => 0,
         }
     }
@@ -809,6 +729,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
@@ -835,10 +756,6 @@ impl RemoteCaps {
                     c.bit_rate = 0;
                     c.vbr = true;
                 }
-            }
-            CodecKind::LhdcV5 => {
-                caps.lhdcv5_info[6] |= LHDCV5_SR_MASK;
-                caps.lhdcv5_info[7] = (caps.lhdcv5_info[7] | LHDCV5_BITS_16 | LHDCV5_BITS_24) & !0x30;
             }
             CodecKind::AptxAdaptive => {}
         }
@@ -881,6 +798,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
@@ -916,7 +834,7 @@ impl RemoteCaps {
             self.held(CodecKind::AptxHd),
             self.held(CodecKind::AptxLl),
             self.aptxad,
-            self.lhdcv5,
+            self.held(CodecKind::LhdcV5),
             self.held(CodecKind::Opus),
             self.held(CodecKind::Opus05),
             self.held(CodecKind::Ssc),
@@ -971,24 +889,7 @@ impl RemoteCaps {
     /// an earlier version saved with it gets Auto's rate, as any rate the
     /// sink does not list (issue #86: not 96 kHz behind a "88200 Hz")
     pub fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32 {
-        let rates = self.lhdcv5_rates();
-        tracing::debug!(target: LOG_TARGET, "caps: LHDC V5 rate for {wanted} Hz from rates 0x{rates:02x}");
-        let has = |bit: u8| rates & bit != 0;
-        match wanted {
-            44100 if has(LHDCV5_SR_44100) => return 44100,
-            48000 if has(LHDCV5_SR_48000) => return 48000,
-            96000 if has(LHDCV5_SR_96000) => return 96000,
-            192000 if has(LHDCV5_SR_192000) => return 192000,
-            _ => {}
-        }
-        for (bit, rate) in
-            [(LHDCV5_SR_48000, 48000), (LHDCV5_SR_44100, 44100), (LHDCV5_SR_96000, 96000), (LHDCV5_SR_192000, 192000)]
-        {
-            if has(bit) {
-                return rate;
-            }
-        }
-        wanted
+        negotiation(CodecKind::LhdcV5).pick_rate(self, wanted, crate::Quality::High)
     }
 
     /// The SET_CONFIGURATION for a stream of `kind`
@@ -1042,6 +943,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
@@ -1101,34 +1003,6 @@ impl RemoteCaps {
                     bit_rate: if crate::dev::overrides().aac_config_bitrate0 { 0 } else { self.aac_max_bitrate() },
                     vbr: asks.vbr && self.aac_vbr(),
                 }
-            }
-            CodecKind::LhdcV5 => {
-                // One rate, one bit depth, the sink's bit rate limits echoed,
-                // V5 ver.1, 5 ms frames, no optional features; stereo only
-                let freq = match sample_rate {
-                    44100 => LHDCV5_SR_44100,
-                    48000 => LHDCV5_SR_48000,
-                    96000 => LHDCV5_SR_96000,
-                    192000 => LHDCV5_SR_192000,
-                    _ => 0,
-                };
-                if freq & self.lhdcv5_rates() == 0 {
-                    return Err(ConfigError::SampleRate(kind, sample_rate));
-                }
-                let bits = if bits_per_sample == 24 { LHDCV5_BITS_24 } else { LHDCV5_BITS_16 };
-                if bits & self.lhdcv5_info[7] & LHDCV5_BITS_MASK == 0 {
-                    return Err(ConfigError::BitDepth(kind, bits_per_sample));
-                }
-                let mut info = vendor_header(LHDCV5_VENDOR_ID, LHDCV5_CODEC_ID);
-                info.extend_from_slice(&[freq, bits | self.lhdcv5_bitrate_limits(), LHDCV5_CAPS_P8]);
-                // P9[6] Low Latency, as Android sets it when both sides list
-                // it and the profile asks for it
-                if self.lhdcv5_low_latency(asks) {
-                    info.push(LHDCV5_FEATURE_LL);
-                    tracing::info!(target: LOG_TARGET, "LHDC V5: asking for low latency (P9 0x{LHDCV5_FEATURE_LL:02x})");
-                }
-                info.resize(LHDCV5_INFO_LEN, 0);
-                ConfigRequest::Vendor(info)
             }
             CodecKind::AptxAdaptive => {
                 let freq = match sample_rate {
@@ -1199,18 +1073,6 @@ impl crate::Remote for RemoteCaps {
 
     fn aptxad_r2(&self) -> bool {
         RemoteCaps::aptxad_r2(self)
-    }
-
-    fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32 {
-        RemoteCaps::pick_lhdcv5_sample_rate(self, wanted)
-    }
-
-    fn lhdcv5_24bit(&self) -> bool {
-        RemoteCaps::lhdcv5_24bit(self)
-    }
-
-    fn lhdcv5_low_latency(&self, asks: Asks) -> bool {
-        RemoteCaps::lhdcv5_low_latency(self, asks)
     }
 
     fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
@@ -1312,9 +1174,14 @@ mod tests {
     /// asks for it and the sink lists it
     #[test]
     fn lhdcv5_low_latency_only_when_asked_and_listed() {
-        let mut caps = RemoteCaps { lhdcv5: Some(RemoteSep { seid: 4 }), ..Default::default() };
+        use codec_lhdcv5::a2dp::LHDCV5_FEATURE_LL;
+        if !CodecKind::LhdcV5.available() {
+            return;
+        }
         // Realme Buds Air 8 Pro's codec information
-        caps.lhdcv5_info = [0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80];
+        let mut realme = [0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80];
+        let mut caps = RemoteCaps::default();
+        caps.add_vendor(4, &realme);
         let p9 = |c: &RemoteCaps, ll: bool| {
             let asks = Asks { lhdcv5_low_latency: ll, ..Asks::default() };
             match c.configuration_with(CodecKind::LhdcV5, 48000, 2, 24, asks, Default::default()).unwrap().request {
@@ -1324,17 +1191,21 @@ mod tests {
         };
         assert_eq!(p9(&caps, true), LHDCV5_FEATURE_LL);
         assert_eq!(p9(&caps, false), 0);
-        caps.lhdcv5_info[9] &= !LHDCV5_FEATURE_LL;
+        realme[9] &= !LHDCV5_FEATURE_LL;
+        let mut caps = RemoteCaps::default();
+        caps.add_vendor(4, &realme);
         assert!(!caps.lhdcv5_low_latency(Asks { lhdcv5_low_latency: true, ..Asks::default() }));
         assert_eq!(p9(&caps, true), 0, "not listed: not asked");
     }
 
     #[test]
     fn unlisted_takes_every_setting_of_the_codec_and_leaves_the_others() {
+        if !CodecKind::LhdcV5.available() {
+            return;
+        }
         // LHDC V5 at 48 kHz, 16-bit, at most 400 kbps; AAC 44.1 kHz at 128 kbps
-        let mut caps = RemoteCaps { lhdcv5: Some(RemoteSep { seid: 1 }), ..Default::default() };
-        caps.lhdcv5_info[6] = LHDCV5_SR_48000;
-        caps.lhdcv5_info[7] = LHDCV5_BITS_16 | 0x10;
+        let mut caps = RemoteCaps::default();
+        caps.add_vendor(1, &[0x3A, 0x05, 0, 0, 0x35, 0x4C, 0x10, 0x04 | 0x10, 0x11, 0, 0]);
         caps.add_aac_caps(
             2,
             AacCapabilities {
@@ -1358,7 +1229,7 @@ mod tests {
         assert_eq!(aac.listed_sample_rates(CodecKind::Aac), vec![44100, 48000]);
         assert_eq!(aac.aac_max_bitrate(), AAC_MAX_BITRATE);
         assert!(aac.aac_vbr());
-        assert_eq!(aac.lhdcv5_info, caps.lhdcv5_info);
+        assert_eq!(aac.offer(CodecKind::LhdcV5), caps.offer(CodecKind::LhdcV5));
         let sbc = caps.unlisted(CodecKind::Sbc);
         assert_eq!(sbc.sbc_max_bitpool(), u8::MAX);
         assert_eq!(sbc.listed_sample_rates(CodecKind::Sbc), vec![44100, 48000]);
@@ -1745,20 +1616,28 @@ mod tests {
 
         // An LHDC V5 sink of 44.1 / 48 kHz, 16 / 24-bit, at most 900 kbps
         // (moto buds+: 48 kHz at most, issue #86)
-        let mut caps = RemoteCaps { lhdcv5: Some(RemoteSep { seid: 1 }), ..Default::default() };
-        caps.lhdcv5_info[6] = LHDCV5_SR_44100 | LHDCV5_SR_48000;
-        caps.lhdcv5_info[7] = LHDCV5_BITS_16 | LHDCV5_BITS_24 | 0x30;
-        assert_eq!(caps.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000]);
-        assert_eq!(caps.listed_bit_depths(CodecKind::LhdcV5), vec![16, 24]);
-        assert_eq!(caps.listed_max_bitrate(CodecKind::LhdcV5), 900_000);
-        // No 88.2 kHz: a rate not listed falls back to 48 kHz, not 96 kHz
-        caps.lhdcv5_info[6] |= LHDCV5_SR_96000;
-        assert_eq!(caps.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000, 96000]);
-        assert_eq!(caps.pick_lhdcv5_sample_rate(88200), 48000);
-        assert_eq!(caps.pick_lhdcv5_sample_rate(96000), 96000);
-        caps.lhdcv5_info[7] = LHDCV5_BITS_16;
-        assert_eq!(caps.listed_bit_depths(CodecKind::LhdcV5), vec![16]);
-        assert_eq!(caps.listed_max_bitrate(CodecKind::LhdcV5), 0);
+        use codec_lhdcv5::a2dp::{LHDCV5_BITS_16, LHDCV5_BITS_24, LHDCV5_SR_44100, LHDCV5_SR_48000, LHDCV5_SR_96000};
+        let lhdc = |p6: u8, p7: u8| {
+            let mut caps = RemoteCaps::default();
+            caps.add_vendor(1, &[0x3A, 0x05, 0, 0, 0x35, 0x4C, p6, p7, 0x11, 0, 0]);
+            caps
+        };
+        if CodecKind::LhdcV5.available() {
+            let caps = lhdc(LHDCV5_SR_44100 | LHDCV5_SR_48000, LHDCV5_BITS_16 | LHDCV5_BITS_24 | 0x30);
+            assert_eq!(caps.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000]);
+            assert_eq!(caps.listed_bit_depths(CodecKind::LhdcV5), vec![16, 24]);
+            assert_eq!(caps.listed_max_bitrate(CodecKind::LhdcV5), 900_000);
+            // No 88.2 kHz: a rate not listed falls back to 48 kHz, not 96 kHz
+            let caps =
+                lhdc(LHDCV5_SR_44100 | LHDCV5_SR_48000 | LHDCV5_SR_96000, LHDCV5_BITS_16 | LHDCV5_BITS_24 | 0x30);
+            assert_eq!(caps.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000, 96000]);
+            assert_eq!(caps.pick_lhdcv5_sample_rate(88200), 48000);
+            assert_eq!(caps.pick_lhdcv5_sample_rate(96000), 96000);
+            let caps = lhdc(LHDCV5_SR_44100 | LHDCV5_SR_48000 | LHDCV5_SR_96000, LHDCV5_BITS_16);
+            assert_eq!(caps.listed_bit_depths(CodecKind::LhdcV5), vec![16]);
+            assert_eq!(caps.listed_max_bitrate(CodecKind::LhdcV5), 0);
+        }
+        let mut caps = lhdc(LHDCV5_SR_44100 | LHDCV5_SR_48000 | LHDCV5_SR_96000, LHDCV5_BITS_16);
 
         // AAC's bit rate field as it is (0x020000 = 131072 bps)
         caps.add_aac_caps(
@@ -2655,6 +2534,19 @@ mod tests {
             assert_eq!(caps.best(), Some(Sbc));
             assert_eq!(caps.forcing(Ldac), None);
             assert!(local_endpoints().iter().all(|e| e.kind != Ldac));
+        }
+        // LHDC V5: ignored, as SSC
+        let mut caps = RemoteCaps::default();
+        let realme = [0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80];
+        let taken = caps.add_vendor(4, &realme);
+        if LhdcV5.available() {
+            assert_eq!(taken, VendorCapability::Taken(LhdcV5));
+        } else {
+            assert_eq!(taken, VendorCapability::Ignored(LhdcV5, "version / frame length / rates"));
+            assert_eq!(caps.ignored, [(LhdcV5, RemoteSep { seid: 4 })]);
+            assert!(!caps.has(LhdcV5) && caps.listed_sample_rates(LhdcV5).is_empty());
+            assert_eq!((caps.lhdcv5_rates(), caps.lhdcv5_lists_low_latency()), (0, false));
+            assert_eq!(caps.forcing(LhdcV5), None);
         }
         // Opus and Opus 05: taken and listed whether built in or not, never
         // chosen when not
