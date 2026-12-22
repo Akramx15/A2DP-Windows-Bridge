@@ -15,17 +15,18 @@
 //!   (crates `*-sys`), behind cargo features.
 //! - [`aptx_adaptive`]: aptX Adaptive, a pure-Rust encoder (crate
 //!   `aptx-adaptive`), behind a cargo feature too.
-//! - [`caps`]: codec information of the local stream endpoints, parsing of
-//!   the remote's capabilities, the configuration sent with
-//!   SET_CONFIGURATION, and the codec choice (Auto).
+//! - [`caps`]: what a device offers ([`caps::RemoteCaps`], each offer read
+//!   by its codec family), the local stream endpoints in their slot order,
+//!   and the codec choice (Auto).
 //!
 //! Each codec family is its own crate (codec-sbc, codec-aac, ...) and is
 //! re-exported here at its old path (`codec::aac`, ...). No encoder code may
 //! be added here, and no rule of one codec: a codec goes into its own crate
 //! with its encoder, its packet rules ([`PacketRules`], which its encoder
-//! hands out with [`Encoder::packet_rules`]) and its descriptor, gets a row
-//! in a2dp-caps's codec table, a feature here and a line in [`descriptor`] and
-//! in [`negotiation`].
+//! hands out with [`Encoder::packet_rules`]), its descriptor and its
+//! negotiation (how it reads its codec information), gets a row in
+//! a2dp-caps's codec table, a feature here, a line in [`descriptor`] and in
+//! [`negotiation`], and its place in caps's endpoint lists.
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]

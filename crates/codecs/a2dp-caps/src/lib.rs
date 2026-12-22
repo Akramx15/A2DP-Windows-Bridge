@@ -1,4 +1,5 @@
-//! A2DP codec identities and capability negotiation, without encoders.
+//! A2DP codec identities and the types of the capability negotiation,
+//! without encoders.
 //!
 //! - [`CodecKind`]: the A2DP codecs BlueCaster can stream, generated from
 //!   one identity table (key, name, codec type, vendor IDs, feature), and

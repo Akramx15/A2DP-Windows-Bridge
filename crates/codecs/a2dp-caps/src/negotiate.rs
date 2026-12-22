@@ -2,8 +2,9 @@
 //!
 //! Each codec family implements it in its own crate (codec-sbc, codec-ldac,
 //! ...), beside its encoder, and crate codec hands the descriptors out by
-//! kind (`codec::descriptor`). A codec that is not built in has none. The
-//! methods run when a stream is set up, never per packet.
+//! kind (`codec::negotiation`; `codec::descriptor` only for a codec whose
+//! encoder is built in). The methods run when a stream is set up, never per
+//! packet.
 //!
 //! A device's offer of a codec reaches it as raw codec information
 //! ([`Offer`]), which the family reads itself: whether it takes it
