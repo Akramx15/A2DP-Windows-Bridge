@@ -71,7 +71,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -315,7 +315,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "Nothing", &PLACES)?;
         Some(Link { channel, frames: Frames::default(), inbox: VecDeque::new(), seq: 0 })
     }
@@ -390,7 +390,7 @@ impl<'a> Link<'a> {
 
 /// Opens the channel, starts the session as the app does and reads the model
 /// and the hi-res codec setting. None: no channel, or no setting reported.
-fn connect<'a>(host: &'a BtHost, addr: [u8; 6]) -> Option<(Link<'a>, Option<u16>, u8)> {
+fn connect<'a>(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<(Link<'a>, Option<u16>, u8)> {
     let mut link = Link::open(host, addr)?;
     let model = match link.read(VERSION_READ) {
         Ok(version) => {
@@ -471,7 +471,7 @@ fn write(link: &mut Link, value: u8) -> bool {
 }
 
 /// Asks for the setting that brings `codec` ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     let Some(wanted) = value_for(codec) else { return Asked::Nothing };
     let Some((mut link, model, value)) = connect(host, addr) else { return Asked::Nothing };
     if value == wanted {
@@ -488,7 +488,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the value read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Ok(before) = u8::try_from(before) else { return false };
     let Some((mut link, _, value)) = connect(host, addr) else { return false };
     if value == before {

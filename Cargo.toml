@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/platform/extern-version",
+    "crates/stack/bt-api",
     "crates/stack/btstack-sys",
     "crates/codecs/ldac-sys",
     "crates/codecs/openaptx-sys",
@@ -64,6 +65,7 @@ publish = false
 
 [workspace.dependencies]
 btstack-sys = { path = "crates/stack/btstack-sys" }
+bt-api = { path = "crates/stack/bt-api" }
 bt-hci = { path = "crates/transport/bt-hci" }
 bt-chips = { path = "crates/transport/bt-chips" }
 extern-version = { path = "crates/platform/extern-version" }

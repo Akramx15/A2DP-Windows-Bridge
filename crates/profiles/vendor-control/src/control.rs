@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, RfcommError, RfcommEvent};
+use bt_api::{RfcommError, RfcommEvent, VendorHost};
 use ipc::{BudsStatus, NoiseMode};
 
 use super::channel::{Place, held, open_place, try_places};
@@ -53,7 +53,7 @@ const IDLE: Duration = Duration::from_secs(3600);
 pub struct Control {
     /// Where the control service is looked for, in order. May read the
     /// device's SDP records (it runs on the session's thread).
-    pub places: fn(&BtHost, [u8; 6]) -> Vec<Place>,
+    pub places: fn(&dyn VendorHost, [u8; 6]) -> Vec<Place>,
     /// A fresh protocol state for one channel, given the places
     /// [`Control::places`] found (a model may be told by its service)
     pub protocol: fn(&[Place]) -> Box<dyn Protocol>,
@@ -372,7 +372,7 @@ pub struct Session {
 impl Session {
     /// Starts the thread for `device`, the device being streamed to, from
     /// the maker `makers` tries now. What it learns goes to `report`.
-    pub fn start(makers: Makers, host: Arc<BtHost>, device: [u8; 6], report: BudsReport) -> Option<Session> {
+    pub fn start(makers: Makers, host: Arc<dyn VendorHost>, device: [u8; 6], report: BudsReport) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(None));
         let thread_tx = tx.clone();
@@ -613,13 +613,13 @@ fn no_channel_text(error: Option<RfcommError>) -> String {
 }
 
 /// Sends what a protocol call asked for; false: a send failed
-fn flush(host: &BtHost, id: u32, out: &mut Out) -> bool {
+fn flush(host: &dyn VendorHost, id: u32, out: &mut Out) -> bool {
     std::mem::take(&mut out.frames).into_iter().all(|frame| super::channel::send(host, id, frame))
 }
 
 fn run(
     makers: &Makers,
-    host: &Arc<BtHost>,
+    host: &Arc<dyn VendorHost>,
     device: [u8; 6],
     report: &(dyn Fn(Option<BudsStatus>) + Send),
     rx: &Receiver<Msg>,
@@ -664,14 +664,18 @@ fn run(
             let control = makers.control();
             tries.probing = probing;
             let places = places_now(&mut places, &mut tries, || {
-                if probing { super::probe::places(host, device, makers.name()) } else { (control.places)(host, device) }
+                if probing {
+                    super::probe::places(&**host, device, makers.name())
+                } else {
+                    (control.places)(&**host, device)
+                }
             });
             let mut fresh = (control.protocol)(places);
             if probing {
                 fresh.probe();
             }
             name = fresh.name();
-            let sink = || -> bt_host::RfcommSink {
+            let sink = || -> bt_api::RfcommSink {
                 let tx = tx.clone();
                 Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
             };
@@ -682,7 +686,7 @@ fn run(
                 |p| match p {
                     Place::Gatt(g) => super::gatt::open(host, device, g, sink()),
                     Place::GattAdvertised(a) => super::gatt::open_advertised(host, device, a, sink()),
-                    _ => open_place(host, device, p, sink()),
+                    _ => open_place(&**host, device, p, sink()),
                 },
             );
             tries.missing(&tried.missing);
@@ -694,12 +698,12 @@ fn run(
                     }
                     out = Out::default();
                     fresh.opened(&places[at]);
-                    if let Some(a) = host.local_address().as_deref().and_then(bt_host::parse_addr) {
+                    if let Some(a) = host.local_address().as_deref().and_then(bt_api::parse_addr) {
                         fresh.local_address(a);
                     }
                     fresh.start(&mut out);
                     opened_at = Instant::now();
-                    if flush(host, id, &mut out) {
+                    if flush(&**host, id, &mut out) {
                         channel = Some(id);
                         protocol = Some(fresh);
                     } else {
@@ -707,7 +711,7 @@ fn run(
                             tracing::info!(target: LOG_TARGET, "{name}: control channel lost at once");
                         }
                         channel = Some(id);
-                        next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
+                        next_open = lost(&**host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
                     }
                 }
                 None if tries.exhausted() => {
@@ -751,18 +755,18 @@ fn run(
             && p.deadline().is_some_and(|d| d <= Instant::now())
         {
             p.timer(Instant::now(), &mut out);
-            if flush(host, id, &mut out) {
+            if flush(&**host, id, &mut out) {
                 publish(Some(out.status.clone()), &mut sent);
             } else {
                 tracing::info!(target: LOG_TARGET, "{name}: send failed, closing the control channel");
                 publish(None, &mut sent);
-                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
+                next_open = lost(&**host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
             }
         }
         if let (Some(id), Some(p)) = (channel, protocol.as_ref())
             && p.wrong_place()
         {
-            super::channel::close(host, id);
+            super::channel::close(&**host, id);
             channel = None;
             protocol = None;
             publish(None, &mut sent);
@@ -829,7 +833,7 @@ fn run(
                     }
                     _ => {}
                 }
-                if !flush(host, id, &mut out) {
+                if !flush(&**host, id, &mut out) {
                     tracing::info!(target: LOG_TARGET, "{name}: a setting not sent");
                 }
                 publish(Some(out.status.clone()), &mut sent);
@@ -837,7 +841,7 @@ fn run(
             Msg::Channel(id, RfcommEvent::Data(data)) if channel == Some(id) => {
                 if let Some(p) = protocol.as_mut() {
                     p.received(&data, &mut out);
-                    if !flush(host, id, &mut out) {
+                    if !flush(&**host, id, &mut out) {
                         tracing::info!(target: LOG_TARGET, "{name}: send failed");
                     }
                     publish(Some(out.status.clone()), &mut sent);
@@ -850,14 +854,14 @@ fn run(
                 // Closed already: nothing to close
                 channel = None;
                 publish(None, &mut sent);
-                next_open = lost(host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
+                next_open = lost(&**host, &mut channel, &mut protocol, &mut tries, opened_at, probing);
             }
             // Of a channel closed already
             Msg::Channel(..) => {}
         }
     };
     if let Some(id) = channel {
-        super::channel::close(host, id);
+        super::channel::close(&**host, id);
     }
     publish(None, &mut sent);
     tracing::info!(target: LOG_TARGET, "{name}: noise control ended ({reason})");
@@ -868,7 +872,7 @@ fn run(
 /// since `opened_at` a while counts as none). While `probing`, before the
 /// earbuds answered the probe: that place is done, the next one follows.
 fn lost(
-    host: &BtHost,
+    host: &dyn VendorHost,
     channel: &mut Option<u32>,
     protocol: &mut Option<Box<dyn Protocol>>,
     tries: &mut Tries,

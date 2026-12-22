@@ -47,7 +47,7 @@
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::{Asked, CodecSwitch};
@@ -411,13 +411,13 @@ impl<W: Wire> Link<W> {
     }
 }
 
-fn open(host: &BtHost, addr: [u8; 6]) -> Option<Link<Held<'_>>> {
+fn open(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Link<Held<'_>>> {
     let channel = Channel::open(host, addr, "FiiO", &PLACES)?;
     Some(Link::new(Held { channel, opened: Instant::now() }))
 }
 
 /// Adds `codec` to the receiver's codec list ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if bit(codec).is_none() {
         return Asked::Nothing;
     }
@@ -447,7 +447,7 @@ fn ask_on<W: Wire>(mut link: Link<W>, codec: CodecKind) -> Asked {
 }
 
 /// Writes the codec list read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Ok(before) = u8::try_from(before) else { return false };
     let Some(link) = open(host, addr) else { return false };
     set_back_on(link, before)

@@ -28,80 +28,12 @@ const MAX_QUEUED: usize = 64;
 /// The largest packet received (BTstack's largest for an ACL payload)
 pub const MTU: u16 = 1691;
 
-/// An open channel: its id (unique in this process, also across restarts
-/// of the stack) and the largest packet the device takes
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct L2capOpened {
-    pub id: u32,
-    pub mtu: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum L2capError {
-    /// The stack has no A2DP connection to the device (or is not running)
-    NotConnected,
-    /// BTstack or the device refused (BTstack's or the device's status)
-    Refused(u8),
-    /// No open channel or listener with this id (closed, or the stack
-    /// restarted)
-    NoChannel,
-    /// Too many channels or listeners, or the channel's send queue is full
-    Busy,
-    /// A packet larger than the device takes
-    TooLong,
-    /// No answer in time: the channel is closed if it opens later; a send
-    /// or close may still be taken
-    NoAnswer,
-}
-
-/// Why a channel closed (not for a close of its own client)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum L2capCloseReason {
-    /// The device closed it, or the link to the device went down
-    Remote,
-    /// The A2DP connection to the device ended, together with the link
-    Disconnected,
-    /// The Bluetooth stack stopped (restart, adapter removed, core exit)
-    Stopped,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum L2capEvent {
-    /// A channel the device opened is open (the first event of an accepted
-    /// channel; a channel of [`crate::BtHost::l2cap_open`] has none)
-    Opened(L2capOpened),
-    Data(Vec<u8>),
-    /// The last event of the channel
-    Closed(L2capCloseReason),
-}
-
-/// Receives a channel's events with its id, on the BTstack thread: it must
-/// not block. False after [`L2capEvent::Data`] or
-/// [`L2capEvent::Opened`]: close the channel (no event follows).
-pub type L2capSink = Box<dyn FnMut(u32, L2capEvent) -> bool + Send>;
-
-/// Asked on the BTstack thread when the device opens a channel to a PSM
-/// listened on: a sink takes the channel, None declines it. Must not block.
-pub type L2capAccept = Box<dyn FnMut() -> Option<L2capSink> + Send>;
+// The channel types are bt-api's: what code above the stack programs against
+pub use bt_api::l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
 pub(crate) type OpenReply = mpsc::SyncSender<Result<L2capOpened, L2capError>>;
-
-/// The outcome of [`crate::BtHost::l2cap_send`] / `l2cap_close`, which
-/// return before the BTstack thread has taken them
-pub struct L2capReply(pub(crate) mpsc::Receiver<Result<(), L2capError>>);
-
-impl L2capReply {
-    pub fn wait(self) -> Result<(), L2capError> {
-        match self.0.recv_timeout(crate::JOB_TIMEOUT) {
-            Ok(r) => r,
-            Err(mpsc::RecvTimeoutError::Timeout) => Err(L2capError::NoAnswer),
-            // The stack stopped: its channels are gone
-            Err(mpsc::RecvTimeoutError::Disconnected) => Err(L2capError::NoChannel),
-        }
-    }
-}
 
 struct Channel {
     id: u32,

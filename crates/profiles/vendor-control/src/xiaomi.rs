@@ -1260,7 +1260,7 @@ mod tests {
     }
 
     mod identification {
-        use bt_host::DeviceId;
+        use bt_api::DeviceId;
 
         use super::super::super::{Claim, XIAOMI, vendor};
 

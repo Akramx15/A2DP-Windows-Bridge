@@ -99,7 +99,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::NoiseMode;
 
 use super::channel::{Channel, Place, Received};
@@ -653,7 +653,7 @@ fn multipoint_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
 }
 
 /// The service UUID the records give, of the earbuds' own service
-fn own_service(records: &[bt_host::SdpRecord]) -> Option<&str> {
+fn own_service(records: &[bt_api::SdpRecord]) -> Option<&str> {
     let prefix = SERVICES.trim_end_matches('*');
     records
         .iter()
@@ -665,7 +665,7 @@ fn own_service(records: &[bt_host::SdpRecord]) -> Option<&str> {
 /// Where the control channel is: the UUID of the earbuds' own service and
 /// its model's digits, else the Serial Port; and whether the SDP records
 /// were read
-fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, bool) {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, bool) {
     let mut records = None;
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
@@ -673,7 +673,7 @@ fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, bool) {
                 records = Some(r);
                 break;
             }
-            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "Soundcore: SDP records not known ({e:?})");
                 break;
@@ -682,7 +682,7 @@ fn places(host: &BtHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, bool) {
     }
     let own = records.as_deref().and_then(own_service);
     let mut places = Vec::new();
-    if let Some(uuid) = own.and_then(bt_host::parse_uuid) {
+    if let Some(uuid) = own.and_then(bt_api::parse_uuid) {
         places.push(Place::Uuid(uuid));
     }
     places.push(Place::Service(SERIAL_PORT));
@@ -726,7 +726,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let (places, model, _) = places(host, addr);
         let channel = Channel::open(host, addr, "Soundcore", &places)?;
         Some(Link { channel, packets: Packets::default(), inbox: VecDeque::new(), model })
@@ -891,7 +891,7 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// Asks for LDAC turned on ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -910,7 +910,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the value read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let before = before != 0;
     let Some(mut link) = Link::open(host, addr) else { return false };
     match link.read_ldac() {
@@ -1199,7 +1199,7 @@ pub const CONTROL: Control =
 /// The model's digits, from their own service among the places
 fn model_of(places: &[Place]) -> Option<u32> {
     places.iter().find_map(|p| match p {
-        Place::Uuid(u) => model_digits(&bt_host::uuid_str(u)),
+        Place::Uuid(u) => model_digits(&bt_api::uuid_str(u)),
         _ => None,
     })
 }
@@ -1208,7 +1208,7 @@ fn model_of(places: &[Place]) -> Option<u32> {
 /// first, which tells [`CONTROL`]'s protocol the model. SDP records not
 /// read (another query busy, say): no place yet, so the next open looks
 /// again, rather than the Serial Port alone for the rest of the stream.
-fn control_places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn control_places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     let (places, _, read) = places(host, addr);
     if read { places } else { Vec::new() }
 }
@@ -2261,13 +2261,13 @@ mod tests {
 
     #[test]
     fn the_service_and_the_model() {
-        let record = |class: &str| bt_host::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let records = [record(SERIAL_PORT), record("0cf12d31-fac3-4553-bd80-d6832e7b3035")];
         let own = own_service(&records).unwrap();
         assert_eq!(own, "0cf12d31-fac3-4553-bd80-d6832e7b3035");
         assert_eq!(model_digits(own), Some(0xB3035));
         assert_eq!(own_service(&records[..1]), None);
-        assert!(bt_host::parse_uuid(own).is_some());
+        assert!(bt_api::parse_uuid(own).is_some());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::Instant;
 
-use bt_host::{BtHost, RfcommError, RfcommEvent, RfcommOpened, RfcommSink};
+use bt_api::{RfcommError, RfcommEvent, RfcommOpened, RfcommSink, VendorHost};
 
 /// Log target: this module's path in the core, where it was before (the
 /// core's verbose logging covers bluecaster_core targets)
@@ -33,7 +33,7 @@ pub(super) enum Received {
 }
 
 pub(super) struct Channel<'a> {
-    host: &'a BtHost,
+    host: &'a dyn VendorHost,
     id: u32,
     events: mpsc::Receiver<RfcommEvent>,
     /// For the log
@@ -42,7 +42,12 @@ pub(super) struct Channel<'a> {
 }
 
 impl<'a> Channel<'a> {
-    pub(super) fn open(host: &'a BtHost, addr: [u8; 6], vendor: &'static str, places: &[Place]) -> Option<Channel<'a>> {
+    pub(super) fn open(
+        host: &'a dyn VendorHost,
+        addr: [u8; 6],
+        vendor: &'static str,
+        places: &[Place],
+    ) -> Option<Channel<'a>> {
         Channel::open_from(host, addr, vendor, places).map(|(_, c)| c)
     }
 
@@ -50,7 +55,7 @@ impl<'a> Channel<'a> {
     /// opened: a caller that finds nothing of its own there tries the places
     /// after it
     pub(super) fn open_from(
-        host: &'a BtHost,
+        host: &'a dyn VendorHost,
         addr: [u8; 6],
         vendor: &'static str,
         places: &[Place],
@@ -97,7 +102,7 @@ impl<'a> Channel<'a> {
 /// sink `sink` makes. The index into `places` of the place that opened, and
 /// the channel's id; None: no channel (logged).
 pub(super) fn open_at(
-    host: &BtHost,
+    host: &dyn VendorHost,
     addr: [u8; 6],
     vendor: &'static str,
     places: &[Place],
@@ -113,13 +118,13 @@ pub(super) fn open_at(
 
 /// Opens one place; None: a service UUID that does not parse
 pub(super) fn open_place(
-    host: &BtHost,
+    host: &dyn VendorHost,
     addr: [u8; 6],
     place: &Place,
     sink: RfcommSink,
 ) -> Option<Result<u32, RfcommError>> {
     let opened = match *place {
-        Place::Service(uuid) => host.rfcomm_open(addr, bt_host::parse_uuid(uuid)?, sink),
+        Place::Service(uuid) => host.rfcomm_open(addr, bt_api::parse_uuid(uuid)?, sink),
         Place::Uuid(uuid) => host.rfcomm_open(addr, uuid, sink),
         Place::Channel(channel) => host.rfcomm_open_channel(addr, channel, sink),
         Place::Gatt(_) | Place::GattAdvertised(_) => return None,
@@ -185,12 +190,12 @@ pub(super) fn try_places(
 
 /// Sends on a control link, an RFCOMM channel or a GATT one; false: not
 /// sent
-pub(super) fn send(host: &BtHost, id: u32, data: Vec<u8>) -> bool {
+pub(super) fn send(host: &dyn VendorHost, id: u32, data: Vec<u8>) -> bool {
     if super::gatt::is_gatt(id) { super::gatt::send(host, id, data) } else { host.rfcomm_send(id, data).wait().is_ok() }
 }
 
 /// Closes a control link, an RFCOMM channel or a GATT one
-pub(super) fn close(host: &BtHost, id: u32) {
+pub(super) fn close(host: &dyn VendorHost, id: u32) {
     if super::gatt::is_gatt(id) {
         super::gatt::disconnect(host, id);
     } else {

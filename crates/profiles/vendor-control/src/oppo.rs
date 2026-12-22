@@ -19,7 +19,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 
@@ -203,10 +203,10 @@ pub enum NotAsked {
     Other,
 }
 
-pub fn x3_candidate(records: &[bt_host::SdpRecord]) -> bool {
+pub fn x3_candidate(records: &[bt_api::SdpRecord]) -> bool {
     matches!(
-        bt_host::device_id(records),
-        Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
+        bt_api::device_id(records),
+        Some(bt_api::DeviceId { source: bt_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
     ) && records.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(OWN_SERVICE))
 }
 
@@ -239,7 +239,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "OPPO", &PLACES)?;
         std::thread::sleep(OPEN_SETTLE);
         Some(Link { channel, packets: Packets::default(), answers: VecDeque::new(), sequence: 0 })
@@ -323,7 +323,7 @@ impl<'a> Link<'a> {
 /// from a phone: it is that mode and no more that BlueCaster was offered (issue
 /// #237). Spatial audio excludes Hi-Res and is the user's: then nothing is
 /// written.
-pub fn ask_for_hi_res(host: &BtHost, addr: [u8; 6], target: HiResTarget) -> Result<(u8, Taken), NotAsked> {
+pub fn ask_for_hi_res(host: &dyn VendorHost, addr: [u8; 6], target: HiResTarget) -> Result<(u8, Taken), NotAsked> {
     let mut link = Link::open(host, addr).ok_or(NotAsked::Other)?;
     let state = link.state(target)?;
     let (true, Some(before)) = (capability(&state.capabilities, CAN_WRITE_FEATURES), state.hi_res) else {
@@ -360,7 +360,7 @@ fn either(a: Option<Taken>, b: Option<Taken>) -> Option<Taken> {
 }
 
 /// Sets the connected earbuds' Hi-Res back off; None when they did not take it
-pub fn set_hi_res_off(host: &BtHost, addr: [u8; 6]) -> Option<Taken> {
+pub fn set_hi_res_off(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Taken> {
     Link::open(host, addr)?.write(FEATURE_WRITE, &[HI_RES, 0])
 }
 
@@ -370,14 +370,14 @@ mod tests {
 
     #[test]
     fn verify_x3_before_writing() {
-        let mut record = bt_host::SdpRecord {
-            device_id: Some(bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
+        let mut record = bt_api::SdpRecord {
+            device_id: Some(bt_api::DeviceId { source: bt_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
             ..Default::default()
         };
         assert!(!x3_candidate(std::slice::from_ref(&record)));
         record.classes.push(OWN_SERVICE.to_ascii_uppercase());
         assert!(x3_candidate(std::slice::from_ref(&record)));
-        record.device_id.as_mut().unwrap().source = bt_host::ID_SOURCE_USB;
+        record.device_id.as_mut().unwrap().source = bt_api::ID_SOURCE_USB;
         assert!(!x3_candidate(&[record]));
         assert_eq!(product_id(&[0, 0x10, 0x74, 6]), Some(ENCO_X3));
         assert_ne!(product_id(&[0, 0x12, 0x4C, 6]), Some(ENCO_X3)); // realme Buds Air7 Pro

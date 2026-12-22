@@ -81,7 +81,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -118,7 +118,7 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(2500);
 /// TOZO's GATT service over LE while LE runs, then the serial port channels
 /// the SDP records list. None when the records are not known and LE does
 /// not run: asked again later.
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     let le = host.le_ready() || host.asha_ready();
     let serial = serial_channels(host, addr);
     if serial.is_none() && !le {
@@ -131,11 +131,11 @@ fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
 
 /// The serial port channels the SDP records list; None when the records
 /// are not known
-fn serial_channels(host: &BtHost, addr: [u8; 6]) -> Option<Vec<Place>> {
+fn serial_channels(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Vec<Place>> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => return Some(serial_places(&records)),
-            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "{NAME}: SDP records not known ({e:?}), no serial port channel");
                 return None;
@@ -149,8 +149,8 @@ fn serial_channels(host: &BtHost, addr: [u8; 6]) -> Option<Vec<Place>> {
 /// The channels of serial port records, channel 1 first, then in the
 /// records' order. A channel another standard service also lists (hands-free,
 /// headset, phonebook...) is never used.
-fn serial_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
-    let serial = |r: &bt_host::SdpRecord| r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
+fn serial_places(records: &[bt_api::SdpRecord]) -> Vec<Place> {
+    let serial = |r: &bt_api::SdpRecord| r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
     let standard = |c: &String| c.get(8..).is_some_and(|s| s.eq_ignore_ascii_case(SIG_BASE));
     let other_service =
         |ch: u8| records.iter().any(|r| r.rfcomm_channel == Some(ch) && !serial(r) && r.classes.iter().any(standard));
@@ -1395,7 +1395,7 @@ mod tests {
 
     #[test]
     fn serial_port_channels_only() {
-        let record = |classes: &[&str], channel: Option<u8>| bt_host::SdpRecord {
+        let record = |classes: &[&str], channel: Option<u8>| bt_api::SdpRecord {
             classes: classes.iter().map(|c| c.to_string()).collect(),
             rfcomm_channel: channel,
             ..Default::default()

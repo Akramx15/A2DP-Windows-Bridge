@@ -52,7 +52,7 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -344,7 +344,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "Huawei", &PLACES)?;
         Some(Link { channel, packets: Packets::default(), answers: VecDeque::new() })
     }
@@ -508,7 +508,7 @@ impl<'a> Link<'a> {
 /// with a new connection. The mode is written also when they report it on
 /// already, set from a phone: FreeBuds set so did not list LDAC to BlueCaster
 /// (issue #30). Nothing is written to earbuds that do not answer the read.
-pub fn ask_for_ldac(host: &BtHost, addr: [u8; 6]) -> Option<u8> {
+pub fn ask_for_ldac(host: &dyn VendorHost, addr: [u8; 6]) -> Option<u8> {
     let mut link = Link::open(host, addr)?;
     let before = match link.read_quality() {
         Read::Value(v) => v,
@@ -528,7 +528,7 @@ pub fn ask_for_ldac(host: &BtHost, addr: [u8; 6]) -> Option<u8> {
 /// first set to `want` when given and not in force already. None: they report
 /// no such mode, or the channel closed. Earbuds that do not answer the read
 /// get no write.
-pub fn low_latency(host: &BtHost, addr: [u8; 6], want: Option<bool>) -> Option<bool> {
+pub fn low_latency(host: &dyn VendorHost, addr: [u8; 6], want: Option<bool>) -> Option<bool> {
     let mut link = Link::open(host, addr)?;
     let now = match link.read_low_latency() {
         Read::Value(v) => v == 1,
@@ -550,7 +550,7 @@ pub fn low_latency(host: &BtHost, addr: [u8; 6], want: Option<bool>) -> Option<b
 /// Sets the connected earbuds back to connection first, the mode that costs
 /// them neither battery nor stability. True when a new connection is due:
 /// the write may end the audio connection.
-pub fn set_connection_first(host: &BtHost, addr: [u8; 6]) -> bool {
+pub fn set_connection_first(host: &dyn VendorHost, addr: [u8; 6]) -> bool {
     Link::open(host, addr).is_some_and(|mut link| link.write_quality(0))
 }
 

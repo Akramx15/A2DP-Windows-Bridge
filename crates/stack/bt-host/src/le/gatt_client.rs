@@ -35,36 +35,8 @@ pub const ATT_ERROR_HCI_DISCONNECT_RECEIVED: u8 = 0x1F;
 pub const PROPERTY_NOTIFY: u16 = 0x10;
 pub const PROPERTY_INDICATE: u16 = 0x20;
 
-/// A characteristic of the GATT cache
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GattChar {
-    /// 0 for a 128-bit UUID
-    pub uuid16: u16,
-    /// BTstack order
-    pub uuid128: [u8; 16],
-    /// Declaration
-    pub start_handle: u16,
-    pub value_handle: u16,
-    /// Last descriptor
-    pub end_handle: u16,
-    /// PROPERTY_*
-    pub properties: u16,
-}
-
-/// A service of the GATT cache
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GattService {
-    /// 0 for a 128-bit UUID
-    pub uuid16: u16,
-    pub uuid128: [u8; 16],
-    pub start_handle: u16,
-    pub end_handle: u16,
-    /// false: secondary, found as an included service
-    pub primary: bool,
-    /// Start handle of the including service (secondary)
-    pub included_by: u16,
-    pub chars: Vec<GattChar>,
-}
+// A characteristic and a service of the GATT cache: bt-api's types
+pub use bt_api::le::{LeGattChar as GattChar, LeGattService as GattService};
 
 /// Completion of a write / subscribe: the status
 pub type GattDone = Box<dyn FnOnce(&mut LeCtx<'_>, u8)>;

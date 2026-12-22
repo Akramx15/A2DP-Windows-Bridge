@@ -60,7 +60,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -87,11 +87,11 @@ const RECORDS_RETRY: Duration = Duration::from_millis(500);
 
 /// The serial port channels listed, but the chip maker's: none while the
 /// SDP records are not read, so the next open looks again
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => return serial_places(&records),
-            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "Jabra: SDP records not known ({e:?})");
                 return Vec::new();
@@ -105,8 +105,8 @@ fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
 /// The channels of the serial port records that are not the chip maker's
 /// service and share no channel with it: the maker's own name first, the
 /// rest as listed
-fn serial_places(records: &[bt_host::SdpRecord]) -> Vec<Place> {
-    let has = |r: &bt_host::SdpRecord, uuid: &str| r.classes.iter().any(|c| c.eq_ignore_ascii_case(uuid));
+fn serial_places(records: &[bt_api::SdpRecord]) -> Vec<Place> {
+    let has = |r: &bt_api::SdpRecord, uuid: &str| r.classes.iter().any(|c| c.eq_ignore_ascii_case(uuid));
     let chip: Vec<u8> = records.iter().filter(|r| has(r, CHIP_SERVICE)).filter_map(|r| r.rfcomm_channel).collect();
     let mut found: Vec<(bool, u8)> = Vec::new();
     for r in records {
@@ -1245,8 +1245,8 @@ mod tests {
         assert_eq!(modes("09 04 01 CB 13 BE 07 04 00 21 01"), None);
     }
 
-    fn record(classes: &[&str], name: Option<&str>, channel: u8) -> bt_host::SdpRecord {
-        bt_host::SdpRecord {
+    fn record(classes: &[&str], name: Option<&str>, channel: u8) -> bt_api::SdpRecord {
+        bt_api::SdpRecord {
             classes: classes.iter().map(|c| c.to_string()).collect(),
             name: name.map(Into::into),
             rfcomm_channel: Some(channel),
@@ -1255,7 +1255,7 @@ mod tests {
     }
 
     /// The channels of the places found
-    fn channels(records: &[bt_host::SdpRecord]) -> Vec<u8> {
+    fn channels(records: &[bt_api::SdpRecord]) -> Vec<u8> {
         serial_places(records)
             .into_iter()
             .map(|p| match p {

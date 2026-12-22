@@ -40,7 +40,7 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, NoiseMode};
 
 use super::channel::Place;
@@ -56,7 +56,7 @@ pub const CONTROL: Control = Control { places, protocol };
 /// The service some models list their control channel under
 const CONTROL_SERVICE: &str = "0000fd3d-0000-1000-8000-00805f9b34fb";
 
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     let mut places = vec![Place::Service(CONTROL_SERVICE)];
     places.extend(super::probe::places(host, addr, "Haylou"));
     places
@@ -865,6 +865,6 @@ mod tests {
     #[test]
     fn the_control_service_first() {
         // As a 128-bit UUID the stack parses
-        assert!(bt_host::parse_uuid(CONTROL_SERVICE).is_some());
+        assert!(bt_api::parse_uuid(CONTROL_SERVICE).is_some());
     }
 }

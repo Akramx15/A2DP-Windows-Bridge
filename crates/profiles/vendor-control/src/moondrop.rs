@@ -99,7 +99,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -565,7 +565,7 @@ impl<P: Port> Link<P> {
 }
 
 /// Turns LDAC on unless it is on already ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -591,7 +591,7 @@ fn ask_over<P: Port>(port: P) -> Asked {
 }
 
 /// Sets the LDAC setting read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(before) = before_value(before) else { return false };
     let Some(channel) = Channel::open(host, addr, "Moondrop", &PLACES) else { return false };
     set_back_over(channel, before)
@@ -618,7 +618,7 @@ fn set_back_over<P: Port>(port: P, before: bool) -> bool {
 /// Noise control and batteries while a stream runs ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 

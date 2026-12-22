@@ -1688,7 +1688,7 @@ mod tests {
     }
 
     mod identification {
-        use bt_host::{DeviceId, SdpRecord};
+        use bt_api::{DeviceId, SdpRecord};
 
         use super::super::super::{JIELI, UGREEN, probe, vendor};
 

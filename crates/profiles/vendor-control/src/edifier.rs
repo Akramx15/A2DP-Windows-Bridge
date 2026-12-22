@@ -107,7 +107,7 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -442,7 +442,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6], framing: Framing) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6], framing: Framing) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "Edifier", &PLACES)?;
         Some(Link { channel, framing, frames: Frames::new(framing), heard: false })
     }
@@ -580,7 +580,7 @@ fn older_after(heard_newer: bool, seen_before: bool) -> bool {
 /// Reads the LDAC setting in the newer framing, then, without an answer, in
 /// the older one; each on a channel of its own. Headphones that answer
 /// anything in the newer framing, now or before, never get the older one.
-fn probe(host: &BtHost, addr: [u8; 6]) -> Option<(Link<'_>, u8)> {
+fn probe(host: &dyn VendorHost, addr: [u8; 6]) -> Option<(Link<'_>, u8)> {
     let mut link = Link::open(host, addr, Framing::New)?;
     match link.read_ldac() {
         Read::Value(value) => {
@@ -619,7 +619,7 @@ fn probe(host: &BtHost, addr: [u8; 6]) -> Option<(Link<'_>, u8)> {
 }
 
 /// Turns LDAC on unless it is ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -631,7 +631,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 
 /// Sets the value read before back, in the framing it was read in
 /// ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some((framing, before)) = unpack(before) else { return false };
     let Some(mut link) = Link::open(host, addr, framing) else { return false };
     let Read::Value(value) = link.read_ldac() else {

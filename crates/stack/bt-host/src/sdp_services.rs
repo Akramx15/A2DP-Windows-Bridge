@@ -32,36 +32,8 @@ const DEVICE_ID_RECORDS: u16 = 0x8000;
 /// is far shorter)
 const MAX_VALUE_BYTES: usize = 1024;
 
-/// One SDP record: its service class UUIDs (the 128-bit form, lowercase),
-/// its name and its RFCOMM channel, if it has them; the Device ID record
-/// also its ids
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct SdpRecord {
-    pub classes: Vec<String>,
-    pub name: Option<String>,
-    /// The RFCOMM channel of its protocol descriptor list (1 to 30)
-    pub rfcomm_channel: Option<u8>,
-    pub device_id: Option<DeviceId>,
-}
-
-pub use media_queue::stats::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB};
-
-/// The Device ID of the records a device lists, if it has one
-pub fn device_id(records: &[SdpRecord]) -> Option<DeviceId> {
-    records.iter().find_map(|r| r.device_id)
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ServicesError {
-    /// No link to the device (or the stack is not running)
-    NotConnected,
-    /// Another query runs
-    Busy,
-    /// No answer in time, or the link went down meanwhile
-    NoAnswer,
-    /// BTstack or the device refused (BTstack's status)
-    Failed(u8),
-}
+// The record types are bt-api's: what code above the stack programs against
+pub use bt_api::sdp::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord, ServicesError, device_id};
 
 pub(crate) type ServicesReply = mpsc::SyncSender<Result<Vec<SdpRecord>, ServicesError>>;
 

@@ -59,7 +59,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -465,12 +465,12 @@ impl<W: Wire> Link<W> {
     }
 }
 
-fn open(host: &BtHost, addr: [u8; 6]) -> Option<Link<Channel<'_>>> {
+fn open(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Link<Channel<'_>>> {
     Channel::open(host, addr, "Audio-Technica", &PLACES).map(Link::new)
 }
 
 /// Asks for the codec preference that brings `codec` ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     let Some(wanted) = value_for(codec) else { return Asked::Nothing };
     let Some(link) = open(host, addr) else { return Asked::Nothing };
     ask_on(link, wanted)
@@ -490,7 +490,7 @@ fn ask_on<W: Wire>(mut link: Link<W>, wanted: u8) -> Asked {
 }
 
 /// Sets the preference read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(before) = u8::try_from(before).ok().filter(|&b| value_name(b).is_some()) else { return false };
     let Some(link) = open(host, addr) else { return false };
     set_back_on(link, before)
@@ -970,7 +970,7 @@ mod tests {
     }
 
     /// The bytes sent back to a frame
-    type Answer = Box<dyn FnMut(&Frame) -> Vec<Vec<u8>>>;
+    type Answer = Box<dyn FnMut(&Frame) -> Vec<Vec<u8>> + Send>;
 
     /// Headphones played by a script: what they send back to each frame
     struct Script {
@@ -980,7 +980,7 @@ mod tests {
     }
 
     impl Script {
-        fn new(answer: impl FnMut(&Frame) -> Vec<Vec<u8>> + 'static) -> Script {
+        fn new(answer: impl FnMut(&Frame) -> Vec<Vec<u8>> + Send + 'static) -> Script {
             Script { answer: Box::new(answer), inbox: VecDeque::new(), sent: Vec::new() }
         }
 
@@ -1048,6 +1048,31 @@ mod tests {
             assert_eq!(ask_on(Link::new(&mut h), LDAC), Asked::Nothing);
             assert_eq!(h.commands(), [vec![0x00, 0x15]]);
         }
+    }
+
+    /// The switch over bt-api's RFCOMM calls of a host without a stack: the
+    /// channel opens at the first place, the read and the write go out, the
+    /// answers come back through the channel's sink, and it closes at the end
+    #[test]
+    fn the_switch_runs_over_a_host_without_a_stack() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::fake_host::{CHANNEL, FakeHost};
+
+        const ADDR: [u8; 6] = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55];
+        let script = Arc::new(Mutex::new(headphones(SBC, 0)));
+        let device = script.clone();
+        let host = FakeHost::new(move |data| {
+            let mut device = device.lock().unwrap();
+            device.push(data);
+            device.inbox.drain(..).collect()
+        });
+        assert_eq!(ask(&host, ADDR, CodecKind::Ldac), Asked::Written(u32::from(SBC)));
+        let script = script.lock().unwrap();
+        assert_eq!(script.commands(), [vec![0x00, 0x15], vec![0x00, 0x16, LDAC]]);
+        assert_eq!(script.sent.iter().filter(|f| f.opcode == ACK).count(), 2);
+        assert_eq!(*host.opened.lock().unwrap(), [(ADDR, bt_api::parse_uuid(REALTEK_SERVICE).unwrap())]);
+        assert_eq!(*host.closed.lock().unwrap(), [CHANNEL]);
     }
 
     #[test]

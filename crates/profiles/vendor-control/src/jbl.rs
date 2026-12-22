@@ -61,7 +61,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, DeviceId, ID_SOURCE_BLUETOOTH};
+use bt_api::{DeviceId, ID_SOURCE_BLUETOOTH, VendorHost};
 use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -280,7 +280,7 @@ fn worth_a_link(d: Option<DeviceId>) -> bool {
 
 /// Harman's GATT service while LE runs, unless the Device ID names a model
 /// of another family
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     if !host.le_ready() && !host.asha_ready() {
         tracing::info!(target: LOG_TARGET, "{NAME}: Bluetooth LE is not running, the headphones' control is not reached");
         return Vec::new();
@@ -289,10 +289,10 @@ fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => {
-                d = bt_host::device_id(&records);
+                d = bt_api::device_id(&records);
                 break;
             }
-            Err(bt_host::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(_) => break,
         }
     }

@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 btstack-sys.workspace = true
+# The types of the RFCOMM, L2CAP, GATT and SDP calls (re-exported here)
+bt-api.workspace = true
 bt-hci.workspace = true
 # Controller bring-up: chip loaders, tables, probe, scripts, driver store
 bt-chips.workspace = true

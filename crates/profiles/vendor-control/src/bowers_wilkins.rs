@@ -51,7 +51,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeScanResult};
+use bt_api::{LeScanResult, VendorHost};
 use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -173,7 +173,7 @@ const MAX_PLACES: usize = 3;
 /// The advertisers with a product code of [`MODELS`], strongest first, as
 /// places at their advertised address. None while LE does not run or is
 /// busy with LE Audio: asked again later.
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     if !host.le_ready() && !host.asha_ready() {
         tracing::info!(target: LOG_TARGET, "{NAME}: Bluetooth LE is not running, the headphones' control is not reached");
         return Vec::new();
@@ -854,7 +854,7 @@ impl Protocol for Bw {
 
 #[cfg(test)]
 mod tests {
-    use bt_host::LeAddr;
+    use bt_api::LeAddr;
 
     use super::*;
 
