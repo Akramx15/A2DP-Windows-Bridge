@@ -19,7 +19,8 @@ pub use bt_chips::{
     atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,
 };
 use bt_chips::{driver_files, mtk_debug_steps};
-pub mod capture;
+// The HCI capture (crate bt-hci) at its old path
+pub use bt_hci::capture;
 pub mod debug_command;
 pub mod esco_watch;
 pub mod events;

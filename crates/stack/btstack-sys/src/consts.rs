@@ -2,11 +2,11 @@
 //! avrcp.h of the BTstack version in extern/btstack)
 
 // ---- HCI packet types (H4) ----
+/// BTstack's log message pseudo packet type (HCI dump), as a capture takes it
+pub use bt_hci::capture::LOG_MESSAGE_PACKET;
 pub use bt_hci::consts::{
     HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
 };
-/// BTstack's log message pseudo packet type (HCI dump)
-pub const LOG_MESSAGE_PACKET: u8 = 0xFC;
 
 // ---- HCI events ----
 pub const HCI_EVENT_CONNECTION_COMPLETE: u8 = 0x03;

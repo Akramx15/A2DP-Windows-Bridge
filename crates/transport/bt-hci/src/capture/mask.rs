@@ -19,7 +19,7 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
-use btstack_sys::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
+use crate::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
 
 use super::le16;
 
@@ -259,7 +259,7 @@ impl Masker {
         self.hidden_frame.retain(|k| k.0 != handle);
     }
 
-    /// A new BTstack run: no links
+    /// A new run of the stack: no links
     pub(super) fn reset_links(&mut self) {
         self.channels.clear();
         self.att_hidden.clear();
@@ -937,7 +937,7 @@ mod tests {
         zeroed_from(&mut m, false, &acl(CID_ATT, &[&[0x0F, 1][..], b"Song"].concat()), 9);
         let several = acl(CID_ATT, &[&[0x23, 0x18, 0x00, 1, 0, 1, 0x14, 0x00, 4, 0][..], b"Song"].concat());
         zeroed_from(&mut m, false, &several, 9);
-        // A new BTstack run keeps them, a new list replaces them
+        // A new run of the stack keeps them, a new list replaces them
         m.reset_links();
         zeroed_from(&mut m, false, &title, 11);
         m.hide_local_att_values([0x0030]);
