@@ -1,11 +1,14 @@
 //! The descriptors of Opus and Opus 05: their negotiation and their
 //! encoders, for crate codec's registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
-use codec_api::{CodecKind, Negotiate, Quality, Remote};
+
+use crate::a2dp;
 
 #[cfg(feature = "encoder")]
 use crate::OpusEncoder;
@@ -22,9 +25,37 @@ impl Negotiate for OpusFamily {
         self.0
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::local_endpoint(self.0))
+    }
+
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::sink_endpoint(self.0))
+    }
+
+    fn accept(&self, offer: &Offer) -> Accept {
+        a2dp::accept(self.0, offer)
+    }
+
+    fn prefer(&self, held: &Offer, new: &Offer) -> bool {
+        a2dp::prefer(self.0, held, new)
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        a2dp::widen(self.0, offer);
+    }
+
+    fn listed(&self, _offer: &Offer) -> Listed {
+        a2dp::listed()
+    }
+
     /// 48 kHz only
     fn pick_rate(&self, _remote: &dyn Remote, _preferred: u32, _quality: Quality) -> u32 {
         48000
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        a2dp::configure(self.0, offer, setup)
     }
 }
 
@@ -44,7 +75,8 @@ impl Codec for OpusFamily {
         _asks: Asks,
         peer: &mut PeerParams,
     ) -> Vec<String> {
-        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) = remote.opus_params(self.0, channels);
+        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) =
+            a2dp::params(self.0, remote.offer(self.0), channels);
         Vec::new()
     }
 

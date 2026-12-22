@@ -250,8 +250,8 @@ impl CapsObserver for Observer {
             c.has(CodecKind::SbcXq),
             c.aac.is_some(),
             c.lhdcv5.is_some(),
-            c.opus.is_some(),
-            c.opus05.is_some(),
+            c.offered(CodecKind::Opus),
+            c.offered(CodecKind::Opus05),
             c.offered(CodecKind::Ssc),
             c.offered(CodecKind::FastStream),
             if c.audio_sinks_in_use > 0 {

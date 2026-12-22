@@ -66,43 +66,6 @@ const LHDCV5_CAPS_P8: u8 = LHDCV5_VERSION_1 | LHDCV5_FRAME_5MS;
 /// P9[6] Low Latency (A2DP_LHDCV5_FEATURE_LL)
 const LHDCV5_FEATURE_LL: u8 = 0x40;
 
-// Opus (Android a2dp_vendor_opus_constants.h; PipeWire OPUS_G_*): one byte,
-//   bits 2..0 channel mode 0x01 mono 0x02 stereo 0x04 dual mono,
-//   bits 4..3 frame duration 0x08 10 ms 0x10 20 ms, bit 7 0x80 48 kHz
-const OPUS_INFO_LEN: usize = 7;
-pub const OPUS_CH_MONO: u8 = 0x01;
-pub const OPUS_CH_STEREO: u8 = 0x02;
-pub const OPUS_CH_DUAL_MONO: u8 = 0x04;
-pub const OPUS_FRAME_10MS: u8 = 0x08;
-pub const OPUS_FRAME_20MS: u8 = 0x10;
-const OPUS_FRAME_MASK: u8 = 0x18;
-pub const OPUS_FREQ_48000: u8 = 0x80;
-/// We offer mono and stereo, 10 and 20 ms
-const OPUS_CAPS: u8 = OPUS_FREQ_48000 | OPUS_FRAME_10MS | OPUS_FRAME_20MS | OPUS_CH_MONO | OPUS_CH_STEREO;
-/// Android's default configuration: 48 kHz, 20 ms, stereo
-const OPUS_CONFIG_DEFAULT: u8 = OPUS_FREQ_48000 | OPUS_FRAME_20MS | OPUS_CH_STEREO;
-
-// Opus 05 (PipeWire a2dp-codec-caps.h, a2dp_opus_05_t): 24 bytes, the
-// vendor header then two 9-byte directions, "main" (source to sink: the
-// music) and "bidi" (the return channel; 0 channels = none), each
-//   +0 channels (capabilities: the most), +1 coupled streams,
-//   +2..+5 audio location (LE; Bluetooth audio location bits), +6 frame
-//   durations (0x01 2.5 ms, 0x02 5, 0x04 10, 0x08 20, 0x10 40), +7..+8
-//   bit rate (LE, units of 1024 bps; 0 = no limit)
-// BlueCaster offers and configures the main direction only: stereo (2
-// channels, 1 coupled stream, front left + right) or mono, 10 or 20 ms.
-const OPUS05_INFO_LEN: usize = 24;
-const OPUS05_MAIN: usize = 6;
-const OPUS05_BIDI: usize = 15;
-pub const OPUS05_FRAME_10MS: u8 = 0x04;
-pub const OPUS05_FRAME_20MS: u8 = 0x08;
-const OPUS05_LOCATION_STEREO: u32 = 0x0000_0003; // front left, front right
-/// PipeWire's largest Opus 05 stereo bit rate (BITRATE_MAX), the
-/// configuration's limit when the sink sets none: 320000 / 1024
-pub const OPUS05_MAX_BITRATE_UNITS: u16 = 312;
-/// The bit rate field's unit
-pub const OPUS05_BITRATE_UNIT: u32 = 1024;
-
 // aptX Adaptive (AKS-Logic/aptx-adaptive-linux spec/a2dp-integration.md §1,
 // §7G-§7J; the public CodeAurora / LineageOS headers): 40 bytes, the vendor
 // header then
@@ -165,13 +128,6 @@ fn aptxad_element(rate: u8, channel_mode: u8, data: &[u8]) -> Vec<u8> {
     info
 }
 
-/// One Opus 05 direction (9 bytes)
-fn opus05_direction(channels: u8, coupled: u8, location: u32, frames: u8, bitrate: u16) -> [u8; 9] {
-    let l = location.to_le_bytes();
-    let b = bitrate.to_le_bytes();
-    [channels, coupled, l[0], l[1], l[2], l[3], frames, b[0], b[1]]
-}
-
 /// The local SBC SEP's largest bitpool
 #[cfg(test)]
 const SBC_MAX_BITPOOL: u8 = 53;
@@ -181,7 +137,7 @@ const AAC_MAX_BITRATE: u32 = 256_000;
 
 /// The codecs whose family reads their own codec information: the others
 /// are read here until they move
-const OWN_READING: [CodecKind; 2] = [CodecKind::FastStream, CodecKind::Ssc];
+const OWN_READING: [CodecKind; 4] = [CodecKind::Opus, CodecKind::Opus05, CodecKind::FastStream, CodecKind::Ssc];
 
 /// `kind`'s family reads the offer `kind` streams on
 fn reads_own(kind: CodecKind) -> bool {
@@ -262,28 +218,10 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
         ));
     }
     eps.extend(negotiation(CodecKind::FastStream).local_endpoint());
-    if CodecKind::Opus.available() {
-        eps.push(vendor(
-            CodecKind::Opus,
-            OPUS_VENDOR_ID,
-            OPUS_CODEC_ID,
-            OPUS_INFO_LEN,
-            &[OPUS_CAPS],
-            &[OPUS_CONFIG_DEFAULT],
-        ));
-    }
-    if CodecKind::Opus05.available() {
-        // Up to stereo (front left + right), 10 / 20 ms, no bit rate limit,
-        // no return channel; the default configuration is PipeWire's stereo
-        let frames = OPUS05_FRAME_10MS | OPUS05_FRAME_20MS;
-        eps.push(vendor(
-            CodecKind::Opus05,
-            OPUS05_VENDOR_ID,
-            OPUS05_CODEC_ID,
-            OPUS05_INFO_LEN,
-            &opus05_direction(2, 0, OPUS05_LOCATION_STEREO, frames, 0),
-            &opus05_direction(2, 1, OPUS05_LOCATION_STEREO, OPUS05_FRAME_10MS, OPUS05_MAX_BITRATE_UNITS),
-        ));
+    for kind in [CodecKind::Opus, CodecKind::Opus05] {
+        if kind.available() {
+            eps.extend(negotiation(kind).local_endpoint());
+        }
     }
     if CodecKind::AptxAdaptive.available() {
         // 48 kHz from a host encoder, stereo / joint stereo, the R1 block
@@ -338,15 +276,8 @@ pub fn sink_endpoints() -> Vec<LocalEndpoint> {
     }
     eps.extend(negotiation(CodecKind::FastStream).sink_endpoint());
     if CodecKind::Opus.available() {
-        eps.push(vendor(CodecKind::Opus, OPUS_VENDOR_ID, OPUS_CODEC_ID, OPUS_INFO_LEN, &[OPUS_CAPS]));
-        let frames = OPUS05_FRAME_10MS | OPUS05_FRAME_20MS;
-        eps.push(vendor(
-            CodecKind::Opus05,
-            OPUS05_VENDOR_ID,
-            OPUS05_CODEC_ID,
-            OPUS05_INFO_LEN,
-            &opus05_direction(2, 0, OPUS05_LOCATION_STEREO, frames, 0),
-        ));
+        eps.extend(negotiation(CodecKind::Opus).sink_endpoint());
+        eps.extend(negotiation(CodecKind::Opus05).sink_endpoint());
     }
     if CodecKind::Ssc.available() {
         eps.extend(negotiation(CodecKind::Ssc).sink_endpoint());
@@ -374,8 +305,6 @@ pub struct RemoteCaps {
     pub aptx_hd: Option<RemoteSep>,
     pub aptx_ll: Option<RemoteSep>,
     pub lhdcv5: Option<RemoteSep>,
-    pub opus: Option<RemoteSep>,
-    pub opus05: Option<RemoteSep>,
     /// aptX family byte 6 of each (0 = not reported: assume 44.1k + 48k)
     pub aptx_caps: u8,
     pub aptxhd_caps: u8,
@@ -391,15 +320,6 @@ pub struct RemoteCaps {
     pub aptxad_info: Vec<u8>,
     /// LHDC V5 codec information (11 bytes) when usable
     pub lhdcv5_info: [u8; LHDCV5_INFO_LEN],
-    /// Opus codec information byte 6 (channel modes, frame durations, rate)
-    pub opus_caps: u8,
-    /// Opus 05: the main direction's channels, frame durations and bit rate
-    /// limit (units of 1024 bps, 0 = none), and whether the SEP taken has a
-    /// return channel (a duplex SEP, used only when there is no other)
-    pub opus05_channels: u8,
-    pub opus05_frames: u8,
-    pub opus05_bitrate: u16,
-    pub opus05_bidi: bool,
     /// SEP discovery: audio sink SEPs, and how many of them were in use (a
     /// codec streaming to another device is missing from the above)
     pub audio_sinks: u8,
@@ -422,7 +342,7 @@ impl RemoteCaps {
 
     pub fn sep(&self, kind: CodecKind) -> Option<RemoteSep> {
         match kind {
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid })
             }
             CodecKind::Sbc => self.sbc,
@@ -433,8 +353,6 @@ impl RemoteCaps {
             CodecKind::AptxHd => self.aptx_hd,
             CodecKind::AptxLl => self.aptx_ll,
             CodecKind::LhdcV5 => self.lhdcv5,
-            CodecKind::Opus => self.opus,
-            CodecKind::Opus05 => self.opus05,
             CodecKind::AptxAdaptive => self.aptxad,
         }
     }
@@ -683,46 +601,6 @@ impl RemoteCaps {
             }
             return VendorCapability::Taken(CodecKind::LhdcV5);
         }
-        if vid == OPUS_VENDOR_ID && cid == OPUS_CODEC_ID {
-            // 48 kHz, a frame duration, and mono or stereo (dual mono, two
-            // independent channels, is not sent)
-            let caps = byte(6);
-            let usable = info.len() >= OPUS_INFO_LEN
-                && caps & OPUS_FREQ_48000 != 0
-                && caps & OPUS_FRAME_MASK != 0
-                && caps & (OPUS_CH_MONO | OPUS_CH_STEREO) != 0;
-            if !usable {
-                return VendorCapability::Ignored(CodecKind::Opus, "no 48 kHz / frame duration / mono or stereo");
-            }
-            if self.opus.is_none() {
-                self.opus = Some(RemoteSep { seid });
-                self.opus_caps = caps;
-            }
-            return VendorCapability::Taken(CodecKind::Opus);
-        }
-        if vid == OPUS05_VENDOR_ID && cid == OPUS05_CODEC_ID {
-            // The music direction with a channel and 10 or 20 ms frames
-            let (channels, frames) = (byte(OPUS05_MAIN), byte(OPUS05_MAIN + 6));
-            if info.len() < OPUS05_INFO_LEN || channels == 0 || frames & (OPUS05_FRAME_10MS | OPUS05_FRAME_20MS) == 0 {
-                return VendorCapability::Ignored(CodecKind::Opus05, "no music direction with 10 / 20 ms frames");
-            }
-            // PipeWire offers stereo on its opus_05 SEP and a return channel
-            // on its opus_05_duplex SEP: prefer the one without
-            let bidi = byte(OPUS05_BIDI) != 0;
-            tracing::debug!(
-            target: LOG_TARGET,
-                "caps: Opus 05 SEID {seid}: {channels} ch, frames 0x{frames:02x}, return channel {bidi}, taken {}",
-                self.opus05.is_none() || (self.opus05_bidi && !bidi)
-            );
-            if self.opus05.is_none() || (self.opus05_bidi && !bidi) {
-                self.opus05 = Some(RemoteSep { seid });
-                self.opus05_channels = channels;
-                self.opus05_frames = frames;
-                self.opus05_bitrate = u16::from_le_bytes([byte(OPUS05_MAIN + 7), byte(OPUS05_MAIN + 8)]);
-                self.opus05_bidi = bidi;
-            }
-            return VendorCapability::Taken(CodecKind::Opus05);
-        }
         if vid == APTX_VENDOR_ID && cid == APTX_CODEC_ID {
             let caps = byte(6);
             if info.len() >= 7 && caps & APTX_CH_STEREO == 0 {
@@ -836,7 +714,9 @@ impl RemoteCaps {
         };
         match kind {
             _ if !self.has(kind) => Vec::new(),
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).rates,
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+                negotiation(k).listed(self.offer_or_none(k)).rates
+            }
             CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::Aac => self.aac_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::Ldac => {
@@ -861,7 +741,6 @@ impl RemoteCaps {
                     vec![48000]
                 }
             }
-            CodecKind::Opus | CodecKind::Opus05 => vec![48000],
         }
     }
 
@@ -895,7 +774,9 @@ impl RemoteCaps {
     pub fn listed_max_bitrate(&self, kind: CodecKind) -> u32 {
         match kind {
             _ if !self.has(kind) => 0,
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+                negotiation(k).listed(self.offer_or_none(k)).max_bitrate
+            }
             CodecKind::Aac => self.aac_caps.map_or(0, |c| c.bit_rate),
             CodecKind::LhdcV5 => match self.lhdcv5_bitrate_limits() & 0x30 {
                 0x10 => 400_000,
@@ -938,10 +819,7 @@ impl RemoteCaps {
     /// has a bit rate for; PipeWire prefers it too), else 10 ms. Mono only
     /// for mono input to a sink that has it.
     pub fn opus_stream(&self, channels: u32) -> (u8, u8) {
-        let frame_ms =
-            if self.opus_caps & OPUS_FRAME_10MS != 0 && self.opus_caps & OPUS_FRAME_20MS == 0 { 10 } else { 20 };
-        let wire = if channels == 1 && self.opus_caps & OPUS_CH_MONO != 0 { 1 } else { 2 };
-        (frame_ms, wire)
+        codec_opus::a2dp::opus_stream(self.offer_or_none(CodecKind::Opus), channels)
     }
 
     /// Opus 05: the frame duration (ms) and the channels on the wire. 10 ms
@@ -949,34 +827,20 @@ impl RemoteCaps {
     /// takes one channel only (mono input is duplicated, as PipeWire's own
     /// opus_05 sends stereo)
     pub fn opus05_stream(&self) -> (u8, u8) {
-        let frame_ms = if self.opus05_frames & OPUS05_FRAME_10MS != 0 { 10 } else { 20 };
-        (frame_ms, if self.opus05_channels == 1 { 1 } else { 2 })
+        codec_opus::a2dp::opus05_stream(self.offer_or_none(CodecKind::Opus05))
     }
 
     /// Opus 05: the bit rate limit of the configuration, units of 1024 bps:
     /// the sink's limit, at most PipeWire's 312 (320 kbps)
     pub fn opus05_bitrate_units(&self) -> u16 {
-        match self.opus05_bitrate {
-            0 => OPUS05_MAX_BITRATE_UNITS,
-            b => b.min(OPUS05_MAX_BITRATE_UNITS),
-        }
+        codec_opus::a2dp::opus05_bitrate_units(self.offer_or_none(CodecKind::Opus05))
     }
 
     /// Opus / Opus 05 encoder parameters for `kind` and `channels` of input:
     /// (frame duration in ms, channels on the wire, bit rate limit in bps
     /// or 0); zeros for other codecs
     pub fn opus_params(&self, kind: CodecKind, channels: u32) -> (u8, u8, u32) {
-        match kind {
-            CodecKind::Opus => {
-                let (frame_ms, wire) = self.opus_stream(channels);
-                (frame_ms, wire, 0)
-            }
-            CodecKind::Opus05 => {
-                let (frame_ms, wire) = self.opus05_stream();
-                (frame_ms, wire, u32::from(self.opus05_bitrate_units()) * OPUS05_BITRATE_UNIT)
-            }
-            _ => (0, 0, 0),
-        }
+        codec_opus::a2dp::params(kind, self.offer_or_none(kind), channels)
     }
 
     /// aptX Adaptive: the sink is R2 (capability extension version 1), which
@@ -1039,7 +903,7 @@ impl RemoteCaps {
     pub fn unlisted(&self, kind: CodecKind) -> RemoteCaps {
         let mut caps = self.clone();
         match kind {
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 if let Some(offer) = caps.offer_mut(k) {
                     negotiation(k).widen(offer);
                 }
@@ -1071,8 +935,7 @@ impl RemoteCaps {
                 caps.lhdcv5_info[6] |= LHDCV5_SR_MASK;
                 caps.lhdcv5_info[7] = (caps.lhdcv5_info[7] | LHDCV5_BITS_16 | LHDCV5_BITS_24) & !0x30;
             }
-            CodecKind::Opus05 => caps.opus05_bitrate = 0,
-            CodecKind::AptxAdaptive | CodecKind::Opus => {}
+            CodecKind::AptxAdaptive => {}
         }
         caps
     }
@@ -1109,7 +972,7 @@ impl RemoteCaps {
                 });
             }
             CodecKind::Aac => caps.add_aac(seid),
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 let info = negotiation(k).forced(self.offer(k))?;
                 caps.add_vendor(seid, &info);
             }
@@ -1126,11 +989,6 @@ impl RemoteCaps {
     /// (issue #86: outside developer mode)
     pub fn without_developer_codecs(mut self) -> RemoteCaps {
         self.offers.retain(|(k, _)| !k.developer_only());
-        self.opus05 = None;
-        self.opus05_channels = 0;
-        self.opus05_frames = 0;
-        self.opus05_bitrate = 0;
-        self.opus05_bidi = false;
         self.ignored.retain(|(k, _)| !k.developer_only());
         debug_assert!(CodecKind::ALL.iter().all(|&k| !k.developer_only() || !self.has(k)));
         self
@@ -1147,8 +1005,8 @@ impl RemoteCaps {
             self.aptx_ll,
             self.aptxad,
             self.lhdcv5,
-            self.opus,
-            self.opus05,
+            self.held(CodecKind::Opus),
+            self.held(CodecKind::Opus05),
             self.held(CodecKind::Ssc),
             self.held(CodecKind::FastStream),
         ]
@@ -1289,7 +1147,7 @@ impl RemoteCaps {
         let remote_seid = sep.seid;
         let mono = channels == 1;
         let request = match kind {
-            k @ (CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 let setup = Setup { sample_rate, channels, bits: bits_per_sample, asks, sbc, unlisted: false };
                 negotiation(k).configure(self.offer_or_none(k), &setup)?
             }
@@ -1422,20 +1280,6 @@ impl RemoteCaps {
                 info.resize(LHDCV5_INFO_LEN, 0);
                 ConfigRequest::Vendor(info)
             }
-            CodecKind::Opus => {
-                if sample_rate != 48000 {
-                    return Err(ConfigError::SampleRate(kind, sample_rate));
-                }
-                let (frame_ms, wire) = self.opus_stream(channels);
-                let ch = if wire == 1 { OPUS_CH_MONO } else { OPUS_CH_STEREO };
-                if self.opus_caps & ch == 0 {
-                    return Err(ConfigError::Channels(kind, wire));
-                }
-                let frame = if frame_ms == 10 { OPUS_FRAME_10MS } else { OPUS_FRAME_20MS };
-                let mut info = vendor_header(OPUS_VENDOR_ID, OPUS_CODEC_ID);
-                info.push(OPUS_FREQ_48000 | frame | ch);
-                ConfigRequest::Vendor(info)
-            }
             CodecKind::AptxAdaptive => {
                 let freq = match sample_rate {
                     48000 => APTXAD_RATE_48000,
@@ -1466,24 +1310,6 @@ impl RemoteCaps {
                     data[0] = data[0].max(APTXAD_LL0_MIN);
                     aptxad_element(rate, mode, &data)
                 };
-                ConfigRequest::Vendor(info)
-            }
-            CodecKind::Opus05 => {
-                // The rate is not in the configuration: 48 kHz is the one
-                // PipeWire lists first and the only one BlueCaster encodes
-                if sample_rate != 48000 {
-                    return Err(ConfigError::SampleRate(kind, sample_rate));
-                }
-                // As PipeWire's select_config / set_channel_conf for
-                // opus_05: one frame duration, stereo as one coupled stream
-                // at front left + right (mono: one stream, no location), the
-                // bit rate limit, no return channel
-                let (frame_ms, wire) = self.opus05_stream();
-                let frame = if frame_ms == 10 { OPUS05_FRAME_10MS } else { OPUS05_FRAME_20MS };
-                let (coupled, location) = if wire == 2 { (1, OPUS05_LOCATION_STEREO) } else { (0, 0) };
-                let mut info = vendor_header(OPUS05_VENDOR_ID, OPUS05_CODEC_ID);
-                info.extend_from_slice(&opus05_direction(wire, coupled, location, frame, self.opus05_bitrate_units()));
-                info.resize(OPUS05_INFO_LEN, 0);
                 ConfigRequest::Vendor(info)
             }
         };
@@ -1543,10 +1369,6 @@ impl crate::Remote for RemoteCaps {
 
     fn lhdcv5_low_latency(&self, asks: Asks) -> bool {
         RemoteCaps::lhdcv5_low_latency(self, asks)
-    }
-
-    fn opus_params(&self, kind: CodecKind, channels: u32) -> (u8, u8, u32) {
-        RemoteCaps::opus_params(self, kind, channels)
     }
 
     fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
@@ -2603,6 +2425,7 @@ mod tests {
     /// PipeWire's opus_05 sink SEP (codec_fill_caps): stereo at front left +
     /// right, every frame duration, no bit rate limit, no return channel
     fn pipewire_opus05(main_channels: u8, frames: u8, bitrate: u16, bidi_channels: u8) -> Vec<u8> {
+        use codec_opus::a2dp::opus05_direction;
         let mut info = vec![0xF1, 0x05, 0, 0, 0x05, 0x10];
         info.extend_from_slice(&opus05_direction(main_channels, 0, 0x3, frames, bitrate));
         info.extend_from_slice(&opus05_direction(bidi_channels, 0, if bidi_channels > 0 { 0x3 } else { 0 }, 0x1F, 0));
@@ -2972,6 +2795,20 @@ mod tests {
             assert_eq!(caps.ignored, [(Ssc, RemoteSep { seid: 5 })]);
             assert!(!caps.has(Ssc) && caps.listed_sample_rates(Ssc).is_empty());
             assert_eq!(caps.forcing(Ssc), None);
+        }
+        // Opus and Opus 05: taken and listed whether built in or not, never
+        // chosen when not
+        let mut caps = RemoteCaps::default();
+        caps.add_sbc(1);
+        assert_eq!(caps.add_vendor(5, &[0xE0, 0, 0, 0, 0x01, 0x00, 0x92]), VendorCapability::Taken(Opus));
+        assert_eq!(caps.add_vendor(6, &pipewire_opus05(2, 0x1F, 0, 0)), VendorCapability::Taken(Opus05));
+        assert!(caps.has(Opus) && caps.has(Opus05));
+        assert_eq!((caps.listed_sample_rates(Opus), caps.listed_sample_rates(Opus05)), (vec![48000], vec![48000]));
+        assert_eq!(caps.opus_params(Opus05, 2), (10, 2, 312 * 1024));
+        if !Opus.available() {
+            assert_eq!(caps.best(), Some(Sbc));
+            assert_eq!((caps.forcing(Opus), caps.forcing(Opus05)), (None, None));
+            assert!(local_endpoints().iter().chain(&sink_endpoints()).all(|e| !e.kind.is_opus()));
         }
     }
 

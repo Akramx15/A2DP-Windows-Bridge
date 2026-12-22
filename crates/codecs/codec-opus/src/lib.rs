@@ -45,6 +45,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{OPUS, OPUS05, OpusFamily};
 
