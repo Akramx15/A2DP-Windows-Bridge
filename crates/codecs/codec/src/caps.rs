@@ -22,27 +22,7 @@ const LOG_TARGET: &str = "a2dp_caps::caps";
 const SBC_MAX_BITPOOL: u8 = 53;
 
 pub use codec_aac::a2dp::{AAC_MAX_BITRATE, usable as aac_usable};
-
-/// The codecs whose family reads their own codec information: the others
-/// are read here until they move
-const OWN_READING: [CodecKind; 11] = [
-    CodecKind::Ldac,
-    CodecKind::AptxHd,
-    CodecKind::AptxLl,
-    CodecKind::Aptx,
-    CodecKind::Aac,
-    CodecKind::LhdcV5,
-    CodecKind::Opus,
-    CodecKind::Opus05,
-    CodecKind::FastStream,
-    CodecKind::AptxAdaptive,
-    CodecKind::Ssc,
-];
-
-/// `kind`'s family reads the offer `kind` streams on
-fn reads_own(kind: CodecKind) -> bool {
-    OWN_READING.contains(&kind.shares_endpoint_of())
-}
+pub use codec_sbc::a2dp::{SBC_XQ_MIN_MAX_BITPOOL, allows_xq as sbc_allows_xq, xq_refusal as sbc_xq_refusal};
 
 /// The endpoints of the built-in codecs, in v1's order (endpoint slots)
 pub fn local_endpoints() -> Vec<LocalEndpoint> {
@@ -55,16 +35,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
             eps.extend(negotiation(kind).local_endpoint());
         }
     }
-    // SBC: 44.1+48k, all channel modes, block lengths, subbands and
-    // allocations (a profile may ask for any), bitpool 2..53; configured 16
-    // blocks, 8 subbands, loudness (SBC XQ streams from this SEP too, in
-    // dual channel)
-    eps.push(LocalEndpoint {
-        kind: CodecKind::Sbc,
-        codec_type: CODEC_TYPE_SBC,
-        caps: vec![0x3F, 0xFF, 2, 53],
-        config: vec![0x11, 0x15, 2, 53],
-    });
+    eps.extend(negotiation(CodecKind::Sbc).local_endpoint());
     if CodecKind::Aac.available() {
         eps.extend(negotiation(CodecKind::Aac).local_endpoint());
     }
@@ -90,14 +61,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
 /// of [`SINK_CODECS`] built in. `config` is empty: a sink endpoint takes
 /// the source's configuration.
 pub fn sink_endpoints() -> Vec<LocalEndpoint> {
-    // Every rate, channel mode, block length, subband count and allocation;
-    // bitpool 2..250 (SBC XQ sends dual channel at high bitpools)
-    let mut eps = vec![LocalEndpoint {
-        kind: CodecKind::Sbc,
-        codec_type: CODEC_TYPE_SBC,
-        caps: vec![0xFF, 0xFF, 2, 250],
-        config: Vec::new(),
-    }];
+    let mut eps: Vec<LocalEndpoint> = negotiation(CodecKind::Sbc).sink_endpoint().into_iter().collect();
     if CodecKind::Aac.available() {
         eps.extend(negotiation(CodecKind::Aac).sink_endpoint());
     }
@@ -124,9 +88,6 @@ pub struct RemoteCaps {
     /// app sends the codec or not (a maker's own codec tells its earbuds
     /// apart when their Device ID does not)
     pub vendor_codec_ids: Vec<u32>,
-    pub sbc: Option<RemoteSep>,
-    /// The SBC SEP's capabilities, when reported (SBC XQ needs them)
-    pub sbc_caps: Option<SbcCapabilities>,
     /// SEP discovery: audio sink SEPs, and how many of them were in use (a
     /// codec streaming to another device is missing from the above)
     pub audio_sinks: u8,
@@ -134,15 +95,15 @@ pub struct RemoteCaps {
     /// Vendor SEPs of a known codec that were not taken
     /// ([`VendorCapability::Ignored`]): what [`Self::forcing`] asks first
     pub ignored: Vec<(CodecKind, RemoteSep)>,
-    /// SBC / SBC XQ settings not held to what the sink lists
-    /// ([`Self::unlisted`]): SBC XQ's bitpool then goes up to SBC's 53
-    pub sbc_unlisted: bool,
-    /// The offers of the codecs whose family reads them, by the codec that
-    /// reads them (SBC XQ reads SBC's), in [`CodecKind::ALL`]'s order
+    /// Each codec's offer, held by the codec that reads it (SBC XQ reads
+    /// SBC's), in [`CodecKind::ALL`]'s order
     offers: Vec<(CodecKind, Offer)>,
-    /// Every codec a vendor codec capability was recognised as, taken or
-    /// not, built in or not ([`Self::aptx_adaptive`])
+    /// Every codec a capability was recognised as, taken or not, built in
+    /// or not ([`Self::aptx_adaptive`])
     recognised: Vec<CodecKind>,
+    /// The codecs whose settings are not held to what the sink lists
+    /// ([`Self::unlisted`])
+    unlisted: Vec<CodecKind>,
 }
 
 impl RemoteCaps {
@@ -151,21 +112,7 @@ impl RemoteCaps {
     }
 
     pub fn sep(&self, kind: CodecKind) -> Option<RemoteSep> {
-        match kind {
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid }),
-            CodecKind::Sbc => self.sbc,
-            CodecKind::SbcXq => self.sbc.filter(|_| self.sbc_caps.is_some_and(|c| c.allows_xq())),
-        }
+        self.offer(kind).filter(|o| negotiation(kind).usable(o)).map(|o| RemoteSep { seid: o.seid })
     }
 
     /// A codec capability of SEP `seid` as the stack hands it up: its
@@ -175,10 +122,7 @@ impl RemoteCaps {
     pub fn add_raw(&mut self, seid: u8, codec_type: u8, info: &[u8]) -> Option<VendorCapability> {
         match codec_type {
             CODEC_TYPE_SBC => {
-                match SbcCapabilities::from_info(info) {
-                    Some(caps) => self.add_sbc_caps(seid, caps),
-                    None => self.add_sbc(seid),
-                }
+                self.take(CodecKind::Sbc, seid, info);
                 None
             }
             CODEC_TYPE_AAC => {
@@ -191,39 +135,47 @@ impl RemoteCaps {
 
     /// An SBC SEP whose capabilities are not known (no SBC XQ)
     pub fn add_sbc(&mut self, seid: u8) {
-        self.sbc = Some(RemoteSep { seid });
-        self.sbc_caps = None;
+        self.take(CodecKind::Sbc, seid, &[]);
     }
 
     /// An SBC SEP with its capabilities. With several, the first that
     /// allows SBC XQ wins, else the last.
     pub fn add_sbc_caps(&mut self, seid: u8, caps: SbcCapabilities) {
-        if self.sbc_caps.is_some_and(|c| c.allows_xq()) && !caps.allows_xq() {
-            tracing::debug!(target: LOG_TARGET, "caps: SBC SEID {seid} skipped, keeping SEID {:?} that allows SBC XQ", self.sbc);
-            return;
-        }
-        tracing::debug!(target: LOG_TARGET, "caps: SBC from SEID {seid}, allows SBC XQ {}", caps.allows_xq());
-        self.sbc = Some(RemoteSep { seid });
-        self.sbc_caps = Some(caps);
+        self.take(CodecKind::Sbc, seid, &caps.info());
+    }
+
+    /// The SBC SEP's capabilities, when reported (SBC XQ needs them)
+    pub fn sbc_caps(&self) -> Option<SbcCapabilities> {
+        self.offer(CodecKind::Sbc).and_then(codec_sbc::a2dp::sbc_caps)
+    }
+
+    /// SBC / SBC XQ settings not held to what the sink lists
+    /// ([`Self::unlisted`]): SBC XQ's bitpool then goes up to SBC's 53
+    pub fn sbc_unlisted(&self) -> bool {
+        self.is_unlisted(CodecKind::Sbc)
+    }
+
+    /// `kind`'s settings, or those of a codec on the same offer, are not
+    /// held to what the sink lists
+    fn is_unlisted(&self, kind: CodecKind) -> bool {
+        self.unlisted.iter().any(|k| k.shares_endpoint_of() == kind.shares_endpoint_of())
     }
 
     /// The sink's largest SBC bitpool (0 = not known)
     pub fn sbc_max_bitpool(&self) -> u8 {
-        self.sbc_caps.map_or(0, |c| c.max_bitpool)
+        codec_sbc::a2dp::max_bitpool_listed(self.offer_or_none(CodecKind::Sbc))
     }
 
     /// The sink's smallest SBC bitpool (0 = not known)
     pub fn sbc_min_bitpool(&self) -> u8 {
-        self.sbc_caps.map_or(0, |c| c.min_bitpool)
+        codec_sbc::a2dp::min_bitpool_listed(self.offer_or_none(CodecKind::Sbc))
     }
 
     /// The bitpool range of an SBC / SBC XQ SET_CONFIGURATION: up to `cap`
     /// within the sink's range (as PipeWire's select_config); 2..cap when
     /// the sink's capabilities are not known
     pub fn sbc_bitpool_range(&self, cap: u8) -> (u8, u8) {
-        let (min, max) = self.sbc_caps.map_or((2, cap), |c| (c.min_bitpool, c.max_bitpool));
-        let max = cap.min(max).max(2);
-        (min.max(2).min(max), max)
+        codec_sbc::a2dp::bitpool_range(self.offer_or_none(CodecKind::Sbc), cap)
     }
 
     /// The SBC setup of a `kind` stream (SBC or SBC XQ) from what the
@@ -233,51 +185,7 @@ impl RemoteCaps {
     /// value. SBC XQ has no channel mode of its own choice (dual channel);
     /// plain SBC no dual channel (that is SBC XQ, issue #86).
     pub fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
-        let mut p = wanted;
-        let mut notes = Vec::new();
-        if kind == CodecKind::SbcXq {
-            p.channel_mode = None;
-        } else if p.channel_mode == Some(sbc::ChannelMode::DualChannel) {
-            notes.push("SBC: dual channel is SBC XQ's, using JointStereo".to_string());
-            p.channel_mode = None;
-        }
-        if !matches!(p.blocks, 0 | 4 | 8 | 12 | 16) {
-            p.blocks = 0;
-        }
-        if !matches!(p.subbands, 0 | 4 | 8) {
-            p.subbands = 0;
-        }
-        let Some(c) = self.sbc_caps else { return (p, notes) };
-        let name = kind.name();
-        if p.blocks != 0 && !c.block_lengths().contains(&p.blocks) {
-            notes.push(format!(
-                "{name}: the device does not list {} blocks, using {}",
-                p.blocks,
-                sbc::SbcParams::default().blocks()
-            ));
-            p.blocks = 0;
-        }
-        if p.subbands != 0 && !c.subband_counts().contains(&p.subbands) {
-            notes.push(format!(
-                "{name}: the device does not list {} subbands, using {}",
-                p.subbands,
-                sbc::SbcParams::default().subbands()
-            ));
-            p.subbands = 0;
-        }
-        if let Some(a) = p.allocation
-            && !c.allocations().contains(&a)
-        {
-            notes.push(format!("{name}: the device does not list {a:?} allocation, using Loudness"));
-            p.allocation = None;
-        }
-        if let Some(m) = p.channel_mode
-            && !c.channel_modes().contains(&m)
-        {
-            notes.push(format!("{name}: the device does not list {m:?}, using JointStereo"));
-            p.channel_mode = None;
-        }
-        (p, notes)
+        codec_sbc::a2dp::params(kind, self.offer_or_none(CodecKind::Sbc), wanted)
     }
 
     /// An AAC SEP whose capabilities are not known
@@ -332,7 +240,7 @@ impl RemoteCaps {
             return VendorCapability::TooShort;
         };
         match CodecKind::from_vendor_ids(vid, cid) {
-            Some(kind) if reads_own(kind) => self.take(kind, seid, info),
+            Some(kind) => self.take(kind, seid, info),
             _ => VendorCapability::Unknown { vendor_id: vid, codec_id: cid },
         }
     }
@@ -434,18 +342,7 @@ impl RemoteCaps {
     pub fn listed_sample_rates(&self, kind: CodecKind) -> Vec<u32> {
         match kind {
             _ if !self.has(kind) => Vec::new(),
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).rates,
-            CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
+            k => negotiation(k).listed(self.offer_or_none(k)).rates,
         }
     }
 
@@ -460,10 +357,10 @@ impl RemoteCaps {
     /// modes: 16-bit at 44.1 / 48 kHz, 24-bit at 48 / 96 kHz; empty for the
     /// others: no choice, or the sink does not say)
     pub fn listed_bit_depths(&self, kind: CodecKind) -> Vec<u32> {
-        if reads_own(kind) {
-            return if self.has(kind) { negotiation(kind).listed(self.offer_or_none(kind)).depths } else { Vec::new() };
+        if !self.has(kind) {
+            return Vec::new();
         }
-        Vec::new()
+        negotiation(kind).listed(self.offer_or_none(kind)).depths
     }
 
     /// The largest bit rate (bps) the sink lists for `kind`: AAC's bit rate
@@ -471,18 +368,7 @@ impl RemoteCaps {
     pub fn listed_max_bitrate(&self, kind: CodecKind) -> u32 {
         match kind {
             _ if !self.has(kind) => 0,
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
-            _ => 0,
+            k => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
         }
     }
 
@@ -576,34 +462,11 @@ impl RemoteCaps {
     /// widen. SSC gets every mode. The sink may refuse what it did not list.
     pub fn unlisted(&self, kind: CodecKind) -> RemoteCaps {
         let mut caps = self.clone();
-        match kind {
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => {
-                if let Some(offer) = caps.offer_mut(k) {
-                    negotiation(k).widen(offer);
-                }
-            }
-            CodecKind::Sbc | CodecKind::SbcXq => {
-                if let Some(c) = caps.sbc_caps.as_mut() {
-                    c.sampling_frequency |= SBC_FREQ_44100 | SBC_FREQ_48000;
-                    c.channel_mode |= 0x0F;
-                    c.block_length |= 0x0F;
-                    c.subbands |= 0x03;
-                    c.allocation_method |= 0x03;
-                    c.min_bitpool = 2;
-                    c.max_bitpool = u8::MAX;
-                }
-                caps.sbc_unlisted = true;
-            }
+        if let Some(offer) = caps.offer_mut(kind) {
+            negotiation(kind).widen(offer);
+        }
+        if !caps.unlisted.contains(&kind) {
+            caps.unlisted.push(kind);
         }
         caps
     }
@@ -624,39 +487,11 @@ impl RemoteCaps {
         let own = self.ignored.iter().find(|(k, _)| *k == kind).map(|&(_, sep)| sep);
         let seid = own.or(self.any_sep())?.seid;
         let mut caps = self.clone();
-        match kind {
-            CodecKind::Sbc => caps.add_sbc(seid),
-            CodecKind::SbcXq => {
-                caps.sbc = Some(RemoteSep { seid });
-                let listed = self.sbc_caps.unwrap_or_default();
-                caps.sbc_caps = Some(SbcCapabilities {
-                    sampling_frequency: listed.sampling_frequency | SBC_FREQ_44100 | SBC_FREQ_48000,
-                    channel_mode: listed.channel_mode | SBC_CH_DUAL,
-                    block_length: listed.block_length | SBC_BLOCKS_16,
-                    subbands: listed.subbands | SBC_SUBBANDS_8,
-                    allocation_method: listed.allocation_method | SBC_ALLOC_LOUDNESS,
-                    min_bitpool: listed.min_bitpool.min(SBC_XQ_MIN_MAX_BITPOOL),
-                    max_bitpool: listed.max_bitpool.max(sbc::xq_max_bitpool(48000)),
-                });
-            }
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => {
-                let info = negotiation(k).forced(self.offer(k))?;
-                if k.codec_type() == CODEC_TYPE_VENDOR {
-                    caps.add_vendor(seid, &info);
-                } else {
-                    caps.take(k.shares_endpoint_of(), seid, &info);
-                }
-            }
+        let info = negotiation(kind).forced(self.offer(kind))?;
+        if kind.codec_type() == CODEC_TYPE_VENDOR {
+            caps.add_vendor(seid, &info);
+        } else {
+            caps.take(kind.shares_endpoint_of(), seid, &info);
         }
         caps.has(kind).then_some(caps)
     }
@@ -674,7 +509,7 @@ impl RemoteCaps {
     /// A SEP of the sink, whatever its codec: SBC's when it has one
     fn any_sep(&self) -> Option<RemoteSep> {
         [
-            self.sbc,
+            self.held(CodecKind::Sbc),
             self.held(CodecKind::Aac),
             self.held(CodecKind::Ldac),
             self.held(CodecKind::Aptx),
@@ -785,51 +620,8 @@ impl RemoteCaps {
             return Err(ConfigError::NotOffered(kind));
         };
         let remote_seid = sep.seid;
-        let request = match kind {
-            k @ (CodecKind::Ldac
-            | CodecKind::AptxHd
-            | CodecKind::AptxLl
-            | CodecKind::Aptx
-            | CodecKind::Aac
-            | CodecKind::LhdcV5
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::FastStream
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc) => {
-                let setup = Setup { sample_rate, channels, bits: bits_per_sample, asks, sbc, unlisted: false };
-                negotiation(k).configure(self.offer_or_none(k), &setup)?
-            }
-            CodecKind::Sbc | CodecKind::SbcXq => {
-                if sample_rate != 44100 && sample_rate != 48000 {
-                    return Err(ConfigError::SampleRate(kind, sample_rate));
-                }
-                // SBC: up to 53 (the local SEP's maximum) within the sink's
-                // range; the encoder's bitpool is capped the same way.
-                // SBC XQ: dual channel (mono for one channel), the bitpool
-                // range as PipeWire's select_config: up to the largest XQ
-                // bitpool of the rate, within the sink's range; the encoder's
-                // bitpool (by quality) is never above it.
-                // Its settings not held to the sink's list: up to 53 as SBC
-                // (issue #86), above 53 up to 250 when the profile asks for
-                // it (issue #839)
-                let cap = sbc::config_max_bitpool(kind, sample_rate, self.sbc_unlisted, sbc.max_bitpool);
-                // The profile's minimum bitpool, when set, raises the
-                // minimum within that range (the encoder never goes below it)
-                let (min_bitpool, max_bitpool) = self.sbc_bitpool_range(cap);
-                let (p, _) = self.sbc_params(kind, sbc);
-                let min_bitpool = p.config_min_bitpool(min_bitpool, max_bitpool);
-                ConfigRequest::Sbc {
-                    sampling_frequency: sample_rate as u16,
-                    channel_mode: p.channel_mode(kind, channels),
-                    blocks: p.blocks(),
-                    subbands: p.subbands(),
-                    allocation: p.allocation(),
-                    min_bitpool,
-                    max_bitpool,
-                }
-            }
-        };
+        let setup = Setup { sample_rate, channels, bits: bits_per_sample, asks, sbc, unlisted: self.is_unlisted(kind) };
+        let request = negotiation(kind).configure(self.offer_or_none(kind), &setup)?;
         match &request {
             ConfigRequest::Vendor(info) => {
                 tracing::debug!(target: LOG_TARGET, "caps: {kind} SET_CONFIGURATION to SEID {remote_seid}: {info:02X?}")
@@ -846,10 +638,6 @@ impl RemoteCaps {
 impl crate::Remote for RemoteCaps {
     fn offer(&self, kind: CodecKind) -> &Offer {
         self.offer_or_none(kind)
-    }
-
-    fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
-        RemoteCaps::sbc_params(self, kind, wanted)
     }
 }
 
@@ -989,7 +777,7 @@ mod tests {
                 vbr: false,
             },
         );
-        caps.add_sbc_caps(3, SbcCapabilities { sampling_frequency: SBC_FREQ_48000, max_bitpool: 35, ..sbc_all() });
+        caps.add_sbc_caps(3, SbcCapabilities { sampling_frequency: 0x01, max_bitpool: 35, ..sbc_all() });
         let lhdc = caps.unlisted(CodecKind::LhdcV5);
         assert_eq!(lhdc.listed_sample_rates(CodecKind::LhdcV5), vec![44100, 48000, 96000, 192000]);
         assert_eq!(lhdc.listed_bit_depths(CodecKind::LhdcV5), vec![16, 24]);
@@ -997,7 +785,7 @@ mod tests {
         assert!(lhdc.configuration_with(CodecKind::LhdcV5, 96000, 2, 24, Asks::default(), Default::default()).is_ok());
         // The other codecs as listed
         assert_eq!(lhdc.aac_caps(), caps.aac_caps());
-        assert_eq!(lhdc.sbc_caps, caps.sbc_caps);
+        assert_eq!(lhdc.sbc_caps(), caps.sbc_caps());
         let aac = caps.unlisted(CodecKind::Aac);
         assert_eq!(aac.listed_sample_rates(CodecKind::Aac), vec![44100, 48000]);
         assert_eq!(aac.aac_max_bitrate(), AAC_MAX_BITRATE);
@@ -1446,7 +1234,7 @@ mod tests {
         assert_eq!(caps.listed_sample_rates(CodecKind::Aac), vec![44100, 48000]);
 
         // SBC from its capabilities; LDAC's rates, every one when not said
-        caps.add_sbc_caps(3, SbcCapabilities { sampling_frequency: SBC_FREQ_48000, ..sbc_all() });
+        caps.add_sbc_caps(3, SbcCapabilities { sampling_frequency: 0x01, ..sbc_all() });
         assert_eq!(caps.listed_sample_rates(CodecKind::Sbc), vec![48000]);
         caps.add_vendor(4, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x30, 0x07]);
         assert_eq!(caps.listed_sample_rates(CodecKind::Ldac), vec![44100, 48000]);
@@ -1533,7 +1321,7 @@ mod tests {
         // Moto buds+ (issue #86): dual channel up to 39. PipeWire streams
         // SBC-XQ at 39 per channel there (~463 kbps at 44.1 kHz), so do we
         let moto = SbcCapabilities { min_bitpool: 2, max_bitpool: 39, ..sbc_all() };
-        assert_eq!(moto.xq_refusal(), None);
+        assert_eq!(sbc_xq_refusal(&moto), None);
         let mut caps = RemoteCaps::default();
         caps.add_sbc_caps(1, moto);
         assert!(caps.has(CodecKind::SbcXq));
@@ -1544,8 +1332,8 @@ mod tests {
         }
         // Below the lowest XQ bitpool: plain SBC, and the log says why
         let low = SbcCapabilities { max_bitpool: 28, ..sbc_all() };
-        assert_eq!(low.xq_refusal(), Some("largest bitpool below 29"));
-        assert_eq!(SbcCapabilities { channel_mode: 0x0B, ..sbc_all() }.xq_refusal(), Some("no dual channel"));
+        assert_eq!(sbc_xq_refusal(&low), Some("largest bitpool below 29"));
+        assert_eq!(sbc_xq_refusal(&SbcCapabilities { channel_mode: 0x0B, ..sbc_all() }), Some("no dual channel"));
     }
 
     #[test]

@@ -442,7 +442,7 @@ pub fn codec_details(
             caps::ConfigRequest::Sbc { min_bitpool, max_bitpool, .. } => Some((min_bitpool.into(), max_bitpool.into())),
             _ => None,
         },
-        device: remote.sbc_caps.filter(|_| kind != CodecKind::FastStream).as_ref().map(sbc_device_caps),
+        device: remote.sbc_caps().filter(|_| kind != CodecKind::FastStream).as_ref().map(sbc_device_caps),
         abr_bitpool: e.sbc_abr.map(|(lo, hi)| (lo.into(), hi.into())),
     });
     let aac = match config.request {
@@ -596,7 +596,7 @@ impl KnownCodecs {
     pub fn of(remote: &caps::RemoteCaps) -> KnownCodecs {
         KnownCodecs {
             keys: codec_keys(remote),
-            sbc: remote.sbc_caps.as_ref().map(sbc_device_caps),
+            sbc: remote.sbc_caps().as_ref().map(sbc_device_caps),
             caps: codec_device_caps(remote),
             hi_res_asked: false,
             le_audio_asked: false,
@@ -1949,7 +1949,7 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         lhdcv5_bitrate_limits: remote.lhdcv5_bitrate_limits(),
         sbc_min_bitpool: remote.sbc_min_bitpool(),
         sbc_max_bitpool: remote.sbc_max_bitpool(),
-        sbc_unlisted: remote.sbc_unlisted,
+        sbc_unlisted: remote.sbc_unlisted(),
         ..PeerParams::default()
     };
     if let Some(c) = codec {
@@ -4454,7 +4454,7 @@ mod tests {
                     _ => 0,
                 },
                 sbc,
-                sbc_unlisted: remote.sbc_unlisted,
+                sbc_unlisted: remote.sbc_unlisted(),
                 opus_frame_ms,
                 opus_channels,
                 opus_max_bitrate,

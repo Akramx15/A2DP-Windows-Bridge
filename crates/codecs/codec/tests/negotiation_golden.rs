@@ -262,7 +262,7 @@ fn build(fixture: &Fixture, out: &mut String) -> RemoteCaps {
         match sep {
             Sep::Sbc(c) => {
                 caps.add_sbc_caps(seid, *c);
-                writeln!(out, "  SEID {seid} SBC {c:?} xq {:?}", c.xq_refusal()).unwrap();
+                writeln!(out, "  SEID {seid} SBC {c:?} xq {:?}", caps::sbc_xq_refusal(c)).unwrap();
             }
             Sep::SbcUnknown => {
                 caps.add_sbc(seid);
@@ -347,7 +347,7 @@ fn peer_inputs(caps: &RemoteCaps, out: &mut String) {
         caps.sbc_max_bitpool(),
         caps.sbc_bitpool_range(53),
         caps.sbc_bitpool_range(43),
-        caps.sbc_unlisted
+        caps.sbc_unlisted()
     )
     .unwrap();
     let wanted = [
@@ -525,7 +525,7 @@ fn render() -> String {
                 unlisted.listed_sample_rates(kind),
                 unlisted.listed_bit_depths(kind),
                 unlisted.listed_max_bitrate(kind),
-                unlisted.sbc_unlisted
+                unlisted.sbc_unlisted()
             )
             .unwrap();
             configurations(&unlisted, &[kind], &[44100, 48000, 96000], &mut out);

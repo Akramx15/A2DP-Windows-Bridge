@@ -26,6 +26,7 @@ impl Negotiate for SbcFamily {
     fn local_endpoint(&self) -> Option<LocalEndpoint> {
         match self.0 {
             CodecKind::FastStream => Some(a2dp::faststream_endpoint()),
+            CodecKind::Sbc => Some(a2dp::sbc_endpoint()),
             _ => None,
         }
     }
@@ -33,6 +34,7 @@ impl Negotiate for SbcFamily {
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         match self.0 {
             CodecKind::FastStream => Some(a2dp::faststream_sink_endpoint()),
+            CodecKind::Sbc => Some(a2dp::sbc_sink_endpoint()),
             _ => None,
         }
     }
@@ -40,20 +42,41 @@ impl Negotiate for SbcFamily {
     fn accept(&self, offer: &Offer) -> Accept {
         match self.0 {
             CodecKind::FastStream => a2dp::faststream_accept(offer),
-            _ => Accept::Taken,
+            _ => {
+                a2dp::sbc_log_taken(offer);
+                Accept::Taken
+            }
         }
     }
 
+    /// SBC (SBC XQ reads its offer): the first SEP that allows SBC XQ, else
+    /// the last. FastStream: the first.
+    fn prefer(&self, held: &Offer, new: &Offer) -> bool {
+        self.is_sbc() && a2dp::sbc_prefer(held, new)
+    }
+
+    fn usable(&self, offer: &Offer) -> bool {
+        a2dp::sbc_usable(self.0, offer)
+    }
+
     fn widen(&self, offer: &mut Offer) {
-        if self.0 == CodecKind::FastStream {
-            a2dp::faststream_widen(offer);
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_widen(offer),
+            _ => a2dp::sbc_widen(offer),
+        }
+    }
+
+    fn forced(&self, listed: Option<&Offer>) -> Option<Vec<u8>> {
+        match self.0 {
+            CodecKind::FastStream => self.local_endpoint().map(|ep| ep.caps),
+            kind => Some(a2dp::sbc_forced(kind, listed)),
         }
     }
 
     fn listed(&self, offer: &Offer) -> Listed {
         match self.0 {
             CodecKind::FastStream => a2dp::faststream_listed(offer),
-            _ => Listed::default(),
+            _ => a2dp::sbc_listed(offer),
         }
     }
 
@@ -70,7 +93,7 @@ impl Negotiate for SbcFamily {
     fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
         match self.0 {
             CodecKind::FastStream => a2dp::faststream_configure(offer, setup),
-            kind => Err(ConfigError::NotOffered(kind)),
+            kind => a2dp::sbc_configure(kind, offer, setup),
         }
     }
 
@@ -113,7 +136,7 @@ impl Codec for SbcFamily {
         if !self.is_sbc() {
             return Vec::new();
         }
-        let (sbc, notes) = remote.sbc_params(self.0, ask.sbc);
+        let (sbc, notes) = a2dp::params(self.0, remote.offer(self.0), ask.sbc);
         peer.sbc = sbc;
         peer.sbc_bitpool = if self.0 == CodecKind::SbcXq { ask.sbcxq_bitpool } else { ask.sbc_bitpool };
         notes

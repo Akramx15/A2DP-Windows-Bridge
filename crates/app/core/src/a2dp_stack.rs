@@ -183,7 +183,7 @@ impl CapsObserver for Observer {
                         sbc.allocation_method,
                         sbc.min_bitpool,
                         sbc.max_bitpool,
-                        match sbc.xq_refusal() {
+                        match codec::caps::sbc_xq_refusal(&sbc) {
                             None => " - SBC XQ possible".to_string(),
                             Some(why) => format!(" - no SBC XQ: {why}"),
                         }
@@ -246,7 +246,7 @@ impl CapsObserver for Observer {
             c.offered(CodecKind::Aptx),
             c.aptx_adaptive(),
             if c.aptx_adaptive() && !c.offered(CodecKind::AptxAdaptive) { " [not usable]" } else { "" },
-            c.sbc.is_some(),
+            c.offered(CodecKind::Sbc),
             c.has(CodecKind::SbcXq),
             c.offered(CodecKind::Aac),
             c.offered(CodecKind::LhdcV5),

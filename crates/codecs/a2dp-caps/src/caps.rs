@@ -46,19 +46,6 @@ pub const CODEC_TYPE_VENDOR: u8 = 0xFF;
 // channel mode 0x08 mono 0x04 dual 0x02 stereo 0x01 joint stereo; block
 // length 0x08 4 .. 0x01 16; subbands 0x02 4 0x01 8; allocation 0x02 SNR
 // 0x01 loudness
-pub const SBC_FREQ_44100: u8 = 0x02;
-pub const SBC_FREQ_48000: u8 = 0x01;
-pub const SBC_CH_DUAL: u8 = 0x04;
-pub const SBC_BLOCKS_16: u8 = 0x01;
-pub const SBC_SUBBANDS_8: u8 = 0x01;
-pub const SBC_ALLOC_LOUDNESS: u8 = 0x01;
-/// SBC XQ needs the sink to take at least this bitpool per channel: the
-/// lowest XQ bitpool (Mobile at 48 kHz, PipeWire's dual channel default),
-/// ~353 kbps at 44.1 kHz, still above the best plain SBC (bitpool 53 joint
-/// stereo, ~328 kbps). Below it the sink gets plain SBC. PipeWire's SBC-XQ
-/// has no floor at all: it caps its bitpool (43 / 39) at the sink's maximum,
-/// so a sink taking up to 39 (Moto buds+, issue #86) streams XQ at 39.
-pub const SBC_XQ_MIN_MAX_BITPOOL: u8 = 29;
 
 /// A remote SEP's SBC capabilities (the bitmaps of BTstack's
 /// A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY)
@@ -89,32 +76,17 @@ impl SbcCapabilities {
         })
     }
 
-    /// Dual channel with 16 blocks, 8 subbands, loudness, 44.1 or 48 kHz and
-    /// a bitpool up to at least [`SBC_XQ_MIN_MAX_BITPOOL`]
-    pub fn allows_xq(&self) -> bool {
-        self.xq_refusal().is_none()
-    }
-
-    /// Why these capabilities do not allow SBC XQ (English, for the log and
-    /// diagnostics); None when they do
-    pub fn xq_refusal(&self) -> Option<&'static str> {
-        if self.channel_mode & SBC_CH_DUAL == 0 {
-            Some("no dual channel")
-        } else if self.block_length & SBC_BLOCKS_16 == 0 {
-            Some("no 16 blocks")
-        } else if self.subbands & SBC_SUBBANDS_8 == 0 {
-            Some("no 8 subbands")
-        } else if self.allocation_method & SBC_ALLOC_LOUDNESS == 0 {
-            Some("no loudness allocation")
-        } else if self.sampling_frequency & (SBC_FREQ_44100 | SBC_FREQ_48000) == 0 {
-            Some("neither 44.1 nor 48 kHz")
-        } else if self.max_bitpool < SBC_XQ_MIN_MAX_BITPOOL {
-            Some("largest bitpool below 29")
-        } else if self.min_bitpool > SBC_XQ_MIN_MAX_BITPOOL {
-            Some("smallest bitpool above 29")
-        } else {
-            None
-        }
+    /// The capabilities as SBC codec information (4 bytes): what
+    /// [`Self::from_info`] reads back. Only the bits each field has are
+    /// kept (4 of the frequencies, channel modes and block lengths, 2 of
+    /// the subbands and allocations).
+    pub fn info(&self) -> Vec<u8> {
+        vec![
+            (self.sampling_frequency << 4) | (self.channel_mode & 0x0F),
+            (self.block_length << 4) | ((self.subbands & 0x03) << 2) | (self.allocation_method & 0x03),
+            self.min_bitpool,
+            self.max_bitpool,
+        ]
     }
 
     /// Sampling frequencies offered, in Hz

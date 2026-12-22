@@ -80,7 +80,6 @@ pub trait Remote {
     /// The offer `kind` reads (SBC XQ: SBC's); [`Offer::none`] when the
     /// device made none
     fn offer(&self, kind: CodecKind) -> &Offer;
-    fn sbc_params(&self, kind: CodecKind, wanted: SbcParams) -> (SbcParams, Vec<String>);
 }
 
 /// What a sink lists for one codec, as the codec settings offer it
