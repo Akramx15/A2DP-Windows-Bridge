@@ -241,9 +241,9 @@ impl CapsObserver for Observer {
             "LDAC={} aptX HD={} aptX LL={} aptX={} aptX Adaptive={}{} SBC={} SBC XQ={} AAC={} LHDC V5={} Opus={} \
              Opus 05={} SSC={} FastStream={}{}",
             c.offered(CodecKind::Ldac),
-            c.aptx_hd.is_some(),
-            c.aptx_ll.is_some(),
-            c.aptx.is_some(),
+            c.offered(CodecKind::AptxHd),
+            c.offered(CodecKind::AptxLl),
+            c.offered(CodecKind::Aptx),
             c.aptx_adaptive,
             if c.aptx_adaptive && c.aptxad.is_none() { " [not usable]" } else { "" },
             c.sbc.is_some(),

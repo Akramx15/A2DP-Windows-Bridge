@@ -17,28 +17,6 @@ use crate::{Accept, AutoOrder, CodecKind, Offer, Setup, negotiation};
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
 
-// aptX family byte 6: high nibble frequency (0x20 44.1k, 0x10 48k), low nibble channels (0x02 stereo, 0x01 mono)
-const APTX_FREQ_44100: u8 = 0x20;
-const APTX_FREQ_48000: u8 = 0x10;
-const APTX_FREQ_MASK: u8 = 0xF0;
-const APTX_CH_STEREO: u8 = 0x02;
-const APTX_CAPS_ALL: u8 = APTX_FREQ_44100 | APTX_FREQ_48000 | APTX_CH_STEREO;
-const APTX_CONFIG_DEFAULT: u8 = APTX_FREQ_48000 | APTX_CH_STEREO;
-
-/// aptX HD: classic aptX 7 bytes + 4 reserved
-const APTXHD_INFO_LEN: usize = 11;
-/// aptX LL: classic 7 bytes + flags (bit0 bidirect_link, bit1 has_new_caps);
-/// with has_new_caps the sink appends 9 bytes
-const APTXLL_INFO_LEN: usize = 8;
-const APTXLL_EXT_INFO_LEN: usize = 17;
-const APTXLL_HAS_NEW_CAPS: u8 = 0x02;
-/// PipeWire's defaults for the extended LL configuration, raised by 3/2
-const APTXLL_TARGET_LEVEL: u16 = 180 * 3 / 2;
-const APTXLL_INITIAL_LEVEL: u16 = 360 * 3 / 2;
-const APTXLL_GOOD_LEVEL: u16 = 180 * 3 / 2;
-const APTXLL_SRA_MAX_RATE: u8 = 50;
-const APTXLL_SRA_AVG_TIME: u8 = 1;
-
 // LHDC V5 (Android a2dp_vendor_lhdcv5_constants.h): 11 bytes
 //   P6 rates 0x20 44.1k 0x10 48k 0x04 96k 0x01 192k
 //   P7 bit depth 0x04 16 0x02 24, bits 7..4 bit rate limits
@@ -131,8 +109,16 @@ const AAC_MAX_BITRATE: u32 = 256_000;
 
 /// The codecs whose family reads their own codec information: the others
 /// are read here until they move
-const OWN_READING: [CodecKind; 5] =
-    [CodecKind::Ldac, CodecKind::Opus, CodecKind::Opus05, CodecKind::FastStream, CodecKind::Ssc];
+const OWN_READING: [CodecKind; 8] = [
+    CodecKind::Ldac,
+    CodecKind::AptxHd,
+    CodecKind::AptxLl,
+    CodecKind::Aptx,
+    CodecKind::Opus,
+    CodecKind::Opus05,
+    CodecKind::FastStream,
+    CodecKind::Ssc,
+];
 
 /// `kind`'s family reads the offer `kind` streams on
 fn reads_own(kind: CodecKind) -> bool {
@@ -155,25 +141,9 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
         eps.extend(negotiation(CodecKind::Ldac).local_endpoint());
     }
     if CodecKind::AptxHd.available() {
-        eps.push(vendor(
-            CodecKind::AptxHd,
-            APTXHD_VENDOR_ID,
-            APTXHD_CODEC_ID,
-            APTXHD_INFO_LEN,
-            &[APTX_CAPS_ALL],
-            &[APTX_CONFIG_DEFAULT],
-        ));
-        eps.push(vendor(CodecKind::Aptx, APTX_VENDOR_ID, APTX_CODEC_ID, 7, &[APTX_CAPS_ALL], &[APTX_CONFIG_DEFAULT]));
-        // One local SEP for sinks listing aptX LL under either vendor ID; the
-        // configuration carries the remote's
-        eps.push(vendor(
-            CodecKind::AptxLl,
-            APTXLL_VENDOR_ID,
-            APTXLL_CODEC_ID,
-            APTXLL_INFO_LEN,
-            &[APTX_CAPS_ALL],
-            &[APTX_CONFIG_DEFAULT],
-        ));
+        for kind in [CodecKind::AptxHd, CodecKind::Aptx, CodecKind::AptxLl] {
+            eps.extend(negotiation(kind).local_endpoint());
+        }
     }
     // SBC: 44.1+48k, all channel modes, block lengths, subbands and
     // allocations (a profile may ask for any), bitpool 2..53; configured 16
@@ -233,12 +203,6 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
 /// of [`SINK_CODECS`] built in. `config` is empty: a sink endpoint takes
 /// the source's configuration.
 pub fn sink_endpoints() -> Vec<LocalEndpoint> {
-    let vendor = |kind: CodecKind, vid: u32, cid: u16, len: usize, caps_tail: &[u8]| {
-        let mut caps = vendor_header(vid, cid);
-        caps.extend_from_slice(caps_tail);
-        caps.resize(len, 0);
-        LocalEndpoint { kind, codec_type: CODEC_TYPE_VENDOR, caps, config: Vec::new() }
-    };
     // Every rate, channel mode, block length, subband count and allocation;
     // bitpool 2..250 (SBC XQ sends dual channel at high bitpools)
     let mut eps = vec![LocalEndpoint {
@@ -258,9 +222,9 @@ pub fn sink_endpoints() -> Vec<LocalEndpoint> {
         });
     }
     if CodecKind::Aptx.available() {
-        eps.push(vendor(CodecKind::Aptx, APTX_VENDOR_ID, APTX_CODEC_ID, 7, &[APTX_CAPS_ALL]));
-        eps.push(vendor(CodecKind::AptxHd, APTXHD_VENDOR_ID, APTXHD_CODEC_ID, APTXHD_INFO_LEN, &[APTX_CAPS_ALL]));
-        eps.push(vendor(CodecKind::AptxLl, APTXLL_VENDOR_ID, APTXLL_CODEC_ID, APTXLL_INFO_LEN, &[APTX_CAPS_ALL]));
+        for kind in [CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl] {
+            eps.extend(negotiation(kind).sink_endpoint());
+        }
     }
     eps.extend(negotiation(CodecKind::FastStream).sink_endpoint());
     if CodecKind::Opus.available() {
@@ -286,17 +250,7 @@ pub struct RemoteCaps {
     pub aac: Option<RemoteSep>,
     /// The AAC SEP's capabilities, when reported
     pub aac_caps: Option<AacCapabilities>,
-    pub aptx: Option<RemoteSep>,
-    pub aptx_hd: Option<RemoteSep>,
-    pub aptx_ll: Option<RemoteSep>,
     pub lhdcv5: Option<RemoteSep>,
-    /// aptX family byte 6 of each (0 = not reported: assume 44.1k + 48k)
-    pub aptx_caps: u8,
-    pub aptxhd_caps: u8,
-    pub aptxll_caps: u8,
-    /// aptX LL: the vendor ID the remote used and its codec information
-    pub aptxll_vendor_id: u32,
-    pub aptxll_info: Vec<u8>,
     /// aptX Adaptive offered (usable or not, for messages)
     pub aptx_adaptive: bool,
     /// aptX Adaptive at 48 kHz stereo, and its codec information (as
@@ -327,15 +281,17 @@ impl RemoteCaps {
 
     pub fn sep(&self, kind: CodecKind) -> Option<RemoteSep> {
         match kind {
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
-                self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid })
-            }
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid }),
             CodecKind::Sbc => self.sbc,
             CodecKind::SbcXq => self.sbc.filter(|_| self.sbc_caps.is_some_and(|c| c.allows_xq())),
             CodecKind::Aac => self.aac.filter(|_| self.aac_caps.is_none_or(|c| c.usable())),
-            CodecKind::Aptx => self.aptx,
-            CodecKind::AptxHd => self.aptx_hd,
-            CodecKind::AptxLl => self.aptx_ll,
             CodecKind::LhdcV5 => self.lhdcv5,
             CodecKind::AptxAdaptive => self.aptxad,
         }
@@ -522,30 +478,6 @@ impl RemoteCaps {
             return VendorCapability::TooShort;
         };
         let byte = |i: usize| info.get(i).copied().unwrap_or(0);
-        if vid == APTXHD_VENDOR_ID && cid == APTXHD_CODEC_ID {
-            // Only stereo is sent: skip mono-only sinks
-            let caps = byte(6);
-            if info.len() >= 7 && caps & APTX_CH_STEREO == 0 {
-                return VendorCapability::Ignored(CodecKind::AptxHd, "no stereo");
-            }
-            self.aptx_hd = Some(RemoteSep { seid });
-            self.aptxhd_caps = caps;
-            return VendorCapability::Taken(CodecKind::AptxHd);
-        }
-        if (vid == APTXLL_VENDOR_ID || vid == APTXLL_VENDOR_ID2) && cid == APTXLL_CODEC_ID {
-            let caps = byte(6);
-            if info.len() >= 7 && caps & APTX_CH_STEREO == 0 {
-                return VendorCapability::Ignored(CodecKind::AptxLl, "no stereo");
-            }
-            // Keep the first usable LL SEP if listed under both IDs
-            if self.aptx_ll.is_none() {
-                self.aptx_ll = Some(RemoteSep { seid });
-                self.aptxll_caps = caps;
-                self.aptxll_vendor_id = vid;
-                self.aptxll_info = info[..info.len().min(APTXLL_EXT_INFO_LEN)].to_vec();
-            }
-            return VendorCapability::Taken(CodecKind::AptxLl);
-        }
         if vid == APTXAD_VENDOR_ID && cid == APTXAD_CODEC_ID {
             self.aptx_adaptive = true;
             if !CodecKind::AptxAdaptive.available() {
@@ -579,15 +511,6 @@ impl RemoteCaps {
                 self.lhdcv5_info.copy_from_slice(&info[..LHDCV5_INFO_LEN]);
             }
             return VendorCapability::Taken(CodecKind::LhdcV5);
-        }
-        if vid == APTX_VENDOR_ID && cid == APTX_CODEC_ID {
-            let caps = byte(6);
-            if info.len() >= 7 && caps & APTX_CH_STEREO == 0 {
-                return VendorCapability::Ignored(CodecKind::Aptx, "no stereo");
-            }
-            self.aptx = Some(RemoteSep { seid });
-            self.aptx_caps = caps;
-            return VendorCapability::Taken(CodecKind::Aptx);
         }
         match CodecKind::from_vendor_ids(vid, cid) {
             Some(kind) if reads_own(kind) => self.take(kind, seid, info),
@@ -687,15 +610,16 @@ impl RemoteCaps {
             r.sort_unstable();
             r
         };
-        let aptx = |caps: u8| match caps & APTX_FREQ_MASK {
-            0 => vec![44100, 48000],
-            f => from_bits(&[(APTX_FREQ_44100, 44100), (APTX_FREQ_48000, 48000)], f),
-        };
         match kind {
             _ if !self.has(kind) => Vec::new(),
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
-                negotiation(k).listed(self.offer_or_none(k)).rates
-            }
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).rates,
             CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::Aac => self.aac_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::LhdcV5 => from_bits(
@@ -707,9 +631,6 @@ impl RemoteCaps {
                 ],
                 self.lhdcv5_rates(),
             ),
-            CodecKind::Aptx => aptx(self.aptx_caps),
-            CodecKind::AptxHd => aptx(self.aptxhd_caps),
-            CodecKind::AptxLl => aptx(self.aptxll_caps),
             CodecKind::AptxAdaptive => {
                 if self.aptxad_96k() {
                     vec![48000, 96000]
@@ -750,9 +671,14 @@ impl RemoteCaps {
     pub fn listed_max_bitrate(&self, kind: CodecKind) -> u32 {
         match kind {
             _ if !self.has(kind) => 0,
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
-                negotiation(k).listed(self.offer_or_none(k)).max_bitrate
-            }
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
             CodecKind::Aac => self.aac_caps.map_or(0, |c| c.bit_rate),
             CodecKind::LhdcV5 => match self.lhdcv5_bitrate_limits() & 0x30 {
                 0x10 => 400_000,
@@ -879,7 +805,14 @@ impl RemoteCaps {
     pub fn unlisted(&self, kind: CodecKind) -> RemoteCaps {
         let mut caps = self.clone();
         match kind {
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => {
                 if let Some(offer) = caps.offer_mut(k) {
                     negotiation(k).widen(offer);
                 }
@@ -903,9 +836,6 @@ impl RemoteCaps {
                     c.vbr = true;
                 }
             }
-            CodecKind::Aptx => caps.aptx_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
-            CodecKind::AptxHd => caps.aptxhd_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
-            CodecKind::AptxLl => caps.aptxll_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
             CodecKind::LhdcV5 => {
                 caps.lhdcv5_info[6] |= LHDCV5_SR_MASK;
                 caps.lhdcv5_info[7] = (caps.lhdcv5_info[7] | LHDCV5_BITS_16 | LHDCV5_BITS_24) & !0x30;
@@ -947,7 +877,14 @@ impl RemoteCaps {
                 });
             }
             CodecKind::Aac => caps.add_aac(seid),
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => {
                 let info = negotiation(k).forced(self.offer(k))?;
                 caps.add_vendor(seid, &info);
             }
@@ -975,9 +912,9 @@ impl RemoteCaps {
             self.sbc,
             self.aac,
             self.held(CodecKind::Ldac),
-            self.aptx,
-            self.aptx_hd,
-            self.aptx_ll,
+            self.held(CodecKind::Aptx),
+            self.held(CodecKind::AptxHd),
+            self.held(CodecKind::AptxLl),
             self.aptxad,
             self.lhdcv5,
             self.held(CodecKind::Opus),
@@ -1008,28 +945,12 @@ impl RemoteCaps {
     /// Capture rate for the aptX family: 44.1 or 48 kHz as the remote lists
     /// them, preferring `wanted` (other rates: 48k, then 44.1k)
     pub fn pick_aptx_sample_rate(&self, kind: CodecKind, wanted: u32) -> u32 {
-        let caps = match kind {
-            CodecKind::Aptx => self.aptx_caps,
-            CodecKind::AptxHd => self.aptxhd_caps,
-            CodecKind::AptxLl => self.aptxll_caps,
-            _ => return wanted,
-        };
-        let freqs = caps & APTX_FREQ_MASK;
-        let has441 = freqs == 0 || freqs & APTX_FREQ_44100 != 0;
-        let has48 = freqs == 0 || freqs & APTX_FREQ_48000 != 0;
-        let rate = if wanted == 48000 && has48 {
-            48000
-        } else if wanted == 44100 && has441 {
-            44100
-        } else if has48 {
-            48000
-        } else if has441 {
-            44100
-        } else {
-            wanted
-        };
-        tracing::debug!(target: LOG_TARGET, "caps: {kind} rate {wanted} -> {rate} (caps 0x{caps:02x})");
-        rate
+        match kind {
+            CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => {
+                negotiation(kind).pick_rate(self, wanted, crate::Quality::High)
+            }
+            _ => wanted,
+        }
     }
 
     /// Capture rate for LDAC: `wanted` when the sink lists it, else the
@@ -1117,7 +1038,14 @@ impl RemoteCaps {
         };
         let remote_seid = sep.seid;
         let request = match kind {
-            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac
+            | CodecKind::AptxHd
+            | CodecKind::AptxLl
+            | CodecKind::Aptx
+            | CodecKind::Opus
+            | CodecKind::Opus05
+            | CodecKind::FastStream
+            | CodecKind::Ssc) => {
                 let setup = Setup { sample_rate, channels, bits: bits_per_sample, asks, sbc, unlisted: false };
                 negotiation(k).configure(self.offer_or_none(k), &setup)?
             }
@@ -1173,43 +1101,6 @@ impl RemoteCaps {
                     bit_rate: if crate::dev::overrides().aac_config_bitrate0 { 0 } else { self.aac_max_bitrate() },
                     vbr: asks.vbr && self.aac_vbr(),
                 }
-            }
-            CodecKind::AptxHd => {
-                let freq = aptx_freq_bits(kind, self.aptxhd_caps, sample_rate)?;
-                let mut info = vendor_header(APTXHD_VENDOR_ID, APTXHD_CODEC_ID);
-                // Always stereo on the wire; the encoder duplicates mono input
-                info.push(freq | APTX_CH_STEREO);
-                info.resize(APTXHD_INFO_LEN, 0);
-                ConfigRequest::Vendor(info)
-            }
-            CodecKind::Aptx => {
-                let freq = aptx_freq_bits(kind, self.aptx_caps, sample_rate)?;
-                let mut info = vendor_header(APTX_VENDOR_ID, APTX_CODEC_ID);
-                info.push(freq | APTX_CH_STEREO);
-                ConfigRequest::Vendor(info)
-            }
-            CodecKind::AptxLl => {
-                let freq = aptx_freq_bits(kind, self.aptxll_caps, sample_rate)?;
-                let mut info = vendor_header(self.aptxll_vendor_id, APTXLL_CODEC_ID);
-                info.push(freq | APTX_CH_STEREO);
-                info.push(0); // no backchannel
-                let rc = &self.aptxll_info;
-                if rc.len() >= APTXLL_EXT_INFO_LEN && rc[7] & APTXLL_HAS_NEW_CAPS != 0 {
-                    // The sink sent the extended caps: echo them back like
-                    // PipeWire, with the buffer levels at least its defaults
-                    let le16 = |i: usize| u16::from_le_bytes([rc[i], rc[i + 1]]);
-                    let target = le16(9).max(APTXLL_TARGET_LEVEL);
-                    let initial = le16(11).max(APTXLL_INITIAL_LEVEL);
-                    let good = le16(15).max(APTXLL_GOOD_LEVEL);
-                    info[7] = APTXLL_HAS_NEW_CAPS;
-                    info.push(rc[8]);
-                    info.extend_from_slice(&target.to_le_bytes());
-                    info.extend_from_slice(&initial.to_le_bytes());
-                    info.push(if rc[13] != 0 { rc[13] } else { APTXLL_SRA_MAX_RATE });
-                    info.push(if rc[14] != 0 { rc[14] } else { APTXLL_SRA_AVG_TIME });
-                    info.extend_from_slice(&good.to_le_bytes());
-                }
-                ConfigRequest::Vendor(info)
             }
             CodecKind::LhdcV5 => {
                 // One rate, one bit depth, the sink's bit rate limits echoed,
@@ -1302,10 +1193,6 @@ impl crate::Remote for RemoteCaps {
         RemoteCaps::aac_max_bitrate(self)
     }
 
-    fn pick_aptx_sample_rate(&self, kind: CodecKind, wanted: u32) -> u32 {
-        RemoteCaps::pick_aptx_sample_rate(self, kind, wanted)
-    }
-
     fn pick_aptxad_sample_rate(&self, wanted: u32, quality: crate::Quality) -> u32 {
         RemoteCaps::pick_aptxad_sample_rate(self, wanted, quality)
     }
@@ -1329,20 +1216,6 @@ impl crate::Remote for RemoteCaps {
     fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
         RemoteCaps::sbc_params(self, kind, wanted)
     }
-}
-
-fn aptx_freq_bits(kind: CodecKind, remote_caps: u8, sample_rate: u32) -> Result<u8, ConfigError> {
-    let freq = match sample_rate {
-        44100 => APTX_FREQ_44100,
-        48000 => APTX_FREQ_48000,
-        _ => return Err(ConfigError::SampleRate(kind, sample_rate)),
-    };
-    let remote = remote_caps & APTX_FREQ_MASK;
-    if remote != 0 && remote & freq == 0 {
-        tracing::debug!(target: LOG_TARGET, "caps: {kind} {sample_rate} Hz not in the device's rates (caps 0x{remote_caps:02x})");
-        return Err(ConfigError::SampleRate(kind, sample_rate));
-    }
-    Ok(freq)
 }
 
 /// Picks the codec for `requested` (None = Auto). A requested codec the
@@ -1564,6 +1437,7 @@ mod tests {
 
     #[test]
     fn aptx_ll_extended_config_echoes_raised_levels() {
+        use codec_aptx::a2dp::{APTXLL_GOOD_LEVEL, APTXLL_HAS_NEW_CAPS, APTXLL_SRA_MAX_RATE, APTXLL_TARGET_LEVEL};
         let mut caps = RemoteCaps::default();
         let mut info = vec![0x0A, 0, 0, 0, 0x02, 0x00, 0x32, 0x02, 0x00];
         info.extend_from_slice(&100u16.to_le_bytes()); // target
@@ -2750,6 +2624,24 @@ mod tests {
             assert_eq!(caps.ignored, [(Ssc, RemoteSep { seid: 5 })]);
             assert!(!caps.has(Ssc) && caps.listed_sample_rates(Ssc).is_empty());
             assert_eq!(caps.forcing(Ssc), None);
+        }
+        // The aptX family: taken (or ignored when mono) and listed whether
+        // built in or not, never chosen when not
+        let mut caps = RemoteCaps::default();
+        caps.add_sbc(1);
+        assert_eq!(caps.add_vendor(2, &[0x4F, 0, 0, 0, 0x01, 0x00, 0x22]), VendorCapability::Taken(Aptx));
+        assert_eq!(
+            caps.add_vendor(3, &[0xD7, 0, 0, 0, 0x24, 0x00, 0x21]),
+            VendorCapability::Ignored(AptxHd, "no stereo")
+        );
+        assert_eq!(caps.add_vendor(4, &[0xD7, 0, 0, 0, 0x02, 0x00, 0x12, 0x00]), VendorCapability::Taken(AptxLl));
+        assert!(caps.has(Aptx) && !caps.has(AptxHd) && caps.has(AptxLl));
+        assert_eq!((caps.listed_sample_rates(Aptx), caps.listed_sample_rates(AptxLl)), (vec![44100], vec![48000]));
+        if !Aptx.available() {
+            assert_eq!(caps.best(), Some(Sbc));
+            assert_eq!((caps.forcing(Aptx), caps.forcing(AptxHd)), (None, None));
+            let aptx = |e: &LocalEndpoint| matches!(e.kind, Aptx | AptxHd | AptxLl);
+            assert!(!local_endpoints().iter().chain(&sink_endpoints()).any(aptx));
         }
         // LDAC: taken and listed whether built in or not, never chosen when
         // not

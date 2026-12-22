@@ -20,6 +20,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{APTX, APTX_HD, APTX_LL, AptxFamily};
 
