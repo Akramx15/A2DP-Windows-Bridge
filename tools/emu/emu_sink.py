@@ -171,6 +171,14 @@ class EmuController(Controller):
     # device's (Different Transaction Collision), as EDIFIER W830NB turned
     # back on (#775)
     auth_collision_from = None
+    # --encryption-collision: the address of a device whose own link is up;
+    # BlueCaster's next encryption of it collides with the device's
+    # (Different Transaction Collision), and the device encrypts the link
+    # itself encryption_collision_delay seconds later, as MOMENTUM True
+    # Wireless 5 (#671). on_device_encryption is called then.
+    encryption_collision_from = None
+    encryption_collision_delay = 0
+    on_device_encryption = None
 
     def on_hci_authentication_requested_command(self, command):
         connection = self.find_classic_connection_by_handle(command.connection_handle)
@@ -504,6 +512,27 @@ class EmuController(Controller):
             return None
         self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
         enabled = command.encryption_enable
+        if enabled and connection.peer_address == self.encryption_collision_from:
+            self.encryption_collision_from = None
+            print('encryption of the link the sink opened: collision (0x2A)', flush=True)
+            self.send_hci_packet(hci.HCI_Encryption_Change_Event(
+                status=hci.HCI_ErrorCode.DIFFERENT_TRANSACTION_COLLISION_ERROR,
+                connection_handle=connection.handle, encryption_enabled=0))
+            asyncio.get_running_loop().call_later(
+                self.encryption_collision_delay, self._device_encrypts, connection)
+            return None
+        self._encryption_on(connection, enabled)
+        return None
+
+    def _device_encrypts(self, connection):
+        if self.classic_connections.get(connection.peer_address) is not connection:
+            return  # that link is gone
+        print('the sink encrypted the link itself', flush=True)
+        self._encryption_on(connection, 1)
+        if self.on_device_encryption:
+            self.on_device_encryption()
+
+    def _encryption_on(self, connection, enabled):
         if enabled and self.aes_ccm:
             # Secure Connections: AES-CCM, as a real link after SC pairing
             enabled = 2
@@ -524,7 +553,6 @@ class EmuController(Controller):
                     encryption_enabled=enabled,
                 )
             )
-        return None
 
 
 class PacketLoggerSnooper(Snooper):
@@ -2157,6 +2185,41 @@ async def main(args):
             answer_request(connection, cid, request)
         manager.on_l2cap_connection_request = on_l2cap_connection_request
 
+    # --refuses-a2dp-then-opens: the PC's A2DP requests are refused until the
+    # sink opens A2DP itself
+    if args.refuses_a2dp_then_opens is not None:
+        refusing_manager = device.l2cap_channel_manager
+        answer_a2dp_request = refusing_manager.on_l2cap_connection_request
+        refusing = {'on': True, 'opening': False}
+
+        async def open_after_refusal(connection):
+            await asyncio.sleep(args.refuses_a2dp_then_opens)
+            refusing['on'] = False
+            await open_a2dp(connection, delay=0)
+
+        def refuse_a2dp_request(connection, cid, request):
+            if request.psm != AVDTP_PSM or not refusing['on']:
+                answer_a2dp_request(connection, cid, request)
+                return
+            print("the PC's A2DP connection refused", flush=True)
+            refusing_manager.send_control_frame(connection, cid, l2cap.L2CAP_Connection_Response(
+                identifier=request.identifier, destination_cid=0, source_cid=request.source_cid,
+                result=l2cap.L2CAP_Connection_Response.Result.CONNECTION_REFUSED_NO_RESOURCES_AVAILABLE,
+                status=0))
+            if not refusing['opening']:
+                refusing['opening'] = True
+                asyncio.ensure_future(open_after_refusal(connection))
+        refusing_manager.on_l2cap_connection_request = refuse_a2dp_request
+
+    sink_encrypted = asyncio.Event()
+
+    def expect_encryption_collision():
+        if args.encryption_collision is not None:
+            bluecaster_controller.encryption_collision_from = hci.Address(
+                SINK_ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS)
+            bluecaster_controller.encryption_collision_delay = args.encryption_collision
+            bluecaster_controller.on_device_encryption = sink_encrypted.set
+
     async def turn_off_and_on(connection):
         """Headphones switched off and on: they drop the link and page the PC,
         and open A2DP themselves with --opens-a2dp."""
@@ -2166,6 +2229,7 @@ async def main(args):
         await asyncio.sleep(2)
         if args.auth_collision:
             bluecaster_controller.auth_collision_from = hci.Address(SINK_ADDRESS, hci.Address.PUBLIC_DEVICE_ADDRESS)
+        expect_encryption_collision()
         connection = await device.connect(BLUECASTER_ADDRESS, transport=BT_BR_EDR_TRANSPORT)
         print('turned on', flush=True)
         if args.opens_stream_on_discover:
@@ -2199,8 +2263,11 @@ async def main(args):
         """The PC ended the link (Disconnect): headphones that look for it
         again page it a moment later and open A2DP themselves"""
         await asyncio.sleep(args.pages_after_disconnect)
+        expect_encryption_collision()
         connection = await device.connect(BLUECASTER_ADDRESS, transport=BT_BR_EDR_TRANSPORT)
         print('paged the PC after its disconnect', flush=True)
+        if args.encryption_collision is not None:
+            await sink_encrypted.wait()
         await open_a2dp(connection)
 
     async def open_last_stream(protocol):
@@ -2398,6 +2465,11 @@ if __name__ == '__main__':
     parser.add_argument('--opens-a2dp', action='store_true', help='with --turn-off-after, open A2DP after paging')
     parser.add_argument('--auth-collision', action='store_true',
                         help="with --turn-off-after, BlueCaster's authentication on the sink's own link collides (0x2A)")
+    parser.add_argument('--encryption-collision', type=float, metavar='S',
+                        help="with --turn-off-after or --pages-after-disconnect, BlueCaster's encryption of the sink's "
+                             'own link collides (0x2A), and the sink encrypts it S seconds later')
+    parser.add_argument('--refuses-a2dp-then-opens', type=float, metavar='S',
+                        help="refuse the PC's A2DP connection, and open one from the sink S seconds later")
     parser.add_argument('--opens-stream', action='store_true',
                         help='with --opens-a2dp, also configure and open the last stream')
     parser.add_argument('--opens-stream-on-discover', action='store_true',
