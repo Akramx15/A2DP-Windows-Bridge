@@ -2,7 +2,9 @@
 //! codec's registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
-use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Retry, Setup, StreamAsk};
+use codec_api::{
+    Accept, Asks, CodecKind, Listed, Negotiate, Offer, OptionDef, OptionKind, Quality, Refusal, Retry, Setup, StreamAsk,
+};
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
@@ -15,6 +17,9 @@ use crate::AptxAdaptiveEncoder;
 pub struct AptxAdaptiveCodec;
 
 pub static APTX_ADAPTIVE: AptxAdaptiveCodec = AptxAdaptiveCodec;
+
+/// aptX Adaptive's options in a profile: source-timed asked for
+pub static APTX_ADAPTIVE_OPTIONS: [OptionDef; 1] = [OptionDef { key: "aptxad_source_timed", kind: OptionKind::Bool }];
 
 /// aptX Adaptive's part of the encoder setup (`codec_api::PeerParams`; the
 /// piconet clock reading is the shared `link_clock`)
@@ -37,6 +42,10 @@ impl Negotiate for AptxAdaptiveCodec {
     /// it
     fn pick_rate(&self, offer: &Offer, preferred: u32, quality: Quality) -> u32 {
         a2dp::pick_rate(offer, preferred, quality.for_codec(CodecKind::AptxAdaptive))
+    }
+
+    fn options(&self) -> &'static [OptionDef] {
+        &APTX_ADAPTIVE_OPTIONS
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

@@ -2110,7 +2110,7 @@ fn as_asked(remote: RemoteCaps, forced: Option<CodecKind>, unlisted: Option<Code
 
 /// What the profile asks of a `kind` stream, as the codec's own policy
 /// reads it
-fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk {
+fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk<'_> {
     codec::StreamAsk {
         named: req.codec == Some(kind),
         abr: req.abr,
@@ -2122,6 +2122,7 @@ fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk {
         sbc: req.sbc_params(kind),
         sbc_bitpool: req.sbc_bitpool,
         sbcxq_bitpool: req.sbcxq_bitpool,
+        options: codec::CodecOptions::none(),
     }
 }
 

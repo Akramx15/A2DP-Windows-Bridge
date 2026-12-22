@@ -28,7 +28,10 @@ use std::any::Any;
 
 pub use a2dp_caps::caps::Asks;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Retry, Setup, StreamAsk};
+pub use a2dp_caps::{
+    Accept, CodecKind, CodecOptions, Listed, Negotiate, Offer, OptionDef, OptionKind, OptionValue, Quality, Refusal,
+    Retry, Setup, StreamAsk,
+};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -346,7 +349,7 @@ pub enum RateSteps {
 pub struct PeerInputs<'a> {
     /// The sink's offer the codec reads ([`Offer::none`] when it made none)
     pub offer: &'a Offer,
-    pub ask: &'a StreamAsk,
+    pub ask: &'a StreamAsk<'a>,
     /// Input channels of the stream
     pub channels: u32,
     /// The optional features of the configuration

@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{
     Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
-    PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
+    OptionDef, OptionKind, PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
 };
 
 use crate::a2dp;
@@ -32,6 +32,23 @@ pub struct SbcPeer {
     pub unlisted: bool,
 }
 
+/// SBC's options in a profile: its bitpool, its lowest bitpool and the
+/// frame setup SBC XQ takes too (developer mode only)
+pub static SBC_OPTIONS: [OptionDef; 6] = [
+    OptionDef { key: "sbc_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbc_min_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbc_blocks", kind: OptionKind::Int },
+    OptionDef { key: "sbc_subbands", kind: OptionKind::Int },
+    OptionDef { key: "sbc_allocation", kind: OptionKind::Text },
+    OptionDef { key: "sbc_channel_mode", kind: OptionKind::Text },
+];
+
+/// SBC XQ's options in a profile: its own bitpool and lowest bitpool
+pub static SBC_XQ_OPTIONS: [OptionDef; 2] = [
+    OptionDef { key: "sbcxq_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbcxq_min_bitpool", kind: OptionKind::Int },
+];
+
 pub static SBC: SbcFamily = SbcFamily(CodecKind::Sbc);
 pub static SBC_XQ: SbcFamily = SbcFamily(CodecKind::SbcXq);
 pub static FASTSTREAM: SbcFamily = SbcFamily(CodecKind::FastStream);
@@ -39,6 +56,14 @@ pub static FASTSTREAM: SbcFamily = SbcFamily(CodecKind::FastStream);
 impl Negotiate for SbcFamily {
     fn kind(&self) -> CodecKind {
         self.0
+    }
+
+    fn options(&self) -> &'static [OptionDef] {
+        match self.0 {
+            CodecKind::Sbc => &SBC_OPTIONS,
+            CodecKind::SbcXq => &SBC_XQ_OPTIONS,
+            _ => &[],
+        }
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

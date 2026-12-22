@@ -13,6 +13,7 @@
 //! `RemoteCaps` holds the offers and asks the families.
 
 use crate::caps::{Asks, ConfigError, ConfigRequest, LocalEndpoint};
+use crate::options::{CodecOptions, OptionDef};
 use crate::sbc::SbcParams;
 use crate::{CodecKind, Quality};
 
@@ -83,10 +84,11 @@ pub struct Listed {
 }
 
 /// What a profile asks of a stream, as each codec's own policy reads it
-/// ([`Negotiate::asks`], the encoder's ABR and inputs). Flat for now, with
-/// the fields of the codecs that have a setting of their own.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct StreamAsk {
+/// ([`Negotiate::asks`], the encoder's ABR and inputs): the codec options
+/// of the request ([`StreamAsk::options`]), and typed fields for the
+/// options that were there before them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamAsk<'a> {
     /// The profile names this codec (not Auto, not a fallback)
     pub named: bool,
     /// The profile's adaptive bit rate switch
@@ -100,6 +102,22 @@ pub struct StreamAsk {
     /// SBC, SBC XQ: the bitpool the profile asks for each (0 = by quality)
     pub sbc_bitpool: u8,
     pub sbcxq_bitpool: u8,
+    /// The request's codec options ([`Negotiate::options`]), every codec's
+    pub options: &'a CodecOptions,
+}
+
+impl Default for StreamAsk<'_> {
+    fn default() -> Self {
+        StreamAsk {
+            named: false,
+            abr: false,
+            wanted: Asks::default(),
+            sbc: SbcParams::default(),
+            sbc_bitpool: 0,
+            sbcxq_bitpool: 0,
+            options: CodecOptions::none(),
+        }
+    }
 }
 
 /// How the device refused a SET_CONFIGURATION
@@ -144,6 +162,13 @@ pub trait Negotiate: Sync {
     /// The codec whose remote SEP and local endpoint this one streams on
     fn shares_endpoint_of(&self) -> CodecKind {
         self.kind().shares_endpoint_of()
+    }
+
+    /// The settings a profile keeps for this codec ([`OptionDef`]); none by
+    /// default. A new option is a top-level `<prefix>_<name>` key that the
+    /// profile, the UI's profile and the stream request carry as it is.
+    fn options(&self) -> &'static [OptionDef] {
+        &[]
     }
 
     /// The local endpoint the codec streams from (registered when its

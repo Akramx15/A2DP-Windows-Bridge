@@ -70,6 +70,14 @@ pub use codec_api::{
     Negotiate, Offer, PacketLayout, PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerInputs, PeerParams,
     RateSteps, Refusal, Retry, Setup, StreamAsk, abr, packet,
 };
+pub use codec_api::{CodecOptions, OptionDef, OptionKind, OptionValue};
+
+/// Every codec's options ([`Negotiate::options`]), codec by codec in
+/// [`CodecKind::ALL`]'s order, whether the codec is built in or not: a
+/// profile keeps them either way
+pub fn options() -> impl Iterator<Item = &'static OptionDef> {
+    CodecKind::ALL.into_iter().flat_map(|k| negotiation(k).options())
+}
 
 /// How `kind` negotiates, whether its encoder is built in or not: an offer
 /// of a codec that is not built in is still read. For the setup of a
@@ -153,6 +161,19 @@ pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each option key belongs to one codec and has its codec's prefix
+    #[test]
+    fn option_keys_are_unique_and_prefixed() {
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in CodecKind::ALL {
+            for def in negotiation(kind).options() {
+                assert!(seen.insert(def.key), "{} twice", def.key);
+                assert!(def.key.starts_with(&format!("{}_", kind.key())), "{kind}: {}", def.key);
+            }
+        }
+        assert_eq!(seen.len(), 10);
+    }
 
     /// Every codec built in has its descriptor, of its own kind, and none
     /// other has one; every codec has its negotiation

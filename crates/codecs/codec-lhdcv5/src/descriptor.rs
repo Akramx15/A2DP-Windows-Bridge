@@ -2,7 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
-use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, StreamAsk};
+use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, OptionDef, OptionKind, Quality, Setup, StreamAsk};
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
@@ -15,6 +15,9 @@ use crate::{LhdcV5Encoder, set_kbps_frames_per_packet, set_kbps_range};
 pub struct LhdcV5Codec;
 
 pub static LHDCV5: LhdcV5Codec = LhdcV5Codec;
+
+/// LHDC V5's options in a profile: low latency asked for (issue #543)
+pub static LHDCV5_OPTIONS: [OptionDef; 1] = [OptionDef { key: "lhdcv5_low_latency", kind: OptionKind::Bool }];
 
 /// LHDC V5's part of the encoder setup (`codec_api::PeerParams`)
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,6 +32,10 @@ pub struct LhdcV5Peer {
 impl Negotiate for LhdcV5Codec {
     fn kind(&self) -> CodecKind {
         CodecKind::LhdcV5
+    }
+
+    fn options(&self) -> &'static [OptionDef] {
+        &LHDCV5_OPTIONS
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {
