@@ -6,14 +6,19 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    Asha, AshaLink, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing, Rfcomm,
-    Sdp, SinkSetup, SinkShared, SinkTool, Voice,
+    Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing,
+    Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
 };
+
+use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
+use le_audio::plan::StreamPlan;
+use le_audio::sdu_queue::SduSet;
 
 use crate::{
     BtHost, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply,
-    L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeScanResult,
-    PairingBackup, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
+    L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeReconfigureError,
+    LeScanResult, LeStreamStarted, PairingBackup, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord,
+    ServicesError, VoiceRx, VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -420,5 +425,43 @@ impl Asha for BtHost {
 
     fn asha_close(&self, link: &dyn AshaLink) {
         BtHost::asha_close(self, link)
+    }
+}
+
+impl Auracast for BtHost {
+    fn le_start_broadcast(
+        &self,
+        config: BroadcastConfig,
+        silence: &dyn Fn(&StreamPlan) -> SduSet,
+    ) -> Result<LeStreamStarted, String> {
+        BtHost::le_start_broadcast(self, config, silence)
+    }
+
+    fn le_reconfigure_broadcast(
+        &self,
+        config: BroadcastConfig,
+        silence: &dyn Fn(&StreamPlan) -> SduSet,
+    ) -> Result<LeStreamStarted, LeReconfigureError> {
+        BtHost::le_reconfigure_broadcast(self, config, silence)
+    }
+
+    fn le_stop_broadcast(&self) {
+        BtHost::le_stop_broadcast(self)
+    }
+
+    fn le_broadcast_groups(&self) -> Vec<BroadcastGroup> {
+        BtHost::le_broadcast_groups(self)
+    }
+
+    fn le_broadcast_streaming(&self) -> bool {
+        BtHost::le_broadcast_streaming(self)
+    }
+
+    fn le_player_command(&self, from: [u8; 6], op: u8) -> bool {
+        BtHost::le_player_command(self, from, op)
+    }
+
+    fn le_resume_receiver(&self, from: [u8; 6]) -> bool {
+        BtHost::le_resume_receiver(self, from)
     }
 }

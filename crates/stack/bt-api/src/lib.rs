@@ -6,12 +6,14 @@
 //!   local endpoints to register, the device's, the SET_CONFIGURATION, and
 //!   [`CapsObserver`], told of the capability discovery
 //! - [`asha`]: hearing aids, role [`Asha`]
+//! - [`broadcast`]: the broadcast source, role [`Auracast`]
 //! - [`central`]: LE Audio devices found, connected and paired, role
 //!   [`LeCentral`]
 //! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
 //! - [`hid`]: keyboards and mice, role [`Hid`]
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
+//! - [`le_stream`]: what LE Audio streams and broadcasts share
 //! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
 //! - [`rfcomm`]: RFCOMM client channels and service UUIDs
 //! - [`l2cap`]: classic L2CAP channels on a PSM
@@ -35,12 +37,14 @@
 
 pub mod a2dp;
 pub mod asha;
+pub mod broadcast;
 pub mod central;
 pub mod discovery;
 pub mod hid;
 pub mod host;
 pub mod l2cap;
 pub mod le;
+pub mod le_stream;
 pub mod pairing;
 pub mod rfcomm;
 pub mod sdp;
@@ -49,6 +53,7 @@ pub mod voice;
 
 pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use asha::{Asha, AshaLink};
+pub use broadcast::{Auracast, LeReconfigureError};
 pub use bt_hci::{addr_str, parse_addr};
 pub use central::{
     LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_LINK, LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED,
@@ -62,6 +67,7 @@ pub use le::{
     HearingAidAdvert, LE_NO_ANSWER, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeGattChar, LeGattService, LeKeys,
     LeScanResult,
 };
+pub use le_stream::{LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus};
 pub use pairing::{CtkdOutcome, ImportedLeBond, LeBondAdded, Pairing, PairingBackup};
 pub use rfcomm::{
     RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink, parse_uuid, uuid_str,
