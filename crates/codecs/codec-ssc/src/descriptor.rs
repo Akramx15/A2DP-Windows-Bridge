@@ -2,7 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, StreamAsk};
 
@@ -42,14 +42,14 @@ impl Negotiate for SscCodec {
     }
 
     /// The rate when the sink lists a mode at it, else 48, 44.1 or 96 kHz
-    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        a2dp::pick_rate(remote.offer(CodecKind::Ssc), preferred)
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
+        a2dp::pick_rate(offer, preferred)
     }
 
     /// By the mode: 24-bit at 96 kHz, 16-bit at 44.1 kHz, at 48 kHz 24-bit
     /// (HiFi) where listed unless 16-bit is wanted and listed too
-    fn bits(&self, remote: &dyn Remote, sample_rate: u32, want_16: bool) -> u8 {
-        a2dp::bits(remote.offer(CodecKind::Ssc), sample_rate, want_16)
+    fn bits(&self, offer: &Offer, sample_rate: u32, want_16: bool) -> u8 {
+        a2dp::bits(offer, sample_rate, want_16)
     }
 
     fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
@@ -68,15 +68,8 @@ impl Codec for SscCodec {
     }
 
     /// The unlimited-bit-rate flag, as the configuration has it
-    fn peer(
-        &self,
-        remote: &dyn Remote,
-        _ask: &StreamAsk,
-        _channels: u32,
-        _asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
-        peer.ssc_unlimited = a2dp::unlimited(remote.offer(CodecKind::Ssc));
+    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+        peer.ssc_unlimited = a2dp::unlimited(offer);
         Vec::new()
     }
 }

@@ -218,7 +218,7 @@ impl RemoteCaps {
     /// Capture rate for AAC: 44.1 or 48 kHz as the sink lists them,
     /// preferring 44.1k for `wanted` 44.1k, else 48k
     pub fn pick_aac_sample_rate(&self, wanted: u32) -> u32 {
-        negotiation(CodecKind::Aac).pick_rate(self, wanted, crate::Quality::High)
+        negotiation(CodecKind::Aac).pick_rate(self.offer_or_none(CodecKind::Aac), wanted, crate::Quality::High)
     }
 
     /// A vendor codec capability (media codec information) of SEP `seid`
@@ -306,9 +306,9 @@ impl RemoteCaps {
         self.offer(kind).map(|o| RemoteSep { seid: o.seid })
     }
 
-    /// What `kind`'s family reads of its offer: [`Offer::none`] when there
-    /// is none
-    fn offer_or_none(&self, kind: CodecKind) -> &Offer {
+    /// The offer `kind`'s family reads (SBC XQ: SBC's): [`Offer::none`]
+    /// when there is none
+    pub fn offer_or_none(&self, kind: CodecKind) -> &Offer {
         self.offer(kind).unwrap_or(Offer::none())
     }
 
@@ -395,7 +395,7 @@ impl RemoteCaps {
     /// Capture rate for SSC: `wanted` when the sink lists a mode at it,
     /// else 48 kHz, 44.1 kHz, 96 kHz, the first it lists
     pub fn pick_ssc_sample_rate(&self, wanted: u32) -> u32 {
-        negotiation(CodecKind::Ssc).pick_rate(self, wanted, crate::Quality::High)
+        negotiation(CodecKind::Ssc).pick_rate(self.offer_or_none(CodecKind::Ssc), wanted, crate::Quality::High)
     }
 
     /// Opus: the frame duration (ms) and the channels on the wire for
@@ -445,7 +445,7 @@ impl RemoteCaps {
     /// bitstream) and the sink can take it ([`Self::aptxad_96k`]); else 48
     /// kHz, the rate every sink takes
     pub fn pick_aptxad_sample_rate(&self, wanted: u32, quality: crate::Quality) -> u32 {
-        negotiation(CodecKind::AptxAdaptive).pick_rate(self, wanted, quality)
+        negotiation(CodecKind::AptxAdaptive).pick_rate(self.offer_or_none(CodecKind::AptxAdaptive), wanted, quality)
     }
 
     /// Why aptX Adaptive cannot stream at 96 kHz in `quality`; None when it
@@ -547,7 +547,7 @@ impl RemoteCaps {
     pub fn pick_aptx_sample_rate(&self, kind: CodecKind, wanted: u32) -> u32 {
         match kind {
             CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => {
-                negotiation(kind).pick_rate(self, wanted, crate::Quality::High)
+                negotiation(kind).pick_rate(self.offer_or_none(kind), wanted, crate::Quality::High)
             }
             _ => wanted,
         }
@@ -557,13 +557,17 @@ impl RemoteCaps {
     /// highest listed rate below it, else the lowest above it (88.2 / 96 kHz
     /// are optional for a sink)
     pub fn pick_ldac_sample_rate(&self, wanted: u32) -> u32 {
-        negotiation(CodecKind::Ldac).pick_rate(self, wanted, crate::Quality::High)
+        negotiation(CodecKind::Ldac).pick_rate(self.offer_or_none(CodecKind::Ldac), wanted, crate::Quality::High)
     }
 
     /// Capture rate for FastStream: 44.1 or 48 kHz as the sink lists them,
     /// preferring `wanted` (other rates: 48k, then 44.1k)
     pub fn pick_faststream_sample_rate(&self, wanted: u32) -> u32 {
-        negotiation(CodecKind::FastStream).pick_rate(self, wanted, crate::Quality::High)
+        negotiation(CodecKind::FastStream).pick_rate(
+            self.offer_or_none(CodecKind::FastStream),
+            wanted,
+            crate::Quality::High,
+        )
     }
 
     /// Capture rate for LHDC V5: 44.1 / 48 / 96 / 192 kHz as the remote
@@ -571,7 +575,7 @@ impl RemoteCaps {
     /// an earlier version saved with it gets Auto's rate, as any rate the
     /// sink does not list (issue #86: not 96 kHz behind a "88200 Hz")
     pub fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32 {
-        negotiation(CodecKind::LhdcV5).pick_rate(self, wanted, crate::Quality::High)
+        negotiation(CodecKind::LhdcV5).pick_rate(self.offer_or_none(CodecKind::LhdcV5), wanted, crate::Quality::High)
     }
 
     /// The SET_CONFIGURATION for a stream of `kind`
@@ -631,13 +635,6 @@ impl RemoteCaps {
             }
         }
         Ok(Configuration { kind, remote_seid, request })
-    }
-}
-
-/// What the descriptors read of a device's capabilities, the methods above
-impl crate::Remote for RemoteCaps {
-    fn offer(&self, kind: CodecKind) -> &Offer {
-        self.offer_or_none(kind)
     }
 }
 

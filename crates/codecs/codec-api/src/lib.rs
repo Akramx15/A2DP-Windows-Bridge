@@ -26,7 +26,7 @@ pub mod packet;
 
 pub use a2dp_caps::caps::Asks;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Remote, Retry, Setup, StreamAsk};
+pub use a2dp_caps::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Retry, Setup, StreamAsk};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -282,13 +282,14 @@ pub trait Codec: Negotiate {
     /// The encoder for a stream set up as `config`
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError>;
 
-    /// Fills the codec's own fields of `peer` (the others are set) from
-    /// `remote`, for a stream of `channels` input channels configured with
-    /// `asks`, as the SET_CONFIGURATION took them. Returns notes on a
-    /// setting the sink does not list (English, for the log).
+    /// Fills the codec's own fields of `peer` (the others are set) from the
+    /// sink's `offer` (the one the codec reads), for a stream of `channels`
+    /// input channels configured with `asks`, as the SET_CONFIGURATION took
+    /// them. Returns notes on a setting the sink does not list (English,
+    /// for the log).
     fn peer(
         &self,
-        _remote: &dyn Remote,
+        _offer: &Offer,
         _ask: &StreamAsk,
         _channels: u32,
         _asks: Asks,

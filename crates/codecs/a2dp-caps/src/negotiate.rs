@@ -9,9 +9,7 @@
 //! ([`Offer`]), which the family reads itself: whether it takes it
 //! ([`Negotiate::accept`]), what it lists ([`Negotiate::listed`]) and the
 //! bytes of the configuration ([`Negotiate::configure`]). Crate codec's
-//! `RemoteCaps` holds the offers and asks the families. Some families still
-//! read a device's capabilities through [`Remote`] while their parsing
-//! moves over, one family at a time.
+//! `RemoteCaps` holds the offers and asks the families.
 
 use crate::caps::{Asks, ConfigError, ConfigRequest, LocalEndpoint};
 use crate::sbc::SbcParams;
@@ -70,16 +68,6 @@ pub struct Setup {
     /// The codec's settings are not held to what the sink lists
     /// (`RemoteCaps::unlisted`)
     pub unlisted: bool,
-}
-
-/// A device's capabilities as the descriptors read them, implemented by
-/// crate codec's `RemoteCaps` (which this crate cannot see). Interim: each
-/// method goes once its codec family reads its own codec information, and
-/// [`Remote::offer`] is what is left.
-pub trait Remote {
-    /// The offer `kind` reads (SBC XQ: SBC's); [`Offer::none`] when the
-    /// device made none
-    fn offer(&self, kind: CodecKind) -> &Offer;
 }
 
 /// What a sink lists for one codec, as the codec settings offer it
@@ -197,17 +185,17 @@ pub trait Negotiate: Sync {
     }
 
     /// What an offer the codec can stream lists
-    fn listed(&self, _offer: &Offer) -> Listed {
-        Listed::default()
-    }
+    fn listed(&self, offer: &Offer) -> Listed;
 
-    /// The capture rate a stream to `remote` runs at for the `preferred`
+    /// The capture rate a stream to the sink of `offer` (the one the codec
+    /// reads, [`Offer::none`] when it made none) runs at for the `preferred`
     /// one (the profile's, the source's or Auto's), in `quality`
-    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, quality: Quality) -> u32;
+    fn pick_rate(&self, offer: &Offer, preferred: u32, quality: Quality) -> u32;
 
-    /// The bit depth of a stream at `sample_rate`. `want_16`: the profile
-    /// asks for 16-bit, or a 16-bit source is matched (developer mode).
-    fn bits(&self, _remote: &dyn Remote, _sample_rate: u32, _want_16: bool) -> u8 {
+    /// The bit depth of a stream at `sample_rate` to the sink of `offer`.
+    /// `want_16`: the profile asks for 16-bit, or a 16-bit source is
+    /// matched (developer mode).
+    fn bits(&self, _offer: &Offer, _sample_rate: u32, _want_16: bool) -> u8 {
         16
     }
 
@@ -226,7 +214,7 @@ pub trait Negotiate: Sync {
     /// What the profile asks of the configuration of this codec's stream:
     /// the optional features of [`Asks`] it has, each where it applies
     /// (none by default)
-    fn asks(&self, _ask: &StreamAsk, _remote: &dyn Remote) -> Asks {
+    fn asks(&self, _ask: &StreamAsk, _offer: &Offer) -> Asks {
         Asks::default()
     }
 
@@ -238,7 +226,5 @@ pub trait Negotiate: Sync {
 
     /// The SET_CONFIGURATION of a stream set up as `setup` to the SEP of
     /// `offer`, which the codec can stream to
-    fn configure(&self, _offer: &Offer, _setup: &Setup) -> Result<ConfigRequest, ConfigError> {
-        Err(ConfigError::NotOffered(self.kind()))
-    }
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError>;
 }

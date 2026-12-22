@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
 
@@ -50,7 +50,7 @@ impl Negotiate for OpusFamily {
     }
 
     /// 48 kHz only
-    fn pick_rate(&self, _remote: &dyn Remote, _preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, _offer: &Offer, _preferred: u32, _quality: Quality) -> u32 {
         48000
     }
 
@@ -67,16 +67,8 @@ impl Codec for OpusFamily {
 
     /// The frame duration, the channels on the wire and (Opus 05) the bit
     /// rate limit, as configured
-    fn peer(
-        &self,
-        remote: &dyn Remote,
-        _ask: &StreamAsk,
-        channels: u32,
-        _asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
-        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) =
-            a2dp::params(self.0, remote.offer(self.0), channels);
+    fn peer(&self, offer: &Offer, _ask: &StreamAsk, channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) = a2dp::params(self.0, offer, channels);
         Vec::new()
     }
 

@@ -1823,7 +1823,7 @@ fn piconet_clock(host: &BtHost) -> Option<(u32, Instant)> {
 /// The rate a `kind` stream to `remote` runs at for the `preferred` one
 /// (the codec's own pick, [`codec::Negotiate::pick_rate`])
 fn picked_rate(remote: &RemoteCaps, kind: CodecKind, preferred: u32, quality: codec::Quality) -> u32 {
-    codec::descriptor(kind).map_or(preferred, |c| c.pick_rate(remote, preferred, quality))
+    codec::descriptor(kind).map_or(preferred, |c| c.pick_rate(remote.offer_or_none(kind), preferred, quality))
 }
 
 /// The bit depth of a `kind` stream to `remote` at `rate`
@@ -1832,7 +1832,7 @@ fn picked_rate(remote: &RemoteCaps, kind: CodecKind, preferred: u32, quality: co
 /// profile says 16, or a 16-bit source is matched); aptX Adaptive always;
 /// SSC by its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either)
 fn stream_bits(remote: &RemoteCaps, kind: CodecKind, rate: u32, want_16: bool) -> u8 {
-    codec::descriptor(kind).map_or(16, |c| c.bits(remote, rate, want_16))
+    codec::descriptor(kind).map_or(16, |c| c.bits(remote.offer_or_none(kind), rate, want_16))
 }
 
 /// The codec's encoder has an adaptive bit rate that follows the send queue
@@ -1953,7 +1953,8 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         ..PeerParams::default()
     };
     if let Some(c) = codec {
-        let notes = c.peer(remote, &stream_ask(req, kind), channels, asks(req, kind, remote), &mut peer);
+        let notes =
+            c.peer(remote.offer_or_none(kind), &stream_ask(req, kind), channels, asks(req, kind, remote), &mut peer);
         for n in notes {
             tracing::warn!("{n}");
         }
@@ -2130,7 +2131,8 @@ fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk {
 /// with ABR where the sink lists it, LHDC V5's low latency (issue #543),
 /// aptX Adaptive's source-timed (everyone's since issue #671)
 fn asks(req: &StreamRequest, kind: CodecKind, remote: &RemoteCaps) -> caps::Asks {
-    codec::descriptor(kind).map_or_else(caps::Asks::default, |c| c.asks(&stream_ask(req, kind), remote))
+    codec::descriptor(kind)
+        .map_or_else(caps::Asks::default, |c| c.asks(&stream_ask(req, kind), remote.offer_or_none(kind)))
 }
 
 /// The ABR of a `kind` stream configured with `asks`

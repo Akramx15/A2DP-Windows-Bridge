@@ -2,7 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
-use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup, StreamAsk};
+use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, StreamAsk};
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
@@ -39,13 +39,13 @@ impl Negotiate for LhdcV5Codec {
 
     /// 44.1 / 48 / 96 / 192 kHz as the sink lists them, preferring the rate
     /// asked for
-    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        a2dp::pick_rate(remote.offer(CodecKind::LhdcV5), preferred)
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
+        a2dp::pick_rate(offer, preferred)
     }
 
     /// 24-bit when the sink lists it, unless 16-bit is wanted
-    fn bits(&self, remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
-        if !want_16 && a2dp::lists_24bit(remote.offer(CodecKind::LhdcV5)) { 24 } else { 16 }
+    fn bits(&self, offer: &Offer, _sample_rate: u32, want_16: bool) -> u8 {
+        if !want_16 && a2dp::lists_24bit(offer) { 24 } else { 16 }
     }
 
     fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
@@ -57,7 +57,7 @@ impl Negotiate for LhdcV5Codec {
     }
 
     /// Low latency (P9[6]), the card's setting (issue #543)
-    fn asks(&self, ask: &StreamAsk, _remote: &dyn Remote) -> Asks {
+    fn asks(&self, ask: &StreamAsk, _offer: &Offer) -> Asks {
         Asks { lhdcv5_low_latency: ask.wanted.lhdcv5_low_latency, ..Asks::default() }
     }
 }
@@ -70,15 +70,8 @@ impl Codec for LhdcV5Codec {
 
     /// Low latency when asked for and listed, as the SET_CONFIGURATION
     /// took it
-    fn peer(
-        &self,
-        remote: &dyn Remote,
-        _ask: &StreamAsk,
-        _channels: u32,
-        asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
-        peer.lhdcv5_low_latency = a2dp::low_latency(remote.offer(CodecKind::LhdcV5), asks);
+    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+        peer.lhdcv5_low_latency = a2dp::low_latency(offer, asks);
         Vec::new()
     }
 

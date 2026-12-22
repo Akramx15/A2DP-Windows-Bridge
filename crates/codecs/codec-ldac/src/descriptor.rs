@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, RateSteps};
-use codec_api::{CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
+use codec_api::{CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 
 use crate::a2dp;
 
@@ -44,8 +44,8 @@ impl Negotiate for LdacCodec {
 
     /// The rate when the sink lists it, else the highest listed below it,
     /// else the lowest above it
-    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        a2dp::pick_rate(remote.offer(CodecKind::Ldac), preferred)
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
+        a2dp::pick_rate(offer, preferred)
     }
 
     fn configure(&self, _offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
@@ -53,7 +53,7 @@ impl Negotiate for LdacCodec {
     }
 
     /// 24-bit unless 16-bit is wanted
-    fn bits(&self, _remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
+    fn bits(&self, _offer: &Offer, _sample_rate: u32, want_16: bool) -> u8 {
         if want_16 { 16 } else { 24 }
     }
 

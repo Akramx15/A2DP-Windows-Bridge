@@ -2,7 +2,7 @@
 //! and their encoders, for crate codec's registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError};
 
@@ -49,13 +49,13 @@ impl Negotiate for AptxFamily {
     }
 
     /// 44.1 or 48 kHz as the sink lists them
-    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        a2dp::pick_rate(self.0, remote.offer(self.0), preferred)
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
+        a2dp::pick_rate(self.0, offer, preferred)
     }
 
     /// aptX HD carries 24-bit unless 16-bit is wanted; aptX and aptX LL
     /// 16-bit
-    fn bits(&self, _remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
+    fn bits(&self, _offer: &Offer, _sample_rate: u32, want_16: bool) -> u8 {
         if self.0 == CodecKind::AptxHd && !want_16 { 24 } else { 16 }
     }
 
