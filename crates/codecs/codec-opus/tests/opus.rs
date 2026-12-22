@@ -5,6 +5,7 @@
 //! stereo stream is one coupled multistream stream, a plain Opus packet.
 
 use codec_api::{CodecKind, Encoder, EncoderConfig, EncoderError, Pcm, PeerParams, Quality};
+use codec_opus::OpusPeer;
 use codec_opus::{MPL_HDR_LEN, OpusEncoder};
 use opus_sys::OpusDec;
 
@@ -20,7 +21,7 @@ fn config(quality: Quality, channels: u32, mtu: u16, frame_ms: u8, wire: u8) -> 
         mtu,
         bits_per_sample: 16,
         abr: false,
-        peer: PeerParams { opus_frame_ms: frame_ms, opus_channels: wire, ..Default::default() },
+        peer: PeerParams::with(OpusPeer { frame_ms, channels: wire, ..Default::default() }),
     }
 }
 
@@ -63,13 +64,14 @@ fn run(cfg: &EncoderConfig) -> Run {
 fn run_kind(kind: CodecKind, cfg: &EncoderConfig) -> Run {
     let mut enc = OpusEncoder::new(kind, cfg).unwrap();
     assert_eq!(enc.kind(), kind);
-    let frame_ms = if cfg.peer.opus_frame_ms == 10 { 10 } else { 20 };
+    let p: OpusPeer = cfg.peer.get();
+    let frame_ms = if p.frame_ms == 10 { 10 } else { 20 };
     let frame = 48 * frame_ms;
     assert_eq!(enc.pcm_frames_per_encode(), frame);
     assert_eq!(enc.pcm_frames_per_codec_frame(), frame);
     let budget = usize::from(cfg.mtu) - MPL_HDR_LEN;
     assert_eq!(enc.max_output_bytes(), budget.min(1275));
-    let wire = if cfg.peer.opus_channels == 0 { cfg.channels as usize } else { usize::from(cfg.peer.opus_channels) };
+    let wire = if p.channels == 0 { cfg.channels as usize } else { usize::from(p.channels) };
 
     let mut dec = OpusDec::new(48000, wire as u32).unwrap();
     let mut out = vec![0u8; enc.max_output_bytes()];
@@ -189,12 +191,7 @@ fn created_through_the_codec_registry() {
 #[test]
 fn opus05_stereo_music() {
     // PipeWire's opus_05 configuration: 10 ms, stereo, 312 * 1024 bps
-    let peer = |frame_ms, max| PeerParams {
-        opus_frame_ms: frame_ms,
-        opus_channels: 2,
-        opus_max_bitrate: max,
-        ..Default::default()
-    };
+    let peer = |frame_ms, max_bitrate| PeerParams::with(OpusPeer { frame_ms, channels: 2, max_bitrate });
     let cfg = EncoderConfig { peer: peer(10, 312 * 1024), ..config(Quality::High, 2, MTUS[2], 10, 2) };
     let enc = codec::create(CodecKind::Opus05, &cfg).unwrap();
     assert_eq!((enc.kind(), enc.bitrate_kbps()), (CodecKind::Opus05, 256));

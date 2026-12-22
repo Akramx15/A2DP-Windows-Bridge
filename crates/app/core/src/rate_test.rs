@@ -874,7 +874,7 @@ mod tests {
         assert_eq!(p.steps, vec![128, 192, 256]);
         // Opus 05: its configured maximum
         let mut c = config(48000, 895);
-        c.peer.opus_max_bitrate = 192_000;
+        c.peer.family_mut::<codec::peer::OpusPeer>().max_bitrate = 192_000;
         let p = plan(CodecKind::Opus05, &c).unwrap();
         assert_eq!(p.max, 192);
         assert!(p.steps.iter().all(|&k| k <= 192));

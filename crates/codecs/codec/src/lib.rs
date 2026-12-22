@@ -56,6 +56,7 @@ pub mod caps;
 /// Each codec family's part of [`PeerParams`], built in whether the
 /// family's encoder is or not
 pub mod peer {
+    pub use codec_opus::OpusPeer;
     pub use codec_ssc::SscPeer;
 }
 

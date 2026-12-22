@@ -157,13 +157,6 @@ pub struct PeerParams {
     /// SBC XQ: settings not held to the sink's list, its bitpool up to
     /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
     pub sbc_unlisted: bool,
-    /// Opus / Opus 05: the frame duration configured, 10 or 20 ms (0 = 20)
-    pub opus_frame_ms: u8,
-    /// Opus / Opus 05: the channels configured on the wire, 1 or 2 (0 = as
-    /// the input); mono input is duplicated for a stereo stream
-    pub opus_channels: u8,
-    /// Opus 05: the largest bit rate configured, in bps (0 = no limit)
-    pub opus_max_bitrate: u32,
     /// AAC: the largest bit rate configured, or a further headphone's
     /// budget (more headphones), in bps (0 = no limit)
     pub aac_max_bitrate: u32,

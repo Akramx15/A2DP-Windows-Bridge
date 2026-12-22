@@ -47,7 +47,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{OPUS, OPUS05, OpusFamily};
+pub use descriptor::{OPUS, OPUS05, OpusFamily, OpusPeer};
 
 #[cfg(feature = "encoder")]
 mod encoder;

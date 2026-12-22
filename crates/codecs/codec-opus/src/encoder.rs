@@ -50,6 +50,7 @@ impl OpusEncoder {
     /// An encoder for `kind`: [`CodecKind::Opus`] or [`CodecKind::Opus05`]
     pub fn new(kind: CodecKind, config: &EncoderConfig) -> Result<OpusEncoder, EncoderError> {
         let unsupported = |what: String| EncoderError::Unsupported { codec: kind, what };
+        let peer: crate::OpusPeer = config.peer.get();
         if !kind.is_opus() {
             return Err(unsupported(format!("{kind} is not Opus")));
         }
@@ -62,7 +63,7 @@ impl OpusEncoder {
         if config.bits_per_sample != 16 {
             return Err(unsupported(format!("{}-bit PCM (16)", config.bits_per_sample)));
         }
-        let channels = match config.peer.opus_channels {
+        let channels = match peer.channels {
             0 => config.channels,
             n @ (1 | 2) => u32::from(n),
             n => return Err(unsupported(format!("{n} channels on the wire"))),
@@ -70,7 +71,7 @@ impl OpusEncoder {
         if channels < config.channels {
             return Err(unsupported("stereo input for a mono stream".into()));
         }
-        let frame_ms = match config.peer.opus_frame_ms {
+        let frame_ms = match peer.frame_ms {
             0 | 20 => 20,
             10 => 10,
             n => return Err(unsupported(format!("{n} ms frames (10 or 20)"))),
@@ -96,12 +97,12 @@ impl OpusEncoder {
                 k * 1000
             }
         };
-        let configured = config.peer.opus_max_bitrate;
+        let configured = peer.max_bitrate;
         tracing::debug!(
             "{kind}: {frame_ms} ms frames (configured {}), {channels} ch on the wire (configured {}), bit rate {bitrate} \
              bps by quality {:?}, limits: configuration {configured}, payload {max_bitrate} ({max_packet} bytes)",
-            config.peer.opus_frame_ms,
-            config.peer.opus_channels,
+            peer.frame_ms,
+            peer.channels,
             config.quality
         );
         if kind == CodecKind::Opus05 && configured > 0 && bitrate > configured {

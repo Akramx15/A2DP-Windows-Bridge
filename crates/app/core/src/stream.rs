@@ -1975,16 +1975,13 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         }
     }
     tracing::debug!(
-        "peer: {} sbc bitpool {}..{} (wanted {}/{} xq), aac max {} bps, opus {} ms {} ch max {}, lhdc v5 limits {:?}",
+        "peer: {} sbc bitpool {}..{} (wanted {}/{} xq), aac max {} bps, lhdc v5 limits {:?}, {peer:?}",
         kind.name(),
         remote.sbc_min_bitpool(),
         remote.sbc_max_bitpool(),
         req.sbc_bitpool,
         req.sbcxq_bitpool,
         remote.aac_max_bitrate(),
-        peer.opus_frame_ms,
-        peer.opus_channels,
-        peer.opus_max_bitrate,
         remote.lhdcv5_bitrate_limits()
     );
     // Developer mode: the encoder goes by the quality, not the sink's
@@ -2003,7 +2000,6 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
             peer.sbc_max_bitpool = u8::MAX;
         }
         peer.aac_max_bitrate = 0;
-        peer.opus_max_bitrate = 0;
     }
     peer
 }
@@ -4490,9 +4486,9 @@ mod tests {
                 sbc_bitpool: peer.sbc_bitpool,
                 sbc: peer.sbc,
                 sbc_unlisted: peer.sbc_unlisted,
-                opus_frame_ms: peer.opus_frame_ms,
-                opus_channels: peer.opus_channels,
-                opus_max_bitrate: peer.opus_max_bitrate,
+                opus_frame_ms: peer.get::<codec::peer::OpusPeer>().frame_ms,
+                opus_channels: peer.get::<codec::peer::OpusPeer>().channels,
+                opus_max_bitrate: peer.get::<codec::peer::OpusPeer>().max_bitrate,
                 aac_max_bitrate: peer.aac_max_bitrate,
                 aptxad_r2: peer.aptxad_r2,
                 aptxad_source_timed: peer.aptxad_source_timed,
