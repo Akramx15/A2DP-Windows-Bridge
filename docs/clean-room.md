@@ -66,7 +66,7 @@ different case.
   - works only with that vendor's headphones
   - can be turned off
 - This exception covers headphones' own control messages in general: AirPods,
-  and the makers' settings under `vendor/`, such as a sound quality mode.
+  and the makers' settings in `vendor-control`, such as a sound quality mode.
 
 ## Recording it
 
