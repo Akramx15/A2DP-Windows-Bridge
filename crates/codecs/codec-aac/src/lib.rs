@@ -17,6 +17,8 @@
 
 use fdkaac_sys::{Encoder as FdkEncoder, ffi};
 
+mod descriptor;
+pub use descriptor::{AAC, AacCodec};
 mod packet;
 pub use packet::AacPacketRules;
 

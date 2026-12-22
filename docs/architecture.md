@@ -155,10 +155,10 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
 | `crates/codecs` | `sbc-voice-sys` | Builds BTstack's codecs separately from the stack: the SBC decoder, the mSBC encoder and decoder, CVSD packet loss concealment |
-| `crates/codecs` | `a2dp-caps` | A2DP codec identities and negotiation without encoders: Codec Information parsing, the codec choice, the developer overrides |
-| `crates/codecs` | `codec-api` | The encoder contract: the `Encoder` trait with its configuration and error types, nothing specific to one codec |
-| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | One encoder crate per codec family: the SBC encoder (Rust port of Bluedroid's, also for SBC XQ and FastStream), G.722 in Rust, and safe wrappers of the other encoders |
-| `crates/codecs` | `codec` | The registry: builds the encoder for a codec and has one feature per codec family; turning a feature off removes that codec from the build |
+| `crates/codecs` | `a2dp-caps` | A2DP codec identities and negotiation without encoders: the codec table (`CodecKind`), Codec Information parsing, the codec choice, the `Negotiate` trait, the developer overrides |
+| `crates/codecs` | `codec-api` | The encoder contract: the `Encoder` trait with its configuration and error types, and the `Codec` descriptor trait; nothing specific to one codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | One encoder crate per codec family: the SBC encoder (Rust port of Bluedroid's, also for SBC XQ and FastStream), G.722 in Rust, and safe wrappers of the other encoders. Each A2DP family has its codecs' descriptors (`Codec`) |
+| `crates/codecs` | `codec` | The registry: hands out each codec's descriptor (`codec::descriptor`), builds its encoder and has one feature per codec family; turning a feature off removes that codec from the build |
 | `crates/codecs` | `aptx-adaptive` | The aptX Adaptive encoder in Rust (vendored from AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Game Mode: the game codec of LE Audio gaming dongles, an encoder and a decoder |
 | `crates/codecs` | `a2dp-sink` | The A2DP sink tool's receive side: depacketizes and decodes what a source sends |

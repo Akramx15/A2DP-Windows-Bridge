@@ -25,6 +25,8 @@ use std::time::{Duration, Instant};
 
 use lhdcv5_sys::{LhdcV5Enc, ffi};
 
+mod descriptor;
+pub use descriptor::{LHDCV5, LhdcV5Codec};
 mod packet;
 pub use packet::LhdcV5PacketRules;
 

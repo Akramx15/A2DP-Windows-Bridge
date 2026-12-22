@@ -10,6 +10,8 @@
 //!   uses.
 //! - [`packet`]: [`PacketRules`], how a codec's output goes into A2DP media
 //!   packets (each family implements its own; [`Encoder::packet_rules`]).
+//! - [`Codec`]: a codec's descriptor, its negotiation ([`Negotiate`]) and
+//!   its encoder; each family implements it, crate codec hands them out.
 //!
 //! Nothing codec-specific may be added here: no encoder, no C library, no
 //! unsafe code, no table or rule of one codec. A helper that only one codec
@@ -22,8 +24,9 @@
 pub mod abr;
 pub mod packet;
 
+pub use a2dp_caps::caps::RemoteCaps;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{CodecKind, Quality};
+pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -245,4 +248,13 @@ pub trait Encoder: Send {
     fn details(&self) -> EncoderDetails {
         EncoderDetails::default()
     }
+}
+
+/// A codec's descriptor: how it negotiates ([`Negotiate`]) and builds its
+/// encoder. One static per codec in its family's crate; crate codec's
+/// registry hands it out by kind. Called when a stream is set up, never per
+/// packet.
+pub trait Codec: Negotiate {
+    /// The encoder for a stream set up as `config`
+    fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError>;
 }

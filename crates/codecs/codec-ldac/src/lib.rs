@@ -19,6 +19,8 @@
 
 use ldac_sys::{LdacAbr, LdacBt, SampleFormat, ffi};
 
+mod descriptor;
+pub use descriptor::{LDAC, LdacCodec};
 mod packet;
 pub use packet::LdacPacketRules;
 

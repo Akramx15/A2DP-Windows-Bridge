@@ -1,10 +1,13 @@
 //! A2DP codec identities and capability negotiation, without encoders.
 //!
-//! - [`CodecKind`]: the A2DP codecs BlueCaster can stream, their names,
-//!   keys and the order Auto picks them in ([`AutoOrder`]); [`Quality`].
+//! - [`CodecKind`]: the A2DP codecs BlueCaster can stream, generated from
+//!   one identity table (key, name, codec type, vendor IDs, feature), and
+//!   the order Auto picks them in ([`AutoOrder`]); [`Quality`].
 //! - [`caps`]: codec information of the local stream endpoints, parsing of
 //!   the remote's capabilities, the configuration sent with
 //!   SET_CONFIGURATION, and the codec choice (Auto).
+//! - [`negotiate`]: [`Negotiate`], the negotiation half of a codec's
+//!   descriptor, which each codec family implements.
 //! - [`sbc`]: the SBC setup the negotiation and the encoder share.
 //! - [`dev`]: the developer-mode overrides (one global for the program).
 //!
@@ -13,45 +16,275 @@
 //! no C library and no stack may be added here: only codec facts and
 //! negotiation. Which encoders the program has comes in through the cargo
 //! features of the same names as codec's ([`CodecKind::available`]).
-//! An interim home: each codec family is to own its part later.
+//! An interim home: each codec family is to own its part later. A new
+//! codec gets a row in the table here and a line in codec's registry.
 
 #![forbid(unsafe_code)]
 
 pub mod caps;
 pub mod dev;
+pub mod negotiate;
 pub mod sbc;
+
+pub use negotiate::{Listed, Negotiate};
 
 use std::fmt;
 
-/// The A2DP codecs BlueCaster can stream
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CodecKind {
-    Sbc,
-    /// High-bitrate SBC as PipeWire / Android custom ROMs call it: dual
-    /// channel, 16 blocks, 8 subbands, loudness, a high bitpool
-    SbcXq,
-    Aac,
-    Aptx,
-    AptxHd,
-    AptxLl,
-    Ldac,
-    LhdcV5,
-    /// CSR FastStream: SBC frames (joint stereo, bitpool 29) with neither a
-    /// media payload header nor an RTP header; music direction only
-    FastStream,
-    Opus,
-    /// PipeWire's own A2DP Opus ("Opus 05", vendor 0x000005F1 / codec
-    /// 0x1005), stereo music direction only; never Auto's choice
-    Opus05,
-    /// aptX Adaptive (vendor 0x000000D7 / codec 0x00AD), 48 / 96 kHz
-    /// stereo, HQ or low latency ([`Quality::LowLatency`]); Auto's choice
-    /// after LHDC V5 and LDAC (issue #86, confirmed on an EarFun Air Pro 4+)
-    AptxAdaptive,
-    /// Samsung Scalable Codec, in its 24-bit modes the Samsung Seamless
-    /// Codec (vendor 0x00000075 / codec 0x0103): Galaxy Buds. 44.1 / 48 kHz
-    /// 16-bit, 48 kHz 24-bit, 96 kHz 24-bit, stereo. Only in developer mode
-    /// and never Auto's choice: not verified with Galaxy Buds (issue #700)
-    Ssc,
+/// Generates [`CodecKind`] and its identity methods from one table: a row
+/// per codec, in the order of [`CodecKind::ALL`]. A row has the key
+/// (profiles.json, IPC, command line), the display name, the AVDTP media
+/// codec type, the vendor and codec IDs it is recognised by (every alias),
+/// the codec whose remote SEP and local endpoint it shares (SBC XQ: SBC's),
+/// the highest capture rate, whether it is a codec of developer mode, and
+/// the cargo feature that builds its encoder in (`always`: built in).
+macro_rules! codecs {
+    (
+        $(#[$enum_meta:meta])*
+        pub enum CodecKind {
+            $(
+                $(#[$meta:meta])*
+                $variant:ident {
+                    key: $key:literal,
+                    name: $name:literal,
+                    codec_type: $codec_type:path,
+                    ids: [$(($vendor_id:path, $codec_id:path)),* $(,)?],
+                    $(shares: $shares:ident,)?
+                    max_rate: $max_rate:literal,
+                    developer: $developer:literal,
+                    feature: $feature:tt $(,)?
+                }
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum CodecKind {
+            $($(#[$meta])* $variant,)*
+        }
+
+        impl CodecKind {
+            /// Every codec, in the table's order: the order of persisted and
+            /// IPC codec key lists
+            pub const ALL: [CodecKind; codecs!(@count $($variant)*)] = [$(CodecKind::$variant,)*];
+
+            /// Display name (as v1 shows it)
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(CodecKind::$variant => $name,)*
+                }
+            }
+
+            /// Key in profiles.json and on the command line
+            pub fn key(self) -> &'static str {
+                match self {
+                    $(CodecKind::$variant => $key,)*
+                }
+            }
+
+            /// AVDTP media codec type ([`caps::CODEC_TYPE_SBC`], ...)
+            pub fn codec_type(self) -> u8 {
+                match self {
+                    $(CodecKind::$variant => $codec_type,)*
+                }
+            }
+
+            /// The (vendor ID, codec ID) pairs a vendor codec is listed
+            /// under, every alias; empty for SBC, SBC XQ and AAC
+            pub fn vendor_ids(self) -> &'static [(u32, u16)] {
+                match self {
+                    $(CodecKind::$variant => &[$(($vendor_id, $codec_id)),*],)*
+                }
+            }
+
+            /// The codec whose remote SEP and local endpoint this one
+            /// streams on: SBC XQ shares SBC's (it offers all channel modes
+            /// and a bitpool up to 53), every other codec has its own
+            pub fn shares_endpoint_of(self) -> CodecKind {
+                match self {
+                    $(CodecKind::$variant => codecs!(@shares $variant $($shares)?),)*
+                }
+            }
+
+            /// Highest capture sample rate the codec takes
+            pub fn max_sample_rate(self) -> u32 {
+                match self {
+                    $(CodecKind::$variant => $max_rate,)*
+                }
+            }
+
+            /// Only in developer mode (issue #86): PipeWire's Opus 05, which
+            /// only PipeWire implements and which is not verified with one.
+            /// Otherwise the app neither shows it nor uses it: a device's is
+            /// left out as if it did not offer it
+            /// ([`caps::RemoteCaps::without_developer_codecs`]).
+            pub fn developer_only(self) -> bool {
+                match self {
+                    $(CodecKind::$variant => $developer,)*
+                }
+            }
+
+            /// The cargo feature that builds the codec's encoder in; None:
+            /// always built in
+            pub fn feature(self) -> Option<&'static str> {
+                match self {
+                    $(CodecKind::$variant => codecs!(@feature_name $feature),)*
+                }
+            }
+
+            /// Whether the encoder for this codec is built in
+            pub fn available(self) -> bool {
+                match self {
+                    $(CodecKind::$variant => codecs!(@available $feature),)*
+                }
+            }
+        }
+    };
+    (@count) => { 0 };
+    (@count $head:ident $($tail:ident)*) => { 1 + codecs!(@count $($tail)*) };
+    (@shares $variant:ident) => { CodecKind::$variant };
+    (@shares $variant:ident $shares:ident) => { CodecKind::$shares };
+    (@feature_name always) => { None };
+    (@feature_name $feature:literal) => { Some($feature) };
+    (@available always) => { true };
+    (@available $feature:literal) => { cfg!(feature = $feature) };
+}
+
+codecs! {
+    /// The A2DP codecs BlueCaster can stream. A codec that is not built in
+    /// ([`CodecKind::available`]) is still recognised by its kind.
+    pub enum CodecKind {
+        Ldac {
+            key: "ldac",
+            name: "LDAC",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::LDAC_VENDOR_ID, caps::LDAC_CODEC_ID)],
+            max_rate: 96000,
+            developer: false,
+            feature: "ldac",
+        },
+        AptxHd {
+            key: "aptxhd",
+            name: "aptX HD",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::APTXHD_VENDOR_ID, caps::APTXHD_CODEC_ID)],
+            max_rate: 48000,
+            developer: false,
+            feature: "aptx",
+        },
+        AptxLl {
+            key: "aptxll",
+            name: "aptX Low Latency",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::APTXLL_VENDOR_ID, caps::APTXLL_CODEC_ID), (caps::APTXLL_VENDOR_ID2, caps::APTXLL_CODEC_ID)],
+            max_rate: 48000,
+            developer: false,
+            feature: "aptx",
+        },
+        Aptx {
+            key: "aptx",
+            name: "aptX",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::APTX_VENDOR_ID, caps::APTX_CODEC_ID)],
+            max_rate: 48000,
+            developer: false,
+            feature: "aptx",
+        },
+        /// High-bitrate SBC as PipeWire / Android custom ROMs call it: dual
+        /// channel, 16 blocks, 8 subbands, loudness, a high bitpool
+        SbcXq {
+            key: "sbcxq",
+            name: "SBC XQ",
+            codec_type: caps::CODEC_TYPE_SBC,
+            ids: [],
+            shares: Sbc,
+            max_rate: 48000,
+            developer: false,
+            feature: always,
+        },
+        Sbc {
+            key: "sbc",
+            name: "SBC",
+            codec_type: caps::CODEC_TYPE_SBC,
+            ids: [],
+            max_rate: 48000,
+            developer: false,
+            feature: always,
+        },
+        Aac {
+            key: "aac",
+            name: "AAC",
+            codec_type: caps::CODEC_TYPE_AAC,
+            ids: [],
+            max_rate: 48000,
+            developer: false,
+            feature: "aac",
+        },
+        LhdcV5 {
+            key: "lhdcv5",
+            name: "LHDC V5",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::LHDCV5_VENDOR_ID, caps::LHDCV5_CODEC_ID)],
+            max_rate: 192000,
+            developer: false,
+            feature: "lhdcv5",
+        },
+        Opus {
+            key: "opus",
+            name: "Opus",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::OPUS_VENDOR_ID, caps::OPUS_CODEC_ID)],
+            max_rate: 48000,
+            developer: false,
+            feature: "opus",
+        },
+        /// PipeWire's own A2DP Opus ("Opus 05", vendor 0x000005F1 / codec
+        /// 0x1005), stereo music direction only; never Auto's choice
+        Opus05 {
+            key: "opus05",
+            name: "Opus 05",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::OPUS05_VENDOR_ID, caps::OPUS05_CODEC_ID)],
+            max_rate: 48000,
+            developer: true,
+            feature: "opus",
+        },
+        /// CSR FastStream: SBC frames (joint stereo, bitpool 29) with neither a
+        /// media payload header nor an RTP header; music direction only
+        FastStream {
+            key: "faststream",
+            name: "FastStream",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::FASTSTREAM_VENDOR_ID, caps::FASTSTREAM_CODEC_ID)],
+            max_rate: 48000,
+            developer: false,
+            feature: always,
+        },
+        /// aptX Adaptive (vendor 0x000000D7 / codec 0x00AD), 48 / 96 kHz
+        /// stereo, HQ or low latency ([`Quality::LowLatency`]); Auto's choice
+        /// after LHDC V5 and LDAC (issue #86, confirmed on an EarFun Air Pro 4+)
+        AptxAdaptive {
+            key: "aptxad",
+            name: "aptX Adaptive",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::APTXAD_VENDOR_ID, caps::APTXAD_CODEC_ID)],
+            max_rate: 96000,
+            developer: false,
+            feature: "aptx-adaptive",
+        },
+        /// Samsung Scalable Codec, in its 24-bit modes the Samsung Seamless
+        /// Codec (vendor 0x00000075 / codec 0x0103): Galaxy Buds. 44.1 / 48 kHz
+        /// 16-bit, 48 kHz 24-bit, 96 kHz 24-bit, stereo. Only in developer mode
+        /// and never Auto's choice: not verified with Galaxy Buds (issue #700)
+        Ssc {
+            key: "ssc",
+            name: "SSC",
+            codec_type: caps::CODEC_TYPE_VENDOR,
+            ids: [(caps::SSC_VENDOR_ID, caps::SSC_CODEC_ID)],
+            max_rate: 96000,
+            developer: false,
+            feature: "ssc",
+        },
+    }
 }
 
 /// A device's codec order (its profile's `codec_order`, issue #86 round 8):
@@ -110,22 +343,6 @@ impl AutoOrder {
 }
 
 impl CodecKind {
-    pub const ALL: [CodecKind; 13] = [
-        CodecKind::Ldac,
-        CodecKind::AptxHd,
-        CodecKind::AptxLl,
-        CodecKind::Aptx,
-        CodecKind::SbcXq,
-        CodecKind::Sbc,
-        CodecKind::Aac,
-        CodecKind::LhdcV5,
-        CodecKind::Opus,
-        CodecKind::Opus05,
-        CodecKind::FastStream,
-        CodecKind::AptxAdaptive,
-        CodecKind::Ssc,
-    ];
-
     /// The choice of "Auto", highest sound quality first (issue #86): LHDC
     /// V5, LDAC, aptX Adaptive, Opus (Android's A2DP Opus, 256 kbps stereo),
     /// aptX HD, aptX, then aptX Low Latency (aptX's bit rate, for latency),
@@ -157,44 +374,6 @@ impl CodecKind {
         AutoOrder::default().rank(self)
     }
 
-    /// Display name (as v1 shows it)
-    pub fn name(self) -> &'static str {
-        match self {
-            CodecKind::Sbc => "SBC",
-            CodecKind::SbcXq => "SBC XQ",
-            CodecKind::Aac => "AAC",
-            CodecKind::Aptx => "aptX",
-            CodecKind::AptxHd => "aptX HD",
-            CodecKind::AptxLl => "aptX Low Latency",
-            CodecKind::Ldac => "LDAC",
-            CodecKind::LhdcV5 => "LHDC V5",
-            CodecKind::Opus => "Opus",
-            CodecKind::Opus05 => "Opus 05",
-            CodecKind::FastStream => "FastStream",
-            CodecKind::AptxAdaptive => "aptX Adaptive",
-            CodecKind::Ssc => "SSC",
-        }
-    }
-
-    /// Key in profiles.json and on the command line
-    pub fn key(self) -> &'static str {
-        match self {
-            CodecKind::Sbc => "sbc",
-            CodecKind::SbcXq => "sbcxq",
-            CodecKind::Aac => "aac",
-            CodecKind::Aptx => "aptx",
-            CodecKind::AptxHd => "aptxhd",
-            CodecKind::AptxLl => "aptxll",
-            CodecKind::Ldac => "ldac",
-            CodecKind::LhdcV5 => "lhdcv5",
-            CodecKind::Opus => "opus",
-            CodecKind::Opus05 => "opus05",
-            CodecKind::FastStream => "faststream",
-            CodecKind::AptxAdaptive => "aptxad",
-            CodecKind::Ssc => "ssc",
-        }
-    }
-
     pub fn from_key(key: &str) -> Option<CodecKind> {
         CodecKind::ALL.into_iter().find(|c| c.key().eq_ignore_ascii_case(key))
     }
@@ -205,35 +384,10 @@ impl CodecKind {
         matches!(self, CodecKind::Opus | CodecKind::Opus05)
     }
 
-    /// Highest capture sample rate the codec takes
-    pub fn max_sample_rate(self) -> u32 {
-        match self {
-            CodecKind::Ldac | CodecKind::AptxAdaptive | CodecKind::Ssc => 96000,
-            CodecKind::LhdcV5 => 192000,
-            _ => 48000,
-        }
-    }
-
-    /// Only in developer mode (issue #86): PipeWire's Opus 05, which only
-    /// PipeWire implements and which is not verified with one. Otherwise
-    /// the app neither shows it nor uses it: a device's is left out as if
-    /// it did not offer it ([`caps::RemoteCaps::without_developer_codecs`]).
-    pub fn developer_only(self) -> bool {
-        matches!(self, CodecKind::Opus05)
-    }
-
-    /// Whether the encoder for this codec is built in
-    pub fn available(self) -> bool {
-        match self {
-            CodecKind::Sbc | CodecKind::SbcXq | CodecKind::FastStream => true,
-            CodecKind::Aac => cfg!(feature = "aac"),
-            CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => cfg!(feature = "aptx"),
-            CodecKind::Ldac => cfg!(feature = "ldac"),
-            CodecKind::LhdcV5 => cfg!(feature = "lhdcv5"),
-            CodecKind::Opus | CodecKind::Opus05 => cfg!(feature = "opus"),
-            CodecKind::AptxAdaptive => cfg!(feature = "aptx-adaptive"),
-            CodecKind::Ssc => cfg!(feature = "ssc"),
-        }
+    /// The codec a vendor codec capability with these IDs is, by
+    /// [`CodecKind::vendor_ids`]
+    pub fn from_vendor_ids(vendor_id: u32, codec_id: u16) -> Option<CodecKind> {
+        CodecKind::ALL.into_iter().find(|k| k.vendor_ids().contains(&(vendor_id, codec_id)))
     }
 }
 
@@ -306,6 +460,38 @@ impl Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The identity table's codec types and vendor IDs are those the
+    /// negotiation recognises: each vendor ID pair is taken (or ignored) as
+    /// its codec, and each local endpoint carries its codec's
+    #[test]
+    fn the_identity_table_matches_the_negotiation() {
+        for kind in CodecKind::ALL {
+            assert_eq!(CodecKind::from_key(kind.key()), Some(kind));
+            assert_eq!(kind.vendor_ids().is_empty(), kind.codec_type() != caps::CODEC_TYPE_VENDOR, "{kind}");
+            for &(vid, cid) in kind.vendor_ids() {
+                assert_eq!(CodecKind::from_vendor_ids(vid, cid), Some(kind), "{kind}");
+                let mut info = vid.to_le_bytes().to_vec();
+                info.extend_from_slice(&cid.to_le_bytes());
+                let got = match caps::RemoteCaps::default().add_vendor(1, &info) {
+                    caps::VendorCapability::Taken(k) | caps::VendorCapability::Ignored(k, _) => Some(k),
+                    caps::VendorCapability::AptxAdaptive => Some(CodecKind::AptxAdaptive),
+                    _ => None,
+                };
+                assert_eq!(got, Some(kind), "{kind} 0x{vid:08X}/0x{cid:04X}");
+            }
+        }
+        for ep in caps::local_endpoints().into_iter().chain(caps::sink_endpoints()) {
+            assert_eq!(ep.codec_type, ep.kind.codec_type(), "{}", ep.kind);
+            if ep.codec_type == caps::CODEC_TYPE_VENDOR {
+                let vid = u32::from_le_bytes([ep.caps[0], ep.caps[1], ep.caps[2], ep.caps[3]]);
+                let cid = u16::from_le_bytes([ep.caps[4], ep.caps[5]]);
+                assert_eq!(CodecKind::from_vendor_ids(vid, cid), Some(ep.kind));
+            }
+        }
+        assert_eq!(CodecKind::SbcXq.shares_endpoint_of(), CodecKind::Sbc);
+        assert!(CodecKind::ALL.iter().filter(|&&k| k != CodecKind::SbcXq).all(|&k| k.shares_endpoint_of() == k));
+    }
 
     #[test]
     fn qualities_each_codec_offers() {

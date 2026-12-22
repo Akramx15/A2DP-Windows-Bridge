@@ -1819,19 +1819,29 @@ fn piconet_clock(host: &BtHost) -> Option<(u32, Instant)> {
 }
 
 /// The rate a `kind` stream to `remote` runs at for the `preferred` one
+/// (the codec's own pick, [`codec::Negotiate::pick_rate`])
 fn picked_rate(remote: &RemoteCaps, kind: CodecKind, preferred: u32, quality: codec::Quality) -> u32 {
-    match kind {
-        CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => remote.pick_aptx_sample_rate(kind, preferred),
-        CodecKind::LhdcV5 => remote.pick_lhdcv5_sample_rate(preferred),
-        CodecKind::Ldac => remote.pick_ldac_sample_rate(preferred),
-        CodecKind::FastStream => remote.pick_faststream_sample_rate(preferred),
-        CodecKind::AptxAdaptive => remote.pick_aptxad_sample_rate(preferred, quality.for_codec(kind)),
-        CodecKind::Opus | CodecKind::Opus05 => 48000,
-        CodecKind::Ssc => remote.pick_ssc_sample_rate(preferred),
-        CodecKind::Aac => remote.pick_aac_sample_rate(preferred),
-        CodecKind::Sbc | CodecKind::SbcXq if preferred != 44100 => 48000,
-        _ => preferred,
-    }
+    codec::descriptor(kind).map_or(preferred, |c| c.pick_rate(remote, preferred, quality))
+}
+
+/// The bit depth of a `kind` stream to `remote` at `rate`
+/// ([`codec::Negotiate::bits`]): LDAC, aptX HD and LHDC V5 (when the sink
+/// has 24-bit) carry 24-bit unless 16-bit is wanted (`want_16`: the
+/// profile says 16, or a 16-bit source is matched); aptX Adaptive always;
+/// SSC by its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either)
+fn stream_bits(remote: &RemoteCaps, kind: CodecKind, rate: u32, want_16: bool) -> u8 {
+    codec::descriptor(kind).map_or(16, |c| c.bits(remote, rate, want_16))
+}
+
+/// The codec's encoder has an adaptive bit rate that follows the send queue
+/// (LDAC, LHDC V5, aptX Adaptive, SSC; [`codec::Negotiate::abr_capable`])
+fn abr_capable(kind: CodecKind) -> bool {
+    codec::descriptor(kind).is_some_and(|c| c.abr_capable())
+}
+
+/// The encoder of `kind` is built in
+pub(crate) fn built_in(kind: CodecKind) -> bool {
+    codec::descriptor(kind).is_some()
 }
 
 /// A further headphone's stream (more headphones, developer mode,
@@ -1862,7 +1872,7 @@ pub(crate) fn extra_codec(
     req.sbc = Default::default();
     req.set_bitpools(Bitpools { sbc: 0, sbcxq: 0, sbc_min: 0, sbcxq_min: 0 });
     let (remote, _) = without_developer_codecs(&req, remote.clone());
-    let chosen = pick.choice.filter(|&k| k.available() && remote.has(k));
+    let chosen = pick.choice.filter(|&k| built_in(k) && remote.has(k));
     if let Some(k) = pick.choice.filter(|_| chosen.is_none()) {
         tracing::info!("more headphones: {} chosen but not offered by the headphones, Auto instead", k.name());
     }
@@ -1876,12 +1886,7 @@ pub(crate) fn extra_codec(
     // Auto's budget: 48 kHz at most (96 kHz doubles aptX Adaptive's rate)
     let top = if budget.is_some() { kind.max_sample_rate().min(48000) } else { kind.max_sample_rate() };
     let rate = picked_rate(&remote, kind, capture_rate.min(top), req.quality);
-    let bits: u8 = match kind {
-        CodecKind::AptxAdaptive | CodecKind::Ldac | CodecKind::AptxHd => 24,
-        CodecKind::Ssc => remote.ssc_bits(rate, false),
-        CodecKind::LhdcV5 if remote.lhdcv5_24bit() => 24,
-        _ => 16,
-    };
+    let bits = stream_bits(&remote, kind, rate, false);
     let asks = asks(&req, kind, &remote);
     let config =
         remote.configuration_with(kind, rate, channels, bits, asks, req.sbc_params(kind)).map_err(|e| e.to_string())?;
@@ -1893,7 +1898,7 @@ pub(crate) fn extra_codec(
         bits_per_sample: bits,
         // One radio carries every stream: where the codec can step down when
         // its queue backs up, it does, whatever the stream's profile says
-        abr: matches!(kind, CodecKind::Ldac | CodecKind::LhdcV5 | CodecKind::AptxAdaptive | CodecKind::Ssc),
+        abr: abr_capable(kind),
         peer: peer_params(host, &remote, kind, channels, &req),
     };
     if let Some(b) = budget {
@@ -2915,7 +2920,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     if let Some(k) = blocked {
         tracing::info!("codec: {} is used only in developer mode", k.name());
     }
-    let forced = req.codec.filter(|&k| blocked.is_none() && req.codec_forced && k.available() && !remote.has(k));
+    let forced = req.codec.filter(|&k| blocked.is_none() && req.codec_forced && built_in(k) && !remote.has(k));
     let fallback = req.codec_fallback && (!req.codec_forced || blocked.is_some());
     remote = as_asked(remote, forced, None);
     if !req.auto_order.is_default() {
@@ -3079,18 +3084,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
 
     // LDAC, aptX HD and LHDC V5 carry 24-bit unless the profile says 16
     // (LHDC V5 only when the sink has 24-bit); aptX Adaptive always; SSC by
-    // its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either)
+    // its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either). Developer
+    // mode may match a 16-bit source.
     let source_16bit = req.bit_depth.is_none() && mix.is_some_and(|m| m.bits <= 16);
-    let bits: u8 = match (kind, req.bit_depth) {
-        (CodecKind::AptxAdaptive, _) => 24,
-        (CodecKind::Ssc, depth) => remote.ssc_bits(format.sample_rate, depth == Some(16) || source_16bit),
-        (_, Some(16)) => 16,
-        // Matching a 16-bit source (developer mode)
-        _ if source_16bit => 16,
-        (CodecKind::Ldac | CodecKind::AptxHd, _) => 24,
-        (CodecKind::LhdcV5, _) if remote.lhdcv5_24bit() => 24,
-        _ => 16,
-    };
+    let bits = stream_bits(&remote, kind, format.sample_rate, req.bit_depth == Some(16) || source_16bit);
 
     let asks = asks(&req, kind, &remote);
     let vbr = asks.vbr;
@@ -3240,10 +3237,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         mtu,
         bits_per_sample: bits,
         // For AAC: variable bit rate, where the sink lists it
-        abr: req.abr
-            && (matches!(kind, CodecKind::Ldac | CodecKind::LhdcV5 | CodecKind::AptxAdaptive | CodecKind::Ssc)
-                || (kind == CodecKind::Aac && vbr))
-            || sbc_abr(&req, kind),
+        abr: req.abr && (abr_capable(kind) || (kind == CodecKind::Aac && vbr)) || sbc_abr(&req, kind),
         peer: peer_params(&host, &remote, kind, channels, &req),
     };
     // What the encoder goes by: `req` with the bitpools chosen during the stream
@@ -4303,6 +4297,63 @@ mod tests {
         assert!(lists_codec_airpods_lack(&RemoteCaps { lhdcv5: sep, ..airpods.clone() }));
         assert!(lists_codec_airpods_lack(&RemoteCaps { ldac: sep, ..airpods.clone() }));
         assert!(lists_codec_airpods_lack(&RemoteCaps { aptx: sep, ..airpods }));
+    }
+
+    /// The codecs' bit depths and ABR through their descriptors are the
+    /// matches on the codec kind they replaced (both bit depth sites: the
+    /// stream's, and a further headphone's with nothing wanted)
+    #[test]
+    fn descriptor_bits_and_abr_are_the_codec_matches_they_replaced() {
+        let old_bits = |remote: &RemoteCaps, kind: CodecKind, rate: u32, depth: Option<u32>, source_16bit: bool| match (
+            kind, depth,
+        ) {
+            (CodecKind::AptxAdaptive, _) => 24,
+            (CodecKind::Ssc, depth) => remote.ssc_bits(rate, depth == Some(16) || source_16bit),
+            (_, Some(16)) => 16,
+            _ if source_16bit => 16,
+            (CodecKind::Ldac | CodecKind::AptxHd, _) => 24,
+            (CodecKind::LhdcV5, _) if remote.lhdcv5_24bit() => 24,
+            _ => 16,
+        };
+        let old_extra_bits = |remote: &RemoteCaps, kind: CodecKind, rate: u32| match kind {
+            CodecKind::AptxAdaptive | CodecKind::Ldac | CodecKind::AptxHd => 24,
+            CodecKind::Ssc => remote.ssc_bits(rate, false),
+            CodecKind::LhdcV5 if remote.lhdcv5_24bit() => 24,
+            _ => 16,
+        };
+        let lhdc = |bits: u8| {
+            let mut r = RemoteCaps::default();
+            r.add_vendor(1, &[0x3A, 0x05, 0, 0, 0x35, 0x4C, 0x35, bits, 0x11, 0x40, 0x00]);
+            r
+        };
+        let ssc = |flags: u8| {
+            let mut r = RemoteCaps::default();
+            r.add_vendor(1, &[0x75, 0, 0, 0, 0x03, 0x01, flags]);
+            r
+        };
+        let remotes = [RemoteCaps::default(), lhdc(0x06), lhdc(0x04), ssc(0x3E), ssc(0x14), ssc(0x10), ssc(0x04)];
+        for remote in &remotes {
+            for kind in CodecKind::ALL {
+                for rate in [44100, 48000, 96000] {
+                    for depth in [None, Some(16), Some(24)] {
+                        for source_16bit in [false, true] {
+                            let source_16bit = source_16bit && depth.is_none();
+                            assert_eq!(
+                                stream_bits(remote, kind, rate, depth == Some(16) || source_16bit),
+                                old_bits(remote, kind, rate, depth, source_16bit),
+                                "{kind} {rate} {depth:?} {source_16bit}"
+                            );
+                        }
+                    }
+                    assert_eq!(stream_bits(remote, kind, rate, false), old_extra_bits(remote, kind, rate), "{kind}");
+                }
+            }
+        }
+        for kind in CodecKind::ALL {
+            let old = matches!(kind, CodecKind::Ldac | CodecKind::LhdcV5 | CodecKind::AptxAdaptive | CodecKind::Ssc);
+            assert_eq!(abr_capable(kind), old, "{kind}");
+            assert_eq!(built_in(kind), kind.available(), "{kind}");
+        }
     }
 
     #[test]

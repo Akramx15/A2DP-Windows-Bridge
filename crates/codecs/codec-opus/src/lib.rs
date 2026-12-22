@@ -45,6 +45,8 @@
 
 use opus_sys::{OpusEnc, ffi};
 
+mod descriptor;
+pub use descriptor::{OPUS, OPUS05, OpusFamily};
 mod packet;
 pub use packet::OpusPacketRules;
 

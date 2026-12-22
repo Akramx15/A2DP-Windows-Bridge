@@ -20,6 +20,8 @@
 
 use openaptx_sys::{AptxContext, GROUP_FRAMES, PCM_GROUP_BYTES};
 
+mod descriptor;
+pub use descriptor::{APTX, APTX_HD, APTX_LL, AptxFamily};
 mod packet;
 pub use packet::AptxPacketRules;
 
