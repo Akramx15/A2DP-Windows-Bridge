@@ -1,6 +1,6 @@
 [package]
 name = "bt-api"
-description = "What code above the Bluetooth stack programs against, whichever stack runs: RFCOMM and L2CAP channels, the GATT client and LE scan, SDP and Device ID, as data types and role traits"
+description = "What code above the Bluetooth stack programs against, whichever stack runs: A2DP endpoints as raw codec information, RFCOMM and L2CAP channels, the GATT client and LE scan, SDP and Device ID, as data types and role traits"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
