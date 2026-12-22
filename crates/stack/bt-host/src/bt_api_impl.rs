@@ -6,14 +6,14 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup,
-    SinkShared, SinkTool, Voice,
+    Asha, AshaLink, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing, Rfcomm,
+    Sdp, SinkSetup, SinkShared, SinkTool, Voice,
 };
 
 use crate::{
-    BtHost, CtkdOutcome, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink,
-    LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeScanResult, PairingBackup, RfcommError,
-    RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
+    BtHost, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply,
+    L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeScanResult,
+    PairingBackup, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -371,5 +371,54 @@ impl LeCentral for BtHost {
 
     fn le_request_volume(&self, level: u8) -> bool {
         BtHost::le_request_volume(self, level)
+    }
+}
+
+impl Asha for BtHost {
+    fn asha_ready(&self) -> bool {
+        BtHost::asha_ready(self)
+    }
+
+    fn le_find_hearing_aid(
+        &self,
+        addr: [u8; 6],
+        advert: Option<HearingAidAdvert>,
+        timeout: Duration,
+    ) -> Option<LeScanResult> {
+        BtHost::le_find_hearing_aid(self, addr, advert, timeout)
+    }
+
+    fn le_connect_hearing_aid(
+        &self,
+        addr: LeAddr,
+        name: &str,
+        timeout: Duration,
+        link: LeLinkParams,
+    ) -> Result<LeDeviceId, (String, u8)> {
+        BtHost::le_connect_hearing_aid(self, addr, name, timeout, link)
+    }
+
+    fn asha_prepare_link(&self, device: LeDeviceId) -> bool {
+        BtHost::asha_prepare_link(self, device)
+    }
+
+    fn asha_link_interval(&self, device: LeDeviceId) -> Option<u16> {
+        BtHost::asha_link_interval(self, device)
+    }
+
+    fn asha_volume_targets(&self, targets: Vec<(LeDeviceId, u16)>, volume: i8) {
+        BtHost::asha_volume_targets(self, targets, volume)
+    }
+
+    fn asha_mute(&self, muted: bool) {
+        BtHost::asha_mute(self, muted)
+    }
+
+    fn asha_open(&self, device: LeDeviceId, psm: u16, timeout: Duration) -> Result<Arc<dyn AshaLink>, String> {
+        BtHost::asha_open(self, device, psm, timeout)
+    }
+
+    fn asha_close(&self, link: &dyn AshaLink) {
+        BtHost::asha_close(self, link)
     }
 }

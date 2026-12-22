@@ -5,6 +5,7 @@
 //! - [`a2dp`]: A2DP stream endpoints as raw codec information: the
 //!   local endpoints to register, the device's, the SET_CONFIGURATION, and
 //!   [`CapsObserver`], told of the capability discovery
+//! - [`asha`]: hearing aids, role [`Asha`]
 //! - [`central`]: LE Audio devices found, connected and paired, role
 //!   [`LeCentral`]
 //! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
@@ -33,6 +34,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a2dp;
+pub mod asha;
 pub mod central;
 pub mod discovery;
 pub mod hid;
@@ -46,6 +48,7 @@ pub mod sink;
 pub mod voice;
 
 pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
+pub use asha::{Asha, AshaLink};
 pub use bt_hci::{addr_str, parse_addr};
 pub use central::{
     LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_LINK, LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED,

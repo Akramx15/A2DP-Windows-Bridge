@@ -16,10 +16,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Format, Running, Sink};
-use bt_host::{AshaSink, BtHost, HearingAidAdvert, LeAddr, LeDeviceId, LeLinkParams, LeScanResult, LinkStats};
+use bt_api::AshaLink;
+use bt_host::{BtHost, HearingAidAdvert, LeAddr, LeDeviceId, LeLinkParams, LeScanResult, LinkStats};
 use pipeline::CaptureInput;
 pub use pipeline::asha::MAX_DELAY_MS;
-use pipeline::asha::{ASHA_RATE, AshaChannel, AshaOut, AshaPipeline, AshaPipelineConfig};
+use pipeline::asha::{ASHA_RATE, AshaChannel, AshaPipeline, AshaPipelineConfig};
 
 use crate::stream::SourceRequest;
 
@@ -401,7 +402,7 @@ fn channels(aids: &[HearingAid], own_side: bool) -> Vec<AshaChannel> {
 
 /// A started ASHA stream: the hearing aids play what their sinks get
 pub struct AshaStream {
-    aids: Vec<(HearingAid, AshaSink)>,
+    aids: Vec<(HearingAid, Arc<dyn AshaLink>)>,
     channels: Vec<AshaChannel>,
     /// How much later the hearing aids get the audio (bimodal)
     pub delay_ms: u32,
@@ -426,7 +427,7 @@ impl AshaStream {
                 Err(e) => {
                     let side = aid.side();
                     for (_, sink) in open {
-                        host.asha_close(sink);
+                        host.asha_close(&*sink);
                     }
                     return Err(format!("{side} hearing aid: {e}"));
                 }
@@ -521,12 +522,7 @@ impl AshaStream {
         input: pipeline::InputFormat,
         stats: Arc<LinkStats>,
     ) -> Result<(AshaPipeline, CaptureInput), String> {
-        let outs = self
-            .aids
-            .iter()
-            .zip(&self.channels)
-            .map(|((_, sink), channel)| (*channel, Box::new(sink.clone()) as Box<dyn AshaOut>))
-            .collect();
+        let outs = self.aids.iter().zip(&self.channels).map(|((_, sink), channel)| (*channel, sink.out())).collect();
         AshaPipeline::start(AshaPipelineConfig { input, delay_ms: self.delay_ms }, outs, stats)
     }
 
@@ -551,7 +547,7 @@ impl AshaStream {
             if !sink.closed() {
                 let _ = host.le_write(aid.device, aid.control, vec![OP_STOP]);
             }
-            host.asha_close(sink);
+            host.asha_close(&*sink);
         }
     }
 }
@@ -638,7 +634,7 @@ impl Drop for AshaAudioPath {
 /// Bimodal: the hearing aids' share of the A2DP stream's capture. The
 /// encode thread starts with the first audio, for the format it comes in.
 struct Tap {
-    outs: Vec<(AshaChannel, AshaSink)>,
+    outs: Vec<(AshaChannel, Arc<dyn AshaLink>)>,
     delay_ms: u32,
     /// Its own counters: the A2DP stream's count that capture once
     stats: Arc<LinkStats>,
@@ -864,7 +860,7 @@ fn with_tap(format: Format, f: impl FnOnce(&mut CaptureInput)) {
         pipeline.stop();
     }
     if tap.running.is_none() {
-        let outs = tap.outs.iter().map(|(c, sink)| (*c, Box::new(sink.clone()) as Box<dyn AshaOut>)).collect();
+        let outs = tap.outs.iter().map(|(c, sink)| (*c, sink.out())).collect();
         let config = AshaPipelineConfig { input: crate::stream::input_format(format), delay_ms: tap.delay_ms };
         match AshaPipeline::start(config, outs, tap.stats.clone()) {
             Ok((pipeline, input)) => {
