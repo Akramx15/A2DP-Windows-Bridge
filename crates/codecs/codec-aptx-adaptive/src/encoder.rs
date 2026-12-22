@@ -154,7 +154,7 @@ impl AptxAdaptiveEncoder {
         let abr = (config.abr && profile == Profile::Hq).then(Abr::default);
         let frames_per_encode = (sample_rate * ENCODE_MS / 1000) as usize;
         let source_timed = config.peer.aptxad_source_timed;
-        if source_timed && config.peer.aptxad_link_clock.is_none() {
+        if source_timed && config.peer.link_clock.is_none() {
             return unsupported("a source-timed sink needs a piconet clock reading".into());
         }
         if source_timed {
@@ -162,7 +162,7 @@ impl AptxAdaptiveEncoder {
         }
         let encoder = AptxAdaptiveEncoder {
             next_play_time: None,
-            clock: config.peer.aptxad_link_clock.filter(|_| source_timed),
+            clock: config.peer.link_clock.filter(|_| source_timed),
             lead_us: if profile == Profile::Ll { TTP_LEAD_LL_US } else { TTP_LEAD_HQ_US },
             off_since: None,
             ssrc: if source_timed {
@@ -480,7 +480,7 @@ mod tests {
             let mut cfg = config(quality, true, true, 2);
             cfg.peer.aptxad_source_timed = true;
             assert!(AptxAdaptiveEncoder::new(&cfg).is_err());
-            cfg.peer.aptxad_link_clock = Some((0, std::time::Instant::now()));
+            cfg.peer.link_clock = Some((0, std::time::Instant::now()));
             let mut encoder = AptxAdaptiveEncoder::new(&cfg).unwrap();
             let packets = run(&mut encoder, &tone(4800, 2));
             assert!(packets.len() >= 2);
@@ -496,7 +496,7 @@ mod tests {
         let mut cfg = config(Quality::LowLatency, true, true, 2);
         cfg.peer.aptxad_source_timed = true;
         let t0 = Instant::now();
-        cfg.peer.aptxad_link_clock = Some((1_000_000, t0));
+        cfg.peer.link_clock = Some((1_000_000, t0));
         let mut e = AptxAdaptiveEncoder::new(&cfg).unwrap();
         let ms = Duration::from_millis;
         let clock = (1_000_000, t0);

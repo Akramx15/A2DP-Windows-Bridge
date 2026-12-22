@@ -299,15 +299,15 @@ fn peer_bitrate_limits() {
 fn invalid_configurations_are_rejected() {
     let ok = config(48000, Quality::High, 16, MTUS[0]);
     let bad = [
-        EncoderConfig { sample_rate: 32000, ..ok },
-        EncoderConfig { sample_rate: 88200, ..ok },
-        EncoderConfig { channels: 0, ..ok },
-        EncoderConfig { channels: 3, ..ok },
-        EncoderConfig { bits_per_sample: 8, ..ok },
-        EncoderConfig { bits_per_sample: 32, ..ok },
+        EncoderConfig { sample_rate: 32000, ..ok.clone() },
+        EncoderConfig { sample_rate: 88200, ..ok.clone() },
+        EncoderConfig { channels: 0, ..ok.clone() },
+        EncoderConfig { channels: 3, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 8, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 32, ..ok.clone() },
         // 299 bytes for the encoder: below LHDC_MTU_MIN (300)
-        EncoderConfig { mtu: 301, ..ok },
-        EncoderConfig { mtu: 0, ..ok },
+        EncoderConfig { mtu: 301, ..ok.clone() },
+        EncoderConfig { mtu: 0, ..ok.clone() },
     ];
     for cfg in bad {
         match LhdcV5Encoder::new(&cfg) {
@@ -316,7 +316,7 @@ fn invalid_configurations_are_rejected() {
             Ok(_) => panic!("{cfg:?} accepted"),
         }
     }
-    assert!(LhdcV5Encoder::new(&EncoderConfig { mtu: 302, ..ok }).is_ok());
+    assert!(LhdcV5Encoder::new(&EncoderConfig { mtu: 302, ..ok.clone() }).is_ok());
 }
 
 #[test]

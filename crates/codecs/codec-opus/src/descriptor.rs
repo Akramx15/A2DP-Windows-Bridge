@@ -6,7 +6,7 @@ use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use a2dp_caps::dev::OPUS_KBPS;
 use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
-use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
 use crate::a2dp;
 
@@ -67,7 +67,9 @@ impl Codec for OpusFamily {
 
     /// The frame duration, the channels on the wire and (Opus 05) the bit
     /// rate limit, as configured
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
+        let channels = inputs.channels;
         (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) = a2dp::params(self.0, offer, channels);
         Vec::new()
     }

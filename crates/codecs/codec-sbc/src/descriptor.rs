@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{
     Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
-    PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
+    PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
 };
 
 use crate::a2dp;
@@ -125,7 +125,9 @@ impl Codec for SbcFamily {
     /// SBC and SBC XQ: the frame setup of the SET_CONFIGURATION (what the
     /// sink does not list falls back to the default, said in the notes) and
     /// the bitpool the profile asks for
-    fn peer(&self, offer: &Offer, ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
+        let ask = inputs.ask;
         if !self.is_sbc() {
             return Vec::new();
         }

@@ -112,8 +112,9 @@ impl End {
     }
 }
 
-/// The stream's encoder setup, as the session published it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The stream's encoder setup, as the session published it (cloned when a
+/// test starts or its table is drawn, never per packet)
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Setup {
     pub kind: CodecKind,
     /// The session's own, not a step's
@@ -418,7 +419,7 @@ impl Shared {
     /// The session ended: a test on it ends, its rate goes
     pub fn session_ended(&self, session: u64) {
         let mut setup = lock(&self.setup);
-        if setup.is_some_and(|s| s.session == session) {
+        if setup.as_ref().is_some_and(|s| s.session == session) {
             *setup = None;
         }
         *lock(&self.change) = None;
@@ -426,7 +427,7 @@ impl Shared {
     }
 
     pub fn setup(&self) -> Option<Setup> {
-        *lock(&self.setup)
+        lock(&self.setup).clone()
     }
 
     /// The change the test asked for (the session's tick)
@@ -742,7 +743,7 @@ impl Test {
                 Err(e) => tracing::warn!("bit rate test: settings not put back by the session ({e:?})"),
             }
         }
-        let setup = self.setup;
+        let setup = self.setup.clone();
         let mut text = String::new();
         self.update(|s| {
             s.left = 0;

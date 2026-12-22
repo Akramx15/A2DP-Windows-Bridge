@@ -6,7 +6,7 @@ use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setu
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
-use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
 #[cfg(feature = "encoder")]
 use crate::{LhdcV5Encoder, set_kbps_frames_per_packet, set_kbps_range};
@@ -70,7 +70,9 @@ impl Codec for LhdcV5Codec {
 
     /// Low latency when asked for and listed, as the SET_CONFIGURATION
     /// took it
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
+        let asks = inputs.asks;
         peer.lhdcv5_low_latency = a2dp::low_latency(offer, asks);
         Vec::new()
     }

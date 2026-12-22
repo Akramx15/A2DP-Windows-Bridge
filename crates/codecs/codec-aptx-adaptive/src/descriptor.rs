@@ -6,7 +6,7 @@ use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Refu
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
-use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams};
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams};
 
 #[cfg(feature = "encoder")]
 use crate::AptxAdaptiveEncoder;
@@ -83,10 +83,16 @@ impl Codec for AptxAdaptiveCodec {
 
     /// R2 or R1, and source-timed as the SET_CONFIGURATION asked for it
     /// (the link clock reading is the stream's)
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
+        let asks = inputs.asks;
         peer.aptxad_source_timed = asks.aptxad_source_timed;
         peer.aptxad_r2 = a2dp::r2(offer);
         Vec::new()
+    }
+
+    fn timed_by_link_clock(&self, peer: &PeerParams) -> bool {
+        peer.aptxad_source_timed
     }
 
     /// Starts at its middle level and steps down from there under ABR

@@ -8,7 +8,7 @@ use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setu
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
-use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
 #[cfg(feature = "encoder")]
 use crate::AacEncoder;
@@ -80,7 +80,8 @@ impl Codec for AacCodec {
     }
 
     /// The largest bit rate of the configuration
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
         peer.aac_max_bitrate = a2dp::max_bitrate(offer);
         Vec::new()
     }

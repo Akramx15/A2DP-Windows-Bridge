@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
-use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, StreamAsk};
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams};
 
 use crate::a2dp;
 
@@ -68,7 +68,8 @@ impl Codec for SscCodec {
     }
 
     /// The unlimited-bit-rate flag, as the configuration has it
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let offer = inputs.offer;
         peer.ssc_unlimited = a2dp::unlimited(offer);
         Vec::new()
     }

@@ -249,15 +249,15 @@ fn encoder_is_send() {
 fn invalid_configurations_are_rejected() {
     let ok = config(48000, 2, Quality::High, 16, MTUS[0]);
     let bad = [
-        EncoderConfig { sample_rate: 32000, ..ok },
-        EncoderConfig { sample_rate: 192000, ..ok },
-        EncoderConfig { channels: 0, ..ok },
-        EncoderConfig { channels: 3, ..ok },
-        EncoderConfig { bits_per_sample: 8, ..ok },
-        EncoderConfig { bits_per_sample: 32, ..ok },
+        EncoderConfig { sample_rate: 32000, ..ok.clone() },
+        EncoderConfig { sample_rate: 192000, ..ok.clone() },
+        EncoderConfig { channels: 0, ..ok.clone() },
+        EncoderConfig { channels: 3, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 8, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 32, ..ok.clone() },
         // Transport MTU 678: below libldac's minimum
-        EncoderConfig { mtu: 666, ..ok },
-        EncoderConfig { mtu: 0, ..ok },
+        EncoderConfig { mtu: 666, ..ok.clone() },
+        EncoderConfig { mtu: 0, ..ok.clone() },
     ];
     for cfg in bad {
         match LdacEncoder::new(&cfg) {
