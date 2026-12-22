@@ -155,6 +155,20 @@ Ein Client braucht keinen eigenen Zustand. Der Client behält den letzten Snapsh
 - `windows_name`, `chip` und `bt_version` können `null` sein.
 - `chip` ist nur bei Realtek-Adaptern bekannt.
 
+### Der Codec-Katalog {#codec-catalogue}
+
+`codec_catalogue` listet die Codecs des Kerns auf, mit einem Eintrag für jede Codec-Karte in BlueCaster. Die Liste bleibt gleich, solange der Kern läuft, daher gibt es dafür kein Event. Ältere Kerne senden dieses Feld nicht.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` ist der Schlüssel der Karte in `codec_settings` und `codec_order` eines Profils.
+- `codec` ist der Wert für das Feld `codec` eines Profils. Er weicht nur bei `aptxadll` von `id` ab, dem Modus mit niedriger Latenz von aptX Adaptive (`codec` ist `aptxad`, und `quality` im Profil ist `ll`).
+- `built_in` ist `false` bei einem Codec, den dieser Build nicht streamen kann. `developer` kennzeichnet Codecs, die den Entwicklermodus erfordern.
+- In `rates` und `depths` steht `0` für Automatisch.
+- `options` listet die eigenen Einstellungen des Codecs auf. Ihre Schlüssel stehen im Profil und in den Einträgen von `codec_settings`.
+
 ### Revisionen
 
 - Jedes Zustands-Event trägt die nächste Revision (`rev` + 1).
