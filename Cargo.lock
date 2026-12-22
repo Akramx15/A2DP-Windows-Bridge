@@ -992,7 +992,6 @@ dependencies = [
  "media-queue",
  "rtrb",
  "tracing",
- "win-sys",
 ]
 
 [[package]]

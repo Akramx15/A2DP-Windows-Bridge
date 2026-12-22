@@ -26,8 +26,6 @@ pub mod debug_command;
 pub mod esco_watch;
 pub mod events;
 pub mod hid;
-/// Windows driver package INFs (in win-sys: the elevated helper reads them too)
-pub use win_sys::inf;
 pub mod l2cap;
 mod l2cap_closes;
 mod l2cap_configs;
@@ -590,6 +588,17 @@ pub fn set_runloop_priority_hook(hook: ThreadPriorityHook) {
     let _ = RUNLOOP_PRIORITY_HOOK.set(hook);
 }
 
+/// What runs when a BTstack check fails, before the process ends: the crash
+/// report, from a hook core installs. Gets "BTstack check failed:
+/// <file>:<line>".
+pub type CheckFailedHook = fn(&str);
+
+static CHECK_FAILED_HOOK: std::sync::OnceLock<CheckFailedHook> = std::sync::OnceLock::new();
+
+pub fn set_check_failed_hook(hook: CheckFailedHook) {
+    let _ = CHECK_FAILED_HOOK.set(hook);
+}
+
 fn exe_dir() -> PathBuf {
     std::env::current_exe().ok().and_then(|p| p.parent().map(|p| p.to_path_buf())).unwrap_or_else(|| ".".into())
 }
@@ -750,7 +759,9 @@ impl BtHost {
                     } = config;
                     let failed_shared = shared.clone();
                     // A failed BTstack check: a crash report that names it
-                    btstack_sys::on_check_failed(win_sys::crash::before_fatal_end);
+                    if let Some(hook) = CHECK_FAILED_HOOK.get() {
+                        btstack_sys::on_check_failed(*hook);
+                    }
                     let result = btstack_sys::run(move |stack, remote| {
                         // LE Audio, keyboards and mice, or the LE keys of
                         // classic devices (SM): the controller's LE support

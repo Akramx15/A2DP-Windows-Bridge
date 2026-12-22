@@ -20,6 +20,8 @@ pub fn install() {
             read: win_sys::dpapi::read_secret,
             write: win_sys::dpapi::write_secret,
         });
+        // A crash report that names the failed BTstack check
+        bt_host::set_check_failed_hook(win_sys::crash::before_fatal_end);
     });
 }
 
