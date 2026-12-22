@@ -937,6 +937,16 @@ impl Stack {
         status
     }
 
+    /// Asks the controller to make us the central of the link (Switch Role
+    /// goes out once BTstack can send a command); a Role Change event
+    /// answers it, or a Command Status with an error
+    pub fn request_central(&self, con_handle: u16) -> u8 {
+        // SAFETY: on the BTstack thread.
+        let status = unsafe { ffi::bluecaster_request_central(con_handle) };
+        tracing::debug!(target: "btstack", "switch role of 0x{con_handle:04X} to central: 0x{status:02X}");
+        status
+    }
+
     /// Frees BTstack's command slot held by `opcode`, a command the
     /// controller never answered: BTstack gets a Command Status with
     /// `status` as if from the controller. Only for commands BTstack does not

@@ -51,6 +51,9 @@ const TIMER_ESCO_WATCH: u32 = 9;
 const TIMER_STALL_WATCH: u32 = 10;
 /// The keyboards' lights follow Windows' lock keys (crate::hid)
 const TIMER_HID_LEDS: u32 = 11;
+/// A role switch to central the piconet clock reading waits for
+/// (link_details.rs)
+const TIMER_CENTRAL_WAIT: u32 = 14;
 const RTK_VERIFY_RETRY_MS: u32 = 100;
 const RTK_VERIFY_TRIES: u8 = 20;
 /// Each L2CAP packet starts with a 4-byte header
@@ -417,6 +420,15 @@ pub(crate) fn send_config(stack: &Stack, cid: u16, local: u8, config: &Configura
         ),
         ConfigRequest::Vendor(info) => stack.a2dp_set_config_other(cid, local, config.remote_seid, info),
     }
+}
+
+/// An A2DP connection the device opened after our connect to it failed
+/// (not one cancelled), while nothing streams: the core may connect over it
+pub(crate) fn device_a2dp_after_failure(from_device: bool, s: &crate::shared::State) -> bool {
+    from_device
+        && !s.connected
+        && !s.streaming
+        && s.last_connect_failure.is_some_and(|f| f != ConnectFailure::Cancelled)
 }
 
 /// Why the signaling connection failed. Page timeout, or a device that never
@@ -1838,6 +1850,14 @@ impl HostApp {
                                 "encryption failed (handle 0x{handle:04x}): 0x{status:02X} ({})",
                                 hci_error_string(status)
                             );
+                            // Issue #671: the device encrypted the link it
+                            // opened at the same moment. BTstack fails the
+                            // channel waiting for security, and the key is
+                            // fine: connect_retrying waits for the device's
+                            // encryption instead of pairing again.
+                            if crate::encryption_collision(status) {
+                                self.shared.update(|s| s.target_encryption_collision = Some(status));
+                            }
                         }
                     }
                 }
@@ -1900,6 +1920,7 @@ impl HostApp {
                             s.target_acl_down_reason = 0;
                             s.target_acl_handle = Some(handle & 0x0FFF);
                             s.target_encrypted = false;
+                            s.target_encryption_collision = None;
                         }
                         by_device && acl && !s.connected && !s.streaming
                     });
@@ -2390,6 +2411,8 @@ impl HostApp {
                     );
                     return;
                 }
+                // Ours has its cid from establish: none is the device's own
+                let from_device = self.a2dp_cid == 0;
                 self.a2dp_cid = cid;
                 if status != ERROR_CODE_SUCCESS {
                     tracing::warn!("signaling connection failed (0x{status:02x})");
@@ -2407,12 +2430,21 @@ impl HostApp {
                     // Not done yet: the capability discovery follows, also
                     // on a connection the device opened
                     self.caps = Default::default();
-                    self.shared.update(|s| {
+                    let after_failure = self.shared.update(|s| {
                         s.a2dp_con_handle = Some(handle & 0x0FFF);
                         // A device may configure and open the stream itself
                         s.stream_config = None;
                         s.stream_done = None;
+                        device_a2dp_after_failure(from_device, s)
                     });
+                    // Issue #671: our connect failed on the link the device
+                    // opened, and the device set up A2DP on it a moment
+                    // later. Reported as the device connecting, so that the
+                    // core connects again and streams over it.
+                    if after_failure && let Some(addr) = addr_at(p, 5) {
+                        tracing::info!("the device opened A2DP itself after the connect failed");
+                        let _ = self.events.send(HostEvent::DeviceConnected(addr));
+                    }
                     self.link.a2dp_opened(stack, handle & 0x0FFF);
                     self.publish_link();
                     self.send_link_reads(stack);
@@ -2436,7 +2468,19 @@ impl HostApp {
                             // Not held while the command goes out
                             let handle = self.shared.lock().a2dp_con_handle;
                             if let Some(handle) = handle {
-                                self.link.piconet_clock_wanted(handle);
+                                if self.link.piconet_clock_wanted(handle) {
+                                    // We are the peripheral: central first
+                                    // (issue #671), then the reading
+                                    tracing::info!("role switch: asking to be the central of the A2DP link");
+                                    if stack.request_central(handle) == ERROR_CODE_SUCCESS {
+                                        stack.timer_start(
+                                            TIMER_CENTRAL_WAIT,
+                                            link_details::CENTRAL_WAIT.as_millis() as u32 + 1,
+                                        );
+                                    } else {
+                                        self.link.central_answered(handle);
+                                    }
+                                }
                                 self.send_link_reads(stack);
                             }
                         }
@@ -3515,6 +3559,10 @@ impl App for HostApp {
             }
             TIMER_RTK_VERIFY => self.verify_realtek_download(stack),
             TIMER_LINK_COMMAND => self.link_command_timeout(stack),
+            TIMER_CENTRAL_WAIT => {
+                self.link.central_overdue(Instant::now());
+                self.send_link_reads(stack);
+            }
             TIMER_ESCO_WATCH => self.esco_tick(stack),
             TIMER_STALL_WATCH => self.stall_tick(stack),
             crate::sink::TIMER_SINK_VISIBLE => self.sink.visible_timeout(stack),
@@ -3701,6 +3749,29 @@ mod tests {
     };
     use crate::Button;
     use btstack_sys::consts::*;
+
+    #[test]
+    fn a2dp_the_device_opens_after_a_failed_connect_is_reported() {
+        use super::device_a2dp_after_failure;
+        let mut s = crate::shared::State::default();
+        // Nothing tried: the ACL event reported the device already
+        assert!(!device_a2dp_after_failure(true, &s));
+        // Issue #671: the connect failed on the device's link
+        s.last_connect_failure = Some(ConnectFailure::AuthFailed);
+        assert!(device_a2dp_after_failure(true, &s));
+        // Ours, not the device's
+        assert!(!device_a2dp_after_failure(false, &s));
+        // A connection up already, or a stream
+        s.connected = true;
+        assert!(!device_a2dp_after_failure(true, &s));
+        s.connected = false;
+        s.streaming = true;
+        assert!(!device_a2dp_after_failure(true, &s));
+        s.streaming = false;
+        // The user stopped it
+        s.last_connect_failure = Some(ConnectFailure::Cancelled);
+        assert!(!device_a2dp_after_failure(true, &s));
+    }
 
     #[test]
     fn loader_errors_become_firmware_errors() {
