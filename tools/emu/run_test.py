@@ -2191,6 +2191,18 @@ LINK_CASES = {
         ('sink.log', r'paged the PC by itself', True),
         ('bluecaster.log', r'state Error|did not connect by itself', False),
     ]),
+    # ...with aptX Adaptive, whose stream may be source-timed: BlueCaster,
+    # the peripheral of their link, becomes its central before reading the
+    # piconet clock (MOMENTUM True Wireless 5 played nothing as the
+    # peripheral's, issue #671)
+    'device-back-central': (['--pages-first', '2'] + APTXAD_SINK,
+                            ['-c', 'aptxad', '--duration', '6', '--listen-idle'], [
+        ('bluecaster.log', r'a device connected to the PC while nothing streams'
+                           r'.*role switch: asking to be the central of the A2DP link'
+                           r'.*role change: central.*state Streaming', True),
+        ('sink.log', r'paged the PC by itself', True),
+        ('bluecaster.log', r'role switch to central .*(failed|not taken|no answer)', False),
+    ]),
     'device-link-collision': (['--turn-off-after', '4', '--ssp-host', '--auth-collision'],
                               ['--duration', '16', '--wait-off'], [
         ('sink.log', r'turned on.*collision \(0x2A\)', True),

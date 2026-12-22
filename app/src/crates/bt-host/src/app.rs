@@ -51,6 +51,9 @@ const TIMER_ESCO_WATCH: u32 = 9;
 const TIMER_STALL_WATCH: u32 = 10;
 /// The keyboards' lights follow Windows' lock keys (crate::hid)
 const TIMER_HID_LEDS: u32 = 11;
+/// A role switch to central the piconet clock reading waits for
+/// (link_details.rs)
+const TIMER_CENTRAL_WAIT: u32 = 14;
 const RTK_VERIFY_RETRY_MS: u32 = 100;
 const RTK_VERIFY_TRIES: u8 = 20;
 /// Each L2CAP packet starts with a 4-byte header
@@ -2436,7 +2439,19 @@ impl HostApp {
                             // Not held while the command goes out
                             let handle = self.shared.lock().a2dp_con_handle;
                             if let Some(handle) = handle {
-                                self.link.piconet_clock_wanted(handle);
+                                if self.link.piconet_clock_wanted(handle) {
+                                    // We are the peripheral: central first
+                                    // (issue #671), then the reading
+                                    tracing::info!("role switch: asking to be the central of the A2DP link");
+                                    if stack.request_central(handle) == ERROR_CODE_SUCCESS {
+                                        stack.timer_start(
+                                            TIMER_CENTRAL_WAIT,
+                                            link_details::CENTRAL_WAIT.as_millis() as u32 + 1,
+                                        );
+                                    } else {
+                                        self.link.central_answered(handle);
+                                    }
+                                }
                                 self.send_link_reads(stack);
                             }
                         }
@@ -3515,6 +3530,10 @@ impl App for HostApp {
             }
             TIMER_RTK_VERIFY => self.verify_realtek_download(stack),
             TIMER_LINK_COMMAND => self.link_command_timeout(stack),
+            TIMER_CENTRAL_WAIT => {
+                self.link.central_overdue(Instant::now());
+                self.send_link_reads(stack);
+            }
             TIMER_ESCO_WATCH => self.esco_tick(stack),
             TIMER_STALL_WATCH => self.stall_tick(stack),
             crate::sink::TIMER_SINK_VISIBLE => self.sink.visible_timeout(stack),
