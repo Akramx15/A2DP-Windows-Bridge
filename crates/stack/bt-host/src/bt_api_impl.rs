@@ -1,5 +1,5 @@
 //! bt-api's role traits on [`BtHost`]: each call is the inherent method of
-//! the same name (the core keeps calling those directly).
+//! the same name.
 
 use std::sync::{Arc, mpsc};
 use std::time::Duration;

@@ -1,6 +1,6 @@
 //! What code above the Bluetooth stack programs against, whichever stack
-//! runs: its calls by role and their data types, today those that
-//! vendor-control (the headphone makers' control protocols) uses.
+//! runs: its calls by role, one trait each, and their data types. The core
+//! keeps its stack as `Arc<dyn Host>` ([`Host`]: all roles together).
 //!
 //! - [`a2dp`]: A2DP stream endpoints as raw codec information: the
 //!   local endpoints to register, the device's, the SET_CONFIGURATION,
@@ -15,8 +15,9 @@
 //! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
 //! - [`events`]: what happens without a call ([`HostEvent`])
 //! - [`hid`]: keyboards and mice, role [`Hid`]
-//! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
-//!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
+//! - [`host`]: the roles [`Rfcomm`], [`L2cap`], [`GattClient`], [`Sdp`] and
+//!   [`HostInfo`], and several roles together: [`VendorHost`],
+//!   [`HearingAidHost`] and [`Host`]
 //! - [`le_stream`]: what LE Audio streams and broadcasts share
 //! - [`link`]: classic links with devices, role [`Links`]
 //! - [`on_air`]: the state of the process's broadcast, for its receivers
@@ -32,15 +33,16 @@
 //! - [`voice`]: the headset microphone's voice link (HFP), role [`Voice`]
 //!
 //! bt-host (BTstack today) implements the traits for its `BtHost`, uses
-//! these types in its own calls and re-exports them at their old paths, so
-//! the core compiles unchanged. The goal is an own stack in place of
+//! these types in its own calls and re-exports them at their old paths. How
+//! a stack is configured and started is its own. The goal is an own stack in place of
 //! BTstack: whatever programs against this crate keeps working then. So
 //! nothing specific to one stack may be added here: no BTstack types,
 //! constants or callbacks, no dependency on btstack-sys or bt-host, and no
 //! unsafe code. Nor anything of a codec: codecs travel as their raw codec
 //! information, and the codec crates above read and build it. A status a
-//! stack gives back stays a plain number (an ATT error code, or the
-//! stack's own status: BTstack's today).
+//! stack gives back is a plain number: an ATT error or an HCI status, which
+//! mean the same on every stack, or the stack's own, which is for the log
+//! only. What a caller must tell apart is a named variant.
 
 #![forbid(unsafe_code)]
 

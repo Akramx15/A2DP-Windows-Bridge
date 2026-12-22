@@ -143,6 +143,7 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 - Die Crates in transport hängen nicht vom Stack ab (`btstack-sys`, `bt-host`).
 - Auch die Crates in processing hängen nicht vom Stack ab.
 - Auch `vendor-control` hängt nicht vom Stack ab. Es nutzt den Bluetooth-Stack nur über `bt-api`, das `bt-host` implementiert.
+- `bluecaster-core` ruft den laufenden Stack ebenfalls nur über `bt-api` auf. `bt-host` nutzt es direkt nur, um den Stack zu konfigurieren und zu starten, sowie für die Schlüsseldateien und die HCI-Mitschnitte.
 - Der Stack hängt von keinem Encoder ab und kennt keinen Codec. `bt-host` erhält seine Stream-Endpunkte und jede Konfiguration über `bt-api` als rohe Codec-Informationen und gibt die Fähigkeiten eines Geräts genauso nach oben weiter. `bt-host` nutzt `a2dp-caps` nur noch für die Einstellungen des Entwicklermodus und übernimmt die kodierten Pakete aus `media-queue`.
 
 Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`, und `audio-render` nutzt `dsp` aus `processing`.
@@ -173,7 +174,7 @@ Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` u
 | `crates/profiles` | `vendor-control` | Die eigenen Steuerprotokolle der Kopfhörerhersteller (Geräuschunterdrückung, EQ, Multipoint, Akku, Codec-Einstellungen) über RFCOMM, klassisches L2CAP und GATT |
 | `crates/stack` | `btstack-sys` | Baut BTstack mit `cc` (MSVC), handgeschriebene FFI-Deklarationen und sichere Wrapper, `btstack_config.h`. BTstack darf nur auf dem Thread seiner Run Loop aufgerufen werden. Das `!Send`-Token `Stack` stellt das sicher |
 | `crates/stack` | `bt-host` | Führt BTstack auf einem eigenen Thread aus, gesteuert durch Befehle und typisierte Ereignisse: GAP, A2DP Source, AVRCP, SDP, RFCOMM-Kanäle für das Passthrough (`rfcomm.*`), Link Keys, die SDP-Dienste eines Geräts, AFH, Ausführen der Chip-Loader, der Chip-Abfrage und der Chip-Skripte aus `bt-chips`, HCI-Aufzeichnung (`.pklg`), LE Audio (`le/`) |
-| `crates/stack` | `bt-api` | Die stackneutrale Schnittstelle für den Code über dem Stack: die Aufrufe nach Rolle (RFCOMM, L2CAP, der GATT-Client mit dem LE-Scan, SDP) als Traits und ihre Datentypen, dazu die A2DP-Stream-Endpunkte als rohe Codec-Informationen; `bt-host` implementiert die Traits für `BtHost` |
+| `crates/stack` | `bt-api` | Die stackneutrale Schnittstelle für den Code über dem Stack: die Aufrufe nach Rolle (A2DP-Stream, Lautstärke und Tasten, Sprachverbindung, LE Audio, Broadcasts, Hörgeräte, Tastaturen und Mäuse, Kopplung, Gerätesuche, RFCOMM, L2CAP, GATT, SDP) als Traits und ihre Datentypen, dazu die A2DP-Stream-Endpunkte als rohe Codec-Informationen; `bt-host` implementiert die Traits für `BtHost` |
 | `crates/transport` | `bt-hci` | Der Vertrag zwischen dem Stack und seinen HCI-Transporten: Pakete, USB-Steuerungsanfragen, der Weg zurück in den Stack |
 | `crates/transport` | `hci-transport` | HCI über USB („H2“) mit `nusb` und H4 über TCP zu einem virtuellen Controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Inbetriebnahme des Controllers vor der HCI-Initialisierung: die Chip-Loader (`bringup`), die Suche nach Firmware, die Chip-Abfrage und Chip-Skripte, die Chip-Erkennung |
