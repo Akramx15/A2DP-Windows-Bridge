@@ -6,7 +6,7 @@
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use a2dp_caps::caps::RemoteCaps;
+use bt_api::RemoteSeps;
 
 use crate::{ConnectFailure, DiscoveredDevice, InitFailure};
 
@@ -108,7 +108,7 @@ pub struct State {
     pub last_link_up: Option<([u8; 6], Instant)>,
     /// ACL handle of the A2DP signaling channel
     pub a2dp_con_handle: Option<u16>,
-    pub remote_caps: RemoteCaps,
+    pub remote_caps: RemoteSeps,
     /// The last stream configuration: local SEID and the vendor codec
     /// information (None for SBC and AAC). One the device set itself can be
     /// streamed on as it is (issue #270).

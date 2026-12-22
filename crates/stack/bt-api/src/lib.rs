@@ -2,6 +2,9 @@
 //! runs: its calls by role and their data types, today those that
 //! vendor-control (the headphone makers' control protocols) uses.
 //!
+//! - [`a2dp`]: A2DP stream endpoints as raw codec information: the
+//!   local endpoints to register, the device's, the SET_CONFIGURATION, and
+//!   [`CapsObserver`], told of the capability discovery
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
 //! - [`rfcomm`]: RFCOMM client channels and service UUIDs
@@ -15,17 +18,21 @@
 //! BTstack: whatever programs against this crate keeps working then. So
 //! nothing specific to one stack may be added here: no BTstack types,
 //! constants or callbacks, no dependency on btstack-sys or bt-host, and no
-//! unsafe code. A status a stack gives back stays a plain number (an ATT
-//! error code, or the stack's own status: BTstack's today).
+//! unsafe code. Nor anything of a codec: codecs travel as their raw codec
+//! information, and the codec crates above read and build it. A status a
+//! stack gives back stays a plain number (an ATT error code, or the
+//! stack's own status: BTstack's today).
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 pub mod host;
 pub mod l2cap;
 pub mod le;
 pub mod rfcomm;
 pub mod sdp;
 
+pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use bt_hci::{addr_str, parse_addr};
 pub use host::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, VendorHost};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};

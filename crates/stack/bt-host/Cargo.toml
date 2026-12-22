@@ -14,7 +14,8 @@ bt-hci.workspace = true
 # Controller bring-up: chip loaders, tables, probe, scripts, driver store
 bt-chips.workspace = true
 hci-transport.workspace = true
-# A2DP capabilities and the codec choice (no encoders)
+# The developer overrides only (dev::overrides): the codecs live above the
+# stack, which takes and hands up their raw codec information (bt-api)
 a2dp-caps.workspace = true
 le-audio.workspace = true
 # media.rs, stats.rs, the LE Audio SDU ends: what the encode threads hand over

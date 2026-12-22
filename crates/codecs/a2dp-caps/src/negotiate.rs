@@ -102,6 +102,13 @@ pub trait Negotiate: Sync {
         false
     }
 
+    /// A stream may start from a piconet clock reading (aptX Adaptive
+    /// source-timed): the stack reads the clock as soon as the device
+    /// lists the codec, before the stream is set up
+    fn wants_link_clock(&self) -> bool {
+        false
+    }
+
     /// What the profile asks of the configuration of this codec's stream:
     /// the optional features of [`Asks`] it has, each where it applies
     /// (none by default)

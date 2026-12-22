@@ -33,6 +33,11 @@ impl Negotiate for AptxAdaptiveCodec {
         true
     }
 
+    /// Source-timed streams start from a piconet clock reading
+    fn wants_link_clock(&self) -> bool {
+        true
+    }
+
     /// Source-timed, the card's setting (the Bose QC Ultra, Sennheiser's
     /// MOMENTUM True Wireless 5); everyone's since issue #671
     fn asks(&self, ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {

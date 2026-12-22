@@ -248,6 +248,21 @@ pub struct SbcCapabilities {
 }
 
 impl SbcCapabilities {
+    /// The capabilities in SBC codec information (A2DP 4.3.2, 4 bytes);
+    /// None when it is shorter
+    pub fn from_info(info: &[u8]) -> Option<SbcCapabilities> {
+        let &[b0, b1, min_bitpool, max_bitpool, ..] = info else { return None };
+        Some(SbcCapabilities {
+            sampling_frequency: b0 >> 4,
+            channel_mode: b0 & 0x0F,
+            block_length: b1 >> 4,
+            subbands: (b1 & 0x0F) >> 2,
+            allocation_method: b1 & 0x03,
+            min_bitpool,
+            max_bitpool,
+        })
+    }
+
     /// Dual channel with 16 blocks, 8 subbands, loudness, 44.1 or 48 kHz and
     /// a bitpool up to at least [`SBC_XQ_MIN_MAX_BITPOOL`]
     pub fn allows_xq(&self) -> bool {
@@ -329,6 +344,19 @@ pub struct AacCapabilities {
 }
 
 impl AacCapabilities {
+    /// The capabilities in AAC codec information (A2DP 4.5.2, 6 bytes);
+    /// None when it is shorter. DRC (byte 0 bit 0) is not kept.
+    pub fn from_info(info: &[u8]) -> Option<AacCapabilities> {
+        let &[b0, b1, b2, b3, b4, b5, ..] = info else { return None };
+        Some(AacCapabilities {
+            object_types: b0 >> 1,
+            sampling_frequency: (u16::from(b1) << 4) | u16::from(b2 >> 4),
+            channels: b2 & 0x0F,
+            bit_rate: (u32::from(b3 & 0x7F) << 16) | (u32::from(b4) << 8) | u32::from(b5),
+            vbr: b3 & 0x80 != 0,
+        })
+    }
+
     /// AAC-LC (MPEG-2 or MPEG-4) at 44.1 or 48 kHz, mono or stereo: what
     /// the encoder makes
     pub fn usable(&self) -> bool {
@@ -770,6 +798,30 @@ impl RemoteCaps {
             CodecKind::FastStream => self.faststream,
             CodecKind::AptxAdaptive => self.aptxad,
             CodecKind::Ssc => self.ssc,
+        }
+    }
+
+    /// A codec capability of SEP `seid` as the stack hands it up: its
+    /// AVDTP media codec type and codec information. SBC and AAC are read
+    /// as such (too short: capabilities not known); every other type as a
+    /// vendor codec, as BTstack reports them.
+    pub fn add_raw(&mut self, seid: u8, codec_type: u8, info: &[u8]) -> Option<VendorCapability> {
+        match codec_type {
+            CODEC_TYPE_SBC => {
+                match SbcCapabilities::from_info(info) {
+                    Some(caps) => self.add_sbc_caps(seid, caps),
+                    None => self.add_sbc(seid),
+                }
+                None
+            }
+            CODEC_TYPE_AAC => {
+                match AacCapabilities::from_info(info) {
+                    Some(caps) => self.add_aac_caps(seid, caps),
+                    None => self.add_aac(seid),
+                }
+                None
+            }
+            _ => Some(self.add_vendor(seid, info)),
         }
     }
 
@@ -1896,6 +1948,96 @@ pub enum ConfigRequest {
     Aac { object_type: AacObjectType, sampling_frequency: u32, channels: u8, bit_rate: u32, vbr: bool },
     /// Vendor codec information
     Vendor(Vec<u8>),
+}
+
+impl ConfigRequest {
+    /// The AVDTP media codec type and codec information sent with
+    /// SET_CONFIGURATION. SBC and AAC are laid out as A2DP 4.3.2 and 4.5.2
+    /// say, bit for bit as BTstack stores them: a value outside a field's
+    /// choices (an SBC or AAC rate, an AAC channel count) leaves its bits
+    /// clear, which BTstack refuses.
+    pub fn codec_info(&self) -> (u8, Vec<u8>) {
+        match self {
+            ConfigRequest::Sbc {
+                sampling_frequency,
+                channel_mode,
+                blocks,
+                subbands,
+                allocation,
+                min_bitpool,
+                max_bitpool,
+            } => {
+                let freq: u8 = match sampling_frequency {
+                    16000 => 0x08,
+                    32000 => 0x04,
+                    44100 => 0x02,
+                    48000 => 0x01,
+                    _ => 0,
+                };
+                let mode: u8 = match channel_mode {
+                    ChannelMode::Mono => 0x08,
+                    ChannelMode::DualChannel => 0x04,
+                    ChannelMode::Stereo => 0x02,
+                    ChannelMode::JointStereo => 0x01,
+                };
+                let blocks: u8 = match blocks {
+                    4 => 0x08,
+                    8 => 0x04,
+                    12 => 0x02,
+                    _ => 0x01,
+                };
+                let subbands: u8 = if *subbands == 4 { 0x02 } else { 0x01 };
+                let allocation: u8 = match allocation {
+                    Allocation::Loudness => 0x01,
+                    Allocation::Snr => 0x02,
+                };
+                (
+                    CODEC_TYPE_SBC,
+                    vec![(freq << 4) | mode, (blocks << 4) | (subbands << 2) | allocation, *min_bitpool, *max_bitpool],
+                )
+            }
+            ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr } => {
+                let object: u8 = match object_type {
+                    AacObjectType::Mpeg2Lc => 0x80,
+                    AacObjectType::Mpeg4Lc => 0x40,
+                };
+                // BTstack takes the rate as 16 bits
+                let freq: u16 = match *sampling_frequency as u16 {
+                    8000 => 0x800,
+                    11025 => 0x400,
+                    12000 => 0x200,
+                    16000 => 0x100,
+                    22050 => 0x080,
+                    24000 => 0x040,
+                    32000 => 0x020,
+                    44100 => 0x010,
+                    48000 => 0x008,
+                    64000 => 0x004,
+                    _ => 0,
+                };
+                let channels: u8 = match channels {
+                    1 => 0x08,
+                    2 => 0x04,
+                    6 => 0x02,
+                    8 => 0x01,
+                    _ => 0,
+                };
+                let rate = bit_rate & 0x7F_FFFF;
+                (
+                    CODEC_TYPE_AAC,
+                    vec![
+                        object,
+                        (freq >> 4) as u8,
+                        (((freq & 0x0F) as u8) << 4) | channels,
+                        (u8::from(*vbr) << 7) | (rate >> 16) as u8,
+                        (rate >> 8) as u8,
+                        rate as u8,
+                    ],
+                )
+            }
+            ConfigRequest::Vendor(info) => (CODEC_TYPE_VENDOR, info.clone()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
