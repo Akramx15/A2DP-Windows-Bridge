@@ -817,7 +817,7 @@ own prompt.
 The app and the service must be the same version.
 
 - The service's version is the file version of its core
-  (`ipc::service_state::service_state`).
+  (`service_trust::service_state`).
 - In the handshake, the service refuses a window of another version (`core/src/server.rs`):
   - `ipc.service_needs_update` when the service is older
   - `ipc.app_older_than_service` when the app is older
@@ -832,9 +832,9 @@ every app update the service needs an update too.
 #### What the trust checks compare
 
 For the real service, every check requires the service folder's core, never
-"the core beside me" (`ipc::service_state::expected_core`).
+"the core beside me" (`service_trust::expected_core`).
 
-- The window, the agent and the elevated helper check that (`ipc::service_state::check_service_pipe`):
+- The window, the agent and the elevated helper check that (`service_trust::check_service_pipe`):
   - the pipe's server is the process the service control manager runs
   - the process runs in session 0, registered with that program
   - SYSTEM or the Administrators own the pipe
@@ -858,7 +858,7 @@ For the real service, every check requires the service folder's core, never
 #### Finding the window
 
 The agent finds the user's `bluecaster.exe` through the folder that Setup's
-uninstall entry names (`ipc::service_state::UNINSTALL_KEY`, `InstallLocation`,
+uninstall entry names (`service_trust::UNINSTALL_KEY`, `InstallLocation`,
 `session-host/src/host/shell.rs`).
 
 #### Setup

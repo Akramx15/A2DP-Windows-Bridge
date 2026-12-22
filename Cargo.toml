@@ -45,6 +45,7 @@ members = [
     "crates/processing/multi-output",
     "crates/app/core",
     "crates/platform/ipc",
+    "crates/platform/service-trust",
     "crates/profiles/voice-link",
     "crates/processing/dsp",
     "crates/audio/test-signal",
@@ -119,6 +120,7 @@ audio-capture = { path = "crates/audio/audio-capture" }
 audio-render = { path = "crates/audio/audio-render" }
 audio-devices = { path = "crates/audio/audio-devices" }
 ipc = { path = "crates/platform/ipc" }
+service-trust = { path = "crates/platform/service-trust" }
 vendor-control = { path = "crates/profiles/vendor-control" }
 le-audio = { path = "crates/profiles/le-audio" }
 auracast = { path = "crates/profiles/auracast" }

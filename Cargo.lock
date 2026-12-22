@@ -867,6 +867,7 @@ dependencies = [
  "pipeline",
  "serde",
  "serde_json",
+ "service-trust",
  "session-host",
  "sha2 0.10.9",
  "tao",
@@ -4688,7 +4689,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ts-rs",
- "win-sys",
 ]
 
 [[package]]
@@ -8048,6 +8048,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "service-trust"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "ipc",
+ "win-sys",
+]
+
+[[package]]
 name = "session-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -8058,6 +8066,7 @@ dependencies = [
  "pcm-link",
  "serde",
  "serde_json",
+ "service-trust",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -9256,6 +9265,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "service-trust",
  "tempfile",
  "time",
  "tokio",

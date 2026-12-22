@@ -13,8 +13,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use ipc::service_state::ServiceState;
 use serde::Serialize;
+use service_trust::ServiceState;
 use tokio::sync::oneshot;
 
 use crate::APP_VERSION;
@@ -68,7 +68,7 @@ pub fn current() -> Route {
     if !ipc::instance_suffix().is_empty() {
         return Route::NotAdded;
     }
-    route(&ipc::service_state::service_state(), APP_VERSION)
+    route(&service_trust::service_state(), APP_VERSION)
 }
 
 /// What the set-up tool is asked to do
@@ -175,7 +175,7 @@ pub fn run_setup(action: Action) -> Outcome {
     }
     // The per-user install's core: it copies itself into the service folder
     let core = match std::env::current_exe() {
-        Ok(exe) => exe.with_file_name(ipc::service_state::CORE_EXE),
+        Ok(exe) => exe.with_file_name(service_trust::CORE_EXE),
         Err(e) => return Outcome::NotStarted { detail: e.to_string() },
     };
     if !core.is_file() {

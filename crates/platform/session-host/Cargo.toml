@@ -13,6 +13,8 @@ pcm-link.workspace = true
 audio-render.workspace = true
 # The instance suffix of the pipe name, and the frame format
 ipc.workspace = true
+# Whether the service's pipe is the service's
+service-trust.workspace = true
 win-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -789,7 +789,7 @@ const
   RootMediaKey = 'SYSTEM\CurrentControlSet\Enum\ROOT\MEDIA';
   ServicesKey = 'SYSTEM\CurrentControlSet\Services\';
   { The service add-on (ipc::access::SERVICE_NAME; its folder under
-    Program Files, ipc::service_state::SERVICE_FOLDER_NAME) }
+    Program Files, service_trust::SERVICE_FOLDER_NAME) }
   ServiceName = 'BlueCaster';
   ServiceFolderName = 'BlueCaster Service';
   { Remove without a window: VB-CABLE's setup as community packages run it

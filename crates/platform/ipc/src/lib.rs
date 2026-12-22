@@ -6,6 +6,10 @@
 //! `\\.\pipe\bluecaster-<user SID>` (the server side, with a DACL for that user
 //! only, is in win-sys).
 //!
+//! Never add here: a call into Windows or a dependency on win-sys. The pipes
+//! are win-sys's, and the check that a pipe is the service's is
+//! service-trust's; this crate frames messages over any stream.
+//!
 //! The core serves the same protocol under two pipe names: [`pipe_name`]
 //! and, for clients written for 2.0.x (A2DPWB), [`old_pipe_name`]. Clients
 //! try the new name first and fall back to the old one (a 2.0.x core that
@@ -76,7 +80,7 @@ pub fn old_pipe_name(user_sid: &str) -> String {
 /// Service mode: the core's one pipe for every user (no SID in the name;
 /// the DACL lets interactive users connect, win_sys::pipe_peer). Clients
 /// try it before [`pipe_name`] and check its server first
-/// ([`service_state::check_service_pipe`]).
+/// (`service_trust::check_service_pipe`).
 pub fn service_pipe_name() -> String {
     format!(r"\\.\pipe\bluecaster-service{}", instance_suffix())
 }
