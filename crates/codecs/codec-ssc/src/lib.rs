@@ -35,8 +35,13 @@
 
 use ssc_sys::{FRAME_SAMPLES, SscEnc};
 
+mod packet;
+pub use packet::SscPacketRules;
+
 use codec_api::abr::StallMemory;
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat};
+use codec_api::{
+    CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat,
+};
 
 /// PCM frames of one SSC frame, at every sample rate
 pub const FRAME: usize = FRAME_SAMPLES;
@@ -235,6 +240,10 @@ impl Encoder for SscEncoder {
 
     fn max_output_bytes(&self) -> usize {
         self.steps[..self.count].iter().map(Step::packet_bytes).max().unwrap_or(0)
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(SscPacketRules::default())
     }
 
     /// A whole media payload: one frame, or at the steps that send two per

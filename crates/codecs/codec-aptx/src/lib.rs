@@ -20,7 +20,10 @@
 
 use openaptx_sys::{AptxContext, GROUP_FRAMES, PCM_GROUP_BYTES};
 
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat};
+mod packet;
+pub use packet::AptxPacketRules;
+
+use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat};
 
 /// PCM frames per encode call as in v1: 32 aptX groups, i.e. 128 bytes
 /// (aptX / LL) or 192 bytes (HD) per call instead of 4 or 6, which would cost
@@ -152,6 +155,10 @@ impl Encoder for AptxEncoder {
 
     fn max_output_bytes(&self) -> usize {
         self.groups * self.group_bytes
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(AptxPacketRules::new(self.kind))
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

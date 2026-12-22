@@ -27,6 +27,7 @@ mod analysis;
 mod bit_alloc;
 mod faststream;
 mod frame;
+mod packet;
 mod packing;
 
 pub use a2dp_caps::sbc::{
@@ -37,9 +38,12 @@ pub use faststream::{
     FASTSTREAM_BITPOOL, FASTSTREAM_FRAME_BYTES, FASTSTREAM_FRAMES_PER_PACKET, FASTSTREAM_MAX_PAYLOAD, FastStreamEncoder,
 };
 pub use frame::SbcFrameEncoder;
+pub use packet::{FastStreamPacketRules, SbcPacketRules};
 
 use codec_api::abr::StallMemory;
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat, Quality};
+use codec_api::{
+    CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat, Quality,
+};
 
 /// SBC bitpool for a quality mode (joint stereo; mono takes the same)
 pub fn quality_bitpool(quality: Quality) -> u8 {
@@ -349,6 +353,10 @@ impl Encoder for SbcEncoder {
     /// The frame length at the ceiling: ABR only ever shrinks frames
     fn max_output_bytes(&self) -> usize {
         self.max_frame_len
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(SbcPacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

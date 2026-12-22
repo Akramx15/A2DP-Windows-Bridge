@@ -43,7 +43,10 @@ pub use codec_opus as opus;
 pub use codec_ssc as ssc;
 
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
-pub use codec_api::{Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat, PeerParams, abr};
+pub use codec_api::{
+    Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketLayout, PacketRules, PacketState,
+    PayloadLimits, Pcm, PcmFormat, PeerParams, abr, packet,
+};
 
 /// Creates the encoder for `kind`
 pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {

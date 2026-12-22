@@ -25,8 +25,11 @@ use std::time::{Duration, Instant};
 
 use lhdcv5_sys::{LhdcV5Enc, ffi};
 
+mod packet;
+pub use packet::LhdcV5PacketRules;
+
 use codec_api::abr::StallMemory;
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, Quality};
+use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
 const CODEC: CodecKind = CodecKind::LhdcV5;
 
@@ -699,6 +702,10 @@ impl Encoder for LhdcV5Encoder {
     /// Packets never exceed the MTU the encoder was given (media MTU - 2)
     fn max_output_bytes(&self) -> usize {
         self.enc_mtu
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(LhdcV5PacketRules::default())
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

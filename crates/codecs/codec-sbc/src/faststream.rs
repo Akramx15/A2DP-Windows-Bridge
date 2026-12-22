@@ -7,7 +7,9 @@
 //! SBC from the headset) is not implemented.
 
 use super::{Allocation, ChannelMode, SbcConfig, SbcFrameEncoder};
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat};
+use codec_api::{
+    CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat,
+};
 
 const BLOCKS: u8 = 16;
 const SUBBANDS: u8 = 8;
@@ -73,6 +75,10 @@ impl Encoder for FastStreamEncoder {
 
     fn max_output_bytes(&self) -> usize {
         FASTSTREAM_FRAME_BYTES
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(super::FastStreamPacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

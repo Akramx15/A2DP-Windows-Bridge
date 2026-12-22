@@ -8,6 +8,8 @@
 //!   [`Encoded`], [`EncoderDetails`] and [`EncoderError`].
 //! - [`abr`]: the stall memory that more than one codec's adaptive bit rate
 //!   uses.
+//! - [`packet`]: [`PacketRules`], how a codec's output goes into A2DP media
+//!   packets (each family implements its own; [`Encoder::packet_rules`]).
 //!
 //! Nothing codec-specific may be added here: no encoder, no C library, no
 //! unsafe code, no table or rule of one codec. A helper that only one codec
@@ -18,9 +20,11 @@
 #![forbid(unsafe_code)]
 
 pub mod abr;
+pub mod packet;
 
 use a2dp_caps::sbc;
 pub use a2dp_caps::{CodecKind, Quality};
+pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -180,6 +184,10 @@ pub trait Encoder: Send {
 
     /// Largest output of one `encode` call, for sizing the buffer
     fn max_output_bytes(&self) -> usize;
+
+    /// How this codec's output goes into media packets; called once per
+    /// stream, before the first packet
+    fn packet_rules(&self) -> Box<dyn PacketRules>;
 
     /// Encodes `pcm_frames_per_encode() * channels` samples into `out`
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError>;

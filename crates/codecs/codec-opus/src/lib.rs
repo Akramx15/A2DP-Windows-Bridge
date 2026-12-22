@@ -45,7 +45,10 @@
 
 use opus_sys::{OpusEnc, ffi};
 
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, Quality};
+mod packet;
+pub use packet::OpusPacketRules;
+
+use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
 /// The media payload header in front of the Opus packet
 /// (A2DP_OPUS_MPL_HDR_LEN)
@@ -200,6 +203,10 @@ impl Encoder for OpusEncoder {
 
     fn max_output_bytes(&self) -> usize {
         self.max_packet
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(OpusPacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

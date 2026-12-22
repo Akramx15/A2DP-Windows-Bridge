@@ -1117,6 +1117,9 @@ mod tests {
         fn max_output_bytes(&self) -> usize {
             16
         }
+        fn packet_rules(&self) -> Box<dyn codec::PacketRules> {
+            Box::new(codec::sbc::SbcPacketRules)
+        }
         fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
             if let Pcm::I16(s) = pcm
                 && s.iter().any(|&v| v != 0)
@@ -1480,6 +1483,9 @@ mod tests {
         }
         fn max_output_bytes(&self) -> usize {
             16
+        }
+        fn packet_rules(&self) -> Box<dyn codec::PacketRules> {
+            Box::new(codec::sbc::SbcPacketRules)
         }
         fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
             let mut kept = self.1.lock().unwrap();

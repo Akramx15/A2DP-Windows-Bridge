@@ -19,8 +19,11 @@
 
 use ldac_sys::{LdacAbr, LdacBt, SampleFormat, ffi};
 
+mod packet;
+pub use packet::LdacPacketRules;
+
 use codec_api::abr::StallMemory;
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, Quality};
+use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
 /// RTP header in front of the media payload (EncoderConfig::mtu excludes
 /// it; libldac wants the whole transport MTU)
@@ -265,6 +268,10 @@ impl Encoder for LdacEncoder {
     /// packets themselves stay within 661 bytes (2-DH5 sizing).
     fn max_output_bytes(&self) -> usize {
         ffi::LDACBT_ENC_STREAM_BUF_SZ
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(LdacPacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

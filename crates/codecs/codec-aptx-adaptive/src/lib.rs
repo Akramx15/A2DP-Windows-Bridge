@@ -53,8 +53,13 @@ use std::time::{Duration, Instant};
 
 use aptx_adaptive::{Config, DecoderLevel, Profile, Stream, packet_budget};
 
+mod packet;
+pub use packet::AptxAdaptivePacketRules;
+
 use codec_api::abr::StallMemory;
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat, Quality};
+use codec_api::{
+    CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat, Quality,
+};
 
 /// The RTP header the encoder writes in front of each codec packet
 pub const RTP_HEADER_LEN: usize = 12;
@@ -316,6 +321,10 @@ impl Encoder for AptxAdaptiveEncoder {
 
     fn max_output_bytes(&self) -> usize {
         RTP_HEADER_LEN + aptx_adaptive::MAX_PACKET
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(AptxAdaptivePacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {

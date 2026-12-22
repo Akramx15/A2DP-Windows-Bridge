@@ -17,7 +17,10 @@
 
 use fdkaac_sys::{Encoder as FdkEncoder, ffi};
 
-use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, Quality};
+mod packet;
+pub use packet::AacPacketRules;
+
+use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
 const CODEC: CodecKind = CodecKind::Aac;
 
@@ -195,6 +198,10 @@ impl Encoder for AacEncoder {
 
     fn max_output_bytes(&self) -> usize {
         self.max_out
+    }
+
+    fn packet_rules(&self) -> Box<dyn PacketRules> {
+        Box::new(AacPacketRules)
     }
 
     fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
