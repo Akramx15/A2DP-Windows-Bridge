@@ -6,12 +6,14 @@
 //!   local endpoints to register, the device's, the SET_CONFIGURATION,
 //!   [`CapsObserver`], told of the capability discovery, and the stream's
 //!   role [`A2dpSource`]
+//! - [`adapter`]: the running stack and its adapter, role [`Adapter`]
 //! - [`asha`]: hearing aids, role [`Asha`]
 //! - [`avrcp`]: the headphones' volume and buttons, role [`Avrcp`]
 //! - [`broadcast`]: the broadcast source, role [`Auracast`]
 //! - [`central`]: LE Audio devices found, connected and paired, role
 //!   [`LeCentral`]
 //! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
+//! - [`events`]: what happens without a call ([`HostEvent`])
 //! - [`hid`]: keyboards and mice, role [`Hid`]
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
@@ -41,11 +43,13 @@
 #![forbid(unsafe_code)]
 
 pub mod a2dp;
+pub mod adapter;
 pub mod asha;
 pub mod avrcp;
 pub mod broadcast;
 pub mod central;
 pub mod discovery;
+pub mod events;
 pub mod hid;
 pub mod host;
 pub mod l2cap;
@@ -64,6 +68,7 @@ pub use a2dp::{
     A2dpSetup, A2dpSource, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, NoObserver, RawSep,
     ReconnectError, Reconnected, RemoteSeps, SepHint, SetConfiguration,
 };
+pub use adapter::{Adapter, Canceller, FirmwareFailure, InitFailure};
 pub use asha::{Asha, AshaLink};
 pub use avrcp::{Avrcp, VolumeWatch};
 pub use broadcast::{Auracast, LeReconfigureError};
@@ -73,6 +78,7 @@ pub use central::{
     LE_SECURING_CUT, LeCentral, LeLinkParams,
 };
 pub use discovery::{DiscoveredDevice, Discovery, NearbyLe};
+pub use events::{Button, HostEvent, MediaKey};
 pub use hid::{Hid, HidEvent, Passkey};
 pub use host::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, VendorHost};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};

@@ -6,9 +6,9 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    A2dpSource, Asha, AshaLink, Auracast, Avrcp, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
-    LeUnicast, Links, NearbyLe, OutputLink, OutputStream, Outputs, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared,
-    SinkTool, Voice,
+    A2dpSource, Adapter, Asha, AshaLink, Auracast, Avrcp, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap,
+    LeCentral, LeUnicast, Links, NearbyLe, OutputLink, OutputStream, Outputs, Pairing, Rfcomm, Sdp, SinkSetup,
+    SinkShared, SinkTool, Voice,
 };
 
 use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
@@ -16,11 +16,12 @@ use le_audio::plan::StreamPlan;
 use le_audio::sdu_queue::SduSet;
 
 use crate::{
-    BtHost, ConfigureError, ConnectFailure, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept,
-    L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService,
-    LeKeys, LeLinkParams, LeReconfigureError, LeScanResult, LeStreamRequest, LeStreamStarted, LeStreamStats, MediaSink,
-    PairingBackup, ReconnectError, Reconnected, RemoteSeps, RfcommError, RfcommOpened, RfcommReply, RfcommSink,
-    SdpRecord, ServicesError, SetConfiguration, VoiceRx, VoiceTx, VolumeWatch,
+    BtHost, Canceller, ConfigureError, ConnectFailure, CtkdOutcome, HearingAidAdvert, HostError, HostEvent,
+    ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeBondAdded, LeDeviceId,
+    LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeReconfigureError, LeScanResult, LeStreamRequest,
+    LeStreamStarted, LeStreamStats, LinkStats, MediaSink, PairingBackup, ReconnectError, Reconnected, RemoteSeps,
+    RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, SetConfiguration, VoiceRx, VoiceTx,
+    VolumeWatch,
 };
 
 impl Rfcomm for BtHost {
@@ -693,5 +694,55 @@ impl Links for BtHost {
 
     fn set_afh_policy(&self, policy: &str) {
         BtHost::set_afh_policy(self, policy)
+    }
+}
+
+impl Adapter for BtHost {
+    fn stats(&self) -> &Arc<LinkStats> {
+        BtHost::stats(self)
+    }
+
+    fn take_events(&self) -> Option<mpsc::Receiver<HostEvent>> {
+        BtHost::take_events(self)
+    }
+
+    fn canceller(&self) -> Canceller {
+        BtHost::canceller(self)
+    }
+
+    fn cancel_pending_waits(&self) {
+        BtHost::cancel_pending_waits(self)
+    }
+
+    fn stalled(&self) -> bool {
+        BtHost::stalled(self)
+    }
+
+    fn controller_responds(&self, timeout: Duration) -> bool {
+        BtHost::controller_responds(self, timeout)
+    }
+
+    fn realtek_rom_firmware(&self) -> bool {
+        BtHost::realtek_rom_firmware(self)
+    }
+
+    fn hci_version(&self) -> Option<u8> {
+        BtHost::hci_version(self)
+    }
+
+    fn controller_company(&self) -> Option<u16> {
+        BtHost::controller_company(self)
+    }
+
+    fn le_audio_capable(&self) -> bool {
+        BtHost::le_audio_capable(self)
+    }
+
+    fn shutdown(&self) {
+        BtHost::shutdown(self)
+    }
+
+    fn shutdown_lost(&self) {
+        BtHost::shutdown_lost(self)
     }
 }

@@ -53,8 +53,10 @@ use std::time::{Duration, Instant};
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
+pub use bt_api::adapter::{Canceller, FirmwareFailure, InitFailure};
 pub use bt_api::avrcp::VolumeWatch;
 pub use bt_api::discovery::DiscoveredDevice;
+pub use bt_api::events::{Button, HostEvent, MediaKey};
 pub use bt_api::pairing::PairingBackup;
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
@@ -384,45 +386,6 @@ impl HostConfig {
     }
 }
 
-/// How starting the stack failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InitFailure {
-    /// The controller sent no HCI event at all after power on (e.g. it hangs
-    /// on HCI Reset)
-    NoAnswer,
-    /// The transport could not be opened, or a firmware loader gave up
-    Failed,
-    /// The controller answered but did not finish init in time
-    Timeout,
-    /// Another BtHost runs in this process
-    Busy,
-    /// A firmware loader left the controller in a state only a power cycle
-    /// ends: the adapter must be unplugged and plugged back in
-    NeedsReplug,
-    /// A firmware loader did not find its files, or found only unusable
-    /// ones ([`firmware_failure`]), e.g. an Intel
-    /// controller in its bootloader after a cold boot
-    FirmwareMissing,
-    /// A firmware download started and stopped part way
-    /// ([`firmware_failure`] tells the step)
-    FirmwareFailed,
-}
-
-/// Why a firmware loader stopped the adapter's start
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FirmwareFailure {
-    /// These files were not found. `folder`: they go in the firmware folder
-    /// (Intel's, from linux-firmware); else the vendor's Windows driver has
-    /// them, and `driver_installed` tells whether a vendor's Bluetooth
-    /// package for the adapter's USB ID is installed
-    /// (driver_facts::vendor_driver_installed; None: not known)
-    Missing { vendor: String, files: Vec<String>, folder: bool, driver_installed: Option<bool> },
-    /// The only file found in the firmware folder is not usable firmware
-    Invalid { vendor: String, file: String },
-    /// The download began and stopped at this step ("download")
-    Download { vendor: String, step: String },
-}
-
 static FIRMWARE_FAILURE: std::sync::Mutex<Option<FirmwareFailure>> = std::sync::Mutex::new(None);
 
 /// Why the last loader failed, after [`InitFailure::FirmwareMissing`] or
@@ -433,63 +396,6 @@ pub fn firmware_failure() -> Option<FirmwareFailure> {
 
 pub(crate) fn set_firmware_failure(f: Option<FirmwareFailure>) {
     *FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaKey {
-    PlayPause,
-    Stop,
-    Next,
-    Previous,
-}
-
-/// A headphone button as it arrived ([`HostEvent::Button`]), also one with
-/// no Windows media key
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Play,
-    Pause,
-    Stop,
-    Next,
-    Previous,
-    FastForward,
-    Rewind,
-    VolumeUp,
-    VolumeDown,
-    Mute,
-}
-
-/// Things that happen without a call
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostEvent {
-    /// The A2DP connection went down (also see [`BtHost::check_disconnected`])
-    ConnectionLost,
-    /// The headphones reported their volume (0..127)
-    Volume(u8),
-    /// The headphones reported their battery level (percent)
-    Battery(u8),
-    /// The headphones refused the HFP connection that reports the battery
-    /// level, typically because another device (a phone) holds their HFP
-    BatteryRefused,
-    /// A headphone button to pass to Windows as a media key
-    MediaKey(MediaKey),
-    /// A headphone button was pressed or released (AVRCP), or pressed (LE
-    /// Audio's media control, which has no release), whatever the "media
-    /// keys" setting: for the IPC clients
-    Button { button: Button, pressed: bool, le_audio: bool },
-    /// The HCI transport stopped working for good
-    TransportFailed,
-    /// The HFP audio connection ([`BtHost::voice_start`])
-    Voice(VoiceEvent),
-    /// The voice codecs the headphones listed on their HFP service level
-    /// connection ("cvsd", "msbc", "lc3_swb")
-    VoiceCodecs(Vec<&'static str>),
-    /// A keyboard or mouse of the HID host (experimental)
-    Hid(HidEvent),
-    /// The A2DP sink tool's state changed ([`BtHost::sink_state`])
-    Sink,
-    /// A remote device initiated an ACL connection while no stream ran
-    DeviceConnected([u8; 6]),
 }
 
 /// Settings and readings shared with the BTstack thread without locks
@@ -511,16 +417,6 @@ pub(crate) struct Controls {
 impl Controls {
     pub fn afh_policy(&self) -> String {
         self.afh_policy.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
-
-/// Ends the blocking waits of a [`BtHost`] from another thread (a user stop)
-#[derive(Clone)]
-pub struct Canceller(Arc<Shared>);
-
-impl Canceller {
-    pub fn cancel(&self) {
-        self.0.update(|s| s.cancel = true);
     }
 }
 
@@ -1155,7 +1051,8 @@ impl BtHost {
     }
 
     pub fn canceller(&self) -> Canceller {
-        Canceller(self.shared.clone())
+        let shared = self.shared.clone();
+        Canceller::new(move || shared.update(|s| s.cancel = true))
     }
 
     /// Events that happen without a call (once; None afterwards)
