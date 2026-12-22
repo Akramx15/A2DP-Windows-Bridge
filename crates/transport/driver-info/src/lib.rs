@@ -3,20 +3,31 @@
 //!
 //! - [`inf`]: a driver package's INF, parsed
 //! - [`generated_package`]: the packages a tool (Zadig) made for one device
-//! - [`DriverInfo`]: the driver installed on a device
+//! - [`DriverInfo`]: the driver installed on a device, and which kind it is
+//!   ([`DriverKind`])
+//! - [`binding`]: how BlueCaster takes an adapter over from Windows
+//! - [`usb`]: a present USB device with its IDs, classes and driver
+//! - [`node`]: Device Manager's status of a device, and the functions of a
+//!   composite one
 //!
 //! win-sys reads these from Windows and re-exports them at their old paths
-//! (`win_sys::inf`, `win_sys::generated_package`,
-//! `win_sys::driver::DriverInfo`). bt-chips tells an adapter's chip from
-//! them.
+//! (`win_sys::inf`, `win_sys::driver::DriverInfo`,
+//! `win_sys::usb_adapters::UsbDevice` ...). bt-chips tells an adapter's chip
+//! from them, and the core decides what it does with an adapter.
 //!
 //! Never add here: a call into Windows, or anything that reads the disk or
 //! the registry. The caller hands the text over.
 
 #![forbid(unsafe_code)]
 
+pub mod binding;
 pub mod generated_package;
 pub mod inf;
+mod kind;
+pub mod node;
+pub mod usb;
+
+pub use kind::DriverKind;
 
 /// The driver installed on a device (empty strings where Windows has none)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -73,8 +73,7 @@ EXCEPTIONS = {
     ("vendor-control", "ipc"): "reports battery, EQ and noise control as the protocol's types",
     ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
-    ("win-sys", "driver-proto"): "the own driver's names and messages",
-    ("win-sys", "driver-info"): "fills in what bt-chips reads about a driver",
+    ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",
     ("win-sys", "hid-types"): "the inputs it injects",
     ("session-host", "le-audio"): "the media control model it fills in from Windows' players",
     # --- The operating system outside the crates that own it

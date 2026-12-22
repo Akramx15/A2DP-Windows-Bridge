@@ -8,16 +8,16 @@
 //!
 //! Everything around the switch (elevation, the records, restore, repair,
 //! the port reset, turning Windows' Bluetooth off and the key handover) is
-//! the same for both (win-sys::driver); only what is installed and how a
+//! the same for both (win_sys::driver); only what is installed and how a
 //! bound device is recognised differ, and those live here.
 
 /// The service name of BlueCaster's own driver: a device whose service is
-/// this one is bound to it (driver::DriverKind::OwnDriver)
+/// this one is bound to it (DriverKind::OwnDriver)
 pub const OWN_DRIVER_SERVICE: &str = driver_proto::SERVICE_NAME;
 
 /// The device interface GUID BlueCaster's own driver registers for each
 /// adapter it runs, the way BlueCaster finds and opens those adapters.
-/// Distinct from driver::INTERFACE_GUID (the one written for WinUSB).
+/// Distinct from win_sys::driver::INTERFACE_GUID (the one written for WinUSB).
 pub const OWN_DRIVER_INTERFACE_GUID: &str = driver_proto::INTERFACE_GUID_STR;
 
 /// The folder beside bluecaster-driver.exe that holds the own driver's
@@ -89,14 +89,6 @@ mod tests {
         assert_eq!(BindingMethod::of_record(Some("driver")), BindingMethod::OwnDriver);
         assert_eq!(BindingMethod::of_record(Some("winusb")), BindingMethod::WinUsb);
         assert_eq!(BindingMethod::of_record(Some("?")), BindingMethod::WinUsb);
-    }
-
-    #[test]
-    fn own_driver_guid_is_its_own() {
-        let inner = OWN_DRIVER_INTERFACE_GUID.trim_start_matches('{').trim_end_matches('}');
-        let g = windows::core::GUID::try_from(inner).expect("valid GUID");
-        assert_eq!(crate::usb_adapters::format_guid(&g), OWN_DRIVER_INTERFACE_GUID);
-        assert!(!OWN_DRIVER_INTERFACE_GUID.eq_ignore_ascii_case(crate::driver::INTERFACE_GUID));
     }
 
     #[test]
