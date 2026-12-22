@@ -14,7 +14,7 @@ media-queue.workspace = true
 # broadcast.rs, unicast.rs: what a stream is configured and planned as
 le-audio.workspace = true
 # hid.rs: the kind of a device, where its input goes and the counters
-hid-input.workspace = true
+hid-types.workspace = true
 
 [lints]
 workspace = true

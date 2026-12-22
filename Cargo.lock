@@ -949,7 +949,7 @@ name = "bt-api"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-hci",
- "hid-input",
+ "hid-types",
  "le-audio",
  "media-queue",
 ]
@@ -4149,10 +4149,15 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 name = "hid-input"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "hid-types",
  "thiserror 2.0.21",
  "tracing",
  "win-sys",
 ]
+
+[[package]]
+name = "hid-types"
+version = "3.2.0-beta.1.alpha.1"
 
 [[package]]
 name = "hkdf"
@@ -10035,6 +10040,7 @@ name = "win-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "driver-proto",
+ "hid-types",
  "nusb",
  "thiserror 2.0.21",
  "tokio",
