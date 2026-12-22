@@ -2362,8 +2362,8 @@ fn start_pipeline_from(
             hold,
             // Volume 0, or Windows' mute key under the output mute
             mute: Some(Box::new({
-                let zero = host.volume_is_zero();
-                move || zero() || crate::mute_output::key_silenced()
+                let volume = host.volume_watch();
+                move || volume.is_zero() || crate::mute_output::key_silenced()
             })),
             media_eq: Some(crate::media_eq::handle()),
             crossfeed: Some(crate::crossfeed::handle()),

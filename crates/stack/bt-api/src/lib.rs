@@ -7,6 +7,7 @@
 //!   [`CapsObserver`], told of the capability discovery, and the stream's
 //!   role [`A2dpSource`]
 //! - [`asha`]: hearing aids, role [`Asha`]
+//! - [`avrcp`]: the headphones' volume and buttons, role [`Avrcp`]
 //! - [`broadcast`]: the broadcast source, role [`Auracast`]
 //! - [`central`]: LE Audio devices found, connected and paired, role
 //!   [`LeCentral`]
@@ -39,6 +40,7 @@
 
 pub mod a2dp;
 pub mod asha;
+pub mod avrcp;
 pub mod broadcast;
 pub mod central;
 pub mod discovery;
@@ -59,6 +61,7 @@ pub use a2dp::{
     ReconnectError, Reconnected, RemoteSeps, SepHint, SetConfiguration,
 };
 pub use asha::{Asha, AshaLink};
+pub use avrcp::{Avrcp, VolumeWatch};
 pub use broadcast::{Auracast, LeReconfigureError};
 pub use bt_hci::{addr_str, parse_addr};
 pub use central::{

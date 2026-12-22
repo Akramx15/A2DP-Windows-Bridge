@@ -53,6 +53,7 @@ use std::time::{Duration, Instant};
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
+pub use bt_api::avrcp::VolumeWatch;
 pub use bt_api::discovery::DiscoveredDevice;
 pub use bt_api::pairing::PairingBackup;
 use bt_hci::HciBackend;
@@ -493,8 +494,9 @@ pub enum HostEvent {
 
 /// Settings and readings shared with the BTstack thread without locks
 pub(crate) struct Controls {
-    /// Last volume the headphones reported (0..127), -1 unknown
-    pub volume: AtomicI32,
+    /// Last volume the headphones reported (0..127), -1 unknown; what the
+    /// encode thread watches ([`BtHost::volume_watch`])
+    pub volume: Arc<AtomicI32>,
     /// Queued volume request, -1 none
     pub volume_request: AtomicI32,
     /// Volume to set when AVRCP connects, -1 keep the headphones' own
@@ -782,7 +784,7 @@ impl BtHost {
         let shared = Arc::new(Shared::default());
         let outputs_shared = Arc::new(outputs::OutputsShared::default());
         let controls = Arc::new(Controls {
-            volume: AtomicI32::new(-1),
+            volume: Arc::new(AtomicI32::new(-1)),
             volume_request: AtomicI32::new(-1),
             restore_volume: AtomicI32::new(-1),
             media_keys: AtomicBool::new(true),
@@ -3138,12 +3140,11 @@ impl BtHost {
         u8::try_from(self.controls.volume.load(Ordering::Acquire)).ok()
     }
 
-    /// For the encode thread: true while the headphones' volume is 0 (sent
-    /// or reported). Many headphones still play faintly at absolute volume
+    /// For the encode thread: whether the headphones' volume is 0 (sent or
+    /// reported). Many headphones still play faintly at absolute volume
     /// 0, so the audio is silenced there too (issue #86).
-    pub fn volume_is_zero(&self) -> impl Fn() -> bool + Send + 'static {
-        let controls = self.controls.clone();
-        move || controls.volume.load(Ordering::Acquire) == 0
+    pub fn volume_watch(&self) -> VolumeWatch {
+        VolumeWatch::new(self.controls.volume.clone())
     }
 
     /// Sets the headphones' volume; while one request is in flight, newer

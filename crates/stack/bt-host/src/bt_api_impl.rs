@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    A2dpSource, Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
+    A2dpSource, Asha, AshaLink, Auracast, Avrcp, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
     LeUnicast, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
 };
 
@@ -19,7 +19,7 @@ use crate::{
     L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService,
     LeKeys, LeLinkParams, LeReconfigureError, LeScanResult, LeStreamRequest, LeStreamStarted, LeStreamStats, MediaSink,
     PairingBackup, ReconnectError, Reconnected, RemoteSeps, RfcommError, RfcommOpened, RfcommReply, RfcommSink,
-    SdpRecord, ServicesError, SetConfiguration, VoiceRx, VoiceTx,
+    SdpRecord, ServicesError, SetConfiguration, VoiceRx, VoiceTx, VolumeWatch,
 };
 
 impl Rfcomm for BtHost {
@@ -610,5 +610,27 @@ impl A2dpSource for BtHost {
 
     fn return_media_sink(&self, sink: MediaSink) {
         BtHost::return_media_sink(self, sink)
+    }
+}
+
+impl Avrcp for BtHost {
+    fn remote_volume(&self) -> Option<u8> {
+        BtHost::remote_volume(self)
+    }
+
+    fn volume_watch(&self) -> VolumeWatch {
+        BtHost::volume_watch(self)
+    }
+
+    fn request_volume(&self, volume: u8) {
+        BtHost::request_volume(self, volume)
+    }
+
+    fn set_restore_volume(&self, volume: Option<u8>) {
+        BtHost::set_restore_volume(self, volume)
+    }
+
+    fn set_media_keys(&self, enabled: bool) {
+        BtHost::set_media_keys(self, enabled)
     }
 }
