@@ -24,13 +24,13 @@ mod frame;
 mod packing;
 
 pub use a2dp_caps::sbc::{
-    Allocation, ChannelMode, SBC_UNLISTED_MAX_BITPOOL, SbcParams, config_max_bitpool, max_bitpool, xq_bitpool,
-    xq_max_bitpool,
+    Allocation, ChannelMode, SBC_UNLISTED_MAX_BITPOOL, SbcConfig, SbcParams, config_max_bitpool, max_bitpool,
+    xq_bitpool, xq_max_bitpool,
 };
 pub use faststream::{
     FASTSTREAM_BITPOOL, FASTSTREAM_FRAME_BYTES, FASTSTREAM_FRAMES_PER_PACKET, FASTSTREAM_MAX_PAYLOAD, FastStreamEncoder,
 };
-pub use frame::{SbcConfig, SbcFrameEncoder};
+pub use frame::SbcFrameEncoder;
 
 use crate::abr::StallMemory;
 use crate::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat, Quality};

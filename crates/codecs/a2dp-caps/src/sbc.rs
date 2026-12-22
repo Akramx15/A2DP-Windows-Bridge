@@ -4,7 +4,7 @@
 
 use crate::{CodecKind, Quality};
 
-// ChannelMode and Allocation come from the port of Bluedroid's SBC encoder
+// ChannelMode, Allocation and SbcConfig come from the port of Bluedroid's SBC encoder
 // (crate codec, sbc/frame.rs):
 //
 //   Copyright (C) 1999-2012 Broadcom Corporation
@@ -49,6 +49,60 @@ impl ChannelMode {
 pub enum Allocation {
     Loudness = 0,
     Snr = 1,
+}
+
+/// Configuration of an SBC frame encoder (`codec_sbc::SbcFrameEncoder`)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SbcConfig {
+    /// 16000, 32000, 44100 or 48000
+    pub sample_rate: u32,
+    pub channel_mode: ChannelMode,
+    /// 4, 8, 12 or 16
+    pub blocks: u8,
+    /// 4 or 8
+    pub subbands: u8,
+    pub allocation: Allocation,
+    /// Values above what the mode allows (16 * subbands per channel for mono
+    /// and dual channel, 32 * subbands for stereo and joint stereo, at most
+    /// 255) are lowered to it, as Bluedroid does
+    pub bitpool: u8,
+}
+
+impl SbcConfig {
+    pub fn channels(&self) -> usize {
+        self.channel_mode.channels()
+    }
+
+    /// PCM frames (samples per channel) of one SBC frame
+    pub fn pcm_frames_per_frame(&self) -> usize {
+        self.blocks as usize * self.subbands as usize
+    }
+
+    /// The bitpool the encoder uses (SBC_Encoder_Init's limits)
+    pub fn effective_bitpool(&self) -> u8 {
+        let max = if self.channel_mode.shared_bitpool() {
+            if self.subbands == 8 { 255 } else { 128 }
+        } else {
+            16 * self.subbands as u32
+        };
+        (self.bitpool as u32).min(max) as u8
+    }
+
+    /// Frame length in bytes by the formula of the A2DP specification
+    /// (12.9), with the effective bitpool. The encoder's frames have this
+    /// length (bitpool 0 aside, see `SbcFrameEncoder::max_frame_len`).
+    pub fn frame_len(&self) -> usize {
+        let ch = self.channels();
+        let subbands = self.subbands as usize;
+        let blocks = self.blocks as usize;
+        let bitpool = self.effective_bitpool() as usize;
+        let data_bits = match self.channel_mode {
+            ChannelMode::Mono | ChannelMode::DualChannel => blocks * ch * bitpool,
+            ChannelMode::Stereo => blocks * bitpool,
+            ChannelMode::JointStereo => subbands + blocks * bitpool,
+        };
+        4 + (4 * subbands * ch) / 8 + data_bits.div_ceil(8)
+    }
 }
 
 const BLOCKS: u8 = 16;

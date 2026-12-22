@@ -23,6 +23,8 @@ lc3 = ["dep:lc3-sys"]
 [dependencies]
 # CodecKind, caps, dev and the SBC setup types, re-exported at their old paths
 a2dp-caps.workspace = true
+# The Encoder trait and its types, re-exported at their old paths
+codec-api.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 tracing.workspace = true
