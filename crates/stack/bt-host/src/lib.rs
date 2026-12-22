@@ -52,6 +52,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
+pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
 pub use bt_api::discovery::DiscoveredDevice;
 pub use bt_api::pairing::PairingBackup;
 use bt_hci::HciBackend;
@@ -433,28 +434,6 @@ pub(crate) fn set_firmware_failure(f: Option<FirmwareFailure>) {
     *FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
 }
 
-/// How a connection attempt failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectFailure {
-    /// Page timeout: the device did not answer
-    NoAnswer,
-    /// Link up, then no answer on it (L2CAP RTX / connection timeout)
-    LinkLost,
-    /// Link up, then ended by the device itself (turning off, not accepting)
-    Refused,
-    /// Authentication / security refused, e.g. a stale link key
-    AuthFailed,
-    /// The device was connecting to us at that moment: the controller
-    /// refused our own page (ACL Connection Already Exists)
-    Crossed,
-    /// The adapter or BTstack stopped working: only a new stack helps
-    Stalled,
-    /// Cancelled by the user
-    Cancelled,
-    /// Anything else, e.g. no A2DP service
-    Other,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MediaKey {
     PlayPause,
@@ -543,27 +522,6 @@ impl Canceller {
     }
 }
 
-/// Why [`BtHost::configure`] failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigureError {
-    NotConnected,
-    /// BTstack or the device refused the configuration
-    Refused,
-    /// No answer in time, or cancelled
-    NoAnswer,
-}
-
-/// A stream set up again by [`BtHost::reconnect`]
-#[derive(Debug, Clone)]
-pub struct Reconnected {
-    /// The device's capabilities as it lists them now
-    pub remote: RemoteSeps,
-    /// The configuration built from them
-    pub config: SetConfiguration,
-    /// Media payload size of the new stream (RTP header excluded)
-    pub mtu: u16,
-}
-
 /// An authentication that failed because it collided with one the device
 /// started (Command Disallowed, LMP transaction collision), not because the
 /// device refused the link key
@@ -596,14 +554,6 @@ enum DeviceEncryption {
     /// It did not within [`DEVICE_ENCRYPTION_WAIT`], or the link went down
     NotEncrypted,
     Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReconnectError {
-    /// Not connected, configured or started (worth another attempt)
-    Failed,
-    /// The device no longer offers a stream like the one before
-    CodecGone,
 }
 
 /// The stream of the last successful configuration, for [`BtHost::reconnect`]

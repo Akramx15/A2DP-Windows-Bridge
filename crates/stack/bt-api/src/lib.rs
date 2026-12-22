@@ -3,8 +3,9 @@
 //! vendor-control (the headphone makers' control protocols) uses.
 //!
 //! - [`a2dp`]: A2DP stream endpoints as raw codec information: the
-//!   local endpoints to register, the device's, the SET_CONFIGURATION, and
-//!   [`CapsObserver`], told of the capability discovery
+//!   local endpoints to register, the device's, the SET_CONFIGURATION,
+//!   [`CapsObserver`], told of the capability discovery, and the stream's
+//!   role [`A2dpSource`]
 //! - [`asha`]: hearing aids, role [`Asha`]
 //! - [`broadcast`]: the broadcast source, role [`Auracast`]
 //! - [`central`]: LE Audio devices found, connected and paired, role
@@ -53,7 +54,10 @@ pub mod sink;
 pub mod unicast;
 pub mod voice;
 
-pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
+pub use a2dp::{
+    A2dpSetup, A2dpSource, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, NoObserver, RawSep,
+    ReconnectError, Reconnected, RemoteSeps, SepHint, SetConfiguration,
+};
 pub use asha::{Asha, AshaLink};
 pub use broadcast::{Auracast, LeReconfigureError};
 pub use bt_hci::{addr_str, parse_addr};

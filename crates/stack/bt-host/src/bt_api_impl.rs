@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, LeUnicast, NearbyLe,
-    Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
+    A2dpSource, Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
+    LeUnicast, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
 };
 
 use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
@@ -15,10 +15,11 @@ use le_audio::plan::StreamPlan;
 use le_audio::sdu_queue::SduSet;
 
 use crate::{
-    BtHost, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply,
-    L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeReconfigureError,
-    LeScanResult, LeStreamRequest, LeStreamStarted, LeStreamStats, PairingBackup, RfcommError, RfcommOpened,
-    RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
+    BtHost, ConfigureError, ConnectFailure, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept,
+    L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService,
+    LeKeys, LeLinkParams, LeReconfigureError, LeScanResult, LeStreamRequest, LeStreamStarted, LeStreamStats, MediaSink,
+    PairingBackup, ReconnectError, Reconnected, RemoteSeps, RfcommError, RfcommOpened, RfcommReply, RfcommSink,
+    SdpRecord, ServicesError, SetConfiguration, VoiceRx, VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -522,5 +523,92 @@ impl LeUnicast for BtHost {
 
     fn le_set_low_latency(&self, on: bool) {
         BtHost::le_set_low_latency(self, on)
+    }
+}
+
+impl A2dpSource for BtHost {
+    fn connect(&self, addr: [u8; 6]) -> Result<RemoteSeps, ConnectFailure> {
+        BtHost::connect(self, addr)
+    }
+
+    fn connect_retrying(
+        &self,
+        addr: [u8; 6],
+        cancelled: &dyn Fn() -> bool,
+        on_retry: &mut dyn FnMut(u32, u32),
+    ) -> Result<RemoteSeps, ConnectFailure> {
+        BtHost::connect_retrying(self, addr, cancelled, on_retry)
+    }
+
+    fn last_connect_failure(&self) -> Option<ConnectFailure> {
+        BtHost::last_connect_failure(self)
+    }
+
+    fn configure(&self, config: &SetConfiguration) -> Result<u16, ConfigureError> {
+        BtHost::configure(self, config)
+    }
+
+    fn start_stream(&self) -> bool {
+        BtHost::start_stream(self)
+    }
+
+    fn restart_stream(&self) -> bool {
+        BtHost::restart_stream(self)
+    }
+
+    fn suspend_idle_stream(&self) -> bool {
+        BtHost::suspend_idle_stream(self)
+    }
+
+    fn stop_stream(&self) {
+        BtHost::stop_stream(self)
+    }
+
+    fn disconnect(&self) {
+        BtHost::disconnect(self)
+    }
+
+    fn is_connected(&self) -> bool {
+        BtHost::is_connected(self)
+    }
+
+    fn is_streaming(&self) -> bool {
+        BtHost::is_streaming(self)
+    }
+
+    fn check_disconnected(&self) -> bool {
+        BtHost::check_disconnected(self)
+    }
+
+    fn remote_caps(&self) -> RemoteSeps {
+        BtHost::remote_caps(self)
+    }
+
+    fn reconnect(
+        &self,
+        rebuild: &dyn Fn(&RemoteSeps) -> Option<SetConfiguration>,
+    ) -> Result<Reconnected, ReconnectError> {
+        BtHost::reconnect(self, rebuild)
+    }
+
+    fn configure_and_start(
+        &self,
+        remote: RemoteSeps,
+        before: &SetConfiguration,
+        rebuild: &dyn Fn(&RemoteSeps) -> Option<SetConfiguration>,
+    ) -> Result<Reconnected, ReconnectError> {
+        BtHost::configure_and_start(self, remote, before, rebuild)
+    }
+
+    fn set_media_payload_limit(&self, limit: u16) {
+        BtHost::set_media_payload_limit(self, limit)
+    }
+
+    fn take_media_sink(&self) -> Option<MediaSink> {
+        BtHost::take_media_sink(self)
+    }
+
+    fn return_media_sink(&self, sink: MediaSink) {
+        BtHost::return_media_sink(self, sink)
     }
 }
