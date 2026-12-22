@@ -472,22 +472,3 @@ unsafe extern "C" {
     // ---- BTstack: run loop ----
     pub fn btstack_run_loop_get_time_ms() -> u32;
 }
-
-#[cfg(feature = "sbc-reference")]
-unsafe extern "C" {
-    pub fn bluecaster_sbc_ref_new(
-        sample_rate: u16,
-        channel_mode: c_int,
-        blocks: c_int,
-        subbands: c_int,
-        allocation: c_int,
-        bitpool: c_int,
-    ) -> *mut core::ffi::c_void;
-    pub fn bluecaster_sbc_ref_encode(
-        state: *mut core::ffi::c_void,
-        pcm: *const i16,
-        out: *mut u8,
-        out_cap: c_int,
-    ) -> c_int;
-    pub fn bluecaster_sbc_ref_free(state: *mut core::ffi::c_void);
-}

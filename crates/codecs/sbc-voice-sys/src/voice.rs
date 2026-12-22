@@ -4,7 +4,7 @@
 //! and BTstack's CVSD packet loss concealment.
 //!
 //! These are plain codecs: they do not touch the BTstack run loop or HCI, so
-//! they work on any thread without a [`crate::Stack`]. Each value is `Send`
+//! they work on any thread without a running stack. Each value is `Send`
 //! (its state is its own heap block) but not `Sync`.
 
 use std::ffi::{c_int, c_void};

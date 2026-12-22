@@ -6,11 +6,11 @@ version = 4
 name = "a2dp-sink"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "btstack-sys",
  "codec",
  "fdkaac-sys",
  "openaptx-sys",
  "opus-sys",
+ "sbc-voice-sys",
  "ssc-sys",
  "tracing",
 ]
@@ -917,6 +917,7 @@ dependencies = [
  "bt-hci",
  "cc",
  "extern-version",
+ "sbc-voice-sys",
  "tracing",
 ]
 
@@ -1253,7 +1254,6 @@ name = "codec"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "aptx-adaptive",
- "btstack-sys",
  "fdkaac-sys",
  "lc3-sys",
  "ldac-sys",
@@ -1261,6 +1261,7 @@ dependencies = [
  "openaptx-sys",
  "opus-sys",
  "proptest",
+ "sbc-voice-sys",
  "serde",
  "ssc-sys",
  "thiserror 2.0.21",
@@ -7556,6 +7557,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "sbc-voice-sys"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "cc",
+ "extern-version",
+]
+
+[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9297,10 +9306,10 @@ name = "voice-link"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-capture",
- "btstack-sys",
  "dsp",
  "lc3-sys",
  "rtrb",
+ "sbc-voice-sys",
  "thiserror 2.0.21",
  "tracing",
  "wasapi",

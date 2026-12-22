@@ -244,10 +244,11 @@ the NOTICE, or from the patent owners) is the user's responsibility.
   LE device database; for the experimental LE Audio support), the Windows run
   loop and TLV store (`platform/windows/btstack_tlv_windows.c`), the Realtek
   and Broadcom chipset drivers, and `3rd-party/rijndael` (§6),
-  `3rd-party/tinydir` (§7) and `3rd-party/micro-ecc` (§18); for the headset
-  microphone also the voice codec glue of `src/classic/` (`btstack_sbc_bluedroid.c`,
-  `btstack_sbc_plc.c`, `btstack_cvsd_plc.c`) and the Bluedroid SBC encoder and
-  decoder in `3rd-party/bluedroid` (§5).
+  `3rd-party/tinydir` (§7) and `3rd-party/micro-ecc` (§18). For the headset
+  microphone, `crates/codecs/sbc-voice-sys/build.rs` builds the voice codec glue of
+  `src/classic/` (`btstack_sbc_bluedroid.c`, `btstack_sbc_plc.c`,
+  `btstack_cvsd_plc.c`) and the Bluedroid SBC encoder and decoder in
+  `3rd-party/bluedroid` (§5), also unmodified.
   `btstack_config.h` and the C glue `csrc/shim.c` in that crate are BlueCaster's own.
   BTstack's HCI transport is BlueCaster's own Rust crate `hci-transport` (USB through
   `nusb`); BTstack's `hci_transport_h2_winusb.c` is not used
@@ -305,10 +306,10 @@ the BTstack license does not apply to it. The original C encoder
 (`3rd-party/bluedroid/encoder/srce/`) and the Bluedroid SBC **decoder**
 (`3rd-party/bluedroid/decoder/srce/`; Apache-2.0; Copyright (C) 2014 The
 Android Open Source Project and Copyright 2002-2007 Open Interface North
-America, Inc.) are compiled unmodified into `btstack-sys` as the mSBC voice
+America, Inc.) are compiled unmodified into `sbc-voice-sys` as the mSBC voice
 codec of the headset microphone (with BTstack's glue `btstack_sbc_bluedroid.c`
 and its packet loss concealment, §4), so they are in `bluecaster-core.exe`.
-The test that compares the Rust port bit for bit (`btstack-sys` feature
+The test that compares the Rust port bit for bit (`sbc-voice-sys` feature
 `sbc-reference`) uses the same C encoder. `bluecaster_decode` (§14) also uses the
 decoder. No NOTICE file is present in `3rd-party/bluedroid/`.
 

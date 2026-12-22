@@ -34,7 +34,7 @@ ssc-sys = { path = "../ssc-sys", optional = true }
 lc3-sys = { path = "../lc3-sys", optional = true }
 
 [dev-dependencies]
-btstack-sys = { workspace = true, features = ["sbc-reference"] }
+sbc-voice-sys = { workspace = true, features = ["sbc-reference"] }
 proptest = "1"
 # The decoder that comes with the SSC encoder, for tests/ssc.rs
 ssc-sys = { path = "../ssc-sys", features = ["decoder"] }

@@ -10,6 +10,7 @@ members = [
     "crates/codecs/opus-sys",
     "crates/codecs/ssc-sys",
     "crates/codecs/lc3-sys",
+    "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
     "crates/transport/bt-hci",
     "crates/platform/win-sys",
@@ -75,6 +76,7 @@ audio-capture = { path = "crates/audio/audio-capture" }
 ipc = { path = "crates/platform/ipc" }
 le-audio = { path = "crates/profiles/le-audio" }
 lc3-sys = { path = "crates/codecs/lc3-sys" }
+sbc-voice-sys = { path = "crates/codecs/sbc-voice-sys" }
 aptx-adaptive = { path = "crates/codecs/aptx-adaptive" }
 voice-link = { path = "crates/profiles/voice-link" }
 dsp = { path = "crates/processing/dsp" }

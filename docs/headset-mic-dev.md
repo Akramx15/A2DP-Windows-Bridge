@@ -420,7 +420,7 @@ pub struct VoiceDecoder { .. } // new(codec), decode(payload, status, &mut PcmPr
 
 ### Codecs
 
-The codec primitives come from `btstack-sys` (`btstack_sys::voice`, C glue in
+The codec primitives come from `sbc-voice-sys` (`sbc_voice_sys::voice`, C glue in
 `csrc/voice_codecs.c`), except LC3-SWB.
 
 | Codec | Primitives | Encoder output |

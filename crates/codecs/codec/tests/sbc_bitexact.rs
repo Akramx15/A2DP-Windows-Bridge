@@ -1,13 +1,13 @@
 //! Bit-exactness of the Rust SBC encoder (codec::sbc) against Bluedroid's C
-//! encoder (btstack-sys, feature "sbc-reference"): every configuration,
+//! encoder (sbc-voice-sys, feature "sbc-reference"): every configuration,
 //! a spread of bitpools, a few hundred consecutive frames of mixed input.
 //!
 //! Speed comparison (release): cargo test -p codec --release --test
 //! sbc_bitexact -- --ignored --nocapture --test-threads=1
 
-use btstack_sys::sbc_reference;
 use codec::sbc::{Allocation, ChannelMode, SbcConfig, SbcFrameEncoder};
 use proptest::prelude::*;
+use sbc_voice_sys::sbc_reference;
 use std::sync::Mutex;
 
 /// The C encoder keeps joint stereo scratch (s32LRSum / s32LRDiff in

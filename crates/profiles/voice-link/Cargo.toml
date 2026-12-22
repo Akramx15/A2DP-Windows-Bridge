@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 audio-capture.workspace = true
-btstack-sys.workspace = true
+sbc-voice-sys.workspace = true
 dsp.workspace = true
 lc3-sys.workspace = true
 win-sys.workspace = true

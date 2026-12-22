@@ -17,7 +17,7 @@
 //!   and limiter, run where the queue is read (the render thread, the WAV
 //!   writer; [`PcmProducer::set_processing`]), before the tap.
 //!
-//! The codec primitives are in `btstack-sys` (mSBC, CVSD PLC) and `lc3-sys`;
+//! The codec primitives are in `sbc-voice-sys` (mSBC, CVSD PLC) and `lc3-sys`;
 //! this crate itself has no `unsafe`.
 
 #![forbid(unsafe_code)]

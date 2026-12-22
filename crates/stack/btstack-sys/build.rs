@@ -62,53 +62,6 @@ const CLASSIC: &[&str] = &[
 /// ([`patched_sm`], [`patched_le_device_db`], [`patched_att_server`])
 const BLE_EXCLUDE: &[&str] = &["le_device_db_memory.c", "sm.c", "le_device_db_tlv.c", "att_server.c"];
 
-/// Bluedroid SBC encoder (Apache-2.0): mSBC for the headset microphone
-/// ([`add_voice_codecs`]), and the reference of feature "sbc-reference"
-const SBC_ENCODER: &[&str] = &[
-    "sbc_analysis.c",
-    "sbc_dct.c",
-    "sbc_dct_coeffs.c",
-    "sbc_enc_bit_alloc_mono.c",
-    "sbc_enc_bit_alloc_ste.c",
-    "sbc_enc_coeffs.c",
-    "sbc_encoder.c",
-    "sbc_packing.c",
-];
-
-/// Headset microphone voice codecs (csrc/voice_codecs.c, src/voice.rs):
-/// BTstack's Bluedroid SBC glue (instance API, mSBC with H2 sync), the SBC
-/// and CVSD packet loss concealment from src/classic, and the Bluedroid SBC
-/// decoder (Apache-2.0) from 3rd-party/bluedroid/decoder/srce
-const VOICE_CLASSIC: &[&str] = &["btstack_sbc_bluedroid.c", "btstack_sbc_plc.c", "btstack_cvsd_plc.c"];
-const SBC_DECODER: &[&str] = &[
-    "alloc.c",
-    "bitalloc.c",
-    "bitalloc-sbc.c",
-    "bitstream-decode.c",
-    "decoder-oina.c",
-    "decoder-private.c",
-    "decoder-sbc.c",
-    "dequant.c",
-    "framing.c",
-    "framing-sbc.c",
-    "oi_codec_version.c",
-    "synthesis-sbc.c",
-    "synthesis-dct8.c",
-    "synthesis-8-generated.c",
-];
-
-/// The voice codec sources and their include paths (the encoder always;
-/// feature "sbc-reference" adds only csrc/sbc_reference.c on top)
-fn add_voice_codecs(build: &mut cc::Build, btstack: &Path, csrc: &Path) {
-    let enc = btstack.join("3rd-party/bluedroid/encoder");
-    let dec = btstack.join("3rd-party/bluedroid/decoder");
-    build.include(enc.join("include")).include(dec.join("include"));
-    build.files(SBC_ENCODER.iter().map(|f| enc.join("srce").join(f)));
-    build.files(SBC_DECODER.iter().map(|f| dec.join("srce").join(f)));
-    build.files(VOICE_CLASSIC.iter().map(|f| btstack.join("src/classic").join(f)));
-    build.file(csrc.join("voice_codecs.c"));
-}
-
 fn main() {
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let btstack =
@@ -198,13 +151,8 @@ fn main() {
     build.file(btstack.join("3rd-party/rijndael/rijndael.c"));
     build.file(csrc.join("shim.c"));
 
-    if env::var_os("CARGO_FEATURE_SBC_REFERENCE").is_some() {
-        // The encoder sources come with the voice codecs below
-        build.file(csrc.join("sbc_reference.c"));
-        build.define("BLUECASTER_SBC_REFERENCE", None);
-    }
-
-    add_voice_codecs(&mut build, &btstack, &csrc);
+    // The codecs BTstack ships (SBC, mSBC, CVSD concealment) are built by
+    // crate sbc-voice-sys; nothing here uses them
 
     build.compile("btstack");
 

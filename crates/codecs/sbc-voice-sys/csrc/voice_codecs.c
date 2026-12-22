@@ -2,7 +2,8 @@
  * voice_codecs.c - HFP voice codec primitives for the headset microphone:
  * BTstack's Bluedroid mSBC encoder and decoder (the decoder with BTstack's
  * SBC packet loss concealment) and BTstack's CVSD packet loss concealment,
- * behind opaque heap instances for the safe layer in src/voice.rs.
+ * behind opaque heap instances for the safe layer in src/voice.rs, and the
+ * Bluedroid SBC decoder for plain A2DP frames (src/sbc_decoder.rs).
  *
  * None of these touch BTstack's run loop or HCI: they are plain codecs and
  * may run on any thread, one thread per instance at a time. (The Bluedroid
@@ -19,6 +20,50 @@
 #include "classic/btstack_sbc.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "classic/btstack_cvsd_plc.h"
+#include "hci_dump.h"
+
+/* ---- Without BTstack ----
+ *
+ * BTstack's codec sources call three functions of BTstack's core: its
+ * logging (hci_dump_log, ENABLE_LOG_ERROR / ENABLE_LOG_INFO), its failed
+ * check (btstack_assert_failed, ENABLE_BTSTACK_ASSERT; crate btstack-sys
+ * turns it into a crash report) and btstack_min. In a program that links
+ * crate btstack-sys those are BTstack's own, and the codecs behave exactly
+ * as when they were built inside it. A program without BTstack (the codec
+ * crates' tests, a future stack in Rust) gets the defaults below instead:
+ * no log lines (there is no HCI dump to write them to), abort() on a failed
+ * check, and the same minimum. MSVC's /ALTERNATENAME picks a default only
+ * when no other object or library defines the symbol, so the two never
+ * clash. */
+
+void bluecaster_codec_log_default(int log_level, const char *format, ...) {
+    (void)log_level;
+    (void)format;
+}
+
+void bluecaster_codec_assert_failed_default(const char *file, uint16_t line_nr) {
+    (void)file;
+    (void)line_nr;
+    abort();
+}
+
+uint32_t bluecaster_codec_min_default(uint32_t a, uint32_t b) {
+    return a < b ? a : b;
+}
+
+/* Undecorated C names: x64 and ARM64 (32-bit x86 would need a leading _) */
+#if defined(_M_IX86)
+#error "the /alternatename directives below are written for x64 and ARM64"
+#endif
+#pragma comment(linker, "/alternatename:hci_dump_log=bluecaster_codec_log_default")
+#pragma comment(linker, "/alternatename:btstack_assert_failed=bluecaster_codec_assert_failed_default")
+#pragma comment(linker, "/alternatename:btstack_min=bluecaster_codec_min_default")
+
+/* Whether this program has BTstack's own functions (1) or the defaults (0),
+ * for the tests of both crates */
+int bluecaster_codec_btstack_linked(void) {
+    return (void *)&hci_dump_log != (void *)&bluecaster_codec_log_default;
+}
 
 /* mSBC: 120 samples at 16 kHz per 57-byte frame */
 #define VOICE_MSBC_SAMPLES 120

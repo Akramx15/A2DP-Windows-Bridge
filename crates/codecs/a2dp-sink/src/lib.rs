@@ -42,7 +42,7 @@ pub struct DecodeStats {
 }
 
 enum Inner {
-    Sbc(btstack_sys::sbc_decoder::SbcDecoder),
+    Sbc(sbc_voice_sys::sbc_decoder::SbcDecoder),
     Aac(fdkaac_sys::Decoder),
     Aptx(openaptx_sys::AptxContext),
     Opus(opus_sys::OpusDec),
@@ -69,7 +69,7 @@ impl Decoder {
     pub fn new(format: &StreamFormat) -> Result<Decoder, String> {
         let inner = match format.kind {
             CodecKind::Sbc | CodecKind::SbcXq | CodecKind::FastStream => {
-                Inner::Sbc(btstack_sys::sbc_decoder::SbcDecoder::new(u32::from(format.channels)))
+                Inner::Sbc(sbc_voice_sys::sbc_decoder::SbcDecoder::new(u32::from(format.channels)))
             }
             CodecKind::Aac => Inner::Aac(
                 fdkaac_sys::Decoder::open(fdkaac_sys::ffi::TT_MP4_LATM_MCP1, 1)
@@ -162,7 +162,7 @@ impl Decoder {
     /// One SBC frame at the start of `data` into `out`; its length
     fn sbc_frame(&mut self, data: &[u8], out: &mut Vec<i16>) -> Option<usize> {
         let Inner::Sbc(dec) = &mut self.inner else { return None };
-        let mut pcm = [0i16; btstack_sys::sbc_decoder::SBC_MAX_FRAME_SAMPLES];
+        let mut pcm = [0i16; sbc_voice_sys::sbc_decoder::SBC_MAX_FRAME_SAMPLES];
         match dec.decode(data, &mut pcm) {
             Ok(f) => {
                 let ch = f.channels.max(1) as usize;
