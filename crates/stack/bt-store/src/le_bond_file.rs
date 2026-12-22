@@ -9,7 +9,7 @@
 //! earlier one, length 0 deletes it. A bond is the tag "BTD" + index with
 //! le_device_db_entry_t as its value (60 bytes; 100 with signed writes,
 //! whose extra fields are not read). On disk it is encrypted for the
-//! Windows user ([`win_sys::dpapi`]); a plain file of those builds is read
+//! Windows user ([`crate::secret_files`]); a plain file of those builds is read
 //! and rewritten encrypted.
 
 use std::path::{Path, PathBuf};
@@ -54,7 +54,7 @@ fn is_bond_tag(tag: u32) -> bool {
 /// The bonds with an LTK in the file `path`; Err when it cannot be read
 /// (NotFound also when it cannot be decrypted)
 pub fn read(path: &Path) -> std::io::Result<Vec<StoredLeBond>> {
-    Ok(parse(&win_sys::dpapi::read_secret(path)?))
+    Ok(parse(&crate::secret_files::read(path)?))
 }
 
 /// The entries of the file's bytes in the order they were stored last (an
@@ -177,7 +177,7 @@ pub fn read_for_adapter(shared: &Path, local: Option<&[u8; 6]>) -> std::io::Resu
 }
 
 fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
-    let data = match win_sys::dpapi::read_secret(path) {
+    let data = match crate::secret_files::read(path) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(e) => return Err(e),
@@ -187,7 +187,7 @@ fn forget_in(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
     kept.retain(|(t, v)| !(is_bond_tag(*t) && entry(v).is_some_and(|b| b.addr == *addr)));
     let dropped = before - kept.len();
     if dropped > 0 {
-        win_sys::dpapi::write_secret(path, &format(&kept))?;
+        crate::secret_files::write(path, &format(&kept))?;
     }
     Ok(dropped)
 }
@@ -202,7 +202,7 @@ pub struct TlvFile {
 impl TlvFile {
     /// Loads `path` (missing, unreadable or not decryptable: empty)
     pub fn open(path: &Path) -> TlvFile {
-        let entries = match win_sys::dpapi::read_secret(path) {
+        let entries = match crate::secret_files::read(path) {
             Ok(data) => entries(&data),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
@@ -237,7 +237,7 @@ impl TlvFile {
     }
 
     fn save(&self) {
-        if let Err(e) = win_sys::dpapi::write_secret(&self.path, &format(&self.entries)) {
+        if let Err(e) = crate::secret_files::write(&self.path, &format(&self.entries)) {
             tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}");
         }
     }

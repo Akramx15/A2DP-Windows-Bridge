@@ -12,9 +12,11 @@ publish.workspace = true
 bt-api.workspace = true
 # Addresses as printed and parsed
 bt-hci.workspace = true
-# dpapi.rs: the keys encrypted at rest
-win-sys.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# The tests run on the real encryption (secret_files.rs)
+win-sys.workspace = true
 
 [lints]
 workspace = true

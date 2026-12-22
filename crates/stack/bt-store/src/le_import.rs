@@ -9,7 +9,7 @@
 //!
 //! Addresses as `XX:XX:..`, keys and Rand most significant octet first (as
 //! BTstack keeps them). Lives in `pairing\`, which no bundle takes,
-//! encrypted for the Windows user ([`win_sys::dpapi`]).
+//! encrypted for the Windows user ([`crate::secret_files`]).
 
 use std::path::Path;
 
@@ -79,7 +79,7 @@ fn parse_line(line: &str) -> Option<PendingLeBond> {
 }
 
 pub fn load(file: &Path) -> Vec<PendingLeBond> {
-    win_sys::dpapi::read_secret(file)
+    crate::secret_files::read(file)
         .map(|b| String::from_utf8_lossy(&b).lines().filter_map(parse_line).collect())
         .unwrap_or_default()
 }
@@ -91,7 +91,7 @@ pub fn add(file: &Path, bond: PendingLeBond) {
     all.retain(|p| p.classic != bond.classic);
     all.push(bond);
     let text: String = all.iter().map(format_line).collect();
-    if let Err(e) = win_sys::dpapi::write_secret(file, text.as_bytes()) {
+    if let Err(e) = crate::secret_files::write(file, text.as_bytes()) {
         tracing::error!(target: LOG_TARGET, "Windows' LE keys: cannot write the file: {e}");
     }
 }

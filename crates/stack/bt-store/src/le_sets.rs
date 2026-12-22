@@ -7,7 +7,7 @@
 //!
 //! The SIRK resolves the set's private addresses, as an IRK does a
 //! device's: the file is encrypted for the Windows user
-//! ([`win_sys::dpapi`]).
+//! ([`crate::secret_files`]).
 
 use std::path::Path;
 
@@ -77,13 +77,13 @@ fn format_stored(stored: &[Stored]) -> String {
 /// The kept members in the file `path`; Err when it cannot be read or
 /// decrypted
 pub fn read_file(path: &Path) -> std::io::Result<Vec<Stored>> {
-    let bytes = win_sys::dpapi::read_secret(path)?;
+    let bytes = crate::secret_files::read(path)?;
     Ok(String::from_utf8_lossy(&bytes).lines().filter_map(parse_stored_line).collect())
 }
 
 /// Writes the whole file, encrypted
 pub fn write_file(path: &Path, stored: &[Stored]) -> std::io::Result<()> {
-    win_sys::dpapi::write_secret(path, format_stored(stored).as_bytes())
+    crate::secret_files::write(path, format_stored(stored).as_bytes())
 }
 
 /// The identity addresses of the bonded members of each set kept in

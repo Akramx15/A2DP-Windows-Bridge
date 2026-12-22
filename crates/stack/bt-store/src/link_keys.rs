@@ -8,7 +8,7 @@
 //! ```
 //!
 //! Kept in memory and written in full (temp file + rename) on every change,
-//! encrypted for the Windows user ([`win_sys::dpapi`]); a plain-text file
+//! encrypted for the Windows user ([`crate::secret_files`]); a plain-text file
 //! (v1, older v3 builds) is read and rewritten encrypted.
 //!
 //! Each adapter has its own file beside it ([`adapter_file`]:
@@ -139,7 +139,7 @@ impl FileLinkKeyStore {
 
     fn load(file: &Path) -> FileLinkKeyStore {
         let path = file.to_path_buf();
-        let lines: Vec<(LinkKeyEntry, Option<String>)> = win_sys::dpapi::read_secret(&path)
+        let lines: Vec<(LinkKeyEntry, Option<String>)> = crate::secret_files::read(&path)
             .map(|bytes| {
                 String::from_utf8_lossy(&bytes)
                     .lines()
@@ -213,7 +213,7 @@ impl FileLinkKeyStore {
                 None => text.push_str(&line),
             }
         }
-        if let Err(e) = win_sys::dpapi::write_secret(&self.path, text.as_bytes()) {
+        if let Err(e) = crate::secret_files::write(&self.path, text.as_bytes()) {
             tracing::error!(target: LOG_TARGET, "link keys: cannot write the file: {e}");
         }
     }

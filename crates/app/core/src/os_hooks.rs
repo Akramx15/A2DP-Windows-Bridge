@@ -15,6 +15,11 @@ pub fn install() {
     ONCE.call_once(|| {
         let (at, us) = win_sys::perf::steady_moment();
         pipeline::clicks::set_shared_clock(at, us);
+        // The pairing keys encrypted at rest
+        bt_store::secret_files::set(bt_store::secret_files::SecretFiles {
+            read: win_sys::dpapi::read_secret,
+            write: win_sys::dpapi::write_secret,
+        });
     });
 }
 

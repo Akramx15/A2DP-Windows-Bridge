@@ -443,6 +443,7 @@ mod tests {
 
     #[test]
     fn link_keys_are_read_from_the_pairing_folder() {
+        bluecaster_core::os_hooks::install();
         let config = std::env::temp_dir().join(format!("bluecaster-pairing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);
         let addr = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
