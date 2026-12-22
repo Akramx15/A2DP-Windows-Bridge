@@ -180,6 +180,7 @@ pub fn new_profile() -> Profile {
         call_mic_processing: Default::default(),
         call_media_eq: Default::default(),
         crossfeed: ipc::CrossfeedSetting::default(),
+        other: Default::default(),
     }
 }
 

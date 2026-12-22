@@ -607,6 +607,12 @@ fn to_ipc_profile(p: &CoreProfile, legacy: u16) -> Profile {
         call_mic_processing: p.call_mic_processing.clone(),
         call_media_eq: p.call_media_eq.iter().map(|(c, e)| (c.clone(), e.to_ipc())).collect(),
         crossfeed: p.crossfeed,
+        // Later codecs' options (none of the profile's other keys)
+        other: {
+            let mut other = std::collections::BTreeMap::new();
+            profiles::copy_untyped_options(&p.other, &mut other);
+            other
+        },
     }
 }
 
@@ -799,6 +805,9 @@ fn merge_profile(base: Option<&CoreProfile>, p: &Profile) -> CoreProfile {
     c.sbc_subbands = p.sbc_subbands;
     c.sbc_allocation = p.sbc_allocation.clone();
     c.sbc_channel_mode = p.sbc_channel_mode.clone();
+    // Later codecs' options as the UI has them; the stored profile's other
+    // keys stay
+    profiles::copy_untyped_options(&p.other, &mut c.other);
     // The codec in use has its settings in the fields above, by card: aptX
     // Adaptive's own stay while its LL card is chosen, and LL's while it is
     // not (issue #86)

@@ -2019,6 +2019,12 @@ pub struct Profile {
     /// streams takes effect without reconnecting
     #[serde(default)]
     pub crossfeed: CrossfeedSetting,
+    /// The options of codecs added later, by their top-level keys
+    /// (`<prefix>_<name>`, the codec's own; the ten options above keep their
+    /// fields). The core sends a profile's and keeps only those of its
+    /// codecs from profile.save.
+    #[serde(flatten, default)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A device's crossfeed (issue #699): on or off, and the preset (kept while
@@ -6889,5 +6895,15 @@ mod tests {
             format!(r#"{{"kind":"profiles","value":{{"profiles":[{json}],"active_profile":"WH | SBC"}}}}"#)
         );
         assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event);
+        // A later codec's option travels as a top-level key of its own
+        let later = text.replace(
+            r#""crossfeed":{"enabled":false,"preset":"default"}}"#,
+            r#""crossfeed":{"enabled":false,"preset":"default"},"newc_mode":"wide"}"#,
+        );
+        let Event::Profiles { profiles, .. } = serde_json::from_str::<Event>(&later).unwrap() else { panic!() };
+        assert_eq!(profiles[0].other.get("newc_mode"), Some(&serde_json::json!("wide")));
+        let again =
+            serde_json::to_string(&Event::Profiles { profiles, active_profile: Some("WH | SBC".into()) }).unwrap();
+        assert_eq!(again, later);
     }
 }
