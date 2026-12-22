@@ -63,6 +63,10 @@ const CLASSIC: &[&str] = &[
 const BLE_EXCLUDE: &[&str] = &["le_device_db_memory.c", "sm.c", "le_device_db_tlv.c", "att_server.c"];
 
 fn main() {
+    // Type checks for another system: no C (extern-version)
+    if extern_version::check_only() {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let btstack =
         env::var_os("BTSTACK_DIR").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../../extern/btstack"));

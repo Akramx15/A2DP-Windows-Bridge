@@ -12,6 +12,10 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    // Type checks for another system: no C (extern-version)
+    if extern_version::check_only() {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let ldac = dir_from_env("LIBLDAC_DIR", &manifest, "../../../extern/libldac");
     assert!(
