@@ -90,6 +90,11 @@ pub struct State {
     /// with 0x05 when the device's RFCOMM request beats the Encryption
     /// Change to the host)
     pub target_encrypted: bool,
+    /// HCI status of an Encryption Change on that link that failed because
+    /// it collided with the device's own (Different / LMP Error Transaction
+    /// Collision): the link key is fine, and the device may encrypt the
+    /// link itself a moment later (issue #671)
+    pub target_encryption_collision: Option<u8>,
     /// Device of the last ACL link that came up (also one the device
     /// opened itself, e.g. headphones turned back on)
     pub acl_up_from: Option<[u8; 6]>,

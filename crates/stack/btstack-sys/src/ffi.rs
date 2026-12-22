@@ -137,6 +137,7 @@ unsafe extern "C" {
     pub fn bluecaster_cmd_write_link_policy(con_handle: u16, allow_sniff: c_int) -> u8;
     pub fn bluecaster_acl_packets_in_controller(con_handle: u16) -> c_int;
     pub fn bluecaster_acl_role(con_handle: u16) -> c_int;
+    pub fn bluecaster_request_central(con_handle: u16) -> u8;
     pub fn bluecaster_connection_address(con_handle: u16, addr: *mut u8) -> c_int;
     pub fn bluecaster_acl_encryption_key_size(con_handle: u16) -> c_int;
     pub fn bluecaster_acl_link_known(con_handle: u16) -> c_int;

@@ -1350,6 +1350,14 @@ uint8_t bluecaster_cmd_write_link_policy(uint16_t con_handle, int allow_sniff) {
     return hci_send_cmd(&hci_write_link_policy_settings, con_handle, policy);
 }
 
+/* Asks to become the central of a link (Switch Role, sent when the command
+   slot is free); the Role Change event tells how it went */
+uint8_t bluecaster_request_central(uint16_t con_handle) {
+    hci_connection_t *c = hci_connection_for_handle(con_handle);
+    if (c == NULL) return ERROR_CODE_UNKNOWN_CONNECTION_IDENTIFIER;
+    return gap_request_role(c->address, HCI_ROLE_MASTER);
+}
+
 /* What BTstack holds of a link; -1 when it has no such connection */
 int bluecaster_acl_packets_in_controller(uint16_t con_handle) {
     hci_connection_t *c = hci_connection_for_handle(con_handle);
