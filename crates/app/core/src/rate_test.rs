@@ -112,8 +112,9 @@ impl End {
     }
 }
 
-/// The stream's encoder setup, as the session published it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The stream's encoder setup, as the session published it (cloned when a
+/// test starts or its table is drawn, never per packet)
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Setup {
     pub kind: CodecKind,
     /// The session's own, not a step's
@@ -134,12 +135,13 @@ fn stepping(kind: CodecKind, c: &EncoderConfig) -> Option<RateSteps> {
 
 /// SBC frames in one packet at `bitpool` (4 bits count them)
 fn sbc_frames_per_packet(kind: CodecKind, c: &EncoderConfig, bitpool: u8) -> u32 {
+    let params = c.peer.get::<codec::peer::SbcPeer>().params;
     let frame = codec::sbc::SbcConfig {
         sample_rate: c.sample_rate,
-        channel_mode: c.peer.sbc.channel_mode(kind, c.channels),
-        blocks: c.peer.sbc.blocks(),
-        subbands: c.peer.sbc.subbands(),
-        allocation: c.peer.sbc.allocation(),
+        channel_mode: params.channel_mode(kind, c.channels),
+        blocks: params.blocks(),
+        subbands: params.subbands(),
+        allocation: params.allocation(),
         bitpool,
     }
     .frame_len();
@@ -418,7 +420,7 @@ impl Shared {
     /// The session ended: a test on it ends, its rate goes
     pub fn session_ended(&self, session: u64) {
         let mut setup = lock(&self.setup);
-        if setup.is_some_and(|s| s.session == session) {
+        if setup.as_ref().is_some_and(|s| s.session == session) {
             *setup = None;
         }
         *lock(&self.change) = None;
@@ -426,7 +428,7 @@ impl Shared {
     }
 
     pub fn setup(&self) -> Option<Setup> {
-        *lock(&self.setup)
+        lock(&self.setup).clone()
     }
 
     /// The change the test asked for (the session's tick)
@@ -742,7 +744,7 @@ impl Test {
                 Err(e) => tracing::warn!("bit rate test: settings not put back by the session ({e:?})"),
             }
         }
-        let setup = self.setup;
+        let setup = self.setup.clone();
         let mut text = String::new();
         self.update(|s| {
             s.left = 0;
@@ -833,8 +835,8 @@ mod tests {
     #[test]
     fn sbc_steps_are_bitpools_around_the_frame_count_changes() {
         let mut c = config(48000, 895);
-        c.peer.sbc_min_bitpool = 2;
-        c.peer.sbc_max_bitpool = 53;
+        let sbc = c.peer.family_mut::<codec::peer::SbcPeer>();
+        (sbc.min_bitpool, sbc.max_bitpool) = (2, 53);
         let p = plan(CodecKind::Sbc, &c).unwrap();
         assert_eq!(p.unit, RateUnit::Bitpool);
         assert_eq!((p.min, p.max), (2, 53));
@@ -867,13 +869,13 @@ mod tests {
     fn rates_stay_within_what_the_encoder_takes() {
         // AAC: the configuration's maximum caps it
         let mut c = config(48000, 895);
-        c.peer.aac_max_bitrate = 256_000;
+        c.peer.family_mut::<codec::peer::AacPeer>().max_bitrate = 256_000;
         let p = plan(CodecKind::Aac, &c).unwrap();
         assert_eq!(p.max, 256);
         assert_eq!(p.steps, vec![128, 192, 256]);
         // Opus 05: its configured maximum
         let mut c = config(48000, 895);
-        c.peer.opus_max_bitrate = 192_000;
+        c.peer.family_mut::<codec::peer::OpusPeer>().max_bitrate = 192_000;
         let p = plan(CodecKind::Opus05, &c).unwrap();
         assert_eq!(p.max, 192);
         assert!(p.steps.iter().all(|&k| k <= 192));

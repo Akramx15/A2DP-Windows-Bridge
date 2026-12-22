@@ -157,8 +157,28 @@ impl RemoteCaps {
 
     /// `kind`'s settings, or those of a codec on the same offer, are not
     /// held to what the sink lists
-    fn is_unlisted(&self, kind: CodecKind) -> bool {
+    pub fn is_unlisted(&self, kind: CodecKind) -> bool {
         self.unlisted.iter().any(|k| k.shares_endpoint_of() == kind.shares_endpoint_of())
+    }
+
+    /// What the sink lists that one flat encoder setup held for every codec
+    /// (`PeerParams::listed_key`): LHDC V5's bit rate limits, the SBC
+    /// bitpool range and SBC's unlisted settings, as one number to compare.
+    /// With `ignore_sink_max` (developer mode) without the maximums, as the
+    /// encoders get them.
+    pub fn listed_key(&self, ignore_sink_max: bool) -> u64 {
+        let mut limits = self.lhdcv5_bitrate_limits();
+        let mut max = self.sbc_max_bitpool();
+        if ignore_sink_max {
+            limits &= !0x30;
+            if max >= 2 {
+                max = u8::MAX;
+            }
+        }
+        u64::from(limits)
+            | u64::from(self.sbc_min_bitpool()) << 8
+            | u64::from(max) << 16
+            | u64::from(self.sbc_unlisted()) << 24
     }
 
     /// The sink's largest SBC bitpool (0 = not known)

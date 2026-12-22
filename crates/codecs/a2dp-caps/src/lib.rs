@@ -12,6 +12,8 @@
 //! - [`negotiate`]: [`Negotiate`], the negotiation half of a codec's
 //!   descriptor, which each codec family implements.
 //! - [`sbc`]: the SBC setup the negotiation and the encoder share.
+//! - [`options`]: a codec's options, as profiles keep them and a stream
+//!   request carries them ([`CodecOptions`]).
 //! - [`dev`]: the developer-mode overrides (one global for the program).
 //!
 //! The codec families and the encoders' registry (crate codec) build on
@@ -27,9 +29,11 @@
 pub mod caps;
 pub mod dev;
 pub mod negotiate;
+pub mod options;
 pub mod sbc;
 
 pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Retry, Setup, StreamAsk};
+pub use options::{CodecOptions, OptionDef, OptionKind, OptionValue};
 
 use std::fmt;
 

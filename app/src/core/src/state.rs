@@ -607,6 +607,12 @@ fn to_ipc_profile(p: &CoreProfile, legacy: u16) -> Profile {
         call_mic_processing: p.call_mic_processing.clone(),
         call_media_eq: p.call_media_eq.iter().map(|(c, e)| (c.clone(), e.to_ipc())).collect(),
         crossfeed: p.crossfeed,
+        // Later codecs' options (none of the profile's other keys)
+        other: {
+            let mut other = std::collections::BTreeMap::new();
+            profiles::copy_untyped_options(&p.other, &mut other);
+            other
+        },
     }
 }
 
@@ -799,6 +805,9 @@ fn merge_profile(base: Option<&CoreProfile>, p: &Profile) -> CoreProfile {
     c.sbc_subbands = p.sbc_subbands;
     c.sbc_allocation = p.sbc_allocation.clone();
     c.sbc_channel_mode = p.sbc_channel_mode.clone();
+    // Later codecs' options as the UI has them; the stored profile's other
+    // keys stay
+    profiles::copy_untyped_options(&p.other, &mut c.other);
     // The codec in use has its settings in the fields above, by card: aptX
     // Adaptive's own stay while its LL card is chosen, and LL's while it is
     // not (issue #86)
@@ -4855,7 +4864,7 @@ impl CoreState {
         req.source = settings.source_in_force(req.source);
         req.volume_sync = effective_volume_sync(settings.volume_sync, req.volume_sync);
         req.mute_output = settings.mutes_output();
-        req.sbc = settings.sbc_frame(req.sbc);
+        req.set_sbc_frame(settings.sbc_frame(req.sbc_frame()));
         req.max_media_payload = settings.media_payload_limit(req.max_media_payload);
         if auto.is_some() && settings.debug_mode {
             req.codec_values = p.all_codec_values();
@@ -8357,7 +8366,7 @@ impl CoreState {
                         let profile = me.starting_profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         // A profile's developer settings, as its start has them
                         if profile.is_some() {
-                            req.sbc = settings.sbc_frame(req.sbc);
+                            req.set_sbc_frame(settings.sbc_frame(req.sbc_frame()));
                             req.max_media_payload = settings.media_payload_limit(req.max_media_payload);
                         }
                         me.begin_stream(req, profile);
@@ -12459,5 +12468,29 @@ mod tests {
         assert_eq!(find_le_profile(&list, "", "BB:00:00:00:00:01", &sets).as_deref(), Some("Speaker | LE"));
         assert_eq!(find_le_profile(&list, "", "CC:00:00:00:00:01", &sets), None);
         assert_eq!(find_le_profile(&list, "", "DD:00:00:00:00:01", &sets), None);
+    }
+
+    /// A release profiles.json's profiles go to the UI and come back as
+    /// they were: every codec option, the kept settings of other cards and
+    /// the keys of a later version (only the LE Audio microphone rate older
+    /// versions chose goes, as with every save)
+    #[test]
+    fn release_profiles_travel_to_the_ui_and_back_unchanged() {
+        #[derive(serde::Deserialize)]
+        struct File {
+            profiles: Vec<CoreProfile>,
+        }
+        let file: File =
+            serde_json::from_str(include_str!("../../../../crates/app/core/tests/fixtures/profiles.json")).unwrap();
+        for p in &file.profiles {
+            let ipc = to_ipc_profile(p, 1023);
+            let back = merge_profile(Some(p), &ipc);
+            let want =
+                CoreProfile { mic_rate: 0, max_media_payload: Some(p.max_media_payload.unwrap_or(1023)), ..p.clone() };
+            assert_eq!(back, want, "{}", p.name);
+            // Onto nothing stored: the same but the later version's keys
+            let fresh = merge_profile(None, &ipc);
+            assert_eq!(fresh, CoreProfile { other: Default::default(), ..want }, "{}", p.name);
+        }
     }
 }

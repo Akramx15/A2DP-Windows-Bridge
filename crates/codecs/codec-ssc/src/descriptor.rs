@@ -4,7 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
-use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, StreamAsk};
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams};
 
 use crate::a2dp;
 
@@ -13,6 +13,14 @@ use crate::SscEncoder;
 
 #[derive(Debug)]
 pub struct SscCodec;
+
+/// SSC's part of the encoder setup (`codec_api::PeerParams`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SscPeer {
+    /// The configuration has the unlimited-bit-rate flag (the sink lists
+    /// it): up to 192 kbps at 44.1 / 48 kHz instead of 128
+    pub unlimited: bool,
+}
 
 pub static SSC: SscCodec = SscCodec;
 
@@ -68,8 +76,8 @@ impl Codec for SscCodec {
     }
 
     /// The unlimited-bit-rate flag, as the configuration has it
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
-        peer.ssc_unlimited = a2dp::unlimited(offer);
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        peer.set(SscPeer { unlimited: a2dp::unlimited(inputs.offer) });
         Vec::new()
     }
 }

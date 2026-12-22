@@ -427,25 +427,105 @@ pub struct CodecValues {
     pub unlisted_options: bool,
 }
 
+/// The codec options with typed fields of their own in [`Profile`],
+/// [`CodecValues`] and the UI's profile: those from before the options
+/// bridge, kept as they are (their keys, defaults and order in the file)
+const TYPED_OPTIONS: [&str; 10] = [
+    "lhdcv5_low_latency",
+    "aptxad_source_timed",
+    "sbc_bitpool",
+    "sbcxq_bitpool",
+    "sbc_min_bitpool",
+    "sbcxq_min_bitpool",
+    "sbc_blocks",
+    "sbc_subbands",
+    "sbc_allocation",
+    "sbc_channel_mode",
+];
+
+/// The codec options a profile keeps as top-level keys of their own
+/// (`<prefix>_<name>`, in [`Profile::other`] and the UI's profile's
+/// `other`): every codec's ([`codec::options`]) but the typed ones
+pub fn untyped_options() -> impl Iterator<Item = &'static codec::OptionDef> {
+    codec::options().filter(|d| !TYPED_OPTIONS.contains(&d.key))
+}
+
+/// `json` as the value of option `def`; None when it is not of the
+/// option's kind
+pub fn option_from_json(def: &codec::OptionDef, json: &serde_json::Value) -> Option<codec::OptionValue> {
+    use codec::{OptionKind, OptionValue};
+    match def.kind {
+        OptionKind::Bool => json.as_bool().map(OptionValue::Bool),
+        OptionKind::Int => json.as_i64().map(OptionValue::Int),
+        OptionKind::Text => json.as_str().map(|t| OptionValue::Text(t.into())),
+    }
+}
+
+/// An option's value as JSON
+pub fn option_to_json(value: &codec::OptionValue) -> serde_json::Value {
+    match value {
+        codec::OptionValue::Bool(b) => (*b).into(),
+        codec::OptionValue::Int(n) => (*n).into(),
+        codec::OptionValue::Text(t) => t.as_str().into(),
+    }
+}
+
+/// The untyped codec options of `from` into `to` ([`untyped_options`]): set
+/// where `from` has one of the option's kind, else removed (not set is not
+/// written). The other keys of `to` stay.
+pub fn copy_untyped_options(from: &BTreeMap<String, serde_json::Value>, to: &mut BTreeMap<String, serde_json::Value>) {
+    copy_options(untyped_options(), from, to);
+}
+
+/// [`copy_untyped_options`] for the options `defs`
+fn copy_options<'a>(
+    defs: impl Iterator<Item = &'a codec::OptionDef>,
+    from: &BTreeMap<String, serde_json::Value>,
+    to: &mut BTreeMap<String, serde_json::Value>,
+) {
+    for def in defs {
+        match from.get(def.key).and_then(|j| option_from_json(def, j)).filter(|v| !v.is_unset()) {
+            Some(v) => to.insert(def.key.into(), option_to_json(&v)),
+            None => to.remove(def.key),
+        };
+    }
+}
+
+/// The options `defs` that `keys` has (a profile's own keys) into `options`
+fn add_options(
+    defs: impl Iterator<Item = &'static codec::OptionDef>,
+    keys: &BTreeMap<String, serde_json::Value>,
+    options: &mut codec::CodecOptions,
+) {
+    for def in defs {
+        if let Some(v) = keys.get(def.key).and_then(|j| option_from_json(def, j)) {
+            options.set(def.key, v);
+        }
+    }
+}
+
 impl CodecValues {
+    /// The typed codec options, as a stream request carries them
+    pub fn options(&self) -> codec::CodecOptions {
+        let mut o = codec::CodecOptions::new();
+        o.set_bool("lhdcv5_low_latency", self.lhdcv5_low_latency);
+        o.set_bool("aptxad_source_timed", self.aptxad_source_timed);
+        o.set_u8("sbc_bitpool", self.sbc_bitpool);
+        o.set_u8("sbcxq_bitpool", self.sbcxq_bitpool);
+        o.set_u8("sbc_min_bitpool", self.sbc_min_bitpool);
+        o.set_u8("sbcxq_min_bitpool", self.sbcxq_min_bitpool);
+        o.set_u8("sbc_blocks", self.sbc_blocks);
+        o.set_u8("sbc_subbands", self.sbc_subbands);
+        o.set_text("sbc_allocation", &self.sbc_allocation);
+        o.set_text("sbc_channel_mode", &self.sbc_channel_mode);
+        o
+    }
+
     /// Puts these settings into `req` (one codec's, under Auto-select)
     pub fn apply_to(&self, req: &mut StreamRequest) {
         req.quality = Quality::from_key(&self.quality);
         req.abr = self.abr;
-        req.lhdcv5_low_latency = self.lhdcv5_low_latency;
-        req.aptxad_source_timed = self.aptxad_source_timed;
-        req.sbc_bitpool = self.sbc_bitpool;
-        req.sbcxq_bitpool = self.sbcxq_bitpool;
-        req.sbc_min_bitpool = self.sbc_min_bitpool;
-        req.sbcxq_min_bitpool = self.sbcxq_min_bitpool;
-        req.sbc = codec::sbc::SbcParams {
-            blocks: self.sbc_blocks,
-            subbands: self.sbc_subbands,
-            allocation: codec::sbc::Allocation::from_key(&self.sbc_allocation),
-            channel_mode: codec::sbc::ChannelMode::from_key(&self.sbc_channel_mode),
-            min_bitpool: 0,
-            max_bitpool: 0,
-        };
+        req.options = self.options();
         req.sample_rate = (self.sample_rate != 0).then_some(self.sample_rate);
         req.bit_depth = match self.bit_depth {
             16 => Some(16),
@@ -582,9 +662,23 @@ impl Profile {
             sbc_channel_mode: d.sbc_channel_mode,
             unlisted_options: false,
             codec_forced: false,
+            other: self
+                .other
+                .iter()
+                .filter(|(k, _)| !untyped_options().any(|d| d.key == *k))
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
             // The device's own order stays: Auto takes the first card offered
             ..self.clone()
         }
+    }
+
+    /// The codec options of the codec in use, as a stream request carries
+    /// them: the typed ones and those kept as keys of their own
+    pub fn options(&self) -> codec::CodecOptions {
+        let mut o = self.codec_values().options();
+        add_options(untyped_options(), &self.other, &mut o);
+        o
     }
 
     /// The codec order streams use ([`Profile::codec_order`])
@@ -866,23 +960,11 @@ impl Profile {
             auto_order: self.order(),
             quality: Quality::from_key(&self.quality),
             abr: self.abr,
-            lhdcv5_low_latency: self.lhdcv5_low_latency,
             earbuds_low_latency: self.earbuds_low_latency,
-            aptxad_source_timed: self.aptxad_source_timed,
-            sbc_bitpool: self.sbc_bitpool,
-            sbcxq_bitpool: self.sbcxq_bitpool,
-            sbc_min_bitpool: self.sbc_min_bitpool,
-            sbcxq_min_bitpool: self.sbcxq_min_bitpool,
-            // Whoever starts the stream passes it through Settings::sbc_frame,
-            // and max_media_payload through Settings::media_payload_limit
-            sbc: codec::sbc::SbcParams {
-                blocks: self.sbc_blocks,
-                subbands: self.sbc_subbands,
-                allocation: codec::sbc::Allocation::from_key(&self.sbc_allocation),
-                channel_mode: codec::sbc::ChannelMode::from_key(&self.sbc_channel_mode),
-                min_bitpool: 0,
-                max_bitpool: 0,
-            },
+            // Whoever starts the stream passes the SBC frame setup through
+            // Settings::sbc_frame, and max_media_payload through
+            // Settings::media_payload_limit
+            options: self.options(),
             sample_rate: (self.sample_rate != 0).then_some(self.sample_rate),
             bit_depth: match self.bit_depth {
                 16 => Some(16),
@@ -2274,9 +2356,9 @@ mod tests {
             "sbc_blocks":8,"sbc_subbands":4,"sbc_allocation":"snr","sbc_channel_mode":"stereo"}"#;
         let p: Profile = serde_json::from_str(text).unwrap();
         let r = p.to_request(1023).unwrap();
-        assert_eq!(r.sbc_bitpool, 40);
+        assert_eq!(r.options.u8("sbc_bitpool"), 40);
         assert_eq!(
-            r.sbc,
+            r.sbc_frame(),
             SbcParams {
                 blocks: 8,
                 subbands: 4,
@@ -2288,7 +2370,7 @@ mod tests {
         );
         // Each codec its own minimum bitpool, and its bitpool as the
         // configuration's maximum (issue #839)
-        assert_eq!(r.sbc_params(CodecKind::Sbc), SbcParams { min_bitpool: 20, max_bitpool: 40, ..r.sbc });
+        assert_eq!(r.sbc_params(CodecKind::Sbc), SbcParams { min_bitpool: 20, max_bitpool: 40, ..r.sbc_frame() });
         assert_eq!(r.sbc_params(CodecKind::SbcXq).min_bitpool, 30);
         assert_eq!(r.sbc_params(CodecKind::Aac).min_bitpool, 0);
         assert_eq!((p.codec_values().sbc_min_bitpool, p.codec_values().sbcxq_min_bitpool), (20, 30));
@@ -2296,12 +2378,12 @@ mod tests {
         let plain = Profile { device_address: "00:A2:D0:00:00:02".into(), ..Profile::default() };
         let json = serde_json::to_string(&plain).unwrap();
         assert!(!json.contains("sbc_"), "{json}");
-        assert!(plain.to_request(1023).unwrap().sbc.is_default());
+        assert!(plain.to_request(1023).unwrap().sbc_frame().is_default());
         // Unknown values are Auto
         let odd = Profile { sbc_allocation: "max".into(), sbc_channel_mode: "auto".into(), ..plain };
-        assert!(odd.to_request(1023).unwrap().sbc.is_default());
+        assert!(odd.to_request(1023).unwrap().sbc_frame().is_default());
         // Auto-select streams the defaults, the profile keeps its own
-        assert!(p.as_auto().to_request(1023).unwrap().sbc.is_default());
+        assert!(p.as_auto().to_request(1023).unwrap().sbc_frame().is_default());
         assert_eq!(p.sbc_blocks, 8);
     }
 
@@ -2605,5 +2687,91 @@ mod tests {
         );
         let back: Profile = serde_json::from_value(out).unwrap();
         assert_eq!(back, p);
+    }
+}
+
+/// The codec options bridge with options of a codec added later
+#[cfg(test)]
+mod options_bridge {
+    use super::*;
+    use codec::{CodecOptions, OptionDef, OptionKind, OptionValue};
+
+    static LATER: [OptionDef; 2] = [
+        OptionDef { key: "newc_mode", kind: OptionKind::Text },
+        OptionDef { key: "newc_boost", kind: OptionKind::Bool },
+    ];
+
+    /// The typed options go into the stream request as their fields have
+    /// them; a later codec's top-level keys go in as they are, and only
+    /// values of the option's kind
+    #[test]
+    fn a_profiles_options_reach_the_stream_request() {
+        let p: Profile = serde_json::from_str(
+            r#"{"device_address":"00:A2:D0:00:00:02","codec":"sbc","sbc_bitpool":40,"sbcxq_min_bitpool":30,
+                "sbc_allocation":"snr","lhdcv5_low_latency":true,"newc_mode":"wide","newc_boost":"yes"}"#,
+        )
+        .unwrap();
+        let r = p.to_request(1023).unwrap();
+        assert_eq!(r.options, p.options());
+        assert_eq!((r.options.u8("sbc_bitpool"), r.bitpools().sbcxq_min), (40, 30));
+        assert!(r.options.bool("lhdcv5_low_latency") && !r.options.bool("aptxad_source_timed"));
+        assert_eq!(r.sbc_frame().allocation, Some(codec::sbc::Allocation::Snr));
+        // No codec declares the later keys here: they stay the profile's
+        assert_eq!(r.options.get("newc_mode"), None);
+        let mut o = CodecOptions::new();
+        add_options(LATER.iter(), &p.other, &mut o);
+        assert_eq!(o.text("newc_mode"), "wide");
+        assert_eq!(o.get("newc_boost"), None);
+        // The typed options only from the typed fields, as before
+        assert_eq!(p.codec_values().options().iter().count(), 4);
+        assert!(TYPED_OPTIONS.iter().all(|k| codec::options().any(|d| d.key == *k)));
+        assert_eq!(untyped_options().count(), 0);
+    }
+
+    /// The UI's keys onto the stored profile: a later codec's options are
+    /// set or removed, every other key stays
+    #[test]
+    fn later_options_copy_between_profiles_and_keep_other_keys() {
+        let from: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(r#"{"newc_mode":"wide","newc_boost":false,"a_later_key":1}"#).unwrap();
+        let mut to: BTreeMap<String, serde_json::Value> =
+            serde_json::from_str(r#"{"newc_boost":true,"kept":[1]}"#).unwrap();
+        copy_options(LATER.iter(), &from, &mut to);
+        assert_eq!(serde_json::to_string(&to).unwrap(), r#"{"kept":[1],"newc_mode":"wide"}"#);
+        assert_eq!(option_to_json(&OptionValue::Int(40)), serde_json::json!(40));
+        assert_eq!(option_from_json(&LATER[0], &serde_json::json!(3)), None);
+    }
+}
+
+/// profiles.json as this version writes it (tests/fixtures/profiles.json,
+/// written by the release format: every codec option, kept settings of
+/// other cards, a key of a later version, an LE Audio entry)
+#[cfg(test)]
+mod release_file {
+    use super::*;
+
+    const RELEASE: &str = include_str!("../tests/fixtures/profiles.json");
+
+    /// A file of the release format loads and saves back byte for byte
+    #[test]
+    fn a_release_profiles_file_saves_back_byte_identically() {
+        let dir = std::env::temp_dir().join(format!("bc-profiles-release-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(path(&dir), RELEASE).unwrap();
+        let list = load(&dir);
+        assert_eq!(list.len(), 3);
+        save(&dir, &list).unwrap();
+        let saved = std::fs::read_to_string(path(&dir)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved, RELEASE);
+        // What the codec options load as
+        let p = &list[0];
+        assert_eq!((p.sbc_bitpool, p.sbcxq_bitpool, p.sbc_min_bitpool, p.sbcxq_min_bitpool), (40, 45, 20, 30));
+        assert_eq!((p.sbc_blocks, p.sbc_subbands), (8, 4));
+        assert_eq!((p.sbc_allocation.as_str(), p.sbc_channel_mode.as_str()), ("snr", "stereo"));
+        assert!(p.codec_settings["aptxadll"].aptxad_source_timed && p.codec_settings["lhdcv5"].lhdcv5_low_latency);
+        assert_eq!(p.codec_settings["sbcxq"].sbcxq_bitpool, 38);
+        assert!(p.other.contains_key("a_later_key"));
+        assert!(list[1].lhdcv5_low_latency && list[1].aptxad_source_timed);
     }
 }

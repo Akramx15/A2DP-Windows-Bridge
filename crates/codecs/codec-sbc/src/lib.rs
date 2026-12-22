@@ -25,7 +25,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{FASTSTREAM, SBC, SBC_XQ, SbcFamily};
+pub use descriptor::{FASTSTREAM, SBC, SBC_XQ, SbcFamily, SbcPeer};
 mod analysis;
 mod bit_alloc;
 mod faststream;
@@ -59,17 +59,14 @@ pub fn quality_bitpool(quality: Quality) -> u8 {
 
 /// `wanted` within the sink's SBC bitpool range when it is known (as the
 /// SET_CONFIGURATION's range, [`a2dp::bitpool_range`])
-fn sink_bitpool(wanted: u8, config: &EncoderConfig) -> u8 {
-    let (min, max) = (config.peer.sbc_min_bitpool, config.peer.sbc_max_bitpool);
+fn sink_bitpool(wanted: u8, peer: &SbcPeer) -> u8 {
+    let (min, max) = (peer.min_bitpool, peer.max_bitpool);
     if max < 2 {
-        tracing::debug!("SBC: bitpool {wanted} (profile {}, sink range not known)", config.peer.sbc_bitpool);
+        tracing::debug!("SBC: bitpool {wanted} (profile {}, sink range not known)", peer.bitpool);
         return wanted;
     }
     let bitpool = wanted.min(max).max(min.min(max)).max(2);
-    tracing::debug!(
-        "SBC: bitpool {bitpool} (wanted {wanted}, profile {}, sink range {min}..{max})",
-        config.peer.sbc_bitpool
-    );
+    tracing::debug!("SBC: bitpool {bitpool} (wanted {wanted}, profile {}, sink range {min}..{max})", peer.bitpool);
     bitpool
 }
 
@@ -236,34 +233,41 @@ impl SbcEncoder {
     /// SBC: joint stereo (mono for one channel) unless the profile asks for
     /// another setup, the bitpool by quality within the sink's range
     pub fn new(config: &EncoderConfig) -> Result<SbcEncoder, EncoderError> {
-        let mode = config.peer.sbc.channel_mode(CodecKind::Sbc, config.channels);
-        let cap = max_bitpool(CodecKind::Sbc, config.sample_rate, config.peer.sbc_unlisted);
-        let wanted = match config.peer.sbc_bitpool {
+        let peer: SbcPeer = config.peer.get();
+        let mode = peer.params.channel_mode(CodecKind::Sbc, config.channels);
+        let cap = max_bitpool(CodecKind::Sbc, config.sample_rate, peer.unlisted);
+        let wanted = match peer.bitpool {
             0 => auto_bitpool(config.quality, mode),
             n => n.min(cap),
         };
         // Never below the profile's minimum
-        let wanted = wanted.max(config.peer.sbc.min_bitpool.min(cap));
-        let bitpool = sink_bitpool(wanted, config);
-        Self::with_mode(CodecKind::Sbc, config, bitpool)
+        let wanted = wanted.max(peer.params.min_bitpool.min(cap));
+        let bitpool = sink_bitpool(wanted, &peer);
+        Self::with_mode(CodecKind::Sbc, config, &peer, bitpool)
     }
 
     /// SBC XQ: dual channel (mono for one channel), [`xq_bitpool`] within
     /// the sink's range
     pub fn new_xq(config: &EncoderConfig) -> Result<SbcEncoder, EncoderError> {
         // Never above the configuration's maximum for the rate
-        let cap = max_bitpool(CodecKind::SbcXq, config.sample_rate, config.peer.sbc_unlisted);
-        let wanted = match config.peer.sbc_bitpool {
+        let peer: SbcPeer = config.peer.get();
+        let cap = max_bitpool(CodecKind::SbcXq, config.sample_rate, peer.unlisted);
+        let wanted = match peer.bitpool {
             0 => xq_bitpool(config.quality, config.sample_rate),
             n => n.min(cap),
         };
         // Never below the profile's minimum
-        let wanted = wanted.max(config.peer.sbc.min_bitpool.min(cap));
-        let bitpool = sink_bitpool(wanted, config);
-        Self::with_mode(CodecKind::SbcXq, config, bitpool)
+        let wanted = wanted.max(peer.params.min_bitpool.min(cap));
+        let bitpool = sink_bitpool(wanted, &peer);
+        Self::with_mode(CodecKind::SbcXq, config, &peer, bitpool)
     }
 
-    fn with_mode(kind: CodecKind, config: &EncoderConfig, bitpool: u8) -> Result<SbcEncoder, EncoderError> {
+    fn with_mode(
+        kind: CodecKind,
+        config: &EncoderConfig,
+        peer: &SbcPeer,
+        bitpool: u8,
+    ) -> Result<SbcEncoder, EncoderError> {
         let unsupported = |what: String| EncoderError::Unsupported { codec: kind, what };
         if config.sample_rate != 44100 && config.sample_rate != 48000 {
             return Err(unsupported(format!("sample rate {} Hz (44100 or 48000)", config.sample_rate)));
@@ -271,7 +275,7 @@ impl SbcEncoder {
         if !matches!(config.channels, 1 | 2) {
             return Err(unsupported(format!("{} channels", config.channels)));
         }
-        let params = config.peer.sbc;
+        let params = peer.params;
         let channel_mode = params.channel_mode(kind, config.channels);
         let mut setup = SbcConfig {
             sample_rate: config.sample_rate,
@@ -289,8 +293,8 @@ impl SbcEncoder {
         let ceiling = frame.config().effective_bitpool();
         let abr = config.abr.then(|| {
             let floor = match params.min_bitpool {
-                0 => abr_floor(kind, channel_mode, config.sample_rate, config.peer.sbc_min_bitpool, ceiling),
-                n => user_abr_floor(n, config.peer.sbc_min_bitpool, ceiling),
+                0 => abr_floor(kind, channel_mode, config.sample_rate, peer.min_bitpool, ceiling),
+                n => user_abr_floor(n, peer.min_bitpool, ceiling),
             };
             tracing::debug!("{kind}: ABR bitpool {floor}..{ceiling}");
             BitpoolAbr::new(floor, ceiling)
@@ -445,7 +449,7 @@ mod tests {
     #[test]
     fn profile_bitpool_overrides_quality_within_limits() {
         let with = |bitpool: u8, peer_max: u8| EncoderConfig {
-            peer: codec_api::PeerParams { sbc_bitpool: bitpool, sbc_max_bitpool: peer_max, ..Default::default() },
+            peer: PeerParams::with(SbcPeer { bitpool, max_bitpool: peer_max, ..Default::default() }),
             ..config(44100, 2, Quality::Mobile)
         };
         assert_eq!(SbcEncoder::new(&with(0, 0)).unwrap().bitpool(), 19);
@@ -621,8 +625,8 @@ mod tests {
             (25, 40, Quality::Mobile, 25),
         ] {
             let mut c = config(48000, 2, quality);
-            c.peer.sbc_min_bitpool = min;
-            c.peer.sbc_max_bitpool = max;
+            c.peer.family_mut::<SbcPeer>().min_bitpool = min;
+            c.peer.family_mut::<SbcPeer>().max_bitpool = max;
             let mut e = SbcEncoder::new(&c).unwrap();
             assert_eq!(e.bitpool(), want, "{min}-{max} {quality:?}");
             let mut out = vec![0u8; e.frame_len()];
@@ -631,20 +635,20 @@ mod tests {
         }
         // 35: 83-byte frames, as Standard
         let mut c = config(48000, 2, Quality::High);
-        c.peer.sbc_max_bitpool = 35;
+        c.peer.family_mut::<SbcPeer>().max_bitpool = 35;
         assert_eq!(SbcEncoder::new(&c).unwrap().frame_len(), 83);
     }
 
     #[test]
     fn profile_minimum_bitpool() {
         let with = |min: u8, bitpool: u8, sink: (u8, u8), quality: Quality| EncoderConfig {
-            peer: PeerParams {
-                sbc: SbcParams { min_bitpool: min, ..Default::default() },
-                sbc_bitpool: bitpool,
-                sbc_min_bitpool: sink.0,
-                sbc_max_bitpool: sink.1,
+            peer: PeerParams::with(SbcPeer {
+                params: SbcParams { min_bitpool: min, ..Default::default() },
+                bitpool,
+                min_bitpool: sink.0,
+                max_bitpool: sink.1,
                 ..Default::default()
-            },
+            }),
             ..config(44100, 2, quality)
         };
         // (min, bitpool, sink range, quality) -> bitpool
@@ -666,7 +670,7 @@ mod tests {
         // Not held to the sink's list: up to SBC's 53 (issue #86)
         let unlisted = |bitpool| {
             let mut c = with(0, bitpool, (2, 53), Quality::High);
-            c.peer.sbc_unlisted = true;
+            c.peer.family_mut::<SbcPeer>().unlisted = true;
             c
         };
         assert_eq!(SbcEncoder::new_xq(&unlisted(53)).unwrap().bitpool(), 53);
@@ -676,12 +680,12 @@ mod tests {
     #[test]
     fn profile_minimum_bitpool_is_the_abr_floor() {
         let with = |min: u8, sink_min: u8| EncoderConfig {
-            peer: PeerParams {
-                sbc: SbcParams { min_bitpool: min, ..Default::default() },
-                sbc_min_bitpool: sink_min,
-                sbc_max_bitpool: 53,
+            peer: PeerParams::with(SbcPeer {
+                params: SbcParams { min_bitpool: min, ..Default::default() },
+                min_bitpool: sink_min,
+                max_bitpool: 53,
                 ..Default::default()
-            },
+            }),
             ..abr_config(48000, 2, Quality::High)
         };
         // Auto: Mobile's 19
@@ -706,10 +710,10 @@ mod tests {
     #[test]
     fn xq_bitpool_capped_by_the_sink() {
         let mut c = config(44100, 2, Quality::High);
-        c.peer.sbc_max_bitpool = 45;
+        c.peer.family_mut::<SbcPeer>().max_bitpool = 45;
         let e = SbcEncoder::new_xq(&c).unwrap();
         assert_eq!((e.bitpool(), e.frame_len()), (45, 192));
-        c.peer.sbc_max_bitpool = 53;
+        c.peer.family_mut::<SbcPeer>().max_bitpool = 53;
         assert_eq!(SbcEncoder::new_xq(&c).unwrap().bitpool(), 47);
         let e = SbcEncoder::new_xq(&config(48000, 2, Quality::Standard)).unwrap();
         assert_eq!((e.kind(), e.max_output_bytes()), (CodecKind::SbcXq, 168));
@@ -721,7 +725,7 @@ mod tests {
 
     fn with_params(rate: u32, ch: u32, quality: Quality, sbc: SbcParams, bitpool: u8) -> EncoderConfig {
         EncoderConfig {
-            peer: PeerParams { sbc, sbc_bitpool: bitpool, ..Default::default() },
+            peer: PeerParams::with(SbcPeer { params: sbc, bitpool, ..Default::default() }),
             ..config(rate, ch, quality)
         }
     }
@@ -1124,7 +1128,7 @@ mod tests {
         let mut e = SbcEncoder::new(&abr_config(44100, 2, Quality::High)).unwrap();
         e.abr_adjust(64);
         let mut fresh = SbcEncoder::new(&EncoderConfig {
-            peer: PeerParams { sbc_bitpool: 51, ..Default::default() },
+            peer: PeerParams::with(SbcPeer { bitpool: 51, ..Default::default() }),
             ..config(44100, 2, Quality::High)
         })
         .unwrap();
@@ -1166,8 +1170,8 @@ mod tests {
         assert!(!e.abr_active());
         // The sink's minimum is the floor
         let mut c = abr_config(48000, 2, Quality::High);
-        c.peer.sbc_min_bitpool = 40;
-        c.peer.sbc_max_bitpool = 53;
+        c.peer.family_mut::<SbcPeer>().min_bitpool = 40;
+        c.peer.family_mut::<SbcPeer>().max_bitpool = 53;
         let mut e = SbcEncoder::new(&c).unwrap();
         for _ in 0..100 {
             e.abr_adjust(64);
@@ -1175,7 +1179,7 @@ mod tests {
         assert_eq!(e.bitpool(), 40);
         // The profile's minimum at the bitpool: no room either
         let mut c = abr_config(48000, 2, Quality::High);
-        c.peer.sbc.min_bitpool = 53;
+        c.peer.family_mut::<SbcPeer>().params.min_bitpool = 53;
         assert!(!SbcEncoder::new(&c).unwrap().abr_active());
         // FastStream keeps its fixed bitpool
         let f = FastStreamEncoder::new(&abr_config(48000, 2, Quality::High)).unwrap();

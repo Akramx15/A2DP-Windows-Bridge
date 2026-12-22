@@ -103,8 +103,8 @@ fn request(codec: &str, abr: bool, ll: bool, source_timed: bool) -> StreamReques
     }
     .to_request(1023)
     .unwrap();
-    r.lhdcv5_low_latency = ll;
-    r.aptxad_source_timed = source_timed;
+    r.options.set_bool("lhdcv5_low_latency", ll);
+    r.options.set_bool("aptxad_source_timed", source_timed);
     r
 }
 

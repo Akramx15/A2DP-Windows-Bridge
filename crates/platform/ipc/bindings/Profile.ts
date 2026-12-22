@@ -3,6 +3,7 @@ import type { CodecValues } from "./CodecValues";
 import type { CrossfeedSetting } from "./CrossfeedSetting";
 import type { MediaEq } from "./MediaEq";
 import type { MicProcessing } from "./MicProcessing";
+import type { JsonValue } from "./serde_json/JsonValue";
 
 /**
  * A connection profile, as in profiles.json
@@ -253,4 +254,4 @@ call_media_eq: { [key in string]: MediaEq },
  * Crossfeed for this device (developer mode): a change saved while it
  * streams takes effect without reconnecting
  */
-crossfeed: CrossfeedSetting, };
+crossfeed: CrossfeedSetting, } & ({ [key in string]: number | string | boolean | Array<JsonValue> | { [key in string]: JsonValue } | null });

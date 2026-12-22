@@ -2019,6 +2019,12 @@ pub struct Profile {
     /// streams takes effect without reconnecting
     #[serde(default)]
     pub crossfeed: CrossfeedSetting,
+    /// The options of codecs added later, by their top-level keys
+    /// (`<prefix>_<name>`, the codec's own; the ten options above keep their
+    /// fields). The core sends a profile's and keeps only those of its
+    /// codecs from profile.save.
+    #[serde(flatten, default)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 /// A device's crossfeed (issue #699): on or off, and the preset (kept while
@@ -6823,5 +6829,81 @@ mod tests {
                 capture_lost: 960,
             }
         );
+    }
+
+    /// The codec settings as they travel: a profile with every codec
+    /// option and kept settings of other cards, in profile.save (the UI's)
+    /// and the profiles event (the core's). Pinned: the UI and the core
+    /// of other versions read and write these.
+    #[test]
+    fn codec_settings_messages_keep_their_json() {
+        let profile: Profile = serde_json::from_str(
+            r#"{
+            "name": "WH | SBC", "device_address": "00:A2:D0:00:00:02", "device_name": "WH", "codec": "sbc",
+            "quality": "sq", "abr": true, "lhdcv5_low_latency": true, "aptxad_source_timed": true,
+            "codec_fallback": true, "codec_forced": true, "unlisted_options": true, "sample_rate": 48000,
+            "bit_depth": 16, "capture_mode": "loopback", "audio_device_id": "", "audio_device_name": "",
+            "auto_switch_device": true, "app_exe": "", "app_name": "", "volume_sync": "auto",
+            "volume_device_id": "", "volume_device_name": "", "max_media_payload": 1023,
+            "sbc_bitpool": 40, "sbcxq_bitpool": 45, "sbc_min_bitpool": 20, "sbcxq_min_bitpool": 30,
+            "sbc_blocks": 8, "sbc_subbands": 4, "sbc_allocation": "snr", "sbc_channel_mode": "stereo",
+            "codec_settings": {
+                "aptxadll": {"quality": "ll", "sample_rate": 0, "bit_depth": 0, "abr": false,
+                    "aptxad_source_timed": true, "sbc_bitpool": 0, "sbcxq_bitpool": 0, "sbc_min_bitpool": 0,
+                    "sbcxq_min_bitpool": 0, "sbc_blocks": 0, "sbc_subbands": 0, "sbc_allocation": "",
+                    "sbc_channel_mode": "", "unlisted_options": false},
+                "lhdcv5": {"quality": "mhq", "sample_rate": 96000, "bit_depth": 24, "abr": true,
+                    "lhdcv5_low_latency": true}
+            },
+            "codec_order": ["lhdcv5", "sbc"]}"#,
+        )
+        .unwrap();
+        // The profile as both carry it
+        let json = concat!(
+            r#"{"name":"WH | SBC","device_address":"00:A2:D0:00:00:02","device_name":"WH","codec":"sbc","#,
+            r#""quality":"sq","abr":true,"lhdcv5_low_latency":true,"earbuds_low_latency":false,"#,
+            r#""aptxad_source_timed":true,"codec_fallback":true,"codec_forced":true,"unlisted_options":true,"#,
+            r#""sample_rate":48000,"bit_depth":16,"capture_mode":"loopback","audio_device_id":"","#,
+            r#""audio_device_name":"","auto_switch_device":true,"app_exe":"","app_name":"","#,
+            r#""volume_sync":"auto","volume_device_id":"","volume_device_name":"","max_media_payload":1023,"#,
+            r#""le_audio":false,"hearing_aid":false,"hearing_aid_beside":"","hearing_aid_delay_ms":0,"#,
+            r#""hearing_aid_volume":-20,"le_low_latency":false,"le_game":false,"mic_gain_db":0,"le_preset":"","#,
+            r#""le_call_preset":"","le_call_game":false,"le_mic_preset":"","le_swap_channels":false,"#,
+            r#""le_alone_channel":"","headset_mic":"off","mic_device_id":"","mic_device_name":"","#,
+            r#""mic_muted":false,"mic_default_input":true,"voice_codec":"","mic_rate":0,"le_mic_side":"","#,
+            r#""mic_processing":{"enabled":false,"gain_db":0,"suppression":0,"gate_db":-80,"compressor":0},"#,
+            r#""call_mic_processing":{},"sbc_bitpool":40,"sbcxq_bitpool":45,"sbc_min_bitpool":20,"#,
+            r#""sbcxq_min_bitpool":30,"sbc_blocks":8,"sbc_subbands":4,"sbc_allocation":"snr","#,
+            r#""sbc_channel_mode":"stereo","codec_settings":{"aptxadll":{"quality":"ll","sample_rate":0,"#,
+            r#""bit_depth":0,"abr":false,"lhdcv5_low_latency":false,"aptxad_source_timed":true,"sbc_bitpool":0,"#,
+            r#""sbcxq_bitpool":0,"sbc_min_bitpool":0,"sbcxq_min_bitpool":0,"sbc_blocks":0,"sbc_subbands":0,"#,
+            r#""sbc_allocation":"","sbc_channel_mode":"","unlisted_options":false},"lhdcv5":{"quality":"mhq","#,
+            r#""sample_rate":96000,"bit_depth":24,"abr":true,"lhdcv5_low_latency":true,"#,
+            r#""aptxad_source_timed":false,"sbc_bitpool":0,"sbcxq_bitpool":0,"sbc_min_bitpool":0,"#,
+            r#""sbcxq_min_bitpool":0,"sbc_blocks":0,"sbc_subbands":0,"sbc_allocation":"","sbc_channel_mode":"","#,
+            r#""unlisted_options":false}},"codec_order":["lhdcv5","sbc"],"media_eq":{"enabled":false,"#,
+            r#""bands":[]},"call_media_eq":{},"crossfeed":{"enabled":false,"preset":"default"}}"#,
+        );
+        let save = Method::ProfileSave { profile: Box::new(profile.clone()), original_name: Some("WH".into()) };
+        let text = serde_json::to_string(&save).unwrap();
+        assert_eq!(text, format!(r#"{{"method":"profile.save","params":{{"profile":{json},"original_name":"WH"}}}}"#));
+        assert_eq!(serde_json::from_str::<Method>(&text).unwrap(), save);
+        let event = Event::Profiles { profiles: vec![profile], active_profile: Some("WH | SBC".into()) };
+        let text = serde_json::to_string(&event).unwrap();
+        assert_eq!(
+            text,
+            format!(r#"{{"kind":"profiles","value":{{"profiles":[{json}],"active_profile":"WH | SBC"}}}}"#)
+        );
+        assert_eq!(serde_json::from_str::<Event>(&text).unwrap(), event);
+        // A later codec's option travels as a top-level key of its own
+        let later = text.replace(
+            r#""crossfeed":{"enabled":false,"preset":"default"}}"#,
+            r#""crossfeed":{"enabled":false,"preset":"default"},"newc_mode":"wide"}"#,
+        );
+        let Event::Profiles { profiles, .. } = serde_json::from_str::<Event>(&later).unwrap() else { panic!() };
+        assert_eq!(profiles[0].other.get("newc_mode"), Some(&serde_json::json!("wide")));
+        let again =
+            serde_json::to_string(&Event::Profiles { profiles, active_profile: Some("WH | SBC".into()) }).unwrap();
+        assert_eq!(again, later);
     }
 }

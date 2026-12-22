@@ -5,6 +5,7 @@
 
 use codec_api::{CodecKind, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, PeerParams, Quality};
 use codec_lhdcv5::LhdcV5Encoder;
+use codec_lhdcv5::LhdcV5Peer;
 
 /// 1 kHz left, 1.5 kHz right (mono: the left), amplitude 0.5, in the
 /// encoder's input format (24-bit MSB-aligned in I32)
@@ -246,7 +247,7 @@ fn encoder_is_send() {
 fn peer_bitrate_limits() {
     let with = |p7: u8, quality: Quality, abr: bool| {
         let cfg = EncoderConfig {
-            peer: PeerParams { lhdcv5_bitrate_limits: p7, ..PeerParams::default() },
+            peer: PeerParams::with(LhdcV5Peer { bitrate_limits: p7, low_latency: false }),
             abr,
             ..config(48000, quality, 16, MTUS[1])
         };
@@ -270,7 +271,7 @@ fn peer_bitrate_limits() {
     // never under ABR (it stays at 400 kbps or below, as on Android)
     let capped = |p7: u8, quality: Quality, abr: bool| {
         let cfg = EncoderConfig {
-            peer: PeerParams { lhdcv5_bitrate_limits: p7, ..PeerParams::default() },
+            peer: PeerParams::with(LhdcV5Peer { bitrate_limits: p7, low_latency: false }),
             abr,
             ..config(48000, quality, 16, MTUS[1])
         };
@@ -287,7 +288,7 @@ fn peer_bitrate_limits() {
 
     // The limits hold while encoding
     let cfg = EncoderConfig {
-        peer: PeerParams { lhdcv5_bitrate_limits: 0x20, ..PeerParams::default() },
+        peer: PeerParams::with(LhdcV5Peer { bitrate_limits: 0x20, low_latency: false }),
         ..config(48000, Quality::High, 16, MTUS[1])
     };
     let mut enc = LhdcV5Encoder::new(&cfg).unwrap();
@@ -299,15 +300,15 @@ fn peer_bitrate_limits() {
 fn invalid_configurations_are_rejected() {
     let ok = config(48000, Quality::High, 16, MTUS[0]);
     let bad = [
-        EncoderConfig { sample_rate: 32000, ..ok },
-        EncoderConfig { sample_rate: 88200, ..ok },
-        EncoderConfig { channels: 0, ..ok },
-        EncoderConfig { channels: 3, ..ok },
-        EncoderConfig { bits_per_sample: 8, ..ok },
-        EncoderConfig { bits_per_sample: 32, ..ok },
+        EncoderConfig { sample_rate: 32000, ..ok.clone() },
+        EncoderConfig { sample_rate: 88200, ..ok.clone() },
+        EncoderConfig { channels: 0, ..ok.clone() },
+        EncoderConfig { channels: 3, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 8, ..ok.clone() },
+        EncoderConfig { bits_per_sample: 32, ..ok.clone() },
         // 299 bytes for the encoder: below LHDC_MTU_MIN (300)
-        EncoderConfig { mtu: 301, ..ok },
-        EncoderConfig { mtu: 0, ..ok },
+        EncoderConfig { mtu: 301, ..ok.clone() },
+        EncoderConfig { mtu: 0, ..ok.clone() },
     ];
     for cfg in bad {
         match LhdcV5Encoder::new(&cfg) {
@@ -316,7 +317,7 @@ fn invalid_configurations_are_rejected() {
             Ok(_) => panic!("{cfg:?} accepted"),
         }
     }
-    assert!(LhdcV5Encoder::new(&EncoderConfig { mtu: 302, ..ok }).is_ok());
+    assert!(LhdcV5Encoder::new(&EncoderConfig { mtu: 302, ..ok.clone() }).is_ok());
 }
 
 #[test]

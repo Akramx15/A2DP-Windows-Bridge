@@ -7,7 +7,7 @@ use codec_api::{
     CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat,
 };
 
-use crate::SscPacketRules;
+use crate::{SscPacketRules, SscPeer};
 
 /// PCM frames of one SSC frame, at every sample rate
 pub const FRAME: usize = FRAME_SAMPLES;
@@ -76,6 +76,7 @@ pub struct SscEncoder {
 impl SscEncoder {
     pub fn new(config: &EncoderConfig) -> Result<SscEncoder, EncoderError> {
         let kind = CodecKind::Ssc;
+        let peer: SscPeer = config.peer.get();
         let unsupported = |what: String| EncoderError::Unsupported { codec: kind, what };
         let uhq = match config.sample_rate {
             44100 | 48000 => false,
@@ -95,7 +96,7 @@ impl SscEncoder {
         let mut steps = [Step::default(); 3];
         let mut count = 0;
         for (bitrate, per_packet) in if uhq { STEPS_96K } else { STEPS } {
-            if !uhq && !config.peer.ssc_unlimited && bitrate > LIMITED_BITRATE {
+            if !uhq && !peer.unlimited && bitrate > LIMITED_BITRATE {
                 continue;
             }
             let frame_bytes = ssc_sys::frame_bytes(config.sample_rate, bitrate)
@@ -131,7 +132,7 @@ impl SscEncoder {
             steps[top].frame_bytes,
             steps[top].per_packet,
             steps[..count].iter().map(|s| s.bitrate / 1000).collect::<Vec<_>>(),
-            config.peer.ssc_unlimited,
+            peer.unlimited,
             config.abr
         );
         Ok(SscEncoder {
@@ -332,7 +333,7 @@ mod tests {
             mtu,
             bits_per_sample: bits,
             abr,
-            peer: PeerParams { ssc_unlimited: unlimited, ..Default::default() },
+            peer: PeerParams::with(SscPeer { unlimited }),
         }
     }
 

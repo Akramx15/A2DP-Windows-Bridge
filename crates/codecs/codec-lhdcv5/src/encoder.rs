@@ -7,7 +7,7 @@ use lhdcv5_sys::{LhdcV5Enc, ffi};
 use codec_api::abr::StallMemory;
 use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
-use crate::LhdcV5PacketRules;
+use crate::{LhdcV5PacketRules, LhdcV5Peer};
 
 const CODEC: CodecKind = CodecKind::LhdcV5;
 
@@ -410,7 +410,7 @@ fn frames_per_packet(sample_rate: u32, kbps: u32, mtu: usize, interval_ms: u32) 
 /// sink's limits and the frames that fit the MTU
 pub fn set_kbps_range(config: &EncoderConfig) -> std::ops::RangeInclusive<u32> {
     let table = bitrate_table(config.sample_rate);
-    let p7 = config.peer.lhdcv5_bitrate_limits;
+    let p7 = config.peer.get::<LhdcV5Peer>().bitrate_limits;
     let enc_mtu = usize::from(config.mtu).saturating_sub(MPL_HDR_LEN).min(ffi::LHDC_MTU_MAX as usize);
     let lo = table[peer_min_bitrate_index(p7) as usize];
     let hi = table[peer_max_bitrate_index(p7) as usize].min(fitting_kbps(config.sample_rate, enc_mtu)).max(lo);
@@ -420,12 +420,13 @@ pub fn set_kbps_range(config: &EncoderConfig) -> std::ops::RangeInclusive<u32> {
 /// Frames in one packet at `kbps` set in developer mode for `config`
 pub fn set_kbps_frames_per_packet(config: &EncoderConfig, kbps: u32) -> usize {
     let enc_mtu = usize::from(config.mtu).saturating_sub(MPL_HDR_LEN).min(ffi::LHDC_MTU_MAX as usize);
-    let interval = if config.peer.lhdcv5_low_latency { 10 } else { 20 };
+    let interval = if config.peer.get::<LhdcV5Peer>().low_latency { 10 } else { 20 };
     frames_per_packet(config.sample_rate, kbps, enc_mtu, interval)
 }
 
 impl LhdcV5Encoder {
     pub fn new(config: &EncoderConfig) -> Result<LhdcV5Encoder, EncoderError> {
+        let peer: LhdcV5Peer = config.peer.get();
         let unsupported = |what: String| EncoderError::Unsupported { codec: CODEC, what };
         if !matches!(config.sample_rate, 44100 | 48000 | 96000 | 192000) {
             return Err(unsupported(format!(
@@ -476,8 +477,7 @@ impl LhdcV5Encoder {
         let init_err = |e: lhdcv5_sys::Error| EncoderError::Init { codec: CODEC, what: e.to_string() };
         let mut enc = LhdcV5Enc::new().map_err(init_err)?;
         // Android encodes every 10 ms instead of 20 with low latency on
-        let interval =
-            if config.peer.lhdcv5_low_latency { ffi::LHDC_ENC_INTERVAL_10MS } else { ffi::LHDC_ENC_INTERVAL_20MS };
+        let interval = if peer.low_latency { ffi::LHDC_ENC_INTERVAL_10MS } else { ffi::LHDC_ENC_INTERVAL_20MS };
         enc.init_encoder(config.sample_rate, encoder_bits, bitrate_inx, enc_mtu as u32, interval).map_err(init_err)?;
         tracing::info!("LHDC V5: encode interval {interval} ms");
 
@@ -490,7 +490,7 @@ impl LhdcV5Encoder {
 
         // Peer bit rate limits, applied after init as Android does; a
         // failure leaves the encoder's own limits (as v1)
-        let p7 = config.peer.lhdcv5_bitrate_limits;
+        let p7 = peer.bitrate_limits;
         let (mut max_inx, min_inx) = (peer_max_bitrate_index(p7), peer_min_bitrate_index(p7));
         let peer_capped = peer_caps_bitrate(use_abr, bitrate_inx, p7);
         // The encoder never splits a frame: one that does not fit the MTU
@@ -568,7 +568,7 @@ impl LhdcV5Encoder {
             guard: None,
             peer_capped,
         };
-        if config.peer.lhdcv5_low_latency
+        if peer.low_latency
             && !use_abr
             && set_kbps == 0
             && let Some(target) = encoder.current_index()

@@ -4,8 +4,9 @@
 //!
 //! - [`Encoder`]: what the encode thread drives. One call encodes
 //!   [`Encoder::pcm_frames_per_encode`] PCM frames.
-//! - [`EncoderConfig`] with [`PeerParams`], [`Pcm`] / [`PcmFormat`],
-//!   [`Encoded`], [`EncoderDetails`] and [`EncoderError`].
+//! - [`EncoderConfig`] with [`PeerParams`] (each codec family's own part,
+//!   [`FamilyPeer`], and what every codec shares), [`Pcm`] /
+//!   [`PcmFormat`], [`Encoded`], [`EncoderDetails`] and [`EncoderError`].
 //! - [`abr`]: the stall memory that more than one codec's adaptive bit rate
 //!   uses.
 //! - [`packet`]: [`PacketRules`], how a codec's output goes into A2DP media
@@ -14,19 +15,23 @@
 //!   its encoder; each family implements it, crate codec hands them out.
 //!
 //! Nothing codec-specific may be added here: no encoder, no C library, no
-//! unsafe code, no table or rule of one codec. A helper that only one codec
-//! uses lives in that codec's crate. [`PeerParams`] is the one exception for
-//! now: a flat struct with a field group per codec, to be split per codec
-//! later.
+//! unsafe code, no table or rule of one codec, no field of one codec in
+//! [`PeerParams`] (it goes into that family's [`FamilyPeer`] struct). A
+//! helper that only one codec uses lives in that codec's crate.
 
 #![forbid(unsafe_code)]
 
 pub mod abr;
 pub mod packet;
 
+use std::any::Any;
+
 pub use a2dp_caps::caps::Asks;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Retry, Setup, StreamAsk};
+pub use a2dp_caps::{
+    Accept, CodecKind, CodecOptions, Listed, Negotiate, Offer, OptionDef, OptionKind, OptionValue, Quality, Refusal,
+    Retry, Setup, StreamAsk,
+};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -63,55 +68,120 @@ impl Pcm<'_> {
     }
 }
 
-/// What the remote's capabilities add to the encoder setup
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PeerParams {
-    /// LHDC V5: the sink's bit rate limits (codec info byte 7, bits 7..4)
-    pub lhdcv5_bitrate_limits: u8,
-    /// SBC / SBC XQ: the sink's SBC bitpool range (0 = not known); the
-    /// encoder keeps its bitpool within it
-    pub sbc_min_bitpool: u8,
-    pub sbc_max_bitpool: u8,
-    /// SBC / SBC XQ: the bitpool the profile (or a further headphone's
-    /// budget, more headphones) asks for (0 = by quality),
-    /// still within the sink's range
-    pub sbc_bitpool: u8,
-    /// SBC / SBC XQ: blocks, subbands, allocation and channel mode, those
-    /// of the SET_CONFIGURATION (`codec::caps::RemoteCaps::sbc_params`)
-    pub sbc: sbc::SbcParams,
-    /// SBC XQ: settings not held to the sink's list, its bitpool up to
-    /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
-    pub sbc_unlisted: bool,
-    /// Opus / Opus 05: the frame duration configured, 10 or 20 ms (0 = 20)
-    pub opus_frame_ms: u8,
-    /// Opus / Opus 05: the channels configured on the wire, 1 or 2 (0 = as
-    /// the input); mono input is duplicated for a stereo stream
-    pub opus_channels: u8,
-    /// Opus 05: the largest bit rate configured, in bps (0 = no limit)
-    pub opus_max_bitrate: u32,
-    /// AAC: the largest bit rate configured, or a further headphone's
-    /// budget (more headphones), in bps (0 = no limit)
-    pub aac_max_bitrate: u32,
-    /// aptX Adaptive: the sink is R2 (its codec information has the
-    /// capability extension), which changes the bitstream and the tables
-    pub aptxad_r2: bool,
-    /// aptX Adaptive configured source-timed (the RTP
-    /// timestamp is a time to play on the piconet clock, SSRC
-    /// `codec_aptx_adaptive::SSRC_SOURCE_TIMED`)
-    pub aptxad_source_timed: bool,
-    /// aptX Adaptive, source-timed: the piconet clock in µs and when it was
-    /// read (None: no reading, the encoder is unavailable)
-    pub aptxad_link_clock: Option<(u32, std::time::Instant)>,
-    /// LHDC V5: low latency is in the configuration (asked for and listed
-    /// by the sink): the encoder runs every 10 ms instead of 20
-    pub lhdcv5_low_latency: bool,
-    /// SSC: the configuration has the unlimited-bit-rate flag (the sink
-    /// lists it): up to 192 kbps at 44.1 / 48 kHz instead of 128
-    pub ssc_unlimited: bool,
+/// One codec family's part of [`PeerParams`]: a plain struct in the
+/// family's crate with what the device lists or allows for that codec
+/// (`codec_sbc::SbcPeer`, ...). Every `Clone + PartialEq + Default` type
+/// is one; the family reads its own at encoder creation, never per packet.
+pub trait FamilyPeer: Any + std::fmt::Debug + Send + Sync {
+    fn clone_box(&self) -> Box<dyn FamilyPeer>;
+    /// The same type with the same values
+    fn same_as(&self, other: &dyn FamilyPeer) -> bool;
+    /// All of it as when the device says nothing
+    fn is_default(&self) -> bool;
 }
 
-/// Encoder setup, fixed for a stream
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+impl<T: Any + std::fmt::Debug + Clone + PartialEq + Default + Send + Sync> FamilyPeer for T {
+    fn clone_box(&self) -> Box<dyn FamilyPeer> {
+        Box::new(self.clone())
+    }
+
+    fn same_as(&self, other: &dyn FamilyPeer) -> bool {
+        (other as &dyn Any).downcast_ref::<T>() == Some(self)
+    }
+
+    fn is_default(&self) -> bool {
+        *self == T::default()
+    }
+}
+
+/// The family part of [`PeerParams`], if any. Compared as the one flat
+/// struct it replaced was: a part all at its defaults equals none.
+#[derive(Default)]
+struct FamilySlot(Option<Box<dyn FamilyPeer>>);
+
+impl Clone for FamilySlot {
+    fn clone(&self) -> Self {
+        FamilySlot(self.0.as_ref().map(|f| f.clone_box()))
+    }
+}
+
+impl PartialEq for FamilySlot {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0.as_deref(), other.0.as_deref()) {
+            (None, None) => true,
+            (Some(f), None) | (None, Some(f)) => f.is_default(),
+            (Some(a), Some(b)) => a.same_as(b) || (a.is_default() && b.is_default()),
+        }
+    }
+}
+
+impl Eq for FamilySlot {}
+
+impl std::fmt::Debug for FamilySlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.0 {
+            Some(p) => p.fmt(f),
+            None => f.write_str("none"),
+        }
+    }
+}
+
+/// What the remote's capabilities add to the encoder setup: the stream's
+/// codec family's own part ([`FamilyPeer`], filled by [`Codec::peer`]) and
+/// what every codec shares. Built when a stream is set up or reconfigured;
+/// an encoder reads it in its constructor, never per packet.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerParams {
+    family: FamilySlot,
+    /// What the sink lists for codecs beyond the stream's own, as one
+    /// number to compare (crate codec's `RemoteCaps::listed_key`): a
+    /// reconnect sets the encoder up again when it changed, as when one
+    /// flat setup held every codec's fields
+    pub listed_key: u64,
+    /// A stream timed by the link's clock ([`Codec::timed_by_link_clock`]):
+    /// the piconet clock in µs and when it was read (None: no reading, the
+    /// encoder is unavailable)
+    pub link_clock: Option<(u32, std::time::Instant)>,
+}
+
+impl PeerParams {
+    /// A setup with `family`'s part and nothing shared yet
+    pub fn with<T: FamilyPeer>(family: T) -> PeerParams {
+        let mut p = PeerParams::default();
+        p.set(family);
+        p
+    }
+
+    /// The family part, or its defaults when there is none of type `T`
+    pub fn get<T: FamilyPeer + Clone + Default>(&self) -> T {
+        self.family::<T>().cloned().unwrap_or_default()
+    }
+
+    /// The family part, if it is one of type `T`
+    pub fn family<T: FamilyPeer>(&self) -> Option<&T> {
+        self.family.0.as_deref().and_then(|f| (f as &dyn Any).downcast_ref::<T>())
+    }
+
+    /// The family part of type `T` to change, put in at its defaults when
+    /// there is none of that type
+    pub fn family_mut<T: FamilyPeer + Default>(&mut self) -> &mut T {
+        if self.family::<T>().is_none() {
+            self.set(T::default());
+        }
+        let f = self.family.0.as_deref_mut().expect("just set");
+        (f as &mut dyn Any).downcast_mut::<T>().expect("just set")
+    }
+
+    /// Replaces the family part
+    pub fn set<T: FamilyPeer>(&mut self, family: T) {
+        self.family.0 = Some(Box::new(family));
+    }
+}
+
+/// Encoder setup, fixed for a stream. Not `Copy`: [`PeerParams`] holds
+/// its family's part in a box. Cloned when a stream is set up or
+/// reconfigured, never per packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncoderConfig {
     pub sample_rate: u32,
     /// 1 or 2
@@ -212,7 +282,7 @@ pub trait Encoder: Send {
     }
 
     /// A later reading of the link's clock than
-    /// [`PeerParams::aptxad_link_clock`]: its µs and when it was read
+    /// [`PeerParams::link_clock`]: its µs and when it was read
     fn link_clock(&mut self, _reading: (u32, std::time::Instant)) {}
 
     /// Adaptive bit rate step with the send queue depth (packets waiting);
@@ -274,6 +344,21 @@ pub enum RateSteps {
     Bitpool(std::ops::RangeInclusive<u8>),
 }
 
+/// What a codec's part of [`PeerParams`] is built from ([`Codec::peer`])
+#[derive(Debug, Clone, Copy)]
+pub struct PeerInputs<'a> {
+    /// The sink's offer the codec reads ([`Offer::none`] when it made none)
+    pub offer: &'a Offer,
+    pub ask: &'a StreamAsk<'a>,
+    /// Input channels of the stream
+    pub channels: u32,
+    /// The optional features of the configuration
+    pub asks: Asks,
+    /// The codec's settings are not held to what the sink lists
+    /// (`RemoteCaps::is_unlisted`)
+    pub unlisted: bool,
+}
+
 /// A codec's descriptor: how it negotiates ([`Negotiate`]), sets up and
 /// builds its encoder. One static per codec in its family's crate; crate
 /// codec's registry hands it out by kind. Called when a stream is set up,
@@ -282,20 +367,23 @@ pub trait Codec: Negotiate {
     /// The encoder for a stream set up as `config`
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError>;
 
-    /// Fills the codec's own fields of `peer` (the others are set) from the
-    /// sink's `offer` (the one the codec reads), for a stream of `channels`
-    /// input channels configured with `asks`, as the SET_CONFIGURATION took
-    /// them. Returns notes on a setting the sink does not list (English,
-    /// for the log).
-    fn peer(
-        &self,
-        _offer: &Offer,
-        _ask: &StreamAsk,
-        _channels: u32,
-        _asks: Asks,
-        _peer: &mut PeerParams,
-    ) -> Vec<String> {
+    /// Fills the codec's own fields of `peer` (the others are set) from
+    /// `inputs`, as the SET_CONFIGURATION took them. Returns notes on a
+    /// setting the sink does not list (English, for the log).
+    fn peer(&self, _inputs: &PeerInputs<'_>, _peer: &mut PeerParams) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Developer mode: the encoder goes by the quality, not by the largest
+    /// bit rate (or bitpool) the sink lists in `peer`; the SET_CONFIGURATION
+    /// still echoes the sink's (issue #237). Nothing by default.
+    fn ignore_sink_max(&self, _peer: &mut PeerParams) {}
+
+    /// The stream set up with `peer` is timed by the link's clock (aptX
+    /// Adaptive source-timed): its encoder starts from a reading of it,
+    /// [`PeerParams::link_clock`], and a reconnect sets it up anew
+    fn timed_by_link_clock(&self, _peer: &PeerParams) -> bool {
+        false
     }
 
     /// The stream's adaptive bit rate, by the profile (`ask`) and the

@@ -45,27 +45,14 @@ pub struct StreamRequest {
     pub auto_order: codec::AutoOrder,
     pub quality: Quality,
     pub abr: bool,
-    /// LHDC V5: low latency asked for (P9[6] where the device lists it, and
-    /// the encoder every 10 ms; issue #543)
-    pub lhdcv5_low_latency: bool,
     /// Huawei earbuds: their low latency mode turned on at the connection
     /// (issue #842)
     pub earbuds_low_latency: bool,
-    /// aptX Adaptive: source-timed asked for (a time to play on the
-    /// piconet clock; the Bose QC Ultra drops a host-timed stream)
-    pub aptxad_source_timed: bool,
-    /// SBC / SBC XQ: the bitpool wanted (0 = by quality)
-    pub sbc_bitpool: u8,
-    /// The same for SBC XQ
-    pub sbcxq_bitpool: u8,
-    /// SBC / SBC XQ: the lowest bitpool wanted (0 = Auto), each codec its
-    /// own; [`StreamRequest::sbc_params`] puts it in the SBC setup
-    pub sbc_min_bitpool: u8,
-    pub sbcxq_min_bitpool: u8,
-    /// SBC / SBC XQ: blocks, subbands, allocation, channel mode wanted (the
-    /// defaults when not set; what the device does not list falls back).
-    /// Its `min_bitpool` is not used: see [`StreamRequest::sbc_params`].
-    pub sbc: codec::sbc::SbcParams,
+    /// Every codec's options, by their profile keys ([`codec::options`]):
+    /// LHDC V5's low latency, aptX Adaptive's source-timed, the SBC and
+    /// SBC XQ bitpools and SBC's frame setup ([`StreamRequest::sbc_params`]),
+    /// and those of later codecs, which only their codecs read
+    pub options: codec::CodecOptions,
     /// None = the device's rate
     pub sample_rate: Option<u32>,
     /// None = auto (24-bit where the codec carries it)
@@ -148,22 +135,55 @@ impl StreamRequest {
 
     /// The bitpools, as a profile saved while streaming has them
     pub fn set_bitpools(&mut self, b: Bitpools) {
-        self.sbc_bitpool = b.sbc;
-        self.sbcxq_bitpool = b.sbcxq;
-        self.sbc_min_bitpool = b.sbc_min;
-        self.sbcxq_min_bitpool = b.sbcxq_min;
+        self.options.set_u8("sbc_bitpool", b.sbc);
+        self.options.set_u8("sbcxq_bitpool", b.sbcxq);
+        self.options.set_u8("sbc_min_bitpool", b.sbc_min);
+        self.options.set_u8("sbcxq_min_bitpool", b.sbcxq_min);
     }
 
-    /// The SBC setup of a `kind` stream (SBC or SBC XQ): [`Self::sbc`] with
-    /// that codec's minimum bitpool, as the SET_CONFIGURATION and the
+    /// The SBC / SBC XQ bitpools wanted (0 = Auto)
+    pub fn bitpools(&self) -> Bitpools {
+        Bitpools {
+            sbc: self.options.u8("sbc_bitpool"),
+            sbcxq: self.options.u8("sbcxq_bitpool"),
+            sbc_min: self.options.u8("sbc_min_bitpool"),
+            sbcxq_min: self.options.u8("sbcxq_min_bitpool"),
+        }
+    }
+
+    /// SBC / SBC XQ: blocks, subbands, allocation, channel mode wanted (the
+    /// defaults when not set; what the device does not list falls back),
+    /// without bitpools ([`StreamRequest::sbc_params`] has them)
+    pub fn sbc_frame(&self) -> codec::sbc::SbcParams {
+        codec::sbc::SbcParams {
+            blocks: self.options.u8("sbc_blocks"),
+            subbands: self.options.u8("sbc_subbands"),
+            allocation: codec::sbc::Allocation::from_key(self.options.text("sbc_allocation")),
+            channel_mode: codec::sbc::ChannelMode::from_key(self.options.text("sbc_channel_mode")),
+            min_bitpool: 0,
+            max_bitpool: 0,
+        }
+    }
+
+    /// Replaces the SBC frame setup wanted ([`StreamRequest::sbc_frame`])
+    pub fn set_sbc_frame(&mut self, frame: codec::sbc::SbcParams) {
+        self.options.set_u8("sbc_blocks", frame.blocks);
+        self.options.set_u8("sbc_subbands", frame.subbands);
+        self.options.set_text("sbc_allocation", frame.allocation.map_or("", |a| a.key()));
+        self.options.set_text("sbc_channel_mode", frame.channel_mode.map_or("", |m| m.key()));
+    }
+
+    /// The SBC setup of a `kind` stream (SBC or SBC XQ): the frame setup
+    /// with that codec's minimum bitpool, as the SET_CONFIGURATION and the
     /// encoder take it
     pub fn sbc_params(&self, kind: CodecKind) -> codec::sbc::SbcParams {
+        let b = self.bitpools();
         let (min_bitpool, max_bitpool) = match kind {
-            CodecKind::Sbc => (self.sbc_min_bitpool, self.sbc_bitpool),
-            CodecKind::SbcXq => (self.sbcxq_min_bitpool, self.sbcxq_bitpool),
+            CodecKind::Sbc => (b.sbc_min, b.sbc),
+            CodecKind::SbcXq => (b.sbcxq_min, b.sbcxq),
             _ => (0, 0),
         };
-        codec::sbc::SbcParams { min_bitpool, max_bitpool, ..self.sbc }
+        codec::sbc::SbcParams { min_bitpool, max_bitpool, ..self.sbc_frame() }
     }
 
     /// Whether a session capturing `source` mutes the default output device
@@ -1874,11 +1894,8 @@ pub(crate) fn extra_codec(
     req.codec_values.clear();
     req.sample_rate = None;
     req.bit_depth = None;
-    req.aptxad_source_timed = false;
-    req.lhdcv5_low_latency = false;
     req.quality = Quality::High;
-    req.sbc = Default::default();
-    req.set_bitpools(Bitpools { sbc: 0, sbcxq: 0, sbc_min: 0, sbcxq_min: 0 });
+    req.options = codec::CodecOptions::new();
     let (remote, _) = without_developer_codecs(&req, remote.clone());
     let chosen = pick.choice.filter(|&k| built_in(k) && remote.has(k));
     if let Some(k) = pick.choice.filter(|_| chosen.is_none()) {
@@ -1934,10 +1951,16 @@ fn apply_budget(kind: CodecKind, budget: crate::multi_out::Budget, encoder: &mut
 
 fn peer_params(host: &BtHost, remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
     let mut peer = peer_inputs(remote, kind, channels, req);
-    if peer.aptxad_source_timed {
-        peer.aptxad_link_clock = piconet_clock(host);
+    if timed_by_link_clock(kind, &peer) {
+        peer.link_clock = piconet_clock(host);
     }
     peer
+}
+
+/// A `kind` stream set up with `peer` is timed by the link's clock (aptX
+/// Adaptive source-timed, [`codec::Codec::timed_by_link_clock`])
+fn timed_by_link_clock(kind: CodecKind, peer: &PeerParams) -> bool {
+    codec::descriptor(kind).is_some_and(|c| c.timed_by_link_clock(peer))
 }
 
 /// [`peer_params`] but the link clock reading: what the sink lists, and
@@ -1945,47 +1968,41 @@ fn peer_params(host: &BtHost, remote: &RemoteCaps, kind: CodecKind, channels: u3
 /// took them (configuration_with)
 fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
     let codec = codec::descriptor(kind);
-    let mut peer = PeerParams {
-        lhdcv5_bitrate_limits: remote.lhdcv5_bitrate_limits(),
-        sbc_min_bitpool: remote.sbc_min_bitpool(),
-        sbc_max_bitpool: remote.sbc_max_bitpool(),
-        sbc_unlisted: remote.sbc_unlisted(),
-        ..PeerParams::default()
-    };
+    let ignore_sink_max = codec::dev::overrides().ignore_sink_max;
+    let mut peer = PeerParams::default();
+    peer.listed_key = remote.listed_key(ignore_sink_max);
     if let Some(c) = codec {
-        let notes =
-            c.peer(remote.offer_or_none(kind), &stream_ask(req, kind), channels, asks(req, kind, remote), &mut peer);
+        let ask = stream_ask(req, kind);
+        let inputs = codec::PeerInputs {
+            offer: remote.offer_or_none(kind),
+            ask: &ask,
+            channels,
+            asks: asks(req, kind, remote),
+            unlisted: remote.is_unlisted(kind),
+        };
+        let notes = c.peer(&inputs, &mut peer);
         for n in notes {
             tracing::warn!("{n}");
         }
     }
     tracing::debug!(
-        "peer: {} sbc bitpool {}..{} (wanted {}/{} xq), aac max {} bps, opus {} ms {} ch max {}, lhdc v5 limits {:?}",
+        "peer: {} sbc bitpool {}..{} (wanted {}/{} xq), aac max {} bps, lhdc v5 limits {:?}, {peer:?}",
         kind.name(),
         remote.sbc_min_bitpool(),
         remote.sbc_max_bitpool(),
-        req.sbc_bitpool,
-        req.sbcxq_bitpool,
+        req.options.u8("sbc_bitpool"),
+        req.options.u8("sbcxq_bitpool"),
         remote.aac_max_bitrate(),
-        peer.opus_frame_ms,
-        peer.opus_channels,
-        peer.opus_max_bitrate,
         remote.lhdcv5_bitrate_limits()
     );
     // Developer mode: the encoder goes by the quality, not the sink's
     // maximum (LHDC V5's P7[5:4], AAC's bit rate, Opus 05's, the SBC
     // bitpool); the SET_CONFIGURATION still echoes the sink's (issue #237)
-    if codec::dev::overrides().ignore_sink_max {
-        if codec.is_some_and(|c| c.sink_max_listed(&peer)) {
+    if ignore_sink_max && let Some(c) = codec {
+        if c.sink_max_listed(&peer) {
             tracing::warn!("{}: ignoring the sink's maximum bit rate (developer mode)", kind.name());
         }
-        peer.lhdcv5_bitrate_limits &= !0x30;
-        // Above every codec cap; the sink's minimum still applies
-        if peer.sbc_max_bitpool >= 2 {
-            peer.sbc_max_bitpool = u8::MAX;
-        }
-        peer.aac_max_bitrate = 0;
-        peer.opus_max_bitrate = 0;
+        c.ignore_sink_max(&mut peer);
     }
     peer
 }
@@ -2110,18 +2127,19 @@ fn as_asked(remote: RemoteCaps, forced: Option<CodecKind>, unlisted: Option<Code
 
 /// What the profile asks of a `kind` stream, as the codec's own policy
 /// reads it
-fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk {
+fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk<'_> {
     codec::StreamAsk {
         named: req.codec == Some(kind),
         abr: req.abr,
         wanted: caps::Asks {
             vbr: req.abr,
-            lhdcv5_low_latency: req.lhdcv5_low_latency,
-            aptxad_source_timed: req.aptxad_source_timed,
+            lhdcv5_low_latency: req.options.bool("lhdcv5_low_latency"),
+            aptxad_source_timed: req.options.bool("aptxad_source_timed"),
         },
         sbc: req.sbc_params(kind),
-        sbc_bitpool: req.sbc_bitpool,
-        sbcxq_bitpool: req.sbcxq_bitpool,
+        sbc_bitpool: req.options.u8("sbc_bitpool"),
+        sbcxq_bitpool: req.options.u8("sbcxq_bitpool"),
+        options: &req.options,
     }
 }
 
@@ -2264,7 +2282,7 @@ fn rate_test_apply(
         }
         Change::Step(step) => step,
     };
-    let (own_req, own_config) = own.get_or_insert_with(|| (req.clone(), *config)).clone();
+    let (own_req, own_config) = own.get_or_insert_with(|| (req.clone(), config.clone())).clone();
     *req = own_req;
     *config = own_config;
     config.abr = false;
@@ -2276,12 +2294,7 @@ fn rate_test_apply(
         }
         Step::Bitpool(b) => {
             codec::dev::set_test_kbps(None);
-            let mut pools = Bitpools {
-                sbc: req.sbc_bitpool,
-                sbcxq: req.sbcxq_bitpool,
-                sbc_min: req.sbc_min_bitpool,
-                sbcxq_min: req.sbcxq_min_bitpool,
-            };
+            let mut pools = req.bitpools();
             if kind == CodecKind::SbcXq {
                 (pools.sbcxq, pools.sbcxq_min) = (b, b);
             } else {
@@ -3467,7 +3480,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut discontinuities = DiscontinuityLog::default();
     // The bit rate test (developer mode, issue #897): the setup it plans
     // for, and the session's own while a step runs
-    inner.rate_test().publish(crate::rate_test::Setup { kind, config: encoder_config, session: rate_test.session });
+    inner.rate_test().publish(crate::rate_test::Setup {
+        kind,
+        config: encoder_config.clone(),
+        session: rate_test.session,
+    });
     let mut rate_own: Option<(StreamRequest, EncoderConfig)> = None;
     set_queue_max_wait(host.stats(), kind, &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
@@ -4201,13 +4218,17 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         }
         // A source-timed stream starts anew in any case: its encoder takes
         // the new link's piconet clock reading
-        let changed = new_config != encoder_config || new_config.peer.aptxad_source_timed;
+        let changed = new_config != encoder_config || timed_by_link_clock(kind, &new_config.peer);
         tracing::debug!(
             "reconnect: encoder config changed {changed}, pipeline {}",
             if pipeline.is_some() && !changed { "reset" } else { "started anew" }
         );
         encoder_config = new_config;
-        inner.rate_test().publish(crate::rate_test::Setup { kind, config: encoder_config, session: rate_test.session });
+        inner.rate_test().publish(crate::rate_test::Setup {
+            kind,
+            config: encoder_config.clone(),
+            session: rate_test.session,
+        });
         if r.config != config {
             // Set up from what the device lists now: the switch restarts
             inner.set_unlisted_keeps([false; 2]);
@@ -4419,13 +4440,17 @@ mod tests {
                     }
                     .to_request(1023)
                     .unwrap();
-                    r.lhdcv5_low_latency = card;
-                    r.aptxad_source_timed = card;
+                    r.options.set_bool("lhdcv5_low_latency", card);
+                    r.options.set_bool("aptxad_source_timed", card);
                     if card {
-                        r.sbc_bitpool = 40;
-                        r.sbcxq_bitpool = 45;
-                        r.sbc.blocks = 8;
-                        r.sbc.channel_mode = Some(codec::sbc::ChannelMode::DualChannel);
+                        r.options.set_u8("sbc_bitpool", 40);
+                        r.options.set_u8("sbcxq_bitpool", 45);
+                        let frame = codec::sbc::SbcParams {
+                            blocks: 8,
+                            channel_mode: Some(codec::sbc::ChannelMode::DualChannel),
+                            ..r.sbc_frame()
+                        };
+                        r.set_sbc_frame(frame);
                     }
                     out.push(r);
                 }
@@ -4434,9 +4459,94 @@ mod tests {
         out
     }
 
+    /// The one flat encoder setup every codec's fields were in before each
+    /// codec family had its own part ([`codec::FamilyPeer`])
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+    struct Flat {
+        lhdcv5_bitrate_limits: u8,
+        sbc_min_bitpool: u8,
+        sbc_max_bitpool: u8,
+        sbc_bitpool: u8,
+        sbc: codec::sbc::SbcParams,
+        sbc_unlisted: bool,
+        opus_frame_ms: u8,
+        opus_channels: u8,
+        opus_max_bitrate: u32,
+        aac_max_bitrate: u32,
+        aptxad_r2: bool,
+        aptxad_source_timed: bool,
+        lhdcv5_low_latency: bool,
+        ssc_unlimited: bool,
+    }
+
+    impl Flat {
+        /// `peer` in the flat shape, its own family's fields filled
+        fn of(peer: &PeerParams) -> Flat {
+            Flat {
+                lhdcv5_bitrate_limits: peer.get::<codec::peer::LhdcV5Peer>().bitrate_limits,
+                sbc_min_bitpool: peer.get::<codec::peer::SbcPeer>().min_bitpool,
+                sbc_max_bitpool: peer.get::<codec::peer::SbcPeer>().max_bitpool,
+                sbc_bitpool: peer.get::<codec::peer::SbcPeer>().bitpool,
+                sbc: peer.get::<codec::peer::SbcPeer>().params,
+                sbc_unlisted: peer.get::<codec::peer::SbcPeer>().unlisted,
+                opus_frame_ms: peer.get::<codec::peer::OpusPeer>().frame_ms,
+                opus_channels: peer.get::<codec::peer::OpusPeer>().channels,
+                opus_max_bitrate: peer.get::<codec::peer::OpusPeer>().max_bitrate,
+                aac_max_bitrate: peer.get::<codec::peer::AacPeer>().max_bitrate,
+                aptxad_r2: peer.get::<codec::peer::AptxAdaptivePeer>().r2,
+                aptxad_source_timed: peer.get::<codec::peer::AptxAdaptivePeer>().source_timed,
+                lhdcv5_low_latency: peer.get::<codec::peer::LhdcV5Peer>().low_latency,
+                ssc_unlimited: peer.get::<codec::peer::SscPeer>().unlimited,
+            }
+        }
+
+        /// The fields a `kind` encoder reads, the others at 0
+        fn of_kind(self, kind: CodecKind) -> Flat {
+            let f = self;
+            match kind {
+                CodecKind::Sbc | CodecKind::SbcXq => Flat {
+                    sbc_min_bitpool: f.sbc_min_bitpool,
+                    sbc_max_bitpool: f.sbc_max_bitpool,
+                    sbc_bitpool: f.sbc_bitpool,
+                    sbc: f.sbc,
+                    sbc_unlisted: f.sbc_unlisted,
+                    ..Flat::default()
+                },
+                CodecKind::Opus | CodecKind::Opus05 => Flat {
+                    opus_frame_ms: f.opus_frame_ms,
+                    opus_channels: f.opus_channels,
+                    opus_max_bitrate: f.opus_max_bitrate,
+                    ..Flat::default()
+                },
+                CodecKind::Aac => Flat { aac_max_bitrate: f.aac_max_bitrate, ..Flat::default() },
+                CodecKind::AptxAdaptive => {
+                    Flat { aptxad_r2: f.aptxad_r2, aptxad_source_timed: f.aptxad_source_timed, ..Flat::default() }
+                }
+                CodecKind::LhdcV5 => Flat {
+                    lhdcv5_bitrate_limits: f.lhdcv5_bitrate_limits,
+                    lhdcv5_low_latency: f.lhdcv5_low_latency,
+                    ..Flat::default()
+                },
+                CodecKind::Ssc => Flat { ssc_unlimited: f.ssc_unlimited, ..Flat::default() },
+                _ => Flat::default(),
+            }
+        }
+
+        /// What the flat setup held for every codec, as
+        /// [`codec::caps::RemoteCaps::listed_key`] packs it
+        fn listed_key(self) -> u64 {
+            u64::from(self.lhdcv5_bitrate_limits)
+                | u64::from(self.sbc_min_bitpool) << 8
+                | u64::from(self.sbc_max_bitpool) << 16
+                | u64::from(self.sbc_unlisted) << 24
+        }
+    }
+
     /// The encoder's peer inputs, ABR, a further headphone's budget and
     /// the developer-mode warning through the codecs' descriptors are the
-    /// matches on the codec kind they replaced
+    /// matches on the codec kind they replaced; each encoder gets the
+    /// fields it read from the flat setup, and what that held for every
+    /// codec still decides a reconnect ([`PeerParams::listed_key`])
     #[test]
     fn descriptor_stream_policy_is_the_codec_matches_it_replaced() {
         let old_peer = |remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest| {
@@ -4446,13 +4556,13 @@ mod tests {
                 _ => Default::default(),
             };
             let a = asks(req, kind, remote);
-            PeerParams {
+            Flat {
                 lhdcv5_bitrate_limits: remote.lhdcv5_bitrate_limits(),
                 sbc_min_bitpool: remote.sbc_min_bitpool(),
                 sbc_max_bitpool: remote.sbc_max_bitpool(),
                 sbc_bitpool: match kind {
-                    CodecKind::Sbc => req.sbc_bitpool,
-                    CodecKind::SbcXq => req.sbcxq_bitpool,
+                    CodecKind::Sbc => req.bitpools().sbc,
+                    CodecKind::SbcXq => req.bitpools().sbcxq,
                     _ => 0,
                 },
                 sbc,
@@ -4462,7 +4572,6 @@ mod tests {
                 opus_max_bitrate,
                 aac_max_bitrate: if kind == CodecKind::Aac { remote.aac_max_bitrate() } else { 0 },
                 aptxad_source_timed: kind == CodecKind::AptxAdaptive && a.aptxad_source_timed,
-                aptxad_link_clock: None,
                 aptxad_r2: kind == CodecKind::AptxAdaptive && remote.aptxad_r2(),
                 lhdcv5_low_latency: kind == CodecKind::LhdcV5 && remote.lhdcv5_low_latency(a),
                 ssc_unlimited: kind == CodecKind::Ssc && remote.ssc_unlimited(),
@@ -4474,25 +4583,25 @@ mod tests {
                     || (kind == CodecKind::Aac && vbr))
                 || (req.abr && matches!(kind, CodecKind::Sbc | CodecKind::SbcXq) && req.codec == Some(kind))
         };
-        let old_listed = |kind: CodecKind, p: &PeerParams| match kind {
+        let old_listed = |kind: CodecKind, p: &Flat| match kind {
             CodecKind::LhdcV5 => p.lhdcv5_bitrate_limits & 0x30 != 0,
             CodecKind::Sbc | CodecKind::SbcXq => p.sbc_max_bitpool >= 2,
             CodecKind::Aac => p.aac_max_bitrate != 0,
             CodecKind::Opus05 => p.opus_max_bitrate != 0,
             _ => false,
         };
-        let old_budget = |kind: CodecKind, b: crate::multi_out::Budget, e: &mut EncoderConfig| {
+        let old_budget = |kind: CodecKind, b: crate::multi_out::Budget, p: &mut Flat, q: &mut Quality| {
             let (aac, sbc) = match b {
                 crate::multi_out::Budget::Modest => (192_000, 35),
                 crate::multi_out::Budget::Low => (128_000, 29),
             };
             match kind {
                 CodecKind::Aac => {
-                    let sink = e.peer.aac_max_bitrate;
-                    e.peer.aac_max_bitrate = if sink == 0 { aac } else { sink.min(aac) };
+                    let sink = p.aac_max_bitrate;
+                    p.aac_max_bitrate = if sink == 0 { aac } else { sink.min(aac) };
                 }
-                CodecKind::Sbc => e.peer.sbc_bitpool = sbc,
-                CodecKind::AptxAdaptive => e.quality = Quality::Standard,
+                CodecKind::Sbc => p.sbc_bitpool = sbc,
+                CodecKind::AptxAdaptive => *q = Quality::Standard,
                 _ => {}
             }
         };
@@ -4501,26 +4610,46 @@ mod tests {
                 for kind in CodecKind::ALL {
                     for channels in [1, 2] {
                         let peer = peer_inputs(remote, kind, channels, req);
-                        assert_eq!(peer, old_peer(remote, kind, channels, req), "{kind} {channels} {req:?}");
+                        let old = old_peer(remote, kind, channels, req);
+                        if built_in(kind) {
+                            assert_eq!(Flat::of(&peer).of_kind(kind), old.of_kind(kind), "{kind} {channels} {req:?}");
+                        }
+                        assert_eq!(peer.listed_key, old.listed_key(), "{kind}");
+                        assert_eq!(peer.link_clock, None);
+                        // Developer mode's clearing of the sink's maximums
+                        let mut cleared = old;
+                        cleared.lhdcv5_bitrate_limits &= !0x30;
+                        if cleared.sbc_max_bitpool >= 2 {
+                            cleared.sbc_max_bitpool = u8::MAX;
+                        }
+                        cleared.aac_max_bitrate = 0;
+                        cleared.opus_max_bitrate = 0;
+                        assert_eq!(remote.listed_key(true), cleared.listed_key(), "{kind}");
+                        if let Some(c) = codec::descriptor(kind) {
+                            let mut p = peer.clone();
+                            c.ignore_sink_max(&mut p);
+                            assert_eq!(Flat::of(&p).of_kind(kind), cleared.of_kind(kind), "{kind} {req:?}");
+                        }
                         assert_eq!(
-                            built_in(kind) && old_listed(kind, &peer),
+                            built_in(kind) && old_listed(kind, &old),
                             codec::descriptor(kind).is_some_and(|c| c.sink_max_listed(&peer)),
                             "{kind}"
                         );
                         for budget in [crate::multi_out::Budget::Modest, crate::multi_out::Budget::Low] {
-                            let config = EncoderConfig {
+                            let mut new = EncoderConfig {
                                 sample_rate: 48000,
                                 channels,
                                 quality: Quality::High,
                                 mtu: 1000,
                                 bits_per_sample: 16,
                                 abr: true,
-                                peer,
+                                peer: peer.clone(),
                             };
-                            let (mut new, mut old) = (config, config);
+                            let (mut old_flat, mut old_quality) = (Flat::of(&peer), Quality::High);
                             apply_budget(kind, budget, &mut new);
-                            old_budget(kind, budget, &mut old);
-                            assert_eq!(new, old, "{kind} {budget:?}");
+                            old_budget(kind, budget, &mut old_flat, &mut old_quality);
+                            assert_eq!(Flat::of(&new.peer).of_kind(kind), old_flat.of_kind(kind), "{kind} {budget:?}");
+                            assert_eq!(new.quality, old_quality, "{kind} {budget:?}");
                         }
                     }
                     let a = asks(req, kind, remote);

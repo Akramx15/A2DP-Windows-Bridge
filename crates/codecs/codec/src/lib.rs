@@ -24,9 +24,12 @@
 //! be added here, and no rule of one codec: a codec goes into its own crate
 //! with its encoder, its packet rules ([`PacketRules`], which its encoder
 //! hands out with [`Encoder::packet_rules`]), its descriptor and its
-//! negotiation (how it reads its codec information), gets a row in
-//! a2dp-caps's codec table, a feature here, a line in [`descriptor`] and in
-//! [`negotiation`], and its place in caps's endpoint lists.
+//! negotiation (how it reads its codec information), its part of the
+//! encoder setup ([`FamilyPeer`], re-exported in [`peer`]) and its options
+//! ([`Negotiate::options`], which profiles, the UI and stream requests carry
+//! by key), gets a row in a2dp-caps's codec table, a feature here, a line in
+//! [`descriptor`] and in [`negotiation`], and its place in caps's endpoint
+//! lists.
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
@@ -53,12 +56,31 @@ pub use codec_ssc as ssc;
 
 pub mod caps;
 
+/// Each codec family's part of [`PeerParams`], built in whether the
+/// family's encoder is or not
+pub mod peer {
+    pub use codec_aac::AacPeer;
+    pub use codec_aptx_adaptive::AptxAdaptivePeer;
+    pub use codec_lhdcv5::LhdcV5Peer;
+    pub use codec_opus::OpusPeer;
+    pub use codec_sbc::SbcPeer;
+    pub use codec_ssc::SscPeer;
+}
+
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, dev};
 pub use codec_api::{
-    Accept, BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate,
-    Offer, PacketLayout, PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal,
-    Retry, Setup, StreamAsk, abr, packet,
+    Accept, BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, FamilyPeer, Listed,
+    Negotiate, Offer, PacketLayout, PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerInputs, PeerParams,
+    RateSteps, Refusal, Retry, Setup, StreamAsk, abr, packet,
 };
+pub use codec_api::{CodecOptions, OptionDef, OptionKind, OptionValue};
+
+/// Every codec's options ([`Negotiate::options`]), codec by codec in
+/// [`CodecKind::ALL`]'s order, whether the codec is built in or not: a
+/// profile keeps them either way
+pub fn options() -> impl Iterator<Item = &'static OptionDef> {
+    CodecKind::ALL.into_iter().flat_map(|k| negotiation(k).options())
+}
 
 /// How `kind` negotiates, whether its encoder is built in or not: an offer
 /// of a codec that is not built in is still read. For the setup of a
@@ -142,6 +164,19 @@ pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each option key belongs to one codec and has its codec's prefix
+    #[test]
+    fn option_keys_are_unique_and_prefixed() {
+        let mut seen = std::collections::BTreeSet::new();
+        for kind in CodecKind::ALL {
+            for def in negotiation(kind).options() {
+                assert!(seen.insert(def.key), "{} twice", def.key);
+                assert!(def.key.starts_with(&format!("{}_", kind.key())), "{kind}: {}", def.key);
+            }
+        }
+        assert_eq!(seen.len(), 10);
+    }
 
     /// Every codec built in has its descriptor, of its own kind, and none
     /// other has one; every codec has its negotiation

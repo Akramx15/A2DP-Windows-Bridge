@@ -64,20 +64,27 @@ fn allocations_in(f: impl FnOnce()) -> u64 {
 /// after a few to start with; the allocations in those and the packets
 /// sent. None when this build has no `kind`.
 fn encode_and_pack(kind: CodecKind, bits: u8, encodes: usize) -> Option<(u64, u32)> {
+    encode_and_pack_with(kind, bits, encodes, false, PeerParams::default())
+}
+
+/// [`encode_and_pack`] with ABR as `abr` (the queue depth the encode thread
+/// hands over goes up and down) and the codec family's part of the setup
+fn encode_and_pack_with(kind: CodecKind, bits: u8, encodes: usize, abr: bool, peer: PeerParams) -> Option<(u64, u32)> {
     let config = EncoderConfig {
         sample_rate: 48000,
         channels: 2,
         quality: Quality::High,
         mtu: 1011,
         bits_per_sample: bits,
-        abr: false,
-        peer: PeerParams::default(),
+        abr,
+        peer,
     };
     if !kind.available() {
         eprintln!("{kind} is not built in: not tested");
         return None;
     }
     let mut encoder = codec::create(kind, &config).unwrap();
+    assert_eq!(encoder.abr_active(), abr, "{kind}");
     let mut packetizer = Packetizer::new(encoder.packet_rules(), config.mtu, config.sample_rate);
     let per_encode = encoder.pcm_frames_per_encode();
     let step = encoder.pcm_frames_per_codec_frame() as u32;
@@ -102,6 +109,9 @@ fn encode_and_pack(kind: CodecKind, bits: u8, encodes: usize) -> Option<(u64, u3
             if i % 4 == 3 {
                 packets += packetizer.end_round(&mut |_| {});
             }
+            if abr {
+                encoder.abr_adjust(if (i / 50) % 2 == 0 { 64 } else { 0 });
+            }
         }
     };
     round(20);
@@ -117,6 +127,16 @@ fn sbc_frames_and_packets_do_not_allocate() {
     assert_eq!(allocations_in(|| drop(std::hint::black_box(vec![0u8; 16]))), 1);
     let (allocations, packets) = encode_and_pack(CodecKind::Sbc, 16, 400).unwrap();
     assert_eq!(allocations, 0, "allocations in 400 SBC frames");
+    assert!(packets > 50, "{packets} packets");
+}
+
+#[test]
+fn sbc_under_abr_with_the_sinks_range_does_not_allocate() {
+    // The family part of the setup is read when the encoder is created;
+    // the bitpool then moves within the sink's range without allocating
+    let peer = PeerParams::with(codec::peer::SbcPeer { min_bitpool: 2, max_bitpool: 53, ..Default::default() });
+    let (allocations, packets) = encode_and_pack_with(CodecKind::Sbc, 16, 400, true, peer).unwrap();
+    assert_eq!(allocations, 0, "allocations in 400 SBC frames under ABR");
     assert!(packets > 50, "{packets} packets");
 }
 

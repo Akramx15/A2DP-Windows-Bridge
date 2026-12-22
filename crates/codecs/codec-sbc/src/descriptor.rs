@@ -4,15 +4,50 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{
     Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
-    PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
+    OptionDef, OptionKind, PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
 };
 
 use crate::a2dp;
-use crate::{FastStreamEncoder, SbcEncoder, max_bitpool};
+use crate::{FastStreamEncoder, SbcEncoder, SbcParams, max_bitpool};
 
 /// One of the codecs on the SBC frame encoder
 #[derive(Debug)]
 pub struct SbcFamily(CodecKind);
+
+/// SBC's and SBC XQ's part of the encoder setup (`codec_api::PeerParams`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SbcPeer {
+    /// The sink's SBC bitpool range (0 = not known); the encoder keeps its
+    /// bitpool within it
+    pub min_bitpool: u8,
+    pub max_bitpool: u8,
+    /// The bitpool the profile (or a further headphone's budget, more
+    /// headphones) asks for (0 = by quality), still within the sink's range
+    pub bitpool: u8,
+    /// Blocks, subbands, allocation and channel mode, those of the
+    /// SET_CONFIGURATION (`codec::caps::RemoteCaps::sbc_params`)
+    pub params: SbcParams,
+    /// Settings not held to the sink's list: SBC XQ's bitpool up to SBC's
+    /// 53 instead of [`crate::xq_max_bitpool`] (issue #86)
+    pub unlisted: bool,
+}
+
+/// SBC's options in a profile: its bitpool, its lowest bitpool and the
+/// frame setup SBC XQ takes too (developer mode only)
+pub static SBC_OPTIONS: [OptionDef; 6] = [
+    OptionDef { key: "sbc_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbc_min_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbc_blocks", kind: OptionKind::Int },
+    OptionDef { key: "sbc_subbands", kind: OptionKind::Int },
+    OptionDef { key: "sbc_allocation", kind: OptionKind::Text },
+    OptionDef { key: "sbc_channel_mode", kind: OptionKind::Text },
+];
+
+/// SBC XQ's options in a profile: its own bitpool and lowest bitpool
+pub static SBC_XQ_OPTIONS: [OptionDef; 2] = [
+    OptionDef { key: "sbcxq_bitpool", kind: OptionKind::Int },
+    OptionDef { key: "sbcxq_min_bitpool", kind: OptionKind::Int },
+];
 
 pub static SBC: SbcFamily = SbcFamily(CodecKind::Sbc);
 pub static SBC_XQ: SbcFamily = SbcFamily(CodecKind::SbcXq);
@@ -21,6 +56,14 @@ pub static FASTSTREAM: SbcFamily = SbcFamily(CodecKind::FastStream);
 impl Negotiate for SbcFamily {
     fn kind(&self) -> CodecKind {
         self.0
+    }
+
+    fn options(&self) -> &'static [OptionDef] {
+        match self.0 {
+            CodecKind::Sbc => &SBC_OPTIONS,
+            CodecKind::SbcXq => &SBC_XQ_OPTIONS,
+            _ => &[],
+        }
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {
@@ -125,13 +168,19 @@ impl Codec for SbcFamily {
     /// SBC and SBC XQ: the frame setup of the SET_CONFIGURATION (what the
     /// sink does not list falls back to the default, said in the notes) and
     /// the bitpool the profile asks for
-    fn peer(&self, offer: &Offer, ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        let (offer, ask) = (inputs.offer, inputs.ask);
         if !self.is_sbc() {
             return Vec::new();
         }
-        let (sbc, notes) = a2dp::params(self.0, offer, ask.sbc);
-        peer.sbc = sbc;
-        peer.sbc_bitpool = if self.0 == CodecKind::SbcXq { ask.sbcxq_bitpool } else { ask.sbc_bitpool };
+        let (params, notes) = a2dp::params(self.0, offer, ask.sbc);
+        peer.set(SbcPeer {
+            min_bitpool: a2dp::min_bitpool_listed(offer),
+            max_bitpool: a2dp::max_bitpool_listed(offer),
+            bitpool: if self.0 == CodecKind::SbcXq { ask.sbcxq_bitpool } else { ask.sbc_bitpool },
+            params,
+            unlisted: inputs.unlisted,
+        });
         notes
     }
 
@@ -144,14 +193,24 @@ impl Codec for SbcFamily {
     }
 
     fn sink_max_listed(&self, peer: &PeerParams) -> bool {
-        self.is_sbc() && peer.sbc_max_bitpool >= 2
+        self.is_sbc() && peer.get::<SbcPeer>().max_bitpool >= 2
+    }
+
+    /// Above every codec's cap; the sink's minimum still applies
+    fn ignore_sink_max(&self, peer: &mut PeerParams) {
+        if self.is_sbc() {
+            let max = &mut peer.family_mut::<SbcPeer>().max_bitpool;
+            if *max >= 2 {
+                *max = u8::MAX;
+            }
+        }
     }
 
     /// SBC: bitpool 35 (229 / 249 kbps), 29 when low (196 / 213 kbps),
     /// joint stereo; the sink's range still applies
     fn apply_budget(&self, level: BudgetLevel, config: &mut EncoderConfig) {
         if self.0 == CodecKind::Sbc {
-            config.peer.sbc_bitpool = match level {
+            config.peer.family_mut::<SbcPeer>().bitpool = match level {
                 BudgetLevel::Modest => 35,
                 BudgetLevel::Low => 29,
             };
@@ -164,12 +223,13 @@ impl Codec for SbcFamily {
         if !self.is_sbc() {
             return None;
         }
-        let cap = max_bitpool(self.0, c.sample_rate, c.peer.sbc_unlisted);
-        let hi = match c.peer.sbc_max_bitpool {
+        let p: SbcPeer = c.peer.get();
+        let cap = max_bitpool(self.0, c.sample_rate, p.unlisted);
+        let hi = match p.max_bitpool {
             0 => cap,
             m => m.min(cap),
         };
-        let lo = c.peer.sbc_min_bitpool.max(2).min(hi);
+        let lo = p.min_bitpool.max(2).min(hi);
         Some(RateSteps::Bitpool(lo..=hi))
     }
 }

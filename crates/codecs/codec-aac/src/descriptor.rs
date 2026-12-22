@@ -8,7 +8,7 @@ use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setu
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
-use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
 #[cfg(feature = "encoder")]
 use crate::AacEncoder;
@@ -17,6 +17,14 @@ use crate::AacEncoder;
 pub struct AacCodec;
 
 pub static AAC: AacCodec = AacCodec;
+
+/// AAC's part of the encoder setup (`codec_api::PeerParams`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AacPeer {
+    /// The largest bit rate configured, or a further headphone's budget
+    /// (more headphones), in bps (0 = no limit)
+    pub max_bitrate: u32,
+}
 
 impl Negotiate for AacCodec {
     fn kind(&self) -> CodecKind {
@@ -80,8 +88,8 @@ impl Codec for AacCodec {
     }
 
     /// The largest bit rate of the configuration
-    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
-        peer.aac_max_bitrate = a2dp::max_bitrate(offer);
+    fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
+        peer.set(AacPeer { max_bitrate: a2dp::max_bitrate(inputs.offer) });
         Vec::new()
     }
 
@@ -91,7 +99,11 @@ impl Codec for AacCodec {
     }
 
     fn sink_max_listed(&self, peer: &PeerParams) -> bool {
-        peer.aac_max_bitrate != 0
+        peer.get::<AacPeer>().max_bitrate != 0
+    }
+
+    fn ignore_sink_max(&self, peer: &mut PeerParams) {
+        peer.family_mut::<AacPeer>().max_bitrate = 0;
     }
 
     /// 192 kbps at most, 128 kbps when low (or the sink's maximum if lower)
@@ -100,8 +112,8 @@ impl Codec for AacCodec {
             BudgetLevel::Modest => 192_000,
             BudgetLevel::Low => 128_000,
         };
-        let sink = config.peer.aac_max_bitrate;
-        config.peer.aac_max_bitrate = if sink == 0 { budget } else { sink.min(budget) };
+        let max = &mut config.peer.family_mut::<AacPeer>().max_bitrate;
+        *max = if *max == 0 { budget } else { (*max).min(budget) };
     }
 
     /// A set bit rate: the encoder caps it at what one packet carries and
@@ -109,8 +121,9 @@ impl Codec for AacCodec {
     fn rate_steps(&self, c: &EncoderConfig) -> Option<RateSteps> {
         let payload = (u64::from(c.mtu) * 8 * u64::from(c.sample_rate) / 1024 / 1000) as u32;
         let mut hi = (*AAC_KBPS.end()).min(payload);
-        if c.peer.aac_max_bitrate > 0 {
-            hi = hi.min(c.peer.aac_max_bitrate / 1000);
+        let max = c.peer.get::<AacPeer>().max_bitrate;
+        if max > 0 {
+            hi = hi.min(max / 1000);
         }
         let lo = *AAC_KBPS.start();
         Some(RateSteps::Kbps { range: lo..=hi.max(lo), marks: &[128, 192, 256, 320] })
