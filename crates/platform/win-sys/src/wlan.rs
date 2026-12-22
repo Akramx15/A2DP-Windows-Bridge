@@ -25,36 +25,7 @@ use windows::Win32::NetworkManagement::WiFi::{
     wlan_interface_state_connected, wlan_intf_opcode_channel_number,
 };
 
-/// One Wi-Fi interface of this PC
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct WifiInterface {
-    pub description: String,
-    pub connected: bool,
-    /// The 2.4 GHz channel (1-14) it is connected on; None when it is
-    /// disconnected or on 5 GHz
-    pub channel_24ghz: Option<u8>,
-    /// The channel number it is connected on, any band (no band: see
-    /// `connected_channel_24ghz`); None when disconnected
-    pub channel: Option<u32>,
-}
-
-/// What `survey` found; empty on a PC without Wi-Fi
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WifiSurvey {
-    pub interfaces: Vec<WifiInterface>,
-}
-
-impl WifiSurvey {
-    /// 2.4 GHz channels this PC's interfaces are connected on (what AFH
-    /// "auto" avoids); empty when no interface is on 2.4 GHz
-    pub fn connected_channels_24ghz(&self) -> Vec<u8> {
-        let mut channels: Vec<u8> =
-            self.interfaces.iter().filter(|i| i.connected).filter_map(|i| i.channel_24ghz).collect();
-        channels.sort_unstable();
-        channels.dedup();
-        channels
-    }
-}
+pub use os_api::wifi::{AccessPoint, ScanError, WifiInterface, WifiSurvey};
 
 /// The 2.4 GHz channel of a connected interface's channel number: 1-14.
 /// 5 GHz channels are 32 and up. 6 GHz channels 1-13 share their numbers
@@ -146,38 +117,6 @@ pub fn survey() -> windows::core::Result<WifiSurvey> {
         result.connected_channels_24ghz()
     );
     Ok(result)
-}
-
-/// An access point a scan heard
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccessPoint {
-    /// Empty for a hidden network
-    pub ssid: String,
-    /// The channel number on its band (1-14 on 2.4 GHz)
-    pub channel: u8,
-    /// Center frequency
-    pub mhz: u32,
-    /// dBm
-    pub rssi: i32,
-}
-
-impl AccessPoint {
-    pub fn is_24ghz(&self) -> bool {
-        self.mhz < 2500
-    }
-}
-
-/// Why `scan_24ghz` found nothing to list
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ScanError {
-    /// No Wi-Fi interface (or the WLAN AutoConfig service is stopped)
-    NoWifi,
-    /// Windows' location setting keeps the list from apps
-    LocationDenied,
-    /// Wi-Fi is turned off (airplane mode or the Wi-Fi switch)
-    RadioOff,
-    /// Another WLAN API error
-    Failed(u32),
 }
 
 /// ERROR_NDIS_DOT11_POWER_STATE_INVALID: the radio is off
@@ -403,26 +342,6 @@ mod tests {
         assert_eq!(connected_channel_24ghz(Some(149)), None);
         assert_eq!(connected_channel_24ghz(Some(0)), None);
         assert_eq!(connected_channel_24ghz(None), None);
-    }
-
-    #[test]
-    fn connected_channels_come_from_connected_interfaces_only() {
-        let interface = |connected, channel_24ghz: Option<u8>| WifiInterface {
-            description: String::new(),
-            connected,
-            channel_24ghz,
-            channel: channel_24ghz.map(u32::from),
-        };
-        // Disconnected (2026-10-17 case), or connected on 5 GHz: nothing
-        for intf in [interface(false, None), interface(true, None)] {
-            let s = WifiSurvey { interfaces: vec![intf] };
-            assert!(s.connected_channels_24ghz().is_empty());
-        }
-        // Connected on 6; two interfaces on the same channel count once
-        let s = WifiSurvey {
-            interfaces: vec![interface(true, Some(6)), interface(true, Some(6)), interface(false, Some(1))],
-        };
-        assert_eq!(s.connected_channels_24ghz(), [6]);
     }
 
     #[test]

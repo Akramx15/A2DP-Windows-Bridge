@@ -1,0 +1,18 @@
+[package]
+name = "os-host"
+description = "Implements os-api's roles on win-sys: what the core takes from Windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+os-api.workspace = true
+# The types of the roles' USB devices
+driver-info.workspace = true
+win-sys.workspace = true
+# error.rs: an error of win-sys' calls becomes an OsError
+windows-core = "0.62"
+
+[lints]
+workspace = true

@@ -14,16 +14,14 @@
 //! again without taking that for the user's key.
 
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, SendInput,
     VIRTUAL_KEY, VK_VOLUME_DOWN, VK_VOLUME_UP,
 };
 
-/// How long the key sent takes to arrive at the volume at most (Windows
-/// handles it in the shell, after SendInput returns)
-pub const SETTLE: Duration = Duration::from_millis(500);
+pub use os_api::input::SETTLE;
 
 /// When the last pair was sent
 static SENT: Mutex<Option<Instant>> = Mutex::new(None);

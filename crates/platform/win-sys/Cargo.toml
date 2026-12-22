@@ -11,6 +11,8 @@ tracing.workspace = true
 thiserror.workspace = true
 # USB devices, their drivers, INFs, generated packages as data (re-exported)
 driver-info.workspace = true
+# The data types of what the core takes from Windows (re-exported)
+os-api.workspace = true
 # input_inject.rs: the inputs it sends
 hid-types.workspace = true
 tokio = { version = "1", features = ["net"] }

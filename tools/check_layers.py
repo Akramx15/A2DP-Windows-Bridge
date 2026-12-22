@@ -74,6 +74,8 @@ EXCEPTIONS = {
     ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
     ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",
+    ("os-api", "driver-info"): "its USB devices and their drivers are that data",
+    ("os-host", "driver-info"): "implements os-api, whose USB devices are that data",
     ("win-sys", "hid-types"): "the inputs it injects",
     ("session-host", "le-audio"): "the media control model it fills in from Windows' players",
     # --- The operating system outside the crates that own it

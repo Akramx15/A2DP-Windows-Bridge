@@ -22,8 +22,7 @@ use windows::Win32::Security::Cryptography::{
 };
 use windows::core::PCWSTR;
 
-/// Start of an encrypted file (none of the plain-text formats starts so)
-pub const MAGIC: &[u8; 8] = b"BCDPAPI1";
+pub use os_api::secrets::{MAGIC, Scope, is_encrypted};
 
 /// Bound into every blob: another program's DPAPI blobs of this user do not
 /// decrypt as ours, nor ours as theirs
@@ -32,19 +31,6 @@ const ENTROPY: &[u8] = b"BlueCaster pairing keys";
 /// into the service's does not decrypt there, even where both run as one
 /// account (tests), as it would not for a real service account
 const SERVICE_ENTROPY: &[u8] = b"BlueCaster service pairing keys";
-
-/// Whose files the secrets are: the one place that decides how they are
-/// protected. Both scopes encrypt for the account the process runs as
-/// (DPAPI's user scope) and never with CRYPTPROTECT_LOCAL_MACHINE, which
-/// lets any process on the PC decrypt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Scope {
-    /// The signed-in user's folder (the app, the session agent)
-    User,
-    /// The service's data folder (the core in service mode, for the
-    /// service's own account)
-    Service,
-}
 
 static SERVICE_SCOPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -141,11 +127,6 @@ pub fn read_user_secret(path: &Path) -> io::Result<Option<Vec<u8>>> {
         Some(blob) => Ok(unprotect_in(Scope::User, blob).ok()),
         None => Ok(Some(bytes)),
     }
-}
-
-/// Whether the file's bytes are an encrypted file
-pub fn is_encrypted(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC)
 }
 
 fn name(path: &Path) -> String {

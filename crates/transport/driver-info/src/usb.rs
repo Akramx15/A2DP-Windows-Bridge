@@ -212,9 +212,37 @@ pub fn parse_usb_class_id(id: &str) -> Option<UsbClass> {
     Some(UsbClass { class, subclass, protocol })
 }
 
+/// A present USB device (not one function of a composite device) and the
+/// hub it is plugged into
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsbNode {
+    /// `USB\VID_046D&PID_C52B\...`: never shown, it may end in a serial number
+    pub instance_id: String,
+    pub vid: u16,
+    pub pid: u16,
+    /// The hub's instance ID (`USB\ROOT_HUB30\...` for the PC's own ports)
+    pub hub: Option<String>,
+    /// The root hub above it (the USB controller's): the hub itself for a
+    /// device on the PC's own ports
+    pub root_hub: Option<String>,
+}
+
+/// `USB\ROOT_HUB30\...`, `USB\ROOT_HUB20\...`: a USB controller's own hub
+pub fn is_root_hub(instance_id: &str) -> bool {
+    instance_id.get(..12).is_some_and(|p| p.eq_ignore_ascii_case(r"USB\ROOT_HUB"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_hubs_are_told_apart() {
+        assert!(is_root_hub(r"USB\ROOT_HUB30\4&1A2B3C4D&0&0"));
+        assert!(is_root_hub(r"usb\root_hub20\4&1"));
+        assert!(!is_root_hub(r"USB\VID_05E3&PID_0610\5&1"));
+        assert!(!is_root_hub(r"USB\ROOT"));
+    }
 
     #[test]
     fn vid_pid_from_ids_and_paths() {

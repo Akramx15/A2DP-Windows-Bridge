@@ -16,15 +16,12 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::{HSTRING, PCWSTR};
 
+pub use os_api::old_names::OLD_VALUE_NAME;
+
 /// The Run key, under HKEY_CURRENT_USER
 pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// The value name of the core's entry (3.0.0 on)
 pub const VALUE_NAME: &str = "BlueCaster";
-/// The value name v1 (A2DPWB.exe) and 2.0.x (a2dpwb-core.exe) used. The core
-/// moves an entry of its own (or of v1) under it to [`VALUE_NAME`] at start
-/// and leaves any other program's alone. Can be removed 6–12 months after
-/// 3.0.0.
-pub const OLD_VALUE_NAME: &str = "A2DPWB";
 /// Task Manager's Startup tab keeps enabled/disabled per Run value name
 /// here (REG_BINARY; first byte 2 = enabled, 3 = disabled; no value =
 /// enabled)
