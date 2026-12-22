@@ -14,6 +14,8 @@ encoder = ["dep:openaptx-sys"]
 
 [dependencies]
 codec-api.workspace = true
+# The codec facts its negotiation reads
+a2dp-caps.workspace = true
 openaptx-sys = { path = "../openaptx-sys", optional = true }
 tracing.workspace = true
 

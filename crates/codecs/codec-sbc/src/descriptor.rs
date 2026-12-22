@@ -37,9 +37,9 @@ impl Negotiate for SbcFamily {
         }
     }
 
-    fn accept(&self, info: &[u8]) -> Accept {
+    fn accept(&self, offer: &Offer) -> Accept {
         match self.0 {
-            CodecKind::FastStream => a2dp::faststream_accept(info),
+            CodecKind::FastStream => a2dp::faststream_accept(offer),
             _ => Accept::Taken,
         }
     }

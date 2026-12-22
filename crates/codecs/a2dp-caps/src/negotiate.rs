@@ -91,9 +91,6 @@ pub trait Remote {
     fn lhdcv5_24bit(&self) -> bool;
     fn lhdcv5_low_latency(&self, asks: Asks) -> bool;
     fn opus_params(&self, kind: CodecKind, channels: u32) -> (u8, u8, u32);
-    fn pick_ssc_sample_rate(&self, wanted: u32) -> u32;
-    fn ssc_bits(&self, sample_rate: u32, want_16: bool) -> u8;
-    fn ssc_unlimited(&self) -> bool;
     fn sbc_params(&self, kind: CodecKind, wanted: SbcParams) -> (SbcParams, Vec<String>);
 }
 
@@ -183,8 +180,8 @@ pub trait Negotiate: Sync {
         None
     }
 
-    /// Whether the codec streams to a SEP with this codec information
-    fn accept(&self, _info: &[u8]) -> Accept {
+    /// Whether the codec streams to the SEP of this offer
+    fn accept(&self, _offer: &Offer) -> Accept {
         Accept::Taken
     }
 

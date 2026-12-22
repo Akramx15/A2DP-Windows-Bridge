@@ -52,10 +52,9 @@ fn faststream_rates(offer: &Offer) -> u8 {
 }
 
 /// The music direction at 44.1 or 48 kHz
-pub(crate) fn faststream_accept(info: &[u8]) -> Accept {
-    let byte = |i: usize| info.get(i).copied().unwrap_or(0);
-    let rates = byte(7) & FASTSTREAM_SINK_MASK;
-    if info.len() < FASTSTREAM_INFO_LEN || byte(6) & FASTSTREAM_DIRECTION_SINK == 0 || rates == 0 {
+pub(crate) fn faststream_accept(offer: &Offer) -> Accept {
+    let rates = faststream_rates(offer);
+    if offer.info.len() < FASTSTREAM_INFO_LEN || offer.byte(6) & FASTSTREAM_DIRECTION_SINK == 0 || rates == 0 {
         return Accept::Ignored("no music direction at 44.1 / 48 kHz");
     }
     Accept::Taken
