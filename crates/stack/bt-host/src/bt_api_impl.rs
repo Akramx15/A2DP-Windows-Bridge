@@ -6,8 +6,8 @@ use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
-    Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, NearbyLe, Pairing,
-    Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
+    Asha, AshaLink, Auracast, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral, LeUnicast, NearbyLe,
+    Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice,
 };
 
 use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
@@ -17,8 +17,8 @@ use le_audio::sdu_queue::SduSet;
 use crate::{
     BtHost, CtkdOutcome, HearingAidAdvert, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply,
     L2capSink, LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeLinkParams, LeReconfigureError,
-    LeScanResult, LeStreamStarted, PairingBackup, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord,
-    ServicesError, VoiceRx, VoiceTx,
+    LeScanResult, LeStreamRequest, LeStreamStarted, LeStreamStats, PairingBackup, RfcommError, RfcommOpened,
+    RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -463,5 +463,64 @@ impl Auracast for BtHost {
 
     fn le_resume_receiver(&self, from: [u8; 6]) -> bool {
         BtHost::le_resume_receiver(self, from)
+    }
+}
+
+impl LeUnicast for BtHost {
+    fn le_iso_buffers(&self) -> (u16, u8) {
+        BtHost::le_iso_buffers(self)
+    }
+
+    fn le_start_stream(
+        &self,
+        devices: Vec<LeDeviceId>,
+        request: LeStreamRequest,
+        silence: &dyn Fn(&StreamPlan) -> SduSet,
+    ) -> Result<LeStreamStarted, String> {
+        BtHost::le_start_stream(self, devices, request, silence)
+    }
+
+    fn le_stop_stream(&self) {
+        BtHost::le_stop_stream(self)
+    }
+
+    fn le_stream_lost(&self) -> bool {
+        BtHost::le_stream_lost(self)
+    }
+
+    fn le_duplex_failed(&self) -> bool {
+        BtHost::le_duplex_failed(self)
+    }
+
+    fn le_split_failed(&self) -> bool {
+        BtHost::le_split_failed(self)
+    }
+
+    fn le_short_frames_failed(&self) -> bool {
+        BtHost::le_short_frames_failed(self)
+    }
+
+    fn le_stream_dropped(&self) -> Vec<LeDeviceId> {
+        BtHost::le_stream_dropped(self)
+    }
+
+    fn le_set_members_missing(&self) -> u32 {
+        BtHost::le_set_members_missing(self)
+    }
+
+    fn le_set_member_wait(&self, wait: Option<Duration>) {
+        BtHost::le_set_member_wait(self, wait)
+    }
+
+    fn le_supported_presets(&self) -> (Vec<String>, Vec<String>) {
+        BtHost::le_supported_presets(self)
+    }
+
+    fn le_stream_stats(&self) -> LeStreamStats {
+        BtHost::le_stream_stats(self)
+    }
+
+    fn le_set_low_latency(&self, on: bool) {
+        BtHost::le_set_low_latency(self, on)
     }
 }
