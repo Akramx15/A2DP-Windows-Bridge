@@ -7,7 +7,7 @@ use ipc::{
 };
 
 use super::*;
-use crate::codecs::{CARD_ORDER, CodecSupport};
+use crate::codecs::{CodecSupport, default_card_order};
 use crate::profile::audio_entries;
 use crate::sbc::mock::{sample_device, sample_profile, xm5_sbc};
 
@@ -208,7 +208,7 @@ fn a_device_never_connected_shows_sbc_alone_until_every_codec_is_shown() {
     let all = cards(&snap, NEW, false);
     assert!(ids(&all).contains(&"aac") && ids(&all).contains(&"ldac"));
     // Opus 05 only in developer mode; SSC for everyone
-    assert_eq!(all.cards.len(), CARD_ORDER.len() - 1);
+    assert_eq!(all.cards.len(), default_card_order().len() - 1);
     assert!(!ids(&all).contains(&"opus05") && ids(&all).contains(&"ssc"));
 }
 
@@ -231,7 +231,7 @@ fn a_card_chosen_saves_the_codec_a_card_the_device_does_not_offer_asked_for_anyw
         p.codec = "aptxhd".into();
         p.codec_forced = true;
     });
-    assert_eq!(picked_codec(&forced, &entry(&forced, XM5), false, &CARD_ORDER).as_deref(), Some("aptxhd"));
+    assert_eq!(picked_codec(&forced, &entry(&forced, XM5), false, default_card_order()).as_deref(), Some("aptxhd"));
     // An order dragged but not saved yet goes with the choice
     let order = placed(&card_order::<&str>(&[]), "aac", "ldac");
     let p = chosen_profile(&shown, false, "aac", None, Some(&order), false);
@@ -247,11 +247,11 @@ fn auto_select_shows_what_auto_picks_the_codec_chosen_back_once_off() {
     set_profile(&mut snap, XM5, |p| p.codec = "aac".into());
     let wh = entry(&snap, XM5);
     // The WH-1000XM5 supported SBC, AAC and LDAC: Auto picks LDAC
-    assert_eq!(picked_codec(&snap, &wh, true, &CARD_ORDER).as_deref(), Some("ldac"));
-    assert_eq!(picked_codec(&snap, &wh, false, &CARD_ORDER).as_deref(), Some("aac"));
+    assert_eq!(picked_codec(&snap, &wh, true, default_card_order()).as_deref(), Some("ldac"));
+    assert_eq!(picked_codec(&snap, &wh, false, default_card_order()).as_deref(), Some("aac"));
     // Streaming: the codec it streams with
     streaming(&mut snap, "WH-1000XM5 (LDAC)", "AAC");
-    assert_eq!(picked_codec(&snap, &entry(&snap, XM5), true, &CARD_ORDER).as_deref(), Some("aac"));
+    assert_eq!(picked_codec(&snap, &entry(&snap, XM5), true, default_card_order()).as_deref(), Some("aac"));
 }
 
 #[test]
@@ -269,7 +269,7 @@ fn keeps_ldac_choosable_on_earbuds_that_list_it_only_once_asked() {
         ..sample_profile()
     });
     // LDAC itself, not the best codec they listed
-    assert_eq!(picked_codec(&snap, &entry(&snap, HUAWEI), false, &CARD_ORDER).as_deref(), Some("ldac"));
+    assert_eq!(picked_codec(&snap, &entry(&snap, HUAWEI), false, default_card_order()).as_deref(), Some("ldac"));
 }
 
 #[test]
@@ -317,7 +317,7 @@ fn are_put_in_the_devices_own_order_kept_in_its_profile() {
     // Every card once, Opus 05 and FastStream too
     let mut sorted = keys.clone();
     sorted.sort();
-    let mut all: Vec<String> = CARD_ORDER.iter().map(|c| (*c).to_owned()).collect();
+    let mut all: Vec<String> = default_card_order().iter().map(|c| (*c).to_owned()).collect();
     all.sort();
     assert_eq!(sorted, all);
     let moved = device_cards(&snap, &entry(&snap, XM5), true, false, Some(&order));
@@ -328,7 +328,7 @@ fn are_put_in_the_devices_own_order_kept_in_its_profile() {
     // Back after it: the default order of the cards shown, saved as none
     let (back, _) = moved_by(&order, &ids(&moved), "aac", 1).expect("moved");
     assert!(shown_in_default_order(&back, &["ldac", "aac", "sbc"]));
-    assert!(order_keys(&CARD_ORDER).is_empty());
+    assert!(order_keys(default_card_order()).is_empty());
     // Dragged with the pointer: SBC put where LDAC is
     let dragged = placed(&wh.order, "sbc", "ldac");
     assert_eq!(ids(&device_cards(&snap, &entry(&snap, XM5), true, false, Some(&dragged))), ["sbc", "ldac", "aac"]);

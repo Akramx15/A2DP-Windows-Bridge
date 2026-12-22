@@ -151,6 +151,7 @@ impl Store {
         }
         let Some(p) = self.pending.take() else { return false };
         let Some(snap) = snap else { return false };
+        crate::codec_catalogue::take(&snap.codec_catalogue);
         self.snap = Some(snap);
         self.rev = p.from;
         for (rev, ev) in p.events {
@@ -174,6 +175,7 @@ impl Store {
             // behind) has its true revision: a requested one is not needed
             ServerMessage::Snapshot { rev, state } => {
                 self.pending = None;
+                crate::codec_catalogue::take(&state.codec_catalogue);
                 self.snap = Some(*state);
                 self.rev = Some(rev);
                 self.assumed = false;
@@ -385,6 +387,24 @@ mod tests {
 
     fn messages(store: &Store) -> Vec<&str> {
         store.logs().iter().map(|l| l.message.as_str()).collect()
+    }
+
+    #[test]
+    fn a_snapshot_brings_the_cores_codecs() {
+        use crate::codecs::default_card_order;
+        let card = |id: &str| ipc::CodecCard { id: id.into(), codec: id.into(), built_in: true, ..Default::default() };
+        let with =
+            |ids: &[&str]| Snapshot { codec_catalogue: ids.iter().map(|id| card(id)).collect(), ..sample_snapshot() };
+        let all = default_card_order();
+        let mut s = Store::new();
+        s.on_message(ServerMessage::Snapshot { rev: 1, state: Box::new(with(&["sbc", "newc"])) });
+        assert_eq!(default_card_order(), ["sbc", "newc"]);
+        let token = s.begin_resync().unwrap();
+        assert!(s.finish_resync(token, Some(with(&["aac", "sbc"]))));
+        assert_eq!(default_card_order(), ["aac", "sbc"]);
+        // A core before the catalogue
+        s.on_message(ServerMessage::Snapshot { rev: 2, state: Box::new(sample_snapshot()) });
+        assert_eq!(default_card_order(), all);
     }
 
     fn snap(store: &Store) -> &Snapshot {

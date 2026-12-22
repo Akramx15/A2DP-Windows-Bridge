@@ -14,7 +14,7 @@
 use ipc::{AdapterState, BudBattery, BudsStatus, CodecDeviceCaps, Device, EarState, NoiseMode, Snapshot};
 use ipc::{StreamState, StreamStatus, buds_level};
 
-use crate::codecs::{CODECS, sample_rates};
+use crate::codecs::{codecs, sample_rates};
 use crate::le_presets;
 use crate::profile::{default_profile_name, new_profile, twin_of};
 
@@ -100,7 +100,7 @@ fn device(d: &mut Device) {
         d.le_mic_presets = mics.into_iter().map(str::to_owned).collect();
         return;
     }
-    d.codecs = CODECS.iter().map(|c| c.id).filter(|id| *id != "auto").map(str::to_owned).collect();
+    d.codecs = codecs().iter().map(|c| c.id).filter(|id| *id != "auto").map(str::to_owned).collect();
     d.codecs_on_request.clear();
     d.codecs_assumed.clear();
     // No list: nothing is left out. aptX Adaptive's 96 kHz is the one
@@ -200,7 +200,7 @@ mod tests {
         let mut snap = snapshot();
         assume_supported(&mut snap);
         let d = &snap.devices[0];
-        for spec in CODECS {
+        for spec in codecs() {
             assert_eq!(codec_support::<_, &str>(spec.id, &d.codecs, &[]), CodecSupport::Offered, "{}", spec.id);
         }
         assert_eq!(d.sbc, None);
