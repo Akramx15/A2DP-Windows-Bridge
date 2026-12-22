@@ -406,6 +406,26 @@ mod tests {
     }
 
     #[test]
+    fn a_later_codecs_options_stay_with_its_card() {
+        use crate::profile::with_codec;
+        take(&[copy(), vec![later()]].concat());
+        let mode = serde_json::json!("wide");
+        let mut p = ipc::Profile { codec: "newc".into(), ..crate::sbc::mock::sample_profile() };
+        p.other.insert("newc_mode".into(), mode.clone());
+        assert_eq!(fit_to_codec(&p).other.get("newc_mode"), Some(&mode));
+        // Another codec: kept for the card, not in use
+        let aac = with_codec(&p, "aac", None);
+        assert!(aac.other.is_empty());
+        assert_eq!(aac.codec_settings["newc"].other.get("newc_mode"), Some(&mode));
+        // Back, and through the card's "..." dialog
+        let back = with_codec(&aac, "newc", None);
+        assert_eq!(back.other, p.other);
+        let values = crate::view::codecs::values_of(&back.codec_choice());
+        assert_eq!(values.other, p.other);
+        assert_eq!(with_codec(&aac, "newc", Some(&values)).other, p.other);
+    }
+
+    #[test]
     fn a_codec_not_in_the_core_is_offered_in_developer_mode_only() {
         let mut cards = copy();
         cards.iter_mut().find(|c| c.id == "ldac").unwrap().built_in = false;

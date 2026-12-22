@@ -2233,6 +2233,9 @@ pub struct CodecValues {
     pub sbc_allocation: String,
     pub sbc_channel_mode: String,
     pub unlisted_options: bool,
+    /// The options of codecs added later, as in [`Profile::other`]
+    #[serde(flatten, default)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for CodecValues {
@@ -2253,6 +2256,7 @@ impl Default for CodecValues {
             sbc_allocation: String::new(),
             sbc_channel_mode: String::new(),
             unlisted_options: false,
+            other: Default::default(),
         }
     }
 }
@@ -6987,5 +6991,12 @@ mod tests {
         let again =
             serde_json::to_string(&Event::Profiles { profiles, active_profile: Some("WH | SBC".into()) }).unwrap();
         assert_eq!(again, later);
+        // ... and in the settings kept for its card
+        let kept = text.replace(r#""unlisted_options":false}},"#, r#""unlisted_options":false,"newc_mode":"wide"}},"#);
+        assert_ne!(kept, text);
+        let event = serde_json::from_str::<Event>(&kept).unwrap();
+        let Event::Profiles { profiles, .. } = &event else { panic!() };
+        assert_eq!(profiles[0].codec_settings["lhdcv5"].other.get("newc_mode"), Some(&serde_json::json!("wide")));
+        assert_eq!(serde_json::to_string(&event).unwrap(), kept);
     }
 }

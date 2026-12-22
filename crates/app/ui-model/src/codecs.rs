@@ -11,6 +11,8 @@
 //!
 //! Codec ids are the catalogue's keys and "auto".
 
+use std::collections::BTreeMap;
+
 use ipc::{DevOverrides, Profile, Settings};
 
 use crate::codec_catalogue::{self, AUTO};
@@ -87,6 +89,8 @@ pub struct CodecChoice {
     pub lhdcv5_low_latency: bool,
     /// Both aptX Adaptive cards (LL's is aptX Adaptive too)
     pub aptxad_source_timed: bool,
+    /// Later codecs' options, by key ([`Profile::other`])
+    pub other: BTreeMap<String, serde_json::Value>,
 }
 
 /// Something with the codec settings ([`CodecChoice`]'s fields), so the
@@ -124,6 +128,7 @@ impl From<&Profile> for CodecChoice {
             unlisted_options: p.unlisted_options,
             lhdcv5_low_latency: p.lhdcv5_low_latency,
             aptxad_source_timed: p.aptxad_source_timed,
+            other: p.other.clone(),
         }
     }
 }
@@ -149,6 +154,7 @@ impl CodecFields for Profile {
         self.unlisted_options = c.unlisted_options;
         self.lhdcv5_low_latency = c.lhdcv5_low_latency;
         self.aptxad_source_timed = c.aptxad_source_timed;
+        self.other = c.other;
     }
 }
 
@@ -655,6 +661,7 @@ pub fn fit_to_codec<T: CodecFields>(p: &T) -> T {
     c.lhdcv5_low_latency = spec.has_option("lhdcv5_low_latency") && c.lhdcv5_low_latency;
     // Both aptX Adaptive cards (LL's is aptX Adaptive too)
     c.aptxad_source_timed = spec.has_option("aptxad_source_timed") && c.aptxad_source_timed;
+    c.other.retain(|key, _| spec.has_option(key));
     let mut out = p.clone();
     out.set_codec_choice(c);
     out

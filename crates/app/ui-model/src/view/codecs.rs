@@ -56,6 +56,7 @@ pub fn only_bitpools(p: &Profile, values: &CodecChoice) -> bool {
         && p.unlisted_options == values.unlisted_options
         && p.lhdcv5_low_latency == values.lhdcv5_low_latency
         && p.aptxad_source_timed == values.aptxad_source_timed
+        && p.other == values.other
 }
 
 /// A "..." dialog's values as a profile keeps them for a codec (the choice
@@ -77,6 +78,7 @@ pub fn values_of(c: &CodecChoice) -> CodecValues {
         sbc_allocation: c.sbc_allocation.clone(),
         sbc_channel_mode: c.sbc_channel_mode.clone(),
         unlisted_options: c.unlisted_options,
+        other: c.other.clone(),
     }
 }
 
@@ -98,6 +100,7 @@ fn choice_of(codec: &str, v: &CodecValues) -> CodecChoice {
         unlisted_options: v.unlisted_options,
         lhdcv5_low_latency: v.lhdcv5_low_latency,
         aptxad_source_timed: v.aptxad_source_timed,
+        other: v.other.clone(),
     }
 }
 
