@@ -33,11 +33,11 @@ repository. The Rust crates are pinned in `Cargo.lock`.
 | libopus | 1.6.1 (tag `v1.6.1`, commit `22244de`) | BSD-3-Clause | Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo, Mozilla, Amazon | Opus audio encoding, and decoding for the A2DP sink tool (developer mode; also in `bluecaster_decode`, §14), §16 | `bluecaster-core.exe` |
 | SSC encoder (samsung-ssc-encoder) | commit `94f1896` | BSD-3-Clause | William Ho; Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding, Erik de Castro Lopo (parts from libopus 1.1) | SSC (Samsung Scalable / Seamless Codec) audio encoding, developer mode only, and decoding for the A2DP sink tool (developer mode; also in `bluecaster_decode`, §14), §24 | `bluecaster-core.exe` |
 | aptx-adaptive (AKS-Logic/aptx-adaptive-linux, vendored) | upstream commit `25099004b2d3` (2026-10-22), crate 0.1.0 | MIT | Prateek Mittal (AKS-Logic) | aptX Adaptive encoding (experimental), §19 | `bluecaster-core.exe` |
-| HFreebuds (protocol description, packet cutting and test vectors) | commit `dab1f7e` | MIT | N2K02 | Huawei earbuds' sound quality and low latency modes (`crates/app/core/src/vendor/huawei.rs`), §20 | `bluecaster-core.exe` |
-| LHDC-Switch (protocol use, packet cutting and test vector) | commit `b33a758` | MIT | LHDC Switch contributors | OPPO earbuds' Hi-Res mode (`crates/app/core/src/vendor/oppo.rs`), §21 | `bluecaster-core.exe` |
-| vivo-tws (protocol description and packet cutting) | commit `1394938` | MIT | ex1side | vivo earbuds' game mode (`crates/app/core/src/vendor/vivo.rs`), §25 | `bluecaster-core.exe` |
-| SonyHeadphonesClient (protocol description) | branch `v1-compat` (December 2026) | MIT | mos9527, Amr Satrio and other contributors | Sony headphones' connection mode (`crates/app/core/src/vendor/sony.rs`), §26 | `bluecaster-core.exe` |
-| nada and nadamas (protocol descriptions) | as read in December 2026 | MIT | chukfinley (nada); SoaOaoS and ezvk (nadamas) | Nothing earbuds' hi-res codec setting (`crates/app/core/src/vendor/nothing.rs`), §27 | `bluecaster-core.exe` |
+| HFreebuds (protocol description, packet cutting and test vectors) | commit `dab1f7e` | MIT | N2K02 | Huawei earbuds' sound quality and low latency modes (`crates/profiles/vendor-control/src/huawei.rs`), §20 | `bluecaster-core.exe` |
+| LHDC-Switch (protocol use, packet cutting and test vector) | commit `b33a758` | MIT | LHDC Switch contributors | OPPO earbuds' Hi-Res mode (`crates/profiles/vendor-control/src/oppo.rs`), §21 | `bluecaster-core.exe` |
+| vivo-tws (protocol description and packet cutting) | commit `1394938` | MIT | ex1side | vivo earbuds' game mode (`crates/profiles/vendor-control/src/vivo.rs`), §25 | `bluecaster-core.exe` |
+| SonyHeadphonesClient (protocol description) | branch `v1-compat` (December 2026) | MIT | mos9527, Amr Satrio and other contributors | Sony headphones' connection mode (`crates/profiles/vendor-control/src/sony.rs`), §26 | `bluecaster-core.exe` |
+| nada and nadamas (protocol descriptions) | as read in December 2026 | MIT | chukfinley (nada); SoaOaoS and ezvk (nadamas) | Nothing earbuds' hi-res codec setting (`crates/profiles/vendor-control/src/nothing.rs`), §27 | `bluecaster-core.exe` |
 | SpanDSP G.722 encoder, ported to Rust | `g722_encode.c` 1.14 (2006) | Public domain | Steve Underwood; CMU (Chengxiang Lu, Alex Hauptmann) | G.722 encoding for ASHA hearing aids (proof of concept, `crates/codecs/codec/src/g722.rs`), §23 | `bluecaster-core.exe` |
 | Rust crates (GPUI, tokio, serde, windows, nusb, wasapi, tray-icon, ...) | `Cargo.lock` | Apache-2.0, MIT and other permissive licenses; MPL-2.0 for one (§9) | their authors | Everything written in Rust that is not BlueCaster's own | all three programs |
 | Fluent UI System Icons | as copied into `app/src/ui/src/ui/icons.rs` | MIT | Microsoft Corporation | Icons of the window | `bluecaster.exe` |
@@ -922,7 +922,7 @@ says, users are responsible for whether its use is lawful where they are.
 
 - **Source**: <https://github.com/N2K02/HFreebuds>
 - **Version**: commit `dab1f7e`
-- **Path in project**: `crates/app/core/src/vendor/huawei.rs`: `Packets` is HFreebuds'
+- **Path in project**: `crates/profiles/vendor-control/src/huawei.rs`: `Packets` is HFreebuds'
   `FrameReader` ported to Rust, the rest is written in Rust from its description of the
   protocol; the test vectors are those of its `ProtocolTest`. `QUALITY_READ_CAPTURED` is
   the request the earbuds' official app sends, as HuaweiPods recorded it: a fixed message
@@ -956,7 +956,7 @@ SOFTWARE.
 
 - **Source**: <https://github.com/lldvm/LHDC-Switch>
 - **Version**: commit `b33a758`, `src/EarbudControl.cpp`
-- **Path in project**: `crates/app/core/src/vendor/oppo.rs`: `Packets` follows its
+- **Path in project**: `crates/profiles/vendor-control/src/oppo.rs`: `Packets` follows its
   `Framer`, the rest is written in Rust from how it uses the protocol (services, commands,
   feature and capability numbers, product IDs); `AA0700000001010000` is its self test's
   packet. Only that MIT-licensed file was used, none of the GPL projects it names as
@@ -1162,7 +1162,7 @@ is an interoperability feature.
 - **Source**: <https://github.com/ex1side/vivo-tws>
 - **Version**: commit `1394938`, `docs/superpowers/specs/2026-12-07-vivo-tws-design.md`
   and `crates/proto/src/frame.rs`
-- **Path in project**: `crates/app/core/src/vendor/vivo.rs`: `Packets` follows its
+- **Path in project**: `crates/profiles/vendor-control/src/vivo.rs`: `Packets` follows its
   `Decoder`; the service, channels, handshake, time answer and game mode commands come
   from its protocol description. The rest is written in Rust for BlueCaster
 - **License**: MIT
@@ -1194,7 +1194,7 @@ SOFTWARE.
 
 - **Source**: <https://github.com/mos9527/SonyHeadphonesClient>
 - **Version**: branch `v1-compat` (December 2026), its `libmdr` protocol description
-- **Path in project**: `crates/app/core/src/vendor/sony.rs`: the control services, the
+- **Path in project**: `crates/profiles/vendor-control/src/sony.rs`: the control services, the
   frame layout, escaping, checksum and acknowledgement rules, the two protocol generations,
   the function list and the connection mode and alert commands come from its protocol
   description. The code is written in Rust for BlueCaster
@@ -1228,7 +1228,7 @@ SOFTWARE.
 - **Source**: <https://github.com/chukfinley/nada> (its `docs/PROTOCOL.md`) and
   <https://github.com/ezvk/nadamas>
 - **Version**: as read in December 2026
-- **Path in project**: `crates/app/core/src/vendor/nothing.rs`: the control service, the
+- **Path in project**: `crates/profiles/vendor-control/src/nothing.rs`: the control service, the
   frame layout and CRC, the commands for the protocol version, session start, model code and
   hi-res codec setting, the setting's values, and that every frame must carry the CRC come from
   their protocol descriptions. The code is written in Rust for BlueCaster

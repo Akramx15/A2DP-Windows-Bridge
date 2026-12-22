@@ -657,7 +657,7 @@ def sink_codec_capabilities(sbc_dual=True, sbc_max_bitpool=53, aptxad_r2=False, 
 
 
 def huawei_packet(command, params):
-    """A packet of the earbuds' protocol (crates/app/core/src/vendor/huawei.rs)."""
+    """A packet of the earbuds' protocol (crates/profiles/vendor-control/src/huawei.rs)."""
     body = struct.pack('>H', command) + b''.join(bytes([k, len(v)]) + v for k, v in params)
     packet = b'\x5A' + struct.pack('>H', len(body) + 1) + b'\0' + body
     crc = 0
@@ -811,7 +811,7 @@ class HuaweiEarbuds:
 
 
 def oppo_packet(command, sequence, payload):
-    """A packet of the earbuds' protocol (crates/app/core/src/vendor/oppo.rs)."""
+    """A packet of the earbuds' protocol (crates/profiles/vendor-control/src/oppo.rs)."""
     return b'\xAA' + bytes([7 + len(payload)]) + b'\0\0' + struct.pack('<HBH', command, sequence, len(payload)) + payload
 
 
@@ -881,7 +881,7 @@ class OppoEarbuds:
 
 
 def vivo_packet(version, vendor, command, payload):
-    """A packet of the earbuds' protocol (crates/app/core/src/vendor/vivo.rs)."""
+    """A packet of the earbuds' protocol (crates/profiles/vendor-control/src/vivo.rs)."""
     return bytes([0xFF, version, 0, len(payload)]) + struct.pack('>HH', vendor, command) + payload
 
 
@@ -953,7 +953,7 @@ class VivoEarbuds:
 
 
 def sony_frame(kind, seq, payload):
-    """A frame of the headphones' protocol (crates/app/core/src/vendor/sony.rs)."""
+    """A frame of the headphones' protocol (crates/profiles/vendor-control/src/sony.rs)."""
     body = bytes([kind, seq]) + struct.pack('>I', len(payload)) + payload
     body += bytes([sum(body) & 0xFF])
     escaped = b''.join(bytes([0x3D, b & 0xEF]) if b in (0x3C, 0x3D, 0x3E) else bytes([b]) for b in body)
@@ -1133,7 +1133,7 @@ class SonyHeadphones:
 
 
 def nothing_crc(data):
-    """CRC-16/MODBUS (crates/app/core/src/vendor/nothing.rs)."""
+    """CRC-16/MODBUS (crates/profiles/vendor-control/src/nothing.rs)."""
     crc = 0xFFFF
     for b in data:
         crc ^= b
@@ -1237,7 +1237,7 @@ class NothingEarbuds:
 
 
 def soundcore_packet(command, body):
-    """A packet of the earbuds' protocol, from the earbuds (crates/app/core/src/vendor/soundcore.rs)."""
+    """A packet of the earbuds' protocol, from the earbuds (crates/profiles/vendor-control/src/soundcore.rs)."""
     data = b'\x09\xff\x00\x00\x01' + command + struct.pack('<H', 10 + len(body)) + body
     return data + bytes([sum(data) & 0xFF])
 
@@ -1334,7 +1334,7 @@ class SoundcoreEarbuds:
 
 
 def earfun_packet(command, payload):
-    """A packet of the earbuds' protocol (crates/app/core/src/vendor/earfun.rs)."""
+    """A packet of the earbuds' protocol (crates/profiles/vendor-control/src/earfun.rs)."""
     return bytes([0xFF, 0x04, 0x00, len(payload)]) + struct.pack('>HH', 0x000A, command) + payload
 
 
