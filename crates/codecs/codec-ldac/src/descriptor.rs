@@ -2,6 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::{HI_RES_DEPTHS, HI_RES_RATES, UiCard, UiQuality};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, RateSteps};
 use codec_api::{CodecKind, Listed, Negotiate, Offer, Quality, Setup};
@@ -20,9 +21,27 @@ pub struct LdacCodec;
 
 pub static LDAC: LdacCodec = LdacCodec;
 
+/// LDAC's card: High / Medium / Low (909 / 606 / 303 kbps at 44.1 and
+/// 88.2 kHz, v1's profile list), ABR, 24-bit and 88.2 / 96 kHz
+pub static LDAC_UI: [UiCard; 1] = [UiCard {
+    qualities: &[
+        UiQuality::new("hq", "990").at_44k("909"),
+        UiQuality::new("sq", "660").at_44k("606"),
+        UiQuality::new("mq", "330").at_44k("303"),
+    ],
+    abr: true,
+    rates: HI_RES_RATES,
+    depths: HI_RES_DEPTHS,
+    ..UiCard::bars(5, 2, 2)
+}];
+
 impl Negotiate for LdacCodec {
     fn kind(&self) -> CodecKind {
         CodecKind::Ldac
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        &LDAC_UI
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

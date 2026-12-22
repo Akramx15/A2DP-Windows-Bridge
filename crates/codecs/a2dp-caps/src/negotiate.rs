@@ -15,6 +15,7 @@
 use crate::caps::{Asks, ConfigError, ConfigRequest, LocalEndpoint};
 use crate::options::{CodecOptions, OptionDef};
 use crate::sbc::SbcParams;
+use crate::ui::UiCard;
 use crate::{CodecKind, Quality};
 
 /// A device's offer of one codec: the stream endpoint (SEP) it is on and
@@ -168,6 +169,13 @@ pub trait Negotiate: Sync {
     /// default. A new option is a top-level `<prefix>_<name>` key that the
     /// profile, the UI's profile and the stream request carry as it is.
     fn options(&self) -> &'static [OptionDef] {
+        &[]
+    }
+
+    /// The codec's cards on the UI's Codecs screen ([`UiCard`]): its own,
+    /// then any card of a mode of its own (aptX Adaptive's low latency).
+    /// Every codec has one; without it the UI cannot show the codec.
+    fn ui(&self) -> &'static [UiCard] {
         &[]
     }
 

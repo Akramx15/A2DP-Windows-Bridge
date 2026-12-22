@@ -2,6 +2,7 @@
 //! and their encoders, for crate codec's registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::UiCard;
 use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError};
@@ -19,9 +20,23 @@ pub static APTX: AptxFamily = AptxFamily(CodecKind::Aptx);
 pub static APTX_HD: AptxFamily = AptxFamily(CodecKind::AptxHd);
 pub static APTX_LL: AptxFamily = AptxFamily(CodecKind::AptxLl);
 
+/// The aptX family's cards: one bit rate each (at 44.1 / 48 kHz); aptX HD
+/// always carries 24-bit
+pub static APTX_UI: [UiCard; 1] = [UiCard { fixed_kbps: Some([352, 384]), ..UiCard::bars(3, 3, 4) }];
+pub static APTX_HD_UI: [UiCard; 1] = [UiCard { fixed_kbps: Some([529, 576]), bits: Some(24), ..UiCard::bars(4, 3, 3) }];
+pub static APTX_LL_UI: [UiCard; 1] = [UiCard { fixed_kbps: Some([352, 384]), ..UiCard::bars(2, 5, 4) }];
+
 impl Negotiate for AptxFamily {
     fn kind(&self) -> CodecKind {
         self.0
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        match self.0 {
+            CodecKind::AptxHd => &APTX_HD_UI,
+            CodecKind::AptxLl => &APTX_LL_UI,
+            _ => &APTX_UI,
+        }
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

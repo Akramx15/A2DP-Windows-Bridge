@@ -4,6 +4,7 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::AAC_KBPS;
+use a2dp_caps::ui::{UiCard, UiQuality};
 use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, StreamAsk};
 
 use crate::a2dp;
@@ -26,9 +27,18 @@ pub struct AacPeer {
     pub max_bitrate: u32,
 }
 
+/// AAC's card: High at 256 kbps (at most the device's largest), the ABR
+/// switch as variable bit rate
+pub static AAC_UI: [UiCard; 1] =
+    [UiCard { qualities: &[UiQuality::new("hq", "256")], vbr: true, ..UiCard::bars(3, 2, 4) }];
+
 impl Negotiate for AacCodec {
     fn kind(&self) -> CodecKind {
         CodecKind::Aac
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        &AAC_UI
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

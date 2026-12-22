@@ -2,6 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::{HI_RES_DEPTHS, UiCard, UiQuality};
 use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams};
@@ -24,9 +25,26 @@ pub struct SscPeer {
 
 pub static SSC: SscCodec = SscCodec;
 
+/// Samsung Scalable / Seamless Codec's card (issue #700; never picked by
+/// Auto): 192 kbps at 44.1 / 48 kHz, 584 kbps at 96 kHz; ABR steps down as
+/// a Galaxy phone does. 16-bit at 44.1 kHz, 24-bit at 96 kHz, either at 48
+/// kHz. After SBC's card.
+pub static SSC_UI: [UiCard; 1] = [UiCard {
+    after: Some("sbc"),
+    qualities: &[UiQuality::new("hq", "192").at_96k("584")],
+    abr: true,
+    rates: &[0, 44100, 48000, 96000],
+    depths: HI_RES_DEPTHS,
+    ..UiCard::bars(4, 3, 4)
+}];
+
 impl Negotiate for SscCodec {
     fn kind(&self) -> CodecKind {
         CodecKind::Ssc
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        &SSC_UI
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {

@@ -2,6 +2,7 @@
 //! their encoders, for crate codec's registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::{UiCard, UiQuality};
 use codec_api::{
     Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
     OptionDef, OptionKind, PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
@@ -53,9 +54,30 @@ pub static SBC: SbcFamily = SbcFamily(CodecKind::Sbc);
 pub static SBC_XQ: SbcFamily = SbcFamily(CodecKind::SbcXq);
 pub static FASTSTREAM: SbcFamily = SbcFamily(CodecKind::FastStream);
 
+/// SBC's card: High, the highest bitpool the device takes (or the one
+/// set), and the adaptive bitpool, down to Mobile's (core: SBC ABR only
+/// when the profile asks for SBC / SBC XQ itself)
+pub static SBC_UI: [UiCard; 1] =
+    [UiCard { qualities: &[UiQuality::new("hq", "~345")], abr: true, bitpool: true, ..UiCard::bars(2, 3, 5) }];
+/// SBC XQ's card: dual channel, high bitpool (PipeWire's SBC-XQ); only on
+/// sinks whose SBC allows it
+pub static SBC_XQ_UI: [UiCard; 1] =
+    [UiCard { qualities: &[UiQuality::new("hq", "~552")], abr: true, bitpool: true, ..UiCard::bars(3, 3, 3) }];
+/// FastStream's card: CSR's fixed SBC (bitpool 29, ~200 kbps), music only;
+/// never picked by Auto
+pub static FASTSTREAM_UI: [UiCard; 1] = [UiCard { fixed_kbps: Some([198, 216]), ..UiCard::bars(1, 4, 4) }];
+
 impl Negotiate for SbcFamily {
     fn kind(&self) -> CodecKind {
         self.0
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        match self.0 {
+            CodecKind::SbcXq => &SBC_XQ_UI,
+            CodecKind::FastStream => &FASTSTREAM_UI,
+            _ => &SBC_UI,
+        }
     }
 
     fn options(&self) -> &'static [OptionDef] {

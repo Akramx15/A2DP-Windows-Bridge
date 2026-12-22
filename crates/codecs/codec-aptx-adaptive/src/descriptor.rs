@@ -2,6 +2,7 @@
 //! codec's registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::{UiCard, UiQuality};
 use codec_api::{
     Accept, Asks, CodecKind, Listed, Negotiate, Offer, OptionDef, OptionKind, Quality, Refusal, Retry, Setup, StreamAsk,
 };
@@ -33,9 +34,36 @@ pub struct AptxAdaptivePeer {
     pub source_timed: bool,
 }
 
+/// aptX Adaptive's cards. Its own: High with an R1 sink (an R2 sink: 427
+/// -> 340), 48 kHz; ABR steps down from High. 96 kHz when chosen, to a
+/// device that lists it (an R2 one), 646 kbps. Always 24-bit. Its low
+/// latency mode ("ll") is a card of its own beside it (issue #86): 48 kHz,
+/// 24-bit, one bit rate, no ABR.
+pub static APTX_ADAPTIVE_UI: [UiCard; 2] = [
+    UiCard {
+        qualities: &[UiQuality::new("hq", "427").at_96k("646"), UiQuality::new("ll", "265")],
+        abr: true,
+        rates: &[0, 48000, 96000],
+        bits: Some(24),
+        ..UiCard::bars(4, 3, 4)
+    },
+    UiCard {
+        card: Some(("aptxadll", "aptX Adaptive LL")),
+        after: Some("aptxad"),
+        fixed_kbps: Some([265, 265]),
+        rates: &[0, 48000],
+        bits: Some(24),
+        ..UiCard::bars(3, 5, 3)
+    },
+];
+
 impl Negotiate for AptxAdaptiveCodec {
     fn kind(&self) -> CodecKind {
         CodecKind::AptxAdaptive
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        &APTX_ADAPTIVE_UI
     }
 
     /// 48 kHz; 96 kHz when asked for in high quality and an R2 sink lists
