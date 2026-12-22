@@ -2,6 +2,8 @@
 
 use codec_api::{CodecKind, PacketLayout, PacketRules, PayloadLimits};
 
+use crate::aptx_ll_max_packet_bytes;
+
 /// aptX and aptX LL go out without an RTP header (Android
 /// A2DP_APTX_OFFSET, PipeWire): the whole L2CAP MTU is payload, of whole
 /// 4-byte aptX frames; aptX LL's packets carry at most ~7.5 ms. aptX HD has
@@ -37,10 +39,9 @@ impl PacketRules for AptxPacketRules {
             return mtu;
         }
         let mut max = (mtu + limits.rtp_header).min(limits.max_packet);
-        if self.kind == CodecKind::AptxLl && limits.sample_rate > 0 {
-            // Low latency: packets of at most ~7.5 ms like PipeWire (4
-            // bytes per 4 samples: samples = bytes)
-            let ll = (limits.sample_rate as usize * 75) / 10000;
+        if self.kind == CodecKind::AptxLl {
+            // Low latency: packets of at most ~7.5 ms like PipeWire
+            let ll = aptx_ll_max_packet_bytes(limits.sample_rate);
             if ll >= 4 {
                 max = max.min(ll);
             }

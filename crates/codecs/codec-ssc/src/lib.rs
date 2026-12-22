@@ -10,7 +10,7 @@
 //! that: a sink takes the size from the header, so the bit rate may change
 //! on every frame with nothing signalled. A media packet is an RTP header
 //! and one or two frames back to back, with no media payload header. The RTP
-//! timestamp counts the stream's packets from 1 (pipeline's packetizer).
+//! timestamp counts the stream's packets from 1 ([`SscPacketRules`]).
 //!
 //! Bit rates as a Galaxy phone uses them:
 //!

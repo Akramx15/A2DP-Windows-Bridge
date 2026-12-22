@@ -34,8 +34,8 @@ const FRAMES_PER_ENCODE: usize = 128;
 /// sink can keep its small (low latency) buffer. aptX LL carries 1 byte per
 /// sample frame (4 bytes per 4 frames), so this is also the byte limit,
 /// rounded down to whole 4-byte groups: 328 bytes at 44.1 kHz, 360 at 48 kHz.
-/// (Applied by the packetizer, as in v1's encode thread; the encoder itself
-/// emits 128 bytes per call.)
+/// (Applied by the packetizer through [`AptxPacketRules`], as in v1's encode
+/// thread; the encoder itself emits 128 bytes per call.)
 pub fn aptx_ll_max_packet_bytes(sample_rate: u32) -> usize {
     (sample_rate as usize * 75 / 10000) & !3
 }

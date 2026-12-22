@@ -17,8 +17,10 @@
 //!
 //! Each codec family is its own crate (codec-sbc, codec-aac, ...) and is
 //! re-exported here at its old path (`codec::aac`, ...). No encoder code may
-//! be added here: a codec goes into its own crate, gets a feature here and
-//! an arm in [`create`].
+//! be added here: a codec goes into its own crate with its encoder and its
+//! packet rules ([`PacketRules`], which its encoder hands out with
+//! [`Encoder::packet_rules`]), gets a feature here and an arm in [`create`].
+//! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
 
