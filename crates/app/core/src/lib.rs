@@ -14,6 +14,7 @@ pub mod assist_child;
 pub mod auracast_assist;
 pub mod auracast_last;
 pub mod broadcast_volume;
+mod capture_path;
 pub mod classic_measure;
 pub mod codec_catalogue;
 pub mod compat;

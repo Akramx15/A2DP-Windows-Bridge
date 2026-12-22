@@ -29,18 +29,19 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::le_request::LeRequest;
-use audio_capture::{Capture, CaptureOptions, Format, Running, Sink, Source};
+use audio_capture::{Format, Running};
 use bt_api::{GattClient, Host, LeAddr, LeCentral, LeDeviceId, LeStreamRequest, LeStreamStarted};
 use le_audio::broadcast::{self, BroadcastConfig};
 use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
 use le_audio::plan::StreamPlan;
 use le_audio::sdu_queue::SduSet;
 use media_queue::{LeRxHandle, LinkStats};
+use pipeline::BufferPreset;
 use pipeline::le::{LePipeline, LePipelineConfig};
 use pipeline::le_rx::{LeRxPipeline, MicCounters, PcmOut};
-use pipeline::{BufferPreset, CaptureInput};
 use voice_link::PcmProducer;
 
+use crate::capture_path::CapturePath;
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::pc_link::RemoteMic;
@@ -236,32 +237,12 @@ impl LeStreamDetails {
     }
 }
 
-/// The capture's end of the LE encode thread's ring
-struct InputSink(CaptureInput);
-
-impl Sink for InputSink {
-    fn audio(&mut self, data: &[u8], _frames: usize, _format: Format) {
-        self.0.push(data);
-    }
-
-    fn silence(&mut self, frames: usize, _format: Format) {
-        self.0.push_silence(frames);
-    }
-
-    fn discontinuity(&mut self, lost_frames: Option<u64>) {
-        self.0.discontinuity(lost_frames);
-    }
-}
-
 /// Audio into a running LE stream: capture (or the test tone) at the LC3
 /// rate (WASAPI converts to it), the LE encode thread (downmix, resample if
 /// still needed, LC3 per channel), the SDU sets into the stream's sink
 pub struct LeAudioPath {
-    capture: Option<Running>,
-    pipeline: Option<LePipeline>,
-    format: Format,
+    path: CapturePath<LePipeline>,
     rate: u32,
-    channel_mask: u32,
 }
 
 /// Where a stream's audio goes: what it passes on the way differs
@@ -275,24 +256,6 @@ pub enum LeAudioTo {
 }
 
 impl LeAudioPath {
-    /// The capture source for `source` (application capture is not
-    /// supported with LE Audio: error.le_audio_capture before this)
-    pub(crate) fn capture_source(source: &SourceRequest) -> Result<Source, String> {
-        match source {
-            SourceRequest::TestTone => Ok(crate::measure::tone_source()),
-            SourceRequest::Received => Ok(Source::Received),
-            SourceRequest::PcLink => Ok(Source::PcLink),
-            SourceRequest::SystemLoopback => Ok(Source::SystemLoopback),
-            SourceRequest::VirtualDevice { id, .. } if !id.is_empty() => Ok(Source::RenderDevice { id: id.clone() }),
-            SourceRequest::VirtualDevice { .. } => Err("no virtual device selected".into()),
-            SourceRequest::OutputDevice { id, .. } if !id.is_empty() => Ok(Source::RenderDevice { id: id.clone() }),
-            SourceRequest::OutputDevice { .. } => Err("no output device selected".into()),
-            SourceRequest::InputDevice { id, .. } if !id.is_empty() => Ok(Source::CaptureDevice { id: id.clone() }),
-            SourceRequest::InputDevice { .. } => Err("no recording device selected".into()),
-            SourceRequest::Application { .. } => Err("application capture is not supported with LE Audio".into()),
-        }
-    }
-
     /// Starts capture and encoding for the stream `started` (`to`: a
     /// device or a broadcast; `mix`: the matrix mixer, else the fixed
     /// downmix; `gain`: the
@@ -309,69 +272,53 @@ impl LeAudioPath {
     ) -> Result<LeAudioPath, String> {
         let plan = &started.status.plan;
         let rate = plan.top_sampling_hz();
-        let test_tone = matches!(source, SourceRequest::TestTone);
-        let options = CaptureOptions {
-            preferred_rate: Some(rate),
-            fill_silence: !test_tone,
-            raw: false,
-            silence_behind: codec::dev::overrides().silence_behind,
-            low_latency: codec::dev::overrides().low_latency_capture,
-        };
-        let capture = Capture::open(&LeAudioPath::capture_source(source)?, &options).map_err(|e| e.to_string())?;
-        let format = capture.format();
-        let channel_mask = capture.channel_mask();
-        tracing::info!(
-            "LE Audio: capture {} Hz, {} channel(s), {:?} -> LC3 at {rate} Hz",
-            format.sample_rate,
-            format.channels,
-            format.sample_format
-        );
-        let (pipeline, input) = LePipeline::start(
-            LePipelineConfig {
-                plan: plan.clone(),
-                input: crate::stream::input_format(format),
-                channel_mask,
-                buffer: BufferPreset::Standard,
-                media_eq: Some(crate::media_eq::handle()),
-                // A stream to a device only: a broadcast has none
-                crossfeed: (to == LeAudioTo::Device).then(crate::crossfeed::handle),
-                // A broadcast without a matrix: the fronts' EQ and width of
-                // the broadcast's settings after the downmix
-                stereo_post: (to == LeAudioTo::Broadcast && mix.is_none())
-                    .then(|| crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast)),
-                mix,
-                gain,
-                channels,
-            },
-            started.sink.clone(),
-            stats,
-        )?;
-        let running = match capture.start(Box::new(InputSink(input))) {
-            Ok(r) => r,
-            Err(e) => {
-                pipeline.stop();
-                return Err(e.to_string());
-            }
-        };
-        Ok(LeAudioPath { capture: Some(running), pipeline: Some(pipeline), format, rate, channel_mask })
+        let path = CapturePath::start(source, rate, |format, channel_mask| {
+            tracing::info!(
+                "LE Audio: capture {} Hz, {} channel(s), {:?} -> LC3 at {rate} Hz",
+                format.sample_rate,
+                format.channels,
+                format.sample_format
+            );
+            LePipeline::start(
+                LePipelineConfig {
+                    plan: plan.clone(),
+                    input: crate::stream::input_format(format),
+                    channel_mask,
+                    buffer: BufferPreset::Standard,
+                    media_eq: Some(crate::media_eq::handle()),
+                    // A stream to a device only: a broadcast has none
+                    crossfeed: (to == LeAudioTo::Device).then(crate::crossfeed::handle),
+                    // A broadcast without a matrix: the fronts' EQ and width of
+                    // the broadcast's settings after the downmix
+                    stereo_post: (to == LeAudioTo::Broadcast && mix.is_none())
+                        .then(|| crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast)),
+                    mix,
+                    gain,
+                    channels,
+                },
+                started.sink.clone(),
+                stats,
+            )
+        })?;
+        Ok(LeAudioPath { path, rate })
     }
 
     /// The captured speakers (dwChannelMask)
     pub fn channel_mask(&self) -> u32 {
-        self.channel_mask
+        self.path.channel_mask()
     }
 
     /// An earbud is left alone (it plays what the device's channel
     /// settings say for that) or the plan's channels again
     pub fn set_alone(&self, on: bool) {
-        if let Some(p) = &self.pipeline {
+        if let Some(p) = self.path.pipeline() {
             p.set_alone(on);
         }
     }
 
     /// The captured format
     pub fn format(&self) -> Format {
-        self.format
+        self.path.format()
     }
 
     /// The LC3 rate
@@ -381,7 +328,7 @@ impl LeAudioPath {
 
     /// Gaps WASAPI reported in the captured audio
     pub fn discontinuities(&self) -> u64 {
-        self.capture.as_ref().map_or(0, Running::discontinuities)
+        self.path.running().map_or(0, Running::discontinuities)
     }
 
     /// Producer first, then the encode thread
@@ -390,18 +337,7 @@ impl LeAudioPath {
     }
 
     pub(crate) fn stop_now(&mut self) {
-        if let Some(c) = self.capture.take() {
-            c.stop();
-        }
-        if let Some(p) = self.pipeline.take() {
-            p.stop();
-        }
-    }
-}
-
-impl Drop for LeAudioPath {
-    fn drop(&mut self) {
-        self.stop_now();
+        self.path.stop();
     }
 }
 
@@ -3443,28 +3379,5 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let _ = std::fs::remove_file(&path);
         assert_eq!((&bytes[0..4], bytes.len()), (&b"RIFF"[..], 44));
-    }
-
-    #[test]
-    fn app_capture_has_no_le_source() {
-        assert!(LeAudioPath::capture_source(&SourceRequest::Application { exe: "x.exe".into() }).is_err());
-        assert!(
-            LeAudioPath::capture_source(&SourceRequest::VirtualDevice {
-                id: String::new(),
-                name: String::new(),
-                auto_switch: false
-            })
-            .is_err()
-        );
-        assert!(matches!(LeAudioPath::capture_source(&SourceRequest::TestTone), Ok(Source::TestTone)));
-        assert_eq!(
-            LeAudioPath::capture_source(&SourceRequest::OutputDevice {
-                id: "{speakers}".into(),
-                name: String::new(),
-                auto_switch: true,
-            })
-            .unwrap(),
-            Source::RenderDevice { id: "{speakers}".into() }
-        );
     }
 }
