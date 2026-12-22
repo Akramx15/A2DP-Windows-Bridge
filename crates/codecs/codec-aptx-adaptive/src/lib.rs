@@ -53,7 +53,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{APTX_ADAPTIVE, AptxAdaptiveCodec};
+pub use descriptor::{APTX_ADAPTIVE, AptxAdaptiveCodec, AptxAdaptivePeer};
 
 #[cfg(feature = "encoder")]
 mod encoder;

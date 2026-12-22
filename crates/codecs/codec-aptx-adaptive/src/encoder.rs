@@ -9,7 +9,7 @@ use codec_api::{
     CodecKind, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketRules, Pcm, PcmFormat, Quality,
 };
 
-use crate::AptxAdaptivePacketRules;
+use crate::{AptxAdaptivePacketRules, AptxAdaptivePeer};
 
 /// The RTP header the encoder writes in front of each codec packet
 pub const RTP_HEADER_LEN: usize = 12;
@@ -116,11 +116,12 @@ impl AptxAdaptiveEncoder {
     /// Takes 48 kHz (or 96 kHz in HQ to an R2 sink), 1 or 2 channels (mono
     /// is duplicated: the stream is stereo) of 32-bit MSB-aligned PCM, of
     /// which the top 24 bits are encoded. The sink's decoder level comes
-    /// from [`codec_api::PeerParams::aptxad_r2`]; the packet size from the MTU.
+    /// from [`AptxAdaptivePeer::r2`]; the packet size from the MTU.
     pub fn new(config: &EncoderConfig) -> Result<AptxAdaptiveEncoder, EncoderError> {
         let kind = CodecKind::AptxAdaptive;
         let unsupported = |what: String| Err(EncoderError::Unsupported { codec: kind, what });
-        let level = decoder_level(config.peer.aptxad_r2);
+        let peer: AptxAdaptivePeer = config.peer.get();
+        let level = decoder_level(peer.r2);
         let profile = if config.quality == Quality::LowLatency { Profile::Ll } else { Profile::Hq };
         match config.sample_rate {
             SAMPLE_RATE => {}
@@ -153,7 +154,7 @@ impl AptxAdaptiveEncoder {
         }
         let abr = (config.abr && profile == Profile::Hq).then(Abr::default);
         let frames_per_encode = (sample_rate * ENCODE_MS / 1000) as usize;
-        let source_timed = config.peer.aptxad_source_timed;
+        let source_timed = peer.source_timed;
         if source_timed && config.peer.link_clock.is_none() {
             return unsupported("a source-timed sink needs a piconet clock reading".into());
         }
@@ -407,7 +408,7 @@ mod tests {
             mtu: 1011,
             bits_per_sample: 24,
             abr,
-            peer: PeerParams { aptxad_r2: r2, ..Default::default() },
+            peer: PeerParams::with(AptxAdaptivePeer { r2, source_timed: false }),
         }
     }
 
@@ -478,7 +479,7 @@ mod tests {
     fn source_timed_packets_play_a_period_apart() {
         for (quality, step) in [(Quality::High, 12_000), (Quality::LowLatency, 10_000)] {
             let mut cfg = config(quality, true, true, 2);
-            cfg.peer.aptxad_source_timed = true;
+            cfg.peer.family_mut::<AptxAdaptivePeer>().source_timed = true;
             assert!(AptxAdaptiveEncoder::new(&cfg).is_err());
             cfg.peer.link_clock = Some((0, std::time::Instant::now()));
             let mut encoder = AptxAdaptiveEncoder::new(&cfg).unwrap();
@@ -494,7 +495,7 @@ mod tests {
     #[test]
     fn source_timed_packets_start_over_from_the_clock_once_they_are_off_it() {
         let mut cfg = config(Quality::LowLatency, true, true, 2);
-        cfg.peer.aptxad_source_timed = true;
+        cfg.peer.family_mut::<AptxAdaptivePeer>().source_timed = true;
         let t0 = Instant::now();
         cfg.peer.link_clock = Some((1_000_000, t0));
         let mut e = AptxAdaptiveEncoder::new(&cfg).unwrap();
@@ -531,7 +532,7 @@ mod tests {
         assert_eq!(e.play_time(wrap, t0, 10_000), 29_999);
         assert_eq!(e.play_time(wrap, t0 + ms(10), 10_000), 39_999);
         // Host-timed: no clock is asked for
-        cfg.peer.aptxad_source_timed = false;
+        cfg.peer.family_mut::<AptxAdaptivePeer>().source_timed = false;
         let mut host = AptxAdaptiveEncoder::new(&cfg).unwrap();
         assert!(!host.wants_link_clock());
         host.link_clock(clock);

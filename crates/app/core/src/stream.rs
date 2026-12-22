@@ -4489,8 +4489,8 @@ mod tests {
                 opus_channels: peer.get::<codec::peer::OpusPeer>().channels,
                 opus_max_bitrate: peer.get::<codec::peer::OpusPeer>().max_bitrate,
                 aac_max_bitrate: peer.get::<codec::peer::AacPeer>().max_bitrate,
-                aptxad_r2: peer.aptxad_r2,
-                aptxad_source_timed: peer.aptxad_source_timed,
+                aptxad_r2: peer.get::<codec::peer::AptxAdaptivePeer>().r2,
+                aptxad_source_timed: peer.get::<codec::peer::AptxAdaptivePeer>().source_timed,
                 lhdcv5_low_latency: peer.lhdcv5_low_latency,
                 ssc_unlimited: peer.get::<codec::peer::SscPeer>().unlimited,
             }

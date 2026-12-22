@@ -157,13 +157,6 @@ pub struct PeerParams {
     /// SBC XQ: settings not held to the sink's list, its bitpool up to
     /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
     pub sbc_unlisted: bool,
-    /// aptX Adaptive: the sink is R2 (its codec information has the
-    /// capability extension), which changes the bitstream and the tables
-    pub aptxad_r2: bool,
-    /// aptX Adaptive configured source-timed (the RTP
-    /// timestamp is a time to play on the piconet clock, SSRC
-    /// `codec_aptx_adaptive::SSRC_SOURCE_TIMED`)
-    pub aptxad_source_timed: bool,
     /// LHDC V5: low latency is in the configuration (asked for and listed
     /// by the sink): the encoder runs every 10 ms instead of 20
     pub lhdcv5_low_latency: bool,

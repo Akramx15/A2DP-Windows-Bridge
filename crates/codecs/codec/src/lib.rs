@@ -57,6 +57,7 @@ pub mod caps;
 /// family's encoder is or not
 pub mod peer {
     pub use codec_aac::AacPeer;
+    pub use codec_aptx_adaptive::AptxAdaptivePeer;
     pub use codec_opus::OpusPeer;
     pub use codec_ssc::SscPeer;
 }

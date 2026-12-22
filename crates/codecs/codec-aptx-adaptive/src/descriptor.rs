@@ -16,6 +16,18 @@ pub struct AptxAdaptiveCodec;
 
 pub static APTX_ADAPTIVE: AptxAdaptiveCodec = AptxAdaptiveCodec;
 
+/// aptX Adaptive's part of the encoder setup (`codec_api::PeerParams`; the
+/// piconet clock reading is the shared `link_clock`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AptxAdaptivePeer {
+    /// The sink is R2 (its codec information has the capability
+    /// extension), which changes the bitstream and the tables
+    pub r2: bool,
+    /// Configured source-timed (the RTP timestamp is a time to play on the
+    /// piconet clock, SSRC `SSRC_SOURCE_TIMED`)
+    pub source_timed: bool,
+}
+
 impl Negotiate for AptxAdaptiveCodec {
     fn kind(&self) -> CodecKind {
         CodecKind::AptxAdaptive
@@ -84,15 +96,12 @@ impl Codec for AptxAdaptiveCodec {
     /// R2 or R1, and source-timed as the SET_CONFIGURATION asked for it
     /// (the link clock reading is the stream's)
     fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
-        let offer = inputs.offer;
-        let asks = inputs.asks;
-        peer.aptxad_source_timed = asks.aptxad_source_timed;
-        peer.aptxad_r2 = a2dp::r2(offer);
+        peer.set(AptxAdaptivePeer { r2: a2dp::r2(inputs.offer), source_timed: inputs.asks.aptxad_source_timed });
         Vec::new()
     }
 
     fn timed_by_link_clock(&self, peer: &PeerParams) -> bool {
-        peer.aptxad_source_timed
+        peer.get::<AptxAdaptivePeer>().source_timed
     }
 
     /// Starts at its middle level and steps down from there under ABR
