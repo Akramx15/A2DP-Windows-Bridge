@@ -18,6 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use hid_input::guard::{HeldGuard, HeldSection};
 use hid_input::sink::{InputSink, LocalSink};
 
 use crate::messages::Msg;
@@ -109,7 +110,7 @@ pub(crate) struct HidState {
     /// None: no guard is started
     guard_exe: Mutex<Option<PathBuf>>,
     /// The guard running while input goes to Windows
-    guard: Mutex<Option<HidGuard>>,
+    guard: Mutex<Option<HeldGuard>>,
     /// What runs the input helper ([`Service::enable_input_helper`]);
     /// None: input goes to Windows from this process (and the guard)
     helper_config: Mutex<Option<input_helper::HelperConfig>>,
@@ -132,35 +133,26 @@ pub(crate) struct HidState {
     start_tested: AtomicBool,
 }
 
-/// The guard process (win_sys::hid_guard) and the held keys it reads: it
-/// releases them in Windows if this process dies with keys held
-struct HidGuard {
-    section: Arc<win_sys::hid_guard::HeldSection>,
-    process: win_sys::hid_guard::Guard,
-}
-
 impl HidState {
     /// The held keys' section for a stack that passes input to Windows: the
     /// running guard's, or a new guard's. None: no guard (none configured,
     /// or it could not be started).
-    fn guard_section(&self) -> Option<Arc<win_sys::hid_guard::HeldSection>> {
+    fn guard_section(&self) -> Option<Arc<HeldSection>> {
         let exe = self.guard_exe.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         let mut guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(g) = guard.as_mut()
-            && g.process.running()
+            && g.running()
         {
-            return Some(g.section.clone());
+            return Some(g.section());
         }
         // A guard that ended by itself is replaced (with a new section: the
         // old one may still list keys of before)
         *guard = None;
-        let started = win_sys::hid_guard::HeldSection::create()
-            .and_then(|s| Ok((win_sys::hid_guard::Guard::spawn(&exe, None, &s, None)?, s)));
-        match started {
-            Ok((process, section)) => {
+        match HeldGuard::start(&exe) {
+            Ok(started) => {
                 tracing::info!("keyboards and mice: guard started (releases held keys if BlueCaster stops)");
-                let section = Arc::new(section);
-                *guard = Some(HidGuard { section: section.clone(), process });
+                let section = started.section();
+                *guard = Some(started);
                 Some(section)
             }
             Err(e) => {
@@ -910,7 +902,7 @@ impl Service {
 
     /// While input goes to Windows, `exe` runs as the guard that releases
     /// held keys and buttons if this process dies (`exe --hid-guard ...`,
-    /// win_sys::hid_guard). Without this call no guard is started.
+    /// hid_input::guard). Without this call no guard is started.
     pub fn enable_hid_guard(&self, exe: PathBuf) {
         *self.inner.hid.guard_exe.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
     }
