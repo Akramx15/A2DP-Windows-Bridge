@@ -1,12 +1,13 @@
 //! The descriptors of Opus and Opus 05: their negotiation and their
 //! encoders, for crate codec's registry
 
+#[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
-use codec_api::{
-    Asks, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, RateSteps,
-    RemoteCaps, StreamAsk,
-};
+#[cfg(feature = "encoder")]
+use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
+use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
 
+#[cfg(feature = "encoder")]
 use crate::OpusEncoder;
 
 /// Android's Opus or PipeWire's Opus 05
@@ -27,6 +28,7 @@ impl Negotiate for OpusFamily {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for OpusFamily {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(OpusEncoder::new(self.0, config)?))

@@ -1,12 +1,13 @@
 //! AAC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
+#[cfg(feature = "encoder")]
 use a2dp_caps::dev::AAC_KBPS;
-use codec_api::{
-    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality,
-    RateSteps, RemoteCaps, StreamAsk,
-};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, RemoteCaps, StreamAsk};
+#[cfg(feature = "encoder")]
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
 
+#[cfg(feature = "encoder")]
 use crate::AacEncoder;
 
 #[derive(Debug)]
@@ -31,6 +32,7 @@ impl Negotiate for AacCodec {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for AacCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(AacEncoder::new(config)?))

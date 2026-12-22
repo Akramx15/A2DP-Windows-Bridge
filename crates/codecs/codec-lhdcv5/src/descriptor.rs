@@ -1,11 +1,11 @@
 //! LHDC V5's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{
-    Asks, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, RateSteps,
-    RemoteCaps, StreamAsk,
-};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, RemoteCaps, StreamAsk};
+#[cfg(feature = "encoder")]
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
 
+#[cfg(feature = "encoder")]
 use crate::{LhdcV5Encoder, set_kbps_frames_per_packet, set_kbps_range};
 
 #[derive(Debug)]
@@ -39,6 +39,7 @@ impl Negotiate for LhdcV5Codec {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for LhdcV5Codec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(LhdcV5Encoder::new(config)?))

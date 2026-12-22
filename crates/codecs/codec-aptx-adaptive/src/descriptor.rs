@@ -1,11 +1,11 @@
 //! aptX Adaptive's descriptor: its negotiation and its encoder, for crate
 //! codec's registry
 
-use codec_api::{
-    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, Refusal,
-    RemoteCaps, Retry, StreamAsk,
-};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, Refusal, RemoteCaps, Retry, StreamAsk};
+#[cfg(feature = "encoder")]
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams};
 
+#[cfg(feature = "encoder")]
 use crate::AptxAdaptiveEncoder;
 
 #[derive(Debug)]
@@ -56,6 +56,7 @@ impl Negotiate for AptxAdaptiveCodec {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for AptxAdaptiveCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(AptxAdaptiveEncoder::new(config)?))

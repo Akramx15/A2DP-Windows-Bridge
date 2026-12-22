@@ -1,8 +1,11 @@
 //! The descriptors of aptX, aptX HD and aptX Low Latency: their negotiation
 //! and their encoders, for crate codec's registry
 
-use codec_api::{Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, Quality, RemoteCaps};
+#[cfg(feature = "encoder")]
+use codec_api::{Codec, Encoder, EncoderConfig, EncoderError};
+use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
 
+#[cfg(feature = "encoder")]
 use crate::AptxEncoder;
 
 /// One of the codecs on libopenaptx
@@ -30,6 +33,7 @@ impl Negotiate for AptxFamily {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for AptxFamily {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(AptxEncoder::new(self.0, config)?))

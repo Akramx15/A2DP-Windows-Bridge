@@ -1,10 +1,11 @@
 //! SSC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{
-    Asks, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, RemoteCaps, StreamAsk,
-};
+#[cfg(feature = "encoder")]
+use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, StreamAsk};
+use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
 
+#[cfg(feature = "encoder")]
 use crate::SscEncoder;
 
 #[derive(Debug)]
@@ -33,6 +34,7 @@ impl Negotiate for SscCodec {
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for SscCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(SscEncoder::new(config)?))

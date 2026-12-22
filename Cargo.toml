@@ -85,15 +85,16 @@ extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
 a2dp-caps = { path = "crates/codecs/a2dp-caps" }
 codec-api = { path = "crates/codecs/codec-api" }
-# One crate per codec family; codec registers them behind its features
+# One crate per codec family; codec registers them, their encoders behind
+# its features (a family's feature "encoder")
 codec-sbc = { path = "crates/codecs/codec-sbc" }
-codec-aac = { path = "crates/codecs/codec-aac" }
-codec-aptx = { path = "crates/codecs/codec-aptx" }
-codec-aptx-adaptive = { path = "crates/codecs/codec-aptx-adaptive" }
-codec-ldac = { path = "crates/codecs/codec-ldac" }
-codec-lhdcv5 = { path = "crates/codecs/codec-lhdcv5" }
-codec-opus = { path = "crates/codecs/codec-opus" }
-codec-ssc = { path = "crates/codecs/codec-ssc" }
+codec-aac = { path = "crates/codecs/codec-aac", default-features = false }
+codec-aptx = { path = "crates/codecs/codec-aptx", default-features = false }
+codec-aptx-adaptive = { path = "crates/codecs/codec-aptx-adaptive", default-features = false }
+codec-ldac = { path = "crates/codecs/codec-ldac", default-features = false }
+codec-lhdcv5 = { path = "crates/codecs/codec-lhdcv5", default-features = false }
+codec-opus = { path = "crates/codecs/codec-opus", default-features = false }
+codec-ssc = { path = "crates/codecs/codec-ssc", default-features = false }
 codec-lc3 = { path = "crates/codecs/codec-lc3" }
 codec-g722 = { path = "crates/codecs/codec-g722" }
 # Members opt in to codecs: core takes "default", the others only what they use
