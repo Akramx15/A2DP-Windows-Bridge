@@ -6971,7 +6971,7 @@ impl CoreState {
         let path = paths::capture_file(&self.config_dir(), &local_stamp());
         // Masked unless developer mode says what to keep
         let log = self.service.settings().log();
-        capture.set_keep(bt_host::CaptureKeep { audio: log.capture_audio, private: log.capture_private });
+        capture.set_keep(bt_hci::capture::Keep { audio: log.capture_audio, private: log.capture_private });
         capture.start(&path).map_err(|_| err("diag.capture_failed", "error.capture_start"))?;
         let path = capture_shown(&path);
         self.publish(Event::Capture(Some(CaptureState {
@@ -9619,7 +9619,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10082,7 +10082,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10379,7 +10379,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10427,7 +10427,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10572,7 +10572,7 @@ mod tests {
                         let options = bluecaster_core::ServiceOptions {
                             config_dir: dir.clone(),
                             hci_tcp: None,
-                            capture: bt_host::HciCapture::new(),
+                            capture: bt_hci::capture::HciCapture::new(),
                             afh: None,
                             usb: Default::default(),
                         };
@@ -10699,7 +10699,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10725,7 +10725,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10874,7 +10874,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -11658,7 +11658,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -11707,7 +11707,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.to_path_buf(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

@@ -11,7 +11,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bt_api::{DiscoveredDevice, HeadsetMic, Host, HostEvent, InitFailure, LeDeviceId, LeScanResult};
-use bt_host::{HciCapture, HostConfig, LeConfig, TransportConfig};
+use bt_hci::capture::HciCapture;
+use bt_host::{HostConfig, LeConfig, TransportConfig};
 use hci_transport::UsbSelector;
 use media_queue::LinkStats;
 
@@ -4729,7 +4730,7 @@ mod tests {
         let opts = ServiceOptions {
             config_dir: dir,
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -5722,7 +5723,7 @@ mod tests {
         let opts = ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

@@ -24,7 +24,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use bluecaster_core::{Service, ServiceOptions};
-use bt_host::HciCapture;
+use bt_hci::capture::HciCapture;
 use session_host::shell::{BalloonModel, ToCore, TrayItem, TrayModel, UiPage};
 
 use crate::state::{BalloonRequest, CoreState, TrayView};

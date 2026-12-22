@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bluecaster_core::{Service, ServiceOptions};
-use bt_host::HciCapture;
+use bt_hci::capture::HciCapture;
 use ipc::{
     AclPacket, EncodeLoad, Event, IsoCounters, LinkCounters, LinkSample, LinkTotals, SinkSample, VoiceRxCounters,
 };

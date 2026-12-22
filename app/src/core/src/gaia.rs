@@ -1212,7 +1212,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir,
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
