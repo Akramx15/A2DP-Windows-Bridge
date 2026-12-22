@@ -145,11 +145,13 @@ Le son traverse les couches dans cet ordre : audio → codecs → processing →
 - `vendor-control` ne dépend pas non plus de la pile. Il n'utilise la pile Bluetooth qu'à travers `bt-api`, que `bt-host` implémente.
 - La pile ne dépend d'aucun encodeur. `bt-host` négocie les codecs avec `a2dp-caps` et reçoit les paquets encodés de `media-queue`.
 
-D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` et `media-queue` utilisent `le-audio`, de `profiles`.
+D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` et `media-queue` utilisent `le-audio`, de `profiles`, et `audio-render` utilise `dsp`, de `processing`.
 
 | Dossier | Crate | Rôle |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | Capture WASAPI (crate `wasapi`) : bouclage système, périphérique virtuel, une application (bouclage de processus) ; listes des périphériques et des applications, signal de test, volume par application (Mélangeur de volume) |
+| `crates/audio` | `audio-capture` | Capture WASAPI (crate `wasapi`) : bouclage système, périphérique virtuel, une application (bouclage de processus) ; liste des applications, signal de test, réouverture d'une source qui s'est arrêtée (`supervise`) |
+| `crates/audio` | `audio-render` | Lecture sous Windows : le micro du casque et la musique de l'outil récepteur A2DP sur un périphérique de sortie (WASAPI), fichiers WAV, signaux de test sur une deuxième sortie |
+| `crates/audio` | `audio-devices` | Les périphériques audio de Windows : listes des périphériques, périphérique par défaut, volume de sortie, volume par application (Mélangeur de volume) |
 | `crates/audio` | `pcm-link` | PCM entre deux processus : un anneau sans verrou en mémoire partagée et un événement de réveil |
 | `crates/audio` | `test-signal` | Signaux de test pour les mesures (tonalité, balayage, bruit, clics) et leurs fichiers WAV |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilent les encodeurs C et les exposent ; une crate par bibliothèque, pour que chaque licence reste séparée |
@@ -165,7 +167,7 @@ D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` e
 | `crates/processing` | `media-queue` | Transmet le son encodé des threads d'encodage à la pile : l'anneau des paquets média, les files de SDU LE Audio, les statistiques de la liaison |
 | `crates/processing` | `dsp`, `speaker-layout` | Égaliseur, noise gate et limiteur ; le haut-parleur de chaque canal et le mixage en stéréo |
 | `crates/profiles` | `le-audio` | LE Audio : la logique sans BTstack ni Windows (assigned numbers, LTV, PDU PACS / ASCS, préréglages, modèles CSIP / VCP / MCP / CCP) |
-| `crates/profiles` | `voice-link` | Le son du micro du casque (mode développeur) : PCM mono joué sur le périphérique de sortie choisi (WASAPI), la capture mixée en mono pour le sens montant et les codecs vocaux CVSD / mSBC / LC3-SWB sur les charges SCO |
+| `crates/profiles` | `voice-link` | Le son du micro du casque (mode développeur) : la capture mixée en mono pour le sens montant et les codecs vocaux CVSD / mSBC / LC3-SWB sur les charges SCO. `audio-render` joue le micro sur le périphérique de sortie choisi |
 | `crates/profiles` | `lan-audio` | Liaison audio entre PC : du PCM d'un PC à un autre sur le réseau local, appairé et chiffré |
 | `crates/profiles` | `hid-input`, `input-helper` | Claviers et souris : les rapports HID sont décodés en événements de touche et de souris. Un processus d'aide dans la session de l'utilisateur les transmet à Windows |
 | `crates/profiles` | `vendor-control` | Les protocoles de contrôle propres aux fabricants de casques (réduction de bruit, égaliseur, multipoint, batterie, réglages du codec) sur RFCOMM, L2CAP classique et GATT |
@@ -380,7 +382,7 @@ Capture l'audio en temps réel avec Windows Audio Session API (WASAPI).
 - **Sources** : bouclage système du périphérique de sortie par défaut, bouclage d'un périphérique (virtuel) choisi, ou bouclage de processus d'une application et de ses processus enfants (Windows 10 build 19041 ou ultérieur)
 - **Format** : fournit le format de mixage du mode partagé du périphérique (généralement float32). Le pipeline le convertit pour l'encodeur.
 - **Mode Application** : attend le démarrage de l'application et reprend sa capture après un redémarrage
-- **Volume des applications** (`mixer`) : règle le volume et la coupure du son d'une application sur la sortie par défaut, comme le fait le mélangeur de volume de Windows.
+- **Volume des applications** (`audio-devices`) : règle le volume et la coupure du son d'une application sur la sortie par défaut, comme le fait le mélangeur de volume de Windows.
   - Le volume d'une session se répercute sur la capture en bouclage.
   - C'est vrai même pendant que le cœur coupe cette sortie lors d'un flux en Bouclage système (`bluecaster-core::mute_output`).
 

@@ -145,11 +145,13 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - `vendor-control` da yığına bağlı değildir. Bluetooth yığınını yalnızca `bt-host`'un uyguladığı `bt-api` üzerinden kullanır.
 - Yığın, kodlayıcılara bağlı değildir. `bt-host`, codec'leri `a2dp-caps` ile anlaşarak seçer ve kodlanmış paketleri `media-queue` üzerinden alır.
 
-Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini kullanır.
+Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini, `audio-render` ise `processing` içindeki `dsp` crate'ini kullanır.
 
 | Klasör | Crate | Ne yapar |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); cihaz ve uygulama listeleri, test sesi, uygulama başına ses düzeyi (Ses karıştırıcısı) |
+| `crates/audio` | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); uygulama listesi, test sesi, duran bir kaynağın yeniden açılması (`supervise`) |
+| `crates/audio` | `audio-render` | Windows'a giden ses: kulaklık seti mikrofonu ve A2DP alıcı aracının müziği bir çıkış cihazında (WASAPI), WAV dosyaları, ikinci bir çıkışta test sinyalleri |
+| `crates/audio` | `audio-devices` | Windows'un ses cihazları: cihaz listeleri, varsayılan cihaz, çıkış ses düzeyi, uygulama başına ses düzeyi (Ses karıştırıcısı) |
 | `crates/audio` | `pcm-link` | İki işlem arasında PCM: paylaşılan bellekte kilitsiz bir halka arabellek ve bir uyandırma olayı |
 | `crates/audio` | `test-signal` | Ölçümler için test sinyalleri (ton, tarama, gürültü, tıklama) ve bunların WAV dosyaları |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C kodlayıcılarını derler ve kullanıma sunar. Her kitaplık için ayrı bir crate vardır, böylece her lisans ayrı kalır |
@@ -165,7 +167,7 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 | `crates/processing` | `media-queue` | Kodlanmış sesi kodlama iş parçacıklarından yığına taşır: medya paketi halkası, LE Audio SDU kuyrukları, bağlantı istatistikleri |
 | `crates/processing` | `dsp`, `speaker-layout` | Ekolayzır, gürültü kapısı ve sınırlayıcı; her kanalın hoparlörü ve stereoya indirme |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack ve Windows olmadan mantık (atanmış numaralar, LTV, PACS / ASCS PDU'ları, ön ayarlar, CSIP / VCP / MCP / CCP modelleri) |
-| `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): seçilen çıkış cihazına (WASAPI) çalınan mono PCM, yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri |
+| `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri. Mikrofon sesini seçilen çıkış cihazında `audio-render` çalar |
 | `crates/profiles` | `lan-audio` | PC ses bağlantısı: yerel ağ üzerinden bir PC'den diğerine PCM, eşleştirilmiş ve şifreli |
 | `crates/profiles` | `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir |
 | `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
@@ -380,7 +382,7 @@ Windows Audio Session API ile sesi gerçek zamanlı olarak yakalar.
 - **Kaynaklar**: varsayılan çıkış cihazının sistem geri döngüsü, seçilen (sanal) bir cihazın geri döngüsü veya tek bir uygulama ile alt işlemlerinin işlem geri döngüsü (Windows 10 derleme 19041 veya sonrası)
 - **Biçim**: cihazın paylaşılan moddaki karıştırma biçimini (genellikle float32) verir. Kodlama hattı bu biçimi kodlayıcı için dönüştürür.
 - **Uygulama modu**: uygulamanın başlamasını bekler ve uygulama yeniden başlatıldıktan sonra yakalamaya devam eder
-- **Uygulama ses düzeyi** (`mixer`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
+- **Uygulama ses düzeyi** (`audio-devices`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
   - Bir oturumun ses düzeyi geri döngü yakalamasına da uygulanır.
   - Bu kural, çekirdek **Varsayılan cihaz** kaynağıyla akış yaparken o çıkışı sessize aldığında da geçerlidir (`bluecaster-core::mute_output`).
 

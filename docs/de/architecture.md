@@ -145,11 +145,13 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 - Auch `vendor-control` hängt nicht vom Stack ab. Es nutzt den Bluetooth-Stack nur über `bt-api`, das `bt-host` implementiert.
 - Der Stack hängt von keinem Encoder ab. `bt-host` handelt die Codecs mit `a2dp-caps` aus und übernimmt die kodierten Pakete aus `media-queue`.
 
-Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`.
+Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`, und `audio-render` nutzt `dsp` aus `processing`.
 
 | Ordner | Crate | Aufgabe |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI-Aufnahme (Crate `wasapi`): System-Loopback, virtuelles Gerät, eine Anwendung (Prozess-Loopback); Geräte- und App-Listen, Testton, Lautstärke pro App (Lautstärkemixer) |
+| `crates/audio` | `audio-capture` | WASAPI-Aufnahme (Crate `wasapi`): System-Loopback, virtuelles Gerät, eine Anwendung (Prozess-Loopback); App-Liste, Testton, erneutes Öffnen einer beendeten Quelle (`supervise`) |
+| `crates/audio` | `audio-render` | Wiedergabe über Windows: das Headset-Mikrofon und die Musik des A2DP-Sink-Werkzeugs auf einem Ausgabegerät (WASAPI), WAV-Dateien, Testsignale auf einem zweiten Ausgang |
+| `crates/audio` | `audio-devices` | Die Audiogeräte von Windows: Gerätelisten, Standardgerät, Ausgabelautstärke, Lautstärke pro App (Lautstärkemixer) |
 | `crates/audio` | `pcm-link` | PCM zwischen zwei Prozessen: ein sperrfreier Ringpuffer im gemeinsamen Speicher und ein Weck-Event |
 | `crates/audio` | `test-signal` | Testsignale für Messungen (Ton, Sweep, Rauschen, Klicks) und WAV-Dateien davon |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Bauen die C-Encoder und stellen sie bereit. Ein Crate pro Bibliothek, damit die Lizenzen getrennt bleiben |
@@ -165,7 +167,7 @@ Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` u
 | `crates/processing` | `media-queue` | Bringt den kodierten Ton von den Encoder-Threads zum Stack: der Ringpuffer der Medienpakete, die SDU-Warteschlangen von LE Audio, die Verbindungsstatistik |
 | `crates/processing` | `dsp`, `speaker-layout` | EQ, Noise Gate und Limiter; der Lautsprecher jedes Kanals und der Stereo-Downmix |
 | `crates/profiles` | `le-audio` | LE Audio: die Logik ohne BTstack oder Windows (Assigned Numbers, LTV, PDUs von PACS / ASCS, Presets, die Modelle für CSIP / VCP / MCP / CCP) |
-| `crates/profiles` | `voice-link` | Der Ton des Headset-Mikrofons (Entwicklermodus): Mono-PCM an das gewählte Ausgabegerät (WASAPI), die heruntergemischte Aufnahme für die Gegenrichtung und die Sprachcodecs CVSD / mSBC / LC3-SWB über SCO-Nutzdaten |
+| `crates/profiles` | `voice-link` | Der Ton des Headset-Mikrofons (Entwicklermodus): die heruntergemischte Aufnahme für die Gegenrichtung und die Sprachcodecs CVSD / mSBC / LC3-SWB über SCO-Nutzdaten. `audio-render` gibt das Mikrofon auf dem gewählten Ausgabegerät aus |
 | `crates/profiles` | `lan-audio` | PC-Audioverbindung: PCM von einem PC zu einem anderen über das lokale Netzwerk, gekoppelt und verschlüsselt |
 | `crates/profiles` | `hid-input`, `input-helper` | Tastaturen und Mäuse: HID-Berichte werden zu Tasten- und Mausereignissen dekodiert. Ein Hilfsprozess in der Sitzung des Benutzers gibt sie an Windows weiter |
 | `crates/profiles` | `vendor-control` | Die eigenen Steuerprotokolle der Kopfhörerhersteller (Geräuschunterdrückung, EQ, Multipoint, Akku, Codec-Einstellungen) über RFCOMM, klassisches L2CAP und GATT |
@@ -380,7 +382,7 @@ Nimmt den Ton in Echtzeit über die Windows Audio Session API auf.
 - **Quellen**: System-Loopback des Standardausgabegeräts, Loopback eines gewählten (virtuellen) Geräts oder Prozess-Loopback einer Anwendung und ihrer untergeordneten Prozesse (Windows 10 Build 19041 oder neuer)
 - **Format**: liefert das Mixformat des Geräts im gemeinsamen Modus (meist float32). Die Pipeline wandelt es für den Encoder um.
 - **Modus Anwendung**: wartet, bis die Anwendung läuft, und nimmt sie nach einem Neustart wieder auf
-- **Lautstärke pro App** (`mixer`): stellt Lautstärke und Stummschaltung einer App auf der Standardausgabe ein, wie der Lautstärkemixer von Windows.
+- **Lautstärke pro App** (`audio-devices`): stellt Lautstärke und Stummschaltung einer App auf der Standardausgabe ein, wie der Lautstärkemixer von Windows.
   - Die Lautstärke einer Sitzung wirkt sich auf die Loopback-Aufnahme aus.
   - Das gilt auch, wenn der Kern diese Ausgabe während eines Streams mit System-Loopback stummschaltet (`bluecaster-core::mute_output`).
 

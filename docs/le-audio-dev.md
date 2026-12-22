@@ -515,7 +515,7 @@ Decoding runs in `pipeline::le_rx` ("le-decode" thread, polled every 2 ms):
 
 In core `le_stream.rs`, the `PcmOut` pushes into one of these:
 
-- **Renderer**: the queue of voice-link's `Renderer`, for the render endpoint
+- **Renderer**: the queue of audio-render's `Renderer`, for the render endpoint
   the request names. It is opened at the source rate with 40 ms prefill. Its
   drift control absorbs the headset's clock difference, since the decode
   thread has no clock.

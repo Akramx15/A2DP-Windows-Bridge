@@ -145,11 +145,13 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - `vendor-control` 也不依赖协议栈。它只通过 `bt-api` 使用蓝牙协议栈，`bt-api` 由 `bt-host` 实现。
 - 协议栈不依赖编码器。`bt-host` 通过 `a2dp-caps` 协商编解码器，并从 `media-queue` 取得编码后的数据包。
 
-其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
 
 | 文件夹 | Crate | 作用 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；设备和应用列表、测试音、按应用的音量（音量合成器） |
+| `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；应用列表、测试音、重新打开已停止的音源（`supervise`） |
+| `crates/audio` | `audio-render` | 输出到 Windows 的音频：在输出设备上播放耳机麦克风和 A2DP 接收工具的音乐（WASAPI）、WAV 文件、在第二个输出上播放测试信号 |
+| `crates/audio` | `audio-devices` | Windows 的音频设备：设备列表、默认设备、输出音量、按应用的音量（音量合成器） |
 | `crates/audio` | `pcm-link` | 两个进程之间的 PCM：共享内存中的无锁环形缓冲区和一个唤醒事件 |
 | `crates/audio` | `test-signal` | 用于测量的测试信号（音调、扫频、噪声、咔嗒声）及其 WAV 文件 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
@@ -165,7 +167,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/processing` | `media-queue` | 把编码后的音频从编码线程交给协议栈：媒体数据包环形缓冲区、LE Audio SDU 队列、链路统计 |
 | `crates/processing` | `dsp`、`speaker-layout` | 均衡器、噪声门和限幅器；各声道对应的扬声器以及立体声缩混 |
 | `crates/profiles` | `le-audio` | LE Audio：不依赖 BTstack 和 Windows 的逻辑（assigned numbers、LTV、PACS / ASCS PDU、预设、CSIP / VCP / MCP / CCP 模型） |
-| `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把单声道 PCM 播放到所选输出设备（WASAPI）、把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB |
+| `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB。麦克风的播放由 `audio-render` 负责 |
 | `crates/profiles` | `lan-audio` | PC 音频链路：通过局域网把 PCM 从一台 PC 发送到另一台 PC，经过配对和加密 |
 | `crates/profiles` | `hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows |
 | `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
@@ -380,7 +382,7 @@ sequenceDiagram
 - **来源**：默认输出设备的系统环回、所选（虚拟）设备的环回，或单个应用及其子进程的进程环回（Windows 10 内部版本 19041 或更高版本）
 - **格式**：提供设备在共享模式下的混音格式（通常为 float32）。由流水线为编码器转换。
 - **应用程序模式**：等待应用启动，并在应用重启后继续捕获
-- **应用音量**（`mixer`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
+- **应用音量**（`audio-devices`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
   - 会话的音量会作用于环回捕获。
   - 即使在系统环回串流期间核心将该输出静音，也是如此（`bluecaster-core::mute_output`）。
 

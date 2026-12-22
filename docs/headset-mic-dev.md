@@ -365,13 +365,20 @@ classic devices, the media configuration on LE Audio devices.
     pairing and result on a real PC. Record "CABLE Output" to see
     `Some(true)`.
 
-## Voice audio plumbing (crate `crates/profiles/voice-link`)
+## Voice audio plumbing (crates `crates/profiles/voice-link` and `crates/audio/audio-render`)
 
-- `#![forbid(unsafe_code)]`.
-- Dependencies: `wasapi`, `audio-capture` (for `Format`, `Sink`,
-  `render_devices`), `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys` (codecs),
-  `win-sys` (COM apartment, MMCSS), `thiserror`.
+- `#![forbid(unsafe_code)]` in both.
+- The renderers, the WAV writer, the tap, the processing and the drift
+  control are in `audio-render`; voice-link re-exports them, so the
+  `voice_link::` paths below still work.
+- voice-link's dependencies: `audio-capture` (for `Format`, `Sink`),
+  `audio-render`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys` (codecs),
+  `thiserror`.
+- audio-render's dependencies: `wasapi`, `win-sys` (COM apartment, MMCSS),
+  `dsp`, `test-signal`, `rtrb`, `tracing`, `thiserror`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
+  audio-render logs under voice-link's targets (`voice_link::render`,
+  `voice_link::wav`, `voice_link::signal_out`).
 
 ```rust
 /// PCM going to the Windows render endpoint (the headset microphone).
@@ -730,7 +737,7 @@ both speeds.
 - **`Renderer` queue**: max(4 x prefill, 250 ms).
 - **`RenderStats`**: `{ frames_written, silence_frames, underruns, overflow,
   dropped, duplicated, queued }` (frames = mono samples at the voice rate).
-- **Drift control** (`drift.rs`, renderer and uplink alike):
+- **Drift control** (audio-render's `drift.rs`, renderer and uplink alike):
   - compares the trough of the queue level over 200 ms against the prefill,
     ± the tolerance (renderer: one device period; uplink: 10 ms);
   - at most 0.25 % correction per window;
