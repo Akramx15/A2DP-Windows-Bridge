@@ -137,7 +137,9 @@ void bluecaster_wake(void) {
     }
 }
 
-#define BLUECASTER_MAX_TIMERS 16
+// The timer ids are 0..BLUECASTER_MAX_TIMERS-1; consts.rs has the same number
+// (TIMER_IDS), and a test there compares the two
+#define BLUECASTER_MAX_TIMERS 24
 static btstack_timer_source_t timers[BLUECASTER_MAX_TIMERS];
 
 static void timer_callback(btstack_timer_source_t *ts) {
