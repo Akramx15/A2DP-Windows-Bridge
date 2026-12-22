@@ -348,7 +348,8 @@ Development / testing:
                         offer it
   --listen-idle         before the first session, start Bluetooth and wait
                         for the headphones to connect to the PC on their own,
-                        as the app does while nothing is streaming
+                        as the app does while nothing is streaming; also after
+                        a session that failed, with --sessions
   --restart-on-link     start the session again as soon as its link is up, as
                         a setting changed while connecting does
   --restart-streaming <s>
@@ -1577,8 +1578,12 @@ pub fn run(args: &[String]) -> i32 {
         }
         print_sink_on(&service);
     }
+    // --listen-idle: the device connected by itself after a failed session
+    let mut after_error = false;
     for session in 1..=a.sessions {
-        if session > 1 && a.restart {
+        if std::mem::take(&mut after_error) {
+            outln!("The device connected by itself after the error, connecting (session {session} of {})", a.sessions);
+        } else if session > 1 && a.restart {
             // Restart Bluetooth, as the Adapters page does: the session
             // connects again on the new stack
             outln!("\nRestarting Bluetooth (session {} of {})...", session - 1, a.sessions);
@@ -1634,6 +1639,16 @@ pub fn run(args: &[String]) -> i32 {
         let restart = (session == 1).then_some(&request);
         let duration_reached =
             stream_session(&a, &service, &rx, &running, &receiver, restart, &mut also_run, &mut code);
+        if a.listen_idle && code != 0 && session < a.sessions && running.load(Ordering::Acquire) {
+            // The connect failed: the app takes a device that connects by
+            // itself afterwards, the link still up or not (issue #671)
+            outln!("Listening after the error");
+            if device_back(&rx, device, &running) {
+                after_error = true;
+                code = 0;
+                continue;
+            }
+        }
         if !duration_reached || code != 0 {
             break;
         }

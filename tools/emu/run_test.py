@@ -2191,11 +2191,62 @@ LINK_CASES = {
         ('sink.log', r'paged the PC by itself', True),
         ('bluecaster.log', r'state Error|did not connect by itself', False),
     ]),
+    # ...with aptX Adaptive, whose stream may be source-timed: BlueCaster,
+    # the peripheral of their link, becomes its central before reading the
+    # piconet clock (MOMENTUM True Wireless 5 played nothing as the
+    # peripheral's, issue #671)
+    'device-back-central': (['--pages-first', '2'] + APTXAD_SINK,
+                            ['-c', 'aptxad', '--duration', '6', '--listen-idle'], [
+        ('bluecaster.log', r'a device connected to the PC while nothing streams'
+                           r'.*role switch: asking to be the central of the A2DP link'
+                           r'.*role change: central.*state Streaming', True),
+        ('sink.log', r'paged the PC by itself', True),
+        ('bluecaster.log', r'role switch to central .*(failed|not taken|no answer)', False),
+    ]),
     'device-link-collision': (['--turn-off-after', '4', '--ssp-host', '--auth-collision'],
                               ['--duration', '16', '--wait-off'], [
         ('sink.log', r'turned on.*collision \(0x2A\)', True),
         ('bluecaster.log', r'authentication collided with ours \(0x2A\): reconnecting over a new link'
                            r'.*reconnected on attempt 1', True),
+    ]),
+    # ...or BlueCaster's encryption collides with the device's own (MOMENTUM
+    # True Wireless 5, issue #671): the device encrypts the link a moment
+    # later, and BlueCaster reconnects over it with the stored key
+    'device-encryption-collision': (['--turn-off-after', '4', '--ssp-host', '--encryption-collision', '3'],
+                                    ['--duration', '18', '--wait-off'], [
+        ('sink.log', r'turned on.*encryption .*collision \(0x2A\).*the sink encrypted the link itself', True),
+        ('bluecaster.log', r'encryption collided with ours \(0x2A\)'
+                           r'.*the device encrypted the link itself: reconnecting over it'
+                           r'.*reconnected on attempt 1', True),
+        ('bluecaster.log', r'dropping the stored link key', False),
+    ]),
+    # ...or never does: a new link
+    'device-encryption-collision-only': (['--turn-off-after', '4', '--ssp-host', '--encryption-collision', '60'],
+                                         ['--duration', '24', '--wait-off'], [
+        ('sink.log', r'the sink encrypted the link itself', False),
+        ('bluecaster.log', r'the device did not encrypt the link: reconnecting over a new link'
+                           r'.*reconnected on attempt 1', True),
+        ('bluecaster.log', r'dropping the stored link key', False),
+    ]),
+    # The same as Connect meets the link the device opened: the device sets
+    # up A2DP once it has encrypted the link. BlueCaster dropped the good
+    # key, ended the link and showed an error.
+    'connect-encryption-collision': (['--pages-after-disconnect', '1', '--ssp-host', '--encryption-collision', '3'],
+                                     ['--duration', '6', '--sessions', '2'], [
+        ('sink.log', r'paged the PC after its disconnect.*encryption .*collision \(0x2A\)'
+                     r'.*the sink encrypted the link itself', True),
+        ('bluecaster.log', r"Connecting again.*encryption collided with the device's own \(0x2A\)"
+                           r'.*the device encrypted the link itself: connecting over it.*state Streaming', True),
+        ('bluecaster.log', r'dropping the stored link key|state Error', False),
+    ]),
+    # The connect on the device's link fails, and the device opens A2DP on
+    # it a moment later (issue #671): the stream starts over that
+    # connection instead of staying in the error
+    'device-a2dp-after-error': (['--pages-first', '2', '--refuses-a2dp-then-opens', '3'],
+                                ['--duration', '6', '--listen-idle', '--sessions', '2'], [
+        ('sink.log', r"the PC's A2DP connection refused.*A2DP opened", True),
+        ('bluecaster.log', r'state Error.*the device opened A2DP itself after the connect failed'
+                           r'.*connected A2DP itself, connecting over it.*state Streaming', True),
     ]),
     'device-a2dp': (['--turn-off-after', '4', '--opens-a2dp'], ['--duration', '16', '--wait-off'], [
         ('bluecaster.log', r'connected A2DP itself.*reconnected on attempt 1', True),
