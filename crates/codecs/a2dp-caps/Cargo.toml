@@ -9,7 +9,7 @@ publish.workspace = true
 [features]
 # Which encoders the program has (CodecKind::available, the local stream
 # endpoints). codec's features of the same names turn these on; a crate
-# that only negotiates (bt-host) enables none, so it offers what the
+# that only reads codec information enables none, so it sees what the
 # program it is linked into has.
 aac = []
 aptx = []

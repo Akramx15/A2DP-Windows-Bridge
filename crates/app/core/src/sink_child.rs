@@ -136,7 +136,7 @@ impl WireState {
             visible: s.visible,
             remote: s.remote,
             config: s.config.as_ref().map(|c| WireConfig {
-                codec: c.kind.key().to_string(),
+                codec: crate::a2dp_stack::kind_of(c.tag).map_or("", |k| k.key()).to_string(),
                 rate: c.rate,
                 channels: c.channels,
                 info: c.info.clone(),
@@ -161,7 +161,12 @@ impl WireState {
             remote: self.remote,
             config: self.config.as_ref().and_then(|c| {
                 let kind = codec::CodecKind::ALL.into_iter().find(|k| k.key() == c.codec)?;
-                Some(SinkConfig { kind, rate: c.rate, channels: c.channels, info: c.info.clone() })
+                Some(SinkConfig {
+                    tag: crate::a2dp_stack::tag(kind),
+                    rate: c.rate,
+                    channels: c.channels,
+                    info: c.info.clone(),
+                })
             }),
             streaming: self.streaming,
             volume: self.volume,
@@ -586,7 +591,8 @@ pub fn run_child(args: &[String]) -> i32 {
         }
     };
     let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
-    let setup = SinkSetup { media: tx, visible: crate::sink::VISIBLE, codecs: opts.codecs.clone() };
+    let setup =
+        SinkSetup { media: tx, visible: crate::sink::VISIBLE, listed: crate::a2dp_stack::sink_listed(&opts.codecs) };
     let Some(shared) = host.sink_enable(setup) else {
         tracing::warn!("A2DP sink: the stack did not answer");
         frames.ready(Some(&Msg::new("error.btstack_init")));
@@ -767,7 +773,7 @@ mod tests {
             visible: false,
             remote: Some([1, 2, 3, 4, 5, 6]),
             config: Some(SinkConfig {
-                kind: codec::CodecKind::AptxHd,
+                tag: crate::a2dp_stack::tag(codec::CodecKind::AptxHd),
                 rate: 0,
                 channels: 2,
                 info: vec![0xD7, 0, 0, 0],
@@ -788,10 +794,15 @@ mod tests {
         assert_eq!(back.remote_name.as_deref(), Some("Phone"));
         for kind in codec::CodecKind::ALL {
             let s = SinkState {
-                config: Some(SinkConfig { kind, rate: 48000, channels: 2, info: Vec::new() }),
+                config: Some(SinkConfig {
+                    tag: crate::a2dp_stack::tag(kind),
+                    rate: 48000,
+                    channels: 2,
+                    info: Vec::new(),
+                }),
                 ..s.clone()
             };
-            assert_eq!(WireState::new(&s, None).state().config.unwrap().kind, kind);
+            assert_eq!(WireState::new(&s, None).state().config.unwrap().tag, crate::a2dp_stack::tag(kind));
         }
     }
 

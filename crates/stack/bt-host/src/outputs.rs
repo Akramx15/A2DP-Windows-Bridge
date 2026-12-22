@@ -9,7 +9,7 @@
 //! them as each connection can take them.
 //!
 //! Endpoints: one local endpoint serves one AVDTP connection, so each slot
-//! has its own set (a2dp_caps::caps::local_endpoints again), created at the
+//! has its own set (the stack's source endpoints again), created at the
 //! slot's first use in a stack. A set stays out of BTstack's list except for
 //! the endpoint its headphone is configured on: the stream's headphones, and
 //! a device that discovers the PC's endpoints, never see them.
@@ -31,9 +31,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use a2dp_caps::CodecKind;
-use a2dp_caps::caps::Configuration;
-use bt_api::{CapsObserver, RemoteSeps};
+use bt_api::{CapsObserver, EndpointDef, RemoteSeps, SetConfiguration};
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, AvdtpState, Remote, Stack};
 
@@ -46,7 +44,7 @@ use crate::{BtHost, ConfigureError, ConnectFailure};
 pub const MAX_OUTPUTS: usize = 3;
 /// The source's endpoints take slots 0..12, the A2DP sink tool's 12..21
 const FIRST_SLOT: usize = 21;
-/// Endpoints of one set (a2dp_caps::caps::local_endpoints, at most 12)
+/// Endpoints of one set (the stack's source endpoints, at most 12)
 const SLOTS_PER_OUTPUT: usize = 12;
 const L2CAP_HEADER_SIZE: usize = 4;
 const AVDTP_SI_SET_CONFIGURATION: u8 = 0x03;
@@ -186,17 +184,19 @@ impl Output {
 pub(crate) struct Outputs {
     pub shared: Arc<OutputsShared>,
     slots: [Option<Output>; MAX_OUTPUTS],
-    /// Each slot's endpoints by codec (local SEID, endpoint slot), once
+    /// The endpoints each slot gets a set of (HostConfig::a2dp's source)
+    defs: Vec<EndpointDef>,
+    /// Each slot's endpoints by tag (local SEID, endpoint slot), once
     /// created in this stack
-    endpoints: [HashMap<CodecKind, (u8, usize)>; MAX_OUTPUTS],
+    endpoints: [HashMap<u16, (u8, usize)>; MAX_OUTPUTS],
     /// The stream's AVRCP playback status, which a TWS pair's second
     /// reports too: some headphones stay silent while it says stopped
     playback: u8,
 }
 
 impl Outputs {
-    pub fn new(shared: Arc<OutputsShared>) -> Outputs {
-        Outputs { shared, ..Default::default() }
+    pub fn new(shared: Arc<OutputsShared>, defs: Vec<EndpointDef>) -> Outputs {
+        Outputs { shared, defs, ..Default::default() }
     }
 
     fn index_of_cid(&self, cid: u16) -> Option<usize> {
@@ -231,15 +231,15 @@ impl Outputs {
         if !self.endpoints[i].is_empty() {
             return;
         }
-        for (n, ep) in a2dp_caps::caps::local_endpoints().iter().enumerate().take(SLOTS_PER_OUTPUT) {
+        for (n, ep) in self.defs.iter().enumerate().take(SLOTS_PER_OUTPUT) {
             let slot = FIRST_SLOT + i * SLOTS_PER_OUTPUT + n;
             match stack.create_stream_endpoint(slot, ep.codec_type, &ep.caps, &ep.config) {
                 Some(seid) => {
                     stack.source_endpoint_listed(slot, false);
-                    self.endpoints[i].insert(ep.kind, (seid, slot));
+                    self.endpoints[i].insert(ep.tag, (seid, slot));
                 }
                 None => {
-                    tracing::warn!("more headphones: the {} endpoint of output {} did not register", ep.kind, i + 1)
+                    tracing::warn!("more headphones: the {} endpoint of output {} did not register", ep.label, i + 1)
                 }
             }
         }
@@ -303,8 +303,8 @@ impl Outputs {
 
     /// SET_CONFIGURATION of slot `i`'s stream on its own endpoint for the
     /// codec; BTstack's request status
-    pub fn configure(&mut self, stack: &Stack, i: usize, config: &Configuration) -> u8 {
-        let Some(&(seid, slot)) = self.endpoints[i].get(&a2dp_caps::caps::endpoint_kind(config.kind)) else {
+    pub fn configure(&mut self, stack: &Stack, i: usize, config: &SetConfiguration) -> u8 {
+        let Some(&(seid, slot)) = self.endpoints[i].get(&config.tag) else {
             return ERROR_CODE_COMMAND_DISALLOWED;
         };
         let Some(o) = self.slots[i].as_mut() else { return ERROR_CODE_COMMAND_DISALLOWED };
@@ -324,7 +324,7 @@ impl Outputs {
         tracing::debug!(
             "more headphones: output {} set configuration {} (local SEID {seid}, remote {}): 0x{status:02X}",
             i + 1,
-            config.kind,
+            config.label,
             config.remote_seid
         );
         status
@@ -778,7 +778,7 @@ impl BtHost {
     }
 
     /// SET_CONFIGURATION of the slot's stream; the media payload size
-    pub fn output_configure(&self, slot: usize, config: &Configuration) -> Result<u16, ConfigureError> {
+    pub fn output_configure(&self, slot: usize, config: &SetConfiguration) -> Result<u16, ConfigureError> {
         let c = config.clone();
         match self.call(JOB_TIMEOUT, move |app, s| app.outputs.configure(s, slot, &c)) {
             Some(0) => {}

@@ -1950,6 +1950,96 @@ pub enum ConfigRequest {
     Vendor(Vec<u8>),
 }
 
+impl ConfigRequest {
+    /// The AVDTP media codec type and codec information sent with
+    /// SET_CONFIGURATION. SBC and AAC are laid out as A2DP 4.3.2 and 4.5.2
+    /// say, bit for bit as BTstack stores them: a value outside a field's
+    /// choices (an SBC or AAC rate, an AAC channel count) leaves its bits
+    /// clear, which BTstack refuses.
+    pub fn codec_info(&self) -> (u8, Vec<u8>) {
+        match self {
+            ConfigRequest::Sbc {
+                sampling_frequency,
+                channel_mode,
+                blocks,
+                subbands,
+                allocation,
+                min_bitpool,
+                max_bitpool,
+            } => {
+                let freq: u8 = match sampling_frequency {
+                    16000 => 0x08,
+                    32000 => 0x04,
+                    44100 => 0x02,
+                    48000 => 0x01,
+                    _ => 0,
+                };
+                let mode: u8 = match channel_mode {
+                    ChannelMode::Mono => 0x08,
+                    ChannelMode::DualChannel => 0x04,
+                    ChannelMode::Stereo => 0x02,
+                    ChannelMode::JointStereo => 0x01,
+                };
+                let blocks: u8 = match blocks {
+                    4 => 0x08,
+                    8 => 0x04,
+                    12 => 0x02,
+                    _ => 0x01,
+                };
+                let subbands: u8 = if *subbands == 4 { 0x02 } else { 0x01 };
+                let allocation: u8 = match allocation {
+                    Allocation::Loudness => 0x01,
+                    Allocation::Snr => 0x02,
+                };
+                (
+                    CODEC_TYPE_SBC,
+                    vec![(freq << 4) | mode, (blocks << 4) | (subbands << 2) | allocation, *min_bitpool, *max_bitpool],
+                )
+            }
+            ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr } => {
+                let object: u8 = match object_type {
+                    AacObjectType::Mpeg2Lc => 0x80,
+                    AacObjectType::Mpeg4Lc => 0x40,
+                };
+                // BTstack takes the rate as 16 bits
+                let freq: u16 = match *sampling_frequency as u16 {
+                    8000 => 0x800,
+                    11025 => 0x400,
+                    12000 => 0x200,
+                    16000 => 0x100,
+                    22050 => 0x080,
+                    24000 => 0x040,
+                    32000 => 0x020,
+                    44100 => 0x010,
+                    48000 => 0x008,
+                    64000 => 0x004,
+                    _ => 0,
+                };
+                let channels: u8 = match channels {
+                    1 => 0x08,
+                    2 => 0x04,
+                    6 => 0x02,
+                    8 => 0x01,
+                    _ => 0,
+                };
+                let rate = bit_rate & 0x7F_FFFF;
+                (
+                    CODEC_TYPE_AAC,
+                    vec![
+                        object,
+                        (freq >> 4) as u8,
+                        (((freq & 0x0F) as u8) << 4) | channels,
+                        (u8::from(*vbr) << 7) | (rate >> 16) as u8,
+                        (rate >> 8) as u8,
+                        rate as u8,
+                    ],
+                )
+            }
+            ConfigRequest::Vendor(info) => (CODEC_TYPE_VENDOR, info.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ConfigError {
     #[error("the device does not offer {0}")]

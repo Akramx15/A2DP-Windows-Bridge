@@ -1,8 +1,8 @@
 //! The A2DP sink tool (developer mode) on the BTstack thread: while it is
 //! on, a phone or another PC can find the PC (for a few minutes), pair,
 //! connect and stream to it. Its stream endpoints (one per codec BlueCaster
-//! decodes, [`a2dp_caps::caps::sink_endpoints`], of which a source sees those
-//! chosen, [`SinkSetup::codecs`]), the A2DP sink SDP record, the
+//! decodes, [`bt_api::A2dpSetup::sink`], of which a source sees those
+//! chosen, [`SinkSetup::listed`]), the A2DP sink SDP record, the
 //! AVRCP target's category 2 (the source's absolute volume) and a rendering
 //! class of device exist only meanwhile; turned off, the stack offers what
 //! it offered before.
@@ -26,7 +26,7 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use a2dp_caps::CodecKind;
+use bt_api::EndpointDef;
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
 
@@ -56,9 +56,9 @@ pub struct SinkSetup {
     pub media: SyncSender<SinkPacket>,
     /// How long other devices can find the PC
     pub visible: Duration,
-    /// The codecs offered to a source ([`a2dp_caps::caps::sink_codecs`]); the
-    /// endpoints of the others stay out of BTstack's list
-    pub codecs: Vec<CodecKind>,
+    /// The endpoints offered to a source, by their tags
+    /// ([`EndpointDef::tag`]); the others stay out of BTstack's list
+    pub listed: Vec<u16>,
 }
 
 /// A media packet as the source sent it
@@ -72,7 +72,8 @@ pub struct SinkPacket {
 /// The configuration a source set on one of the sink's endpoints
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SinkConfig {
-    pub kind: CodecKind,
+    /// The endpoint configured ([`EndpointDef::tag`])
+    pub tag: u16,
     /// SBC and AAC: from the configuration; vendor codecs: 0 (read from
     /// `info`)
     pub rate: u32,
@@ -147,12 +148,12 @@ impl SinkShared {
 pub(crate) struct Sink {
     setup: Option<SinkSetup>,
     pub shared: Arc<SinkShared>,
-    /// The endpoints exist in this stack: local SEID -> codec
-    seids: HashMap<u8, CodecKind>,
-    /// Their slots, with their codecs (for listing them or not)
-    slots: Vec<(usize, CodecKind)>,
-    /// The codecs offered while on (the endpoints listed)
-    codecs: Vec<CodecKind>,
+    /// The endpoints exist in this stack: local SEID -> tag and label
+    seids: HashMap<u8, (u16, &'static str)>,
+    /// Their slots, with their tags and labels (for listing them or not)
+    slots: Vec<(usize, u16, &'static str)>,
+    /// The endpoints offered while on (those listed), by tag
+    listed: Vec<u16>,
     /// The AVDTP connections devices opened while the tool was on (not
     /// BlueCaster's own to headphones)
     claimed: Vec<u16>,
@@ -202,8 +203,8 @@ impl Sink {
     /// others out of it; none with `on` false. Only while no connection
     /// uses them.
     fn list(&self, stack: &Stack, on: bool) {
-        for &(slot, kind) in &self.slots {
-            stack.sink_endpoint_listed(slot, on && self.codecs.contains(&kind));
+        for &(slot, tag, _) in &self.slots {
+            stack.sink_endpoint_listed(slot, on && self.listed.contains(&tag));
         }
     }
 
@@ -211,25 +212,32 @@ impl Sink {
         f(&mut self.shared.lock());
     }
 
-    /// Turns the tool on: endpoints, SDP record, AVRCP target category 2,
-    /// class of device, discoverable for `setup.visible`
-    pub fn enable(&mut self, stack: &Stack, setup: SinkSetup, events: &std::sync::mpsc::Sender<crate::HostEvent>) {
+    /// Turns the tool on: `endpoints` (the stack's sink endpoints, made at
+    /// the first time), SDP record, AVRCP target category 2, class of
+    /// device, discoverable for `setup.visible`
+    pub fn enable(
+        &mut self,
+        stack: &Stack,
+        setup: SinkSetup,
+        endpoints: &[EndpointDef],
+        events: &std::sync::mpsc::Sender<crate::HostEvent>,
+    ) {
         self.events = Some(events.clone());
         if self.seids.is_empty() {
             // Every endpoint, once per stack (BTstack never reuses a SEID);
             // only the chosen ones are listed below
             stack.sink_init();
-            for (i, ep) in a2dp_caps::caps::sink_endpoints().iter().enumerate() {
+            for (i, ep) in endpoints.iter().enumerate() {
                 match stack.sink_endpoint(FIRST_SLOT + i, ep.codec_type, &ep.caps) {
                     Some(seid) => {
-                        self.seids.insert(seid, ep.kind);
-                        self.slots.push((FIRST_SLOT + i, ep.kind));
+                        self.seids.insert(seid, (ep.tag, ep.label));
+                        self.slots.push((FIRST_SLOT + i, ep.tag, ep.label));
                     }
-                    None => tracing::warn!("A2DP sink: the {} endpoint was not registered", ep.kind),
+                    None => tracing::warn!("A2DP sink: the {} endpoint was not registered", ep.label),
                 }
             }
         }
-        self.codecs = a2dp_caps::caps::sink_codecs(&setup.codecs);
+        self.listed = setup.listed.clone();
         // Connections of the last run still close: the endpoints they used
         // stay listed until they are released (then the chosen ones are)
         if self.claimed.is_empty() {
@@ -245,7 +253,7 @@ impl Sink {
         // Half a tick after the headphones' link readings would come
         stack.timer_start(TIMER_SINK_RADIO, RADIO_TICK_MS / 2);
         let offered: Vec<_> =
-            self.slots.iter().filter(|(_, k)| self.codecs.contains(k)).map(|(_, k)| k.to_string()).collect();
+            self.slots.iter().filter(|(_, t, _)| self.listed.contains(t)).map(|(_, _, l)| *l).collect();
         tracing::info!(
             "A2DP sink: on, discoverable for {} s, {} of {} endpoint(s): {}",
             setup.visible.as_secs(),
@@ -349,12 +357,12 @@ impl Sink {
                 | AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION),
             ) => {
                 let seid = u8_at(p, 5).unwrap_or(0);
-                let Some(&kind) = self.seids.get(&seid) else { return false };
+                let Some(&(tag, label)) = self.seids.get(&seid) else { return false };
                 let config = match e {
                     // 12111121111111: ... media type, frequency (Hz), channel
                     // mode, channels, ...
                     AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION => SinkConfig {
-                        kind,
+                        tag,
                         rate: u32::from(le16(p, 9).unwrap_or(0)),
                         channels: u8_at(p, 12).unwrap_or(2),
                         info: Vec::new(),
@@ -362,7 +370,7 @@ impl Sink {
                     // 121111131311: ... media type, object type, frequency
                     // (Hz, 24 bits), channels, ...
                     AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION => SinkConfig {
-                        kind,
+                        tag,
                         rate: le24(p, 10).unwrap_or(0),
                         channels: u8_at(p, 13).unwrap_or(2),
                         info: Vec::new(),
@@ -371,11 +379,11 @@ impl Sink {
                     _ => {
                         let len = le16(p, 11).unwrap_or(0) as usize;
                         let info = p.get(13..13 + len).map(<[u8]>::to_vec).unwrap_or_default();
-                        SinkConfig { kind, rate: 0, channels: 0, info }
+                        SinkConfig { tag, rate: 0, channels: 0, info }
                     }
                 };
                 tracing::info!(
-                    "A2DP sink: configured {kind}{} (local SEID {seid}, {:02X?})",
+                    "A2DP sink: configured {label}{} (local SEID {seid}, {:02X?})",
                     if config.rate > 0 {
                         format!(", {} Hz, {} ch", config.rate, config.channels)
                     } else {

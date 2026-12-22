@@ -809,7 +809,10 @@ fn play(
     let (config, mut enc, auto_budget) =
         crate::stream::extra_codec(&a.host, &a.req, &listed, a.rate, a.channels, pick)?;
     let kind = config.kind;
-    let mtu = a.host.output_configure(slot, &config).map_err(|e| format!("{} not configured: {e:?}", kind.name()))?;
+    let mtu = a
+        .host
+        .output_configure(slot, &crate::a2dp_stack::set_configuration(&config))
+        .map_err(|e| format!("{} not configured: {e:?}", kind.name()))?;
     enc.mtu = mtu;
     let encoder = codec::create(kind, &enc).map_err(|e| format!("{} encoder: {e}", kind.name()))?;
     let bitrate = encoder.bitrate_kbps();

@@ -193,7 +193,7 @@ impl SinkTool {
             stop_run(old);
         }
         let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
-        let setup = SinkSetup { media: tx, visible: VISIBLE, codecs: codecs.clone() };
+        let setup = SinkSetup { media: tx, visible: VISIBLE, listed: crate::a2dp_stack::sink_listed(&codecs) };
         let shared = host.sink_enable(setup).ok_or("the stack did not answer")?;
         let run = spawn_decode(Origin::Stack(host), Names::Stack, shared, rx, output, codecs, events)
             .map_err(|e| format!("cannot start the decode thread: {e}"))?;
@@ -535,7 +535,11 @@ impl Decode {
             ch.close(Duration::from_millis(500));
         }
         audio_capture::received::clear();
-        let format = match a2dp_sink::stream_format(config.kind, config.rate, config.channels, &config.info) {
+        let Some(kind) = crate::a2dp_stack::kind_of(config.tag) else {
+            tracing::warn!("A2DP sink: a configuration of an endpoint not known (tag {})", config.tag);
+            return;
+        };
+        let format = match a2dp_sink::stream_format(kind, config.rate, config.channels, &config.info) {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!("A2DP sink: {e}");

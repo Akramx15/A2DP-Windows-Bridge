@@ -1,17 +1,27 @@
-//! BTstack's A2DP codec events as raw codec information (BTstack only).
+//! BTstack's A2DP codec calls and events as raw codec information
+//! (BTstack only).
 //!
 //! The stack hands every codec up as its raw codec information
-//! ([`bt_api::RawSep`]). BTstack reports a vendor codec's capability so,
-//! but parses SBC's and AAC's into fields first: their codec information
-//! elements are rebuilt here (A2DP 4.3.2 and 4.5.2), bit for bit as the
-//! device sent them. Other codec types BTstack parses (MPEG-1,2 Audio,
-//! ATRAC, MPEG-D USAC) are not handed up, as before.
+//! ([`bt_api::RawSep`]) and takes each SET_CONFIGURATION the same way
+//! ([`bt_api::SetConfiguration`]). BTstack does so for vendor codecs, but
+//! takes SBC and AAC apart:
+//!
+//! - Capabilities: BTstack parses SBC's and AAC's into fields. Their codec
+//!   information elements are rebuilt here (A2DP 4.3.2 and 4.5.2), bit for
+//!   bit as the device sent them. Other codec types BTstack parses
+//!   (MPEG-1,2 Audio, ATRAC, MPEG-D USAC) are not handed up, as before.
+//! - Configuration: BTstack configures SBC and AAC from fields and stores
+//!   their bytes itself. The bytes from above are read back into those
+//!   fields ([`SbcArgs`], [`AacArgs`]), so BTstack sends the same bytes.
+//! - The configuration a device set itself: BTstack's event gives the
+//!   bytes only for codecs other than SBC and AAC ([`configured_info`]).
 //!
 //! This is the only place in the stack that knows a codec's layout, and
 //! only because BTstack takes it apart. An own stack hands the bytes up as
 //! they come.
 
-use bt_api::RawSep;
+use bt_api::{RawSep, SetConfiguration};
+use btstack_sys::Stack;
 use btstack_sys::consts::*;
 
 use crate::events::{le16, le24, subevent, u8_at};
@@ -125,9 +135,142 @@ pub(crate) fn raw_sep(p: &[u8]) -> Option<RawSep> {
     }
 }
 
+/// BTstack's arguments of an SBC SET_CONFIGURATION
+/// (a2dp_source_set_config_sbc)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SbcArgs {
+    pub sampling_frequency: u16,
+    pub channel_mode: i32,
+    pub block_length: i32,
+    pub subbands: i32,
+    pub allocation_method: i32,
+    pub min_bitpool: u8,
+    pub max_bitpool: u8,
+}
+
+impl SbcArgs {
+    /// What BTstack takes to store `info` again (avdtp_config_sbc_store).
+    /// A field without one choice set gives a value BTstack refuses. None:
+    /// shorter than SBC's 4 bytes.
+    pub fn from_info(info: &[u8]) -> Option<SbcArgs> {
+        let &[b0, b1, min_bitpool, max_bitpool, ..] = info else { return None };
+        Some(SbcArgs {
+            sampling_frequency: match b0 >> 4 {
+                0x08 => 16000,
+                0x04 => 32000,
+                0x02 => 44100,
+                0x01 => 48000,
+                _ => 0,
+            },
+            channel_mode: match b0 & 0x0F {
+                0x08 => AVDTP_CHANNEL_MODE_MONO,
+                0x04 => AVDTP_CHANNEL_MODE_DUAL_CHANNEL,
+                0x02 => AVDTP_CHANNEL_MODE_STEREO,
+                0x01 => AVDTP_CHANNEL_MODE_JOINT_STEREO,
+                _ => AVDTP_CHANNEL_MODE_JOINT_STEREO + 1,
+            },
+            // BTstack's values are the bits
+            block_length: i32::from(b1 >> 4),
+            subbands: i32::from((b1 >> 2) & 0x03),
+            allocation_method: i32::from(b1 & 0x03),
+            min_bitpool,
+            max_bitpool,
+        })
+    }
+}
+
+/// BTstack's arguments of an AAC SET_CONFIGURATION
+/// (a2dp_source_set_config_mpeg_aac; DRC is always off)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AacArgs {
+    pub object_type: i32,
+    pub sampling_frequency: u32,
+    pub channels: u8,
+    pub bit_rate: u32,
+    pub vbr: bool,
+}
+
+impl AacArgs {
+    /// What BTstack takes to store `info` again
+    /// (avdtp_config_mpeg_aac_store). A field without one choice set gives
+    /// a value BTstack refuses. None: shorter than AAC's 6 bytes.
+    pub fn from_info(info: &[u8]) -> Option<AacArgs> {
+        let &[b0, b1, b2, b3, b4, b5, ..] = info else { return None };
+        // MPEG-2 AAC-LC (bit 7) is BTstack's 1, then one up per bit
+        let object = b0 & 0xFE;
+        let object_type = if object.count_ones() == 1 { 8 - object.trailing_zeros() as i32 } else { 0 };
+        const RATES: [u32; 12] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+        let freq = (u16::from(b1) << 4) | u16::from(b2 >> 4);
+        let sampling_frequency =
+            if freq.count_ones() == 1 { RATES.get(freq.trailing_zeros() as usize).copied().unwrap_or(0) } else { 0 };
+        Some(AacArgs {
+            object_type,
+            sampling_frequency,
+            channels: match b2 & 0x0F {
+                0x08 => 1,
+                0x04 => 2,
+                0x02 => 6,
+                0x01 => 8,
+                _ => 0,
+            },
+            bit_rate: (u32::from(b3 & 0x7F) << 16) | (u32::from(b4) << 8) | u32::from(b5),
+            vbr: b3 & 0x80 != 0,
+        })
+    }
+}
+
+/// SET_CONFIGURATION of `config` from the local endpoint `local` on the
+/// A2DP connection `cid`; BTstack's request status. SBC and AAC go through
+/// BTstack's own calls, which take the fields and store the same bytes
+/// again; every other codec type goes as its codec information.
+pub(crate) fn set_configuration(stack: &Stack, cid: u16, local: u8, config: &SetConfiguration) -> u8 {
+    let remote = config.remote_seid;
+    match config.codec_type {
+        CODEC_TYPE_SBC => match SbcArgs::from_info(&config.info) {
+            Some(a) => stack.a2dp_set_config_sbc(
+                cid,
+                local,
+                remote,
+                a.sampling_frequency,
+                a.channel_mode,
+                a.block_length,
+                a.subbands,
+                a.allocation_method,
+                a.min_bitpool,
+                a.max_bitpool,
+            ),
+            None => ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS,
+        },
+        CODEC_TYPE_AAC => match AacArgs::from_info(&config.info) {
+            Some(a) => stack.a2dp_set_config_aac(
+                cid,
+                local,
+                remote,
+                a.object_type,
+                a.sampling_frequency,
+                a.channels,
+                a.bit_rate,
+                a.vbr,
+            ),
+            None => ERROR_CODE_INVALID_HCI_COMMAND_PARAMETERS,
+        },
+        _ => stack.a2dp_set_config_other(cid, local, remote, &config.info),
+    }
+}
+
+/// The codec information of the stream a device configured on one of our
+/// endpoints, as BTstack's configuration event gives it: only for codecs
+/// other than SBC and AAC (those BTstack hands as fields)
+pub(crate) fn configured_info(p: &[u8]) -> Option<Vec<u8>> {
+    (subevent(p) == Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION))
+        .then(|| le16(p, 11).and_then(|n| p.get(13..13 + n as usize)).map(<[u8]>::to_vec))
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
-    use a2dp_caps::caps::{AacCapabilities, RemoteCaps, SbcCapabilities};
+    use a2dp_caps::caps::{AacCapabilities, AacObjectType, ConfigRequest, RemoteCaps, SbcCapabilities};
+    use a2dp_caps::sbc::{Allocation, ChannelMode};
 
     use super::*;
 
@@ -260,5 +403,194 @@ mod tests {
         assert_eq!(raw_sep(&long).unwrap().info.len(), 30);
         // Other events carry no capability
         assert_eq!(raw_sep(&[HCI_EVENT_A2DP_META, 3, A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE, 0x41, 0]), None);
+    }
+
+    /// The arguments bt-host gave BTstack for a configuration before
+    /// (app::send_config)
+    fn old_sbc_args(req: &ConfigRequest) -> SbcArgs {
+        let ConfigRequest::Sbc {
+            sampling_frequency,
+            channel_mode,
+            blocks,
+            subbands,
+            allocation,
+            min_bitpool,
+            max_bitpool,
+        } = req
+        else {
+            unreachable!()
+        };
+        SbcArgs {
+            sampling_frequency: *sampling_frequency,
+            channel_mode: match channel_mode {
+                ChannelMode::Mono => AVDTP_CHANNEL_MODE_MONO,
+                ChannelMode::DualChannel => AVDTP_CHANNEL_MODE_DUAL_CHANNEL,
+                ChannelMode::Stereo => AVDTP_CHANNEL_MODE_STEREO,
+                ChannelMode::JointStereo => AVDTP_CHANNEL_MODE_JOINT_STEREO,
+            },
+            block_length: match blocks {
+                4 => AVDTP_SBC_BLOCK_LENGTH_4,
+                8 => AVDTP_SBC_BLOCK_LENGTH_8,
+                12 => AVDTP_SBC_BLOCK_LENGTH_12,
+                _ => AVDTP_SBC_BLOCK_LENGTH_16,
+            },
+            subbands: if *subbands == 4 { AVDTP_SBC_SUBBANDS_4 } else { AVDTP_SBC_SUBBANDS_8 },
+            allocation_method: match allocation {
+                Allocation::Loudness => AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS,
+                Allocation::Snr => AVDTP_SBC_ALLOCATION_METHOD_SNR,
+            },
+            min_bitpool: *min_bitpool,
+            max_bitpool: *max_bitpool,
+        }
+    }
+
+    fn old_aac_args(req: &ConfigRequest) -> AacArgs {
+        let ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr } = req else {
+            unreachable!()
+        };
+        AacArgs {
+            object_type: match object_type {
+                AacObjectType::Mpeg2Lc => AVDTP_AAC_MPEG2_LC,
+                AacObjectType::Mpeg4Lc => AVDTP_AAC_MPEG4_LC,
+            },
+            sampling_frequency: *sampling_frequency,
+            channels: *channels,
+            bit_rate: *bit_rate,
+            vbr: *vbr,
+        }
+    }
+
+    /// The bytes BTstack sends for `a` (avdtp_config_sbc_store), None when
+    /// it refuses them
+    fn btstack_sbc_store(a: &SbcArgs) -> Option<[u8; 4]> {
+        if a.channel_mode > AVDTP_CHANNEL_MODE_JOINT_STEREO || a.allocation_method > AVDTP_SBC_ALLOCATION_METHOD_SNR {
+            return None;
+        }
+        if ![1, 2, 4, 8].contains(&a.block_length) || ![1, 2].contains(&a.subbands) {
+            return None;
+        }
+        if a.min_bitpool < 2 || a.min_bitpool > 250 || a.min_bitpool > a.max_bitpool || a.max_bitpool > 250 {
+            return None;
+        }
+        let freq = [48000u16, 44100, 32000, 16000].iter().position(|&f| f == a.sampling_frequency)?;
+        Some([
+            ((1u8 << freq) << 4) | (1 << (3 - (a.channel_mode - AVDTP_CHANNEL_MODE_MONO))),
+            ((a.block_length as u8) << 4) | ((a.subbands as u8) << 2) | a.allocation_method as u8,
+            a.min_bitpool,
+            a.max_bitpool,
+        ])
+    }
+
+    /// The bytes BTstack sends for `a` (avdtp_config_mpeg_aac_store, DRC
+    /// off), None when it refuses them
+    fn btstack_aac_store(a: &AacArgs) -> Option<[u8; 6]> {
+        if !(1..=7).contains(&a.object_type) {
+            return None;
+        }
+        let channels = match a.channels {
+            1 => 0x08,
+            2 => 0x04,
+            6 => 0x02,
+            8 => 0x01,
+            _ => return None,
+        };
+        // BTstack's rate parameter is 16 bits
+        const RATES: [u32; 12] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+        let freq = 1u16 << RATES.iter().position(|&r| r == u32::from(a.sampling_frequency as u16))?;
+        Some([
+            1 << (7 - (a.object_type - AVDTP_AAC_MPEG2_LC)),
+            (freq >> 4) as u8,
+            (((freq & 0x0F) as u8) << 4) | channels,
+            (u8::from(a.vbr) << 7) | ((a.bit_rate >> 16) & 0x7F) as u8,
+            (a.bit_rate >> 8) as u8,
+            a.bit_rate as u8,
+        ])
+    }
+
+    #[test]
+    fn sbc_configurations_send_the_same_bytes() {
+        let modes = [ChannelMode::Mono, ChannelMode::DualChannel, ChannelMode::Stereo, ChannelMode::JointStereo];
+        let mut sent = 0;
+        // The rates a2dp-caps configures and the others SBC has; odd values
+        // (rates SBC lacks, block and subband counts it lacks)
+        for sampling_frequency in [44100, 48000, 16000, 32000, 8000, 22050, 0] {
+            for channel_mode in modes {
+                for blocks in [4, 8, 12, 16, 5] {
+                    for subbands in [4, 8, 6] {
+                        for allocation in [Allocation::Loudness, Allocation::Snr] {
+                            for min_bitpool in [0, 1, 2, 29, 53, 250, 251, 255] {
+                                for max_bitpool in 0..=255 {
+                                    let req = ConfigRequest::Sbc {
+                                        sampling_frequency,
+                                        channel_mode,
+                                        blocks,
+                                        subbands,
+                                        allocation,
+                                        min_bitpool,
+                                        max_bitpool,
+                                    };
+                                    let (codec_type, info) = req.codec_info();
+                                    assert_eq!(codec_type, CODEC_TYPE_SBC);
+                                    let now = SbcArgs::from_info(&info).unwrap();
+                                    let before = old_sbc_args(&req);
+                                    if [44100, 48000, 16000, 32000].contains(&sampling_frequency) {
+                                        assert_eq!(now, before, "{req:?}");
+                                    } else {
+                                        // A rate SBC lacks: BTstack refused it, and refuses
+                                        // the rate's bits left clear
+                                        assert_eq!(now, SbcArgs { sampling_frequency: 0, ..before });
+                                    }
+                                    let bytes = btstack_sbc_store(&before);
+                                    assert_eq!(btstack_sbc_store(&now), bytes, "{req:?}");
+                                    if let Some(b) = bytes {
+                                        assert_eq!(b.as_slice(), info.as_slice(), "{req:?}");
+                                        sent += 1;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(sent > 0);
+    }
+
+    #[test]
+    fn aac_configurations_send_the_same_bytes() {
+        let rates = [8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000];
+        let mut sent = 0;
+        // Every rate AAC has, one that wraps to 44.1 kHz in BTstack's 16
+        // bits, and odd ones; channel counts AAC has and lacks
+        for sampling_frequency in rates.into_iter().chain([44100 + 65536, 0, 7000]) {
+            for object_type in [AacObjectType::Mpeg2Lc, AacObjectType::Mpeg4Lc] {
+                for channels in [1, 2, 6, 8, 0, 3] {
+                    for bit_rate in [0, 1, 128_000, 256_000, 320_000, 0x7F_FFFF, 0x80_0000, u32::MAX] {
+                        for vbr in [false, true] {
+                            let req = ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr };
+                            let (codec_type, info) = req.codec_info();
+                            assert_eq!(codec_type, CODEC_TYPE_AAC);
+                            let now = AacArgs::from_info(&info).unwrap();
+                            let before = old_aac_args(&req);
+                            assert_eq!((now.object_type, now.vbr), (before.object_type, before.vbr));
+                            assert_eq!(now.bit_rate, before.bit_rate & 0x7F_FFFF, "BTstack sends 23 bits");
+                            let bytes = btstack_aac_store(&before);
+                            assert_eq!(btstack_aac_store(&now), bytes, "{req:?}");
+                            if let Some(b) = bytes {
+                                assert_eq!(b.as_slice(), info.as_slice(), "{req:?}");
+                                sent += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(sent > 0);
+    }
+
+    #[test]
+    fn short_sbc_or_aac_information_is_not_sent() {
+        assert_eq!(SbcArgs::from_info(&[0x21, 0x15, 2]), None);
+        assert_eq!(AacArgs::from_info(&[0x80, 0x01, 0x84, 0x83, 0xE8]), None);
     }
 }

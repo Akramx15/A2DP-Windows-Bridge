@@ -2011,7 +2011,7 @@ fn configure_stream(
 ) -> Result<(Configuration, u16), ConfigFailure> {
     let config =
         remote.configuration_with(kind, sample_rate, channels, bits, asks, sbc).map_err(ConfigFailure::Build)?;
-    let mtu = host.configure(&config).map_err(ConfigFailure::Host)?;
+    let mtu = host.configure(&crate::a2dp_stack::set_configuration(&config)).map_err(ConfigFailure::Host)?;
     Ok((config, mtu))
 }
 
@@ -3439,12 +3439,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
 
     // A reconnect builds the configuration anew from what the device lists
     // then (v1 read its capabilities again)
-    let rebuild = |r: &bt_host::RemoteSeps| match as_asked(
-        with_assumed(crate::a2dp_stack::remote_caps(r), &assumed),
-        forced,
-        unlisted,
-    )
-    .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
+    let rebuild = |r: &RemoteCaps| match as_asked(with_assumed(r.clone(), &assumed), forced, unlisted)
+        .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
     {
         Ok(c) => Some(c),
         Err(e) => {
@@ -4120,14 +4116,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             let t = Instant::now();
             let result = if fresh_stack {
                 match host.connect(req.device) {
-                    Ok(caps) => host.configure_and_start(caps, &config, &rebuild),
+                    Ok(seps) => crate::a2dp_stack::configure_and_start(&host, seps, &config, &rebuild),
                     Err(f) => {
                         tracing::debug!("reconnect: connect on the new stack failed: {f:?}");
                         Err(ReconnectError::Failed)
                     }
                 }
             } else {
-                host.reconnect(&rebuild)
+                crate::a2dp_stack::reconnect(&host, &rebuild)
             };
             tracing::debug!(
                 "reconnect: attempt {attempt} ({}) took {} ms: {:?}",
