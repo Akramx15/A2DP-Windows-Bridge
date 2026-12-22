@@ -1139,9 +1139,9 @@ def run_adapter2(rt, args, case, out, port):
     sink = rt.start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'), extra=sink_extra)
     config = os.path.join(out, 'config')
     os.makedirs(config)
-    # sink.start is developer mode only
+    # sink.start needs developer mode and its Features > A2DP sink
     with open(os.path.join(config, 'settings.json'), 'w', encoding='utf-8') as f:
-        json.dump({'debug_mode': True}, f)
+        json.dump({'debug_mode': True, 'dev_features': {'a2dp_sink': True}}, f)
     instance = f'emu-a2-{port}'
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_INSTANCE=instance)
     wav = os.path.join(out, 'sink-out.wav')
