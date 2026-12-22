@@ -11,6 +11,8 @@
 
 pub mod afh;
 mod app;
+// bt-api's role traits on BtHost (what vendor-control takes)
+mod bt_api_impl;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
     atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,

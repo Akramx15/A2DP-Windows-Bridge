@@ -1,0 +1,130 @@
+//! bt-api's role traits on [`BtHost`]: each call is the inherent method of
+//! the same name (the core keeps calling those directly).
+
+use std::sync::mpsc;
+use std::time::Duration;
+
+use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp};
+
+use crate::{
+    BtHost, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId, LeDeviceInfo,
+    LeGattService, LeScanResult, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError,
+};
+
+impl Rfcomm for BtHost {
+    fn rfcomm_open(&self, addr: [u8; 6], uuid: [u8; 16], sink: RfcommSink) -> Result<RfcommOpened, RfcommError> {
+        BtHost::rfcomm_open(self, addr, uuid, sink)
+    }
+
+    fn rfcomm_open_channel(&self, addr: [u8; 6], channel: u8, sink: RfcommSink) -> Result<RfcommOpened, RfcommError> {
+        BtHost::rfcomm_open_channel(self, addr, channel, sink)
+    }
+
+    fn rfcomm_send(&self, id: u32, data: Vec<u8>) -> RfcommReply {
+        BtHost::rfcomm_send(self, id, data)
+    }
+
+    fn rfcomm_close(&self, id: u32) -> RfcommReply {
+        BtHost::rfcomm_close(self, id)
+    }
+}
+
+impl L2cap for BtHost {
+    fn l2cap_listen(&self, addr: [u8; 6], psm: u16, accept: L2capAccept) -> Result<u32, L2capError> {
+        BtHost::l2cap_listen(self, addr, psm, accept)
+    }
+
+    fn l2cap_unlisten(&self, id: u32) -> L2capReply {
+        BtHost::l2cap_unlisten(self, id)
+    }
+
+    fn l2cap_open(&self, addr: [u8; 6], psm: u16, sink: L2capSink) -> Result<L2capOpened, L2capError> {
+        BtHost::l2cap_open(self, addr, psm, sink)
+    }
+
+    fn l2cap_send(&self, id: u32, data: Vec<u8>) -> L2capReply {
+        BtHost::l2cap_send(self, id, data)
+    }
+
+    fn l2cap_close(&self, id: u32) -> L2capReply {
+        BtHost::l2cap_close(self, id)
+    }
+}
+
+impl GattClient for BtHost {
+    fn le_scan(&self, duration: Duration) -> Vec<LeScanResult> {
+        BtHost::le_scan(self, duration)
+    }
+
+    fn le_scan_start(&self) -> bool {
+        BtHost::le_scan_start(self)
+    }
+
+    fn le_scan_start_quietly(&self) -> bool {
+        BtHost::le_scan_start_quietly(self)
+    }
+
+    fn le_scan_results(&self) -> Vec<LeScanResult> {
+        BtHost::le_scan_results(self)
+    }
+
+    fn le_scan_stop(&self) -> Vec<LeScanResult> {
+        BtHost::le_scan_stop(self)
+    }
+
+    fn le_devices(&self) -> Vec<LeDeviceInfo> {
+        BtHost::le_devices(self)
+    }
+
+    fn le_connect_unsecured(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
+        BtHost::le_connect_unsecured(self, addr, name, timeout)
+    }
+
+    fn le_connected(&self, device: LeDeviceId) -> bool {
+        BtHost::le_connected(self, device)
+    }
+
+    fn le_disconnect(&self, device: LeDeviceId) {
+        BtHost::le_disconnect(self, device)
+    }
+
+    fn le_services(&self, device: LeDeviceId) -> Vec<LeGattService> {
+        BtHost::le_services(self, device)
+    }
+
+    fn le_write(&self, device: LeDeviceId, value_handle: u16, value: Vec<u8>) -> Result<(), u8> {
+        BtHost::le_write(self, device, value_handle, value)
+    }
+
+    fn le_write_command(&self, device: LeDeviceId, value_handle: u16, value: Vec<u8>) -> Result<(), u8> {
+        BtHost::le_write_command(self, device, value_handle, value)
+    }
+
+    fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        BtHost::le_watch(self, device, value_handle)
+    }
+}
+
+impl Sdp for BtHost {
+    fn device_services(&self, addr: [u8; 6]) -> Result<Vec<SdpRecord>, ServicesError> {
+        BtHost::device_services(self, addr)
+    }
+}
+
+impl HostInfo for BtHost {
+    fn local_address(&self) -> Option<String> {
+        BtHost::local_address(self)
+    }
+
+    fn le_ready(&self) -> bool {
+        BtHost::le_ready(self)
+    }
+
+    fn asha_ready(&self) -> bool {
+        BtHost::asha_ready(self)
+    }
+
+    fn le_broadcast_streaming(&self) -> bool {
+        BtHost::le_broadcast_streaming(self)
+    }
+}
