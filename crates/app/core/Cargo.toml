@@ -18,6 +18,8 @@ le-game-codec = ["pipeline/le-game-codec"]
 # The stack's API (roles, data types); bt-host is the stack behind it
 bt-api.workspace = true
 bt-host.workspace = true
+# The key files, read and changed while no stack runs
+bt-store.workspace = true
 # Chip loaders, tables, probe and scripts; the driver store
 bt-chips.workspace = true
 # The link statistics and the encode threads' ends of the stack's queues

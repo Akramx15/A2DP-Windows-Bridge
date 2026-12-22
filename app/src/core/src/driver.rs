@@ -100,7 +100,7 @@ fn hex(bytes: &[u8]) -> String {
 
 /// BlueCaster's LE bonds as Windows keeps LE keys (`windows-keys`'
 /// format): LTK and IRK least significant octet first, ERand as a number
-fn le_keys_for_windows(bonds: &[bt_host::le_bond_file::StoredLeBond]) -> Vec<Value> {
+fn le_keys_for_windows(bonds: &[bt_store::le_bond_file::StoredLeBond]) -> Vec<Value> {
     bonds
         .iter()
         .map(|b| {
@@ -131,9 +131,9 @@ fn le_keys_to_windows(state: &CoreState) -> bool {
 /// BlueCaster's LE bonds for the adapter with the address `radio`, from
 /// that adapter's bond file (a device has other keys for another adapter);
 /// None when it cannot be read
-fn stored_le_bonds(config: &Path, radio: &str) -> Option<Vec<bt_host::le_bond_file::StoredLeBond>> {
+fn stored_le_bonds(config: &Path, radio: &str) -> Option<Vec<bt_store::le_bond_file::StoredLeBond>> {
     let shared = bluecaster_core::paths::le_bonds_file(config);
-    match bt_host::le_bond_file::read_for_adapter(&shared, bt_api::parse_addr(radio).as_ref()) {
+    match bt_store::le_bond_file::read_for_adapter(&shared, bt_api::parse_addr(radio).as_ref()) {
         Ok(bonds) => Some(bonds),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(e) => {
@@ -152,8 +152,8 @@ fn keys_for_windows(state: &CoreState, instance_id: &str) -> Option<PathBuf> {
     let (_, s) = state.snapshot();
     let radio = s.adapter.adapters.iter().find(|a| a.instance_id == instance_id)?.address.clone()?;
     let config = state.config_dir();
-    // That adapter's own keys (bt_host::link_keys)
-    let entries = bt_host::link_keys::entries_for_adapter(
+    // That adapter's own keys (bt_store::link_keys)
+    let entries = bt_store::link_keys::entries_for_adapter(
         &bluecaster_core::paths::link_keys_file(&config),
         bt_api::parse_addr(&radio).as_ref(),
     );
@@ -725,7 +725,7 @@ pub fn compare_windows_keys(state: &Arc<CoreState>, adapter: &str) -> Result<Val
         .collect();
     let windows_le: KeyList = list("le_keys").iter().filter_map(le_entry).collect();
     let config = state.config_dir();
-    let entries = bt_host::link_keys::entries_for_adapter(
+    let entries = bt_store::link_keys::entries_for_adapter(
         &bluecaster_core::paths::link_keys_file(&config),
         bt_api::parse_addr(&radio).as_ref(),
     );
@@ -938,7 +938,7 @@ mod tests {
     fn le_bonds_go_to_windows_in_its_order() {
         let mut ltk = [0u8; 16];
         ltk[0] = 0xAB; // most significant, as BTstack keeps it
-        let bond = bt_host::le_bond_file::StoredLeBond {
+        let bond = bt_store::le_bond_file::StoredLeBond {
             addr_type: 1,
             addr: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55],
             irk: [0; 16],

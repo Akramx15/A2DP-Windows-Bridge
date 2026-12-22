@@ -8283,7 +8283,7 @@ impl CoreState {
                         // side, listed and connecting over classic
                         if !me.service.settings().le_audio() {
                             let keys = bluecaster_core::paths::link_keys_file(&me.config_dir());
-                            let keys = bt_host::link_keys::FileLinkKeyStore::open(&keys);
+                            let keys = bt_store::link_keys::FileLinkKeyStore::open(&keys);
                             if bluecaster_core::devices::save_classic_sides(&me.config_dir(), keys.entries()) > 0 {
                                 me.refresh_devices();
                             }

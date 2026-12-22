@@ -81,11 +81,11 @@ const fn f(path: &'static str, place: Place, moved: Moved) -> DataFile {
 }
 
 /// The adapters' LE bonds files: this, the adapter's address, `.tlv`
-/// (bt_host::le_bond_file::adapter_file)
+/// (bt_store::le_bond_file::adapter_file)
 pub const ADAPTER_LE_BONDS: &str = "pairing/le_audio_bonds_";
 
 /// The adapters' link key files: this, the adapter's address, `.txt`
-/// (bt_host::link_keys::adapter_file). Not moved: the shared file, which
+/// (bt_store::link_keys::adapter_file). Not moved: the shared file, which
 /// has the latest key of each device, is, and the service's stack makes
 /// each adapter's file from it.
 pub const ADAPTER_LINK_KEYS: &str = "pairing/link_keys_";
@@ -200,7 +200,7 @@ pub fn note_pending(root: &Path) -> std::io::Result<()> {
     let mut there: Vec<String> =
         Item::ALL.iter().filter(|i| item_path(root, **i).exists()).map(|i| i.name().to_string()).collect();
     there.extend(
-        bt_host::le_bond_file::adapter_files(&item_path(root, Item::LeBonds)).iter().filter_map(|f| adapter_name(f)),
+        bt_store::le_bond_file::adapter_files(&item_path(root, Item::LeBonds)).iter().filter_map(|f| adapter_name(f)),
     );
     let record = serde_json::json!({ "version": 1, "existing": there });
     write(&root.join(PENDING), false, record.to_string().as_bytes())
@@ -346,7 +346,7 @@ pub fn migrate<C: Into<Collected>>(
                 continue;
             }
         };
-        let path = bt_host::le_bond_file::adapter_file(&shared, &adapter);
+        let path = bt_store::le_bond_file::adapter_file(&shared, &adapter);
         let replacing = path.exists();
         if replacing && !adapter_name(&path).is_some_and(|name| replaceable(&name)) {
             out.kept += 1;
@@ -452,7 +452,7 @@ fn profiles(data: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// link_keys.txt rebuilt from its valid lines only ("XX-XX-XX-XX-XX-XX
-/// <32 hex digits> <type>", bt_host::link_keys' format); None when a line
+/// <32 hex digits> <type>", bt_store::link_keys' format); None when a line
 /// is neither that, a comment nor empty
 fn link_keys(data: &[u8]) -> Option<Vec<u8>> {
     const MAX_KEYS: usize = 32;
@@ -486,7 +486,7 @@ fn is_addr(s: &str) -> bool {
 }
 
 /// le_audio_bonds.tlv: "BTstack\0", then entries of a big-endian tag and
-/// length and the value, to the last byte (bt_host::le_bond_file)
+/// length and the value, to the last byte (bt_store::le_bond_file)
 fn tlv(data: &[u8]) -> bool {
     const MAX_VALUE: usize = 2048;
     if data.len() < 8 || &data[..8] != b"BTstack\0" {
@@ -549,10 +549,10 @@ mod tests {
             crate::hid::descriptors_dir(r).join("x.bin"),
             paths::link_keys_file(r),
             paths::le_bonds_file(r),
-            bt_host::le_bond_file::adapter_file(&paths::le_bonds_file(r), &[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6]),
-            bt_host::link_keys::adapter_file(&paths::link_keys_file(r), &[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6]),
+            bt_store::le_bond_file::adapter_file(&paths::le_bonds_file(r), &[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6]),
+            bt_store::link_keys::adapter_file(&paths::link_keys_file(r), &[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6]),
             paths::pairing_dir(r).join("le_audio_csip.txt"),
-            paths::pairing_dir(r).join(bt_host::le_gatt_cache::FILE_NAME),
+            paths::pairing_dir(r).join(bt_store::le_gatt_cache::FILE_NAME),
             paths::windows_le_keys_file(r),
             paths::repair_backup_file(r),
             paths::keys_for_windows_file(r),
@@ -596,7 +596,7 @@ mod tests {
         let list: Vec<&str> = Item::ALL.iter().map(|i| i.relative_path()).collect();
         assert_eq!(moved, list);
         let r = Path::new(r"C:\root");
-        let adapter = bt_host::le_bond_file::adapter_file(&item_path(r, Item::LeBonds), &[0xA1; 6]);
+        let adapter = bt_store::le_bond_file::adapter_file(&item_path(r, Item::LeBonds), &[0xA1; 6]);
         assert_eq!(rel(r, &adapter), format!("{ADAPTER_LE_BONDS}A1A1A1A1A1A1.tlv"));
         assert_eq!(classify(&rel(r, &adapter)).unwrap().moved, Moved::Yes);
         // The devices that turned a derived key down stay with the user
@@ -658,7 +658,7 @@ mod tests {
         // Secrets encrypted for this process's scope, readable by the stack
         let on_disk = std::fs::read(paths::link_keys_file(root)).unwrap();
         assert!(win_sys::dpapi::is_encrypted(&on_disk));
-        let keys = bt_host::link_keys::FileLinkKeyStore::open(&paths::link_keys_file(root));
+        let keys = bt_store::link_keys::FileLinkKeyStore::open(&paths::link_keys_file(root));
         assert_eq!(keys.entries().len(), 1);
         assert!(win_sys::dpapi::is_encrypted(&std::fs::read(paths::le_bonds_file(root)).unwrap()));
         assert!(root.join(MARKER).is_file());
@@ -792,7 +792,7 @@ mod tests {
     }
 
     fn adapter_path(root: &Path, adapter: [u8; 6]) -> PathBuf {
-        bt_host::le_bond_file::adapter_file(&paths::le_bonds_file(root), &adapter)
+        bt_store::le_bond_file::adapter_file(&paths::le_bonds_file(root), &adapter)
     }
 
     #[test]
@@ -821,7 +821,7 @@ mod tests {
             assert!(win_sys::dpapi::is_encrypted(&std::fs::read(&path).unwrap()));
             assert_eq!(win_sys::dpapi::read_secret(&path).unwrap(), BONDS);
         }
-        let files = bt_host::le_bond_file::adapter_files(&paths::le_bonds_file(root));
+        let files = bt_store::le_bond_file::adapter_files(&paths::le_bonds_file(root));
         assert_eq!(files.len(), 2, "{files:?}");
     }
 

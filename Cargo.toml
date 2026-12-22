@@ -36,6 +36,7 @@ members = [
     "crates/audio/audio-devices",
     "crates/profiles/le-audio",
     "crates/profiles/auracast",
+    "crates/stack/bt-store",
     "crates/stack/bt-host",
     "crates/codecs/a2dp-sink",
     "crates/processing/media-queue",
@@ -103,6 +104,7 @@ codec-g722 = { path = "crates/codecs/codec-g722" }
 # Members opt in to codecs: core takes "default", the others only what they use
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
+bt-store = { path = "crates/stack/bt-store" }
 bt-host = { path = "crates/stack/bt-host" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }

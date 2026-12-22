@@ -7,7 +7,7 @@
 //! le_audio_sets.txt (devices folder) keeps the sets learned once a
 //! connection read the set's key: one set per line, its members' identity
 //! addresses separated by spaces. Only addresses are kept here; the key
-//! (SIRK) stays with the bonds, encrypted (bt_host's le_audio_csip.txt).
+//! (SIRK) stays with the bonds, encrypted (bt-store's le_audio_csip.txt).
 
 use std::collections::BTreeMap;
 use std::path::Path;

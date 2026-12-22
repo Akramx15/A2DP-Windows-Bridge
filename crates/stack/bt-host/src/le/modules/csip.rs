@@ -60,6 +60,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bt_store::le_sets::{FILE_NAME, Stored, read_file, write_file};
 use btstack_sys::Stack;
 use le_audio::csip_crypto::{self, Key};
 use le_audio::defs::UUID_SERVICE_CSIS;
@@ -113,10 +114,6 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(3);
 /// v1 Core::scan looked at its stop condition this often
 const SCAN_POLL: Duration = Duration::from_millis(50);
 
-const FILE_NAME: &str = "le_audio_csip.txt";
-const FILE_HEADER: &str =
-    "# BlueCaster LE Audio: SIRK of bonded coordinated set members (identity address, type, SIRK, size, rank)\n";
-
 // ============================================================================
 // Pure helpers
 // ============================================================================
@@ -128,56 +125,6 @@ fn key_from_air(v: &[u8]) -> Key {
         *b = v[15 - i];
     }
     k
-}
-
-/// 32 lowercase hex digits, most significant octet first
-fn key_hex(k: &Key) -> String {
-    k.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// 32 hex digits, most significant octet first; None if malformed
-fn parse_key(hex: &str) -> Option<Key> {
-    if hex.len() != 32 || !hex.is_ascii() {
-        return None;
-    }
-    let mut k = [0u8; 16];
-    for (i, b) in k.iter_mut().enumerate() {
-        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?;
-    }
-    Some(k)
-}
-
-/// A SIRK kept for a bonded device (le_audio_csip.txt)
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Stored {
-    /// Identity address
-    addr: LeAddr,
-    sirk: Key,
-    size: u8,
-    rank: u8,
-}
-
-/// One line of le_audio_csip.txt: "<identity> <type> <SIRK hex> <size>
-/// <rank>"; None for a comment or a malformed line
-fn parse_stored_line(line: &str) -> Option<Stored> {
-    if line.starts_with('#') {
-        return None;
-    }
-    let mut it = line.split_whitespace();
-    let addr = crate::parse_addr(it.next()?)?;
-    let addr_type: u8 = it.next()?.parse().ok()?;
-    let sirk = parse_key(it.next()?)?;
-    let size: u8 = it.next()?.parse().ok()?;
-    let rank: u8 = it.next()?.parse().ok()?;
-    Some(Stored { addr: LeAddr { addr, addr_type }, sirk, size, rank })
-}
-
-fn format_stored(stored: &[Stored]) -> String {
-    let mut s = String::from(FILE_HEADER);
-    for x in stored {
-        s.push_str(&format!("{} {} {} {} {}\n", x.addr, x.addr.addr_type, key_hex(&x.sirk), x.size, x.rank));
-    }
-    s
 }
 
 /// What an ATT status of a lock write means (v1 lock_error)
@@ -389,7 +336,7 @@ impl State {
 
     fn save_stored(&self) {
         let Some(path) = &self.file else { return };
-        if let Err(e) = win_sys::dpapi::write_secret(path, format_stored(&self.stored).as_bytes()) {
+        if let Err(e) = write_file(path, &self.stored) {
             tracing::warn!("CSIP: cannot write the SIRK file: {e}");
         }
     }
@@ -402,10 +349,9 @@ impl State {
     fn load_stored(&mut self, stack: &Stack, prune: bool) {
         self.stored.clear();
         let Some(path) = &self.file else { return };
-        let Ok(bytes) = win_sys::dpapi::read_secret(path) else { return };
-        let text = String::from_utf8_lossy(&bytes);
+        let Ok(kept) = read_file(path) else { return };
         let mut dropped = 0;
-        for s in text.lines().filter_map(parse_stored_line) {
+        for s in kept {
             if prune && !bonded(stack, &s.addr) {
                 // The bond was removed: forget its SIRK too
                 dropped += 1;
@@ -1265,44 +1211,6 @@ pub(crate) fn forget_stored(ctx: &mut LeCtx<'_>, addr: [u8; 6]) {
     }
 }
 
-/// The identity addresses of the bonded members of each set kept in
-/// `<bond_dir>\le_audio_csip.txt`, read without a stack (empty when there
-/// is no such file or it cannot be decrypted). Only addresses leave this
-/// function: the SIRK stays in the encrypted file.
-pub fn stored_sets(bond_dir: &std::path::Path) -> Vec<Vec<[u8; 6]>> {
-    let Ok(bytes) = win_sys::dpapi::read_secret(&bond_dir.join(FILE_NAME)) else { return Vec::new() };
-    group_by_sirk(String::from_utf8_lossy(&bytes).lines().filter_map(parse_stored_line))
-}
-
-fn group_by_sirk(stored: impl Iterator<Item = Stored>) -> Vec<Vec<[u8; 6]>> {
-    let mut groups: Vec<(Key, Vec<[u8; 6]>)> = Vec::new();
-    for s in stored {
-        match groups.iter_mut().find(|(k, _)| *k == s.sirk) {
-            Some((_, members)) if !members.contains(&s.addr.addr) => members.push(s.addr.addr),
-            Some(_) => {}
-            None => groups.push((s.sirk, vec![s.addr.addr])),
-        }
-    }
-    groups.into_iter().map(|(_, m)| m).collect()
-}
-
-/// Drops `addr`'s line from `<bond_dir>\le_audio_csip.txt` while no stack
-/// holds it (a forgotten device). True when a line was dropped.
-pub fn forget_stored_file(bond_dir: &std::path::Path, addr: [u8; 6]) -> bool {
-    let path = bond_dir.join(FILE_NAME);
-    let Ok(bytes) = win_sys::dpapi::read_secret(&path) else { return false };
-    let stored: Vec<Stored> = String::from_utf8_lossy(&bytes).lines().filter_map(parse_stored_line).collect();
-    let kept: Vec<Stored> = stored.iter().filter(|s| s.addr.addr != addr).cloned().collect();
-    if kept.len() == stored.len() {
-        return false;
-    }
-    if let Err(e) = win_sys::dpapi::write_secret(&path, format_stored(&kept).as_bytes()) {
-        tracing::warn!("CSIP: cannot write the SIRK file: {e}");
-        return false;
-    }
-    true
-}
-
 pub fn create(setup: &mut LeModuleSetup) -> LeModuleEntry {
     let shared = Arc::new(Shared {
         crypto_ok: AtomicBool::new(false),
@@ -1331,38 +1239,10 @@ mod tests {
     }
 
     #[test]
-    fn keys_from_the_air_and_hex() {
+    fn keys_from_the_air() {
         let mut air: Vec<u8> = SAMPLE_SIRK.to_vec();
         air.reverse();
         assert_eq!(key_from_air(&air), SAMPLE_SIRK);
-        assert_eq!(key_hex(&SAMPLE_SIRK), "457d7d0921a1fd22cecd8c86dd72cccd");
-        assert_eq!(parse_key("457d7d0921a1fd22cecd8c86dd72cccd"), Some(SAMPLE_SIRK));
-        assert_eq!(parse_key("457D7D0921A1FD22CECD8C86DD72CCCD"), Some(SAMPLE_SIRK));
-        assert_eq!(parse_key("457d7d0921a1fd22cecd8c86dd72ccc"), None);
-        assert_eq!(parse_key("457d7d0921a1fd22cecd8c86dd72cccd0"), None);
-        assert_eq!(parse_key("x57d7d0921a1fd22cecd8c86dd72cccd"), None);
-    }
-
-    #[test]
-    fn stored_file_round_trip() {
-        let s = Stored {
-            addr: LeAddr { addr: [0xC0, 0x01, 0x02, 0x03, 0x04, 0x05], addr_type: 1 },
-            sirk: SAMPLE_SIRK,
-            size: 2,
-            rank: 1,
-        };
-        let text = format_stored(std::slice::from_ref(&s));
-        assert_eq!(
-            text,
-            "# BlueCaster LE Audio: SIRK of bonded coordinated set members (identity address, type, SIRK, size, rank)\n\
-             C0:01:02:03:04:05 1 457d7d0921a1fd22cecd8c86dd72cccd 2 1\n"
-        );
-        let back: Vec<Stored> = text.lines().filter_map(parse_stored_line).collect();
-        assert_eq!(back, vec![s]);
-        assert_eq!(parse_stored_line("C0:01:02:03:04:05 1 457d7d0921a1fd22cecd8c86dd72cccd 2"), None);
-        assert_eq!(parse_stored_line("C0:01:02:03:04 1 457d7d0921a1fd22cecd8c86dd72cccd 2 1"), None);
-        assert_eq!(parse_stored_line("C0:01:02:03:04:05 1 nothex 2 1"), None);
-        assert_eq!(parse_stored_line(""), None);
     }
 
     #[test]
@@ -1450,50 +1330,5 @@ mod tests {
         r.addr = d.peer_addr;
         assert!(is_device(&r, &d));
         assert_eq!(scan_identity(&r), d.peer_addr);
-    }
-
-    #[test]
-    fn stored_members_group_by_their_set() {
-        let other: Key = [0x11; 16];
-        let line = |a: u8, k: &Key, rank: u8| Stored {
-            addr: LeAddr { addr: [0xC0, 0, 0, 0, 0, a], addr_type: 1 },
-            sirk: *k,
-            size: 2,
-            rank,
-        };
-        let stored = [
-            line(1, &SAMPLE_SIRK, 1),
-            line(3, &other, 1),
-            line(2, &SAMPLE_SIRK, 2),
-            // The same member twice: once
-            line(2, &SAMPLE_SIRK, 2),
-        ];
-        let text = format_stored(&stored);
-        let parsed = text.lines().filter_map(parse_stored_line);
-        assert_eq!(
-            group_by_sirk(parsed),
-            vec![vec![[0xC0, 0, 0, 0, 0, 1], [0xC0, 0, 0, 0, 0, 2]], vec![[0xC0, 0, 0, 0, 0, 3]]]
-        );
-    }
-
-    #[test]
-    fn a_forgotten_member_leaves_the_sirk_file() {
-        let dir = std::env::temp_dir().join(format!("bluecaster-csip-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let line = |a: u8| Stored {
-            addr: LeAddr { addr: [0xC0, 0, 0, 0, 0, a], addr_type: 1 },
-            sirk: SAMPLE_SIRK,
-            size: 2,
-            rank: a,
-        };
-        win_sys::dpapi::write_secret(&dir.join(FILE_NAME), format_stored(&[line(1), line(2)]).as_bytes()).unwrap();
-        assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 1], [0xC0, 0, 0, 0, 0, 2]]]);
-        assert!(forget_stored_file(&dir, [0xC0, 0, 0, 0, 0, 1]));
-        assert!(!forget_stored_file(&dir, [0xC0, 0, 0, 0, 0, 1]));
-        assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 2]]]);
-        // No file: no sets
-        assert!(stored_sets(&dir.join("missing")).is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

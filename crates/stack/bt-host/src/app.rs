@@ -145,6 +145,14 @@ fn realtek_rom_max_hci(lmp_subver: u16) -> Option<u8> {
     }
 }
 
+/// Whether a failed classic authentication says the device turned the
+/// stored key down ([`btstack_sys::LinkKeyStore::refuse_from_le`]): not when that key
+/// encrypted the link or the authentication collided with the device's own
+/// (#602), which a second try may still hit; the device took the key
+pub(crate) fn key_turned_down(collision: bool, encrypted: bool) -> bool {
+    !(collision || encrypted)
+}
+
 /// A Realtek controller on its ROM code: an LMP subversion of
 /// [`is_realtek_rom_lmp`] at an HCI version the ROM code reports
 /// ([`realtek_rom_max_hci`])
@@ -3615,8 +3623,8 @@ fn return_bytes(bytes: &[u8], local_address: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectFailure, avrcp_button, completed_counts, missing_loader_warning, remove_alias, return_bytes,
-        signaling_failure,
+        ConnectFailure, avrcp_button, completed_counts, key_turned_down, missing_loader_warning, remove_alias,
+        return_bytes, signaling_failure,
     };
     use crate::Button;
     use btstack_sys::consts::*;
@@ -3672,6 +3680,14 @@ mod tests {
         // The user stopped it
         s.last_connect_failure = Some(ConnectFailure::Cancelled);
         assert!(!device_a2dp_after_failure(true, &s));
+    }
+
+    #[test]
+    fn a_key_that_encrypted_the_link_or_collided_was_not_turned_down() {
+        assert!(key_turned_down(false, false));
+        assert!(!key_turned_down(true, false));
+        assert!(!key_turned_down(false, true));
+        assert!(!key_turned_down(true, true));
     }
 
     #[test]

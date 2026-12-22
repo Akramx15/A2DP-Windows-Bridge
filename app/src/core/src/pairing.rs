@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use bluecaster_core::paths;
 use bt_api::ServicesError;
-use bt_host::link_keys::FileLinkKeyStore;
+use bt_store::link_keys::FileLinkKeyStore;
 use ipc::{
     DevicePairing, DeviceService, ErrorInfo, LeKeysInfo, LeKeysMissing, LinkKeyInfo, Msg, ServiceList, WindowsImport,
 };
@@ -92,7 +92,7 @@ fn stored_le_keys(state: &CoreState, addr: &[u8; 6]) -> Option<bt_api::LeKeys> {
         .filter_map(|a| a.address.as_deref().and_then(bt_api::parse_addr));
     let adapter = ours.next().filter(|_| ours.next().is_none());
     let shared = paths::le_bonds_file(&state.config_dir());
-    let bonds = bt_host::le_bond_file::read_for_adapter(&shared, adapter.as_ref()).ok()?;
+    let bonds = bt_store::le_bond_file::read_for_adapter(&shared, adapter.as_ref()).ok()?;
     let b = bonds.into_iter().find(|b| b.addr_type == 0 && b.addr == *addr)?;
     let nonzero = |k: [u8; 16]| (k != [0; 16]).then_some(k);
     let ltk = nonzero(b.ltk);
@@ -154,7 +154,7 @@ fn keep_services(config: &Path, addr: &[u8; 6], services: &[DeviceService]) {
 /// GATT services too)
 pub fn forget_services(config: &Path, address: &str, le_audio: bool) {
     if le_audio {
-        bt_host::le_gatt_cache::remove(&le_cache_file(config), address);
+        bt_store::le_gatt_cache::remove(&le_cache_file(config), address);
         return;
     }
     bluecaster_core::devices::forget_services(config, address);
@@ -165,15 +165,15 @@ fn list(services: Vec<DeviceService>, from_last_connection: bool) -> Value {
 }
 
 fn le_cache_file(config: &Path) -> std::path::PathBuf {
-    paths::pairing_dir(config).join(bt_host::le_gatt_cache::FILE_NAME)
+    paths::pairing_dir(config).join(bt_store::le_gatt_cache::FILE_NAME)
 }
 
 /// An LE Audio entry's services: the GATT services kept at its last
-/// connection (bt_host::le_gatt_cache), "from the last connection" unless
+/// connection (bt_store::le_gatt_cache), "from the last connection" unless
 /// it is connected now
 fn le_services(state: &CoreState, addr: &[u8; 6]) -> Result<Value, ErrorInfo> {
     let text = bt_api::addr_str(addr).to_uppercase();
-    let Some(uuids) = bt_host::le_gatt_cache::service_uuids(&le_cache_file(&state.config_dir()), &text) else {
+    let Some(uuids) = bt_store::le_gatt_cache::service_uuids(&le_cache_file(&state.config_dir()), &text) else {
         return Err(err("device.not_connected", "ipc.error.services_not_connected"));
     };
     let connected =
@@ -310,7 +310,7 @@ fn import_le_keys(state: &CoreState, result: &Value, same_pairing: &[[u8; 6]], p
             Some(bt_api::LeBondAdded::Added | bt_api::LeBondAdded::Kept | bt_api::LeBondAdded::Failed) => {}
             // LE off (or no stack): added when it starts
             Some(bt_api::LeBondAdded::NoLe) | None => {
-                bt_host::le_import::add(&pending, bt_host::le_import::PendingLeBond { classic, bond });
+                bt_store::le_import::add(&pending, bt_store::le_import::PendingLeBond { classic, bond });
                 tracing::info!("Windows' LE keys of {}: kept until LE starts", bt_api::addr_str(&classic));
             }
         }
@@ -339,10 +339,10 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
         .filter(|(a, _)| only.as_ref().is_none_or(|o| o.contains(a)))
         .collect();
     let dir = state.config_dir();
-    // That adapter's keys (each adapter has its own, bt_host::link_keys)
+    // That adapter's keys (each adapter has its own, bt_store::link_keys)
     let shared = bluecaster_core::paths::link_keys_file(&dir);
     let have: Vec<([u8; 6], [u8; 16])> =
-        bt_host::link_keys::entries_for_adapter(&shared, Some(&radio_addr)).iter().map(|e| (e.addr, e.key)).collect();
+        bt_store::link_keys::entries_for_adapter(&shared, Some(&radio_addr)).iter().map(|e| (e.addr, e.key)).collect();
     let (mut imported, mut kept) = (Vec::new(), Vec::new());
     // The devices whose key now is Windows' (taken now or before): Windows'
     // LE keys of them come from the same pairing
@@ -360,7 +360,7 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
         let stored = match &host {
             Some(h) => h.store_link_key(addr, key, WINDOWS_KEY_TYPE),
             None => {
-                bt_host::link_keys::store_for_adapter(&shared, Some(&radio_addr), &addr, &key, WINDOWS_KEY_TYPE);
+                bt_store::link_keys::store_for_adapter(&shared, Some(&radio_addr), &addr, &key, WINDOWS_KEY_TYPE);
                 true
             }
         };
@@ -446,7 +446,7 @@ mod tests {
         let config = std::env::temp_dir().join(format!("bluecaster-pairing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&config);
         let addr = [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
-        bt_host::link_keys::store(&bluecaster_core::paths::link_keys_file(&config), &addr, &[7; 16], 4);
+        bt_store::link_keys::store(&bluecaster_core::paths::link_keys_file(&config), &addr, &[7; 16], 4);
         let found: Vec<[u8; 6]> = link_keys(&config).entries().iter().map(|e| e.addr).collect();
         let _ = std::fs::remove_dir_all(&config);
         assert_eq!(found, vec![addr]);

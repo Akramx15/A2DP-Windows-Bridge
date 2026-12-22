@@ -32,11 +32,11 @@ pub mod l2cap;
 mod l2cap_closes;
 mod l2cap_configs;
 mod le;
-pub mod le_bond_file;
+// The key files (crate bt-store) at their old paths
+pub use bt_store::{le_bond_file, le_gatt_cache, link_keys};
 pub mod le_import;
 pub mod le_survey;
 pub mod link_details;
-pub mod link_keys;
 pub use media_queue::media;
 pub mod outputs;
 pub mod rfcomm;
@@ -77,6 +77,7 @@ use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 use app::{HostApp, Job, Setup};
 pub use btstack_sys::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, expect_transport_loss, set_ctkd};
 
+pub use bt_store::le_sets::{forget as le_forget_stored_sirk, stored_sets as le_stored_sets};
 pub use capture::{HciCapture, Keep as CaptureKeep, MASKED_NOTE};
 pub use driver_files::{
     LoadedFirmware, Rejected as RejectedFirmware, loaded_firmware, package_inf as driver_package_inf,
@@ -90,7 +91,6 @@ pub use le::api::{
     LE_PAIRING_REFUSED, LE_SECURING_CUT,
 };
 pub use le::core::LeLinkParams;
-pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
 pub use le::iso_recv::{
     ISO_STATUS_LOST, ISO_STATUS_POSSIBLY_INVALID, ISO_STATUS_VALID, LeRxHandle, LeRxStats, LeRxStream, MAX_RX_SDU,
@@ -103,7 +103,6 @@ pub use le::modules::asha::{
     UUID_READ_ONLY_PROPERTIES as ASHA_READ_ONLY_PROPERTIES, UUID_SERVICE_ASHA as ASHA_SERVICE,
     UUID_VOLUME as ASHA_VOLUME, level_of_volume as asha_level_of_volume, volume_of_level as asha_volume_of_level,
 };
-pub use le::modules::csip::{forget_stored_file as le_forget_stored_sirk, stored_sets as le_stored_sets};
 pub use le::{
     HearingAidAdvert, LeAddr, LeConfig, LeDeviceId, LeDeviceInfo, LeReconfigureError, LeScanResult, LeSduSink,
     LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus,
@@ -1914,7 +1913,7 @@ impl BtHost {
                     // leaves the classic key alone (the store logs it). Not
                     // when the key encrypted the link or the authentication
                     // collided: the device took the key (#602).
-                    failed_key_from_le = crate::link_keys::key_turned_down(collision, encrypted)
+                    failed_key_from_le = app::key_turned_down(collision, encrypted)
                         && self
                             .call(Duration::from_secs(2), move |_, s| s.refuse_link_key_from_le(&addr))
                             .unwrap_or(false);

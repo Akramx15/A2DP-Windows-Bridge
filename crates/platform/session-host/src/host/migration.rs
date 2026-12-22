@@ -125,7 +125,7 @@ pub enum Request {
 pub const MAX_ADAPTER_LE_BONDS: usize = 8;
 
 /// The LE bonds of one adapter (`pairing/le_audio_bonds_<adapter>.tlv`,
-/// bt_host::le_bond_file::adapter_file), checked and encrypted as
+/// bt_store::le_bond_file::adapter_file), checked and encrypted as
 /// [`Item::LeBonds`]. The one part of the move that is not a fixed list:
 /// the adapter's address is all the agent chooses, and it must be one
 /// ([`adapter_address`]).

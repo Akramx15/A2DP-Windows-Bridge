@@ -423,7 +423,7 @@ fn drop_forgotten(dir: &Path, settings: &mut Settings) {
         if !p.le_audio {
             codecs.remove(&key);
             if let Some(addr) = bt_api::parse_addr(&p.device_address) {
-                bt_host::link_keys::forget(&paths::link_keys_file(dir), &addr);
+                bt_store::link_keys::forget(&paths::link_keys_file(dir), &addr);
             }
         }
     }
@@ -947,7 +947,7 @@ mod tests {
         let s = Settings::load(dir);
         assert_eq!(s.last_profile, "");
         assert_eq!(s.saved_volumes.keys().collect::<Vec<_>>(), [kept]);
-        assert!(bt_host::link_keys::FileLinkKeyStore::open(&paths::link_keys_file(dir)).entries().is_empty());
+        assert!(bt_store::link_keys::FileLinkKeyStore::open(&paths::link_keys_file(dir)).entries().is_empty());
         assert!(paths::profiles_backup_file(dir).is_file());
     }
 

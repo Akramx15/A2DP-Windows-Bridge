@@ -739,7 +739,7 @@ pub(crate) fn refusal(le_enabled: bool, source: &SourceRequest) -> Option<&'stat
 /// so it is listed with LE Audio off. Else None (it was paired over LE
 /// only, without a classic key: refused).
 fn classic_instead(config_dir: &std::path::Path, req: &StreamRequest) -> Option<StreamRequest> {
-    let keys = bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(config_dir));
+    let keys = bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(config_dir));
     if !keys.entries().iter().any(|e| e.addr == req.device) {
         return None;
     }

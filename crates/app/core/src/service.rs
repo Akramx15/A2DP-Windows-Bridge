@@ -2277,7 +2277,7 @@ impl Inner {
         if crate::devices::load(dir).iter().any(|d| d.address.eq_ignore_ascii_case(&address)) {
             return;
         }
-        let keys = bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(dir));
+        let keys = bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(dir));
         if !keys.entries().iter().any(|e| e.addr == addr) {
             return;
         }
@@ -2506,7 +2506,7 @@ impl Inner {
     pub fn known_le_sets(&self, host: Option<&dyn Host>) -> crate::le_sets::KnownSets {
         let dir = &self.opts.config_dir;
         let mut sets = crate::le_sets::KnownSets::of(crate::le_sets::load(dir));
-        for members in bt_host::le_stored_sets(&crate::paths::pairing_dir(dir)) {
+        for members in bt_store::le_sets::stored_sets(&crate::paths::pairing_dir(dir)) {
             sets.add(members.iter().map(bt_api::addr_str), None);
         }
         for (id, members) in host.map(|h| h.le_known_sets()).unwrap_or_default() {
@@ -3735,17 +3735,17 @@ impl Service {
             // deletes them itself.
             if !self.host().is_some_and(|h| h.forget_le_bond(addr)) {
                 let pairing = crate::paths::pairing_dir(dir);
-                match bt_host::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
+                match bt_store::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
                     Ok(n) => tracing::debug!("device forgotten: {n} LE bond(s) removed from the file"),
                     Err(e) => tracing::warn!("device forgotten: the LE bonds file cannot be changed ({})", e.kind()),
                 }
-                bt_host::le_forget_stored_sirk(&pairing, addr);
+                bt_store::le_sets::forget(&pairing, addr);
             }
             return;
         }
         // A running stack holds the keys in memory and writes them in full
         if !self.host().is_some_and(|h| h.forget_link_key(addr)) {
-            bt_host::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
+            bt_store::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
         }
     }
 
@@ -3779,7 +3779,7 @@ impl Service {
     /// entry's own bond)
     pub(crate) fn forget_link_key_only(&self, addr: [u8; 6]) {
         if !self.host().is_some_and(|h| h.forget_link_key_only(addr)) {
-            bt_host::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
+            bt_store::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
         }
     }
 
@@ -4993,7 +4993,7 @@ mod tests {
         s.inner.codecs.lock().unwrap().insert(address.clone(), Default::default());
         *s.last_request.lock().unwrap() = Some(req);
         crate::devices::save(&dir, &address, "Classic").unwrap();
-        let keys = || bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(&dir)).entries().len();
+        let keys = || bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(&dir)).entries().len();
         // Another device, or the same address's other kind while its classic
         // entry is saved, changes nothing
         s.forget_device("00:11:22:33:44:66", false);
