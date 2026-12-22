@@ -2,9 +2,10 @@
 use std::time::{Duration, Instant};
 
 /// How long to wait before asking again after three refused Starts
-pub(crate) const GIVE_UP_PAUSE: Duration = Duration::from_secs(5);
+pub const GIVE_UP_PAUSE: Duration = Duration::from_secs(5);
 
-pub(crate) struct IdleSuspend {
+/// When the stream is suspended after silence, and when it starts again
+pub struct IdleSuspend {
     delay: Duration,
     previous: Option<(u64, u64)>,
     since: Option<Instant>,
@@ -93,10 +94,14 @@ impl IdleSuspend {
     }
 }
 
+/// What to do with a suspended stream now
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Resume {
+pub enum Resume {
+    /// Nothing yet
     Wait,
+    /// It runs again: let the audio go
     Release,
+    /// Start it
     Start,
 }
 

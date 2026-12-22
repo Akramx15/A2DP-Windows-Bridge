@@ -1139,7 +1139,7 @@ const LL_QUEUE_MAX_WAIT_MS: u32 = 100;
 /// controller's flush keeps it from doing
 const FLUSH_QUEUE_MAX_WAIT_MS: u32 = 100;
 
-/// Suspends the A2DP stream and starts it again (crate::loss_resync after
+/// Suspends the A2DP stream and starts it again (pipeline::loss_resync after
 /// heavy loss, or stream.resync by hand): the headphones start their buffer
 /// from scratch, without the delay they added. The pipeline goes on; its
 /// packets are dropped uncounted while the stream is suspended. A stream
@@ -3497,8 +3497,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut rate_own: Option<(StreamRequest, EncoderConfig)> = None;
     set_queue_max_wait(host.stats(), kind, &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
-    let mut idle = crate::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
-    let mut resync = crate::loss_resync::LossResync::from_env();
+    let mut idle = pipeline::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
+    let mut resync = pipeline::loss_resync::LossResync::from_env();
     if resync.pct() > 0 {
         tracing::info!(
             "stream: restarts after losing {}% of the audio over 10 s, once the link is clean",
@@ -3844,7 +3844,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     }
                 } else if let Some(p) = pipeline.as_ref() {
                     if timer.suspended() {
-                        use crate::idle_suspend::Resume;
+                        use pipeline::idle_suspend::Resume;
                         let action = timer.resume(now, host.is_streaming(), eligible && p.waiting_for_audio());
                         let release = match action {
                             Resume::Wait => false,
@@ -3864,7 +3864,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                                         p.hold_for_idle(true);
                                         tracing::warn!(
                                             "A2DP: the headphones refused to start 3 times, trying again in {} s",
-                                            crate::idle_suspend::GIVE_UP_PAUSE.as_secs()
+                                            pipeline::idle_suspend::GIVE_UP_PAUSE.as_secs()
                                         );
                                     }
                                     false

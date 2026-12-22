@@ -25,14 +25,11 @@ pub mod driver_packages;
 pub mod environment;
 mod health;
 pub mod hid;
-mod idle_suspend;
-pub mod le_channels;
 pub mod le_gatt_check;
 pub mod le_request;
 pub mod le_sets;
 mod le_stream;
 pub mod link;
-mod loss_resync;
 pub mod matrix_mix;
 pub mod measure;
 pub mod measure_mic;
@@ -53,6 +50,8 @@ pub mod sink;
 pub mod sink_child;
 pub mod stream;
 pub mod surround_rear;
+/// The LE Audio channels of the stream, beside what applies them
+pub use pipeline::le_channels;
 /// The headphone makers' own control protocols, a crate of their own
 pub use vendor_control as vendor;
 mod stack;
