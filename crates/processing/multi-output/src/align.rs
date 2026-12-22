@@ -19,11 +19,20 @@ pub(crate) fn ms_text(us: u32) -> String {
 /// offset makes a headphone play that much later than the reports say;
 /// the smallest addition is 0.
 pub fn added_delays(primary: u32, outs: &[(u32, i32)]) -> (u32, Vec<u32>) {
-    let latest = outs.iter().map(|&(r, _)| r).chain([primary]).max().unwrap_or(0) as i64;
-    let raw: Vec<i64> = outs.iter().map(|&(r, off)| latest - r as i64 + off as i64).collect();
-    let primary_raw = latest - primary as i64;
-    let min = raw.iter().copied().chain([primary_raw]).min().unwrap_or(0);
-    ((primary_raw - min) as u32, raw.iter().map(|&v| (v - min) as u32).collect())
+    let mut added = Vec::with_capacity(outs.len());
+    (added_delays_into(primary, outs, &mut added), added)
+}
+
+/// [`added_delays`] with the further ones' into `added` (no allocation once
+/// it has room); returns the stream's
+pub(crate) fn added_delays_into(primary: u32, outs: &[(u32, i32)], added: &mut Vec<u32>) -> u32 {
+    let latest = i64::from(outs.iter().map(|&(r, _)| r).chain([primary]).max().unwrap_or(0));
+    let raw = |&(r, off): &(u32, i32)| latest - i64::from(r) + i64::from(off);
+    let primary_raw = latest - i64::from(primary);
+    let min = outs.iter().map(raw).chain([primary_raw]).min().unwrap_or(0);
+    added.clear();
+    added.extend(outs.iter().map(|o| (raw(o) - min) as u32));
+    (primary_raw - min) as u32
 }
 
 /// A delay line of whole frames: holds `target` bytes, releases the rest.

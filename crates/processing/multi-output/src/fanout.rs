@@ -10,7 +10,7 @@ use media_queue::stats::LinkStats;
 use pipeline::{CaptureInput, InputFormat, SampleType};
 
 use crate::LOG_TARGET;
-use crate::align::{DelayLine, added_delays, frames_in, ms_text};
+use crate::align::{DelayLine, added_delays_into, frames_in, ms_text};
 
 /// The stream's own capture, delayed when an output added plays later
 struct PrimaryLine {
@@ -19,12 +19,14 @@ struct PrimaryLine {
     format: Option<InputFormat>,
     /// us
     added_us: u32,
-    scratch: Vec<u8>,
+    /// Silence to feed, and what is due of a block (reused)
+    zeros: Vec<u8>,
+    due: Vec<u8>,
 }
 
 impl PrimaryLine {
     fn new(stats: Arc<LinkStats>) -> PrimaryLine {
-        PrimaryLine { stats, line: DelayLine::default(), format: None, added_us: 0, scratch: Vec::new() }
+        PrimaryLine { stats, line: DelayLine::default(), format: None, added_us: 0, zeros: Vec::new(), due: Vec::new() }
     }
 }
 
@@ -193,13 +195,22 @@ pub struct FanOut {
     primary: PrimaryLine,
     outs: Vec<Output>,
     next_align: Instant,
+    /// Each output's report and offset, and the delay they ask for (reused)
+    reports: Vec<(u32, i32)>,
+    delays: Vec<u32>,
 }
 
 impl FanOut {
     /// Nothing added yet; `primary` tells the delay the stream's own output
     /// reports
     pub fn new(primary: Arc<LinkStats>) -> FanOut {
-        FanOut { primary: PrimaryLine::new(primary), outs: Vec::new(), next_align: Instant::now() }
+        FanOut {
+            primary: PrimaryLine::new(primary),
+            outs: Vec::new(),
+            next_align: Instant::now(),
+            reports: Vec::new(),
+            delays: Vec::new(),
+        }
     }
 
     /// Adds an output (in place of one with its number)
@@ -239,21 +250,14 @@ impl FanOut {
             return false;
         }
         if silence > 0 {
-            p.scratch.clear();
-            p.scratch.resize(silence * format.frame_bytes(), 0);
-            let zeros = std::mem::take(&mut p.scratch);
-            let mut due = Vec::new();
-            p.line.feed(&zeros, &mut due);
-            p.scratch = zeros;
-            if !due.is_empty() {
-                input.push(&due);
-            }
+            p.zeros.clear();
+            p.zeros.resize(silence * format.frame_bytes(), 0);
+            p.line.feed(&p.zeros, &mut p.due);
         } else {
-            let mut due = Vec::new();
-            p.line.feed(data, &mut due);
-            if !due.is_empty() {
-                input.push(&due);
-            }
+            p.line.feed(data, &mut p.due);
+        }
+        if !p.due.is_empty() {
+            input.push(&p.due);
         }
         true
     }
@@ -277,10 +281,10 @@ impl FanOut {
     /// Each one's added delay from the reports and offsets now
     fn align(&mut self) {
         let us = |s: &LinkStats| s.sink_delay().map_or(0, |d| d.as_micros() as u32);
-        let reports: Vec<(u32, i32)> =
-            self.outs.iter().map(|o| (us(&o.stats), o.offset.load(Ordering::Acquire))).collect();
-        let (primary, outs) = added_delays(us(&self.primary.stats), &reports);
-        for (o, d) in self.outs.iter_mut().zip(outs) {
+        self.reports.clear();
+        self.reports.extend(self.outs.iter().map(|o| (us(&o.stats), o.offset.load(Ordering::Acquire))));
+        let primary = added_delays_into(us(&self.primary.stats), &self.reports, &mut self.delays);
+        for (o, &d) in self.outs.iter_mut().zip(&self.delays) {
             o.set_added(d);
         }
         if primary.abs_diff(self.primary.added_us) >= 1000
@@ -299,6 +303,7 @@ impl FanOut {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
