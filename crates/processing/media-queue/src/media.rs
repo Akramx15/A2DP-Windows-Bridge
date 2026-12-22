@@ -1,14 +1,17 @@
 //! The media packet queue between the encode thread (producer) and the
-//! BTstack thread (consumer): a lock-free SPSC ring of fixed-size slots, so
+//! stack thread (consumer): a lock-free SPSC ring of fixed-size slots, so
 //! neither side allocates or waits.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use btstack_sys::Remote;
-
 use crate::stats::{LinkStats, MEDIA_QUEUE_PACKETS};
+
+/// Wakes the stack's thread after a packet was queued (bt-host: the BTstack
+/// run loop). Called once per packet from the encode thread, so it must be
+/// cheap and lock-free.
+pub type WakeFn = Arc<dyn Fn() + Send + Sync>;
 
 /// RTP media header size (BTstack AVDTP_MEDIA_PAYLOAD_HEADER_SIZE)
 pub const RTP_HEADER_SIZE: usize = 12;
@@ -63,23 +66,26 @@ impl MediaPacket {
 }
 
 /// Whether the stream is started (AVDTP Start acknowledged, not suspended,
-/// released or lost): the BTstack thread sets it, the encode thread reads it
+/// released or lost): the stack thread sets it, the encode thread reads it
 /// before queueing (v1 send_media dropped packets while not streaming)
-pub(crate) type StreamingFlag = Arc<AtomicBool>;
+pub type StreamingFlag = Arc<AtomicBool>;
 
-pub(crate) fn queue(stats: Arc<LinkStats>, remote: Remote) -> (MediaSink, rtrb::Consumer<MediaPacket>, StreamingFlag) {
+/// A new queue: the encode thread's end, the stack thread's end and the
+/// flag the stack sets while the stream is started. `wake` runs after
+/// every packet queued.
+pub fn queue(stats: Arc<LinkStats>, wake: WakeFn) -> (MediaSink, rtrb::Consumer<MediaPacket>, StreamingFlag) {
     let (producer, consumer) = rtrb::RingBuffer::new(MEDIA_QUEUE_PACKETS);
     let streaming = StreamingFlag::default();
-    (MediaSink { producer, remote, stats, streaming: streaming.clone() }, consumer, streaming)
+    (MediaSink { producer, wake, stats, streaming: streaming.clone() }, consumer, streaming)
 }
 
-/// The BTstack thread's side of the time limit: drops the packets that
+/// The stack thread's side of the time limit: drops the packets that
 /// waited [`LinkStats::queue_max_wait`] ([`crate::stats::MEDIA_QUEUE_MAX_WAIT`] unless
 /// developer mode set another), and the oldest of a full queue so the
 /// newest audio finds room, and records how long the next packet has waited.
 /// Runs on every packet queued, so also while the radio stands still.
 /// Returns the packets dropped.
-pub(crate) fn drop_stale(media: &mut rtrb::Consumer<MediaPacket>, stats: &LinkStats, now: Instant) -> u32 {
+pub fn drop_stale(media: &mut rtrb::Consumer<MediaPacket>, stats: &LinkStats, now: Instant) -> u32 {
     let mut dropped = 0;
     let mut waited = Duration::ZERO;
     let max_wait = stats.queue_max_wait();
@@ -103,15 +109,15 @@ pub(crate) fn drop_stale(media: &mut rtrb::Consumer<MediaPacket>, stats: &LinkSt
 /// The encode thread's end of the queue
 pub struct MediaSink {
     producer: rtrb::Producer<MediaPacket>,
-    remote: Remote,
+    wake: WakeFn,
     stats: Arc<LinkStats>,
     streaming: StreamingFlag,
 }
 
 impl MediaSink {
-    /// Queues a packet and wakes the BTstack thread. False (and counted as a
+    /// Queues a packet and wakes the stack thread. False (and counted as a
     /// queue drop) when the queue is full, which [`drop_stale`] prevents
-    /// unless the BTstack thread is held up too.
+    /// unless the stack thread is held up too.
     /// While the stream is not started (suspended, reconnecting) the packet
     /// is dropped without counting: nothing would send it, and a queue
     /// filling up meanwhile would make ABR lower the quality and send stale
@@ -127,7 +133,7 @@ impl MediaSink {
                 let depth = MEDIA_QUEUE_PACKETS - self.producer.slots();
                 self.stats.queue_depth.store(depth as u32, Ordering::Relaxed);
                 tracing::trace!("media queue: {} bytes, ts {}, depth {depth}", packet.len, packet.timestamp);
-                self.remote.wake();
+                (self.wake)();
                 true
             }
             Err(_) => {
@@ -153,11 +159,11 @@ impl MediaSink {
     }
 }
 
-/// A queue no BTstack thread serves, for tests of the encode side: the
+/// A queue no stack thread serves, for tests of the encode side: the
 /// returned flag stands for the stream being started
 #[doc(hidden)]
 pub fn detached_queue(stats: Arc<LinkStats>) -> (MediaSink, rtrb::Consumer<MediaPacket>, Arc<AtomicBool>) {
-    queue(stats, Remote::default())
+    queue(stats, Arc::new(|| {}))
 }
 
 #[cfg(test)]

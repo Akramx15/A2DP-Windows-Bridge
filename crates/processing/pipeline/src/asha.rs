@@ -22,8 +22,9 @@ use std::sync::atomic::Ordering;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_host::{ASHA_SDU_BYTES, AshaSink, LinkStats};
 use codec::g722;
+use media_queue::LinkStats;
+use media_queue::asha::SDU_BYTES as ASHA_SDU_BYTES;
 
 use crate::le::{LinearResampler, downmix, input_sample, to_i16};
 use crate::{BufferPreset, CaptureInput, Control, InputFormat};
@@ -36,16 +37,8 @@ pub const FRAME_SAMPLES: usize = 320;
 pub const MAX_DELAY_MS: u32 = 500;
 const MAX_INPUT: usize = 8;
 
-/// Where the SDUs of one hearing aid go
-pub trait AshaOut: Send + 'static {
-    fn push(&self, sdu: Vec<u8>);
-}
-
-impl AshaOut for AshaSink {
-    fn push(&self, sdu: Vec<u8>) {
-        AshaSink::push(self, sdu);
-    }
-}
+/// Where the SDUs of one hearing aid go (bt-host's `AshaSink` implements it)
+pub use media_queue::AshaOut;
 
 /// What a hearing aid plays
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

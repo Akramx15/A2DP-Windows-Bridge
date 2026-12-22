@@ -36,7 +36,7 @@ pub mod le_import;
 pub mod le_survey;
 pub mod link_details;
 pub mod link_keys;
-pub mod media;
+pub use media_queue::media;
 pub mod mediatek;
 mod mtk_debug_steps;
 pub mod outputs;
@@ -247,6 +247,12 @@ pub(crate) type ToolLoader = Box<dyn FnOnce(&std::path::Path) -> Box<dyn bringup
 
 /// How long a chip script may take: its waits and every step timing out,
 /// and 5 minutes per upload (thousands of acknowledged commands)
+/// What wakes the BTstack thread after the encode thread queued a media
+/// packet ([`media::queue`])
+pub(crate) fn media_wake(remote: Remote) -> media::WakeFn {
+    Arc::new(move || remote.wake())
+}
+
 fn script_timeout(script: &script::Script) -> Duration {
     let ms: u64 = script
         .lines
@@ -1041,7 +1047,7 @@ impl BtHost {
                             closes.track_l2cap_configs(t, incoming, p);
                             logger.log_packet(t, incoming, p)
                         })));
-                        let (sink, consumer, media_streaming) = media::queue(stats.clone(), remote);
+                        let (sink, consumer, media_streaming) = media::queue(stats.clone(), media_wake(remote));
                         let _ = remote_tx.send((remote, sink));
                         // A Broadcom adapter the patch of Broadcom's Windows
                         // driver is for (crate::broadcom)

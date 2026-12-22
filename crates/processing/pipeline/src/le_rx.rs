@@ -1,7 +1,7 @@
 //! The LE Audio microphone (source ASEs of a conversational stream): the
 //! "le-decode" thread.
 //!
-//! BTstack thread --[bt-host's `LeRxHandle`: a lock-free ring of `RxSdu`]-->
+//! BTstack thread --[media-queue's `LeRxHandle`: a lock-free ring of `RxSdu`]-->
 //! le-decode thread --[`PcmOut`]--> the microphone's output (core puts the
 //! voice link's queue there: its renderer, or its WAV file)
 //!
@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use bt_host::{ISO_STATUS_VALID, LeRxHandle, MAX_RX_SDU, RxSdu};
 use codec::lc3::{Lc3ChannelDecoder, Lc3Params};
+use media_queue::{ISO_STATUS_VALID, LeRxHandle, MAX_RX_SDU, RxSdu};
 
 /// Where the decoded microphone PCM goes: mono 16-bit at the source rate,
 /// one LC3 frame (10 or 7.5 ms) per call. Called on the le-decode thread:
@@ -844,7 +844,13 @@ mod tests {
         LeRxHandle {
             consumer,
             streams: (0..streams)
-                .map(|i| bt_host::LeRxStream { device_id: u32::from(i), cis_id: i, ase_id: 3, channels: 1, octets: 40 })
+                .map(|i| media_queue::LeRxStream {
+                    device_id: u32::from(i),
+                    cis_id: i,
+                    ase_id: 3,
+                    channels: 1,
+                    octets: 40,
+                })
                 .collect(),
             sample_rate: 16000,
             frame_us: 10000,

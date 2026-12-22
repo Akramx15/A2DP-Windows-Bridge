@@ -773,7 +773,7 @@ impl BtHost {
             i
         };
         let stats = Arc::new(LinkStats::default());
-        let (media, consumer, flag) = crate::media::queue(stats.clone(), Remote::default());
+        let (media, consumer, flag) = crate::media::queue(stats.clone(), crate::media_wake(Remote::default()));
         let opened =
             self.call(JOB_TIMEOUT, move |app, s| app.outputs.open(s, slot, addr, control, consumer, flag, stats));
         let stats = media.stats().clone();

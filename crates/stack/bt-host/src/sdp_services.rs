@@ -44,20 +44,7 @@ pub struct SdpRecord {
     pub device_id: Option<DeviceId>,
 }
 
-/// What a Device ID record says about the maker: set by the maker, never by
-/// the user (unlike the device's name)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct DeviceId {
-    /// 1: a Bluetooth SIG company id, 2: a USB vendor id
-    pub source: u16,
-    pub vendor: u16,
-    pub product: u16,
-}
-
-/// Source of a vendor id given by the Bluetooth SIG
-pub const ID_SOURCE_BLUETOOTH: u16 = 1;
-/// Source of a vendor id given by the USB Implementers Forum
-pub const ID_SOURCE_USB: u16 = 2;
+pub use media_queue::stats::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB};
 
 /// The Device ID of the records a device lists, if it has one
 pub fn device_id(records: &[SdpRecord]) -> Option<DeviceId> {

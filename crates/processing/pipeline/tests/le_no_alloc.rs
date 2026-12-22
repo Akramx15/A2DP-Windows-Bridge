@@ -221,7 +221,8 @@ fn microphone_rounds_do_not_allocate() {
     let mut dec = MicDecoder::new(&config, 2, stats.clone()).unwrap();
     let mut out = Sum(0, 0);
     let sdu = |stream: u8, seq: u16, data: &[u8]| {
-        let mut s = bt_host::RxSdu { stream, sequence: seq, status: 0, len: data.len() as u16, ..Default::default() };
+        let mut s =
+            media_queue::RxSdu { stream, sequence: seq, status: 0, len: data.len() as u16, ..Default::default() };
         s.data[..data.len()].copy_from_slice(data);
         s
     };
