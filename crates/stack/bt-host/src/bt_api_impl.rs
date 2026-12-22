@@ -7,8 +7,8 @@ use std::time::Duration;
 use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{
     A2dpSource, Asha, AshaLink, Auracast, Avrcp, DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, LeCentral,
-    LeUnicast, NearbyLe, OutputLink, OutputStream, Outputs, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool,
-    Voice,
+    LeUnicast, Links, NearbyLe, OutputLink, OutputStream, Outputs, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared,
+    SinkTool, Voice,
 };
 
 use le_audio::broadcast::{BroadcastConfig, BroadcastGroup};
@@ -659,5 +659,39 @@ impl Outputs for BtHost {
 
     fn output_close(&self, slot: usize) {
         BtHost::output_close(self, slot)
+    }
+}
+
+impl Links for BtHost {
+    fn link_age(&self, addr: [u8; 6]) -> Option<Duration> {
+        BtHost::link_age(self, addr)
+    }
+
+    fn device_came_back(&self, addr: [u8; 6]) -> bool {
+        BtHost::device_came_back(self, addr)
+    }
+
+    fn link_came_up(&self) -> Option<[u8; 6]> {
+        BtHost::link_came_up(self)
+    }
+
+    fn take_link_from_device(&self, addr: [u8; 6]) -> bool {
+        BtHost::take_link_from_device(self, addr)
+    }
+
+    fn lost_to_the_device(&self) -> bool {
+        BtHost::lost_to_the_device(self)
+    }
+
+    fn drop_acl_link(&self, timeout: Duration) {
+        BtHost::drop_acl_link(self, timeout)
+    }
+
+    fn release_classic_link(&self, addr: [u8; 6]) -> bool {
+        BtHost::release_classic_link(self, addr)
+    }
+
+    fn set_afh_policy(&self, policy: &str) {
+        BtHost::set_afh_policy(self, policy)
     }
 }
