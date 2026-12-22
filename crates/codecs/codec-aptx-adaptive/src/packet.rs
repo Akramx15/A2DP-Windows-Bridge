@@ -40,7 +40,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let l = AptxAdaptivePacketRules.layout();
         assert_eq!((l.header_len, l.rtp, l.one_output_per_packet), (0, false, true));
         assert_eq!(AptxAdaptivePacketRules.max_payload(limits(1011, 48000)), 1023);

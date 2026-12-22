@@ -73,7 +73,7 @@ mod tests {
 
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let sbc = SbcPacketRules.layout();
         assert_eq!((sbc.header_len, sbc.rtp, sbc.max_frames), (1, true, 15));
         let fs = FastStreamPacketRules.layout();

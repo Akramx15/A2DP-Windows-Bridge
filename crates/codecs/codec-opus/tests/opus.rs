@@ -182,8 +182,8 @@ fn created_through_the_codec_registry() {
     assert_eq!(enc.bitrate_kbps(), 192);
     assert_eq!(CodecKind::from_key("opus"), Some(CodecKind::Opus));
     assert_eq!(CodecKind::Opus.name(), "Opus");
-    assert_eq!(CodecKind::Opus.media_header_len(), 1);
-    assert!(CodecKind::Opus.uses_rtp());
+    let packets = enc.packet_rules().layout();
+    assert_eq!((packets.header_len, packets.rtp), (1, true));
 }
 
 #[test]

@@ -199,30 +199,10 @@ impl CodecKind {
         CodecKind::ALL.into_iter().find(|c| c.key().eq_ignore_ascii_case(key))
     }
 
-    /// Bytes of the A2DP media payload header in front of the codec frames:
-    /// SBC (XQ too), LDAC and Opus (both) 1 (frame count), LHDC V5 2 (frame
-    /// count, sequence), the others none
-    pub fn media_header_len(self) -> usize {
-        match self {
-            CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 => 1,
-            CodecKind::LhdcV5 => 2,
-            _ => 0,
-        }
-    }
-
     /// Android's Opus or PipeWire's Opus 05: the same libopus encoder and
     /// packets (one frame per packet behind a 1-byte frame count)
     pub fn is_opus(self) -> bool {
         matches!(self, CodecKind::Opus | CodecKind::Opus05)
-    }
-
-    /// Classic aptX, aptX LL and FastStream go out without an RTP header
-    /// (Android A2DP_APTX_OFFSET, PipeWire); all others with BTstack's.
-    /// aptX Adaptive has an RTP header of its own, which its encoder writes
-    /// (the timestamp and SSRC carry codec information), so BTstack adds
-    /// none either.
-    pub fn uses_rtp(self) -> bool {
-        !matches!(self, CodecKind::Aptx | CodecKind::AptxLl | CodecKind::FastStream | CodecKind::AptxAdaptive)
     }
 
     /// Highest capture sample rate the codec takes

@@ -40,7 +40,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let l = AacPacketRules.layout();
         assert_eq!((l.header_len, l.rtp, l.one_output_per_packet, l.may_fill), (0, true, true, false));
         assert_eq!(AacPacketRules.max_payload(limits(660, 48000)), 660);

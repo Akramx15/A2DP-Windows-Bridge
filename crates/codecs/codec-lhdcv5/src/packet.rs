@@ -54,7 +54,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let l = LhdcV5PacketRules::default().layout();
         assert_eq!((l.header_len, l.rtp, l.one_output_per_packet, l.abr_per_packet), (2, true, false, true));
         assert_eq!(LhdcV5PacketRules::default().max_payload(limits(1023, 48000)), 1021);

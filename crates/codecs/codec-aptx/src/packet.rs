@@ -62,7 +62,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let rtp = |kind| AptxPacketRules::new(kind).layout().rtp;
         assert_eq!((rtp(CodecKind::Aptx), rtp(CodecKind::AptxHd), rtp(CodecKind::AptxLl)), (false, true, false));
         for kind in [CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl] {

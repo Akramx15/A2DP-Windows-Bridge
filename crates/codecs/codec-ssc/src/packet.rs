@@ -53,7 +53,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had
+        // The media payload header and RTP use these packets have always had
         let l = SscPacketRules::default().layout();
         assert_eq!((l.header_len, l.rtp, l.one_output_per_packet), (0, true, true));
         assert_eq!(SscPacketRules::default().max_payload(limits(660, 44100)), 660);

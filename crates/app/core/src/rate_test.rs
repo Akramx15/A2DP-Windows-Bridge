@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_host::LinkStats;
-use codec::{CodecKind, EncoderConfig, Quality};
+use codec::{CodecKind, EncoderConfig, PacketRules, Quality};
 use ipc::{RateDrops, RateTestPhase, RateTestPlan, RateTestRow, RateTestState, RateUnit};
 
 /// Drops this long after a change count as its startup
@@ -187,8 +187,9 @@ fn sbc_frames_per_packet(kind: CodecKind, c: &EncoderConfig, bitpool: u8) -> u32
         bitpool,
     }
     .frame_len();
-    let raw = pipeline::packetizer::max_raw(kind, c.mtu, c.sample_rate);
-    (raw / frame.max(1)).min(15) as u32
+    let rules = codec::sbc::SbcPacketRules;
+    let raw = pipeline::packetizer::max_raw(&rules, c.mtu, c.sample_rate);
+    (raw / frame.max(1)).min(rules.layout().max_frames as usize) as u32
 }
 
 /// The values on both sides of each change of `frames` in `range`: the

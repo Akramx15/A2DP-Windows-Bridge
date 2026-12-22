@@ -40,7 +40,7 @@ mod tests {
     }
     #[test]
     fn rules_keep_the_media_header_and_rtp() {
-        // The values CodecKind::media_header_len / uses_rtp had (Opus and
+        // The media payload header and RTP use these packets have always had (Opus and
         // Opus 05)
         let l = OpusPacketRules.layout();
         assert_eq!((l.header_len, l.rtp, l.one_output_per_packet, l.max_frames), (1, true, true, 15));

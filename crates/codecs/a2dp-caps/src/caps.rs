@@ -2485,8 +2485,7 @@ mod tests {
         assert_eq!(caps.best(), Some(CodecKind::SbcXq));
         assert_eq!(caps.sbc_max_bitpool(), 53);
         assert_eq!(CodecKind::from_key("SBCXQ"), Some(CodecKind::SbcXq));
-        assert_eq!((CodecKind::SbcXq.name(), CodecKind::SbcXq.media_header_len()), ("SBC XQ", 1));
-        assert!(CodecKind::SbcXq.uses_rtp());
+        assert_eq!(CodecKind::SbcXq.name(), "SBC XQ");
         // Above SBC, below AAC
         caps.add_aac(2);
         if CodecKind::Aac.available() {
@@ -2832,8 +2831,6 @@ mod tests {
         assert_eq!(ep.caps, vec![0x0A, 0, 0, 0, 0x01, 0x00, 0x01, 0x03]);
         assert_eq!(ep.config, vec![0x0A, 0, 0, 0, 0x01, 0x00, 0x01, 0x01]);
         assert_eq!(CodecKind::from_key("faststream"), Some(CodecKind::FastStream));
-        assert!(!CodecKind::FastStream.uses_rtp());
-        assert_eq!(CodecKind::FastStream.media_header_len(), 0);
     }
 
     #[test]
@@ -3020,8 +3017,8 @@ mod tests {
         assert!(android.has(CodecKind::Opus) && !android.has(CodecKind::Opus05));
         assert_eq!(android.opus_params(CodecKind::Opus, 2), (20, 2, 0));
         assert_eq!(CodecKind::from_key("opus05"), Some(CodecKind::Opus05));
-        assert_eq!((CodecKind::Opus05.name(), CodecKind::Opus05.media_header_len()), ("Opus 05", 1));
-        assert!(CodecKind::Opus05.uses_rtp() && CodecKind::Opus05.is_opus());
+        assert_eq!(CodecKind::Opus05.name(), "Opus 05");
+        assert!(CodecKind::Opus05.is_opus());
     }
 
     #[test]
@@ -3292,7 +3289,7 @@ mod tests {
             assert!(!c.has(kind));
         }
         assert_eq!(CodecKind::from_key("ssc"), Some(kind));
-        assert_eq!((kind.name(), kind.media_header_len(), kind.uses_rtp()), ("SSC", 0, true));
+        assert_eq!(kind.name(), "SSC");
         assert!(!CodecKind::AUTO_PRIORITY.contains(&kind));
     }
 
