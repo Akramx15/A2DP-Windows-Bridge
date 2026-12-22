@@ -148,6 +148,17 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 
 其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
 
+调用操作系统的代码留在负责相应功能的层中：
+
+- platform 层
+- audio 层的设备 crate（`audio-capture`、`audio-render`、`audio-devices`）
+- 负责连接适配器的 `hci-transport`
+- `app/src` 中的程序
+
+其他 crate 需要操作系统的功能时，通过钩子或 trait 获取，由负责该功能的 crate 提供实现。大多数钩子由 `bluecaster-core` 在启动时设置（`os_hooks`）。
+
+`python tools/check_layers.py` 会检查这些规则，CI 也会运行该脚本。脚本中列出了所有例外及其原因。
+
 | 文件夹 | Crate | 作用 |
 |:--|:--|:--|
 | `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；应用列表、测试音、重新打开已停止的音源（`supervise`） |
@@ -182,8 +193,10 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |
 | `crates/transport` | `driver-proto` | 应用与 BlueCaster 自有 USB 驱动程序之间传递的消息 |
+| `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关适配器驱动程序的信息：驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 使用 |
 | `crates/platform` | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
 | `crates/platform` | `ipc` | 核心与窗口共享的协议类型（serde；用 `ts-rs` 生成 TypeScript 类型）以及管道分帧 |
+| `crates/platform` | `service-trust` | 向 Windows 查询 BlueCaster 服务的状态，并检查管道是否确实属于该服务 |
 | `crates/platform` | `session-host` | 在统一的接口 `SessionHost` 之后运行与会话绑定的工作（设备列表、捕获、播放），可以在核心的进程中运行，也可以通过命名管道在会话代理（`--session-agent`）中运行 |
 | `crates/platform` | `extern-version` | 构建时检查 `extern/` 中的每个库是否位于 `extern/versions.txt` 列出的提交 |
 | `crates/app` | `bluecaster-core`（目录 `core`） | 状态机、重新连接、睡眠 / 恢复、配置文件、设置和 v1 迁移、音量同步、输出静音、更新检查、Realtek 固件下载、接收器测试客户端、统计 |
