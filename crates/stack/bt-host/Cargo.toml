@@ -10,7 +10,8 @@ publish.workspace = true
 btstack-sys.workspace = true
 bt-hci.workspace = true
 hci-transport.workspace = true
-codec.workspace = true
+# A2DP capabilities and the codec choice (no encoders)
+a2dp-caps.workspace = true
 le-audio.workspace = true
 # media.rs, stats.rs, the LE Audio SDU ends: what the encode threads hand over
 media-queue.workspace = true

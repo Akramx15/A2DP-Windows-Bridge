@@ -12,12 +12,14 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use a2dp_caps::CodecKind;
+use a2dp_caps::caps::{
+    AacCapabilities, AacObjectType, ConfigRequest, Configuration, SbcCapabilities, VendorCapability,
+};
+use a2dp_caps::sbc::{Allocation, ChannelMode};
 use bt_hci::HciBackend;
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
-use codec::CodecKind;
-use codec::caps::{AacCapabilities, AacObjectType, ConfigRequest, Configuration, SbcCapabilities, VendorCapability};
-use codec::sbc::{Allocation, ChannelMode};
 
 use crate::bringup::{self, ChipLoader};
 use crate::esco_watch::{EscoWatch, Verdict};
@@ -296,7 +298,7 @@ pub(crate) struct HostApp {
     sep_sinks: u8,
     sep_sinks_in_use: u8,
     /// Capabilities of the discovery in progress
-    caps: codec::caps::RemoteCaps,
+    caps: a2dp_caps::caps::RemoteCaps,
 
     // ---- init / chipset ----
     init_started: Instant,
@@ -1028,7 +1030,7 @@ impl HostApp {
     }
 
     fn register_endpoints(&mut self, stack: &Stack) {
-        for (slot, ep) in codec::caps::local_endpoints().iter().enumerate() {
+        for (slot, ep) in a2dp_caps::caps::local_endpoints().iter().enumerate() {
             match stack.create_stream_endpoint(slot, ep.codec_type, &ep.caps, &ep.config) {
                 Some(seid) => {
                     tracing::debug!("registered the {} endpoint (SEID {seid})", ep.kind);
@@ -1105,7 +1107,7 @@ impl HostApp {
     /// Takes the stream the device configured and opened itself for
     /// `config`: our endpoint for its codec, the same codec information
     pub fn adopt_device_stream(&mut self, config: &Configuration, configured: &(u8, Option<Vec<u8>>)) -> bool {
-        let ours = self.endpoints.get(&codec::caps::endpoint_kind(config.kind)).copied();
+        let ours = self.endpoints.get(&a2dp_caps::caps::endpoint_kind(config.kind)).copied();
         let same = match &config.request {
             ConfigRequest::Vendor(info) => configured.1.as_ref() == Some(info),
             // The event has no codec information to compare
@@ -1201,7 +1203,7 @@ impl HostApp {
     }
 
     pub fn set_config(&mut self, stack: &Stack, config: &Configuration) -> u8 {
-        let Some(&local) = self.endpoints.get(&codec::caps::endpoint_kind(config.kind)) else {
+        let Some(&local) = self.endpoints.get(&a2dp_caps::caps::endpoint_kind(config.kind)) else {
             tracing::debug!("set configuration: no local endpoint for {}", config.kind);
             return ERROR_CODE_COMMAND_DISALLOWED;
         };
@@ -1415,7 +1417,7 @@ impl HostApp {
     /// out of a voice link slow
     fn esco_tick(&mut self, stack: &Stack) {
         let Some(acl) = self.esco.watching() else { return };
-        let keep = codec::dev::overrides().keep_bitrate_on_slow_link;
+        let keep = a2dp_caps::dev::overrides().keep_bitrate_on_slow_link;
         if keep && self.esco.is_lowered() {
             tracing::info!("stream after the voice link: the full bit rate again (developer mode keeps it)");
             self.stop_esco_watch(stack);
@@ -1494,7 +1496,7 @@ impl HostApp {
     /// Developer mode's limit on the media link's ACL packets in the
     /// controller is reached: the next packet waits for a completed one
     fn controller_full(&self, stack: &Stack) -> bool {
-        let max = u32::from(codec::dev::overrides().controller_media_max);
+        let max = u32::from(a2dp_caps::dev::overrides().controller_media_max);
         max != 0 && self.media_acl.and_then(|h| stack.acl_packets_in_controller(h)).is_some_and(|n| n >= max)
     }
 
@@ -1527,7 +1529,7 @@ impl HostApp {
                 .a2dp_max_media_payload_size(self.a2dp_cid, self.local_seid)
                 .map(|m| if packet.rtp { m as usize } else { m as usize + RTP_HEADER_SIZE });
             let payload = packet.payload();
-            if codec::dev::overrides().packet_dump && packet.rtp {
+            if a2dp_caps::dev::overrides().packet_dump && packet.rtp {
                 static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if DUMPED.fetch_add(1, Ordering::Relaxed) < 6 {
                     let head: Vec<String> = payload.iter().take(24).map(|b| format!("{b:02X}")).collect();
@@ -2433,7 +2435,7 @@ impl HostApp {
                         // in the core) starts from a piconet clock reading
                         // and follows the later ones: ask for it before the
                         // stream is set up
-                        if kind == codec::CodecKind::AptxAdaptive {
+                        if kind == a2dp_caps::CodecKind::AptxAdaptive {
                             // Not held while the command goes out
                             let handle = self.shared.lock().a2dp_con_handle;
                             if let Some(handle) = handle {
@@ -3072,7 +3074,7 @@ impl HostApp {
         crate::stats::set_media_flush_applied(flush_ms);
         if flush_ms > 0 {
             tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
-        } else if codec::dev::overrides().media_flush_off {
+        } else if a2dp_caps::dev::overrides().media_flush_off {
             tracing::info!("A2DP media: controller flush off (developer mode)");
         } else {
             tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");

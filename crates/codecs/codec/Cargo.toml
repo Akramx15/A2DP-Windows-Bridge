@@ -8,19 +8,21 @@ publish.workspace = true
 
 [features]
 default = ["ldac", "aptx", "aptx-adaptive", "aac", "lhdcv5", "opus", "ssc", "lc3"]
-ldac = ["dep:ldac-sys"]
-aptx = ["dep:openaptx-sys"]
+ldac = ["dep:ldac-sys", "a2dp-caps/ldac"]
+aptx = ["dep:openaptx-sys", "a2dp-caps/aptx"]
 # Pure-Rust aptX Adaptive encoder (vendored, MIT)
-aptx-adaptive = ["dep:aptx-adaptive"]
-aac = ["dep:fdkaac-sys"]
-lhdcv5 = ["dep:lhdcv5-sys"]
-opus = ["dep:opus-sys"]
+aptx-adaptive = ["dep:aptx-adaptive", "a2dp-caps/aptx-adaptive"]
+aac = ["dep:fdkaac-sys", "a2dp-caps/aac"]
+lhdcv5 = ["dep:lhdcv5-sys", "a2dp-caps/lhdcv5"]
+opus = ["dep:opus-sys", "a2dp-caps/opus"]
 # Samsung Scalable Codec (issue #700)
-ssc = ["dep:ssc-sys"]
+ssc = ["dep:ssc-sys", "a2dp-caps/ssc"]
 # LC3 for LE Audio (not an A2DP codec)
 lc3 = ["dep:lc3-sys"]
 
 [dependencies]
+# CodecKind, caps, dev and the SBC setup types, re-exported at their old paths
+a2dp-caps.workspace = true
 thiserror.workspace = true
 serde.workspace = true
 tracing.workspace = true

@@ -58,9 +58,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use a2dp_caps::caps::{Configuration, RemoteCaps};
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
-use codec::caps::{Configuration, RemoteCaps};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 
 use app::{HostApp, Job, Setup};

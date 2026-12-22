@@ -1,7 +1,7 @@
 //! The A2DP sink tool (developer mode) on the BTstack thread: while it is
 //! on, a phone or another PC can find the PC (for a few minutes), pair,
 //! connect and stream to it. Its stream endpoints (one per codec BlueCaster
-//! decodes, [`codec::caps::sink_endpoints`], of which a source sees those
+//! decodes, [`a2dp_caps::caps::sink_endpoints`], of which a source sees those
 //! chosen, [`SinkSetup::codecs`]), the A2DP sink SDP record, the
 //! AVRCP target's category 2 (the source's absolute volume) and a rendering
 //! class of device exist only meanwhile; turned off, the stack offers what
@@ -26,9 +26,9 @@ use std::sync::mpsc::{SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use a2dp_caps::CodecKind;
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
-use codec::CodecKind;
 
 use crate::events::{addr_at, le16, le24, subevent, u8_at};
 use crate::stats::RemoteFeatures;
@@ -56,7 +56,7 @@ pub struct SinkSetup {
     pub media: SyncSender<SinkPacket>,
     /// How long other devices can find the PC
     pub visible: Duration,
-    /// The codecs offered to a source ([`codec::caps::sink_codecs`]); the
+    /// The codecs offered to a source ([`a2dp_caps::caps::sink_codecs`]); the
     /// endpoints of the others stay out of BTstack's list
     pub codecs: Vec<CodecKind>,
 }
@@ -219,7 +219,7 @@ impl Sink {
             // Every endpoint, once per stack (BTstack never reuses a SEID);
             // only the chosen ones are listed below
             stack.sink_init();
-            for (i, ep) in codec::caps::sink_endpoints().iter().enumerate() {
+            for (i, ep) in a2dp_caps::caps::sink_endpoints().iter().enumerate() {
                 match stack.sink_endpoint(FIRST_SLOT + i, ep.codec_type, &ep.caps) {
                     Some(seid) => {
                         self.seids.insert(seid, ep.kind);
@@ -229,7 +229,7 @@ impl Sink {
                 }
             }
         }
-        self.codecs = codec::caps::sink_codecs(&setup.codecs);
+        self.codecs = a2dp_caps::caps::sink_codecs(&setup.codecs);
         // Connections of the last run still close: the endpoints they used
         // stay listed until they are released (then the chosen ones are)
         if self.claimed.is_empty() {

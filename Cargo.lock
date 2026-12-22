@@ -3,6 +3,15 @@
 version = 4
 
 [[package]]
+name = "a2dp-caps"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "a2dp-sink"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -898,9 +907,9 @@ version = "3.2.0-beta.1.alpha.1"
 name = "bt-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "bt-hci",
  "btstack-sys",
- "codec",
  "hci-transport",
  "hid-input",
  "le-audio",
@@ -1254,6 +1263,7 @@ dependencies = [
 name = "codec"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "aptx-adaptive",
  "fdkaac-sys",
  "lc3-sys",

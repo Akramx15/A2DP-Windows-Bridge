@@ -21,41 +21,12 @@
 use super::analysis::Analysis;
 use super::bit_alloc::{self, AllocParams};
 use super::packing::{self, Frame};
+use super::{Allocation, ChannelMode};
 use crate::{CodecKind, EncoderError};
 
 const MAX_SUBBANDS: usize = 8;
 const MAX_CHANNELS: usize = 2;
 const MAX_BLOCKS: usize = 16;
-
-/// SBC channel mode (the values are the 2-bit header field)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ChannelMode {
-    Mono = 0,
-    DualChannel = 1,
-    Stereo = 2,
-    JointStereo = 3,
-}
-
-impl ChannelMode {
-    pub const ALL: [ChannelMode; 4] =
-        [ChannelMode::Mono, ChannelMode::DualChannel, ChannelMode::Stereo, ChannelMode::JointStereo];
-
-    pub fn channels(self) -> usize {
-        if self == ChannelMode::Mono { 1 } else { 2 }
-    }
-
-    /// Stereo and joint stereo share the bitpool between the channels
-    fn shared_bitpool(self) -> bool {
-        matches!(self, ChannelMode::Stereo | ChannelMode::JointStereo)
-    }
-}
-
-/// SBC bit allocation method (the values are the header bit)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Allocation {
-    Loudness = 0,
-    Snr = 1,
-}
 
 /// Configuration of [`SbcFrameEncoder`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

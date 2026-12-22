@@ -6,7 +6,7 @@
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-use codec::caps::RemoteCaps;
+use a2dp_caps::caps::RemoteCaps;
 
 use crate::{ConnectFailure, DiscoveredDevice, InitFailure};
 

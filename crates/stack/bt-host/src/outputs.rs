@@ -9,7 +9,7 @@
 //! them as each connection can take them.
 //!
 //! Endpoints: one local endpoint serves one AVDTP connection, so each slot
-//! has its own set (codec::caps::local_endpoints again), created at the
+//! has its own set (a2dp_caps::caps::local_endpoints again), created at the
 //! slot's first use in a stack. A set stays out of BTstack's list except for
 //! the endpoint its headphone is configured on: the stream's headphones, and
 //! a device that discovers the PC's endpoints, never see them.
@@ -31,10 +31,10 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use a2dp_caps::CodecKind;
+use a2dp_caps::caps::{AacCapabilities, Configuration, RemoteCaps, SbcCapabilities};
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, AvdtpState, Remote, Stack};
-use codec::CodecKind;
-use codec::caps::{AacCapabilities, Configuration, RemoteCaps, SbcCapabilities};
 
 use crate::events::{addr_at, addr_str, hci_error_string, le16, le24, subevent, u8_at};
 use crate::media::{MediaPacket, MediaSink, RTP_HEADER_SIZE, StreamingFlag};
@@ -45,7 +45,7 @@ use crate::{BtHost, ConfigureError, ConnectFailure};
 pub const MAX_OUTPUTS: usize = 3;
 /// The source's endpoints take slots 0..12, the A2DP sink tool's 12..21
 const FIRST_SLOT: usize = 21;
-/// Endpoints of one set (codec::caps::local_endpoints, at most 12)
+/// Endpoints of one set (a2dp_caps::caps::local_endpoints, at most 12)
 const SLOTS_PER_OUTPUT: usize = 12;
 const L2CAP_HEADER_SIZE: usize = 4;
 const AVDTP_SI_SET_CONFIGURATION: u8 = 0x03;
@@ -230,7 +230,7 @@ impl Outputs {
         if !self.endpoints[i].is_empty() {
             return;
         }
-        for (n, ep) in codec::caps::local_endpoints().iter().enumerate().take(SLOTS_PER_OUTPUT) {
+        for (n, ep) in a2dp_caps::caps::local_endpoints().iter().enumerate().take(SLOTS_PER_OUTPUT) {
             let slot = FIRST_SLOT + i * SLOTS_PER_OUTPUT + n;
             match stack.create_stream_endpoint(slot, ep.codec_type, &ep.caps, &ep.config) {
                 Some(seid) => {
@@ -303,7 +303,7 @@ impl Outputs {
     /// SET_CONFIGURATION of slot `i`'s stream on its own endpoint for the
     /// codec; BTstack's request status
     pub fn configure(&mut self, stack: &Stack, i: usize, config: &Configuration) -> u8 {
-        let Some(&(seid, slot)) = self.endpoints[i].get(&codec::caps::endpoint_kind(config.kind)) else {
+        let Some(&(seid, slot)) = self.endpoints[i].get(&a2dp_caps::caps::endpoint_kind(config.kind)) else {
             return ERROR_CODE_COMMAND_DISALLOWED;
         };
         let Some(o) = self.slots[i].as_mut() else { return ERROR_CODE_COMMAND_DISALLOWED };

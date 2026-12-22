@@ -15,6 +15,7 @@ members = [
     "crates/transport/bt-hci",
     "crates/platform/win-sys",
     "crates/transport/hci-transport",
+    "crates/codecs/a2dp-caps",
     "crates/codecs/codec",
     "crates/codecs/le-game-codec",
     "crates/audio/audio-capture",
@@ -64,6 +65,7 @@ btstack-sys = { path = "crates/stack/btstack-sys" }
 bt-hci = { path = "crates/transport/bt-hci" }
 extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
+a2dp-caps = { path = "crates/codecs/a2dp-caps" }
 # Members opt in to codecs: core takes "default", the others only what they use
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
