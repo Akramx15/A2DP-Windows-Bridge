@@ -145,11 +145,13 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 - `vendor-control` も、スタックに依存しません。Bluetooth スタックは `bt-api` を通してだけ使い、`bt-host` がそれを実装します。
 - スタックはエンコーダーに依存しません。`bt-host` は `a2dp-caps` でコーデックをネゴシエーションし、エンコード済みのパケットを `media-queue` から受け取ります。
 
-ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使います。
+ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使い、`audio-render` は `processing` の `dsp` を使います。
 
 | フォルダー | クレート | 役割 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | `wasapi` クレートによる WASAPI キャプチャ: システムループバック、仮想デバイス、アプリ単位（プロセスループバック）。デバイスとアプリの一覧、テストトーン、アプリごとの音量（音量ミキサー） |
+| `crates/audio` | `audio-capture` | `wasapi` クレートによる WASAPI キャプチャ: システムループバック、仮想デバイス、アプリ単位（プロセスループバック）。アプリの一覧、テストトーン、止まったソースの開き直し（`supervise`） |
+| `crates/audio` | `audio-render` | Windows への音声出力: ヘッドセットマイクと A2DP シンクツールの音楽を出力デバイスで再生（WASAPI）、WAV ファイル、2 台目の出力でのテスト信号 |
+| `crates/audio` | `audio-devices` | Windows のオーディオデバイス: デバイスの一覧、既定のデバイス、出力の音量、アプリごとの音量（音量ミキサー） |
 | `crates/audio` | `pcm-link` | 2 つのプロセス間での PCM の受け渡し: 共有メモリ上のロックフリーのリングと、起床用のイベント |
 | `crates/audio` | `test-signal` | 測定用のテスト信号（トーン、スイープ、ノイズ、クリック）とその WAV ファイル |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |
@@ -165,7 +167,7 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 | `crates/processing` | `media-queue` | エンコードされた音声を、エンコードのスレッドからスタックへ渡す: メディアパケットのリングバッファー、LE Audio の SDU キュー、リンクの統計 |
 | `crates/processing` | `dsp`、`speaker-layout` | イコライザー、ノイズゲート、リミッター。各チャンネルのスピーカー配置とステレオへのダウンミックス |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
-| `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 選んだ出力デバイスへのモノラル PCM の再生（WASAPI）、上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB |
+| `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
 | `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
 | `crates/profiles` | `hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す |
 | `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
@@ -380,7 +382,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 - **ソース**: 既定の出力デバイスのシステムループバック、選んだ（仮想）デバイスのループバック、またはアプリとその子プロセスのプロセスループバック（Windows 10 build 19041 以降）
 - **形式**: デバイスの共有モードのミックスフォーマット（通常は float32）で渡します。エンコーダー向けの変換は pipeline が行います。
 - **アプリのモード**: アプリの起動を待ち、アプリが再起動しても取り込みを再開します。
-- **アプリの音量**（`mixer`）: Windows の音量ミキサーと同じように、既定の出力でのアプリの音量とミュートを設定します。
+- **アプリの音量**（`audio-devices`）: Windows の音量ミキサーと同じように、既定の出力でのアプリの音量とミュートを設定します。
   - セッションの音量は、ループバックのキャプチャに反映されます。
   - システムループバックでの配信中に、コアがその出力をミュートしている間（`bluecaster-core::mute_output`）も同様です。
 

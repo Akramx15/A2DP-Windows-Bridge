@@ -3,10 +3,10 @@
 //! [`Renderer`] in the core's own process.
 //!
 //! The outputs: [`RenderTarget::Discard`]; [`RenderTarget::Endpoint`],
-//! `voice_link`'s renderer (its own thread "voice-render" with the COM
+//! `audio_render`'s renderer (its own thread "voice-render" with the COM
 //! apartment, MMCSS, the prefill and the drift control beside WASAPI), fed
-//! through its lock-free queue; [`RenderTarget::Wav`], `voice_link`'s WAV
-//! writer; [`RenderTarget::Signal`], `voice_link`'s signal player.
+//! through its lock-free queue; [`RenderTarget::Wav`], `audio_render`'s WAV
+//! writer; [`RenderTarget::Signal`], `audio_render`'s signal player.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -16,7 +16,7 @@ use std::thread::JoinHandle;
 use audio_capture::{Format, Link, SampleFormat};
 use pcm_link::{Kind, LOST_UNKNOWN, Reader, Stat};
 use serde_json::Value;
-use voice_link::{PcmProducer, RenderError};
+use audio_render::{PcmProducer, RenderError};
 
 use crate::host::render::{OutputStats, RenderStats, RenderTarget, Request};
 use crate::wire::{ErrorCode, WireError, decode, reply};
@@ -79,7 +79,7 @@ impl Output for Discard {
     fn discontinuity(&mut self, _lost: Option<u64>) {}
 }
 
-/// Mono 16-bit PCM into a `voice_link` queue (the renderer's or the WAV
+/// Mono 16-bit PCM into a `audio_render` queue (the renderer's or the WAV
 /// writer's)
 struct VoiceQueue {
     producer: PcmProducer,
@@ -104,7 +104,7 @@ impl VoiceQueue {
 struct EndpointOut {
     // The queue first: the renderer stops after its producer is gone
     queue: VoiceQueue,
-    renderer: voice_link::Renderer,
+    renderer: audio_render::Renderer,
 }
 
 impl Output for EndpointOut {
@@ -124,12 +124,12 @@ impl Output for EndpointOut {
     }
 }
 
-/// Stereo 16-bit PCM into a [`voice_link::StereoRenderer`] (the A2DP sink
+/// Stereo 16-bit PCM into a [`audio_render::StereoRenderer`] (the A2DP sink
 /// tool's music)
 struct StereoEndpointOut {
     // The producer first: the renderer stops after it is gone
-    producer: voice_link::StereoProducer,
-    renderer: voice_link::StereoRenderer,
+    producer: audio_render::StereoProducer,
+    renderer: audio_render::StereoRenderer,
     pcm: Vec<i16>,
 }
 
@@ -155,7 +155,7 @@ impl Output for StereoEndpointOut {
 
 struct WavOut {
     queue: VoiceQueue,
-    _sink: voice_link::WavSink,
+    _sink: audio_render::WavSink,
 }
 
 impl Output for WavOut {
@@ -170,7 +170,7 @@ impl Output for WavOut {
 
 /// A test signal played beside the device; the channel's PCM is dropped
 struct SignalOut {
-    player: voice_link::SignalPlayer,
+    player: audio_render::SignalPlayer,
 }
 
 impl Output for SignalOut {
@@ -203,7 +203,7 @@ fn output_for(target: &RenderTarget, format: Format) -> Result<Box<dyn Output>, 
         RenderTarget::Discard => Ok(Box::new(Discard)),
         RenderTarget::Endpoint { device_id, prefill_ms } if format.channels == 2 => {
             let rate = voice("an endpoint")?;
-            let renderer = voice_link::StereoRenderer::open(device_id, rate, *prefill_ms)
+            let renderer = audio_render::StereoRenderer::open(device_id, rate, *prefill_ms)
                 .map_err(|e| OpenError { message: endpoint_error(&e), full: e.to_string() })?;
             let producer = renderer.producer().ok_or_else(|| OpenError::both("the output has no queue".into()))?;
             Ok(Box::new(StereoEndpointOut { producer, renderer, pcm: Vec::new() }))
@@ -212,7 +212,7 @@ fn output_for(target: &RenderTarget, format: Format) -> Result<Box<dyn Output>, 
             if format.channels != 2 || format.sample_format != SampleFormat::I16 || format.sample_rate == 0 {
                 return Err(OpenError::both("a paced WAV file takes stereo 16-bit PCM".into()));
             }
-            let renderer = voice_link::StereoRenderer::open_paced_wav(path, format.sample_rate, *prefill_ms)
+            let renderer = audio_render::StereoRenderer::open_paced_wav(path, format.sample_rate, *prefill_ms)
                 .map_err(|e| OpenError {
                     message: format!("the WAV file was not created ({:?})", e.kind()),
                     full: format!("{}: {e}", path.display()),
@@ -222,20 +222,20 @@ fn output_for(target: &RenderTarget, format: Format) -> Result<Box<dyn Output>, 
         }
         RenderTarget::Endpoint { device_id, prefill_ms } => {
             let rate = voice("an endpoint")?;
-            let renderer = voice_link::Renderer::open(device_id, rate, *prefill_ms)
+            let renderer = audio_render::Renderer::open(device_id, rate, *prefill_ms)
                 .map_err(|e| OpenError { message: endpoint_error(&e), full: e.to_string() })?;
             let producer = renderer.producer();
             Ok(Box::new(EndpointOut { queue: VoiceQueue { producer, pcm: Vec::new() }, renderer }))
         }
         RenderTarget::Signal { device_id, signal } => {
             let signal = audio_capture::signal::Signal::parse(signal).map_err(OpenError::both)?;
-            let player = voice_link::SignalPlayer::open(device_id, signal)
+            let player = audio_render::SignalPlayer::open(device_id, signal)
                 .map_err(|e| OpenError { message: endpoint_error(&e), full: e.to_string() })?;
             Ok(Box::new(SignalOut { player }))
         }
         RenderTarget::Wav { path } => {
             let rate = voice("a WAV file")?;
-            let mut sink = voice_link::WavSink::create_channels(path, rate, format.channels).map_err(|e| OpenError {
+            let mut sink = audio_render::WavSink::create_channels(path, rate, format.channels).map_err(|e| OpenError {
                 message: format!("the WAV file was not created ({:?})", e.kind()),
                 full: format!("{}: {e}", path.display()),
             })?;

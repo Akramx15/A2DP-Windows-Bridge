@@ -266,7 +266,7 @@ mod tests {
                 r"MCP media: player C:\Program Files\Mozilla Firefox\firefox.exe is <name>",
                 "MCP media: player <path> is <name>",
             ),
-            // voice-link render.rs and wav.rs
+            // audio-render render.rs and wav.rs
             (
                 "voice link: rendering the microphone to \u{201C}Speakers (Realtek(R) Audio)\u{201D}, 48000 Hz, prefill 40 ms",
                 "voice link: rendering the microphone to <name>, 48000 Hz, prefill 40 ms",

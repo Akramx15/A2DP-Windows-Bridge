@@ -145,11 +145,13 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - `vendor-control` 也不依賴協定堆疊。它只透過 `bt-api` 使用藍牙協定堆疊，`bt-api` 由 `bt-host` 實作。
 - 協定堆疊不依賴編碼器。`bt-host` 透過 `a2dp-caps` 協商編解碼器，並從 `media-queue` 取得編碼後的封包。
 
-其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
 
 | 資料夾 | Crate | 工作內容 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；裝置與應用程式清單、測試音、各應用程式的音量（音量混音程式） |
+| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
+| `crates/audio` | `audio-render` | 輸出到 Windows 的音訊：在輸出裝置上播放耳機麥克風與 A2DP 接收工具的音樂（WASAPI）、WAV 檔案、在第二個輸出上播放測試訊號 |
+| `crates/audio` | `audio-devices` | Windows 的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式） |
 | `crates/audio` | `pcm-link` | 在兩個處理程序之間傳遞 PCM：共用記憶體中的無鎖環形緩衝區，以及喚醒事件 |
 | `crates/audio` | `test-signal` | 量測用的測試訊號（音調、掃頻、雜訊、喀噠聲）及其 WAV 檔案 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |
@@ -165,7 +167,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/processing` | `media-queue` | 將編碼後的音訊從編碼執行緒交給協定堆疊：媒體封包環狀緩衝區、LE Audio SDU 佇列、連結統計 |
 | `crates/processing` | `dsp`、`speaker-layout` | 等化器、雜訊閘與限幅器；各聲道對應的喇叭以及立體聲降混 |
 | `crates/profiles` | `le-audio` | LE Audio：不依賴 BTstack 或 Windows 的邏輯（assigned numbers、LTV、PACS / ASCS PDU、預設組合、CSIP / VCP / MCP / CCP 模型） |
-| `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將單聲道 PCM 播放到所選的輸出裝置（WASAPI）、將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器 |
+| `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器。麥克風的播放由 `audio-render` 負責 |
 | `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
 | `crates/profiles` | `hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows |
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
@@ -380,7 +382,7 @@ sequenceDiagram
 - **來源**：預設輸出裝置的系統回送、所選（虛擬）裝置的回送，或單一應用程式及其子處理程序的處理程序回送（Windows 10 組建 19041 以上）
 - **格式**：提供裝置共用模式的混音格式（通常為 float32）。管線會將這個格式轉換為編碼器所需的格式。
 - **應用程式模式**：等待應用程式啟動，並在應用程式重新啟動後繼續擷取
-- **應用程式音量**（`mixer`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
+- **應用程式音量**（`audio-devices`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
   - 工作階段的音量會套用到回送擷取。
   - 即使核心在系統回送串流期間將該輸出靜音（`bluecaster-core::mute_output`），這一點仍然成立。
 

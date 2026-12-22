@@ -144,11 +144,13 @@ Audio passes through the layers in this order: audio → codecs → processing �
 - `vendor-control` does not depend on the stack either. It reaches the Bluetooth stack only through `bt-api`, which `bt-host` implements.
 - The stack does not depend on the encoders. `bt-host` negotiates codecs with `a2dp-caps` and takes encoded packets from `media-queue`.
 
-Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`.
+Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`, and `audio-render` uses `dsp` from `processing`.
 
 | Folder | Crate | Does |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); device and app lists, test tone, per-app volume (Volume Mixer) |
+| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); app list, test tone, reopening a source that stopped (`supervise`) |
+| `crates/audio` | `audio-render` | Playback in Windows: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI), WAV files, test signals on a second output |
+| `crates/audio` | `audio-devices` | Windows' audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer) |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
@@ -164,7 +166,7 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/processing` | `media-queue` | Carries encoded audio from the encode threads to the stack: the media packet ring, the LE Audio SDU queues, the link statistics |
 | `crates/processing` | `dsp`, `speaker-layout` | EQ, noise gate and limiter; the speaker of each channel and the stereo downmix |
 | `crates/profiles` | `le-audio` | LE Audio: the logic without BTstack or Windows (assigned numbers, LTV, PACS / ASCS PDUs, presets, the CSIP / VCP / MCP / CCP models) |
-| `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): mono PCM rendered to the chosen output device (WASAPI), the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads |
+| `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads. `audio-render` plays the microphone on the chosen output device |
 | `crates/profiles` | `lan-audio` | PC audio link: PCM from one PC to another over the local network, paired and encrypted |
 | `crates/profiles` | `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows |
 | `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
@@ -379,7 +381,7 @@ Captures audio in real time using the Windows Audio Session API.
 - **Sources**: system loopback of the default output device, loopback of a chosen (virtual) device, or process loopback of one application and its child processes (Windows 10 build 19041 or later)
 - **Format**: delivers the device's shared-mode mix format (usually float32). The pipeline converts it for the encoder.
 - **Application mode**: waits for the application to start, and resumes capturing it after a restart
-- **App volume** (`mixer`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
+- **App volume** (`audio-devices`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
   - A session's volume applies to loopback capture.
   - This holds even while the core mutes that output during a System Loopback stream (`bluecaster-core::mute_output`).
 

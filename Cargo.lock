@@ -544,13 +544,37 @@ dependencies = [
 name = "audio-capture"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "audio-devices",
  "pcm-link",
  "serde",
  "serde_json",
  "test-signal",
- "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+ "wasapi",
+ "win-sys",
+]
+
+[[package]]
+name = "audio-devices"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+ "wasapi",
+ "win-sys",
+]
+
+[[package]]
+name = "audio-render"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "dsp",
+ "rtrb",
+ "test-signal",
+ "thiserror 2.0.21",
+ "tracing",
  "wasapi",
  "win-sys",
 ]
@@ -7965,6 +7989,7 @@ name = "session-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-capture",
+ "audio-render",
  "ipc",
  "le-audio",
  "pcm-link",
@@ -7975,7 +8000,6 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
- "voice-link",
  "win-sys",
  "windows 0.62.2",
 ]
@@ -9465,14 +9489,12 @@ name = "voice-link"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-capture",
- "dsp",
+ "audio-render",
  "lc3-sys",
  "rtrb",
  "sbc-voice-sys",
  "thiserror 2.0.21",
  "tracing",
- "wasapi",
- "win-sys",
 ]
 
 [[package]]

@@ -9,11 +9,14 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use audio_capture::signal::Signal;
+use test_signal::Signal;
 use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 use win_sys::audio_policy::ComApartment;
 
 use crate::render::RenderError;
+
+/// The log target this module had in voice-link, which log filters match on
+const LOG_TARGET: &str = "voice_link::signal_out";
 
 /// The shared-mode buffer: 100 ms
 const BUFFER_HNS: i64 = 1_000_000;
@@ -162,8 +165,10 @@ fn thread_main(
         Err(e) => {
             // (Not the device ID that DeviceNotFound holds)
             match &e {
-                RenderError::DeviceNotFound(_) => tracing::warn!("measurements: second output: device not found"),
-                e => tracing::warn!("measurements: second output: {e}"),
+                RenderError::DeviceNotFound(_) => {
+                    tracing::warn!(target: LOG_TARGET, "measurements: second output: device not found")
+                }
+                e => tracing::warn!(target: LOG_TARGET, "measurements: second output: {e}"),
             }
             let _ = ready.send(Err(e));
             return;
@@ -192,7 +197,7 @@ fn thread_main(
         return;
     }
     let _mmcss = win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::Audio).ok();
-    tracing::info!("measurements: second output \u{201C}{name}\u{201D} plays {signal} at {rate} Hz, {channels} ch");
+    tracing::info!(target: LOG_TARGET, "measurements: second output \u{201C}{name}\u{201D} plays {signal} at {rate} Hz, {channels} ch");
     let result = loop {
         if shared.stop.load(Ordering::Acquire) {
             break Ok(());
@@ -212,9 +217,9 @@ fn thread_main(
     };
     let _ = client.stop_stream();
     match result {
-        Ok(()) => tracing::info!("measurements: second output stopped"),
+        Ok(()) => tracing::info!(target: LOG_TARGET, "measurements: second output stopped"),
         Err(e) => {
-            tracing::info!("measurements: second output ended: {e}");
+            tracing::info!(target: LOG_TARGET, "measurements: second output ended: {e}");
             let _ = shared.end_error.set(e.to_string());
             shared.ended.store(true, Ordering::Release);
         }

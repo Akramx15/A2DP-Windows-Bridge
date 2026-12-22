@@ -3,7 +3,7 @@
 //! uplink (Diagnostics > Microphone).
 //!
 //! [`PcmProducer::set_tap`](crate::PcmProducer::set_tap) feeds it every
-//! decoded microphone sample; [`UplinkConsumer::set_tap`](crate::UplinkConsumer::set_tap)
+//! decoded microphone sample; `voice_link::UplinkConsumer::set_tap`
 //! lets a playback replace what goes to the headphones. Both run on the
 //! BTstack (or a decode) thread: the level is an atomic, the recording only
 //! tried (a feed that finds it locked skips one packet of the recording,

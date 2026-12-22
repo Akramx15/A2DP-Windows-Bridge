@@ -145,11 +145,13 @@ O áudio passa pelas camadas nesta ordem: audio → codecs → processing → pr
 - O `vendor-control` também não depende da pilha. Ele usa a pilha Bluetooth só pelo `bt-api`, que o `bt-host` implementa.
 - A pilha não depende dos codificadores. O `bt-host` negocia os codecs com o `a2dp-caps` e recebe os pacotes codificados do `media-queue`.
 
-Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`.
+Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`, e o `audio-render` usa o `dsp`, de `processing`.
 
 | Pasta | Crate | O que faz |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback do sistema, dispositivo virtual, um aplicativo (loopback de processo); listas de dispositivos e de aplicativos, tom de teste, volume por aplicativo (Mixer de volume) |
+| `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback do sistema, dispositivo virtual, um aplicativo (loopback de processo); lista de aplicativos, tom de teste, reabertura de uma fonte que parou (`supervise`) |
+| `crates/audio` | `audio-render` | Reprodução no Windows: o microfone do headset e a música da ferramenta de receptor A2DP em um dispositivo de saída (WASAPI), arquivos WAV, sinais de teste em uma segunda saída |
+| `crates/audio` | `audio-devices` | Os dispositivos de áudio do Windows: listas de dispositivos, dispositivo padrão, volume de saída, volume por aplicativo (Mixer de volume) |
 | `crates/audio` | `pcm-link` | PCM entre dois processos: um buffer circular sem bloqueios em memória compartilhada e um evento de ativação |
 | `crates/audio` | `test-signal` | Sinais de teste para medições (tom, varredura, ruído, cliques) e os arquivos WAV deles |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilam os codificadores em C e os expõem; um crate por biblioteca, para que cada licença fique separada |
@@ -165,7 +167,7 @@ Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `me
 | `crates/processing` | `media-queue` | Leva o áudio codificado das threads de codificação até a pilha: o buffer circular de pacotes de mídia, as filas de SDU do LE Audio, as estatísticas do link |
 | `crates/processing` | `dsp`, `speaker-layout` | Equalizador, noise gate e limitador; o alto-falante de cada canal e a mixagem para estéreo |
 | `crates/profiles` | `le-audio` | LE Audio: a lógica sem BTstack nem Windows (números atribuídos, LTV, PDUs de PACS / ASCS, predefinições, os modelos CSIP / VCP / MCP / CCP) |
-| `crates/profiles` | `voice-link` | O áudio do microfone do headset (modo de desenvolvedor): PCM mono reproduzido no dispositivo de saída escolhido (WASAPI), a captura convertida em mono (downmix) para o envio e os codecs de voz CVSD / mSBC / LC3-SWB em payloads SCO |
+| `crates/profiles` | `voice-link` | O áudio do microfone do headset (modo de desenvolvedor): a captura convertida em mono (downmix) para o envio e os codecs de voz CVSD / mSBC / LC3-SWB em payloads SCO. O `audio-render` reproduz o microfone no dispositivo de saída escolhido |
 | `crates/profiles` | `lan-audio` | Link de áudio entre PCs: PCM de um PC para outro pela rede local, pareado e criptografado |
 | `crates/profiles` | `hid-input`, `input-helper` | Teclados e mouses: os relatórios HID são decodificados em eventos de tecla e de mouse. Um processo auxiliar na sessão do usuário os repassa ao Windows |
 | `crates/profiles` | `vendor-control` | Os protocolos de controle próprios dos fabricantes de fones (cancelamento de ruído, equalizador, multiponto, bateria, configurações de codec) por RFCOMM, L2CAP clássico e GATT |
@@ -380,7 +382,7 @@ Captura o áudio em tempo real por meio da Windows Audio Session API.
 - **Fontes**: loopback do sistema do dispositivo de saída padrão, loopback de um dispositivo (virtual) escolhido ou loopback de processo de um aplicativo e dos processos filhos dele (Windows 10 build 19041 ou posterior)
 - **Formato**: entrega o formato de mixagem do modo compartilhado do dispositivo (geralmente float32). O pipeline o converte para o codificador.
 - **Modo Aplicativo**: aguarda o aplicativo iniciar e volta a capturá-lo depois de uma reinicialização
-- **Volume do aplicativo** (`mixer`): define o volume e o silenciamento de um aplicativo na saída padrão, como faz o Mixer de volume do Windows.
+- **Volume do aplicativo** (`audio-devices`): define o volume e o silenciamento de um aplicativo na saída padrão, como faz o Mixer de volume do Windows.
   - O volume de uma sessão se aplica à captura por loopback.
   - Isso continua valendo mesmo enquanto o núcleo silencia essa saída durante uma transmissão com loopback do sistema (`bluecaster-core::mute_output`).
 

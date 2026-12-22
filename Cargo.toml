@@ -32,6 +32,8 @@ members = [
     "crates/codecs/codec",
     "crates/codecs/le-game-codec",
     "crates/audio/audio-capture",
+    "crates/audio/audio-render",
+    "crates/audio/audio-devices",
     "crates/profiles/le-audio",
     "crates/stack/bt-host",
     "crates/codecs/a2dp-sink",
@@ -105,6 +107,8 @@ bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
 audio-capture = { path = "crates/audio/audio-capture" }
+audio-render = { path = "crates/audio/audio-render" }
+audio-devices = { path = "crates/audio/audio-devices" }
 ipc = { path = "crates/platform/ipc" }
 vendor-control = { path = "crates/profiles/vendor-control" }
 le-audio = { path = "crates/profiles/le-audio" }

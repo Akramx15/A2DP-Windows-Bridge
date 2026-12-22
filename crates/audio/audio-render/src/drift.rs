@@ -106,7 +106,7 @@ impl Drift {
 
 /// What one [`Primed::pull`] did
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Pulled {
+pub struct Pulled {
     /// Samples taken from the queue into the output
     pub got: usize,
     /// Zero samples in the output (priming or underrun)
@@ -124,7 +124,7 @@ pub(crate) struct Pulled {
 /// samples, with [`Drift`] keeping the level near the prefill. A sample is
 /// one `T`: a mono i16, or a stereo frame (the A2DP sink tool).
 #[derive(Debug)]
-pub(crate) struct Primed<T = i16> {
+pub struct Primed<T = i16> {
     prefill: usize,
     primed: bool,
     drift: Drift,
