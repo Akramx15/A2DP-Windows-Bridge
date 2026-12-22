@@ -6629,7 +6629,6 @@ dependencies = [
  "rtrb",
  "speaker-layout",
  "tracing",
- "win-sys",
 ]
 
 [[package]]

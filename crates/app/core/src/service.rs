@@ -2780,6 +2780,7 @@ fn apply_dev_overrides(settings: &Settings) {
 
 impl Service {
     pub fn new(opts: ServiceOptions, events: Sender<ServiceEvent>) -> Service {
+        crate::os_hooks::install();
         // A folder v1 used is backed up and brought to v2's schema first
         tracing::debug!(
             "service: config dir {}, hci tcp {:?}, usb {:?}, afh override {:?}",
