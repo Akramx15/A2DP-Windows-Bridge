@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::Instant;
 
-use bt_api::{RfcommError, RfcommEvent, RfcommOpened, RfcommSink, VendorHost};
+use bt_api::{RefusalReason, RfcommError, RfcommEvent, RfcommOpened, RfcommSink, VendorHost};
 
 /// Log target: this module's path in the core, where it was before (the
 /// core's verbose logging covers bluecaster_core targets)
@@ -132,18 +132,12 @@ pub(super) fn open_place(
     Some(opened.map(|o: RfcommOpened| o.id))
 }
 
-/// BTstack's status when a channel of ours to that server channel exists
-/// already (another app's, over the IPC passthrough)
-const ALREADY_OPEN: u8 = 0x71;
-/// BTstack's status when the device refused the channel (it answered DM):
-/// its service takes one client, and another holds it
-const DEVICE_REFUSED: u8 = 0x0D;
-
-/// Whether an open failed because someone else holds the channel. Every
+/// Whether an open failed because someone else holds the channel: another
+/// app over the IPC passthrough, or another client of the device's service. Every
 /// other refusal (an SDP query that failed or was busy, a link that could
 /// not carry RFCOMM) says nothing about the place.
 pub(super) fn held(e: RfcommError) -> bool {
-    matches!(e, RfcommError::Refused(ALREADY_OPEN | DEVICE_REFUSED))
+    matches!(e, RfcommError::Refused(r) if matches!(r.why, RefusalReason::AlreadyOpen | RefusalReason::Declined))
 }
 
 /// What came of trying places in turn ([`try_places`])
@@ -233,11 +227,15 @@ mod tests {
         (t, asked)
     }
 
+    fn refused(why: RefusalReason) -> RfcommError {
+        RfcommError::Refused(bt_api::Refusal { why, status: 1 })
+    }
+
     #[test]
     fn an_sdp_failure_busy_or_no_answer_goes_on_to_the_next_place() {
         use RfcommError::*;
-        // A failed SDP query (BTstack's SDP_QUERY_INCOMPLETE), busy, no answer
-        for e in [Refused(0x81), Refused(0x84), Busy, NoAnswer] {
+        // A failed SDP query (any other refusal), busy, no answer
+        for e in [refused(RefusalReason::Other), Busy, NoAnswer] {
             let (t, asked) = tried([Err(e), Err(ServiceNotFound), Ok(7)], &[], true);
             assert_eq!(t, Tried { opened: Some((2, 7)), missing: vec![1], error: Some(e) }, "{e:?}");
             assert_eq!(asked, [1, 2, 3]);
@@ -248,7 +246,7 @@ mod tests {
     fn a_place_someone_holds_ends_the_search() {
         use RfcommError::*;
         // Another channel of ours to it, or the device refused it
-        for e in [Refused(ALREADY_OPEN), Refused(DEVICE_REFUSED)] {
+        for e in [refused(RefusalReason::AlreadyOpen), refused(RefusalReason::Declined)] {
             assert!(held(e));
             let (t, asked) = tried([Err(ServiceNotFound), Err(e), Ok(7)], &[], true);
             assert_eq!(t, Tried { opened: None, missing: vec![0], error: Some(e) });
@@ -257,7 +255,7 @@ mod tests {
             let (t, _) = tried([Err(ServiceNotFound), Err(e), Ok(7)], &[], false);
             assert_eq!(t.opened, Some((2, 7)));
         }
-        assert!(!held(Refused(0x84)) && !held(NoAnswer));
+        assert!(!held(refused(RefusalReason::Other)) && !held(NoAnswer));
         // No link: no place can open
         let (t, asked) = tried([Err(NotConnected), Ok(7), Ok(8)], &[], false);
         assert_eq!((t.opened, asked.len()), (None, 1));

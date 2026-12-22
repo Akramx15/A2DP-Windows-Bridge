@@ -95,7 +95,8 @@ pub use link::Links;
 pub use outputs::{MAX_OUTPUTS, OutputLink, OutputStream, Outputs};
 pub use pairing::{CtkdOutcome, ImportedLeBond, LeBondAdded, Pairing, PairingBackup};
 pub use rfcomm::{
-    RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink, parse_uuid, uuid_str,
+    Refusal, RefusalReason, RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink,
+    parse_uuid, uuid_str,
 };
 pub use sdp::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord, ServicesError, device_id};
 pub use sink::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState, SinkTool};

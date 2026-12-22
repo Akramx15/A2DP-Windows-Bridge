@@ -356,9 +356,9 @@ fn open_error(e: RfcommError) -> ErrorInfo {
         RfcommError::NotConnected => err("rfcomm.not_connected", "ipc.error.rfcomm_not_connected"),
         RfcommError::ServiceNotFound => err("rfcomm.service_not_found", "ipc.error.rfcomm_service_not_found"),
         RfcommError::Busy => err("rfcomm.busy", "ipc.error.rfcomm_busy"),
-        RfcommError::Refused(status) => ErrorInfo {
+        RfcommError::Refused(r) => ErrorInfo {
             code: "rfcomm.open_failed".into(),
-            message: Msg { key: "ipc.error.rfcomm_open_failed".into(), args: vec![format!("0x{status:02X}")] },
+            message: Msg { key: "ipc.error.rfcomm_open_failed".into(), args: vec![format!("0x{:02X}", r.status)] },
         },
         RfcommError::NoAnswer | RfcommError::NoChannel => ErrorInfo {
             code: "rfcomm.open_failed".into(),

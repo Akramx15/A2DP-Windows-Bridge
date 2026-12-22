@@ -19,8 +19,24 @@ use btstack_sys::consts::*;
 use btstack_sys::{AclState, Stack};
 
 pub use bt_api::rfcomm::{MAX_SEND_BYTES, OPEN_DEADLINE, is_voice_service};
+use bt_api::rfcomm::{Refusal, RefusalReason};
 
 use crate::events::{addr_str, event_type, le16, u8_at};
+
+/// BTstack's status when a channel of ours to that server channel exists
+/// already (bluetooth.h's RFCOMM_CHANNEL_ALREADY_REGISTERED)
+const CHANNEL_ALREADY_REGISTERED: u8 = 0x71;
+
+/// The refusal a BTstack status is: limited resources is what it makes of
+/// the device's DM answer
+fn refused(status: u8) -> RfcommError {
+    let why = match status {
+        CHANNEL_ALREADY_REGISTERED => RefusalReason::AlreadyOpen,
+        ERROR_CODE_CONNECTION_REJECTED_DUE_TO_LIMITED_RESOURCES => RefusalReason::Declined,
+        _ => RefusalReason::Other,
+    };
+    RfcommError::Refused(Refusal { why, status })
+}
 
 /// Channels open or opening at a time (all clients together)
 const MAX_CHANNELS: usize = 8;
@@ -144,7 +160,7 @@ impl Rfcomm {
                     break;
                 }
                 Err(status) => {
-                    self.end_first(stack, Err(RfcommError::Refused(status)));
+                    self.end_first(stack, Err(refused(status)));
                 }
             }
         }
@@ -224,10 +240,10 @@ impl Rfcomm {
                     (ERROR_CODE_SUCCESS, Some(server_channel)) => stack
                         .rfcomm_create_channel(&open.addr, server_channel)
                         .map(|cid| open.stage = Stage::Connecting(cid))
-                        .map_err(RfcommError::Refused),
+                        .map_err(refused),
                     (ERROR_CODE_SUCCESS, None) => Err(RfcommError::ServiceNotFound),
                     _ if !matches!(stack.acl_state(&open.addr), AclState::Open(_)) => Err(RfcommError::NotConnected),
-                    _ => Err(RfcommError::Refused(status)),
+                    _ => Err(refused(status)),
                 };
                 if let Err(e) = result {
                     self.end_first(stack, Err(e));
@@ -304,7 +320,7 @@ impl Rfcomm {
             Ok((RfcommOpened { id, mtu }, cid))
         } else {
             tracing::info!("RFCOMM: #{id} refused by the device (0x{status:02X})");
-            Err(RfcommError::Refused(status))
+            Err(refused(status))
         };
         if let Some(open) = self.end_first(stack, r) {
             tracing::info!("RFCOMM: #{id} open (cid 0x{cid:04X}, frames up to {mtu} bytes)");
@@ -411,5 +427,22 @@ impl Channel {
         if !self.queue.is_empty() {
             self.can_send_asked = stack.rfcomm_request_can_send_now(self.cid) == ERROR_CODE_SUCCESS;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_status_says_whether_someone_else_holds_the_channel() {
+        let why = |status| match refused(status) {
+            RfcommError::Refused(r) if r.status == status => r.why,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(why(0x71), RefusalReason::AlreadyOpen);
+        assert_eq!(why(0x0D), RefusalReason::Declined);
+        // SDP queries that failed (BTstack's SDP_QUERY_INCOMPLETE)
+        assert_eq!((why(0x81), why(0x84)), (RefusalReason::Other, RefusalReason::Other));
     }
 }

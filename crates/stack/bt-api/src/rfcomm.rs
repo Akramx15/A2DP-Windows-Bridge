@@ -27,9 +27,8 @@ pub enum RfcommError {
     NotConnected,
     /// The device's SDP lists no RFCOMM channel for the UUID
     ServiceNotFound,
-    /// The stack or the device refused (the stack's status: BTstack's
-    /// today)
-    Refused(u8),
+    /// The stack or the device refused
+    Refused(Refusal),
     /// No open channel with this id (closed, or the stack restarted)
     NoChannel,
     /// Too many channels, the channel's send queue is full, or an open
@@ -38,6 +37,34 @@ pub enum RfcommError {
     /// No answer in time: an open ran out of time (its channel is closed if
     /// it opens later); a send or close may still be taken
     NoAnswer,
+}
+
+/// Why an open was refused
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Refusal {
+    pub why: RefusalReason,
+    /// The stack's own status, for the log and for error texts only: what
+    /// it means depends on the stack
+    pub status: u8,
+}
+
+impl std::fmt::Debug for Refusal {
+    /// The status alone: the log shows `Refused(13)`
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.status)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusalReason {
+    /// A channel of ours to the service exists already (another client's)
+    AlreadyOpen,
+    /// The device declined the channel: a service that takes one client
+    /// has another
+    Declined,
+    /// Anything else (an SDP query that failed, a link that could not carry
+    /// RFCOMM): it says nothing about the service
+    Other,
 }
 
 /// Why a channel closed (not for a close of its own client)
@@ -136,6 +163,12 @@ pub fn is_voice_service(uuid: &[u8; 16]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refusal_shows_its_status_alone() {
+        let e = RfcommError::Refused(Refusal { why: RefusalReason::Declined, status: 13 });
+        assert_eq!(format!("{e:?}"), "Refused(13)");
+    }
 
     #[test]
     fn voice_services() {
