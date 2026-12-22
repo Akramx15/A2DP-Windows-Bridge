@@ -181,12 +181,20 @@ impl AacCapabilities {
         })
     }
 
-    /// AAC-LC (MPEG-2 or MPEG-4) at 44.1 or 48 kHz, mono or stereo: what
-    /// the encoder makes
-    pub fn usable(&self) -> bool {
-        self.object_types & (AAC_OBJ_MPEG2_LC | AAC_OBJ_MPEG4_LC) != 0
-            && self.sampling_frequency & (AAC_FREQ_44100 | AAC_FREQ_48000) != 0
-            && self.channels & (AAC_CH_1 | AAC_CH_2) != 0
+    /// The capabilities as AAC codec information (6 bytes, DRC off): what
+    /// [`Self::from_info`] reads back. Only the bits each field has are
+    /// kept (7 of the object types, 12 of the frequencies, 4 of the
+    /// channels, 23 of the bit rate).
+    pub fn info(&self) -> Vec<u8> {
+        let rate = self.bit_rate & 0x7F_FFFF;
+        vec![
+            self.object_types << 1,
+            (self.sampling_frequency >> 4) as u8,
+            (((self.sampling_frequency & 0x0F) as u8) << 4) | (self.channels & 0x0F),
+            (u8::from(self.vbr) << 7) | (rate >> 16) as u8,
+            (rate >> 8) as u8,
+            rate as u8,
+        ]
     }
 
     /// Object types offered, by name

@@ -21,16 +21,16 @@ const LOG_TARGET: &str = "a2dp_caps::caps";
 #[cfg(test)]
 const SBC_MAX_BITPOOL: u8 = 53;
 
-/// The largest AAC bit rate configured (the High quality's)
-const AAC_MAX_BITRATE: u32 = 256_000;
+pub use codec_aac::a2dp::{AAC_MAX_BITRATE, usable as aac_usable};
 
 /// The codecs whose family reads their own codec information: the others
 /// are read here until they move
-const OWN_READING: [CodecKind; 10] = [
+const OWN_READING: [CodecKind; 11] = [
     CodecKind::Ldac,
     CodecKind::AptxHd,
     CodecKind::AptxLl,
     CodecKind::Aptx,
+    CodecKind::Aac,
     CodecKind::LhdcV5,
     CodecKind::Opus,
     CodecKind::Opus05,
@@ -66,14 +66,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
         config: vec![0x11, 0x15, 2, 53],
     });
     if CodecKind::Aac.available() {
-        // MPEG-2 and MPEG-4 AAC-LC, 44.1+48k (byte 1 0x01, byte 2 0x80),
-        // 1 or 2 channels, 256 kbps; configured 44.1k stereo
-        eps.push(LocalEndpoint {
-            kind: CodecKind::Aac,
-            codec_type: CODEC_TYPE_AAC,
-            caps: vec![0xC0, 0x01, 0x8C, 0x03, 0xE8, 0x00],
-            config: vec![0x80, 0x01, 0x04, 0x03, 0xE8, 0x00],
-        });
+        eps.extend(negotiation(CodecKind::Aac).local_endpoint());
     }
     if CodecKind::LhdcV5.available() {
         eps.extend(negotiation(CodecKind::LhdcV5).local_endpoint());
@@ -106,14 +99,7 @@ pub fn sink_endpoints() -> Vec<LocalEndpoint> {
         config: Vec::new(),
     }];
     if CodecKind::Aac.available() {
-        // MPEG-2 and MPEG-4 AAC-LC; 8 to 48 kHz (byte 1 0xFF, byte 2 0x80),
-        // mono or stereo (0x0C), VBR, 320 kbps
-        eps.push(LocalEndpoint {
-            kind: CodecKind::Aac,
-            codec_type: CODEC_TYPE_AAC,
-            caps: vec![0xC0, 0xFF, 0x8C, 0x84, 0xE2, 0x00],
-            config: Vec::new(),
-        });
+        eps.extend(negotiation(CodecKind::Aac).sink_endpoint());
     }
     if CodecKind::Aptx.available() {
         for kind in [CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl] {
@@ -141,9 +127,6 @@ pub struct RemoteCaps {
     pub sbc: Option<RemoteSep>,
     /// The SBC SEP's capabilities, when reported (SBC XQ needs them)
     pub sbc_caps: Option<SbcCapabilities>,
-    pub aac: Option<RemoteSep>,
-    /// The AAC SEP's capabilities, when reported
-    pub aac_caps: Option<AacCapabilities>,
     /// SEP discovery: audio sink SEPs, and how many of them were in use (a
     /// codec streaming to another device is missing from the above)
     pub audio_sinks: u8,
@@ -173,6 +156,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
@@ -181,7 +165,6 @@ impl RemoteCaps {
             | CodecKind::Ssc) => self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid }),
             CodecKind::Sbc => self.sbc,
             CodecKind::SbcXq => self.sbc.filter(|_| self.sbc_caps.is_some_and(|c| c.allows_xq())),
-            CodecKind::Aac => self.aac.filter(|_| self.aac_caps.is_none_or(|c| c.usable())),
         }
     }
 
@@ -199,10 +182,7 @@ impl RemoteCaps {
                 None
             }
             CODEC_TYPE_AAC => {
-                match AacCapabilities::from_info(info) {
-                    Some(caps) => self.add_aac_caps(seid, caps),
-                    None => self.add_aac(seid),
-                }
+                self.take(CodecKind::Aac, seid, info);
                 None
             }
             _ => Some(self.add_vendor(seid, info)),
@@ -302,49 +282,35 @@ impl RemoteCaps {
 
     /// An AAC SEP whose capabilities are not known
     pub fn add_aac(&mut self, seid: u8) {
-        self.aac = Some(RemoteSep { seid });
-        self.aac_caps = None;
+        self.take(CodecKind::Aac, seid, &[]);
     }
 
     /// An AAC SEP with its capabilities. With several, the first usable one
     /// wins, else the last.
     pub fn add_aac_caps(&mut self, seid: u8, caps: AacCapabilities) {
-        if self.aac_caps.is_some_and(|c| c.usable()) {
-            tracing::debug!(target: LOG_TARGET, "caps: AAC SEID {seid} skipped, keeping usable {:?}", self.aac);
-            return;
-        }
-        tracing::debug!(target: LOG_TARGET, "caps: AAC from SEID {seid}: {caps:?}, usable {}", caps.usable());
-        self.aac = Some(RemoteSep { seid });
-        self.aac_caps = Some(caps);
+        self.take(CodecKind::Aac, seid, &caps.info());
+    }
+
+    /// The AAC SEP's capabilities, when reported
+    pub fn aac_caps(&self) -> Option<AacCapabilities> {
+        self.offer(CodecKind::Aac).and_then(codec_aac::a2dp::caps)
     }
 
     /// The largest AAC bit rate of the configuration: the sink's when it
     /// gives one below [`AAC_MAX_BITRATE`] (as PipeWire's select_config)
     pub fn aac_max_bitrate(&self) -> u32 {
-        match self.aac_caps.map_or(0, |c| c.bit_rate) {
-            0 => AAC_MAX_BITRATE,
-            b => b.min(AAC_MAX_BITRATE),
-        }
+        codec_aac::a2dp::max_bitrate(self.offer_or_none(CodecKind::Aac))
     }
 
     /// The sink lists variable bit rate AAC
     pub fn aac_vbr(&self) -> bool {
-        self.aac_caps.is_some_and(|c| c.vbr)
+        codec_aac::a2dp::vbr(self.offer_or_none(CodecKind::Aac))
     }
 
     /// Capture rate for AAC: 44.1 or 48 kHz as the sink lists them,
     /// preferring 44.1k for `wanted` 44.1k, else 48k
     pub fn pick_aac_sample_rate(&self, wanted: u32) -> u32 {
-        let freqs = self.aac_caps.map_or(AAC_FREQ_44100 | AAC_FREQ_48000, |c| c.sampling_frequency);
-        let has441 = freqs & AAC_FREQ_44100 != 0;
-        let has48 = freqs & AAC_FREQ_48000 != 0;
-        let rate = if (wanted == 44100 && has441) || !has48 { 44100 } else { 48000 };
-        tracing::debug!(
-            target: LOG_TARGET,
-            "caps: AAC rate {wanted} -> {rate} (frequencies 0x{freqs:x}, caps known {})",
-            self.aac_caps.is_some()
-        );
-        rate
+        negotiation(CodecKind::Aac).pick_rate(self, wanted, crate::Quality::High)
     }
 
     /// A vendor codec capability (media codec information) of SEP `seid`
@@ -472,6 +438,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
@@ -479,7 +446,6 @@ impl RemoteCaps {
             | CodecKind::AptxAdaptive
             | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).rates,
             CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
-            CodecKind::Aac => self.aac_caps.map(|c| c.sample_rates()).unwrap_or_default(),
         }
     }
 
@@ -509,13 +475,13 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
             | CodecKind::FastStream
             | CodecKind::AptxAdaptive
             | CodecKind::Ssc) => negotiation(k).listed(self.offer_or_none(k)).max_bitrate,
-            CodecKind::Aac => self.aac_caps.map_or(0, |c| c.bit_rate),
             _ => 0,
         }
     }
@@ -615,6 +581,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
@@ -636,13 +603,6 @@ impl RemoteCaps {
                     c.max_bitpool = u8::MAX;
                 }
                 caps.sbc_unlisted = true;
-            }
-            CodecKind::Aac => {
-                if let Some(c) = caps.aac_caps.as_mut() {
-                    c.sampling_frequency |= AAC_FREQ_44100 | AAC_FREQ_48000;
-                    c.bit_rate = 0;
-                    c.vbr = true;
-                }
             }
         }
         caps
@@ -679,11 +639,11 @@ impl RemoteCaps {
                     max_bitpool: listed.max_bitpool.max(sbc::xq_max_bitpool(48000)),
                 });
             }
-            CodecKind::Aac => caps.add_aac(seid),
             k @ (CodecKind::Ldac
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
@@ -691,7 +651,11 @@ impl RemoteCaps {
             | CodecKind::AptxAdaptive
             | CodecKind::Ssc) => {
                 let info = negotiation(k).forced(self.offer(k))?;
-                caps.add_vendor(seid, &info);
+                if k.codec_type() == CODEC_TYPE_VENDOR {
+                    caps.add_vendor(seid, &info);
+                } else {
+                    caps.take(k.shares_endpoint_of(), seid, &info);
+                }
             }
         }
         caps.has(kind).then_some(caps)
@@ -711,7 +675,7 @@ impl RemoteCaps {
     fn any_sep(&self) -> Option<RemoteSep> {
         [
             self.sbc,
-            self.aac,
+            self.held(CodecKind::Aac),
             self.held(CodecKind::Ldac),
             self.held(CodecKind::Aptx),
             self.held(CodecKind::AptxHd),
@@ -826,6 +790,7 @@ impl RemoteCaps {
             | CodecKind::AptxHd
             | CodecKind::AptxLl
             | CodecKind::Aptx
+            | CodecKind::Aac
             | CodecKind::LhdcV5
             | CodecKind::Opus
             | CodecKind::Opus05
@@ -864,30 +829,6 @@ impl RemoteCaps {
                     max_bitpool,
                 }
             }
-            CodecKind::Aac => {
-                let caps = self.aac_caps;
-                let freq = match sample_rate {
-                    44100 => AAC_FREQ_44100,
-                    48000 => AAC_FREQ_48000,
-                    _ => 0,
-                };
-                if freq == 0 || caps.is_some_and(|c| c.sampling_frequency & freq == 0) {
-                    return Err(ConfigError::SampleRate(kind, sample_rate));
-                }
-                // MPEG-2 AAC-LC (mandatory for sinks) unless the sink lists
-                // MPEG-4 AAC-LC only; the bit stream is the same
-                let object_type = match caps {
-                    Some(c) if c.object_types & AAC_OBJ_MPEG2_LC == 0 => AacObjectType::Mpeg4Lc,
-                    _ => AacObjectType::Mpeg2Lc,
-                };
-                ConfigRequest::Aac {
-                    object_type,
-                    sampling_frequency: sample_rate,
-                    channels: channels as u8,
-                    bit_rate: if crate::dev::overrides().aac_config_bitrate0 { 0 } else { self.aac_max_bitrate() },
-                    vbr: asks.vbr && self.aac_vbr(),
-                }
-            }
         };
         match &request {
             ConfigRequest::Vendor(info) => {
@@ -905,18 +846,6 @@ impl RemoteCaps {
 impl crate::Remote for RemoteCaps {
     fn offer(&self, kind: CodecKind) -> &Offer {
         self.offer_or_none(kind)
-    }
-
-    fn pick_aac_sample_rate(&self, wanted: u32) -> u32 {
-        RemoteCaps::pick_aac_sample_rate(self, wanted)
-    }
-
-    fn aac_vbr(&self) -> bool {
-        RemoteCaps::aac_vbr(self)
-    }
-
-    fn aac_max_bitrate(&self) -> u32 {
-        RemoteCaps::aac_max_bitrate(self)
     }
 
     fn sbc_params(&self, kind: CodecKind, wanted: sbc::SbcParams) -> (sbc::SbcParams, Vec<String>) {
@@ -1067,7 +996,7 @@ mod tests {
         assert_eq!(lhdc.listed_max_bitrate(CodecKind::LhdcV5), 0);
         assert!(lhdc.configuration_with(CodecKind::LhdcV5, 96000, 2, 24, Asks::default(), Default::default()).is_ok());
         // The other codecs as listed
-        assert_eq!(lhdc.aac_caps, caps.aac_caps);
+        assert_eq!(lhdc.aac_caps(), caps.aac_caps());
         assert_eq!(lhdc.sbc_caps, caps.sbc_caps);
         let aac = caps.unlisted(CodecKind::Aac);
         assert_eq!(aac.listed_sample_rates(CodecKind::Aac), vec![44100, 48000]);
@@ -1430,6 +1359,25 @@ mod tests {
         assert_eq!(a.object_type_names(), vec!["MPEG-2 AAC-LC", "MPEG-4 HE-AAC"]);
         assert_eq!(a.sample_rates(), vec![44100, 48000, 96000]);
         assert_eq!(a.channel_counts(), vec![1, 2]);
+    }
+
+    /// SBC's and AAC's capabilities as codec information read back as they
+    /// were
+    #[test]
+    fn capabilities_round_trip_through_their_codec_information() {
+        let aac = AacCapabilities {
+            object_types: 0x60,
+            sampling_frequency: 0xFFF,
+            channels: 0x0C,
+            bit_rate: 0x7F_FFFF,
+            vbr: true,
+        };
+        for c in [aac, AacCapabilities { vbr: false, bit_rate: 320_000, channels: 0x08, ..aac }] {
+            assert_eq!(AacCapabilities::from_info(&c.info()), Some(c));
+        }
+        for info in [[0x80, 0x01, 0x8C, 0x84, 0xE2, 0x00], [0xC0, 0xFF, 0x8C, 0x84, 0xE2, 0x00]] {
+            assert_eq!(AacCapabilities::from_info(&info).unwrap().info(), info);
+        }
     }
 
     #[test]
@@ -2371,6 +2319,18 @@ mod tests {
             assert_eq!((caps.forcing(Aptx), caps.forcing(AptxHd)), (None, None));
             let aptx = |e: &LocalEndpoint| matches!(e.kind, Aptx | AptxHd | AptxLl);
             assert!(!local_endpoints().iter().chain(&sink_endpoints()).any(aptx));
+        }
+        // AAC: taken and listed whether built in or not, never chosen when
+        // not
+        let mut caps = RemoteCaps::default();
+        caps.add_sbc(1);
+        caps.add_raw(2, CODEC_TYPE_AAC, &[0xC0, 0x01, 0x8C, 0x84, 0xE2, 0x00]);
+        assert!(caps.has(Aac) && caps.aac_caps().is_some());
+        assert_eq!(caps.listed_sample_rates(Aac), [44100, 48000]);
+        if !Aac.available() {
+            assert_eq!(caps.best(), Some(Sbc));
+            assert_eq!(caps.forcing(Aac), None);
+            assert!(local_endpoints().iter().chain(&sink_endpoints()).all(|e| e.kind != Aac));
         }
         // LDAC: taken and listed whether built in or not, never chosen when
         // not

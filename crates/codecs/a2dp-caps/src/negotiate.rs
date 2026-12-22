@@ -80,9 +80,6 @@ pub trait Remote {
     /// The offer `kind` reads (SBC XQ: SBC's); [`Offer::none`] when the
     /// device made none
     fn offer(&self, kind: CodecKind) -> &Offer;
-    fn pick_aac_sample_rate(&self, wanted: u32) -> u32;
-    fn aac_vbr(&self) -> bool;
-    fn aac_max_bitrate(&self) -> u32;
     fn sbc_params(&self, kind: CodecKind, wanted: SbcParams) -> (SbcParams, Vec<String>);
 }
 

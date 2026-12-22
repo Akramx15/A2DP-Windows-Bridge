@@ -270,7 +270,7 @@ fn build(fixture: &Fixture, out: &mut String) -> RemoteCaps {
             }
             Sep::Aac(c) => {
                 caps.add_aac_caps(seid, *c);
-                writeln!(out, "  SEID {seid} AAC {c:?} usable {}", c.usable()).unwrap();
+                writeln!(out, "  SEID {seid} AAC {c:?} usable {}", caps::aac_usable(c)).unwrap();
             }
             Sep::AacUnknown => {
                 caps.add_aac(seid);

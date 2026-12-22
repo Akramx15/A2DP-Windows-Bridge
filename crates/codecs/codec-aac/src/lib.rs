@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{AAC, AacCodec};
 

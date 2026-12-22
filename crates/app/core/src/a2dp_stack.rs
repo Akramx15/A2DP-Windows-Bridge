@@ -201,7 +201,7 @@ impl CapsObserver for Observer {
                         aac.channels,
                         aac.bit_rate,
                         aac.vbr,
-                        if aac.usable() { "" } else { " - not usable" }
+                        if codec::caps::aac_usable(&aac) { "" } else { " - not usable" }
                     )
                 });
                 SepHint { wants_link_clock: false, log }
@@ -248,7 +248,7 @@ impl CapsObserver for Observer {
             if c.aptx_adaptive() && !c.offered(CodecKind::AptxAdaptive) { " [not usable]" } else { "" },
             c.sbc.is_some(),
             c.has(CodecKind::SbcXq),
-            c.aac.is_some(),
+            c.offered(CodecKind::Aac),
             c.offered(CodecKind::LhdcV5),
             c.offered(CodecKind::Opus),
             c.offered(CodecKind::Opus05),

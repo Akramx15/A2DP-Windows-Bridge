@@ -449,7 +449,7 @@ pub fn codec_details(
         caps::ConfigRequest::Aac { object_type, bit_rate, .. } => Some(AacDetails {
             object_type: object_type.name().into(),
             bit_rate,
-            device: remote.aac_caps.map(|d| AacDeviceCaps {
+            device: remote.aac_caps().map(|d| AacDeviceCaps {
                 object_types: d.object_type_names().into_iter().map(String::from).collect(),
                 sample_rates: d.sample_rates(),
                 channels: d.channel_counts().into_iter().map(u32::from).collect(),
