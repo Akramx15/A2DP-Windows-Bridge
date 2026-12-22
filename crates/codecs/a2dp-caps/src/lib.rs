@@ -28,7 +28,7 @@ pub mod dev;
 pub mod negotiate;
 pub mod sbc;
 
-pub use negotiate::{Listed, Negotiate, Refusal, Remote, Retry, StreamAsk};
+pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Remote, Retry, Setup, StreamAsk};
 
 use std::fmt;
 

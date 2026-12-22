@@ -26,7 +26,7 @@ pub mod packet;
 
 pub use a2dp_caps::caps::Asks;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality, Refusal, Remote, Retry, StreamAsk};
+pub use a2dp_caps::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Refusal, Remote, Retry, Setup, StreamAsk};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)

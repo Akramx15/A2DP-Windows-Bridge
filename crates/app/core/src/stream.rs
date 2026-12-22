@@ -4332,12 +4332,20 @@ mod tests {
 
     #[test]
     fn airpods_only_for_sbc_and_aac_devices() {
-        let sep = Some(codec::caps::RemoteSep { seid: 1 });
-        let airpods = RemoteCaps { sbc: sep, aac: sep, ..Default::default() };
+        let mut airpods = RemoteCaps::default();
+        airpods.add_sbc(1);
+        airpods.add_aac(1);
         assert!(!lists_codec_airpods_lack(&airpods));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { lhdcv5: sep, ..airpods.clone() }));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { ldac: sep, ..airpods.clone() }));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { aptx: sep, ..airpods }));
+        // LHDC V5 (a Realme Buds Air 8 Pro's codec information), LDAC, aptX
+        for info in [
+            &[0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80][..],
+            &[0x2D, 0x01, 0x00, 0x00, 0xAA, 0x00, 0x3C, 0x07],
+            &[0x4F, 0x00, 0x00, 0x00, 0x01, 0x00, 0x32],
+        ] {
+            let mut other = airpods.clone();
+            other.add_vendor(1, info);
+            assert!(lists_codec_airpods_lack(&other), "{info:02X?}");
+        }
     }
 
     /// A sink with every codec, and variants: R2 aptX Adaptive, LHDC V5

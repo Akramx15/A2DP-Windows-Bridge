@@ -1,11 +1,13 @@
 //! The descriptors of SBC, SBC XQ and FastStream: their negotiation and
 //! their encoders, for crate codec's registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{
-    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality,
-    RateSteps, Refusal, Remote, Retry, StreamAsk,
+    Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
+    PeerParams, Quality, RateSteps, Refusal, Remote, Retry, Setup, StreamAsk,
 };
 
+use crate::a2dp;
 use crate::{FastStreamEncoder, SbcEncoder, max_bitpool};
 
 /// One of the codecs on the SBC frame encoder
@@ -21,13 +23,54 @@ impl Negotiate for SbcFamily {
         self.0
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        match self.0 {
+            CodecKind::FastStream => Some(a2dp::faststream_endpoint()),
+            _ => None,
+        }
+    }
+
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        match self.0 {
+            CodecKind::FastStream => Some(a2dp::faststream_sink_endpoint()),
+            _ => None,
+        }
+    }
+
+    fn accept(&self, info: &[u8]) -> Accept {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_accept(info),
+            _ => Accept::Taken,
+        }
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        if self.0 == CodecKind::FastStream {
+            a2dp::faststream_widen(offer);
+        }
+    }
+
+    fn listed(&self, offer: &Offer) -> Listed {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_listed(offer),
+            _ => Listed::default(),
+        }
+    }
+
     /// SBC and SBC XQ: 44.1 kHz when preferred, else 48 kHz. FastStream:
     /// 44.1 or 48 kHz as the sink lists them.
     fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         match self.0 {
-            CodecKind::FastStream => remote.pick_faststream_sample_rate(preferred),
+            CodecKind::FastStream => a2dp::faststream_pick_rate(remote.offer(self.0), preferred),
             _ if preferred != 44100 => 48000,
             _ => preferred,
+        }
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_configure(offer, setup),
+            kind => Err(ConfigError::NotOffered(kind)),
         }
     }
 

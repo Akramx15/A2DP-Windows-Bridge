@@ -253,7 +253,7 @@ impl CapsObserver for Observer {
             c.opus.is_some(),
             c.opus05.is_some(),
             c.ssc.is_some(),
-            c.faststream.is_some(),
+            c.offered(CodecKind::FastStream),
             if c.audio_sinks_in_use > 0 {
                 format!(", {} of {} audio sink SEP(s) in use", c.audio_sinks_in_use, c.audio_sinks)
             } else {

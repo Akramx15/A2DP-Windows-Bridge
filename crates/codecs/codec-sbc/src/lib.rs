@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+mod a2dp;
 mod descriptor;
 pub use descriptor::{FASTSTREAM, SBC, SBC_XQ, SbcFamily};
 mod analysis;
