@@ -177,9 +177,6 @@ pub struct PeerParams {
     /// LHDC V5: low latency is in the configuration (asked for and listed
     /// by the sink): the encoder runs every 10 ms instead of 20
     pub lhdcv5_low_latency: bool,
-    /// SSC: the configuration has the unlimited-bit-rate flag (the sink
-    /// lists it): up to 192 kbps at 44.1 / 48 kHz instead of 128
-    pub ssc_unlimited: bool,
 }
 
 impl PeerParams {

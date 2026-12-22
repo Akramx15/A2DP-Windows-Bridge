@@ -18,7 +18,7 @@ fn config(sample_rate: u32, bits: u8, channels: u32) -> EncoderConfig {
         mtu: MTU,
         bits_per_sample: bits,
         abr: false,
-        peer: PeerParams { ssc_unlimited: true, ..Default::default() },
+        peer: PeerParams::with(codec_ssc::SscPeer { unlimited: true }),
     }
 }
 

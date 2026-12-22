@@ -21,7 +21,7 @@
 //! | UHQ 96 kHz          | 584  | 291, 152    | 1, 2, 2           |
 //!
 //! "Limited" is a sink without the unlimited-bit-rate flag in its codec
-//! information ([`PeerParams::ssc_unlimited`]). The phone picks the step
+//! information ([`SscPeer::unlimited`]). The phone picks the step
 //! from how busy its link is; here ABR does that from the send queue, and
 //! without ABR the stream stays at the best step whose packet fits the
 //! media payload. Not verified with Galaxy Buds: only with the decoder that
@@ -37,7 +37,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{SSC, SscCodec};
+pub use descriptor::{SSC, SscCodec, SscPeer};
 
 #[cfg(feature = "encoder")]
 mod encoder;

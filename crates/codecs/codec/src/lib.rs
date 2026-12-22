@@ -53,6 +53,12 @@ pub use codec_ssc as ssc;
 
 pub mod caps;
 
+/// Each codec family's part of [`PeerParams`], built in whether the
+/// family's encoder is or not
+pub mod peer {
+    pub use codec_ssc::SscPeer;
+}
+
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, dev};
 pub use codec_api::{
     Accept, BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, FamilyPeer, Listed,

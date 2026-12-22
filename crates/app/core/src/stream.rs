@@ -4497,7 +4497,7 @@ mod tests {
                 aptxad_r2: peer.aptxad_r2,
                 aptxad_source_timed: peer.aptxad_source_timed,
                 lhdcv5_low_latency: peer.lhdcv5_low_latency,
-                ssc_unlimited: peer.ssc_unlimited,
+                ssc_unlimited: peer.get::<codec::peer::SscPeer>().unlimited,
             }
         }
 
