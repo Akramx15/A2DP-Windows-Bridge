@@ -135,7 +135,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 
 - **库**：`crates/<layer>/<crate>`，每层一个文件夹。
 - **程序**：`app/src/core`、`app/src/ui` 和 `app/src/driver`。
-- 内置的 `aptx-adaptive` crate 是 `codec` 的路径依赖，不在工作区内。
+- 内置的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路径依赖，不在工作区内。
 - 只有 `*-sys` crate 和 `win-sys` 可以包含 `unsafe` 代码。其他所有 crate 都带有 `#![forbid(unsafe_code)]`。
 
 音频按以下顺序经过各层：audio → codecs → processing → profiles → stack → transport。目前 `cargo tree` 可以确认以下规则：
@@ -155,7 +155,9 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
 | `crates/codecs` | `sbc-voice-sys` | 独立于协议栈构建 BTstack 自带的编解码器：SBC 解码器、mSBC 编码器和解码器、CVSD 丢包补偿 |
 | `crates/codecs` | `a2dp-caps` | A2DP 编解码器及其协商（不含编码器）：Codec Information 解析、编解码器选择、开发者模式设置 |
-| `crates/codecs` | `codec` | `Encoder` trait、SBC 编码器（Bluedroid 编码器的 Rust 移植版）以及 C 编码器的安全封装 |
+| `crates/codecs` | `codec-api` | 编码器的公共接口：`Encoder` trait 及其配置和错误类型，不含任何编解码器专用内容 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每个编解码器系列一个编码器 crate：SBC 编码器（Bluedroid 编码器的 Rust 移植版，也用于 SBC XQ 和 FastStream）、Rust 编写的 G.722，以及其他编码器的安全封装 |
+| `crates/codecs` | `codec` | 注册中心：为编解码器创建编码器；每个编解码器系列对应一个 feature，关闭后该编解码器就不会编入程序 |
 | `crates/codecs` | `aptx-adaptive` | Rust 编写的 aptX Adaptive 编码器（内置自 AKS-Logic/aptx-adaptive-linux，MIT） |
 | `crates/codecs` | `le-game-codec` | 游戏模式：LE Audio 游戏适配器的游戏编解码器，包括编码器和解码器 |
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：对音源发送的数据解包并解码 |

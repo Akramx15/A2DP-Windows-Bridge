@@ -1,0 +1,21 @@
+[package]
+name = "codec-aac"
+description = "The AAC encoder (LATM, as Android and PipeWire send it) on top of fdkaac-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+# The developer overrides
+a2dp-caps.workspace = true
+fdkaac-sys = { path = "../fdkaac-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# One test creates the encoder through the registry
+codec = { workspace = true, features = ["aac"] }
+
+[lints]
+workspace = true

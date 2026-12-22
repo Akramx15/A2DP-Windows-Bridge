@@ -48,7 +48,7 @@ The emulator's checks parse the log lines, so do not reword them.
 |------|------|
 | `crates/profiles/le-audio/` | Pure logic, no BTstack, `#![forbid(unsafe_code)]`. Modules: see [below](#the-le-audio-crate) |
 | `crates/codecs/lc3-sys/` | liblc3 (`extern/btstack/3rd-party/lc3-google`, Apache-2.0) built with `cc`; `Lc3Encoder` |
-| `crates/codecs/codec/src/lc3.rs` | LC3 behind the `codec` crate's `lc3` feature (not a `CodecKind`) |
+| `crates/codecs/codec-lc3/src/lib.rs` | LC3 (crate `codec-lc3`) behind the `codec` crate's `lc3` feature (not a `CodecKind`) |
 | `crates/stack/btstack-sys/` | The LE configuration and the Stack's LE API: see [below](#le-parts-of-btstack-sys) |
 | `crates/transport/hci-transport/src/usb.rs` | HCI ISO data on the ACL bulk endpoints, as in v1 and Linux btusb. OUT: the bulk ACL slot. IN: passed up as ACL; `hci.c` reclassifies by CIS handle |
 | `crates/stack/bt-host/src/le/` | The LE core: see [below](#the-le-core-in-bt-host) |

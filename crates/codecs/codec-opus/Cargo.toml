@@ -1,0 +1,21 @@
+[package]
+name = "codec-opus"
+description = "The Opus encoder (Android's Opus and PipeWire's Opus 05) on top of opus-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+# The developer overrides
+a2dp-caps.workspace = true
+opus-sys = { path = "../opus-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# Two tests create the encoder through the registry
+codec = { workspace = true, features = ["opus"] }
+
+[lints]
+workspace = true

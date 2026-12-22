@@ -1285,18 +1285,123 @@ name = "codec"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "a2dp-caps",
- "aptx-adaptive",
+ "codec-aac",
+ "codec-api",
+ "codec-aptx",
+ "codec-aptx-adaptive",
+ "codec-g722",
+ "codec-lc3",
+ "codec-ldac",
+ "codec-lhdcv5",
+ "codec-opus",
+ "codec-sbc",
+ "codec-ssc",
+ "tracing",
+]
+
+[[package]]
+name = "codec-aac"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "codec",
+ "codec-api",
  "fdkaac-sys",
- "lc3-sys",
- "ldac-sys",
- "lhdcv5-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-api"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "codec-aptx"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "codec",
+ "codec-api",
  "openaptx-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-aptx-adaptive"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "aptx-adaptive",
+ "codec-api",
+ "tracing",
+]
+
+[[package]]
+name = "codec-g722"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "codec-lc3"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "lc3-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-ldac"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "codec",
+ "codec-api",
+ "ldac-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-lhdcv5"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "codec",
+ "codec-api",
+ "lhdcv5-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-opus"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "codec",
+ "codec-api",
  "opus-sys",
+ "tracing",
+]
+
+[[package]]
+name = "codec-sbc"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "codec",
+ "codec-api",
  "proptest",
  "sbc-voice-sys",
- "serde",
+ "tracing",
+]
+
+[[package]]
+name = "codec-ssc"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "codec",
+ "codec-api",
  "ssc-sys",
- "thiserror 2.0.21",
  "tracing",
 ]
 

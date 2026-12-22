@@ -1,0 +1,19 @@
+[package]
+name = "codec-aptx"
+description = "The aptX, aptX HD and aptX LL encoder on top of openaptx-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+openaptx-sys = { path = "../openaptx-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# One test creates the encoders through the registry
+codec = { workspace = true, features = ["aptx"] }
+
+[lints]
+workspace = true

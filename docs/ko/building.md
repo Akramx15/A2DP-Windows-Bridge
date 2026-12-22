@@ -86,7 +86,7 @@ BlueCaster/
 │   └── resources/          Icon and manifest
 ├── crates/                 Libraries, one folder per layer
 │   ├── audio/              audio-capture, pcm-link, test-signal
-│   ├── codecs/             codec, a2dp-caps, a2dp-sink, aptx-adaptive (aptX Adaptive encoder), le-game-codec,
+│   ├── codecs/             codec, codec-api, codec-sbc … codec-g722, a2dp-caps, a2dp-sink, aptx-adaptive (aptX Adaptive encoder), le-game-codec,
 │   │                       sbc-voice-sys and the encoders' -sys crates
 │   ├── processing/         pipeline, media-queue, dsp, speaker-layout
 │   ├── profiles/           le-audio, voice-link, lan-audio, hid-input, input-helper

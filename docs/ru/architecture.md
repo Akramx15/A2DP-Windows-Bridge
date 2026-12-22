@@ -135,7 +135,7 @@ sequenceDiagram
 
 - **Библиотеки**: `crates/<layer>/<crate>`, по папке на уровень.
 - **Программы**: `app/src/core`, `app/src/ui` и `app/src/driver`.
-- Встроенный в репозиторий крейт `aptx-adaptive` подключён к `codec` как зависимость по пути и в рабочую область не входит.
+- Встроенный в репозиторий крейт `aptx-adaptive` подключён к `codec-aptx-adaptive` как зависимость по пути и в рабочую область не входит.
 - Код `unsafe` могут содержать только крейты `*-sys` и `win-sys`. Во всех остальных крейтах стоит `#![forbid(unsafe_code)]`.
 
 Звук проходит уровни в таком порядке: audio → codecs → processing → profiles → stack → transport. Сейчас `cargo tree` подтверждает такие правила:
@@ -155,7 +155,9 @@ sequenceDiagram
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Собирают кодировщики на C и дают к ним доступ. На каждую библиотеку свой крейт, чтобы лицензии не смешивались |
 | `crates/codecs` | `sbc-voice-sys` | Собирает кодеки, которые входят в BTstack, отдельно от стека: декодер SBC, кодировщик и декодер mSBC, маскирование потерянных пакетов CVSD |
 | `crates/codecs` | `a2dp-caps` | Кодеки A2DP и их согласование без кодировщиков: разбор Codec Information, выбор кодека, настройки режима разработчика |
-| `crates/codecs` | `codec` | Трейт `Encoder`, кодировщик SBC (перенос кодировщика Bluedroid на Rust) и безопасные обёртки кодировщиков на C |
+| `crates/codecs` | `codec-api` | Контракт кодировщиков: трейт `Encoder` с типами настроек и ошибок, без того, что относится к одному кодеку |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Отдельный крейт кодировщика для каждого семейства кодеков: кодировщик SBC (перенос кодировщика Bluedroid на Rust, также для SBC XQ и FastStream), G.722 на Rust и безопасные обёртки остальных кодировщиков |
+| `crates/codecs` | `codec` | Реестр: создаёт кодировщик для кодека; у каждого семейства кодеков своя feature, без неё кодек не входит в сборку |
 | `crates/codecs` | `aptx-adaptive` | Кодировщик aptX Adaptive на Rust (взят из AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Игровой режим: игровой кодек донглов LE Audio для игр, кодировщик и декодер |
 | `crates/codecs` | `a2dp-sink` | Приёмная сторона инструмента приёмника A2DP: распаковывает и декодирует то, что отправляет источник |

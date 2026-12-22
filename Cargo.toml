@@ -18,6 +18,17 @@ members = [
     "crates/platform/win-sys",
     "crates/transport/hci-transport",
     "crates/codecs/a2dp-caps",
+    "crates/codecs/codec-api",
+    "crates/codecs/codec-sbc",
+    "crates/codecs/codec-aac",
+    "crates/codecs/codec-aptx",
+    "crates/codecs/codec-aptx-adaptive",
+    "crates/codecs/codec-ldac",
+    "crates/codecs/codec-lhdcv5",
+    "crates/codecs/codec-opus",
+    "crates/codecs/codec-ssc",
+    "crates/codecs/codec-lc3",
+    "crates/codecs/codec-g722",
     "crates/codecs/codec",
     "crates/codecs/le-game-codec",
     "crates/audio/audio-capture",
@@ -45,8 +56,8 @@ members = [
     "crates/app/ui-host",
     "tools/sign-update",
 ]
-# Vendored aptX Adaptive encoder: a path dependency of codec, kept out of the
-# workspace (its unit tests read upstream's reference vectors, not vendored).
+# Vendored aptX Adaptive encoder: a path dependency of codec-aptx-adaptive,
+# kept out of the workspace (its unit tests read upstream's reference vectors, not vendored).
 # Vendored nusb, gpui-pre-windows and accesskit-windows: patched in below,
 # built as from crates.io.
 exclude = [
@@ -71,6 +82,18 @@ bt-chips = { path = "crates/transport/bt-chips" }
 extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
 a2dp-caps = { path = "crates/codecs/a2dp-caps" }
+codec-api = { path = "crates/codecs/codec-api" }
+# One crate per codec family; codec registers them behind its features
+codec-sbc = { path = "crates/codecs/codec-sbc" }
+codec-aac = { path = "crates/codecs/codec-aac" }
+codec-aptx = { path = "crates/codecs/codec-aptx" }
+codec-aptx-adaptive = { path = "crates/codecs/codec-aptx-adaptive" }
+codec-ldac = { path = "crates/codecs/codec-ldac" }
+codec-lhdcv5 = { path = "crates/codecs/codec-lhdcv5" }
+codec-opus = { path = "crates/codecs/codec-opus" }
+codec-ssc = { path = "crates/codecs/codec-ssc" }
+codec-lc3 = { path = "crates/codecs/codec-lc3" }
+codec-g722 = { path = "crates/codecs/codec-g722" }
 # Members opt in to codecs: core takes "default", the others only what they use
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }

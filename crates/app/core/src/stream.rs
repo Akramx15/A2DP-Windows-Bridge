@@ -426,12 +426,11 @@ pub fn codec_details(
     sample_rate: u32,
 ) -> CodecDetails {
     let e = encoder.details();
-    let raw = pipeline::packetizer::max_raw(kind, mtu, sample_rate) as u32;
-    let frames_per_packet = e.frame_bytes.filter(|&b| b > 0).map(|b| {
-        let n = raw / b;
-        // SBC counts frames in 4 bits
-        if kind.media_header_len() == 1 { n.min(15) } else { n }
-    });
+    let rules = encoder.packet_rules();
+    let packets = rules.layout();
+    let raw = pipeline::packetizer::max_raw(&*rules, mtu, sample_rate) as u32;
+    // Within the codec's frame limit (SBC counts frames in 4 bits)
+    let frames_per_packet = e.frame_bytes.filter(|&b| b > 0).map(|b| (raw / b).min(packets.max_frames));
     let sbc = e.sbc.map(|c| SbcDetails {
         channel_mode: channel_mode_key(c.channel_mode),
         blocks: c.blocks.into(),
@@ -465,9 +464,9 @@ pub fn codec_details(
     let aptx_adaptive = (kind == CodecKind::AptxAdaptive)
         .then(|| AptxAdaptiveDetails { r2: remote.aptxad_r2(), source_timed: config.aptxad_source_timed() });
     CodecDetails {
-        mtu: raw + kind.media_header_len() as u32,
-        rtp: kind.uses_rtp(),
-        media_header: kind.media_header_len() as u32,
+        mtu: raw + packets.header_len as u32,
+        rtp: packets.rtp,
+        media_header: packets.header_len as u32,
         frame_samples: encoder.pcm_frames_per_codec_frame() as u32,
         frame_bytes: e.frame_bytes,
         frames_per_packet,

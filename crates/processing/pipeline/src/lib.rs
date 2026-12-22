@@ -374,12 +374,6 @@ impl Drop for Pipeline {
     }
 }
 
-/// How often ABR looks at the queue: LDAC every 100 ms (v1); LHDC V5 once
-/// per packet sent, with the queue depth seen before the round (Android)
-fn abr_per_packet(kind: CodecKind) -> bool {
-    kind == CodecKind::LhdcV5
-}
-
 const ABR_INTERVAL: Duration = Duration::from_millis(100);
 /// How often an encoder that times its packets by the link's clock is given
 /// the last reading of it (bt-host reads it with the link's other details)
@@ -541,7 +535,11 @@ fn encode_thread(
         if eq.is_some() || xf.is_some() || mixer.is_some() { vec![0f32; round_frames * out_ch] } else { Vec::new() };
     let mut eq_was_on = false;
     let mut xf_was_on = false;
-    let mut packetizer = Packetizer::new(kind, mtu, input.sample_rate);
+    let mut packetizer = Packetizer::new(encoder.packet_rules(), mtu, input.sample_rate);
+    // How often ABR looks at the queue: every 100 ms (LDAC, v1), or once per
+    // packet sent with the queue depth seen before the round (LHDC V5,
+    // Android), as the codec's packet rules say
+    let abr_per_packet = packetizer.abr_per_packet();
     // Classic surround: two streams on one adapter, full SBC packets
     packetizer.set_fill(part != mix::StereoPart::Front);
     let mut timestamp: u32 = 0;
@@ -680,7 +678,7 @@ fn encode_thread(
                 last_round = None;
                 if abr {
                     let depth = sink.depth() + held_packets;
-                    abr_round(encoder.as_mut(), &sink, abr_per_packet(kind), depth, depth, 0, &mut abr_last);
+                    abr_round(encoder.as_mut(), &sink, abr_per_packet, depth, depth, 0, &mut abr_last);
                     publish_live(encoder.as_ref(), &sink, &mut live);
                 }
                 std::thread::park_timeout(HOLD_POLL);
@@ -854,7 +852,7 @@ fn encode_thread(
         if abr {
             let held = if hold { rate.packets(ring.slots() / frame_bytes) } else { 0 };
             let depth = sink.depth() + held;
-            abr_round(encoder.as_mut(), &sink, abr_per_packet(kind), queue_before, depth, sent, &mut abr_last);
+            abr_round(encoder.as_mut(), &sink, abr_per_packet, queue_before, depth, sent, &mut abr_last);
             publish_live(encoder.as_ref(), &sink, &mut live);
         } else if reduced {
             // LDAC reports the lowered bit rate only after a frame at it
@@ -1116,6 +1114,9 @@ mod tests {
         }
         fn max_output_bytes(&self) -> usize {
             16
+        }
+        fn packet_rules(&self) -> Box<dyn codec::PacketRules> {
+            Box::new(packetizer::test_rules::TestRules::one_output())
         }
         fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
             if let Pcm::I16(s) = pcm
@@ -1480,6 +1481,9 @@ mod tests {
         }
         fn max_output_bytes(&self) -> usize {
             16
+        }
+        fn packet_rules(&self) -> Box<dyn codec::PacketRules> {
+            Box::new(codec::sbc::SbcPacketRules)
         }
         fn encode(&mut self, pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
             let mut kept = self.1.lock().unwrap();

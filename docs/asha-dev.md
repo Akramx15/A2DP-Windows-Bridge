@@ -128,7 +128,7 @@ that is paired with a phone may need to be put in pairing mode.
 |------|------|
 | LE credit based channels in BTstack | `crates/stack/btstack-sys/csrc/shim.c`, `src/le.rs` |
 | The audio channel of each hearing aid and its send queue | `crates/stack/bt-host/src/le/modules/asha.rs` |
-| G.722 encoder | `crates/codecs/codec/src/g722.rs` |
+| G.722 encoder | `crates/codecs/codec-g722/src/lib.rs` |
 | Downmix, low-pass, 16 kHz, 20 ms frames, delay | `crates/processing/pipeline/src/asha.rs` |
 | Connecting, starting, stopping; the hearing aid beside an A2DP stream | `crates/app/core/src/asha.rs` |
 | The session of a hearing aid or a pair | `crates/app/core/src/asha_stream.rs` |

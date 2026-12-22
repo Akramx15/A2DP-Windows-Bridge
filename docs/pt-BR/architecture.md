@@ -135,7 +135,7 @@ O código é um único workspace do Cargo (`Cargo.toml` na raiz do repositório)
 
 - **Bibliotecas**: `crates/<layer>/<crate>`, uma pasta por camada.
 - **Programas**: `app/src/core`, `app/src/ui` e `app/src/driver`.
-- O crate `aptx-adaptive`, incluído no repositório, é uma dependência por caminho de `codec` e fica fora do workspace.
+- O crate `aptx-adaptive`, incluído no repositório, é uma dependência por caminho de `codec-aptx-adaptive` e fica fora do workspace.
 - Somente os crates `*-sys` e `win-sys` podem conter código `unsafe`. Todos os outros crates têm `#![forbid(unsafe_code)]`.
 
 O áudio passa pelas camadas nesta ordem: audio → codecs → processing → profiles → stack → transport. Hoje o `cargo tree` confirma estas regras:
@@ -155,7 +155,9 @@ Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `me
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilam os codificadores em C e os expõem; um crate por biblioteca, para que cada licença fique separada |
 | `crates/codecs` | `sbc-voice-sys` | Compila os codecs que acompanham o BTstack, separados da pilha: o decodificador SBC, o codificador e o decodificador mSBC, a ocultação de pacotes CVSD perdidos |
 | `crates/codecs` | `a2dp-caps` | Os codecs A2DP e a negociação deles, sem codificadores: a análise de Codec Information, a escolha do codec, os ajustes do modo de desenvolvedor |
-| `crates/codecs` | `codec` | O trait `Encoder`, o codificador SBC (port em Rust do codificador do Bluedroid) e wrappers seguros dos codificadores em C |
+| `crates/codecs` | `codec-api` | O contrato dos codificadores: o trait `Encoder` com seus tipos de configuração e de erro, nada específico de um só codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Um crate de codificador por família de codecs: o codificador SBC (port em Rust do codificador do Bluedroid, também para SBC XQ e FastStream), G.722 em Rust e wrappers seguros dos demais codificadores |
+| `crates/codecs` | `codec` | O registro: cria o codificador de cada codec e tem uma feature por família de codecs; desativar uma feature tira esse codec da compilação |
 | `crates/codecs` | `aptx-adaptive` | O codificador aptX Adaptive em Rust (incluído no repositório a partir de AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Modo de jogo: o codec de jogo dos dongles LE Audio para jogos, com codificador e decodificador |
 | `crates/codecs` | `a2dp-sink` | O lado de recepção da ferramenta de receptor A2DP: desempacota e decodifica o que uma fonte envia |

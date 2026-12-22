@@ -1,0 +1,21 @@
+[package]
+name = "codec-lhdcv5"
+description = "The LHDC V5 encoder (with its ABR and queue guard) on top of lhdcv5-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+# The developer overrides
+a2dp-caps.workspace = true
+lhdcv5-sys = { path = "../lhdcv5-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# Two tests create the encoder through the registry
+codec = { workspace = true, features = ["lhdcv5"] }
+
+[lints]
+workspace = true

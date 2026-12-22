@@ -1,128 +1,95 @@
-//! Packs codec frames into A2DP media payloads.
+//! Packs codec frames into A2DP media payloads, as the codec's
+//! [`PacketRules`] say (each codec family's crate has its own; the encoder
+//! hands them out with [`codec::Encoder::packet_rules`]).
 //!
-//! Frames are collected until the next would not fit the payload size; each
-//! round of the encode thread ends with a flush, so a packet never waits for
-//! the next round (as v1). The media payload header goes in front: SBC,
-//! LDAC and Opus (and Opus 05) carry the frame count in the low 4 bits (no fragmentation),
-//! LHDC V5 the frame count shifted left by 2 and a sequence number; the
-//! others none. LDAC, Opus and AAC send each encoder output as a packet of its
-//! own. FastStream packets are always three padded SBC frames (PipeWire), so
-//! a round does not flush a partly filled one ([`Packetizer::end_round`]),
-//! nor does an SBC one told to fill its packets ([`Packetizer::set_fill`]).
-//! aptX Adaptive's encoder outputs whole media packets, its own RTP header
-//! included: each goes out as is. SSC has no media payload header either: its
-//! encoder outputs whole payloads of one or two frames, and its RTP timestamp
-//! counts packets (1, 2, 3, ...) as a Galaxy phone's does, not samples.
+//! Frames are collected until the next would not fit the payload size or
+//! the rules' frame limit; each round of the encode thread ends with a
+//! flush, so a packet never waits for the next round (as v1). Rules may ask
+//! for each encoder output to go out as a packet of its own, for packets
+//! that go out only when full ([`Packetizer::end_round`]), or allow packets
+//! held back until full ([`Packetizer::set_fill`]). The rules write each
+//! packet's media payload header and give its RTP timestamp.
 
-use codec::CodecKind;
+use codec::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 use media_queue::media::{MAX_MEDIA_PACKET_SIZE, MediaPacket, RTP_HEADER_SIZE};
 
-/// Each encoder output is a packet of its own. libldac sizes each output for
-/// one packet (frames per 2-DH5 / 3-DH5): send it as is, as Android does,
-/// rather than merging outputs. Opus: one frame per packet (Android;
-/// PipeWire's decoder takes no other). AAC: one LATM AudioMuxElement per
-/// packet; concatenated ones (small frames of quiet audio) are not
-/// decodable, and sinks such as the JBL Tune 510BT stay silent (issue #87).
-/// aptX Adaptive: one RTP packet per output. SSC: one or two frames per
-/// packet as a Galaxy phone sends them, which its encoder outputs together.
-fn one_output_per_packet(kind: CodecKind) -> bool {
-    matches!(
-        kind,
-        CodecKind::Ldac
-            | CodecKind::Opus
-            | CodecKind::Opus05
-            | CodecKind::Aac
-            | CodecKind::AptxAdaptive
-            | CodecKind::Ssc
-    )
-}
-
 /// Where a stream's packets are when one packetizer hands over to the next
-/// (a new encoder on the same stream): the next RTP timestamp, LHDC V5's
-/// packet sequence number and SSC's packet count go on from there
+/// (a new encoder on the same stream): the next RTP timestamp and the
+/// codec's packet state (a sequence number, a packet count) go on from
+/// there
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Continuation {
     pub timestamp: u32,
-    pub lhdc_seq: u8,
-    pub ssc_packets: u32,
+    pub state: PacketState,
 }
 
 pub struct Packetizer {
-    kind: CodecKind,
+    rules: Box<dyn PacketRules>,
+    /// The rules' facts, read once
+    layout: PacketLayout,
     header: usize,
     /// Largest codec data per packet (header excluded)
     max_raw: usize,
     packet: MediaPacket,
     frames: u32,
     first_ts: u32,
-    lhdc_seq: u8,
-    /// SSC: packets sent in this stream, the RTP timestamp of the last
-    ssc_packets: u32,
-    /// SBC: packets go out full, not at each round's end
+    /// Packets go out full, not at each round's end
     fill: bool,
     /// The last encoder output's size and frames (what the next one takes)
     last_output: (usize, u32),
 }
 
 /// Codec data that fits one media payload of `mtu` bytes (RTP header
-/// excluded) for `kind`
-pub fn max_raw(kind: CodecKind, mtu: u16, sample_rate: u32) -> usize {
-    let mtu = mtu as usize;
-    match kind {
-        CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 => mtu - 1,
-        CodecKind::LhdcV5 => mtu - 2,
-        // The encoder's RTP header and one codec packet
-        CodecKind::AptxAdaptive => (mtu + RTP_HEADER_SIZE).min(MAX_MEDIA_PACKET_SIZE),
-        // No RTP header, no media payload header: three 72-byte frames
-        CodecKind::FastStream => (mtu + RTP_HEADER_SIZE).min(codec::sbc::FASTSTREAM_MAX_PAYLOAD),
-        // aptX and aptX LL go without the RTP header: the whole L2CAP MTU is
-        // payload; whole 4-byte aptX frames
-        CodecKind::Aptx | CodecKind::AptxLl => {
-            let mut max = (mtu + RTP_HEADER_SIZE).min(MAX_MEDIA_PACKET_SIZE);
-            if kind == CodecKind::AptxLl && sample_rate > 0 {
-                // Low latency: packets of at most ~7.5 ms like PipeWire (4
-                // bytes per 4 samples: samples = bytes)
-                let ll = (sample_rate as usize * 75) / 10000;
-                if ll >= 4 {
-                    max = max.min(ll);
-                }
-            }
-            max & !3
-        }
-        _ => mtu,
-    }
+/// excluded) by `rules`
+pub fn max_raw(rules: &dyn PacketRules, mtu: u16, sample_rate: u32) -> usize {
+    rules.max_payload(PayloadLimits {
+        mtu,
+        sample_rate,
+        rtp_header: RTP_HEADER_SIZE,
+        max_packet: MAX_MEDIA_PACKET_SIZE,
+    })
 }
 
 impl Packetizer {
-    pub fn new(kind: CodecKind, mtu: u16, sample_rate: u32) -> Packetizer {
-        let header = kind.media_header_len();
-        let max_raw = max_raw(kind, mtu, sample_rate).min(MAX_MEDIA_PACKET_SIZE - header);
+    pub fn new(rules: Box<dyn PacketRules>, mtu: u16, sample_rate: u32) -> Packetizer {
+        let layout = rules.layout();
+        let header = layout.header_len;
+        let max_raw = max_raw(&*rules, mtu, sample_rate).min(MAX_MEDIA_PACKET_SIZE - header);
         tracing::debug!(
-            "packetizer: {kind}, mtu {mtu}, {sample_rate} Hz, media header {header} bytes, up to {max_raw} codec \
-             bytes per packet, rtp {}, {}",
-            kind.uses_rtp(),
-            if one_output_per_packet(kind) { "one encoder output per packet" } else { "frames merged up to the limit" }
+            "packetizer: mtu {mtu}, {sample_rate} Hz, media header {header} bytes, up to {max_raw} codec bytes per \
+             packet, rtp {}, {}",
+            layout.rtp,
+            if layout.one_output_per_packet {
+                "one encoder output per packet"
+            } else {
+                "frames merged up to the limit"
+            }
         );
         Packetizer {
-            kind,
+            rules,
+            layout,
             header,
             max_raw,
-            packet: MediaPacket { len: header as u16, rtp: kind.uses_rtp(), ..Default::default() },
+            packet: MediaPacket { len: header as u16, rtp: layout.rtp, ..Default::default() },
             frames: 0,
             first_ts: 0,
-            lhdc_seq: 0,
-            ssc_packets: 0,
             fill: false,
             last_output: (0, 0),
         }
     }
 
-    /// SBC: each packet as full as the payload takes rather than sent at
-    /// each round's end. Fewer, larger packets: a link whose largest packet
-    /// is a 2-DH5 (no 3 Mbps EDR) carries two streams at once only so; a
-    /// round's small packet of ~370 bytes takes a 2-DH5's air time anyway.
+    /// Adaptive bit rate steps once per packet sent, not every 100 ms
+    pub fn abr_per_packet(&self) -> bool {
+        self.layout.abr_per_packet
+    }
+
+    /// Packets as full as the payload takes rather than sent at each
+    /// round's end, when the rules allow it (SBC). Fewer, larger packets: a
+    /// link whose largest packet is a 2-DH5 (no 3 Mbps EDR) carries two
+    /// streams at once only so; a round's small packet of ~370 bytes takes a
+    /// 2-DH5's air time anyway.
     pub fn set_fill(&mut self, fill: bool) {
-        let fill = fill && matches!(self.kind, CodecKind::Sbc | CodecKind::SbcXq);
+        let fill = fill && self.layout.may_fill;
         if fill != self.fill {
             tracing::debug!("packetizer: {} packets", if fill { "full" } else { "per round" });
         }
@@ -135,20 +102,18 @@ impl Packetizer {
     /// packet takes their timestamp.
     pub fn continuation(&self, timestamp: u32) -> Continuation {
         let timestamp = if self.frames > 0 { self.first_ts } else { timestamp };
-        Continuation { timestamp, lhdc_seq: self.lhdc_seq, ssc_packets: self.ssc_packets }
+        Continuation { timestamp, state: self.rules.state() }
     }
 
     /// Goes on from another packetizer's packets of the same stream
     pub fn resume(&mut self, c: Continuation) {
-        self.lhdc_seq = c.lhdc_seq;
-        self.ssc_packets = c.ssc_packets;
+        self.rules.set_state(c.state);
     }
 
     pub fn reset(&mut self) {
         self.packet.len = self.header as u16;
         self.frames = 0;
-        self.lhdc_seq = 0;
-        self.ssc_packets = 0;
+        self.rules.set_state(PacketState::default());
     }
 
     fn raw_len(&self) -> usize {
@@ -159,8 +124,8 @@ impl Packetizer {
     /// RTP timestamp `timestamp`); returns the packets sent through `send`
     pub fn push(&mut self, data: &[u8], frames: u32, timestamp: u32, send: &mut dyn FnMut(&MediaPacket)) -> u32 {
         let mut sent = 0;
-        // SBC and LDAC count frames in 4 bits: a packet holds at most 15
-        let count_full = self.header == 1 && self.frames + frames > 15;
+        // The rules' frame limit (a 4-bit frame count: 15)
+        let count_full = self.frames.saturating_add(frames) > self.layout.max_frames;
         if (self.raw_len() + data.len() > self.max_raw || count_full) && self.frames > 0 {
             sent += self.flush(send);
         }
@@ -180,22 +145,25 @@ impl Packetizer {
                 MAX_MEDIA_PACKET_SIZE - at
             );
         }
-        if one_output_per_packet(self.kind) {
+        if self.layout.one_output_per_packet {
             sent += self.flush(send);
         }
         sent
     }
 
-    /// The end of an encode round: sends what is collected, except a
-    /// FastStream packet that has room for more frames; returns the packets
-    /// sent (0 or 1)
+    /// The end of an encode round: sends what is collected, except a packet
+    /// with room for more frames when the rules send only full ones (or
+    /// [`Packetizer::set_fill`] holds it); returns the packets sent (0 or 1)
     pub fn end_round(&mut self, send: &mut dyn FnMut(&MediaPacket)) -> u32 {
-        if self.kind == CodecKind::FastStream && self.raw_len() < self.max_raw {
+        if self.layout.whole_packets && self.raw_len() < self.max_raw {
             return 0;
         }
         // Room for another output like the last: it waits for it
         let (bytes, frames) = self.last_output;
-        if self.fill && self.raw_len() + bytes <= self.max_raw && self.frames + frames <= 15 {
+        if self.fill
+            && self.raw_len() + bytes <= self.max_raw
+            && self.frames.saturating_add(frames) <= self.layout.max_frames
+        {
             return 0;
         }
         self.flush(send)
@@ -206,27 +174,8 @@ impl Packetizer {
         if self.frames == 0 {
             return 0;
         }
-        match self.kind {
-            CodecKind::Sbc | CodecKind::SbcXq | CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 => {
-                self.packet.data[0] = (self.frames & 0x0F) as u8
-            }
-            CodecKind::LhdcV5 => {
-                // Android A2DP_VendorBuildCodecHeaderLhdcV5: frames << 2,
-                // latency bits 1..0 = 0; then the packet sequence number
-                self.packet.data[0] = ((self.frames & 0x3F) << 2) as u8;
-                self.packet.data[1] = self.lhdc_seq;
-                self.lhdc_seq = self.lhdc_seq.wrapping_add(1);
-            }
-            _ => {}
-        }
-        self.packet.timestamp = if self.kind == CodecKind::Ssc {
-            // A Galaxy phone numbers the packets of a stream from 1; the
-            // frames carry their own sequence number
-            self.ssc_packets = self.ssc_packets.wrapping_add(1);
-            self.ssc_packets
-        } else {
-            self.first_ts
-        };
+        self.packet.timestamp =
+            self.rules.finish_packet(&mut self.packet.data[..self.header], self.frames, self.first_ts);
         self.packet.marker = self.packet.rtp && codec::dev::overrides().rtp_marker;
         tracing::trace!(
             "packetizer: packet timestamp {}, {} frames, {} bytes, header {:02x?}",
@@ -242,14 +191,120 @@ impl Packetizer {
     }
 }
 
+/// Packet rules for tests that need no codec
+#[cfg(test)]
+pub(crate) mod test_rules {
+    use codec::{PacketLayout, PacketRules, PacketState, PayloadLimits};
+
+    /// `layout`'s packets of codec data up to the MTU less the header; the
+    /// header's first byte counts the frames, its second the packets
+    /// (state carried); the RTP timestamp is the first frame's
+    pub struct TestRules {
+        pub layout: PacketLayout,
+        pub packets: u8,
+    }
+
+    impl TestRules {
+        /// One encoder output per packet behind a 1-byte frame count, RTP
+        pub fn one_output() -> TestRules {
+            TestRules::with(PacketLayout {
+                rtp: true,
+                header_len: 1,
+                one_output_per_packet: true,
+                max_frames: 15,
+                may_fill: false,
+                whole_packets: false,
+                abr_per_packet: false,
+            })
+        }
+
+        pub fn with(layout: PacketLayout) -> TestRules {
+            TestRules { layout, packets: 0 }
+        }
+    }
+
+    impl PacketRules for TestRules {
+        fn layout(&self) -> PacketLayout {
+            self.layout
+        }
+
+        fn max_payload(&self, limits: PayloadLimits) -> usize {
+            limits.mtu as usize - self.layout.header_len
+        }
+
+        fn finish_packet(&mut self, header: &mut [u8], frames: u32, timestamp: u32) -> u32 {
+            if let Some(h) = header.first_mut() {
+                *h = frames as u8;
+            }
+            if let Some(h) = header.get_mut(1) {
+                *h = self.packets;
+            }
+            self.packets = self.packets.wrapping_add(1);
+            timestamp
+        }
+
+        fn state(&self) -> PacketState {
+            PacketState::new(u32::from(self.packets))
+        }
+
+        fn set_state(&mut self, state: PacketState) {
+            self.packets = state.get() as u8;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::test_rules::TestRules;
     use super::*;
+    use codec::{CodecKind, EncoderConfig, EncoderError, PeerParams, Quality};
+
+    /// The packet rules of `kind`'s encoder, as the encode thread gets them;
+    /// None when this build has no `kind` (crate codec's features, as the
+    /// workspace's crates turn them on)
+    fn rules(kind: CodecKind) -> Option<Box<dyn PacketRules>> {
+        let bits = if matches!(kind, CodecKind::Ldac | CodecKind::AptxHd | CodecKind::LhdcV5 | CodecKind::AptxAdaptive)
+        {
+            24
+        } else {
+            16
+        };
+        let config = EncoderConfig {
+            sample_rate: 48000,
+            channels: 2,
+            quality: Quality::High,
+            mtu: 1011,
+            bits_per_sample: bits,
+            abr: false,
+            peer: PeerParams::default(),
+        };
+        match codec::create(kind, &config) {
+            Ok(encoder) => Some(encoder.packet_rules()),
+            Err(EncoderError::NotAvailable(_)) => {
+                eprintln!("{kind} is not built in: not tested");
+                None
+            }
+            Err(e) => panic!("{kind}: {e}"),
+        }
+    }
+
+    fn packetizer(kind: CodecKind, mtu: u16, sample_rate: u32) -> Option<Packetizer> {
+        rules(kind).map(|r| Packetizer::new(r, mtu, sample_rate))
+    }
+
+    /// SBC and its kin are always built in
+    fn sbc(kind: CodecKind, mtu: u16, sample_rate: u32) -> Packetizer {
+        packetizer(kind, mtu, sample_rate).unwrap()
+    }
+
+    fn raw(kind: CodecKind, mtu: u16, sample_rate: u32) -> Option<usize> {
+        rules(kind).map(|r| max_raw(&*r, mtu, sample_rate))
+    }
 
     #[test]
     fn sbc_frames_fill_the_mtu() {
         // 119-byte SBC frames (48k joint stereo bitpool 53), mtu 679: 5 fit
-        let mut p = Packetizer::new(CodecKind::Sbc, 679, 48000);
+        let mut p = sbc(CodecKind::Sbc, 679, 48000);
         let mut out = Vec::new();
         let frame = [0x9Cu8; 119];
         let mut ts = 0;
@@ -271,7 +326,7 @@ mod tests {
         // three; filled, packets of five
         let frame = [0x9Cu8; 119];
         let sizes = |fill: bool| {
-            let mut p = Packetizer::new(CodecKind::Sbc, 667, 48000);
+            let mut p = sbc(CodecKind::Sbc, 667, 48000);
             p.set_fill(fill);
             let mut out = Vec::new();
             let mut ts = 0;
@@ -287,16 +342,17 @@ mod tests {
         assert_eq!(sizes(false), vec![3; 10]);
         assert_eq!(sizes(true), vec![5; 6]);
         // Other codecs are not held
-        let mut p = Packetizer::new(CodecKind::Aac, 667, 48000);
-        p.set_fill(true);
-        assert!(!p.fill);
+        if let Some(mut p) = packetizer(CodecKind::Aac, 667, 48000) {
+            p.set_fill(true);
+            assert!(!p.fill);
+        }
     }
 
     #[test]
     fn sbc_xq_frames_fill_the_mtu() {
         // 200-byte SBC XQ frames (44.1k dual channel bitpool 47): 5 in 1023,
         // with SBC's media payload header and RTP
-        let mut p = Packetizer::new(CodecKind::SbcXq, 1023, 44100);
+        let mut p = sbc(CodecKind::SbcXq, 1023, 44100);
         let mut out = Vec::new();
         for i in 0..6 {
             p.push(&[0x9Cu8; 200], 1, i * 128, &mut |pk| out.push((pk.payload().to_vec(), pk.rtp)));
@@ -310,7 +366,7 @@ mod tests {
         // SBC ABR changes the bitpool between frames: 119-byte frames
         // (bitpool 53), then 115 (51) and 51 (19) bytes, mtu 679 (678 bytes
         // of frames)
-        let mut p = Packetizer::new(CodecKind::Sbc, 679, 48000);
+        let mut p = sbc(CodecKind::Sbc, 679, 48000);
         let mut out = Vec::new();
         let mut ts = 0;
         let mut push = |p: &mut Packetizer, len: usize, bitpool: u8, out: &mut Vec<(Vec<u8>, u32)>| {
@@ -344,8 +400,8 @@ mod tests {
 
     #[test]
     fn faststream_packets_are_three_frames() {
-        assert_eq!(max_raw(CodecKind::FastStream, 1023, 48000), 216);
-        let mut p = Packetizer::new(CodecKind::FastStream, 1023, 48000);
+        assert_eq!(raw(CodecKind::FastStream, 1023, 48000), Some(216));
+        let mut p = sbc(CodecKind::FastStream, 1023, 48000);
         let mut out = Vec::new();
         // Rounds of 3.75 frames (10 ms at 48 kHz): never a partial packet
         for round in 0..8u32 {
@@ -358,7 +414,7 @@ mod tests {
         // 30 frames: 10 packets of 216 bytes, no RTP, no header
         assert_eq!(out, vec![(216, false); 10]);
         // Other codecs flush at the end of every round
-        let mut p = Packetizer::new(CodecKind::Sbc, 1023, 48000);
+        let mut p = sbc(CodecKind::Sbc, 1023, 48000);
         p.push(&[0x9Cu8; 119], 1, 0, &mut |_| {});
         assert_eq!(p.end_round(&mut |_| {}), 1);
     }
@@ -366,7 +422,7 @@ mod tests {
     #[test]
     fn frame_count_fits_four_bits() {
         // Small mono SBC frames: 46 bytes, 22 would fit 1023 bytes
-        let mut p = Packetizer::new(CodecKind::Sbc, 1023, 48000);
+        let mut p = sbc(CodecKind::Sbc, 1023, 48000);
         let mut out = Vec::new();
         for i in 0..20 {
             p.push(&[0u8; 46], 1, i * 128, &mut |pk| out.push(pk.payload()[0]));
@@ -377,7 +433,7 @@ mod tests {
 
     #[test]
     fn lhdc_header_and_sequence() {
-        let mut p = Packetizer::new(CodecKind::LhdcV5, 1023, 48000);
+        let Some(mut p) = packetizer(CodecKind::LhdcV5, 1023, 48000) else { return };
         let mut out = Vec::new();
         p.push(&[1, 2, 3], 3, 0, &mut |pk| out.push(pk.payload().to_vec()));
         p.flush(&mut |pk| out.push(pk.payload().to_vec()));
@@ -392,14 +448,14 @@ mod tests {
         // A new encoder on the same stream: LHDC V5's sequence number and
         // the RTP timestamp go on; frames collected and not sent give their
         // timestamp to the next packet
-        let mut p = Packetizer::new(CodecKind::LhdcV5, 1023, 48000);
+        let Some(mut p) = packetizer(CodecKind::LhdcV5, 1023, 48000) else { return };
         let mut out = Vec::new();
         p.push(&[1], 1, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
         p.flush(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
         p.push(&[2], 1, 240, &mut |_| {});
         let c = p.continuation(480);
-        assert_eq!(c, Continuation { timestamp: 240, lhdc_seq: 1, ssc_packets: 0 });
-        let mut next = Packetizer::new(CodecKind::LhdcV5, 1023, 48000);
+        assert_eq!(c.timestamp, 240);
+        let mut next = packetizer(CodecKind::LhdcV5, 1023, 48000).unwrap();
         next.resume(c);
         next.push(&[3], 1, c.timestamp, &mut |_| {});
         next.flush(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
@@ -411,7 +467,7 @@ mod tests {
     #[test]
     fn ssc_payloads_go_out_as_encoded() {
         // No media payload header; small frames are not merged
-        let mut p = Packetizer::new(CodecKind::Ssc, 660, 44100);
+        let Some(mut p) = packetizer(CodecKind::Ssc, 660, 44100) else { return };
         let mut out = Vec::new();
         p.push(&[0xFF, 0xF0, 1], 1, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp, pk.rtp)));
         p.push(&[0xFF, 0xE6, 2, 0xFF, 0xE6, 3], 2, 864, &mut |pk| {
@@ -425,20 +481,20 @@ mod tests {
         out.clear();
         p.push(&[0xFF, 0xF0, 4], 1, 2592, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp, pk.rtp)));
         assert_eq!(out, vec![(vec![0xFF, 0xF0, 4], 1, true)]);
-        assert_eq!(max_raw(CodecKind::Ssc, 660, 44100), 660);
+        assert_eq!(raw(CodecKind::Ssc, 660, 44100), Some(660));
     }
 
     #[test]
     fn opus_one_frame_per_packet() {
         // Small (low bit rate) Opus frames are not merged; Opus 05 the same
         for kind in [CodecKind::Opus, CodecKind::Opus05] {
-            let mut p = Packetizer::new(kind, 1011, 48000);
+            let Some(mut p) = packetizer(kind, 1011, 48000) else { continue };
             let mut out = Vec::new();
             p.push(&[0xFC, 1, 2], 1, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
             p.push(&[0xFC, 3], 1, 960, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
             p.flush(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
             assert_eq!(out, vec![(vec![1, 0xFC, 1, 2], 0), (vec![1, 0xFC, 3], 960)], "{kind}");
-            assert_eq!(max_raw(kind, 1011, 48000), 1010);
+            assert_eq!(raw(kind, 1011, 48000), Some(1010));
         }
     }
 
@@ -446,7 +502,7 @@ mod tests {
     fn aptx_adaptive_packets_go_out_as_encoded() {
         // The encoder's RTP header and codec packet, no media payload header,
         // no BTstack RTP header, one packet per output
-        let mut p = Packetizer::new(CodecKind::AptxAdaptive, 1011, 48000);
+        let Some(mut p) = packetizer(CodecKind::AptxAdaptive, 1011, 48000) else { return };
         let mut out = Vec::new();
         let rtp = [0x80, 0x60, 0, 7, 0, 0, 0x02, 0xA0, 0, 0, 0, 0xA3];
         let packet: Vec<u8> = rtp.iter().copied().chain([0x81, 0x00, 0xD0, 0xA1]).collect();
@@ -454,13 +510,13 @@ mod tests {
         p.push(&packet, 1, 672, &mut |pk| out.push((pk.payload().to_vec(), pk.rtp)));
         assert_eq!(p.end_round(&mut |pk| out.push((pk.payload().to_vec(), pk.rtp))), 0);
         assert_eq!(out, vec![(packet.clone(), false), (packet, false)]);
-        assert_eq!(max_raw(CodecKind::AptxAdaptive, 1011, 48000), 1023);
+        assert_eq!(raw(CodecKind::AptxAdaptive, 1011, 48000), Some(1023));
     }
 
     #[test]
     fn aac_one_frame_per_packet() {
         // Small AAC frames (silence) are not merged into one packet
-        let mut p = Packetizer::new(CodecKind::Aac, 660, 48000);
+        let Some(mut p) = packetizer(CodecKind::Aac, 660, 48000) else { return };
         let mut out = Vec::new();
         p.push(&[0x47, 1, 2], 1, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
         p.push(&[0x47, 3], 1, 1024, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
@@ -470,9 +526,55 @@ mod tests {
 
     #[test]
     fn aptx_ll_packets_are_short_and_whole_frames() {
-        assert_eq!(max_raw(CodecKind::AptxLl, 1023, 48000), 360);
-        assert_eq!(max_raw(CodecKind::Aptx, 1023, 48000), 1032);
-        assert_eq!(max_raw(CodecKind::Aptx, 1679, 48000), 1688);
-        assert!(!CodecKind::Aptx.uses_rtp());
+        let Some(aptx) = rules(CodecKind::Aptx) else { return };
+        assert_eq!(raw(CodecKind::AptxLl, 1023, 48000), Some(360));
+        assert_eq!(max_raw(&*aptx, 1023, 48000), 1032);
+        assert_eq!(max_raw(&*aptx, 1679, 48000), 1688);
+        assert!(!aptx.layout().rtp);
+    }
+
+    #[test]
+    fn rules_state_goes_on_and_starts_over() {
+        // Without a codec: the rules' header and state, one output per packet
+        let mut p = Packetizer::new(
+            Box::new(TestRules::with(PacketLayout { header_len: 2, ..TestRules::one_output().layout })),
+            100,
+            48000,
+        );
+        let mut out = Vec::new();
+        p.push(&[7, 7], 2, 0, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp, pk.rtp)));
+        p.push(&[8], 1, 256, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp, pk.rtp)));
+        assert_eq!(out, vec![(vec![2, 0, 7, 7], 0, true), (vec![1, 1, 8], 256, true)]);
+        let c = p.continuation(384);
+        assert_eq!(c, Continuation { timestamp: 384, state: PacketState::new(2) });
+        let mut next = Packetizer::new(Box::new(TestRules::one_output()), 100, 48000);
+        next.resume(c);
+        assert_eq!(next.continuation(0).state, PacketState::new(2));
+        next.reset();
+        assert_eq!(next.continuation(0).state, PacketState::default());
+        assert_eq!(max_raw(&TestRules::one_output(), 100, 48000), 99);
+    }
+
+    #[test]
+    fn frames_merge_up_to_the_rules_limits() {
+        // Frames merged: the payload size and the frame limit end a packet;
+        // a fill the rules do not allow is ignored
+        let layout = PacketLayout { one_output_per_packet: false, max_frames: 3, ..TestRules::one_output().layout };
+        let mut p = Packetizer::new(Box::new(TestRules::with(layout)), 11, 48000);
+        p.set_fill(true);
+        assert!(!p.fill);
+        let mut out = Vec::new();
+        for i in 0..5 {
+            p.push(&[i; 2], 1, u32::from(i) * 128, &mut |pk| out.push((pk.payload().to_vec(), pk.timestamp)));
+        }
+        assert_eq!(p.end_round(&mut |pk| out.push((pk.payload().to_vec(), pk.timestamp))), 1);
+        assert_eq!(out, vec![(vec![3, 0, 0, 1, 1, 2, 2], 0), (vec![2, 3, 3, 4, 4], 384)]);
+        // Whole packets only: a round's end keeps a packet with room left
+        let layout = PacketLayout { whole_packets: true, ..layout };
+        let mut p = Packetizer::new(Box::new(TestRules::with(layout)), 7, 48000);
+        p.push(&[1; 2], 1, 0, &mut |_| {});
+        assert_eq!(p.end_round(&mut |_| {}), 0);
+        p.push(&[2; 4], 1, 128, &mut |_| {});
+        assert_eq!(p.end_round(&mut |_| {}), 1);
     }
 }
