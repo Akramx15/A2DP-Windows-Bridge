@@ -143,7 +143,7 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 - Los crates de transport no dependen de la pila (`btstack-sys`, `bt-host`).
 - Los crates de processing tampoco dependen de la pila.
 - `vendor-control` tampoco depende de la pila. Solo usa la pila Bluetooth a través de `bt-api`, que implementa `bt-host`.
-- La pila no depende de los codificadores. `bt-host` negocia los códecs con `a2dp-caps` y recibe los paquetes codificados de `media-queue`.
+- La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` solo usa `a2dp-caps` para los ajustes del modo de desarrollador y recibe los paquetes codificados de `media-queue`.
 
 Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`, y `audio-render` usa `dsp`, de `processing`.
 
@@ -173,7 +173,7 @@ Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `med
 | `crates/profiles` | `vendor-control` | Los protocolos de control propios de los fabricantes de auriculares (cancelación de ruido, ecualizador, multipunto, batería, ajustes de códec) sobre RFCOMM, L2CAP clásico y GATT |
 | `crates/stack` | `btstack-sys` | Compila BTstack con `cc` (MSVC), declaraciones FFI escritas a mano y envoltorios seguros, `btstack_config.h`. BTstack solo puede llamarse en el hilo de su bucle de ejecución, algo que garantiza el token `!Send` `Stack` |
 | `crates/stack` | `bt-host` | Ejecuta BTstack en su propio hilo, controlado mediante comandos y eventos tipados: GAP, A2DP Source, AVRCP, SDP, canales RFCOMM para el paso directo (`rfcomm.*`), claves de enlace, los servicios SDP de un dispositivo, AFH, la ejecución de los cargadores de chips, la lectura de datos del chip y los scripts de chip de `bt-chips`, captura HCI (`.pklg`), LE Audio (`le/`) |
-| `crates/stack` | `bt-api` | La interfaz independiente de la pila para el código que está por encima de ella: las llamadas por función (RFCOMM, L2CAP, el cliente GATT con el escaneo LE, SDP) como traits y sus tipos de datos; `bt-host` implementa los traits para `BtHost` |
+| `crates/stack` | `bt-api` | La interfaz independiente de la pila para el código que está por encima de ella: las llamadas por función (RFCOMM, L2CAP, el cliente GATT con el escaneo LE, SDP) como traits y sus tipos de datos, además de los extremos de transmisión A2DP como información de códec sin procesar; `bt-host` implementa los traits para `BtHost` |
 | `crates/transport` | `bt-hci` | El contrato entre la pila y sus transportes HCI: paquetes, solicitudes de control USB, el camino de vuelta a la pila |
 | `crates/transport` | `hci-transport` | HCI sobre USB («H2») con `nusb`, y H4 sobre TCP hacia un controlador virtual (`tools/emu`) |
 | `crates/transport` | `bt-chips` | La puesta en marcha del controlador antes de iniciar HCI: los cargadores de chips (`bringup`), la búsqueda del firmware, la lectura de datos del chip y los scripts de chip, la detección de chips |

@@ -143,7 +143,7 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - transport crate'leri yığına (`btstack-sys`, `bt-host`) bağlı değildir.
 - processing crate'leri de yığına bağlı değildir.
 - `vendor-control` da yığına bağlı değildir. Bluetooth yığınını yalnızca `bt-host`'un uyguladığı `bt-api` üzerinden kullanır.
-- Yığın, kodlayıcılara bağlı değildir. `bt-host`, codec'leri `a2dp-caps` ile anlaşarak seçer ve kodlanmış paketleri `media-queue` üzerinden alır.
+- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, `a2dp-caps` crate'ini yalnızca geliştirici modu ayarları için kullanır ve kodlanmış paketleri `media-queue` üzerinden alır.
 
 Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini, `audio-render` ise `processing` içindeki `dsp` crate'ini kullanır.
 
@@ -173,7 +173,7 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 | `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
 | `crates/stack` | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
 | `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bağlantı anahtarları, bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, HCI yakalama (`.pklg`), LE Audio (`le/`) |
-| `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: role göre çağrılar (RFCOMM, L2CAP, LE taraması dahil GATT istemcisi, SDP) trait olarak ve veri türleri; `bt-host` bu trait'leri `BtHost` için uygular |
+| `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: role göre çağrılar (RFCOMM, L2CAP, LE taraması dahil GATT istemcisi, SDP) trait olarak ve veri türleri, ayrıca ham codec bilgisi olarak A2DP akış uç noktaları; `bt-host` bu trait'leri `BtHost` için uygular |
 | `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu |
 | `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
 | `crates/transport` | `bt-chips` | HCI başlatmasından önce denetleyiciyi hazırlama: yonga yükleyicileri (`bringup`), üretici yazılımı arama, yonga yoklaması ve yonga betikleri, yonga algılama |

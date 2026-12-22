@@ -143,7 +143,7 @@ Le son traverse les couches dans cet ordre : audio → codecs → processing →
 - Les crates de transport ne dépendent pas de la pile (`btstack-sys`, `bt-host`).
 - Les crates de processing ne dépendent pas non plus de la pile.
 - `vendor-control` ne dépend pas non plus de la pile. Il n'utilise la pile Bluetooth qu'à travers `bt-api`, que `bt-host` implémente.
-- La pile ne dépend d'aucun encodeur. `bt-host` négocie les codecs avec `a2dp-caps` et reçoit les paquets encodés de `media-queue`.
+- La pile ne dépend d'aucun encodeur et ne connaît aucun codec. `bt-host` reçoit ses stream endpoints et chaque configuration par `bt-api`, sous forme d'informations de codec brutes, et transmet de la même façon les capacités d'un appareil. `bt-host` n'utilise plus `a2dp-caps` que pour les réglages du mode développeur et reçoit les paquets encodés de `media-queue`.
 
 D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` et `media-queue` utilisent `le-audio`, de `profiles`, et `audio-render` utilise `dsp`, de `processing`.
 
@@ -173,7 +173,7 @@ D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` e
 | `crates/profiles` | `vendor-control` | Les protocoles de contrôle propres aux fabricants de casques (réduction de bruit, égaliseur, multipoint, batterie, réglages du codec) sur RFCOMM, L2CAP classique et GATT |
 | `crates/stack` | `btstack-sys` | Compile BTstack avec `cc` (MSVC), déclarations FFI écrites à la main et enveloppes sûres, `btstack_config.h`. BTstack ne peut être appelé que sur le thread de sa boucle d'exécution : le jeton `Stack`, `!Send`, l'impose |
 | `crates/stack` | `bt-host` | Exécute BTstack sur son propre thread, piloté par des commandes et des événements typés : GAP, A2DP Source, AVRCP, SDP, canaux RFCOMM pour le relais (`rfcomm.*`), clés de liaison, services SDP d'un appareil, AFH, exécution des chargeurs de puce, de la sonde de puce et des scripts de puce de `bt-chips`, capture HCI (`.pklg`), LE Audio (`le/`) |
-| `crates/stack` | `bt-api` | L'interface indépendante de la pile pour le code situé au-dessus : les appels par rôle (RFCOMM, L2CAP, le client GATT avec le scan LE, SDP) sous forme de traits, et leurs types de données ; `bt-host` implémente ces traits pour `BtHost` |
+| `crates/stack` | `bt-api` | L'interface indépendante de la pile pour le code situé au-dessus : les appels par rôle (RFCOMM, L2CAP, le client GATT avec le scan LE, SDP) sous forme de traits, et leurs types de données, ainsi que les stream endpoints A2DP sous forme d'informations de codec brutes ; `bt-host` implémente ces traits pour `BtHost` |
 | `crates/transport` | `bt-hci` | Le contrat entre la pile et ses transports HCI : les paquets, les requêtes de contrôle USB, le retour vers la pile |
 | `crates/transport` | `hci-transport` | HCI sur USB (« H2 ») avec `nusb`, et H4 sur TCP vers un contrôleur virtuel (`tools/emu`) |
 | `crates/transport` | `bt-chips` | La mise en route du contrôleur avant l'initialisation HCI : les chargeurs de puce (`bringup`), la recherche du firmware, la sonde de puce et les scripts de puce, la détection des puces |
