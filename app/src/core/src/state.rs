@@ -3533,6 +3533,7 @@ impl CoreState {
             log_dir: if service_mode { String::new() } else { paths::log_dir(&dir).display().to_string() },
             service_mode,
             hotkeys_failed: Vec::new(),
+            codec_catalogue: bluecaster_core::codec_catalogue::catalogue(),
             sink: None,
             outputs: Vec::new(),
             outputs_channel: String::new(),
