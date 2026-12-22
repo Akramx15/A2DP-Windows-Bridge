@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 pub mod chips;
+pub mod codec_catalogue;
 pub mod codecdetails;
 pub mod codecs;
 pub mod eq;

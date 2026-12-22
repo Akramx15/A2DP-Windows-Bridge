@@ -607,13 +607,16 @@ fn to_ipc_profile(p: &CoreProfile, legacy: u16) -> Profile {
         call_mic_processing: p.call_mic_processing.clone(),
         call_media_eq: p.call_media_eq.iter().map(|(c, e)| (c.clone(), e.to_ipc())).collect(),
         crossfeed: p.crossfeed,
-        // Later codecs' options (none of the profile's other keys)
-        other: {
-            let mut other = std::collections::BTreeMap::new();
-            profiles::copy_untyped_options(&p.other, &mut other);
-            other
-        },
+        other: later_options(&p.other),
     }
+}
+
+/// Later codecs' options among a profile's or a card's keys, and none of the
+/// other keys
+fn later_options(from: &std::collections::BTreeMap<String, Value>) -> std::collections::BTreeMap<String, Value> {
+    let mut to = std::collections::BTreeMap::new();
+    profiles::copy_untyped_options(from, &mut to);
+    to
 }
 
 fn to_ipc_codec_values(v: &profiles::CodecValues) -> ipc::CodecValues {
@@ -633,6 +636,7 @@ fn to_ipc_codec_values(v: &profiles::CodecValues) -> ipc::CodecValues {
         sbc_allocation: v.sbc_allocation.clone(),
         sbc_channel_mode: v.sbc_channel_mode.clone(),
         unlisted_options: v.unlisted_options,
+        other: later_options(&v.other),
     }
 }
 
@@ -653,6 +657,7 @@ fn from_ipc_codec_values(v: &ipc::CodecValues) -> profiles::CodecValues {
         sbc_allocation: v.sbc_allocation.clone(),
         sbc_channel_mode: v.sbc_channel_mode.clone(),
         unlisted_options: v.unlisted_options,
+        other: later_options(&v.other),
     }
 }
 
@@ -3533,6 +3538,7 @@ impl CoreState {
             log_dir: if service_mode { String::new() } else { paths::log_dir(&dir).display().to_string() },
             service_mode,
             hotkeys_failed: Vec::new(),
+            codec_catalogue: bluecaster_core::codec_catalogue::catalogue(),
             sink: None,
             outputs: Vec::new(),
             outputs_channel: String::new(),

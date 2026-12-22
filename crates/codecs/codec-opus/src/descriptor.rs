@@ -4,7 +4,8 @@
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
+use a2dp_caps::ui::{UiCard, UiQuality};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup, SinkFormat};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
@@ -32,9 +33,29 @@ pub struct OpusPeer {
 pub static OPUS: OpusFamily = OpusFamily(CodecKind::Opus);
 pub static OPUS05: OpusFamily = OpusFamily(CodecKind::Opus05);
 
+/// Opus's card: Android's A2DP Opus, 256 kbps stereo (mono: half), 48
+/// kHz, 20 ms frames
+pub static OPUS_UI: [UiCard; 1] =
+    [UiCard { qualities: &[UiQuality::new("hq", "256")], rates: &[0, 48000], ..UiCard::bars(4, 3, 4) }];
+/// Opus 05's card (PipeWire's own Opus; never picked by Auto), beside
+/// Opus's: Android Opus' levels, stereo, 48 kHz, 10 ms frames when offered
+pub static OPUS05_UI: [UiCard; 1] = [UiCard {
+    after: Some("opus"),
+    qualities: &[UiQuality::new("hq", "256")],
+    rates: &[0, 48000],
+    ..UiCard::bars(4, 3, 3)
+}];
+
 impl Negotiate for OpusFamily {
     fn kind(&self) -> CodecKind {
         self.0
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        match self.0 {
+            CodecKind::Opus05 => &OPUS05_UI,
+            _ => &OPUS_UI,
+        }
     }
 
     fn local_endpoint(&self) -> Option<LocalEndpoint> {
@@ -43,6 +64,13 @@ impl Negotiate for OpusFamily {
 
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         Some(a2dp::sink_endpoint(self.0))
+    }
+
+    fn sink_format(&self, info: &[u8]) -> Result<SinkFormat, String> {
+        match self.0 {
+            CodecKind::Opus05 => a2dp::opus05_sink_format(info),
+            _ => Ok(a2dp::opus_sink_format(info)),
+        }
     }
 
     fn accept(&self, offer: &Offer) -> Accept {

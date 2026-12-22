@@ -7,11 +7,11 @@
 use ipc::{CodecValues, Profile, Snapshot, StreamInfo, StreamState};
 
 use crate::codecs::{
-    APTXAD_LL, BITPOOL_MAX, BITPOOL_MAX_UNLISTED, BITPOOL_MIN, Bars, CARD_ORDER, CODECS, CodecCaps, CodecChoice,
-    CodecSupport, auto_bit_depth, auto_sample_rate, caps_of, card_of, card_order, carry_to_codec, codec_key,
-    codec_label_key, codec_spec, codec_support, developer_only, effective_codec, fixed_bit_depth, fixed_kbps_text,
-    is_default_order, low_latency_offered, matched_bit_depth, matched_sample_rate, offered_bit_depths, offered_codecs,
-    offered_qualities, offered_sample_rates, only_choice, quality_ignored, unlisted_caps,
+    APTXAD_LL, BITPOOL_MAX, BITPOOL_MAX_UNLISTED, BITPOOL_MIN, Bars, CodecCaps, CodecChoice, CodecSupport,
+    auto_bit_depth, auto_sample_rate, caps_of, card_of, card_order, carry_to_codec, codec_key, codec_label_key,
+    codec_spec, codec_support, codecs, default_card_order, developer_only, effective_codec, fixed_bit_depth,
+    fixed_kbps_text, is_default_order, low_latency_offered, matched_bit_depth, matched_sample_rate, offered_bit_depths,
+    offered_codecs, offered_qualities, offered_sample_rates, only_choice, quality_ignored, unlisted_caps,
 };
 use crate::i18n::t;
 use crate::profile::{AudioEntry, codecs_on_request, known_codecs, with_codec};
@@ -56,6 +56,7 @@ pub fn only_bitpools(p: &Profile, values: &CodecChoice) -> bool {
         && p.unlisted_options == values.unlisted_options
         && p.lhdcv5_low_latency == values.lhdcv5_low_latency
         && p.aptxad_source_timed == values.aptxad_source_timed
+        && p.other == values.other
 }
 
 /// A "..." dialog's values as a profile keeps them for a codec (the choice
@@ -77,6 +78,7 @@ pub fn values_of(c: &CodecChoice) -> CodecValues {
         sbc_allocation: c.sbc_allocation.clone(),
         sbc_channel_mode: c.sbc_channel_mode.clone(),
         unlisted_options: c.unlisted_options,
+        other: c.other.clone(),
     }
 }
 
@@ -98,6 +100,7 @@ fn choice_of(codec: &str, v: &CodecValues) -> CodecChoice {
         unlisted_options: v.unlisted_options,
         lhdcv5_low_latency: v.lhdcv5_low_latency,
         aptxad_source_timed: v.aptxad_source_timed,
+        other: v.other.clone(),
     }
 }
 
@@ -140,9 +143,9 @@ pub fn streaming_codec(snap: &Snapshot, entry: &AudioEntry) -> Option<&'static s
         return None;
     }
     let key = codec_label_key(&st.info.as_ref()?.codec);
-    let id = CODECS.iter().find(|c| c.id != "auto" && c.label == key)?.id;
-    if id == "aptxad" && card_of(&p.codec, &p.quality) == APTXAD_LL.id && !snap.settings.auto_codec {
-        Some(APTXAD_LL.id)
+    let id = codecs().iter().find(|c| c.id != "auto" && c.label == key)?.id;
+    if id == "aptxad" && card_of(&p.codec, &p.quality) == APTXAD_LL && !snap.settings.auto_codec {
+        Some(APTXAD_LL)
     } else {
         Some(id)
     }
@@ -206,7 +209,7 @@ pub fn codec_shown<S: AsRef<str>, R: AsRef<str>>(
 pub fn shown_in_default_order<O: AsRef<str>, I: AsRef<str>>(order: &[O], ids: &[I]) -> bool {
     let shown = |c: &str| ids.iter().any(|i| i.as_ref() == c);
     let mine: Vec<&str> = order.iter().map(AsRef::as_ref).filter(|c| shown(c)).collect();
-    CARD_ORDER.iter().filter(|c| shown(c)).enumerate().all(|(i, c)| mine.get(i) == Some(c))
+    default_card_order().iter().filter(|c| shown(c)).enumerate().all(|(i, c)| mine.get(i) == Some(c))
 }
 
 /// One codec card of a device

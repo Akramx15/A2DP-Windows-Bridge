@@ -124,8 +124,7 @@ struct WireRadio {
 struct WireConfig {
     /// CodecKind::key
     codec: String,
-    rate: u32,
-    channels: u8,
+    /// The codec information the source set
     info: Vec<u8>,
 }
 
@@ -137,8 +136,6 @@ impl WireState {
             remote: s.remote,
             config: s.config.as_ref().map(|c| WireConfig {
                 codec: crate::a2dp_stack::kind_of(c.tag).map_or("", |k| k.key()).to_string(),
-                rate: c.rate,
-                channels: c.channels,
                 info: c.info.clone(),
             }),
             streaming: s.streaming,
@@ -161,12 +158,7 @@ impl WireState {
             remote: self.remote,
             config: self.config.as_ref().and_then(|c| {
                 let kind = codec::CodecKind::ALL.into_iter().find(|k| k.key() == c.codec)?;
-                Some(SinkConfig {
-                    tag: crate::a2dp_stack::tag(kind),
-                    rate: c.rate,
-                    channels: c.channels,
-                    info: c.info.clone(),
-                })
+                Some(SinkConfig { tag: crate::a2dp_stack::tag(kind), info: c.info.clone() })
             }),
             streaming: self.streaming,
             volume: self.volume,
@@ -774,8 +766,6 @@ mod tests {
             remote: Some([1, 2, 3, 4, 5, 6]),
             config: Some(SinkConfig {
                 tag: crate::a2dp_stack::tag(codec::CodecKind::AptxHd),
-                rate: 0,
-                channels: 2,
                 info: vec![0xD7, 0, 0, 0],
             }),
             streaming: true,
@@ -794,12 +784,7 @@ mod tests {
         assert_eq!(back.remote_name.as_deref(), Some("Phone"));
         for kind in codec::CodecKind::ALL {
             let s = SinkState {
-                config: Some(SinkConfig {
-                    tag: crate::a2dp_stack::tag(kind),
-                    rate: 48000,
-                    channels: 2,
-                    info: Vec::new(),
-                }),
+                config: Some(SinkConfig { tag: crate::a2dp_stack::tag(kind), info: Vec::new() }),
                 ..s.clone()
             };
             assert_eq!(WireState::new(&s, None).state().config.unwrap().tag, crate::a2dp_stack::tag(kind));

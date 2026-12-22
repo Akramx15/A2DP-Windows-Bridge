@@ -895,6 +895,79 @@ pub struct CodecDeviceCaps {
     pub lhdcv5_low_latency: bool,
 }
 
+/// One card of the core's codec catalogue (Snapshot.codec_catalogue): a
+/// codec, or a mode of one with a card of its own. Holds keys and codec
+/// names only, no text to translate.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct CodecCard {
+    /// The card's key: a key of Profile.codec_settings and codec_order
+    pub id: String,
+    /// The codec it is, as in Profile.codec and Device.codecs (another key
+    /// than `id` for a mode's card: "aptxadll" is "aptxad")
+    pub codec: String,
+    /// The codec's own name ("LDAC")
+    pub name: String,
+    /// This core has the encoder
+    pub built_in: bool,
+    /// Offered and used only in developer mode
+    pub developer: bool,
+    /// Auto may take it; the cards with it are in Auto's default order
+    pub auto: bool,
+    /// The comparison bars
+    pub bars: CodecBars,
+    /// The quality modes, highest first; empty: one bit rate (`fixed_kbps`)
+    pub qualities: Vec<CodecQuality>,
+    /// Has an adaptive bit rate (Profile.abr)
+    pub abr: bool,
+    /// Profile.abr turns on variable bit rate instead (AAC)
+    pub vbr: bool,
+    /// The SBC bitpool and frame setup can be chosen
+    pub bitpool: bool,
+    /// The sample rates to choose from, 0 (Auto) first
+    pub rates: Vec<u32>,
+    /// The bit depths to choose from, 0 (Auto) first; 0 alone: no choice
+    pub depths: Vec<u32>,
+    /// The one bit rate at 44.1 and 48 kHz of a codec without qualities
+    pub fixed_kbps: Option<[u32; 2]>,
+    /// The bit depth a codec without a choice carries; none: 16
+    pub bits: Option<u32>,
+    /// The codec's options: keys of Profile and CodecValues
+    pub options: Vec<CodecOption>,
+}
+
+/// A codec card's comparison bars, 1 to 5
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct CodecBars {
+    pub quality: u8,
+    pub latency: u8,
+    pub stability: u8,
+}
+
+/// A quality mode of a codec card, with its bit rate as text ("990",
+/// "~345" for about that)
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct CodecQuality {
+    /// As in Profile.quality
+    pub id: String,
+    pub kbps: Option<String>,
+    /// At 44.1 and 88.2 kHz, where it differs
+    pub kbps_44k: Option<String>,
+    /// At 96 kHz, where it differs
+    pub kbps_96k: Option<String>,
+}
+
+/// An option of a codec
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct CodecOption {
+    pub key: String,
+    /// "bool", "int" or "text"
+    pub kind: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 
 pub struct AacDetails {
@@ -2160,6 +2233,9 @@ pub struct CodecValues {
     pub sbc_allocation: String,
     pub sbc_channel_mode: String,
     pub unlisted_options: bool,
+    /// The options of codecs added later, as in [`Profile::other`]
+    #[serde(flatten, default)]
+    pub other: std::collections::BTreeMap<String, serde_json::Value>,
 }
 
 impl Default for CodecValues {
@@ -2180,6 +2256,7 @@ impl Default for CodecValues {
             sbc_allocation: String::new(),
             sbc_channel_mode: String::new(),
             unlisted_options: false,
+            other: Default::default(),
         }
     }
 }
@@ -3009,6 +3086,11 @@ pub struct Snapshot {
     /// has it. Names as in Settings.hotkeys.
     #[serde(default)]
     pub hotkeys_failed: Vec<String>,
+    /// The core's codecs as cards, in their default order: what the UI
+    /// offers for each. Does not change while the core runs (no event).
+    /// Empty: a core before the catalogue.
+    #[serde(default)]
+    pub codec_catalogue: Vec<CodecCard>,
 }
 
 /// A crash report (logs\crash\<process>-<stamp>.txt): a panic or a crash
@@ -6631,10 +6713,14 @@ mod tests {
             rate_test: None,
             service_mode: false,
             hotkeys_failed: Vec::new(),
+            codec_catalogue: vec![CodecCard { id: "sbc".into(), ..Default::default() }],
         })
         .unwrap();
         snap.as_object_mut().unwrap().remove("le_scanning");
-        assert!(!serde_json::from_value::<Snapshot>(snap).unwrap().le_scanning);
+        // ... and one of a core before the codec catalogue
+        snap.as_object_mut().unwrap().remove("codec_catalogue").unwrap();
+        let old = serde_json::from_value::<Snapshot>(snap).unwrap();
+        assert!(!old.le_scanning && old.codec_catalogue.is_empty());
         let e = ServerMessage::Event { rev: 4, event: Box::new(Event::LeScanning(true)) };
         let j = serde_json::to_value(&e).unwrap();
         assert_eq!(j, serde_json::json!({"type": "event", "rev": 4, "event": {"kind": "le_scanning", "value": true}}));
@@ -6905,5 +6991,12 @@ mod tests {
         let again =
             serde_json::to_string(&Event::Profiles { profiles, active_profile: Some("WH | SBC".into()) }).unwrap();
         assert_eq!(again, later);
+        // ... and in the settings kept for its card
+        let kept = text.replace(r#""unlisted_options":false}},"#, r#""unlisted_options":false,"newc_mode":"wide"}},"#);
+        assert_ne!(kept, text);
+        let event = serde_json::from_str::<Event>(&kept).unwrap();
+        let Event::Profiles { profiles, .. } = &event else { panic!() };
+        assert_eq!(profiles[0].codec_settings["lhdcv5"].other.get("newc_mode"), Some(&serde_json::json!("wide")));
+        assert_eq!(serde_json::to_string(&event).unwrap(), kept);
     }
 }

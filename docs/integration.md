@@ -154,6 +154,20 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 - `windows_name`, `chip` and `bt_version` can be `null`.
 - `chip` is known only for Realtek adapters.
 
+### The codec catalogue {#codec-catalogue}
+
+`codec_catalogue` lists the codecs of the core, with one entry per codec card in BlueCaster. The list stays the same while the core runs, so there is no event for it. Older cores do not send this field.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` is the card's key in a profile's `codec_settings` and `codec_order`.
+- `codec` is the value to use for a profile's `codec`. It differs from `id` only for `aptxadll`, the low latency mode of aptX Adaptive (`codec` is `aptxad`, and the profile's `quality` is `ll`).
+- `built_in` is `false` for a codec that this build cannot stream. `developer` marks codecs that need developer mode.
+- In `rates` and `depths`, `0` means Auto.
+- `options` lists the codec's own settings. Their keys appear in a profile and in its `codec_settings` entries.
+
 ### Revisions
 
 - Every state event carries the next revision (`rev` + 1).

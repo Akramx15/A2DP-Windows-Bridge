@@ -155,6 +155,20 @@ sequenceDiagram
 - `windows_name`、`chip` 和 `bt_version` 可能为 `null`。
 - 只有 Realtek 适配器才能获知 `chip`。
 
+### 编解码器目录 {#codec-catalogue}
+
+`codec_catalogue` 列出核心的编解码器，BlueCaster 中的每张编解码器卡片对应一项。核心运行期间该列表不会变化，因此没有对应的事件。旧版核心不会发送此字段。
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` 是卡片在配置文件的 `codec_settings` 和 `codec_order` 中使用的键。
+- `codec` 是配置文件的 `codec` 应使用的值。只有 aptX Adaptive 的低延迟模式 `aptxadll` 与 `id` 不同（`codec` 为 `aptxad`，配置文件的 `quality` 为 `ll`）。
+- 如果此构建无法传输某个编解码器，其 `built_in` 为 `false`。`developer` 表示该编解码器需要开发者模式。
+- 在 `rates` 和 `depths` 中，`0` 表示自动。
+- `options` 列出编解码器自身的设置。这些键用于配置文件及其 `codec_settings` 的各项。
+
 ### 修订号
 
 - 每个状态事件都带有下一个修订号（`rev` + 1）。

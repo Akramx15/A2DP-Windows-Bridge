@@ -27,9 +27,9 @@
 //! negotiation (how it reads its codec information), its part of the
 //! encoder setup ([`FamilyPeer`], re-exported in [`peer`]) and its options
 //! ([`Negotiate::options`], which profiles, the UI and stream requests carry
-//! by key), gets a row in a2dp-caps's codec table, a feature here, a line in
-//! [`descriptor`] and in [`negotiation`], and its place in caps's endpoint
-//! lists.
+//! by key) and its card for the UI ([`Negotiate::ui`]), gets a row in
+//! a2dp-caps's codec table, a feature here, a line in [`descriptor`] and in
+//! [`negotiation`], and its place in caps's endpoint lists.
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
@@ -67,11 +67,11 @@ pub mod peer {
     pub use codec_ssc::SscPeer;
 }
 
-pub use a2dp_caps::{AutoOrder, CodecKind, Quality, dev};
+pub use a2dp_caps::{AutoOrder, CodecKind, Quality, UiCard, UiQuality, dev};
 pub use codec_api::{
     Accept, BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, FamilyPeer, Listed,
     Negotiate, Offer, PacketLayout, PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerInputs, PeerParams,
-    RateSteps, Refusal, Retry, Setup, StreamAsk, abr, packet,
+    RateSteps, Refusal, Retry, Setup, SinkFormat, StreamAsk, abr, packet,
 };
 pub use codec_api::{CodecOptions, OptionDef, OptionKind, OptionValue};
 
@@ -80,6 +80,23 @@ pub use codec_api::{CodecOptions, OptionDef, OptionKind, OptionValue};
 /// profile keeps them either way
 pub fn options() -> impl Iterator<Item = &'static OptionDef> {
     CodecKind::ALL.into_iter().flat_map(|k| negotiation(k).options())
+}
+
+/// Every codec's cards on the UI's Codecs screen ([`Negotiate::ui`]) in
+/// their default order, whether the codec is built in or not: Auto's order
+/// ([`CodecKind::AUTO_PRIORITY`]), then the codecs Auto never takes, except
+/// a card that goes right after another ([`UiCard::after`])
+pub fn ui_cards() -> Vec<(CodecKind, &'static UiCard)> {
+    let auto = CodecKind::AUTO_PRIORITY.into_iter();
+    let others = CodecKind::ALL.into_iter().filter(|k| !CodecKind::AUTO_PRIORITY.contains(k));
+    let mut cards: Vec<(CodecKind, &'static UiCard)> = Vec::new();
+    for kind in auto.chain(others) {
+        for card in negotiation(kind).ui() {
+            let before = card.after.and_then(|key| cards.iter().position(|(k, c)| c.key(*k) == key));
+            cards.insert(before.map_or(cards.len(), |i| i + 1), (kind, card));
+        }
+    }
+    cards
 }
 
 /// How `kind` negotiates, whether its encoder is built in or not: an offer
@@ -176,6 +193,43 @@ mod tests {
             }
         }
         assert_eq!(seen.len(), 10);
+    }
+
+    /// Every codec has its own card, each card once and in the order the
+    /// Codecs screen shows; a card of a mode of its own names its codec's
+    #[test]
+    fn every_codec_has_its_card_in_the_default_order() {
+        let keys: Vec<_> = ui_cards().into_iter().map(|(k, c)| c.key(k)).collect();
+        assert_eq!(
+            keys,
+            [
+                "lhdcv5",
+                "ldac",
+                "aptxad",
+                "aptxadll",
+                "opus",
+                "opus05",
+                "aptxhd",
+                "aptx",
+                "aptxll",
+                "aac",
+                "sbcxq",
+                "sbc",
+                "ssc",
+                "faststream"
+            ]
+        );
+        for kind in CodecKind::ALL {
+            let cards = negotiation(kind).ui();
+            assert_eq!(cards.first().map(|c| c.key(kind)), Some(kind.key()), "{kind}");
+            for card in cards {
+                assert!(card.after.is_none_or(|a| keys.contains(&a)), "{kind}: after {:?}", card.after);
+                assert_eq!(card.rates.first(), Some(&0), "{kind}: Auto first");
+                assert_eq!(card.depths.first(), Some(&0), "{kind}: Auto first");
+                assert_eq!(card.qualities.is_empty(), card.fixed_kbps.is_some(), "{kind}: one bit rate or qualities");
+            }
+            assert_eq!(cards[0].rates.iter().max(), Some(&kind.max_sample_rate()), "{kind}");
+        }
     }
 
     /// Every codec built in has its descriptor, of its own kind, and none

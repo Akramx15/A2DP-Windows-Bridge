@@ -15,6 +15,8 @@
 //! - [`options`]: a codec's options, as profiles keep them and a stream
 //!   request carries them ([`CodecOptions`]).
 //! - [`dev`]: the developer-mode overrides (one global for the program).
+//! - [`ui`]: how a codec shows on the UI's codec cards ([`ui::UiCard`]),
+//!   without any text to translate.
 //!
 //! The codec families and the encoders' registry (crate codec) build on
 //! this crate, and the Bluetooth stack (bt-host) reads the developer
@@ -31,9 +33,11 @@ pub mod dev;
 pub mod negotiate;
 pub mod options;
 pub mod sbc;
+pub mod ui;
 
-pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Retry, Setup, StreamAsk};
+pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Retry, Setup, SinkFormat, StreamAsk};
 pub use options::{CodecOptions, OptionDef, OptionKind, OptionValue};
+pub use ui::{UiBars, UiCard, UiQuality};
 
 use std::fmt;
 

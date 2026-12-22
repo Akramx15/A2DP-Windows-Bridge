@@ -425,6 +425,10 @@ pub struct CodecValues {
     /// Not held to what the device lists ([`Profile::unlisted_options`])
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unlisted_options: bool,
+    /// Later codecs' options, by their keys ([`untyped_options`]), and any
+    /// key of a later version
+    #[serde(flatten)]
+    pub other: BTreeMap<String, serde_json::Value>,
 }
 
 /// The codec options with typed fields of their own in [`Profile`],
@@ -505,8 +509,15 @@ fn add_options(
 }
 
 impl CodecValues {
-    /// The typed codec options, as a stream request carries them
+    /// The codec options, as a stream request carries them: the typed ones
+    /// and those kept as keys of their own
     pub fn options(&self) -> codec::CodecOptions {
+        self.options_with(untyped_options())
+    }
+
+    /// [`CodecValues::options`] with `untyped` as the options without a
+    /// field
+    fn options_with(&self, untyped: impl Iterator<Item = &'static codec::OptionDef>) -> codec::CodecOptions {
         let mut o = codec::CodecOptions::new();
         o.set_bool("lhdcv5_low_latency", self.lhdcv5_low_latency);
         o.set_bool("aptxad_source_timed", self.aptxad_source_timed);
@@ -518,6 +529,7 @@ impl CodecValues {
         o.set_u8("sbc_subbands", self.sbc_subbands);
         o.set_text("sbc_allocation", &self.sbc_allocation);
         o.set_text("sbc_channel_mode", &self.sbc_channel_mode);
+        add_options(untyped, &self.other, &mut o);
         o
     }
 
@@ -553,6 +565,7 @@ impl Default for CodecValues {
             sbc_allocation: String::new(),
             sbc_channel_mode: String::new(),
             unlisted_options: false,
+            other: BTreeMap::new(),
         }
     }
 }
@@ -615,6 +628,11 @@ impl Profile {
             sbc_allocation: self.sbc_allocation.clone(),
             sbc_channel_mode: self.sbc_channel_mode.clone(),
             unlisted_options: self.unlisted_options,
+            other: {
+                let mut other = BTreeMap::new();
+                copy_untyped_options(&self.other, &mut other);
+                other
+            },
         }
     }
 
@@ -674,11 +692,9 @@ impl Profile {
     }
 
     /// The codec options of the codec in use, as a stream request carries
-    /// them: the typed ones and those kept as keys of their own
+    /// them ([`CodecValues::options`])
     pub fn options(&self) -> codec::CodecOptions {
-        let mut o = self.codec_values().options();
-        add_options(untyped_options(), &self.other, &mut o);
-        o
+        self.codec_values().options()
     }
 
     /// The codec order streams use ([`Profile::codec_order`])
@@ -2741,6 +2757,22 @@ mod options_bridge {
         assert_eq!(option_to_json(&OptionValue::Int(40)), serde_json::json!(40));
         assert_eq!(option_from_json(&LATER[0], &serde_json::json!(3)), None);
     }
+
+    /// The settings kept for a later codec's card load, save back as they
+    /// were and give its options to the stream request (under Auto-select)
+    #[test]
+    fn a_later_codecs_kept_settings_carry_its_options() {
+        let text = r#"{"device_address":"00:A2:D0:00:00:02","codec_settings":{"newc":{"quality":"hq","sample_rate":0,"bit_depth":24,"abr":false,"newc_boost":true,"newc_mode":"wide"}}}"#;
+        let p: Profile = serde_json::from_str(text).unwrap();
+        let v = &p.codec_settings["newc"];
+        let o = v.options_with(LATER.iter());
+        assert!(o.bool("newc_boost"));
+        assert_eq!((o.text("newc_mode"), o.iter().count()), ("wide", 2));
+        let whole: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_value(&p).unwrap()["codec_settings"], whole["codec_settings"]);
+        // No codec declares them here: not in a request
+        assert_eq!(v.options().iter().count(), 0);
+    }
 }
 
 /// profiles.json as this version writes it (tests/fixtures/profiles.json,
@@ -2755,15 +2787,18 @@ mod release_file {
     /// A file of the release format loads and saves back byte for byte
     #[test]
     fn a_release_profiles_file_saves_back_byte_identically() {
+        // BlueCaster writes LF; a checkout that converts line endings (Git on
+        // Windows, as the CI runners) gives the fixture CRLF
+        let release = RELEASE.replace("\r\n", "\n");
         let dir = std::env::temp_dir().join(format!("bc-profiles-release-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(path(&dir), RELEASE).unwrap();
+        std::fs::write(path(&dir), &release).unwrap();
         let list = load(&dir);
         assert_eq!(list.len(), 3);
         save(&dir, &list).unwrap();
         let saved = std::fs::read_to_string(path(&dir)).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(saved, RELEASE);
+        assert_eq!(saved, release);
         // What the codec options load as
         let p = &list[0];
         assert_eq!((p.sbc_bitpool, p.sbcxq_bitpool, p.sbc_min_bitpool, p.sbcxq_min_bitpool), (40, 45, 20, 30));

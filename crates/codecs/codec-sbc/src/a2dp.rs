@@ -7,7 +7,7 @@ use a2dp_caps::caps::{
     LocalEndpoint, SbcCapabilities, vendor_header,
 };
 use a2dp_caps::sbc::{self, ChannelMode, SbcParams};
-use codec_api::{Accept, CodecKind, Listed, Offer, Setup};
+use codec_api::{Accept, CodecKind, Listed, Offer, Setup, SinkFormat};
 
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
@@ -53,6 +53,18 @@ pub(crate) fn sbc_sink_endpoint() -> LocalEndpoint {
         caps: vec![0xFF, 0xFF, 2, 250],
         config: Vec::new(),
     }
+}
+
+/// The stream a source configured on the SBC sink endpoint (SBC XQ: SBC's)
+pub(crate) fn sbc_sink_format(info: &[u8]) -> SinkFormat {
+    let c = SbcCapabilities::from_info(info).unwrap_or_default();
+    let rate = if let [rate] = c.sample_rates()[..] { rate } else { 0 };
+    let channels = match c.channel_modes()[..] {
+        [ChannelMode::Mono] => 1,
+        [_] => 2,
+        _ => 0,
+    };
+    SinkFormat::of_channels(rate, channels)
 }
 
 /// The capabilities of an SBC offer, when it reported them
@@ -289,6 +301,16 @@ pub(crate) fn faststream_endpoint() -> LocalEndpoint {
 /// The A2DP sink tool's FastStream endpoint: the same capabilities
 pub(crate) fn faststream_sink_endpoint() -> LocalEndpoint {
     LocalEndpoint { config: Vec::new(), ..faststream_endpoint() }
+}
+
+/// The stream a source configured on the FastStream sink endpoint
+pub(crate) fn faststream_sink_format(info: &[u8]) -> SinkFormat {
+    let rate = match info.get(7).map(|b| b & 0x0F) {
+        Some(FASTSTREAM_SINK_48000) => 48000,
+        Some(FASTSTREAM_SINK_44100) => 44100,
+        _ => 0,
+    };
+    SinkFormat { rate, channels: 2, detail: String::new() }
 }
 
 /// FastStream sink (music) rates: 0x02 44.1k, 0x01 48k

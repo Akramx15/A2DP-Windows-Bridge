@@ -386,6 +386,7 @@ fn snapshot() -> Snapshot {
         rate_test: None,
         service_mode: false,
         hotkeys_failed: Vec::new(),
+        codec_catalogue: Vec::new(),
     }
 }
 

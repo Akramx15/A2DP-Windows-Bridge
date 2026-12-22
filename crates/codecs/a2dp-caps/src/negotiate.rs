@@ -15,6 +15,7 @@
 use crate::caps::{Asks, ConfigError, ConfigRequest, LocalEndpoint};
 use crate::options::{CodecOptions, OptionDef};
 use crate::sbc::SbcParams;
+use crate::ui::UiCard;
 use crate::{CodecKind, Quality};
 
 /// A device's offer of one codec: the stream endpoint (SEP) it is on and
@@ -145,6 +146,25 @@ pub enum Retry {
     SameAgain { what: &'static str },
 }
 
+/// The format of a stream a source configured on the A2DP sink tool's
+/// endpoint ([`Negotiate::sink_format`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinkFormat {
+    /// 0: none BlueCaster knows
+    pub rate: u32,
+    /// Channels the source sends; 0: none BlueCaster knows
+    pub channels: u8,
+    /// What the tool shows after the codec and rate (", stereo", ", 24-bit")
+    pub detail: String,
+}
+
+impl SinkFormat {
+    /// A stream described by its channels
+    pub fn of_channels(rate: u32, channels: u8) -> SinkFormat {
+        SinkFormat { rate, channels, detail: if channels == 1 { ", mono" } else { ", stereo" }.into() }
+    }
+}
+
 /// How one codec negotiates a stream with a sink
 pub trait Negotiate: Sync {
     fn kind(&self) -> CodecKind;
@@ -171,6 +191,13 @@ pub trait Negotiate: Sync {
         &[]
     }
 
+    /// The codec's cards on the UI's Codecs screen ([`UiCard`]): its own,
+    /// then any card of a mode of its own (aptX Adaptive's low latency).
+    /// Every codec has one; without it the UI cannot show the codec.
+    fn ui(&self) -> &'static [UiCard] {
+        &[]
+    }
+
     /// The local endpoint the codec streams from (registered when its
     /// encoder is built in); None: it streams on another's (SBC XQ)
     fn local_endpoint(&self) -> Option<LocalEndpoint> {
@@ -180,6 +207,14 @@ pub trait Negotiate: Sync {
     /// The A2DP sink tool's endpoint of the codec; None: no decoder
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         None
+    }
+
+    /// The format of the configuration a source set on that endpoint,
+    /// `info` its codec information (a vendor codec's already has the
+    /// codec's own IDs). Err: why it cannot be decoded (English, for the
+    /// log).
+    fn sink_format(&self, _info: &[u8]) -> Result<SinkFormat, String> {
+        Err("no decoder".into())
     }
 
     /// Whether the codec streams to the SEP of this offer

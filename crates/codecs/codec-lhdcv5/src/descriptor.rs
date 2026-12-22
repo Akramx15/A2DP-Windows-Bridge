@@ -2,6 +2,7 @@
 //! registry
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+use a2dp_caps::ui::{HI_RES_DEPTHS, UiCard, UiQuality};
 use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, OptionDef, OptionKind, Quality, Setup, StreamAsk};
 
 use crate::a2dp;
@@ -29,9 +30,30 @@ pub struct LhdcV5Peer {
     pub low_latency: bool,
 }
 
+/// LHDC V5's card: Android's four fixed levels (the sink may cap the
+/// maximum; Medium-High was left out in issue #86 and is back since issue
+/// #203, Medium 480 kbps at 44.1 kHz), ABR, 16 / 24-bit. No 88.2 kHz: the
+/// device lists 44.1, 48, 96 and 192 kHz only (issue #86).
+pub static LHDCV5_UI: [UiCard; 1] = [UiCard {
+    qualities: &[
+        UiQuality::new("hq", "1000"),
+        UiQuality::new("mhq", "900"),
+        UiQuality::new("sq", "500").at_44k("480"),
+        UiQuality::new("mq", "400"),
+    ],
+    abr: true,
+    rates: &[0, 44100, 48000, 96000, 192000],
+    depths: HI_RES_DEPTHS,
+    ..UiCard::bars(5, 2, 2)
+}];
+
 impl Negotiate for LhdcV5Codec {
     fn kind(&self) -> CodecKind {
         CodecKind::LhdcV5
+    }
+
+    fn ui(&self) -> &'static [UiCard] {
+        &LHDCV5_UI
     }
 
     fn options(&self) -> &'static [OptionDef] {

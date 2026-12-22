@@ -61,24 +61,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
 /// of [`SINK_CODECS`] built in. `config` is empty: a sink endpoint takes
 /// the source's configuration.
 pub fn sink_endpoints() -> Vec<LocalEndpoint> {
-    let mut eps: Vec<LocalEndpoint> = negotiation(CodecKind::Sbc).sink_endpoint().into_iter().collect();
-    if CodecKind::Aac.available() {
-        eps.extend(negotiation(CodecKind::Aac).sink_endpoint());
-    }
-    if CodecKind::Aptx.available() {
-        for kind in [CodecKind::Aptx, CodecKind::AptxHd, CodecKind::AptxLl] {
-            eps.extend(negotiation(kind).sink_endpoint());
-        }
-    }
-    eps.extend(negotiation(CodecKind::FastStream).sink_endpoint());
-    if CodecKind::Opus.available() {
-        eps.extend(negotiation(CodecKind::Opus).sink_endpoint());
-        eps.extend(negotiation(CodecKind::Opus05).sink_endpoint());
-    }
-    if CodecKind::Ssc.available() {
-        eps.extend(negotiation(CodecKind::Ssc).sink_endpoint());
-    }
-    eps
+    SINK_CODECS.into_iter().filter(|k| k.available()).filter_map(|k| negotiation(k).sink_endpoint()).collect()
 }
 
 /// What the remote reported during capability discovery
@@ -1697,6 +1680,10 @@ mod tests {
 
     #[test]
     fn sink_endpoints_fit_beside_the_source_and_have_decoders_only() {
+        // The codecs with a sink endpoint are the tool's
+        for kind in CodecKind::ALL {
+            assert_eq!(negotiation(kind).sink_endpoint().is_some(), SINK_CODECS.contains(&kind), "{kind}");
+        }
         let sinks = sink_endpoints();
         // MAX_NR_AVDTP_STREAM_ENDPOINTS: 12 source slots, then the sink's
         assert!(local_endpoints().len() <= 12 && sinks.len() <= 9);

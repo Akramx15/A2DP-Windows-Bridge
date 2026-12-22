@@ -155,6 +155,20 @@ sequenceDiagram
 - `windows_name`, `chip` ve `bt_version` alanları `null` olabilir.
 - `chip` yalnızca Realtek bağdaştırıcıları için bilinir.
 
+### Codec kataloğu {#codec-catalogue}
+
+`codec_catalogue`, çekirdeğin codec'lerini listeler. BlueCaster'daki her codec kartı için bir girdi vardır. Çekirdek çalışırken liste değişmez, bu yüzden bunun için bir olay yoktur. Eski çekirdekler bu alanı göndermez.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id`, kartın bir profildeki `codec_settings` ve `codec_order` alanlarında kullanılan anahtarıdır.
+- `codec`, bir profilin `codec` alanında kullanılacak değerdir. Yalnızca aptX Adaptive'in düşük gecikme modu olan `aptxadll` için `id` değerinden farklıdır (`codec` değeri `aptxad`, profildeki `quality` değeri `ll` olur).
+- Bu derlemenin aktaramadığı codec'lerde `built_in` değeri `false` olur. `developer`, geliştirici modu gerektiren codec'leri belirtir.
+- `rates` ve `depths` içinde `0`, Otomatik anlamına gelir.
+- `options`, codec'in kendi ayarlarını listeler. Bu anahtarlar profilde ve `codec_settings` girdilerinde kullanılır.
+
 ### Revizyonlar
 
 - Her durum olayı bir sonraki revizyon numarasını (`rev` + 1) taşır.

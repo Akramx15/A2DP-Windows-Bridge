@@ -5,7 +5,7 @@
 
 use ipc::{AdapterInfo, AdapterStatus, ErrorInfo, Msg, Snapshot, StreamState};
 
-use crate::codecs::{CARD_ORDER, card_of, card_order, offered_codecs};
+use crate::codecs::{card_of, card_order, default_card_order, offered_codecs};
 use crate::i18n::t;
 use crate::profile::{AudioEntry, codecs_on_request, known_codecs};
 use crate::view::codecs::{codec_shown, picked_codec, shown_profile, streaming_codec};
@@ -392,7 +392,7 @@ fn entry_codec(snap: &Snapshot, entry: &AudioEntry) -> String {
 /// The device's card order; Auto-select's default under it
 fn picker_order(entry: &AudioEntry, auto_all: bool) -> Vec<&'static str> {
     if auto_all {
-        CARD_ORDER.to_vec()
+        default_card_order().to_vec()
     } else {
         card_order(entry.profile.as_ref().map_or(&[][..], |p| p.codec_order.as_slice()))
     }

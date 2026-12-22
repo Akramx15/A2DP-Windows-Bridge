@@ -155,6 +155,20 @@ El cliente no necesita un estado propio. El cliente conserva la última instant�
 - `windows_name`, `chip` y `bt_version` pueden ser `null`.
 - `chip` solo se conoce en los adaptadores Realtek.
 
+### El catálogo de códecs {#codec-catalogue}
+
+`codec_catalogue` enumera los códecs del núcleo, con una entrada por cada tarjeta de códec de BlueCaster. La lista no cambia mientras el núcleo está en ejecución, así que no tiene ningún evento. Los núcleos anteriores no envían este campo.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` es la clave de la tarjeta en `codec_settings` y `codec_order` de un perfil.
+- `codec` es el valor que se usa en el campo `codec` de un perfil. Solo difiere de `id` en `aptxadll`, el modo de baja latencia de aptX Adaptive (`codec` es `aptxad` y `quality` en el perfil es `ll`).
+- `built_in` es `false` en un códec que esta compilación no puede transmitir. `developer` indica los códecs que requieren el modo desarrollador.
+- En `rates` y `depths`, `0` significa Automático.
+- `options` enumera los ajustes propios del códec. Sus claves aparecen en el perfil y en las entradas de `codec_settings`.
+
 ### Revisiones {#revisions}
 
 - Cada evento de estado lleva la revisión siguiente (`rev` + 1).

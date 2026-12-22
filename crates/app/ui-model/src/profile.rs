@@ -381,6 +381,7 @@ pub fn codec_values(p: &Profile) -> CodecValues {
         sbc_allocation: p.sbc_allocation.clone(),
         sbc_channel_mode: p.sbc_channel_mode.clone(),
         unlisted_options: p.unlisted_options,
+        other: p.other.clone(),
     }
 }
 
@@ -444,6 +445,7 @@ pub fn with_codec(p: &Profile, codec: &str, values: Option<&CodecValues>) -> Pro
             c.sbc_allocation = v.sbc_allocation;
             c.sbc_channel_mode = v.sbc_channel_mode;
             c.unlisted_options = v.unlisted_options;
+            c.other = v.other;
             b.set_codec_choice(c);
             fit_to_codec(&b)
         }

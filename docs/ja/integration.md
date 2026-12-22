@@ -155,6 +155,20 @@ sequenceDiagram
 - `windows_name`、`chip`、`bt_version` は `null` になることがあります。
 - `chip` がわかるのは Realtek のアダプターだけです。
 
+### コーデックの一覧 {#codec-catalogue}
+
+`codec_catalogue` は、コアが持つコーデックの一覧です。BlueCaster のコーデックカード 1 枚につき 1 件あります。コアの実行中に変わることはないため、イベントはありません。古いコアはこのフィールドを送りません。
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` は、プロファイルの `codec_settings` と `codec_order` で使うカードのキーです。
+- `codec` は、プロファイルの `codec` に指定する値です。`id` と異なるのは、aptX Adaptive の低遅延モードである `aptxadll` だけです（`codec` は `aptxad`、プロファイルの `quality` は `ll`）。
+- このビルドで送信できないコーデックは、`built_in` が `false` になります。`developer` は、開発者モードが必要なコーデックを示します。
+- `rates` と `depths` の `0` は「自動」を表します。
+- `options` は、そのコーデック固有の設定の一覧です。キーは、プロファイルとその `codec_settings` の各項目で使われます。
+
 ### リビジョン {#revisions}
 
 - 状態のイベントは、どれも次のリビジョン（`rev` + 1）を持ちます。

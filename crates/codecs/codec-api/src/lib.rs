@@ -30,7 +30,7 @@ pub use a2dp_caps::caps::Asks;
 use a2dp_caps::sbc;
 pub use a2dp_caps::{
     Accept, CodecKind, CodecOptions, Listed, Negotiate, Offer, OptionDef, OptionKind, OptionValue, Quality, Refusal,
-    Retry, Setup, StreamAsk,
+    Retry, Setup, SinkFormat, StreamAsk, UiBars, UiCard, UiQuality,
 };
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 

@@ -46,20 +46,41 @@ fn rtp_header_with_csrc_extension_and_padding() {
 
 #[test]
 fn vendor_formats() {
-    let aptx = stream_format(CodecKind::Aptx, 0, 0, &[0x4F, 0, 0, 0, 1, 0, 0x12]).unwrap();
+    let aptx = stream_format(CodecKind::Aptx, &[0x4F, 0, 0, 0, 1, 0, 0x12]).unwrap();
     assert_eq!((aptx.rate, aptx.channels, aptx.has_rtp()), (48_000, 2, false));
-    let hd = stream_format(CodecKind::AptxHd, 0, 0, &[0xD7, 0, 0, 0, 0x24, 0, 0x22, 0, 0, 0, 0]).unwrap();
+    let hd = stream_format(CodecKind::AptxHd, &[0xD7, 0, 0, 0, 0x24, 0, 0x22, 0, 0, 0, 0]).unwrap();
     assert_eq!((hd.rate, hd.has_rtp()), (44_100, true));
-    let opus = stream_format(CodecKind::Opus, 0, 0, &[0xE0, 0, 0, 0, 1, 0, 0x92]).unwrap();
+    let opus = stream_format(CodecKind::Opus, &[0xE0, 0, 0, 0, 1, 0, 0x92]).unwrap();
     assert_eq!((opus.rate, opus.channels), (48_000, 2));
-    let fs = stream_format(CodecKind::FastStream, 0, 0, &[0x0A, 0, 0, 0, 1, 0, 1, 0x02]).unwrap();
+    let fs = stream_format(CodecKind::FastStream, &[0x0A, 0, 0, 0, 1, 0, 1, 0x02]).unwrap();
     assert_eq!((fs.rate, fs.has_rtp()), (44_100, false));
-    let ssc = stream_format(CodecKind::Ssc, 0, 0, &[0x75, 0, 0, 0, 3, 1, 0x02]).unwrap();
+    let ssc = stream_format(CodecKind::Ssc, &[0x75, 0, 0, 0, 3, 1, 0x02]).unwrap();
     assert_eq!(ssc.rate, 96_000);
     // Another codec's information, no rate
-    assert!(stream_format(CodecKind::Aptx, 0, 0, &[0xD7, 0, 0, 0, 0x24, 0, 0x22]).is_err());
-    assert!(stream_format(CodecKind::Aptx, 0, 0, &[0x4F, 0, 0, 0, 1, 0, 0x02]).is_err());
-    assert!(stream_format(CodecKind::Ldac, 0, 0, &[0x2D, 1, 0, 0, 0xAA, 0, 0x10, 1]).is_err());
+    assert!(stream_format(CodecKind::Aptx, &[0xD7, 0, 0, 0, 0x24, 0, 0x22]).is_err());
+    assert!(stream_format(CodecKind::Aptx, &[0x4F, 0, 0, 0, 1, 0, 0x02]).is_err());
+    assert!(stream_format(CodecKind::Ldac, &[0x2D, 1, 0, 0, 0xAA, 0, 0x10, 1]).is_err());
+}
+
+/// What the tool shows for each codec's configuration
+#[test]
+fn descriptions() {
+    let text = |kind: CodecKind, tail: &[u8]| {
+        let mut info = kind.vendor_ids().first().map_or(Vec::new(), |&(v, c)| codec::caps::vendor_header(v, c));
+        info.extend_from_slice(tail);
+        stream_format(kind, &info).map(|f| f.description).unwrap_or_else(|e| e)
+    };
+    assert_eq!(text(CodecKind::Sbc, &[0x21, 0x15, 2, 53]), "SBC, 44.1 kHz, stereo");
+    assert_eq!(text(CodecKind::Sbc, &[0x88, 0x15, 2, 53]), "SBC, 16 kHz, mono");
+    assert_eq!(text(CodecKind::Aac, &[0x80, 0x01, 0x04, 0x84, 0xE2, 0x00]), "AAC, 44.1 kHz, stereo");
+    assert_eq!(text(CodecKind::AptxLl, &[0x12, 0]), "aptX Low Latency, 48 kHz, stereo");
+    assert_eq!(text(CodecKind::FastStream, &[0x01, 0x01]), "FastStream, 48 kHz");
+    assert_eq!(text(CodecKind::Opus, &[0x91]), "Opus, 48 kHz, mono, 20 ms");
+    assert_eq!(text(CodecKind::Opus05, &[2, 1]), "Opus 05, 48 kHz, stereo");
+    assert_eq!(text(CodecKind::Opus05, &[3, 1]), "Opus 05: 3 channels");
+    assert_eq!(text(CodecKind::Ssc, &[0x0C]), "SSC, 48 kHz, 24-bit");
+    assert_eq!(text(CodecKind::Ldac, &[0x10, 1]), "LDAC has no decoder");
+    assert_eq!(text(CodecKind::Aac, &[]), "AAC: no rate or channels in the configuration []");
 }
 
 #[test]
@@ -74,7 +95,7 @@ fn sbc_packets_decode_to_the_tone_and_count_losses() {
     };
     let mut enc = SbcFrameEncoder::new(config).unwrap();
     let pcm = tone(48_000 / 2, 48_000, 1000.0, 1500.0);
-    let format = stream_format(CodecKind::Sbc, 48_000, 2, &[]).unwrap();
+    let format = stream_format(CodecKind::Sbc, &[0x11, 0x15, 2, 53]).unwrap();
     let mut dec = Decoder::new(&format).unwrap();
     let mut out = Vec::new();
     let mut frame = vec![0u8; enc.max_frame_len()];
@@ -101,7 +122,7 @@ fn sbc_packets_decode_to_the_tone_and_count_losses() {
 fn opus_packets_decode_to_the_tone() {
     let mut enc = opus_sys::OpusEnc::new(48_000, 2, opus_sys::ffi::OPUS_APPLICATION_AUDIO).unwrap();
     let pcm = tone(48_000 / 2, 48_000, 1000.0, 1500.0);
-    let format = stream_format(CodecKind::Opus, 0, 0, &[0xE0, 0, 0, 0, 1, 0, 0x92]).unwrap();
+    let format = stream_format(CodecKind::Opus, &[0xE0, 0, 0, 0, 1, 0, 0x92]).unwrap();
     let mut dec = Decoder::new(&format).unwrap();
     let mut out = Vec::new();
     let mut buf = vec![0u8; 1500];
@@ -163,7 +184,7 @@ fn decode_all(format: &StreamFormat, packets: &[Vec<u8>]) -> (Vec<i16>, DecodeSt
 
 #[test]
 fn aptx_hd_with_a_byte_before_its_frames_decodes_as_without_it() {
-    let format = stream_format(CodecKind::AptxHd, 0, 0, &[0xD7, 0, 0, 0, 0x24, 0, 0x12, 0, 0, 0, 0]).unwrap();
+    let format = stream_format(CodecKind::AptxHd, &[0xD7, 0, 0, 0, 0x24, 0, 0x12, 0, 0, 0, 0]).unwrap();
     let (plain, plain_stats) = decode_all(&format, &aptx_hd_packets(&[]));
     // Whole groups: decoded as they are, the tone on both sides
     assert_eq!(plain_stats.errors, 0, "{plain_stats:?}");
