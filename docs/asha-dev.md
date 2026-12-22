@@ -131,7 +131,7 @@ that is paired with a phone may need to be put in pairing mode.
 | G.722 encoder | `crates/codecs/codec-g722/src/lib.rs` |
 | Downmix, low-pass, 16 kHz, 20 ms frames, delay | `crates/processing/pipeline/src/asha.rs` |
 | Connecting, starting, stopping; the hearing aid beside an A2DP stream | `crates/app/core/src/asha.rs` |
-| The capture and its encode thread, started and stopped together | `crates/app/core/src/capture_path.rs` |
+| The capture and its encode thread, started and stopped together | `crates/audio/audio-capture/src/path.rs` |
 | The session of a hearing aid or a pair | `crates/app/core/src/asha_stream.rs` |
 | Hearing aids in a scan (`hearing_aid_entries`) | `crates/app/core/src/service.rs` |
 | The hearing aid for the other ear on a device's card | `app/src/ui/src/ui/hearing_aid.rs` |

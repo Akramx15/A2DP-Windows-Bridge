@@ -143,7 +143,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 - transport의 크레이트는 스택(`btstack-sys`, `bt-host`)에 의존하지 않습니다.
 - processing의 크레이트도 스택에 의존하지 않습니다.
 - `vendor-control`도 스택에 의존하지 않습니다. Bluetooth 스택은 `bt-api`를 통해서만 사용하며, `bt-host`가 이를 구현합니다.
-- `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. `bt-host`는 스택의 구성과 시작, 키 파일, HCI 캡처에만 직접 사용합니다.
+- `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. `bt-host`는 스택의 구성과 시작에만 직접 사용합니다. 키 파일은 `bt-store`에, HCI 캡처는 `bt-hci`에 있습니다.
 - 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다. `a2dp-caps`는 개발자 모드 설정에만 사용하며, 인코딩된 패킷은 `media-queue`에서 받습니다.
 
 다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `pipeline`과 `media-queue`는 `profiles`의 `le-audio`를 사용하고, `audio-render`는 `processing`의 `dsp`를 사용합니다.
@@ -172,12 +172,13 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/profiles` | `auracast` | Auracast 브로드캐스트: 브로드캐스트의 구성과 볼륨, 어댑터 두 개를 사용한 5.1 전송, 수신기에 브로드캐스트 재생을 지시하는 어시스턴트 |
 | `crates/profiles` | `voice-link` | 헤드셋 마이크의 오디오(개발자 모드): 업링크용 캡처 다운믹스, SCO 페이로드로 전송하는 음성 코덱 CVSD / mSBC / LC3-SWB. 마이크 재생은 `audio-render`가 담당 |
 | `crates/profiles` | `lan-audio` | PC 오디오 링크: 로컬 네트워크를 통해 한 PC에서 다른 PC로 PCM 전송. 페어링과 암호화 포함 |
-| `crates/profiles` | `hid-input`, `input-helper` | 키보드와 마우스: HID 보고서를 키와 마우스 이벤트로 디코딩. 사용자 세션의 도우미 프로세스가 이를 Windows에 전달 |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | 키보드와 마우스: HID 보고서를 키와 마우스 이벤트로 디코딩. 사용자 세션의 도우미 프로세스가 이를 Windows에 전달. `hid-types`는 `bt-api`가 사용하는 입력 타입 |
 | `crates/profiles` | `vendor-control` | 헤드폰 제조사 고유의 제어 프로토콜(노이즈 컨트롤, EQ, 멀티포인트, 배터리, 코덱 설정). RFCOMM, 클래식 L2CAP, GATT 사용 |
 | `crates/stack` | `btstack-sys` | `cc`(MSVC)로 BTstack 빌드, 직접 작성한 FFI 선언과 안전한 래퍼, `btstack_config.h`. BTstack은 자체 run loop 스레드에서만 호출할 수 있으며, `!Send`인 `Stack` 토큰이 이를 강제함 |
-| `crates/stack` | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 링크 키, 장치의 SDP 서비스, AFH, `bt-chips`의 칩 로더, 칩 프로브, 칩 스크립트 실행, HCI 캡처(`.pklg`), LE Audio(`le/`) |
+| `crates/stack` | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 장치의 SDP 서비스, AFH, `bt-chips`의 칩 로더, 칩 프로브, 칩 스크립트 실행, LE Audio(`le/`) |
 | `crates/stack` | `bt-api` | 스택 위의 코드가 사용하는, 스택에 의존하지 않는 API. 역할별 호출(A2DP 스트림, 볼륨과 버튼, 음성 링크, LE Audio, 브로드캐스트, 보청기, 키보드와 마우스, 페어링, 장치 검색, RFCOMM, L2CAP, GATT, SDP)의 트레이트와 그 데이터 타입. 원시 코덱 정보로 된 A2DP 스트림 엔드포인트. `bt-host`가 `BtHost`에 구현함 |
-| `crates/transport` | `bt-hci` | 스택과 HCI 전송 계층 사이의 약속: 패킷, USB 제어 요청, 스택으로 돌아가는 경로 |
+| `crates/stack` | `bt-store` | 페어링 파일: 링크 키, LE 본드, Windows에서 가져온 LE 키, 조정 세트, GATT 캐시, HID 디스크립터. 스택이 실행 중일 때는 `bt-host`가 사용하고, 중지되어 있을 때는 코어가 변경함 |
+| `crates/transport` | `bt-hci` | 스택과 HCI 전송 계층 사이의 약속: 패킷, USB 제어 요청, 스택으로 돌아가는 경로, HCI 캡처(`.pklg`) |
 | `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
 | `crates/transport` | `bt-chips` | HCI 초기화 전 컨트롤러 준비: 칩 로더(`bringup`), 펌웨어 찾기, 칩 프로브와 칩 스크립트, 칩 감지 |
 | `crates/transport` | `driver-proto` | 앱과 BlueCaster 자체 USB 드라이버가 주고받는 메시지 |
@@ -415,7 +416,7 @@ Windows Audio Session API로 오디오를 실시간 캡처합니다.
 - 다른 사용자는 읽을 수 없고, 다른 PC에 복사해도 읽을 수 없습니다.
 - 이전 버전의 평문 파일은 읽은 뒤 암호화해서 다시 씁니다.
 - 복호화할 수 없는 파일은 `<이름>.undecryptable`로 남겨 두고, 해당 장치는 다시 페어링합니다.
-- BTstack의 LE TLV는 BlueCaster가 직접 보관합니다(`btstack-sys`의 `TlvStore`, 내용은 `btstack_tlv_windows`가 쓰던 것과 같음).
+- BTstack의 LE TLV는 BlueCaster가 직접 보관합니다(`bt-store`의 `TlvFile`, 내용은 `btstack_tlv_windows`가 쓰던 것과 같음).
 - 복원할 때 관리자 권한 도우미가 읽는 `keys_for_windows.json`은 평문으로 남습니다. 도우미가 다른 관리자로 실행될 수 있기 때문입니다. 이 파일은 도우미가 끝나면 삭제됩니다.
 
 ### 오디오 인코더
@@ -468,7 +469,7 @@ Windows Audio Session API로 오디오를 실시간 캡처합니다.
 
 #### 인코더 인터페이스
 
-- 모든 인코더는 `codec::Encoder` 트레이트를 구현합니다. 각 인코더는 PCM 형식과 한 번 호출할 때 소비하는 프레임 수를 밝히고, 코덱 프레임을 반환합니다.
+- 모든 인코더는 `codec::Encoder` 트레이트를 구현합니다. 각 인코더는 PCM 형식과 한 번 호출할 때 소비하는 프레임 수를 밝히고, 코덱 프레임을 반환합니다. 코덱을 추가하는 방법은 [개발자 노트](../codec-dev)를 참고하세요.
 - libopenaptx는 스테레오 샘플 4개 단위의 packed 24-bit little-endian PCM을 입력으로 받습니다.
   - aptX 래퍼는 16비트 또는 32비트 샘플을 이 형식으로 변환합니다.
   - 모노 입력은 양쪽 채널에 복제합니다.

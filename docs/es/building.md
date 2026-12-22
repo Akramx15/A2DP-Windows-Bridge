@@ -89,8 +89,8 @@ BlueCaster/
 │   ├── codecs/             codec, codec-api, codec-sbc … codec-g722, a2dp-caps, a2dp-sink, aptx-adaptive (codificador aptX Adaptive), le-game-codec,
 │   │                       sbc-voice-sys y los crates -sys de los codificadores
 │   ├── processing/         pipeline, media-queue, multi-output, dsp, speaker-layout
-│   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-input, input-helper, vendor-control
-│   ├── stack/              bt-api, bt-host, btstack-sys
+│   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, vendor-control
+│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
 │   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto
 │   ├── platform/           win-sys, ipc, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model y ui-host (la lógica de la ventana)

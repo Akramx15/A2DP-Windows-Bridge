@@ -143,7 +143,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - transport 中的 crate 不依賴協定堆疊（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依賴協定堆疊。
 - `vendor-control` 也不依賴協定堆疊。它只透過 `bt-api` 使用藍牙協定堆疊，`bt-api` 由 `bt-host` 實作。
-- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊、處理金鑰檔案以及 HCI 擷取時直接使用 `bt-host`。
+- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊時直接使用 `bt-host`。金鑰檔案由 `bt-store` 處理，HCI 擷取由 `bt-hci` 處理。
 - 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它只為開發人員模式設定使用 `a2dp-caps`，並從 `media-queue` 取得編碼後的封包。
 
 其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
@@ -172,12 +172,13 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/profiles` | `auracast` | Auracast 廣播：廣播的設定與音量、透過兩張介面卡傳送 5.1、指示接收器播放廣播的助理 |
 | `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器。麥克風的播放由 `audio-render` 負責 |
 | `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
-| `crates/profiles` | `hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows。`hid-types` 提供 `bt-api` 使用的輸入型別 |
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
-| `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、連結金鑰、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、HCI 擷取（`.pklg`）、LE Audio（`le/`） |
+| `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、LE Audio（`le/`） |
 | `crates/stack` | `bt-api` | 供協定堆疊之上的程式碼使用、不依賴特定協定堆疊的 API：依角色劃分的呼叫（A2DP 串流、音量和按鍵、語音連結、LE Audio、廣播、助聽器、鍵盤和滑鼠、配對、裝置搜尋、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及其資料型別；還有以原始編解碼器資訊表示的 A2DP 串流端點；`bt-host` 為 `BtHost` 實作這些 trait |
-| `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑 |
+| `crates/stack` | `bt-store` | 配對檔案：連結金鑰、LE 繫結、從 Windows 取得的 LE 金鑰、協調集、GATT 快取和 HID 描述元。協定堆疊執行時由 `bt-host` 使用，停止時由核心修改 |
+| `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑；HCI 擷取（`.pklg`） |
 | `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |
 | `crates/transport` | `driver-proto` | 應用程式與 BlueCaster 自有 USB 驅動程式之間傳遞的訊息 |
@@ -415,7 +416,7 @@ sequenceDiagram
 - 其他使用者無法讀取這些檔案，複製到其他電腦後也無法讀取。
 - 舊版本的明文檔案會被讀取，並以加密形式重新寫入。
 - 無法解密的檔案會保留為 `<名稱>.undecryptable`，對應的裝置則需重新配對。
-- BTstack 的 LE TLV 由 BlueCaster 自行保存（`btstack-sys` 的 `TlvStore`，內容與 `btstack_tlv_windows` 寫入的相同）。
+- BTstack 的 LE TLV 由 BlueCaster 自行保存（`bt-store` 的 `TlvFile`，內容與 `btstack_tlv_windows` 寫入的相同）。
 - 還原時由提高權限的輔助程式讀取的 `keys_for_windows.json` 仍為明文，因為輔助程式可能以另一位系統管理員的身分執行。輔助程式結束後，這個檔案會被刪除。
 
 ### 音訊編碼器 {#audio-encoders}
@@ -468,7 +469,7 @@ sequenceDiagram
 
 #### 編碼器介面 {#encoder-interface}
 
-- 所有編碼器都實作 `codec::Encoder` trait。編碼器會說明 PCM 格式與每次呼叫消耗的訊框數，並傳回編解碼器訊框。
+- 所有編碼器都實作 `codec::Encoder` trait。編碼器會說明 PCM 格式與每次呼叫消耗的訊框數，並傳回編解碼器訊框。如需新增編解碼器，請參閱[開發人員筆記](../codec-dev)。
 - libopenaptx 預期的輸入是以 4 個立體聲取樣為一組、packed 24-bit little-endian 的 PCM。
   - aptX 包裝函式會把 16 位元或 32 位元取樣轉換為這種格式。
   - 單聲道輸入會複製到兩個聲道。

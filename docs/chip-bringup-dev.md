@@ -38,7 +38,7 @@ tools, not the vendor code:
 |:--|:--|:--|
 | Raw mode: packets go to the app before `hci_init` | `Stack::raw_begin` / `raw_send` / `raw_end` (`btstack-sys`) | probe and loaders |
 | Raw packets in the HCI capture | `log_packet` in `btstack-sys/src/callbacks.rs` | probe and loader traffic in `.pklg` |
-| Flight recorder and diagnostic bundle | `bt-host/src/capture.rs`, `core/src/bundle.rs` | carry the probe reports |
+| Flight recorder and diagnostic bundle | `bt-hci/src/capture.rs`, `core/src/bundle.rs` | carry the probe reports |
 | Bootloader mode (events on bulk IN, no HCI Reset on close) | `hci-transport/src/usb.rs` | `Action::Bootloader` |
 | Vendor detection | `bt-chips/src/chips.rs` (`ChipVendor`) | picks the loader |
 
