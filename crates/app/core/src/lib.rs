@@ -80,5 +80,6 @@ mod game_tuning;
 pub mod mute_output;
 pub mod probe_report;
 pub mod receiver;
+mod report;
 pub mod update;
 pub mod volume_sync;

@@ -23,6 +23,7 @@ use bt_api::{GattClient, Host};
 use crate::asha::{AshaAudioPath, AshaStream, HearingAid};
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
+use crate::report::SessionReport;
 use crate::service::Inner;
 use crate::stream::{DefaultDeviceGuard, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync};
 

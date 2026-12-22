@@ -45,6 +45,7 @@ use crate::capture_path::{CapturePath, Overrides, encode};
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::pc_link::RemoteMic;
+use crate::report::SessionReport;
 use crate::service::Inner;
 use crate::stream::{
     DefaultDeviceGuard, DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,

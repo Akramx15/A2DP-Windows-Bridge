@@ -18,6 +18,7 @@ use media_queue::LinkStats;
 
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
+use crate::report::SessionReport;
 use crate::settings::Settings;
 use crate::stream::{self, SourceRequest, StreamInfo, StreamRequest, StreamState};
 
@@ -959,6 +960,35 @@ impl EarbudsControl {
     }
 }
 
+impl SessionReport for Inner {
+    fn state(&self) -> StreamState {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn notify(&self, state: StreamState, msg: Msg) {
+        tracing::info!("state {state:?}: {}", msg.english());
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        // What went over the air before a failure or a lost connection; not
+        // for a refusal by a setting, which sent nothing (a tester's clicks
+        // on a refused device saved 7 and pushed the useful ones out)
+        let refusal = msg.key == "error.le_audio_disabled";
+        self.settle_repair(state, refusal);
+        // A microphone that did not open (playback goes on): what went over
+        // the air too
+        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
+        if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
+            let dir = crate::paths::recorder_dir(&self.opts.config_dir);
+            let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
+            self.opts.capture.save_recent(&dir, &crate::paths::local_stamp(), &what, false);
+        }
+        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::State(state, msg));
+    }
+
+    fn stream_info(&self, info: StreamInfo) {
+        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::StreamInfo(info));
+    }
+}
+
 impl Inner {
     /// PC audio link: runs as the settings say now (started, stopped,
     /// started again with another role, address, port or pairing, or the
@@ -1097,30 +1127,6 @@ impl Inner {
         self.waiting.store(false, Ordering::Release);
     }
 
-    /// The state told last
-    pub fn state(&self) -> StreamState {
-        *self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn notify(&self, state: StreamState, msg: Msg) {
-        tracing::info!("state {state:?}: {}", msg.english());
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
-        // What went over the air before a failure or a lost connection; not
-        // for a refusal by a setting, which sent nothing (a tester's clicks
-        // on a refused device saved 7 and pushed the useful ones out)
-        let refusal = msg.key == "error.le_audio_disabled";
-        self.settle_repair(state, refusal);
-        // A microphone that did not open (playback goes on): what went over
-        // the air too
-        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
-        if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
-            let dir = crate::paths::recorder_dir(&self.opts.config_dir);
-            let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
-            self.opts.capture.save_recent(&dir, &crate::paths::local_stamp(), &what, false);
-        }
-        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::State(state, msg));
-    }
-
     /// More headphones: a headphone added earlier that the session started
     /// now plays on is no longer an added one. It does not come back when
     /// the session ends.
@@ -1225,10 +1231,6 @@ impl Inner {
             tracing::info!("a device connected to the PC while nothing streams");
             self.send_event(ServiceEvent::DeviceBack(addr));
         }
-    }
-
-    pub fn stream_info(&self, info: StreamInfo) {
-        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::StreamInfo(info));
     }
 
     /// Sleeps up to `d`, returning early on a stop

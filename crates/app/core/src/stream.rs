@@ -20,6 +20,7 @@ use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig
 use crate::health::{CaptureReading, StreamHealth};
 use crate::messages::{CodecStopKind, Msg};
 use crate::mute_output::OutputMute;
+use crate::report::SessionReport;
 use crate::service::Inner;
 use crate::settings::AwayReconnect;
 use crate::vendor;

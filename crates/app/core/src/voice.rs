@@ -46,6 +46,7 @@ use voice_link::{
 use session_host::render::{RenderTarget, VoiceOutput};
 
 use crate::messages::Msg;
+use crate::report::SessionReport;
 use crate::service::{Inner, VoiceChange};
 use crate::stream::{SourceRequest, StreamState};
 
