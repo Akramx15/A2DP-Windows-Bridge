@@ -2596,7 +2596,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 h.last_connect_failure()
             ),
         }
-        r
+        r.map(|seps| crate::a2dp_stack::remote_caps(&seps))
     };
     let mut result = connect(&host);
     if result.is_err() && !stopped() && host.last_connect_failure() == Some(ConnectFailure::Stalled) {
@@ -3439,8 +3439,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
 
     // A reconnect builds the configuration anew from what the device lists
     // then (v1 read its capabilities again)
-    let rebuild = |r: &RemoteCaps| match as_asked(with_assumed(r.clone(), &assumed), forced, unlisted)
-        .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
+    let rebuild = |r: &bt_host::RemoteSeps| match as_asked(
+        with_assumed(crate::a2dp_stack::remote_caps(r), &assumed),
+        forced,
+        unlisted,
+    )
+    .configuration_with(kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind))
     {
         Ok(c) => Some(c),
         Err(e) => {
@@ -4156,7 +4160,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
             tracing::warn!("reconnect attempt {attempt} failed");
         }
-        let Some(mut r) = reconnected else {
+        let Some(r) = reconnected else {
             tracing::debug!(
                 "reconnect: gave up after {attempt} attempt(s), {} ms (stopped {}, codec gone {codec_gone}, restart pending {restart_why:?})",
                 reconnect_start.elapsed().as_millis(),
@@ -4179,7 +4183,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
             break;
         };
-        r.remote = as_asked(with_assumed(r.remote, &assumed), forced, unlisted);
+        let listed_now = as_asked(with_assumed(crate::a2dp_stack::remote_caps(&r.remote), &assumed), forced, unlisted);
         // A bit rate test's step ends with the link: the new stream starts
         // with the session's own encoder setup (the test cuts the step short)
         if let Some((own_req, own_config)) = rate_own.take() {
@@ -4191,7 +4195,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // settings (e.g. its SBC bitpool range) may have changed
         let new_config = EncoderConfig {
             mtu: r.mtu,
-            peer: peer_params(&host, &r.remote, kind, channels, &encoder_req),
+            peer: peer_params(&host, &listed_now, kind, channels, &encoder_req),
             ..encoder_config
         };
         if r.mtu != encoder_config.mtu {
@@ -4257,7 +4261,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             info.low_latency = low_latency(kind, &encoder_config.peer).is_some();
             set_queue_max_wait(host.stats(), kind, &encoder_config.peer);
             info.details =
-                Some(Box::new(codec_details(kind, &config, &r.remote, &*encoder, r.mtu, format.sample_rate)));
+                Some(Box::new(codec_details(kind, &config, &listed_now, &*encoder, r.mtu, format.sample_rate)));
             let (p, new_input) = start_pipeline(encoder, input_format, input_mask, channels, r.mtu, sink, &host);
             if let Ok(mut i) = input.0.lock() {
                 *i = new_input;

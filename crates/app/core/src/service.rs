@@ -1449,7 +1449,7 @@ impl Inner {
                 TransportConfig::Usb(usb)
             }
         };
-        let mut c = HostConfig::new(transport);
+        let mut c = HostConfig::new(transport, crate::a2dp_stack::setup());
         c.link_key_file = Some(crate::paths::link_keys_file(&self.opts.config_dir));
         c.firmware_dir = Some(crate::paths::firmware_dir(&self.opts.config_dir));
         c.capture = self.opts.capture.clone();

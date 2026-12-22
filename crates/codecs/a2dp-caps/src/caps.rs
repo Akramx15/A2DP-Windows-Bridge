@@ -248,6 +248,21 @@ pub struct SbcCapabilities {
 }
 
 impl SbcCapabilities {
+    /// The capabilities in SBC codec information (A2DP 4.3.2, 4 bytes);
+    /// None when it is shorter
+    pub fn from_info(info: &[u8]) -> Option<SbcCapabilities> {
+        let &[b0, b1, min_bitpool, max_bitpool, ..] = info else { return None };
+        Some(SbcCapabilities {
+            sampling_frequency: b0 >> 4,
+            channel_mode: b0 & 0x0F,
+            block_length: b1 >> 4,
+            subbands: (b1 & 0x0F) >> 2,
+            allocation_method: b1 & 0x03,
+            min_bitpool,
+            max_bitpool,
+        })
+    }
+
     /// Dual channel with 16 blocks, 8 subbands, loudness, 44.1 or 48 kHz and
     /// a bitpool up to at least [`SBC_XQ_MIN_MAX_BITPOOL`]
     pub fn allows_xq(&self) -> bool {
@@ -329,6 +344,19 @@ pub struct AacCapabilities {
 }
 
 impl AacCapabilities {
+    /// The capabilities in AAC codec information (A2DP 4.5.2, 6 bytes);
+    /// None when it is shorter. DRC (byte 0 bit 0) is not kept.
+    pub fn from_info(info: &[u8]) -> Option<AacCapabilities> {
+        let &[b0, b1, b2, b3, b4, b5, ..] = info else { return None };
+        Some(AacCapabilities {
+            object_types: b0 >> 1,
+            sampling_frequency: (u16::from(b1) << 4) | u16::from(b2 >> 4),
+            channels: b2 & 0x0F,
+            bit_rate: (u32::from(b3 & 0x7F) << 16) | (u32::from(b4) << 8) | u32::from(b5),
+            vbr: b3 & 0x80 != 0,
+        })
+    }
+
     /// AAC-LC (MPEG-2 or MPEG-4) at 44.1 or 48 kHz, mono or stereo: what
     /// the encoder makes
     pub fn usable(&self) -> bool {
@@ -770,6 +798,30 @@ impl RemoteCaps {
             CodecKind::FastStream => self.faststream,
             CodecKind::AptxAdaptive => self.aptxad,
             CodecKind::Ssc => self.ssc,
+        }
+    }
+
+    /// A codec capability of SEP `seid` as the stack hands it up: its
+    /// AVDTP media codec type and codec information. SBC and AAC are read
+    /// as such (too short: capabilities not known); every other type as a
+    /// vendor codec, as BTstack reports them.
+    pub fn add_raw(&mut self, seid: u8, codec_type: u8, info: &[u8]) -> Option<VendorCapability> {
+        match codec_type {
+            CODEC_TYPE_SBC => {
+                match SbcCapabilities::from_info(info) {
+                    Some(caps) => self.add_sbc_caps(seid, caps),
+                    None => self.add_sbc(seid),
+                }
+                None
+            }
+            CODEC_TYPE_AAC => {
+                match AacCapabilities::from_info(info) {
+                    Some(caps) => self.add_aac_caps(seid, caps),
+                    None => self.add_aac(seid),
+                }
+                None
+            }
+            _ => Some(self.add_vendor(seid, info)),
         }
     }
 

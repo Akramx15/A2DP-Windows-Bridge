@@ -13,6 +13,7 @@ pub mod afh;
 mod app;
 // bt-api's role traits on BtHost (what vendor-control takes)
 mod bt_api_impl;
+mod btstack_codec;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
     atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,
@@ -50,7 +51,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use a2dp_caps::caps::{Configuration, RemoteCaps};
+use a2dp_caps::caps::Configuration;
+pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, RawSep, RemoteSeps, SepHint};
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
@@ -398,6 +400,9 @@ pub struct HostConfig {
     /// packages' files come first (crate::firmware_pick); None: the name
     /// search only
     pub firmware_adapter: Option<(u16, u16)>,
+    /// The A2DP endpoints and what is told of a device's (the codecs live
+    /// above the stack, which sees their raw codec information only)
+    pub a2dp: A2dpSetup,
 }
 
 /// See [`HostConfig::le_keys`]
@@ -432,7 +437,7 @@ pub fn local_name(computer: &str) -> String {
 }
 
 impl HostConfig {
-    pub fn new(transport: TransportConfig) -> HostConfig {
+    pub fn new(transport: TransportConfig, a2dp: A2dpSetup) -> HostConfig {
         HostConfig {
             transport,
             link_key_file: None,
@@ -461,6 +466,7 @@ impl HostConfig {
             on_shared_radio: None,
             local_name: APP_LOCAL_NAME.into(),
             firmware_adapter: None,
+            a2dp,
         }
     }
 }
@@ -656,7 +662,7 @@ pub enum ConfigureError {
 #[derive(Debug, Clone)]
 pub struct Reconnected {
     /// The device's capabilities as it lists them now
-    pub remote: RemoteCaps,
+    pub remote: RemoteSeps,
     /// The configuration built from them
     pub config: Configuration,
     /// Media payload size of the new stream (RTP header excluded)
@@ -692,13 +698,13 @@ struct LastStream {
     addr: [u8; 6],
     config: Configuration,
     /// What the device offered then
-    caps: RemoteCaps,
+    caps: RemoteSeps,
 }
 
 /// An A2DP connection that came up, the device's own or ours
 enum A2dpUp {
     /// With the capabilities BTstack discovered
-    Caps(RemoteCaps),
+    Caps(RemoteSeps),
     /// The device configured and opened the stream itself: BTstack then
     /// discovers no capabilities, or stops discovering them
     Stream((u8, Option<Vec<u8>>)),
@@ -1002,6 +1008,7 @@ impl BtHost {
                         on_shared_radio,
                         local_name,
                         firmware_adapter,
+                        a2dp,
                     } = config;
                     let failed_shared = shared.clone();
                     // A failed BTstack check: a crash report that names it
@@ -1089,6 +1096,7 @@ impl BtHost {
                             hid,
                             hid_engine,
                             firmware_adapter,
+                            a2dp,
                         };
                         let mut app = HostApp::new(
                             shared,
@@ -1686,7 +1694,7 @@ impl BtHost {
     // ---- connection ----
 
     /// Connects A2DP signaling to `addr` and discovers its codecs
-    pub fn connect(&self, addr: [u8; 6]) -> Result<RemoteCaps, ConnectFailure> {
+    pub fn connect(&self, addr: [u8; 6]) -> Result<RemoteSeps, ConnectFailure> {
         if !self.hci_ready() {
             tracing::debug!("connect {}: HCI not ready", addr_str(&addr));
             return Err(ConnectFailure::Other);
@@ -1753,7 +1761,7 @@ impl BtHost {
     /// own makes some (Sony) end the link and leave the PC's pages
     /// unanswered for a while (issue #602). None without one, or when the
     /// device configured the stream itself: our connection replaces that.
-    fn caps_from_device(&self, addr: [u8; 6]) -> Option<RemoteCaps> {
+    fn caps_from_device(&self, addr: [u8; 6]) -> Option<RemoteSeps> {
         match self.a2dp_from_device(addr)? {
             A2dpUp::Caps(remote) => {
                 tracing::info!("{} connected A2DP itself, connecting over it", addr_str(&addr));
@@ -2031,7 +2039,7 @@ impl BtHost {
         addr: [u8; 6],
         cancelled: &dyn Fn() -> bool,
         on_retry: &mut dyn FnMut(u32, u32),
-    ) -> Result<RemoteCaps, ConnectFailure> {
+    ) -> Result<RemoteSeps, ConnectFailure> {
         let mut dropped = None;
         let result = self.connect_retrying_keys(addr, cancelled, on_retry, &mut dropped);
         if result.is_err()
@@ -2068,7 +2076,7 @@ impl BtHost {
         cancelled: &dyn Fn() -> bool,
         on_retry: &mut dyn FnMut(u32, u32),
         dropped: &mut Option<([u8; 16], i32)>,
-    ) -> Result<RemoteCaps, ConnectFailure> {
+    ) -> Result<RemoteSeps, ConnectFailure> {
         let mut repaired = false;
         let mut collided = false;
         let mut crossed = false;
@@ -2429,7 +2437,7 @@ impl BtHost {
         Ok(mtu)
     }
 
-    fn remember_stream(&self, config: &Configuration, caps: RemoteCaps) {
+    fn remember_stream(&self, config: &Configuration, caps: RemoteSeps) {
         if let Some(addr) = *self.remote_addr.lock().unwrap_or_else(|e| e.into_inner()) {
             *self.last.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(LastStream { addr, config: config.clone(), caps });
@@ -2929,7 +2937,7 @@ impl BtHost {
         }
     }
 
-    pub fn remote_caps(&self) -> RemoteCaps {
+    pub fn remote_caps(&self) -> RemoteSeps {
         self.shared.lock().remote_caps.clone()
     }
 
@@ -2940,7 +2948,7 @@ impl BtHost {
     /// stream.
     pub fn reconnect(
         &self,
-        rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
+        rebuild: &dyn Fn(&RemoteSeps) -> Option<Configuration>,
     ) -> Result<Reconnected, ReconnectError> {
         let Some((addr, config, caps)) = self
             .last
@@ -3082,9 +3090,9 @@ impl BtHost {
     fn start_device_stream(
         &self,
         addr: [u8; 6],
-        remote: RemoteCaps,
+        remote: RemoteSeps,
         configured: &(u8, Option<Vec<u8>>),
-        rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
+        rebuild: &dyn Fn(&RemoteSeps) -> Option<Configuration>,
     ) -> Option<Result<Reconnected, ReconnectError>> {
         let config = rebuild(&remote)?;
         let c = config.clone();
@@ -3134,9 +3142,9 @@ impl BtHost {
     /// [`BtHost::connect`] (a new stack)
     pub fn configure_and_start(
         &self,
-        remote: RemoteCaps,
+        remote: RemoteSeps,
         before: &Configuration,
-        rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
+        rebuild: &dyn Fn(&RemoteSeps) -> Option<Configuration>,
     ) -> Result<Reconnected, ReconnectError> {
         let Some(config) = rebuild(&remote) else {
             tracing::warn!("reconnect: the device no longer offers {}", before.kind.name());

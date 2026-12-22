@@ -787,10 +787,11 @@ fn play(
 ) -> Result<End, String> {
     let slot = out.slot;
     let n = slot + 1;
+    let listed = crate::a2dp_stack::remote_caps(&out.caps);
     let codecs: Vec<CodecKind> = CodecKind::ALL
         .into_iter()
         .filter(|&k| {
-            codec::descriptor(k).is_some_and(|c| out.caps.has(k) && (a.req.developer_codecs || !c.developer_only()))
+            codec::descriptor(k).is_some_and(|c| listed.has(k) && (a.req.developer_codecs || !c.developer_only()))
         })
         .collect();
     let mut choice = None;
@@ -806,7 +807,7 @@ fn play(
     }
     let pick = ExtraPick { choice, primary: Some(a.codec), budget: budget.0 };
     let (config, mut enc, auto_budget) =
-        crate::stream::extra_codec(&a.host, &a.req, &out.caps, a.rate, a.channels, pick)?;
+        crate::stream::extra_codec(&a.host, &a.req, &listed, a.rate, a.channels, pick)?;
     let kind = config.kind;
     let mtu = a.host.output_configure(slot, &config).map_err(|e| format!("{} not configured: {e:?}", kind.name()))?;
     enc.mtu = mtu;

@@ -703,7 +703,7 @@ fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
             })
         }
     };
-    let mut c = HostConfig::new(transport);
+    let mut c = HostConfig::new(transport, crate::a2dp_stack::setup());
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &settings, &own);

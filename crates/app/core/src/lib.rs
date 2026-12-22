@@ -5,6 +5,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp_stack;
 pub mod adapter;
 pub mod adapter_health;
 pub mod asha;

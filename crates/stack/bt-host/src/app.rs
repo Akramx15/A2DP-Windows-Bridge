@@ -13,10 +13,9 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use a2dp_caps::caps::{
-    AacCapabilities, AacObjectType, ConfigRequest, Configuration, SbcCapabilities, VendorCapability,
-};
+use a2dp_caps::caps::{AacObjectType, ConfigRequest, Configuration};
 use a2dp_caps::sbc::{Allocation, ChannelMode};
+use bt_api::RemoteSeps;
 use bt_hci::HciBackend;
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
@@ -111,6 +110,8 @@ pub(crate) struct Setup {
     pub hid_engine: crate::hid::SharedHid,
     /// HostConfig::firmware_adapter
     pub firmware_adapter: Option<(u16, u16)>,
+    /// HostConfig::a2dp
+    pub a2dp: bt_api::A2dpSetup,
 }
 
 /// Audio (major 0x04), Hi-Fi audio device (minor 0x28), audio service: an
@@ -298,7 +299,7 @@ pub(crate) struct HostApp {
     sep_sinks: u8,
     sep_sinks_in_use: u8,
     /// Capabilities of the discovery in progress
-    caps: a2dp_caps::caps::RemoteCaps,
+    caps: RemoteSeps,
 
     // ---- init / chipset ----
     init_started: Instant,
@@ -2421,127 +2422,48 @@ impl HostApp {
                     self.send_link_reads(stack);
                 }
             }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                let len = le16(p, 9).unwrap_or(0) as usize;
-                // The length is the remote's; BTstack copies at most 30
-                // bytes (AVDTP_MAX_MEDIA_CODEC_INFORMATION_LENGTH): aptX
-                // Adaptive's 40 arrive cut to 30, which still hold all it uses
-                let Some(info) = p.get(11..).map(|rest| &rest[..len.min(rest.len())]) else { return };
-                tracing::debug!("SEID {seid} codec capability (header {:02X?}): {info:02X?}", p.get(3..11));
-                match self.caps.add_vendor(seid, info) {
-                    VendorCapability::Taken(kind) => {
-                        // A source-timed stream (the profile's choice, made
-                        // in the core) starts from a piconet clock reading
-                        // and follows the later ones: ask for it before the
-                        // stream is set up
-                        if kind == a2dp_caps::CodecKind::AptxAdaptive {
-                            // Not held while the command goes out
-                            let handle = self.shared.lock().a2dp_con_handle;
-                            if let Some(handle) = handle {
-                                self.link.piconet_clock_wanted(handle);
-                                self.send_link_reads(stack);
-                            }
-                        }
-                        tracing::info!("remote supports {kind} (SEID {seid}, {info:02X?})")
+            Some(
+                e @ (A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY
+                | A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY
+                | A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY),
+            ) => {
+                let Some(sep) = crate::btstack_codec::raw_sep(p) else { return };
+                let seid = sep.seid;
+                match e {
+                    A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY => {
+                        tracing::debug!(
+                            "SEID {seid} codec capability (header {:02X?}): {:02X?}",
+                            p.get(3..11),
+                            sep.info
+                        )
                     }
-                    VendorCapability::Ignored(kind, why) => {
-                        tracing::info!("remote supports {kind} (SEID {seid}) - {why}, ignored")
+                    A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY => {
+                        tracing::debug!("SEID {seid} SBC capability event: {:02X?}", p.get(3..))
                     }
-                    VendorCapability::AptxAdaptive => tracing::info!(
-                        "remote supports aptX Adaptive (SEID {seid}) - not built in; classic aptX is used only \
-                         if the remote lists it"
-                    ),
-                    VendorCapability::Unknown { vendor_id, codec_id } => tracing::info!(
-                        "remote vendor codec 0x{vendor_id:08X}/0x{codec_id:04X} (SEID {seid}) - unsupported"
-                    ),
-                    VendorCapability::TooShort => {}
+                    _ => tracing::debug!("SEID {seid} AAC capability event: {:02X?}", p.get(3..)),
+                }
+                let hint = self.setup.a2dp.observer.sep(&sep);
+                self.caps.seps.push(sep);
+                // A source-timed stream (aptX Adaptive, the profile's
+                // choice, made in the core) starts from a piconet clock
+                // reading and follows the later ones: ask for it before
+                // the stream is set up
+                if hint.wants_link_clock {
+                    // Not held while the command goes out
+                    let handle = self.shared.lock().a2dp_con_handle;
+                    if let Some(handle) = handle {
+                        self.link.piconet_clock_wanted(handle);
+                        self.send_link_reads(stack);
+                    }
+                }
+                if let Some(line) = hint.log {
+                    tracing::info!("{line}");
                 }
             }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                // 12111111111: subevent, cid, SEID, media type, then the
-                // bitmaps and the bitpool range
-                let at = |i: usize| u8_at(p, i).unwrap_or(0);
-                tracing::debug!("SEID {seid} SBC capability event: {:02X?}", p.get(3..));
-                let sbc = SbcCapabilities {
-                    sampling_frequency: at(7),
-                    channel_mode: at(8),
-                    block_length: at(9),
-                    subbands: at(10),
-                    allocation_method: at(11),
-                    min_bitpool: at(12),
-                    max_bitpool: at(13),
-                };
-                self.caps.add_sbc_caps(seid, sbc);
-                tracing::info!(
-                    "remote supports SBC (SEID {seid}, frequencies 0x{:X}, channel modes 0x{:X}, blocks 0x{:X}, \
-                     subbands 0x{:X}, allocation 0x{:X}, bitpool {}-{}){}",
-                    sbc.sampling_frequency,
-                    sbc.channel_mode,
-                    sbc.block_length,
-                    sbc.subbands,
-                    sbc.allocation_method,
-                    sbc.min_bitpool,
-                    sbc.max_bitpool,
-                    match sbc.xq_refusal() {
-                        None => " - SBC XQ possible".to_string(),
-                        Some(why) => format!(" - no SBC XQ: {why}"),
-                    }
-                );
-            }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                // 1211121311: subevent, cid, SEID, media type, object types,
-                // frequencies, channels, bit rate, VBR, DRC
-                let at = |i: usize| u8_at(p, i).unwrap_or(0);
-                tracing::debug!("SEID {seid} AAC capability event: {:02X?}", p.get(3..));
-                let aac = AacCapabilities {
-                    object_types: at(7),
-                    sampling_frequency: le16(p, 8).unwrap_or(0),
-                    channels: at(10),
-                    bit_rate: le24(p, 11).unwrap_or(0),
-                    vbr: at(14) != 0,
-                };
-                self.caps.add_aac_caps(seid, aac);
-                tracing::info!(
-                    "remote supports AAC (SEID {seid}, object types 0x{:X}, frequencies 0x{:X}, channels 0x{:X}, \
-                     bit rate {}, VBR {}){}",
-                    aac.object_types,
-                    aac.sampling_frequency,
-                    aac.channels,
-                    aac.bit_rate,
-                    aac.vbr,
-                    if aac.usable() { "" } else { " - not usable" }
-                );
-            }
             Some(A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE) => {
-                let c = &self.caps;
-                tracing::info!(
-                    "capability discovery complete (LDAC={} aptX HD={} aptX LL={} aptX={} aptX Adaptive={}{} \
-                     SBC={} SBC XQ={} AAC={} LHDC V5={} Opus={} Opus 05={} SSC={} FastStream={}{})",
-                    c.ldac.is_some(),
-                    c.aptx_hd.is_some(),
-                    c.aptx_ll.is_some(),
-                    c.aptx.is_some(),
-                    c.aptx_adaptive,
-                    if c.aptx_adaptive && c.aptxad.is_none() { " [not usable]" } else { "" },
-                    c.sbc.is_some(),
-                    c.has(CodecKind::SbcXq),
-                    c.aac.is_some(),
-                    c.lhdcv5.is_some(),
-                    c.opus.is_some(),
-                    c.opus05.is_some(),
-                    c.ssc.is_some(),
-                    c.faststream.is_some(),
-                    if c.audio_sinks_in_use > 0 {
-                        format!(", {} of {} audio sink SEP(s) in use", c.audio_sinks_in_use, c.audio_sinks)
-                    } else {
-                        String::new()
-                    }
-                );
+                tracing::info!("capability discovery complete ({})", self.setup.a2dp.observer.summary(&self.caps));
                 let caps = self.caps.clone();
-                tracing::debug!("remote caps: {caps:?}");
+                tracing::debug!("remote SEPs: {caps:?}");
                 self.shared.update(|s| {
                     s.remote_caps = caps;
                     s.connected = true;
@@ -3405,7 +3327,7 @@ impl App for HostApp {
                 // A further headphone's connection (more headphones,
                 // developer mode): its own handling
                 let limit = self.controls.media_payload_limit.load(Ordering::Acquire) as u16;
-                if self.outputs.on_a2dp(stack, packet, limit) {
+                if self.outputs.on_a2dp(stack, packet, limit, &*self.setup.a2dp.observer) {
                     return;
                 }
                 // The A2DP sink tool's connections are not the source role's:

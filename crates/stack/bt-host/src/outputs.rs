@@ -32,11 +32,12 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use a2dp_caps::caps::{AacCapabilities, Configuration, RemoteCaps, SbcCapabilities};
+use a2dp_caps::caps::Configuration;
+use bt_api::{CapsObserver, RemoteSeps};
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, AvdtpState, Remote, Stack};
 
-use crate::events::{addr_at, addr_str, hci_error_string, le16, le24, subevent, u8_at};
+use crate::events::{addr_at, addr_str, hci_error_string, le16, subevent, u8_at};
 use crate::media::{MediaPacket, MediaSink, RTP_HEADER_SIZE, StreamingFlag};
 use crate::stats::LinkStats;
 use crate::{BtHost, ConfigureError, ConnectFailure};
@@ -62,7 +63,7 @@ pub struct OutputLink {
     pub used: bool,
     /// The capability discovery ended: Ok, or why the connection failed
     pub connect_done: Option<Result<(), ConnectFailure>>,
-    pub caps: RemoteCaps,
+    pub caps: RemoteSeps,
     /// SET_CONFIGURATION answered: the stream is open, or refused
     pub stream_done: Option<bool>,
     /// START answered
@@ -144,7 +145,7 @@ struct Output {
     local_seid: u8,
     /// The endpoint slot listed for it, while one is
     listed: Option<usize>,
-    caps: RemoteCaps,
+    caps: RemoteSeps,
     sep_sinks: u8,
     sep_sinks_in_use: u8,
     streaming: bool,
@@ -274,7 +275,7 @@ impl Outputs {
                     acl: None,
                     local_seid: 0,
                     listed: None,
-                    caps: RemoteCaps::default(),
+                    caps: RemoteSeps::default(),
                     sep_sinks: 0,
                     sep_sinks_in_use: 0,
                     streaming: false,
@@ -417,8 +418,9 @@ impl Outputs {
     }
 
     /// A2DP events of the slots' connections; true if the event was one of
-    /// theirs. `limit`: the media payload size limit.
-    pub fn on_a2dp(&mut self, stack: &Stack, p: &[u8], limit: u16) -> bool {
+    /// theirs. `limit`: the media payload size limit; `observer` names the
+    /// codecs of a completed discovery.
+    pub fn on_a2dp(&mut self, stack: &Stack, p: &[u8], limit: u16, observer: &dyn CapsObserver) -> bool {
         let Some(i) = self.index_of_cid(le16(p, 3).unwrap_or(0)) else { return false };
         let n = i + 1;
         let Some(o) = self.slots[i].as_mut() else { return true };
@@ -433,50 +435,30 @@ impl Outputs {
                     return true;
                 }
                 o.acl = Some(handle & 0x0FFF);
-                o.caps = RemoteCaps::default();
+                o.caps = RemoteSeps::default();
                 tracing::info!("more headphones: output {n} signaling connection established");
             }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                let len = le16(p, 9).unwrap_or(0) as usize;
-                if let Some(info) = p.get(11..).map(|rest| &rest[..len.min(rest.len())]) {
-                    let r = o.caps.add_vendor(seid, info);
-                    tracing::debug!("more headphones: output {n} SEID {seid}: {r:?}");
+            Some(
+                A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CAPABILITY
+                | A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY
+                | A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY,
+            ) => {
+                if let Some(sep) = crate::btstack_codec::raw_sep(p) {
+                    tracing::debug!(
+                        "more headphones: output {n} SEID {}: codec type 0x{:02X}, {:02X?}",
+                        sep.seid,
+                        sep.codec_type,
+                        sep.info
+                    );
+                    o.caps.seps.push(sep);
                 }
-            }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                let at = |i: usize| u8_at(p, i).unwrap_or(0);
-                o.caps.add_sbc_caps(
-                    seid,
-                    SbcCapabilities {
-                        sampling_frequency: at(7),
-                        channel_mode: at(8),
-                        block_length: at(9),
-                        subbands: at(10),
-                        allocation_method: at(11),
-                        min_bitpool: at(12),
-                        max_bitpool: at(13),
-                    },
-                );
-            }
-            Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CAPABILITY) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
-                let at = |i: usize| u8_at(p, i).unwrap_or(0);
-                o.caps.add_aac_caps(
-                    seid,
-                    AacCapabilities {
-                        object_types: at(7),
-                        sampling_frequency: le16(p, 8).unwrap_or(0),
-                        channels: at(10),
-                        bit_rate: le24(p, 11).unwrap_or(0),
-                        vbr: at(14) != 0,
-                    },
-                );
             }
             Some(A2DP_SUBEVENT_SIGNALING_CAPABILITIES_COMPLETE) => {
                 let caps = o.caps.clone();
-                tracing::info!("more headphones: output {n} capability discovery complete (best: {:?})", caps.best());
+                tracing::info!(
+                    "more headphones: output {n} capability discovery complete ({})",
+                    observer.output_summary(&caps)
+                );
                 self.shared.update(i, |s| {
                     s.caps = caps;
                     s.connected = true;
@@ -749,7 +731,7 @@ impl Outputs {
 /// media queue
 pub struct OutputStream {
     pub slot: usize,
-    pub caps: RemoteCaps,
+    pub caps: RemoteSeps,
     pub media: MediaSink,
     pub stats: Arc<LinkStats>,
 }
