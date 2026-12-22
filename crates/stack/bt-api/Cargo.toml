@@ -1,0 +1,16 @@
+[package]
+name = "bt-api"
+description = "What code above the Bluetooth stack programs against, whichever stack runs: RFCOMM and L2CAP channels, the GATT client and LE scan, SDP and Device ID, as data types and role traits"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Addresses as printed ("XX:XX:..."), parsed and shown
+bt-hci.workspace = true
+# sdp.rs: DeviceId and its id sources, kept in the link statistics
+media-queue.workspace = true
+
+[lints]
+workspace = true

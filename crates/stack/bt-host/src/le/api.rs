@@ -55,8 +55,8 @@ pub const LE_LINK_DOWN: &str = "the link went down during setup";
 /// [`BtHost::le_connect`]: nothing ended the attempt before its timeout
 pub const LE_CONNECT_TIMED_OUT: &str = "no answer (timeout)";
 /// [`BtHost::le_read`]: the device is gone or gave no answer (not an ATT
-/// error)
-pub const LE_NO_ANSWER: u8 = 0xFF;
+/// error); bt-api's
+pub use bt_api::le::LE_NO_ANSWER;
 /// Waits look at the cancel this often
 const POLL: Duration = Duration::from_millis(50);
 const FIND_POLL: Duration = Duration::from_millis(100);

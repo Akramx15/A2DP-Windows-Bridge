@@ -1396,7 +1396,7 @@ impl BtHost {
         self.post(move |app, s| {
             let _ = tx.send(app.rfcomm.send(s, id, &data));
         });
-        RfcommReply(rx)
+        RfcommReply::new(rx, JOB_TIMEOUT)
     }
 
     /// Closes channel `id` after what was queued before, without waiting
@@ -1406,7 +1406,7 @@ impl BtHost {
         self.post(move |app, s| {
             let _ = tx.send(app.rfcomm.close(s, id));
         });
-        RfcommReply(rx)
+        RfcommReply::new(rx, JOB_TIMEOUT)
     }
 
     // ---- classic L2CAP channels ----
@@ -1453,7 +1453,7 @@ impl BtHost {
         self.post(move |app, s| {
             let _ = tx.send(app.l2cap.unlisten(s, id));
         });
-        L2capReply(rx)
+        L2capReply::new(rx, JOB_TIMEOUT)
     }
 
     /// Queues one packet on channel `id`, without waiting: the order of the
@@ -1463,7 +1463,7 @@ impl BtHost {
         self.post(move |app, s| {
             let _ = tx.send(app.l2cap.send(s, id, data));
         });
-        L2capReply(rx)
+        L2capReply::new(rx, JOB_TIMEOUT)
     }
 
     /// Closes channel `id` after what was queued before, without waiting
@@ -1473,7 +1473,7 @@ impl BtHost {
         self.post(move |app, s| {
             let _ = tx.send(app.l2cap.close(s, id));
         });
-        L2capReply(rx)
+        L2capReply::new(rx, JOB_TIMEOUT)
     }
 
     // ---- scanning ----

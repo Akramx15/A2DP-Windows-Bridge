@@ -10,6 +10,8 @@ build = "build.rs"
 
 [dependencies]
 bt-hci.workspace = true
+# ctkd.rs: LeKeys, a type of the stack-neutral API
+bt-api.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]

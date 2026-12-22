@@ -43,50 +43,13 @@ pub mod iso_send;
 pub mod module;
 pub mod modules;
 
-use std::fmt;
 use std::path::PathBuf;
 
 use le_audio::mcp_model::MediaBackend;
 use le_audio::plan::StreamPlan;
 
-/// An LE address in BTstack order (as printed, most significant octet
-/// first, like [`crate::parse_addr`]) plus its BTstack address type
-/// (BD_ADDR_TYPE_LE_PUBLIC 0, BD_ADDR_TYPE_LE_RANDOM 1)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub struct LeAddr {
-    pub addr: [u8; 6],
-    pub addr_type: u8,
-}
-
-impl LeAddr {
-    pub const PUBLIC: u8 = 0;
-    pub const RANDOM: u8 = 1;
-
-    /// A resolvable private address (random, top bits 0b01): it changes
-    /// every few minutes; the identity behind it is found with the IRK
-    pub fn is_rpa(&self) -> bool {
-        self.addr_type == LeAddr::RANDOM && self.addr[0] & 0xC0 == 0x40
-    }
-}
-
-impl fmt::Display for LeAddr {
-    /// "XX:XX:XX:XX:XX:XX" (the type is not shown, as in v1's log lines)
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&crate::addr_str(&self.addr))
-    }
-}
-
-/// A device of the LE core: stable while the BtHost runs (from 0 at each
-/// start, v1's `int` id). A device using resolvable private addresses keeps
-/// its id across RPAs once its identity is known.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct LeDeviceId(pub u32);
-
-impl fmt::Display for LeDeviceId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
-    }
-}
+// The device types are bt-api's: what code above the stack programs against
+pub use bt_api::le::{HearingAidAdvert, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeScanResult};
 
 /// Turns LE Audio on for a BtHost ([`crate::HostConfig::le_audio`]): SM (LE
 /// Secure Connections, Just Works, bonding), the GATT client, the PC's GATT
@@ -176,89 +139,6 @@ pub struct LeBroadcast {
     pub latency: BroadcastLatency,
 }
 
-/// What a hearing aid says in its advertising (the ASHA service data)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct HearingAidAdvert {
-    /// The right side (else the left)
-    pub right: bool,
-    /// One of a pair
-    pub binaural: bool,
-    /// The first four bytes of the HiSyncId, the same on both sides of a pair
-    pub set: [u8; 4],
-}
-
-/// How an advertiser advertises: its latest advertising report
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LeAdvertType {
-    /// An extended advertising report (`event_type` is its 16-bit one)
-    pub extended: bool,
-    pub event_type: u16,
-    /// Extended: 1 = 1M, 2 = 2M, 3 = Coded; 0 = none
-    pub primary_phy: u8,
-    pub secondary_phy: u8,
-}
-
-impl LeScanResult {
-    /// The advertising type for the log, e.g. "legacy 0 (ADV_IND,
-    /// connectable)" or "extended 0x0001 (connectable), PHY 1M / 2M"
-    pub fn advert_kind(&self) -> String {
-        core::advert_kind(self)
-    }
-
-    /// The device asks a central it knows to connect: connectable, with
-    /// an ASCS / CAS targeted announcement or advertising directed at the
-    /// PC (legacy ADV_DIRECT_IND, or an extended report's directed bit)
-    pub fn asks_to_connect(&self) -> bool {
-        let directed =
-            self.advert.is_some_and(|a| if a.extended { a.event_type & 0x04 != 0 } else { a.event_type == 1 });
-        self.connectable && (self.targeted || directed)
-    }
-}
-
-/// One advertiser seen by [`crate::BtHost::le_scan`] /
-/// [`crate::BtHost::le_find`] (v1 ScanResult)
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LeScanResult {
-    /// As advertised (connect with this)
-    pub addr: LeAddr,
-    /// `addr` is an RPA that SM resolved with the IRK of a bond: the
-    /// bonded device's identity address
-    pub identity: Option<LeAddr>,
-    pub name: String,
-    pub rssi: i8,
-    pub appearance: u16,
-    /// ASCS / PACS / CAS advertised (or a module said so)
-    pub le_audio: bool,
-    /// `le_audio` only for an audio appearance: no LE Audio service or set
-    /// advertised (a classic headset's LE side for its app often looks so)
-    pub appearance_only: bool,
-    pub connectable: bool,
-    /// The latest advertising report (not a scan response), for the log
-    pub advert: Option<LeAdvertType>,
-    /// Service UUIDs and service data UUIDs
-    pub uuids16: Vec<u16>,
-    /// ASCS service data: available sink contexts
-    pub ascs_sink_contexts: u16,
-    /// ASCS / CAS targeted announcement
-    pub targeted: bool,
-    /// CSIP Resolvable Set Identifier
-    pub rsi: Option<[u8; 6]>,
-    /// CSIP module: the coordinated set the advertiser belongs to
-    pub set_id: Option<u32>,
-    /// ASHA module: the advertiser is a hearing aid
-    pub hearing_aid: Option<HearingAidAdvert>,
-    /// Module annotation for the UI / log
-    pub note: String,
-    /// Last raw advertising data
-    pub adv: Vec<u8>,
-    /// Last raw scan response data
-    pub scan_rsp: Vec<u8>,
-    /// The last extended report of `adv` / `scan_rsp` said more data
-    /// follows (the next one is appended)
-    pub adv_more: bool,
-    pub rsp_more: bool,
-}
-
 /// What a stream tries (v1 le_audio::StreamRequest); modules may change it
 /// in [`module::LeGroupHooks::adjust_stream_request`]
 pub type LeStreamRequest = le_audio::plan::StreamRequest;
@@ -303,34 +183,6 @@ pub struct LeStreamStats {
     /// The largest transport latency C->P of the stream's CIS (LE CIS
     /// Established), us; 0 while none is known (or a broadcast)
     pub transport_latency_us: u32,
-}
-
-/// A device as the worker sees it (a copy; v1 DeviceInfo)
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeDeviceInfo {
-    pub id: LeDeviceId,
-    /// The identity once known, else the address it was connected with
-    pub addr: LeAddr,
-    pub name: String,
-    pub connected: bool,
-    pub ready: bool,
-    /// HCI reason the link last went down (0 since a connect)
-    pub last_error: u8,
-    pub sink_locations: u32,
-    pub sink_ases: usize,
-    /// GATT has the Audio Stream Control Service: an LE Audio device
-    /// (`ready`: the services were read)
-    pub has_ascs: bool,
-    /// Short summary of the sink PAC records
-    pub pacs: String,
-    pub source_locations: u32,
-    /// Source ASEs (a microphone)
-    pub source_ases: usize,
-    /// Short summary of the source PAC records (empty without any)
-    pub source_pacs: String,
-    /// TMAP / GMAP roles as read ("TMAP: UMR, GMAP: UGT (...)"); empty
-    /// while unknown or without TMAS / GMAS
-    pub roles: String,
 }
 
 pub use media_queue::LeSduSink;

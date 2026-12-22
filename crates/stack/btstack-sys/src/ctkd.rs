@@ -99,25 +99,8 @@ pub(crate) fn reset() {
     OUTCOMES.with(|o| o.borrow_mut().clear());
 }
 
-/// The LE keys BlueCaster has of a classic device
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct LeKeys {
-    /// The identity address the device gave (BD_ADDR_TYPE_LE_PUBLIC /
-    /// _RANDOM), its classic address when it gave none
-    pub identity_addr_type: u8,
-    pub identity_addr: [u8; 6],
-    /// The device's IRK, most significant octet first as BTstack keeps it;
-    /// None when it gave none
-    pub irk: Option<[u8; 16]>,
-    /// The LTK, most significant octet first; None when there is none
-    pub ltk: Option<[u8; 16]>,
-    /// The LTK's encryption key size (octets)
-    pub key_size: u8,
-    /// Which new bond of the device this is: a counter, raised with each
-    /// bond its classic pairing or Windows gave (0: from before it was
-    /// kept). Nothing of the keys: a new pairing tells apart without them.
-    pub generation: u32,
-}
+// The LE keys BlueCaster has of a classic device: bt-api's type
+pub use bt_api::le::LeKeys;
 
 /// Ours, beside le_device_db's bond `index`: the classic device it came from
 pub(crate) fn tag(index: usize) -> u32 {
