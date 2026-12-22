@@ -26,8 +26,7 @@ use std::time::{Duration, Instant};
 use bt_host::{BtHost, L2capCloseReason, L2capError, L2capEvent};
 use ipc::{BudBattery, BudsStatus, EarState, NoiseMode};
 
-use super::control::{Earbuds, next_noise_mode, toggled_noise_mode};
-use crate::service::ServiceEvent;
+use super::control::{BudsReport, Earbuds, next_noise_mode, toggled_noise_mode};
 
 /// The control protocol's PSM
 pub const PSM: u16 = 0x1001;
@@ -470,15 +469,10 @@ pub struct Session {
 
 impl Session {
     /// Starts the thread for `device`, the device being streamed to. What
-    /// it learns goes to `events` as [`ServiceEvent::Buds`].
+    /// it learns goes to `report`.
     /// `product`: the product id of its Device ID record (vendor Apple), if
     /// any; it tells Beats models apart.
-    pub fn start(
-        host: Arc<BtHost>,
-        device: [u8; 6],
-        product: Option<u16>,
-        events: Sender<ServiceEvent>,
-    ) -> Option<Session> {
+    pub fn start(host: Arc<BtHost>, device: [u8; 6], product: Option<u16>, report: BudsReport) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(std::sync::Mutex::new(None));
         let buds = Buds::for_product(product);
@@ -492,7 +486,7 @@ impl Session {
         let thread_tx = tx.clone();
         let thread_status = status.clone();
         let spawned = std::thread::Builder::new().name("airpods".into()).spawn(move || {
-            run(&host, device, buds, &events, &rx, &thread_tx, &thread_status);
+            run(&host, device, buds, &*report, &rx, &thread_tx, &thread_status);
         });
         match spawned {
             Ok(_) => Some(Session { tx, status }),
@@ -546,7 +540,7 @@ fn run(
     host: &BtHost,
     device: [u8; 6],
     mut buds: Buds,
-    events: &Sender<ServiceEvent>,
+    report: &(dyn Fn(Option<BudsStatus>) + Send),
     rx: &Receiver<Msg>,
     tx: &Sender<Msg>,
     shared: &std::sync::Mutex<Option<BudsStatus>>,
@@ -572,7 +566,7 @@ fn run(
         let now = open.then(|| buds.status.clone());
         if *sent != now {
             *shared.lock().unwrap_or_else(|e| e.into_inner()) = now.clone();
-            let _ = events.send(ServiceEvent::Buds(now.clone()));
+            report(now.clone());
             *sent = now;
         }
     };

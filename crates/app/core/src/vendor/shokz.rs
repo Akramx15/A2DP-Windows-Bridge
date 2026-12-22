@@ -636,8 +636,8 @@ impl control::Protocol for Shokz {
 
 #[cfg(test)]
 mod tests {
+    use super::super::control::Protocol;
     use super::*;
-    use crate::vendor::control::Protocol;
 
     fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()

@@ -20,7 +20,6 @@ use bt_host::{BtHost, RfcommError, RfcommEvent};
 use ipc::{BudsStatus, NoiseMode};
 
 use super::channel::{Place, held, open_place, try_places};
-use crate::service::ServiceEvent;
 
 /// From the stream's start to the channel's open: the earbuds settle first
 const OPEN_DELAY: Duration = Duration::from_secs(2);
@@ -353,6 +352,10 @@ impl Makers {
     }
 }
 
+/// Where a control session reports the earbuds' status (None: nothing
+/// learnt yet, or the channel closed); the core shows it
+pub type BudsReport = Box<dyn Fn(Option<BudsStatus>) + Send>;
+
 /// The control channel's thread while a stream runs. Dropping it ends the
 /// thread, which closes the channel.
 pub struct Session {
@@ -364,9 +367,8 @@ pub struct Session {
 
 impl Session {
     /// Starts the thread for `device`, the device being streamed to, from
-    /// the maker `makers` tries now. What it learns goes to `events` as
-    /// [`ServiceEvent::Buds`].
-    pub fn start(makers: Makers, host: Arc<BtHost>, device: [u8; 6], events: Sender<ServiceEvent>) -> Option<Session> {
+    /// the maker `makers` tries now. What it learns goes to `report`.
+    pub fn start(makers: Makers, host: Arc<BtHost>, device: [u8; 6], report: BudsReport) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(Mutex::new(None));
         let thread_tx = tx.clone();
@@ -374,7 +376,7 @@ impl Session {
         let (alive, ended) = mpsc::channel::<()>();
         let spawned = std::thread::Builder::new().name("earbuds-control".into()).spawn(move || {
             let _alive = alive;
-            run(&makers, &host, device, &events, &rx, &thread_tx, &thread_status);
+            run(&makers, &host, device, &*report, &rx, &thread_tx, &thread_status);
         });
         match spawned {
             Ok(_) => Some(Session { tx, status, ended }),
@@ -615,7 +617,7 @@ fn run(
     makers: &Makers,
     host: &Arc<BtHost>,
     device: [u8; 6],
-    events: &Sender<ServiceEvent>,
+    report: &(dyn Fn(Option<BudsStatus>) + Send),
     rx: &Receiver<Msg>,
     tx: &Sender<Msg>,
     shared: &Mutex<Option<BudsStatus>>,
@@ -635,7 +637,7 @@ fn run(
         let status = status.filter(|s| *s != BudsStatus::default());
         if *sent != status {
             *shared.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-            let _ = events.send(ServiceEvent::Buds(status.clone()));
+            report(status.clone());
             *sent = status;
         }
     };

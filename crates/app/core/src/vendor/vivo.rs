@@ -4,7 +4,7 @@
 //! protocol on their RFCOMM service. With an adapter that has LE Audio, the
 //! first connection to such earbuds turns game mode on, then looks whether
 //! they advertise LE Audio now, or list it in their GATT services (the look
-//! every classic device with LE keys gets, [`crate::le_gatt_check`]).
+//! every classic device with LE keys gets, which the core makes).
 //! Earbuds that show none get game mode back as it was. Once per earbuds:
 //! the record keeps that they were asked. Earbuds whose LE Audio side was
 //! saved get game mode on again on a later classic connection when it went
@@ -23,10 +23,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeKeys, LeScanResult};
+use bt_host::{BtHost, LeAddr, LeKeys, LeScanResult};
 use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
-
-use crate::le_gatt_check::{self, Outcome};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -257,21 +255,19 @@ pub struct Looked {
     /// Game mode is to be set back off on that new connection
     /// ([`set_game_off`])
     pub set_back: bool,
-    /// What the look at their services came to, when it was made (with LE
-    /// keys only)
-    pub checked: Option<Outcome>,
 }
 
 /// Turns game mode on in the connected earbuds and looks whether they show
 /// LE Audio then. Game mode is set back off when it was off and showed
-/// nothing. `keys`: their LE keys, for a look at their services. None: the
-/// earbuds do not speak the protocol or report no game mode (nothing
-/// written).
+/// nothing. `keys`: their LE keys, for a look at their services, which
+/// `services` makes (at the address they were seen at, if connectable):
+/// whether their GATT services list LE Audio. None: the earbuds do not
+/// speak the protocol or report no game mode (nothing written).
 pub fn look_for_le_audio(
     host: &BtHost,
     addr: [u8; 6],
     keys: Option<&LeKeys>,
-    stopped: &dyn Fn() -> bool,
+    services: &dyn Fn(&LeKeys, Option<LeAddr>) -> bool,
 ) -> Option<Looked> {
     let mut link = Link::open(host, addr)?;
     let before = match link.read_game() {
@@ -288,7 +284,7 @@ pub fn look_for_le_audio(
     }
     let mut link_closed = link.channel.closed();
     drop(link);
-    let (found, checked) = look_over_le(host, addr, keys, stopped);
+    let found = look_over_le(host, addr, keys, services);
     let mut set_back = false;
     match found {
         Some(f) => tracing::info!("vivo: LE Audio found with game mode on ({f:?})"),
@@ -306,7 +302,7 @@ pub fn look_for_le_audio(
         }
         None => tracing::info!("vivo: no LE Audio, game mode stays on as it was"),
     }
-    Some(Looked { found, link_closed, set_back, checked })
+    Some(Looked { found, link_closed, set_back })
 }
 
 /// Turns game mode on in the connected earbuds when it is off: earbuds whose
@@ -343,19 +339,18 @@ pub fn set_game_off(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
 }
 
 /// Whether the earbuds advertise LE Audio, else whether their GATT services
-/// list it; with what the look at their services came to (with LE keys
-/// only: never a pairing)
+/// list it (with LE keys only: never a pairing)
 fn look_over_le(
     host: &BtHost,
     addr: [u8; 6],
     keys: Option<&LeKeys>,
-    stopped: &dyn Fn() -> bool,
-) -> (Option<Found>, Option<Outcome>) {
+    services: &dyn Fn(&LeKeys, Option<LeAddr>) -> bool,
+) -> Option<Found> {
     let seen: Vec<LeScanResult> = host.le_scan(LOOK_WINDOW).into_iter().filter(|r| is_theirs(r, addr)).collect();
     if seen.is_empty() {
         // Nothing to connect to either
         tracing::info!("vivo: the earbuds were not seen over LE");
-        return (None, keys.map(|_| Outcome::Failed));
+        return None;
     }
     let advertised = seen.iter().any(|r| r.le_audio && !r.appearance_only);
     if !advertised {
@@ -366,18 +361,17 @@ fn look_over_le(
     }
     let Some(keys) = keys else {
         tracing::info!("vivo: no LE keys from their pairing, their services are not looked at");
-        return (advertised.then_some(Found::Advertised), None);
+        return advertised.then_some(Found::Advertised);
     };
     // Their adverts take turns between connectable and not: else the look
     // finds a connectable one again
     let at = seen.iter().find(|r| r.connectable).map(|r| r.addr);
-    let checked = le_gatt_check::look(host, keys, at, stopped);
-    let found = match checked {
-        Outcome::LeAudio if !advertised => Some(Found::Services),
+    let listed = services(keys, at);
+    match listed {
+        true if !advertised => Some(Found::Services),
         _ if advertised => Some(Found::Advertised),
         _ => None,
-    };
-    (found, Some(checked))
+    }
 }
 
 /// An advertiser that is these earbuds: their address, or a private one

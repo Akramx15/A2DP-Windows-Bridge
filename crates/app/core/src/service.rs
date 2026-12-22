@@ -1010,6 +1010,14 @@ impl Inner {
         self.events.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// What an earbuds control session learns, as [`ServiceEvent::Buds`]
+    fn buds_report(&self) -> crate::vendor::control::BudsReport {
+        let events = self.event_sender();
+        Box::new(move |buds| {
+            let _ = events.send(ServiceEvent::Buds(buds));
+        })
+    }
+
     pub fn stop_requested(&self) -> bool {
         self.stop.load(Ordering::Acquire)
     }
@@ -2322,7 +2330,7 @@ impl Inner {
     /// running one ends first); `product`: Apple's product id in its Device
     /// ID record, if any
     pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6], product: Option<u16>) {
-        let session = crate::vendor::apple::Session::start(host, device, product, self.event_sender());
+        let session = crate::vendor::apple::Session::start(host, device, product, self.buds_report());
         *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()) =
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
     }
@@ -2345,7 +2353,7 @@ impl Inner {
             self.start_watch(device);
             return;
         }
-        let session = crate::vendor::control::Session::start(makers, host, device, self.event_sender());
+        let session = crate::vendor::control::Session::start(makers, host, device, self.buds_report());
         let old = std::mem::replace(
             &mut *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()),
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>),
