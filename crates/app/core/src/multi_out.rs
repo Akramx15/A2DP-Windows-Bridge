@@ -102,19 +102,11 @@ impl Budget {
         }
     }
 
-    /// AAC's bit rate at most (bps)
-    pub(crate) fn aac_bitrate(self) -> u32 {
+    /// The level each codec takes its bit rate by ([`codec::Codec::apply_budget`])
+    pub(crate) fn level(self) -> codec::BudgetLevel {
         match self {
-            Budget::Modest => 192_000,
-            Budget::Low => 128_000,
-        }
-    }
-
-    /// SBC's bitpool (joint stereo; the sink's range still applies)
-    pub(crate) fn sbc_bitpool(self) -> u8 {
-        match self {
-            Budget::Modest => 35,
-            Budget::Low => 29,
+            Budget::Modest => codec::BudgetLevel::Modest,
+            Budget::Low => codec::BudgetLevel::Low,
         }
     }
 }
@@ -134,7 +126,7 @@ pub(crate) struct ExtraPick {
 /// the budget's codecs it lists. None when it lists none of them (every
 /// sink lists SBC).
 pub(crate) fn auto_codec(remote: &RemoteCaps, primary: Option<CodecKind>, budget: Budget) -> Option<CodecKind> {
-    let usable = |k: CodecKind| k.available() && remote.has(k);
+    let usable = |k: CodecKind| crate::stream::built_in(k) && remote.has(k);
     let list = budget.codecs();
     primary.filter(|&p| list.contains(&p) && usable(p)).or_else(|| list.iter().copied().find(|&k| usable(k)))
 }
@@ -797,7 +789,9 @@ fn play(
     let n = slot + 1;
     let codecs: Vec<CodecKind> = CodecKind::ALL
         .into_iter()
-        .filter(|&k| k.available() && out.caps.has(k) && (a.req.developer_codecs || !k.developer_only()))
+        .filter(|&k| {
+            codec::descriptor(k).is_some_and(|c| out.caps.has(k) && (a.req.developer_codecs || !c.developer_only()))
+        })
         .collect();
     let mut choice = None;
     set_phase(a, status, |s| {
@@ -823,7 +817,7 @@ fn play(
     }
     let abr = encoder.abr_active() || encoder.queue_guard_active();
     // Stale audio dropped from its queue as from the stream's
-    crate::stream::set_queue_max_wait(&out.stats, &enc.peer);
+    crate::stream::set_queue_max_wait(&out.stats, kind, &enc.peer);
     let rate = enc.sample_rate;
     let channels = enc.channels;
     let picked = PickHandle::default();

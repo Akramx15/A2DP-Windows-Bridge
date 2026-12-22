@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_host::LinkStats;
-use codec::{CodecKind, EncoderConfig, PacketRules, Quality};
+use codec::{CodecKind, EncoderConfig, PacketRules, Quality, RateSteps};
 use ipc::{RateDrops, RateTestPhase, RateTestPlan, RateTestRow, RateTestState, RateUnit};
 
 /// Drops this long after a change count as its startup
@@ -50,9 +50,6 @@ const BOUNDARIES: usize = 3;
 const APPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a step waits for a stream that restarts to stream again
 const STREAM_BACK: Duration = Duration::from_secs(30);
-
-/// LDAC's quality modes, as the plan lists them (kbps)
-const LDAC_STEPS: [(u32, Quality); 3] = [(330, Quality::Mobile), (660, Quality::Standard), (990, Quality::High)];
 
 /// One step, as the session takes it
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,51 +126,10 @@ pub(crate) struct Setup {
 // The plan
 // ---------------------------------------------------------------------------
 
-/// What can be stepped for a stream
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Stepping {
-    Kbps(RangeInclusive<u32>),
-    Ldac,
-    Bitpool(RangeInclusive<u8>),
-}
-
-fn stepping(kind: CodecKind, c: &EncoderConfig) -> Option<Stepping> {
-    match kind {
-        CodecKind::LhdcV5 => Some(Stepping::Kbps(codec::lhdcv5::set_kbps_range(c))),
-        CodecKind::Aac => {
-            // The encoder caps a rate at what one packet carries and at the
-            // configuration's maximum (codec::aac)
-            let payload = (u64::from(c.mtu) * 8 * u64::from(c.sample_rate) / 1024 / 1000) as u32;
-            let mut hi = (*codec::dev::AAC_KBPS.end()).min(payload);
-            if c.peer.aac_max_bitrate > 0 {
-                hi = hi.min(c.peer.aac_max_bitrate / 1000);
-            }
-            let lo = *codec::dev::AAC_KBPS.start();
-            Some(Stepping::Kbps(lo..=hi.max(lo)))
-        }
-        CodecKind::Opus | CodecKind::Opus05 => {
-            // One frame per packet: the payload caps the rate (codec::opus)
-            let frame_ms = if c.peer.opus_frame_ms == 0 { 20 } else { u32::from(c.peer.opus_frame_ms) };
-            let payload = u32::from(c.mtu).saturating_sub(1) * 8 / frame_ms;
-            let mut hi = (*codec::dev::OPUS_KBPS.end()).min(payload);
-            if kind == CodecKind::Opus05 && c.peer.opus_max_bitrate > 0 {
-                hi = hi.min(c.peer.opus_max_bitrate / 1000);
-            }
-            let lo = *codec::dev::OPUS_KBPS.start();
-            Some(Stepping::Kbps(lo..=hi.max(lo)))
-        }
-        CodecKind::Ldac => Some(Stepping::Ldac),
-        CodecKind::Sbc | CodecKind::SbcXq => {
-            let cap = codec::sbc::max_bitpool(kind, c.sample_rate, c.peer.sbc_unlisted);
-            let hi = match c.peer.sbc_max_bitpool {
-                0 => cap,
-                m => m.min(cap),
-            };
-            let lo = c.peer.sbc_min_bitpool.max(2).min(hi);
-            Some(Stepping::Bitpool(lo..=hi))
-        }
-        _ => None,
-    }
+/// What can be stepped for a `kind` stream set up as `c`: the codec's own
+/// ([`codec::Codec::rate_steps`])
+fn stepping(kind: CodecKind, c: &EncoderConfig) -> Option<RateSteps> {
+    codec::descriptor(kind)?.rate_steps(c)
 }
 
 /// SBC frames in one packet at `bitpool` (4 bits count them)
@@ -221,28 +177,28 @@ fn tidy(mut steps: Vec<u32>) -> Vec<u32> {
 /// The plan for a `kind` stream set up as `c`; None when its codec has
 /// nothing to step
 pub(crate) fn plan(kind: CodecKind, c: &EncoderConfig) -> Option<RateTestPlan> {
+    let codec = codec::descriptor(kind)?;
     let stepping = stepping(kind, c)?;
     let (unit, min, max, fixed, steps) = match &stepping {
-        Stepping::Kbps(r) => {
+        RateSteps::Kbps { range: r, marks } => {
             let (lo, hi) = (*r.start(), *r.end());
-            let mut steps: Vec<u32> = match kind {
-                // Both sides of the frames-per-packet boundaries, and
-                // Android's top ABR rate
-                CodecKind::LhdcV5 => {
-                    let frames = |k| codec::lhdcv5::set_kbps_frames_per_packet(c, k) as u32;
-                    let mut s = boundary_steps(r.clone(), frames);
-                    s.push(400);
-                    s
-                }
-                CodecKind::Aac => vec![128, 192, 256, 320],
-                _ => vec![96, 128, 192, 256, 320],
+            // Both sides of the frames-per-packet boundaries where the
+            // frames vary with the rate (LHDC V5), and the codec's marks
+            let mut steps = match codec.frames_per_packet_at(c, lo) {
+                Some(_) => boundary_steps(r.clone(), |k| codec.frames_per_packet_at(c, k).unwrap_or(0)),
+                None => Vec::new(),
             };
+            steps.extend_from_slice(marks);
             steps.push(hi);
             steps.retain(|v| r.contains(v));
             (RateUnit::Kbps, lo, hi, false, tidy(steps))
         }
-        Stepping::Ldac => (RateUnit::Kbps, 330, 990, true, LDAC_STEPS.iter().map(|&(k, _)| k).collect()),
-        Stepping::Bitpool(r) => {
+        RateSteps::Qualities(levels) => {
+            let kbps: Vec<u32> = levels.iter().map(|&(k, _)| k).collect();
+            let (lo, hi) = (kbps.first().copied().unwrap_or(0), kbps.last().copied().unwrap_or(0));
+            (RateUnit::Kbps, lo, hi, true, kbps)
+        }
+        RateSteps::Bitpool(r) => {
             let (lo, hi) = (u32::from(*r.start()), u32::from(*r.end()));
             let frames = |b: u32| sbc_frames_per_packet(kind, c, b as u8);
             let mut steps = boundary_steps(lo..=hi, frames);
@@ -264,9 +220,11 @@ pub(crate) fn steps_of(kind: CodecKind, c: &EncoderConfig, values: &[u32]) -> Op
         .iter()
         .map(|&v| {
             let step = match &stepping {
-                Stepping::Kbps(r) => r.contains(&v).then_some(Step::Kbps(v))?,
-                Stepping::Ldac => LDAC_STEPS.iter().find(|&&(k, _)| k == v).map(|&(_, q)| Step::Quality(q))?,
-                Stepping::Bitpool(r) => {
+                RateSteps::Kbps { range: r, .. } => r.contains(&v).then_some(Step::Kbps(v))?,
+                RateSteps::Qualities(levels) => {
+                    levels.iter().find(|&&(k, _)| k == v).map(|&(_, q)| Step::Quality(q))?
+                }
+                RateSteps::Bitpool(r) => {
                     let b = u8::try_from(v).ok().filter(|b| r.contains(b))?;
                     Step::Bitpool(b)
                 }

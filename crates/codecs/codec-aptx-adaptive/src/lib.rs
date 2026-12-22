@@ -53,6 +53,8 @@ use std::time::{Duration, Instant};
 
 use aptx_adaptive::{Config, DecoderLevel, Profile, Stream, packet_budget};
 
+mod descriptor;
+pub use descriptor::{APTX_ADAPTIVE, AptxAdaptiveCodec};
 mod packet;
 pub use packet::AptxAdaptivePacketRules;
 

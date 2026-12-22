@@ -1,0 +1,141 @@
+//! The negotiation half of a codec's descriptor: [`Negotiate`].
+//!
+//! Each codec family implements it in its own crate (codec-sbc, codec-ldac,
+//! ...), beside its encoder, and crate codec hands the descriptors out by
+//! kind (`codec::descriptor`). A codec that is not built in has none. The
+//! methods run when a stream is set up, never per packet.
+//!
+//! For now the families' implementations delegate to [`RemoteCaps`]; the
+//! parsing and the configuration bytes move into the families later.
+
+use crate::caps::{Asks, ConfigError, Configuration, RemoteCaps};
+use crate::sbc::SbcParams;
+use crate::{CodecKind, Quality};
+
+/// What a sink lists for one codec, as the codec settings offer it
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Listed {
+    /// Sample rates, lowest first (empty: not said)
+    pub rates: Vec<u32>,
+    /// Bit depths (empty: not said, or no choice)
+    pub depths: Vec<u32>,
+    /// The largest bit rate in bps (0 = not said)
+    pub max_bitrate: u32,
+}
+
+/// What a profile asks of a stream, as each codec's own policy reads it
+/// ([`Negotiate::asks`], the encoder's ABR and inputs). Flat for now, with
+/// the fields of the codecs that have a setting of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamAsk {
+    /// The profile names this codec (not Auto, not a fallback)
+    pub named: bool,
+    /// The profile's adaptive bit rate switch
+    pub abr: bool,
+    /// The optional features its codec cards ask for, before any codec or
+    /// sink has a say: `vbr` is the ABR switch (AAC's variable bit rate),
+    /// the others are the cards' settings
+    pub wanted: Asks,
+    /// SBC, SBC XQ: the frame setup the profile asks for this codec
+    pub sbc: SbcParams,
+    /// SBC, SBC XQ: the bitpool the profile asks for each (0 = by quality)
+    pub sbc_bitpool: u8,
+    pub sbcxq_bitpool: u8,
+}
+
+/// How the device refused a SET_CONFIGURATION
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// BTstack or the device refused it
+    Refused,
+    /// No answer in time, or cancelled
+    NoAnswer,
+}
+
+/// What a refused SET_CONFIGURATION is worth trying next
+/// ([`Negotiate::on_refusal`]). The refusal ends BTstack's A2DP setup of
+/// the connection: either retry connects again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// Nothing: the stream fails
+    No,
+    /// Another codec with the same rates, channels and bits (SBC XQ, a
+    /// dual-channel SBC: plain SBC), when the codec was Auto's or codec
+    /// fallback is on
+    FallBackTo(CodecKind),
+    /// The same configuration on a new connection; `what` was refused
+    /// (English, for the log)
+    SameAgain { what: &'static str },
+}
+
+/// How one codec negotiates a stream with a sink
+pub trait Negotiate: Sync {
+    fn kind(&self) -> CodecKind;
+
+    /// Highest capture sample rate the codec takes
+    fn max_sample_rate(&self) -> u32 {
+        self.kind().max_sample_rate()
+    }
+
+    /// Only in developer mode ([`CodecKind::developer_only`])
+    fn developer_only(&self) -> bool {
+        self.kind().developer_only()
+    }
+
+    /// The codec whose remote SEP and local endpoint this one streams on
+    fn shares_endpoint_of(&self) -> CodecKind {
+        self.kind().shares_endpoint_of()
+    }
+
+    /// The capture rate a stream to `remote` runs at for the `preferred`
+    /// one (the profile's, the source's or Auto's), in `quality`
+    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, quality: Quality) -> u32;
+
+    /// The bit depth of a stream at `sample_rate`. `want_16`: the profile
+    /// asks for 16-bit, or a 16-bit source is matched (developer mode).
+    fn bits(&self, _remote: &RemoteCaps, _sample_rate: u32, _want_16: bool) -> u8 {
+        16
+    }
+
+    /// The encoder has an adaptive bit rate that follows the send queue
+    fn abr_capable(&self) -> bool {
+        false
+    }
+
+    /// What the profile asks of the configuration of this codec's stream:
+    /// the optional features of [`Asks`] it has, each where it applies
+    /// (none by default)
+    fn asks(&self, _ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+        Asks::default()
+    }
+
+    /// What to try after the device refused this codec's
+    /// SET_CONFIGURATION, which asked for `asks`
+    fn on_refusal(&self, _refusal: Refusal, _asks: Asks) -> Retry {
+        Retry::No
+    }
+
+    /// What `remote` lists for the codec
+    fn listed(&self, remote: &RemoteCaps) -> Listed {
+        let kind = self.kind();
+        Listed {
+            rates: remote.listed_sample_rates(kind),
+            depths: remote.listed_bit_depths(kind),
+            max_bitrate: remote.listed_max_bitrate(kind),
+        }
+    }
+
+    /// The SET_CONFIGURATION of a stream to `remote`
+    /// ([`RemoteCaps::configuration_with`])
+    fn configure(
+        &self,
+        remote: &RemoteCaps,
+        sample_rate: u32,
+        channels: u32,
+        bits: u8,
+        asks: Asks,
+        sbc: SbcParams,
+    ) -> Result<Configuration, ConfigError> {
+        remote.configuration_with(self.kind(), sample_rate, channels, bits, asks, sbc)
+    }
+}

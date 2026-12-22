@@ -23,6 +23,8 @@
 
 #![forbid(unsafe_code)]
 
+mod descriptor;
+pub use descriptor::{FASTSTREAM, SBC, SBC_XQ, SbcFamily};
 mod analysis;
 mod bit_alloc;
 mod faststream;

@@ -1,8 +1,10 @@
 //! A2DP codecs for BlueCaster: the registry.
 //!
-//! - [`create`]: builds the encoder for a [`CodecKind`], the one place that
-//!   lists the codec family crates. A codec whose feature is off is not
-//!   built in, and [`create`] answers [`EncoderError::NotAvailable`].
+//! - [`descriptor`]: the [`Codec`] descriptor of a [`CodecKind`] (its
+//!   negotiation and its encoder), the one place that lists the codec
+//!   family crates. A codec whose feature is off is not built in: it has no
+//!   descriptor, and [`create`] answers [`EncoderError::NotAvailable`].
+//! - [`create`]: builds the encoder for a [`CodecKind`].
 //! - [`Encoder`] and its types: crate codec-api, re-exported.
 //! - [`sbc`]: the SBC encoder, ported from Bluedroid to Rust (bit-exact),
 //!   always built in; [`g722`] for ASHA, always built in too.
@@ -17,9 +19,10 @@
 //!
 //! Each codec family is its own crate (codec-sbc, codec-aac, ...) and is
 //! re-exported here at its old path (`codec::aac`, ...). No encoder code may
-//! be added here: a codec goes into its own crate with its encoder and its
-//! packet rules ([`PacketRules`], which its encoder hands out with
-//! [`Encoder::packet_rules`]), gets a feature here and an arm in [`create`].
+//! be added here, and no rule of one codec: a codec goes into its own crate
+//! with its encoder, its packet rules ([`PacketRules`], which its encoder
+//! hands out with [`Encoder::packet_rules`]) and its descriptor, gets a row
+//! in a2dp-caps's codec table, a feature here and a line in [`descriptor`].
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
@@ -46,17 +49,51 @@ pub use codec_ssc as ssc;
 
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
 pub use codec_api::{
-    Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PacketLayout, PacketRules, PacketState,
-    PayloadLimits, Pcm, PcmFormat, PeerParams, abr, packet,
+    BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate, PacketLayout,
+    PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal, Retry, StreamAsk, abr,
+    packet,
 };
+
+/// The descriptor of `kind`: how it negotiates and builds its encoder. None
+/// when it is not built in (its feature is off). For the setup of a stream,
+/// not per packet.
+pub fn descriptor(kind: CodecKind) -> Option<&'static dyn Codec> {
+    match kind {
+        CodecKind::Sbc => Some(&sbc::SBC),
+        CodecKind::SbcXq => Some(&sbc::SBC_XQ),
+        CodecKind::FastStream => Some(&sbc::FASTSTREAM),
+        #[cfg(feature = "aac")]
+        CodecKind::Aac => Some(&aac::AAC),
+        #[cfg(feature = "aptx")]
+        CodecKind::Aptx => Some(&aptx::APTX),
+        #[cfg(feature = "aptx")]
+        CodecKind::AptxHd => Some(&aptx::APTX_HD),
+        #[cfg(feature = "aptx")]
+        CodecKind::AptxLl => Some(&aptx::APTX_LL),
+        #[cfg(feature = "ldac")]
+        CodecKind::Ldac => Some(&ldac::LDAC),
+        #[cfg(feature = "lhdcv5")]
+        CodecKind::LhdcV5 => Some(&lhdcv5::LHDCV5),
+        #[cfg(feature = "opus")]
+        CodecKind::Opus => Some(&opus::OPUS),
+        #[cfg(feature = "opus")]
+        CodecKind::Opus05 => Some(&opus::OPUS05),
+        #[cfg(feature = "aptx-adaptive")]
+        CodecKind::AptxAdaptive => Some(&aptx_adaptive::APTX_ADAPTIVE),
+        #[cfg(feature = "ssc")]
+        CodecKind::Ssc => Some(&ssc::SSC),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}
 
 /// Creates the encoder for `kind`
 pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
-    if !kind.available() {
+    let Some(codec) = descriptor(kind) else {
         return Err(EncoderError::NotAvailable(kind));
-    }
+    };
     tracing::debug!("codec: creating {kind} encoder: {config:?}");
-    let encoder = create_inner(kind, config);
+    let encoder = codec.create(config);
     match &encoder {
         Ok(e) => tracing::debug!(
             "codec: {kind} encoder ready: {:?} input, {} frames per encode, {} per codec frame, up to {} bytes per \
@@ -75,26 +112,23 @@ pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder
     encoder
 }
 
-fn create_inner(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
-    match kind {
-        CodecKind::Sbc => Ok(Box::new(sbc::SbcEncoder::new(config)?)),
-        CodecKind::SbcXq => Ok(Box::new(sbc::SbcEncoder::new_xq(config)?)),
-        CodecKind::FastStream => Ok(Box::new(sbc::FastStreamEncoder::new(config)?)),
-        #[cfg(feature = "aac")]
-        CodecKind::Aac => Ok(Box::new(aac::AacEncoder::new(config)?)),
-        #[cfg(feature = "aptx")]
-        CodecKind::Aptx | CodecKind::AptxHd | CodecKind::AptxLl => Ok(Box::new(aptx::AptxEncoder::new(kind, config)?)),
-        #[cfg(feature = "ldac")]
-        CodecKind::Ldac => Ok(Box::new(ldac::LdacEncoder::new(config)?)),
-        #[cfg(feature = "lhdcv5")]
-        CodecKind::LhdcV5 => Ok(Box::new(lhdcv5::LhdcV5Encoder::new(config)?)),
-        #[cfg(feature = "opus")]
-        CodecKind::Opus | CodecKind::Opus05 => Ok(Box::new(opus::OpusEncoder::new(kind, config)?)),
-        #[cfg(feature = "aptx-adaptive")]
-        CodecKind::AptxAdaptive => Ok(Box::new(aptx_adaptive::AptxAdaptiveEncoder::new(config)?)),
-        #[cfg(feature = "ssc")]
-        CodecKind::Ssc => Ok(Box::new(ssc::SscEncoder::new(config)?)),
-        #[allow(unreachable_patterns)]
-        _ => Err(EncoderError::NotAvailable(kind)),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every codec built in has its descriptor, of its own kind, and none
+    /// other has one
+    #[test]
+    fn a_descriptor_for_each_codec_built_in() {
+        for kind in CodecKind::ALL {
+            let d = descriptor(kind);
+            assert_eq!(d.is_some(), kind.available(), "{kind}");
+            if let Some(d) = d {
+                assert_eq!(d.kind(), kind);
+                assert_eq!(d.max_sample_rate(), kind.max_sample_rate(), "{kind}");
+                assert_eq!(d.developer_only(), kind.developer_only(), "{kind}");
+                assert_eq!(d.shares_endpoint_of(), caps::endpoint_kind(kind), "{kind}");
+            }
+        }
     }
 }

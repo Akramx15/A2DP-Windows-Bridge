@@ -398,10 +398,7 @@ pub enum AacObjectType {
 /// The local SEP a codec streams from: SBC XQ shares SBC's (it offers all
 /// channel modes and a bitpool up to 53)
 pub fn endpoint_kind(kind: CodecKind) -> CodecKind {
-    match kind {
-        CodecKind::SbcXq => CodecKind::Sbc,
-        k => k,
-    }
+    kind.shares_endpoint_of()
 }
 
 // FastStream (PipeWire a2dp-codec-caps.h, a2dp_faststream_t): 8 bytes, byte

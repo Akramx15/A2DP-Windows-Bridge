@@ -35,6 +35,8 @@
 
 use ssc_sys::{FRAME_SAMPLES, SscEnc};
 
+mod descriptor;
+pub use descriptor::{SSC, SscCodec};
 mod packet;
 pub use packet::SscPacketRules;
 
