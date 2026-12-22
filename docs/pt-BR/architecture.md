@@ -142,6 +142,7 @@ O áudio passa pelas camadas nesta ordem: audio → codecs → processing → pr
 
 - Os crates de transport não dependem da pilha (`btstack-sys`, `bt-host`).
 - Os crates de processing também não dependem da pilha.
+- O `vendor-control` também não depende da pilha. Ele usa a pilha Bluetooth só pelo `bt-api`, que o `bt-host` implementa.
 - A pilha não depende dos codificadores. O `bt-host` negocia os codecs com o `a2dp-caps` e recebe os pacotes codificados do `media-queue`.
 
 Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`.
@@ -168,6 +169,7 @@ Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `me
 | `crates/profiles` | `vendor-control` | Os protocolos de controle próprios dos fabricantes de fones (cancelamento de ruído, equalizador, multiponto, bateria, configurações de codec) por RFCOMM, L2CAP clássico e GATT |
 | `crates/stack` | `btstack-sys` | Compila a BTstack com `cc` (MSVC), declarações FFI escritas à mão e wrappers seguros, `btstack_config.h`. A BTstack só pode ser chamada na thread do seu loop de execução, o que o token `!Send` `Stack` garante |
 | `crates/stack` | `bt-host` | Executa a BTstack em uma thread própria, controlada por comandos e eventos tipados: GAP, A2DP Source, AVRCP, SDP, canais RFCOMM para a passagem direta (`rfcomm.*`), chaves de conexão, os serviços SDP de um dispositivo, AFH, a execução dos carregadores de chip, da sondagem do chip e dos scripts do chip do `bt-chips`, captura HCI (`.pklg`), LE Audio (`le/`) |
+| `crates/stack` | `bt-api` | A interface independente da pilha para o código acima dela: as chamadas por papel (RFCOMM, L2CAP, o cliente GATT com a varredura LE, SDP) como traits e seus tipos de dados; o `bt-host` implementa os traits para `BtHost` |
 | `crates/transport` | `bt-hci` | O contrato entre a pilha e os transportes HCI dela: pacotes, solicitações de controle USB, o caminho de volta para a pilha |
 | `crates/transport` | `hci-transport` | HCI via USB ("H2") com `nusb`, e H4 via TCP para um controlador virtual (`tools/emu`) |
 | `crates/transport` | `bt-chips` | A inicialização do controlador antes do HCI: os carregadores de chip (`bringup`), a busca do firmware, a sondagem do chip e os scripts do chip, a detecção de chips |

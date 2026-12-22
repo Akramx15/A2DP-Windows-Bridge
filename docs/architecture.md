@@ -141,6 +141,7 @@ Audio passes through the layers in this order: audio → codecs → processing �
 
 - The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
 - The processing crates do not depend on the stack either.
+- `vendor-control` does not depend on the stack either. It reaches the Bluetooth stack only through `bt-api`, which `bt-host` implements.
 - The stack does not depend on the encoders. `bt-host` negotiates codecs with `a2dp-caps` and takes encoded packets from `media-queue`.
 
 Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`.
@@ -167,6 +168,7 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
 | `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
 | `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), link keys, a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, HCI capture (`.pklg`), LE Audio (`le/`) |
+| `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: role traits for RFCOMM, L2CAP, the GATT client with LE scanning, and SDP, plus their data types. `bt-host` implements the traits for `BtHost` |
 | `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack |
 | `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
