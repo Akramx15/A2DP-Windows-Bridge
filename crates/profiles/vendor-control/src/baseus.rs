@@ -48,7 +48,7 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, NoiseMode};
 
 use super::channel::Place;
@@ -63,7 +63,7 @@ pub const CONTROL: Control = Control { places, protocol };
 
 /// The serial ports a probe may open ([`super::probe::serial_places`]),
 /// channel 1 first: Baseus' control channel on every model seen
-fn places(host: &BtHost, addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     channel_one_first(super::probe::places(host, addr, "Baseus"))
 }
 

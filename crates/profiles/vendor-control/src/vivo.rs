@@ -23,7 +23,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeAddr, LeKeys, LeScanResult};
+use bt_api::{LeAddr, LeKeys, LeScanResult, VendorHost};
 use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -161,7 +161,7 @@ struct Link<'a> {
 
 impl<'a> Link<'a> {
     /// The channel, once the earbuds answered the handshake
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "vivo", &PLACES)?;
         let mut link = Link { channel, packets: Packets::default(), received: VecDeque::new() };
         if !link.channel.send(packet(4, GAIA, HANDSHAKE, &[])) {
@@ -268,7 +268,7 @@ pub struct Looked {
 /// whether their GATT services list LE Audio. None: the earbuds do not
 /// speak the protocol or report no game mode (nothing written).
 pub fn look_for_le_audio(
-    host: &BtHost,
+    host: &dyn VendorHost,
     addr: [u8; 6],
     keys: Option<&LeKeys>,
     services: &dyn Fn(&LeKeys, Option<LeAddr>) -> bool,
@@ -314,7 +314,7 @@ pub fn look_for_le_audio(
 /// (issue #947: their LE Audio side failed until BlueCaster was installed
 /// again). Whether they ended the link for it. None: no channel to them, or
 /// no game mode reported.
-pub fn keep_game_on(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
+pub fn keep_game_on(host: &dyn VendorHost, addr: [u8; 6]) -> Option<bool> {
     let mut link = Link::open(host, addr)?;
     match link.read_game() {
         Read::Value(1) => {
@@ -336,7 +336,7 @@ pub fn keep_game_on(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
 
 /// Sets game mode off in the connected earbuds: whether they ended the link
 /// for it. None: no channel to them.
-pub fn set_game_off(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
+pub fn set_game_off(host: &dyn VendorHost, addr: [u8; 6]) -> Option<bool> {
     let mut link = Link::open(host, addr)?;
     link.write_game(0);
     Some(link.channel.closed())
@@ -345,7 +345,7 @@ pub fn set_game_off(host: &BtHost, addr: [u8; 6]) -> Option<bool> {
 /// Whether the earbuds advertise LE Audio, else whether their GATT services
 /// list it (with LE keys only: never a pairing)
 fn look_over_le(
-    host: &BtHost,
+    host: &dyn VendorHost,
     addr: [u8; 6],
     keys: Option<&LeKeys>,
     services: &dyn Fn(&LeKeys, Option<LeAddr>) -> bool,
@@ -915,7 +915,7 @@ impl Protocol for Buds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_host::LeAddr;
+    use bt_api::LeAddr;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()

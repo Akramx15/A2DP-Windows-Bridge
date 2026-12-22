@@ -61,7 +61,7 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 
 use super::Place;
@@ -77,7 +77,7 @@ const SERIAL_PORT: &str = "00001101-0000-1000-8000-00805f9b34fb";
 /// What the stream's noise control uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Service(SERIAL_PORT)]
 }
 

@@ -62,7 +62,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -271,7 +271,7 @@ struct Link<'a> {
 impl<'a> Link<'a> {
     /// The channel, once the earbuds answered the model read with a
     /// Technics model id; None before anything else is sent otherwise
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "Technics", &PLACES)?;
         let mut link = Link { channel, frames: Frames::default() };
         match link.read(MODEL_READ) {
@@ -391,7 +391,7 @@ impl<'a> Link<'a> {
 }
 
 /// Asks for the connection mode that brings LDAC ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -424,7 +424,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the mode read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(before) = u8::try_from(before).ok().filter(|&b| mode_name(b).is_some()) else { return false };
     let Some(mut link) = Link::open(host, addr) else { return false };
     let Some(value) = link.read_mode() else { return false };

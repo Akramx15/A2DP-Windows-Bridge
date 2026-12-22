@@ -85,7 +85,7 @@
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudsStatus, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -406,7 +406,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "UGREEN", &PLACES)?;
         Some(Link { channel, frames: Frames::default() })
     }
@@ -519,7 +519,7 @@ impl<'a> Link<'a> {
 }
 
 /// Turns Hi-Res on for LDAC ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -555,7 +555,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 
 /// Turns Hi-Res off again, and dual device connection and game mode on again
 /// where they were on before and are off now ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     if !valid_before(before) {
         return false;
     }

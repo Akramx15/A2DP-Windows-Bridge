@@ -117,7 +117,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{EqBand, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -286,7 +286,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "EarFun", &PLACES)?;
         Some(Link { channel, packets: Packets::default() })
     }
@@ -376,7 +376,7 @@ impl<'a> Link<'a> {
 }
 
 /// Asks for the codec setting that brings `codec` ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     let Some(wanted) = value_for(codec) else { return Asked::Nothing };
     let Some(mut link) = Link::open(host, addr) else { return Asked::Nothing };
     let Some(value) = link.read_codec() else { return Asked::Nothing };
@@ -389,7 +389,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the value read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(before) = u8::try_from(before).ok().filter(|&b| value_name(b).is_some()) else { return false };
     let Some(mut link) = Link::open(host, addr) else { return false };
     let Some(value) = link.read_codec() else { return false };
@@ -404,8 +404,8 @@ pub const CONTROL: Control = Control { places, protocol };
 
 /// The serial port; named by its UUID where the address is in EarFun's own
 /// block, which lets [`protocol`] try EarFun's own frame
-fn places(_: &BtHost, addr: [u8; 6]) -> Vec<Place> {
-    match bt_host::parse_uuid(SERIAL_PORT) {
+fn places(_: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
+    match bt_api::parse_uuid(SERIAL_PORT) {
         Some(uuid) if earfun_address(addr) => vec![Place::Uuid(uuid)],
         _ => PLACES.to_vec(),
     }
@@ -2260,7 +2260,7 @@ mod tests {
         assert!(!earfun_address([0x70, 0x5A, 0x6F, 0x51, 0x02, 0x03]));
         assert!(!earfun_address([0x70, 0x5A, 0x6E, 0x61, 0x02, 0x03]));
         // The protocol learns it from the place: the serial port by its UUID
-        let uuid = bt_host::parse_uuid(SERIAL_PORT).unwrap();
+        let uuid = bt_api::parse_uuid(SERIAL_PORT).unwrap();
         let mut out = Out::default();
         let mut own = protocol(&[Place::Uuid(uuid)]);
         let mut other = protocol(&PLACES);

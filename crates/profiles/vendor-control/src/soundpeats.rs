@@ -93,7 +93,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -552,7 +552,7 @@ impl<'a> Link<'a> {
     /// Opens the channel, gives the earbuds a moment, and reads the firmware
     /// string: None unless it is of SoundPEATS' shape. A place where nothing
     /// answers so is closed, and the places after it are tried, each once.
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let mut first = 0;
         loop {
             let (at, channel) = Channel::open_from(host, addr, "SoundPEATS", &PLACES[first..])?;
@@ -717,7 +717,7 @@ impl<'a> Link<'a> {
 }
 
 /// Turns LDAC on ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -742,7 +742,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 
 /// Turns LDAC off again ([`CodecSwitch::set_back`]); nothing is written
 /// unless LDAC reads on
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     if !valid_before(before) {
         return false;
     }
@@ -756,7 +756,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 /// Noise control and batteries while a stream runs ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 

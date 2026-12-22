@@ -27,7 +27,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bt_host::{BtHost, LeAddr, LeDeviceId, LeGattService, RfcommCloseReason, RfcommError, RfcommEvent, RfcommSink};
+use bt_api::{LeAddr, LeDeviceId, LeGattService, RfcommCloseReason, RfcommError, RfcommEvent, RfcommSink, VendorHost};
 
 /// Log target: this module's path in the core, where it was before (the
 /// core's verbose logging covers bluecaster_core targets)
@@ -124,7 +124,7 @@ fn uuid_text(u: &[u8; 16]) -> String {
 #[derive(Clone, Copy)]
 pub struct Advertised {
     pub place: GattPlace,
-    pub find: fn(&BtHost, [u8; 6]) -> Option<LeAddr>,
+    pub find: fn(&dyn VendorHost, [u8; 6]) -> Option<LeAddr>,
 }
 
 impl std::fmt::Debug for Advertised {
@@ -298,7 +298,7 @@ fn find(services: &[LeGattService], place: &GattPlace) -> Option<Found> {
 /// Why the LE link is not opened now, if another LE user has the radio or
 /// the device: LE Audio linked to it, an LE Audio device connected, a
 /// broadcast running
-fn busy(host: &BtHost, addr: [u8; 6]) -> Option<&'static str> {
+fn busy(host: &dyn VendorHost, addr: [u8; 6]) -> Option<&'static str> {
     let devices = host.le_devices();
     if devices.iter().any(|d| d.connected && d.addr.addr == addr) {
         Some("LE Audio holds an LE link to the earbuds")
@@ -309,7 +309,7 @@ fn busy(host: &BtHost, addr: [u8; 6]) -> Option<&'static str> {
 
 /// Why no LE link to earbuds is opened now, nor an LE scan run for one: an
 /// LE Audio device connected, a broadcast running
-pub(super) fn busy_elsewhere(host: &BtHost) -> Option<&'static str> {
+pub(super) fn busy_elsewhere(host: &dyn VendorHost) -> Option<&'static str> {
     if host.le_devices().iter().any(|d| d.connected && d.has_ascs) {
         Some("an LE Audio device is connected")
     } else if host.le_broadcast_streaming() {
@@ -326,7 +326,7 @@ pub(super) fn busy_elsewhere(host: &BtHost) -> Option<&'static str> {
 /// another LE user, `NoAnswer`: the subscription failed). Runs on the
 /// session's thread: blocks while the link is set up.
 pub(super) fn open(
-    host: &Arc<BtHost>,
+    host: &Arc<dyn VendorHost>,
     addr: [u8; 6],
     place: &GattPlace,
     sink: RfcommSink,
@@ -336,7 +336,7 @@ pub(super) fn open(
         return Some(Err(RfcommError::ServiceNotFound));
     }
     let le_addr = place.at.unwrap_or(LeAddr { addr, addr_type: LeAddr::PUBLIC });
-    let why = busy(host, addr).or_else(|| if le_addr.addr == addr { None } else { busy(host, le_addr.addr) });
+    let why = busy(&**host, addr).or_else(|| if le_addr.addr == addr { None } else { busy(&**host, le_addr.addr) });
     if let Some(why) = why {
         tracing::info!(target: LOG_TARGET, "earbuds control: no LE link to the earbuds now ({why})");
         return Some(Err(RfcommError::Busy));
@@ -400,7 +400,7 @@ pub(super) fn open(
                     misses = 0;
                     // Nobody takes the data any more: the link goes
                     if !sink(id, RfcommEvent::Data(data)) {
-                        disconnect(&host, id);
+                        disconnect(&*host, id);
                         break;
                     }
                     false
@@ -439,7 +439,7 @@ pub(super) fn open(
 /// Sends a frame to the command characteristic: false when the link is
 /// gone. A frame the link cannot take (longer than its MTU allows) is
 /// dropped, and the link stays.
-pub(super) fn send(host: &BtHost, id: u32, frame: Vec<u8>) -> bool {
+pub(super) fn send(host: &dyn VendorHost, id: u32, frame: Vec<u8>) -> bool {
     let Some((device, command, request)) =
         links().iter().find(|l| l.id == id).map(|l| (l.device, l.command, l.request))
     else {
@@ -459,7 +459,7 @@ pub(super) fn send(host: &BtHost, id: u32, frame: Vec<u8>) -> bool {
     loop {
         match host.le_write_command(device, command, frame.clone()) {
             Ok(()) => return true,
-            Err(bt_host::LE_NO_ANSWER) => return false,
+            Err(bt_api::LE_NO_ANSWER) => return false,
             // The ATT bearer cannot send now: a moment later
             Err(GATT_CLIENT_BUSY) if tries < BUSY_TRIES => {
                 tries += 1;
@@ -474,7 +474,7 @@ pub(super) fn send(host: &BtHost, id: u32, frame: Vec<u8>) -> bool {
 }
 
 /// Closes the link: ends its thread and the LE link
-pub(super) fn disconnect(host: &BtHost, id: u32) {
+pub(super) fn disconnect(host: &dyn VendorHost, id: u32) {
     let link = {
         let mut links = links();
         let at = links.iter().position(|l| l.id == id);
@@ -490,7 +490,7 @@ pub(super) fn disconnect(host: &BtHost, id: u32) {
 /// As [`open`], at the LE address the earbuds advertise the place from: not
 /// opened (`ServiceNotFound`) when their advertisement is not seen
 pub(super) fn open_advertised(
-    host: &Arc<BtHost>,
+    host: &Arc<dyn VendorHost>,
     addr: [u8; 6],
     place: &Advertised,
     sink: RfcommSink,
@@ -499,17 +499,17 @@ pub(super) fn open_advertised(
         tracing::info!(target: LOG_TARGET, "earbuds control: Bluetooth LE is not running, the earbuds' LE control is not reached");
         return Some(Err(RfcommError::ServiceNotFound));
     }
-    if let Some(why) = busy(host, addr) {
+    if let Some(why) = busy(&**host, addr) {
         tracing::info!(target: LOG_TARGET, "earbuds control: no LE link to the earbuds now ({why})");
         return Some(Err(RfcommError::Busy));
     }
-    let Some(at) = (place.find)(host, addr) else { return Some(Err(RfcommError::ServiceNotFound)) };
+    let Some(at) = (place.find)(&**host, addr) else { return Some(Err(RfcommError::ServiceNotFound)) };
     open(host, addr, &GattPlace { at: Some(at), ..place.place }, sink)
 }
 
 #[cfg(test)]
 mod tests {
-    use bt_host::LeGattChar;
+    use bt_api::LeGattChar;
 
     use super::*;
 

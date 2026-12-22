@@ -44,7 +44,7 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -60,7 +60,7 @@ pub const SERVICE: &str = "25e97ff7-24ce-4c4c-8951-f764a708f7b5";
 /// What the generic noise control uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol: |_| Box::new(Pixel::new()) };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Service(SERVICE)]
 }
 

@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, L2capCloseReason, L2capError, L2capEvent};
+use bt_api::{L2capCloseReason, L2capError, L2capEvent, VendorHost};
 use ipc::{BudBattery, BudsStatus, EarState, NoiseMode};
 
 use super::control::{BudsReport, Earbuds, next_noise_mode, toggled_noise_mode};
@@ -476,7 +476,12 @@ impl Session {
     /// it learns goes to `report`.
     /// `product`: the product id of its Device ID record (vendor Apple), if
     /// any; it tells Beats models apart.
-    pub fn start(host: Arc<BtHost>, device: [u8; 6], product: Option<u16>, report: BudsReport) -> Option<Session> {
+    pub fn start(
+        host: Arc<dyn VendorHost>,
+        device: [u8; 6],
+        product: Option<u16>,
+        report: BudsReport,
+    ) -> Option<Session> {
         let (tx, rx) = mpsc::channel();
         let status = Arc::new(std::sync::Mutex::new(None));
         let buds = Buds::for_product(product);
@@ -490,7 +495,7 @@ impl Session {
         let thread_tx = tx.clone();
         let thread_status = status.clone();
         let spawned = std::thread::Builder::new().name("airpods".into()).spawn(move || {
-            run(&host, device, buds, &*report, &rx, &thread_tx, &thread_status);
+            run(&*host, device, buds, &*report, &rx, &thread_tx, &thread_status);
         });
         match spawned {
             Ok(_) => Some(Session { tx, status }),
@@ -541,7 +546,7 @@ impl Drop for Session {
 }
 
 fn run(
-    host: &BtHost,
+    host: &dyn VendorHost,
     device: [u8; 6],
     mut buds: Buds,
     report: &(dyn Fn(Option<BudsStatus>) + Send),
@@ -549,7 +554,7 @@ fn run(
     tx: &Sender<Msg>,
     shared: &std::sync::Mutex<Option<BudsStatus>>,
 ) {
-    let sink = |tx: &Sender<Msg>| -> bt_host::L2capSink {
+    let sink = |tx: &Sender<Msg>| -> bt_api::L2capSink {
         let tx = tx.clone();
         Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
     };
@@ -676,7 +681,7 @@ fn run(
 }
 
 /// Sends the connect; returns until when its answer is waited for
-fn start(host: &BtHost, id: u32) -> Option<Instant> {
+fn start(host: &dyn VendorHost, id: u32) -> Option<Instant> {
     if host.l2cap_send(id, CONNECT.to_vec()).wait().is_err() {
         tracing::info!(target: LOG_TARGET, "AirPods: connect not sent");
         return None;
@@ -686,7 +691,7 @@ fn start(host: &BtHost, id: u32) -> Option<Instant> {
 
 /// What the host can do (`features`: not to Beats models, which have no
 /// mode it unlocks), then the notifications
-fn register(host: &BtHost, id: u32, features: bool) {
+fn register(host: &dyn VendorHost, id: u32, features: bool) {
     let features = features.then(|| host.l2cap_send(id, command(OP_HOST_FEATURES, &HOST_FEATURES)).wait().is_ok());
     let notify = host.l2cap_send(id, command(OP_NOTIFY, &NOTIFY_ALL)).wait();
     tracing::info!(target: LOG_TARGET,

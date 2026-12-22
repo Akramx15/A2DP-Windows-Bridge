@@ -2393,7 +2393,7 @@ impl Inner {
         // The maker the session tried last; none while that maker was only
         // probed and not found. May ask the device's SDP records: not under
         // the lock.
-        let watcher = crate::vendor::control::Watcher::of(&makers, |control| (control.places)(&host, device));
+        let watcher = crate::vendor::control::Watcher::of(&makers, |control| (control.places)(&*host, device));
         let mut c = self.lock_earbuds_control();
         if c.target.as_ref().is_some_and(|t| t.2 == device) && c.watcher.is_none() {
             match watcher.name() {
@@ -3166,7 +3166,7 @@ impl Service {
         };
         let inner = self.inner.clone();
         std::thread::spawn(move || {
-            if let Some(now) = crate::vendor::huawei::low_latency(&host, device, Some(on)) {
+            if let Some(now) = crate::vendor::huawei::low_latency(&*host, device, Some(on)) {
                 // Not for earbuds that went away meanwhile
                 let same =
                     inner.huawei.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|(_, d)| *d == device);

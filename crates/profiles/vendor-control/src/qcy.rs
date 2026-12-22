@@ -91,7 +91,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::{BtHost, LeAddr, LeDeviceId, LeGattService, LeScanResult};
+use bt_api::{LeAddr, LeDeviceId, LeGattService, LeScanResult, VendorHost};
 use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -636,7 +636,7 @@ fn restore(c: &mut dyn Control, off: u8) -> bool {
 
 /// An LE link of ours; closed when dropped
 struct LeDevice<'a> {
-    host: &'a BtHost,
+    host: &'a dyn VendorHost,
     id: LeDeviceId,
 }
 
@@ -659,7 +659,7 @@ struct LeLink<'a> {
 impl<'a> LeLink<'a> {
     /// Finds the earbuds with this classic address over LE, connects and
     /// subscribes to the answers
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<LeLink<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<LeLink<'a>> {
         if !host.le_ready() && !host.asha_ready() {
             tracing::info!(target: LOG_TARGET,
                 "QCY: Bluetooth LE is not running (LE Audio or hearing aids off), the setting is not reached"
@@ -734,7 +734,7 @@ impl Control for LeLink<'_> {
 /// id. `quiet`: while a stream runs, with a scan that leaves the radio to
 /// it most of the time, and shorter ([`CONTROL_SCAN`]). None: not seen, or a
 /// model on another chip's service.
-fn find(host: &BtHost, addr: [u8; 6], quiet: bool) -> Option<(LeAddr, u16)> {
+fn find(host: &dyn VendorHost, addr: [u8; 6], quiet: bool) -> Option<(LeAddr, u16)> {
     let started = if quiet { host.le_scan_start_quietly() } else { host.le_scan_start() };
     if !started {
         return None;
@@ -795,19 +795,19 @@ thread_local! {
 }
 
 /// [`Advertised::find`] for the noise control session
-fn find_control(host: &BtHost, addr: [u8; 6]) -> Option<LeAddr> {
+fn find_control(host: &dyn VendorHost, addr: [u8; 6]) -> Option<LeAddr> {
     let (at, model) = find(host, addr, true)?;
     FOUND_MODEL.with(|m| m.set(Some(model)));
     Some(at)
 }
 
 /// QCY's place while LE runs; none without LE (asked again later)
-fn places(host: &BtHost, _addr: [u8; 6]) -> Vec<Place> {
+fn places(host: &dyn VendorHost, _addr: [u8; 6]) -> Vec<Place> {
     if host.le_ready() || host.asha_ready() { vec![Place::GattAdvertised(PLACE)] } else { Vec::new() }
 }
 
 /// Asks for the LDAC setting on ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -817,7 +817,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the LDAC setting back off ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(before) = u8::try_from(before).ok().filter(|&b| matches!(b, OFF | OFF_ZERO)) else { return false };
     let Some(mut link) = LeLink::open(host, addr) else { return false };
     restore(&mut link, before)
@@ -1807,7 +1807,7 @@ mod tests {
 
     #[test]
     fn characteristics_of_the_service() {
-        let chr = |uuid16, value_handle: u16, properties| bt_host::LeGattChar {
+        let chr = |uuid16, value_handle: u16, properties| bt_api::LeGattChar {
             uuid16,
             uuid128: [0; 16],
             start_handle: value_handle - 1,

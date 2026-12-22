@@ -60,7 +60,7 @@ use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 
 use super::channel::{Channel, Place, Received};
@@ -444,7 +444,7 @@ struct Link<'a> {
 }
 
 impl<'a> Link<'a> {
-    fn open(host: &'a BtHost, addr: [u8; 6]) -> Option<Link<'a>> {
+    fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<Link<'a>> {
         let channel = Channel::open(host, addr, "Sony", &PLACES)?;
         std::thread::sleep(AFTER_OPEN);
         Some(Link {
@@ -660,7 +660,7 @@ fn write_mode(link: &mut Link, h: &Headphones, setting: ModeSetting, mode: Mode)
 }
 
 /// Opens the channel and learns the setting, the mode read
-fn connect<'a>(host: &'a BtHost, addr: [u8; 6]) -> Option<(Link<'a>, Headphones, ModeSetting, Mode)> {
+fn connect<'a>(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<(Link<'a>, Headphones, ModeSetting, Mode)> {
     let mut link = Link::open(host, addr)?;
     let h = handshake(&mut link)?;
     let Some(setting) = h.setting else {
@@ -679,7 +679,7 @@ fn connect<'a>(host: &'a BtHost, addr: [u8; 6]) -> Option<(Link<'a>, Headphones,
 }
 
 /// Asks for the connection mode with LDAC ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -705,7 +705,7 @@ fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
 }
 
 /// Sets the mode read before back ([`CodecSwitch::set_back`])
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Ok(before) = u8::try_from(before) else { return false };
     let Some((mut link, h, setting, mode)) = connect(host, addr) else { return false };
     if mode.value == before {
@@ -719,7 +719,7 @@ fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
 /// What the stream's control session uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol: noise };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     PLACES.to_vec()
 }
 

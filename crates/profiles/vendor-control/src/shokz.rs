@@ -44,7 +44,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::VendorHost;
 use ipc::{BudBattery, EqStatus, NoiseMode};
 
 use super::channel::Place;
@@ -60,7 +60,7 @@ pub const SERVICE: &str = "0000fef0-0000-1000-8000-00805f9b34fb";
 /// What the stream's control session uses ([`super::Vendor::control`])
 pub const CONTROL: Control = Control { places, protocol };
 
-fn places(_: &BtHost, _: [u8; 6]) -> Vec<Place> {
+fn places(_: &dyn VendorHost, _: [u8; 6]) -> Vec<Place> {
     vec![Place::Service(SERVICE)]
 }
 

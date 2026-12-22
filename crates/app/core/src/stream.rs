@@ -2757,12 +2757,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::with("status.asking_codec", &[&CodecKind::Ldac.name()]));
-        if let Some(before) = vendor::huawei::ask_for_ldac(&host, req.device) {
+        if let Some(before) = vendor::huawei::ask_for_ldac(&*host, req.device) {
             let mut result = connect_again();
             if before == 0
                 && result.as_ref().is_ok_and(|caps| !caps.has(CodecKind::Ldac))
                 && !stopped()
-                && vendor::huawei::set_connection_first(&host, req.device)
+                && vendor::huawei::set_connection_first(&*host, req.device)
             {
                 result = connect_again();
             }
@@ -2782,7 +2782,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::HUAWEI)
     {
         other_vendor = true;
-        if let Some(on) = vendor::huawei::low_latency(&host, req.device, req.earbuds_low_latency.then_some(true)) {
+        if let Some(on) = vendor::huawei::low_latency(&*host, req.device, req.earbuds_low_latency.then_some(true)) {
             inner.huawei_low_latency(host.clone(), req.device, on);
             _huawei = Some(HuaweiMark(inner));
         }
@@ -2839,7 +2839,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         if known {
             inner.notify(StreamState::Connecting, Msg::new("status.oppo_hi_res"));
         }
-        let asked = vendor::oppo::ask_for_hi_res(&host, req.device, target);
+        let asked = vendor::oppo::ask_for_hi_res(&*host, req.device, target);
         if asked == Err(vendor::oppo::NotAsked::OtherProduct) {
             // Not the Enco X3: no product read on the next connections
             inner.set_hi_res_asked(&addr);
@@ -2866,7 +2866,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 // Nothing gained: earbuds that had it off get it back (a new
                 // connection only when they end the link for it)
                 tracing::info!("OPPO: Hi-Res changed nothing, setting it back off");
-                if vendor::oppo::set_hi_res_off(&host, req.device) == Some(vendor::oppo::Taken::LinkClosed) {
+                if vendor::oppo::set_hi_res_off(&*host, req.device) == Some(vendor::oppo::Taken::LinkClosed) {
                     remote = match connect_again() {
                         Ok(caps) => caps,
                         Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
@@ -2908,7 +2908,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             checked.set(Some(outcome));
             outcome == Outcome::LeAudio
         };
-        let looked = vendor::vivo::look_for_le_audio(&host, req.device, keys.as_ref(), &services);
+        let looked = vendor::vivo::look_for_le_audio(&*host, req.device, keys.as_ref(), &services);
         // Earbuds that did not answer, or were not seen over LE: a failed try
         let outcome = checked.get().unwrap_or(Outcome::Failed);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
@@ -2926,7 +2926,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
                 };
                 reconnect =
-                    std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&host, req.device).unwrap_or(false);
+                    std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&*host, req.device).unwrap_or(false);
             }
         }
     } else if let (Step::General, Some((Some(keys), bond))) = (step, check) {
@@ -2952,7 +2952,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::VIVO)
     {
         other_vendor = true;
-        if vendor::vivo::keep_game_on(&host, req.device) == Some(true) && !stopped() {
+        if vendor::vivo::keep_game_on(&*host, req.device) == Some(true) && !stopped() {
             tracing::info!("vivo: connecting again");
             remote = match connect_again() {
                 Ok(caps) => caps,
@@ -3008,14 +3008,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
             other_vendor = true;
             inner.notify(StreamState::Connecting, Msg::with("status.asking_codec", &[&wanted.name()]));
-            match (switch.ask)(&host, req.device, wanted) {
+            match (switch.ask)(&*host, req.device, wanted) {
                 vendor::Asked::Written(before) => {
                     tracing::info!("{}: connecting again for {}", v.name, wanted.name());
                     let mut result = reconnect_after_switch();
                     if result.as_ref().is_ok_and(|caps| !caps.has(wanted)) && !stopped() {
                         tracing::info!("{}: {} still not offered, setting the headphones back", v.name, wanted.name());
                         inner.set_switch_asked(&addr, wanted);
-                        if (switch.set_back)(&host, req.device, before) {
+                        if (switch.set_back)(&*host, req.device, before) {
                             result = reconnect_after_switch();
                         }
                     }

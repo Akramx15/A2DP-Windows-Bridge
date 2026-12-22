@@ -54,7 +54,7 @@
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_host::BtHost;
+use bt_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::{Asked, CodecSwitch};
@@ -451,13 +451,13 @@ impl<P: Port> Link<P> {
     }
 }
 
-fn open(host: &BtHost, addr: [u8; 6]) -> Option<Paced<'_>> {
+fn open(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Paced<'_>> {
     let channel = Channel::open(host, addr, "Cambridge Audio", &PLACES)?;
     Some(Paced { channel, last: None })
 }
 
 /// Adds LDAC to the earbuds' codec list ([`CodecSwitch::ask`])
-fn ask(host: &BtHost, addr: [u8; 6], codec: CodecKind) -> Asked {
+fn ask(host: &dyn VendorHost, addr: [u8; 6], codec: CodecKind) -> Asked {
     if codec != CodecKind::Ldac {
         return Asked::Nothing;
     }
@@ -493,7 +493,7 @@ fn ask_over<P: Port>(port: P) -> Asked {
 
 /// Removes the LDAC added before ([`CodecSwitch::set_back`]); `before` is
 /// the old list as [`mask`] gave it
-fn set_back(host: &BtHost, addr: [u8; 6], before: u32) -> bool {
+fn set_back(host: &dyn VendorHost, addr: [u8; 6], before: u32) -> bool {
     let Some(port) = open(host, addr) else { return false };
     set_back_over(port, before)
 }
