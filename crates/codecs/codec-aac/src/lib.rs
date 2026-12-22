@@ -19,7 +19,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{AAC, AacCodec};
+pub use descriptor::{AAC, AacCodec, AacPeer};
 
 #[cfg(feature = "encoder")]
 mod encoder;

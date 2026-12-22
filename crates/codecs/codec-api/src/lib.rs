@@ -157,9 +157,6 @@ pub struct PeerParams {
     /// SBC XQ: settings not held to the sink's list, its bitpool up to
     /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
     pub sbc_unlisted: bool,
-    /// AAC: the largest bit rate configured, or a further headphone's
-    /// budget (more headphones), in bps (0 = no limit)
-    pub aac_max_bitrate: u32,
     /// aptX Adaptive: the sink is R2 (its codec information has the
     /// capability extension), which changes the bitstream and the tables
     pub aptxad_r2: bool,

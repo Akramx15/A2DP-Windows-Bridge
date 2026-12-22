@@ -255,7 +255,7 @@ fn sink_bit_rate_limit() {
         [(128_000, Quality::High, 128), (200_000, Quality::Standard, 192), (0, Quality::High, 256)]
     {
         let cfg = EncoderConfig {
-            peer: PeerParams { aac_max_bitrate: limit, ..PeerParams::default() },
+            peer: PeerParams::with(codec_aac::AacPeer { max_bitrate: limit }),
             ..config(44100, 2, quality, 1000)
         };
         let enc = AacEncoder::new(&cfg).unwrap();

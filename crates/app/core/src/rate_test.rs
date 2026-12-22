@@ -868,7 +868,7 @@ mod tests {
     fn rates_stay_within_what_the_encoder_takes() {
         // AAC: the configuration's maximum caps it
         let mut c = config(48000, 895);
-        c.peer.aac_max_bitrate = 256_000;
+        c.peer.family_mut::<codec::peer::AacPeer>().max_bitrate = 256_000;
         let p = plan(CodecKind::Aac, &c).unwrap();
         assert_eq!(p.max, 256);
         assert_eq!(p.steps, vec![128, 192, 256]);

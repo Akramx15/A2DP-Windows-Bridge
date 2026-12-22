@@ -64,7 +64,8 @@ impl AacEncoder {
             u32::try_from(u64::from(config.mtu) * 8 * u64::from(config.sample_rate) / 1024).unwrap_or(u32::MAX);
         // The configuration's bit rate (the sink's largest), or a lower budget
         // (a further headphone, more headphones), caps it too
-        let max_bitrate = match config.peer.aac_max_bitrate {
+        let sink_max = config.peer.get::<crate::AacPeer>().max_bitrate;
+        let max_bitrate = match sink_max {
             0 => mtu_bitrate,
             b => b.min(mtu_bitrate),
         };
@@ -121,7 +122,7 @@ impl AacEncoder {
              parameters {:?}",
             config.quality,
             dev.aac_bitrate_kbps,
-            config.peer.aac_max_bitrate,
+            sink_max,
             params.iter().map(|&(_, name, value)| (name, value)).collect::<Vec<_>>()
         );
         for (param, name, value) in params {

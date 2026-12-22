@@ -1999,7 +1999,6 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         if peer.sbc_max_bitpool >= 2 {
             peer.sbc_max_bitpool = u8::MAX;
         }
-        peer.aac_max_bitrate = 0;
     }
     peer
 }
@@ -4489,7 +4488,7 @@ mod tests {
                 opus_frame_ms: peer.get::<codec::peer::OpusPeer>().frame_ms,
                 opus_channels: peer.get::<codec::peer::OpusPeer>().channels,
                 opus_max_bitrate: peer.get::<codec::peer::OpusPeer>().max_bitrate,
-                aac_max_bitrate: peer.aac_max_bitrate,
+                aac_max_bitrate: peer.get::<codec::peer::AacPeer>().max_bitrate,
                 aptxad_r2: peer.aptxad_r2,
                 aptxad_source_timed: peer.aptxad_source_timed,
                 lhdcv5_low_latency: peer.lhdcv5_low_latency,
