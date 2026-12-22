@@ -11,6 +11,7 @@
 //! - [`l2cap`]: classic L2CAP channels on a PSM
 //! - [`le`]: LE addresses, scan results, GATT services, LE keys
 //! - [`sdp`]: SDP records and the Device ID
+//! - [`sink`]: the A2DP sink tool, role [`SinkTool`]
 //! - [`voice`]: the headset microphone's voice link (HFP), role [`Voice`]
 //!
 //! bt-host (BTstack today) implements the traits for its `BtHost`, uses
@@ -32,6 +33,7 @@ pub mod l2cap;
 pub mod le;
 pub mod rfcomm;
 pub mod sdp;
+pub mod sink;
 pub mod voice;
 
 pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
@@ -46,4 +48,5 @@ pub use rfcomm::{
     RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink, parse_uuid, uuid_str,
 };
 pub use sdp::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord, ServicesError, device_id};
+pub use sink::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState, SinkTool};
 pub use voice::{HeadsetMic, HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};

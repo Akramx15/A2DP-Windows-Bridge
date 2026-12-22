@@ -944,7 +944,7 @@ mod tests {
         let mut r = bluecaster_core::sink::Reception {
             packets: 1000,
             bytes: 1000 * 500,
-            radio: bt_host::sink::SinkRadio {
+            radio: bt_api::SinkRadio {
                 rssi: Some(-3),
                 afh_in_use: Some(40),
                 afh_map: Some([0xFF; 10]),

@@ -1,10 +1,10 @@
 //! bt-api's role traits on [`BtHost`]: each call is the inherent method of
 //! the same name (the core keeps calling those directly).
 
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
-use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, Voice};
+use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice};
 
 use crate::{
     BtHost, HostError, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId, LeDeviceInfo,
@@ -153,5 +153,15 @@ impl Voice for BtHost {
 
     fn voice_stop(&self) -> Result<(), HostError> {
         BtHost::voice_stop(self)
+    }
+}
+
+impl SinkTool for BtHost {
+    fn sink_enable(&self, setup: SinkSetup) -> Option<Arc<SinkShared>> {
+        BtHost::sink_enable(self, setup)
+    }
+
+    fn sink_disable(&self) {
+        BtHost::sink_disable(self)
     }
 }

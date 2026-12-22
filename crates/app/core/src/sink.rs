@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use a2dp_sink::{Decoder, StreamFormat};
 use audio_capture::{Format, SampleFormat};
+use bt_api::{SinkPacket, SinkSetup, SinkShared};
 use bt_host::BtHost;
-use bt_host::sink::{SinkPacket, SinkSetup, SinkShared};
 use codec::CodecKind;
 use session_host::host::render::{RenderChannel, RenderTarget};
 
@@ -113,7 +113,7 @@ pub struct Reception {
     pub packets: u64,
     pub bytes: u64,
     /// The source's link
-    pub radio: bt_host::sink::SinkRadio,
+    pub radio: bt_api::SinkRadio,
     /// On the stack of the stream to headphones (not on an adapter of its own)
     pub same_adapter: bool,
     /// The state as last reported (about once a second)

@@ -32,7 +32,7 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::sink::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
+use bt_api::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
 use bt_host::{BtHost, HostConfig, TransportConfig};
 use serde::{Deserialize, Serialize};
 
