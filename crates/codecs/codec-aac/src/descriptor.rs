@@ -3,7 +3,7 @@
 
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::AAC_KBPS;
-use codec_api::{Asks, CodecKind, Negotiate, Quality, RemoteCaps, StreamAsk};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, Remote, StreamAsk};
 #[cfg(feature = "encoder")]
 use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
 
@@ -21,13 +21,13 @@ impl Negotiate for AacCodec {
     }
 
     /// 44.1 or 48 kHz as the sink lists them
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         remote.pick_aac_sample_rate(preferred)
     }
 
     /// Variable bit rate: asked for by name with ABR on, where the sink
     /// lists it
-    fn asks(&self, ask: &StreamAsk, remote: &RemoteCaps) -> Asks {
+    fn asks(&self, ask: &StreamAsk, remote: &dyn Remote) -> Asks {
         Asks { vbr: ask.wanted.vbr && ask.named && remote.aac_vbr(), ..Asks::default() }
     }
 }
@@ -41,7 +41,7 @@ impl Codec for AacCodec {
     /// The largest bit rate of the configuration
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         _ask: &StreamAsk,
         _channels: u32,
         _asks: Asks,

@@ -3,21 +3,23 @@
 //! - [`CodecKind`]: the A2DP codecs BlueCaster can stream, generated from
 //!   one identity table (key, name, codec type, vendor IDs, feature), and
 //!   the order Auto picks them in ([`AutoOrder`]); [`Quality`].
-//! - [`caps`]: codec information of the local stream endpoints, parsing of
-//!   the remote's capabilities, the configuration sent with
-//!   SET_CONFIGURATION, and the codec choice (Auto).
+//! - [`caps`]: codec facts and the types of the negotiation: codec IDs and
+//!   types, SBC's and AAC's capability layouts, the local endpoint, the
+//!   configuration sent with SET_CONFIGURATION, why a codec is not used.
+//!   What a device offers and the codec choice are in crate codec
+//!   (`codec::caps`).
 //! - [`negotiate`]: [`Negotiate`], the negotiation half of a codec's
 //!   descriptor, which each codec family implements.
 //! - [`sbc`]: the SBC setup the negotiation and the encoder share.
 //! - [`dev`]: the developer-mode overrides (one global for the program).
 //!
-//! The Bluetooth stack (bt-host) negotiates with this crate alone, and the
-//! encoders (crate codec) re-export it at their old paths. So no encoder,
-//! no C library and no stack may be added here: only codec facts and
-//! negotiation. Which encoders the program has comes in through the cargo
-//! features of the same names as codec's ([`CodecKind::available`]).
-//! An interim home: each codec family is to own its part later. A new
-//! codec gets a row in the table here and a line in codec's registry.
+//! The codec families and the encoders' registry (crate codec) build on
+//! this crate, and the Bluetooth stack (bt-host) reads the developer
+//! overrides from it. So no encoder, no C library and no stack may be added
+//! here: only codec facts and the negotiation's types. Which encoders the
+//! program has comes in through the cargo features of the same names as
+//! codec's ([`CodecKind::available`]). A new codec gets a row in the table
+//! here and a line in codec's registry.
 
 #![forbid(unsafe_code)]
 
@@ -26,7 +28,7 @@ pub mod dev;
 pub mod negotiate;
 pub mod sbc;
 
-pub use negotiate::{Listed, Negotiate, Refusal, Retry, StreamAsk};
+pub use negotiate::{Listed, Negotiate, Refusal, Remote, Retry, StreamAsk};
 
 use std::fmt;
 
@@ -116,7 +118,7 @@ macro_rules! codecs {
             /// only PipeWire implements and which is not verified with one.
             /// Otherwise the app neither shows it nor uses it: a device's is
             /// left out as if it did not offer it
-            /// ([`caps::RemoteCaps::without_developer_codecs`]).
+            /// (`codec::caps::RemoteCaps::without_developer_codecs`).
             pub fn developer_only(self) -> bool {
                 match self {
                     $(CodecKind::$variant => $developer,)*
@@ -349,7 +351,7 @@ impl CodecKind {
     /// AAC, SBC XQ and SBC. SBC XQ stays below AAC: it carries more bits,
     /// but AAC sounds better per bit and SBC XQ has trouble with some
     /// frequencies. A chosen codec the device does not offer falls back
-    /// to the first one here the device offers ([`caps::choose`]). FastStream is not here: it sounds
+    /// to the first one here the device offers (`codec::caps::choose`). FastStream is not here: it sounds
     /// worse than SBC, so it is used only when chosen. Neither is Opus 05:
     /// only PipeWire implements it (as a sink too), it is not verified with
     /// one, and a PipeWire sink offers Android's Opus as well from PipeWire
@@ -460,38 +462,6 @@ impl Quality {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The identity table's codec types and vendor IDs are those the
-    /// negotiation recognises: each vendor ID pair is taken (or ignored) as
-    /// its codec, and each local endpoint carries its codec's
-    #[test]
-    fn the_identity_table_matches_the_negotiation() {
-        for kind in CodecKind::ALL {
-            assert_eq!(CodecKind::from_key(kind.key()), Some(kind));
-            assert_eq!(kind.vendor_ids().is_empty(), kind.codec_type() != caps::CODEC_TYPE_VENDOR, "{kind}");
-            for &(vid, cid) in kind.vendor_ids() {
-                assert_eq!(CodecKind::from_vendor_ids(vid, cid), Some(kind), "{kind}");
-                let mut info = vid.to_le_bytes().to_vec();
-                info.extend_from_slice(&cid.to_le_bytes());
-                let got = match caps::RemoteCaps::default().add_vendor(1, &info) {
-                    caps::VendorCapability::Taken(k) | caps::VendorCapability::Ignored(k, _) => Some(k),
-                    caps::VendorCapability::AptxAdaptive => Some(CodecKind::AptxAdaptive),
-                    _ => None,
-                };
-                assert_eq!(got, Some(kind), "{kind} 0x{vid:08X}/0x{cid:04X}");
-            }
-        }
-        for ep in caps::local_endpoints().into_iter().chain(caps::sink_endpoints()) {
-            assert_eq!(ep.codec_type, ep.kind.codec_type(), "{}", ep.kind);
-            if ep.codec_type == caps::CODEC_TYPE_VENDOR {
-                let vid = u32::from_le_bytes([ep.caps[0], ep.caps[1], ep.caps[2], ep.caps[3]]);
-                let cid = u16::from_le_bytes([ep.caps[4], ep.caps[5]]);
-                assert_eq!(CodecKind::from_vendor_ids(vid, cid), Some(ep.kind));
-            }
-        }
-        assert_eq!(CodecKind::SbcXq.shares_endpoint_of(), CodecKind::Sbc);
-        assert!(CodecKind::ALL.iter().filter(|&&k| k != CodecKind::SbcXq).all(|&k| k.shares_endpoint_of() == k));
-    }
 
     #[test]
     fn qualities_each_codec_offers() {

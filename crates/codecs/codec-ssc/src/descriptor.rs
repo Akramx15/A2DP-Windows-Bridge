@@ -3,7 +3,7 @@
 
 #[cfg(feature = "encoder")]
 use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, StreamAsk};
-use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
+use codec_api::{CodecKind, Negotiate, Quality, Remote};
 
 #[cfg(feature = "encoder")]
 use crate::SscEncoder;
@@ -19,13 +19,13 @@ impl Negotiate for SscCodec {
     }
 
     /// The rate when the sink lists a mode at it, else 48, 44.1 or 96 kHz
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         remote.pick_ssc_sample_rate(preferred)
     }
 
     /// By the mode: 24-bit at 96 kHz, 16-bit at 44.1 kHz, at 48 kHz 24-bit
     /// (HiFi) where listed unless 16-bit is wanted and listed too
-    fn bits(&self, remote: &RemoteCaps, sample_rate: u32, want_16: bool) -> u8 {
+    fn bits(&self, remote: &dyn Remote, sample_rate: u32, want_16: bool) -> u8 {
         remote.ssc_bits(sample_rate, want_16)
     }
 
@@ -43,7 +43,7 @@ impl Codec for SscCodec {
     /// The unlimited-bit-rate flag, as the configuration has it
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         _ask: &StreamAsk,
         _channels: u32,
         _asks: Asks,

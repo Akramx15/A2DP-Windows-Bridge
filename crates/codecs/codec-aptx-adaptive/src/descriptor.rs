@@ -1,7 +1,7 @@
 //! aptX Adaptive's descriptor: its negotiation and its encoder, for crate
 //! codec's registry
 
-use codec_api::{Asks, CodecKind, Negotiate, Quality, Refusal, RemoteCaps, Retry, StreamAsk};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, Refusal, Remote, Retry, StreamAsk};
 #[cfg(feature = "encoder")]
 use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams};
 
@@ -20,12 +20,12 @@ impl Negotiate for AptxAdaptiveCodec {
 
     /// 48 kHz; 96 kHz when asked for in high quality and an R2 sink lists
     /// it
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, quality: Quality) -> u32 {
         remote.pick_aptxad_sample_rate(preferred, quality.for_codec(CodecKind::AptxAdaptive))
     }
 
     /// Always 24-bit
-    fn bits(&self, _remote: &RemoteCaps, _sample_rate: u32, _want_16: bool) -> u8 {
+    fn bits(&self, _remote: &dyn Remote, _sample_rate: u32, _want_16: bool) -> u8 {
         24
     }
 
@@ -40,7 +40,7 @@ impl Negotiate for AptxAdaptiveCodec {
 
     /// Source-timed, the card's setting (the Bose QC Ultra, Sennheiser's
     /// MOMENTUM True Wireless 5); everyone's since issue #671
-    fn asks(&self, ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+    fn asks(&self, ask: &StreamAsk, _remote: &dyn Remote) -> Asks {
         Asks { aptxad_source_timed: ask.wanted.aptxad_source_timed, ..Asks::default() }
     }
 
@@ -66,7 +66,7 @@ impl Codec for AptxAdaptiveCodec {
     /// (the link clock reading is the stream's)
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         _ask: &StreamAsk,
         _channels: u32,
         asks: Asks,

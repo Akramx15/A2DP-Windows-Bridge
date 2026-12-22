@@ -3,7 +3,7 @@
 
 use codec_api::{
     Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality,
-    RateSteps, Refusal, RemoteCaps, Retry, StreamAsk,
+    RateSteps, Refusal, Remote, Retry, StreamAsk,
 };
 
 use crate::{FastStreamEncoder, SbcEncoder, max_bitpool};
@@ -23,7 +23,7 @@ impl Negotiate for SbcFamily {
 
     /// SBC and SBC XQ: 44.1 kHz when preferred, else 48 kHz. FastStream:
     /// 44.1 or 48 kHz as the sink lists them.
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         match self.0 {
             CodecKind::FastStream => remote.pick_faststream_sample_rate(preferred),
             _ if preferred != 44100 => 48000,
@@ -61,7 +61,7 @@ impl Codec for SbcFamily {
     /// the bitpool the profile asks for
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         ask: &StreamAsk,
         _channels: u32,
         _asks: Asks,

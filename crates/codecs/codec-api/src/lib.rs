@@ -25,9 +25,8 @@ pub mod abr;
 pub mod packet;
 
 pub use a2dp_caps::caps::Asks;
-pub use a2dp_caps::caps::RemoteCaps;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality, Refusal, Retry, StreamAsk};
+pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality, Refusal, Remote, Retry, StreamAsk};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -78,7 +77,7 @@ pub struct PeerParams {
     /// still within the sink's range
     pub sbc_bitpool: u8,
     /// SBC / SBC XQ: blocks, subbands, allocation and channel mode, those
-    /// of the SET_CONFIGURATION (`caps::RemoteCaps::sbc_params`)
+    /// of the SET_CONFIGURATION (`codec::caps::RemoteCaps::sbc_params`)
     pub sbc: sbc::SbcParams,
     /// SBC XQ: settings not held to the sink's list, its bitpool up to
     /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
@@ -289,7 +288,7 @@ pub trait Codec: Negotiate {
     /// setting the sink does not list (English, for the log).
     fn peer(
         &self,
-        _remote: &RemoteCaps,
+        _remote: &dyn Remote,
         _ask: &StreamAsk,
         _channels: u32,
         _asks: Asks,

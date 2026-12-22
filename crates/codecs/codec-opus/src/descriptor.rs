@@ -5,7 +5,7 @@
 use a2dp_caps::dev::OPUS_KBPS;
 #[cfg(feature = "encoder")]
 use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
-use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
+use codec_api::{CodecKind, Negotiate, Quality, Remote};
 
 #[cfg(feature = "encoder")]
 use crate::OpusEncoder;
@@ -23,7 +23,7 @@ impl Negotiate for OpusFamily {
     }
 
     /// 48 kHz only
-    fn pick_rate(&self, _remote: &RemoteCaps, _preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, _remote: &dyn Remote, _preferred: u32, _quality: Quality) -> u32 {
         48000
     }
 }
@@ -38,7 +38,7 @@ impl Codec for OpusFamily {
     /// rate limit, as configured
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         _ask: &StreamAsk,
         channels: u32,
         _asks: Asks,

@@ -3,7 +3,7 @@
 
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError};
-use codec_api::{CodecKind, Negotiate, Quality, RemoteCaps};
+use codec_api::{CodecKind, Negotiate, Quality, Remote};
 
 #[cfg(feature = "encoder")]
 use crate::AptxEncoder;
@@ -22,13 +22,13 @@ impl Negotiate for AptxFamily {
     }
 
     /// 44.1 or 48 kHz as the sink lists them
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         remote.pick_aptx_sample_rate(self.0, preferred)
     }
 
     /// aptX HD carries 24-bit unless 16-bit is wanted; aptX and aptX LL
     /// 16-bit
-    fn bits(&self, _remote: &RemoteCaps, _sample_rate: u32, want_16: bool) -> u8 {
+    fn bits(&self, _remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
         if self.0 == CodecKind::AptxHd && !want_16 { 24 } else { 16 }
     }
 }

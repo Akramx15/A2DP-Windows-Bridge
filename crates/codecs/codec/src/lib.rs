@@ -50,11 +50,13 @@ pub use codec_opus as opus;
 #[cfg(feature = "ssc")]
 pub use codec_ssc as ssc;
 
-pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
+pub mod caps;
+
+pub use a2dp_caps::{AutoOrder, CodecKind, Quality, dev};
 pub use codec_api::{
     BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate, PacketLayout,
-    PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal, Retry, StreamAsk, abr,
-    packet,
+    PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal, Remote, Retry, StreamAsk,
+    abr, packet,
 };
 
 /// How `kind` negotiates, whether its encoder is built in or not: an offer

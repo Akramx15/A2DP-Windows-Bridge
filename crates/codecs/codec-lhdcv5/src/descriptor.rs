@@ -1,7 +1,7 @@
 //! LHDC V5's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{Asks, CodecKind, Negotiate, Quality, RemoteCaps, StreamAsk};
+use codec_api::{Asks, CodecKind, Negotiate, Quality, Remote, StreamAsk};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
 
@@ -20,12 +20,12 @@ impl Negotiate for LhdcV5Codec {
 
     /// 44.1 / 48 / 96 / 192 kHz as the sink lists them, preferring the rate
     /// asked for
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
         remote.pick_lhdcv5_sample_rate(preferred)
     }
 
     /// 24-bit when the sink lists it, unless 16-bit is wanted
-    fn bits(&self, remote: &RemoteCaps, _sample_rate: u32, want_16: bool) -> u8 {
+    fn bits(&self, remote: &dyn Remote, _sample_rate: u32, want_16: bool) -> u8 {
         if !want_16 && remote.lhdcv5_24bit() { 24 } else { 16 }
     }
 
@@ -34,7 +34,7 @@ impl Negotiate for LhdcV5Codec {
     }
 
     /// Low latency (P9[6]), the card's setting (issue #543)
-    fn asks(&self, ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+    fn asks(&self, ask: &StreamAsk, _remote: &dyn Remote) -> Asks {
         Asks { lhdcv5_low_latency: ask.wanted.lhdcv5_low_latency, ..Asks::default() }
     }
 }
@@ -49,7 +49,7 @@ impl Codec for LhdcV5Codec {
     /// took it
     fn peer(
         &self,
-        remote: &RemoteCaps,
+        remote: &dyn Remote,
         _ask: &StreamAsk,
         _channels: u32,
         asks: Asks,

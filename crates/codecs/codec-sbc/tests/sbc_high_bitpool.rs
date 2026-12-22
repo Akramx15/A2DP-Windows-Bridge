@@ -3,7 +3,7 @@
 //! profile asks for it, the encoder takes up to 250, and a frame still
 //! fits the MTU.
 
-use a2dp_caps::caps::{ConfigRequest, RemoteCaps, SbcCapabilities};
+use codec::caps::{ConfigRequest, RemoteCaps, SbcCapabilities};
 use codec_api::{CodecKind, Encoder, EncoderConfig, Pcm, PeerParams, Quality};
 use codec_sbc::{SbcEncoder, SbcParams};
 
