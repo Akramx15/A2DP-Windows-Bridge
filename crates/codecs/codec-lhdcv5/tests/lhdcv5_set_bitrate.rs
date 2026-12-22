@@ -5,6 +5,7 @@
 use a2dp_caps::dev::{DevOverrides, set_overrides};
 use codec_api::{Encoder, EncoderConfig, Pcm, PeerParams, Quality};
 use codec_lhdcv5::LhdcV5Encoder;
+use codec_lhdcv5::LhdcV5Peer;
 
 /// 96 kHz / 24-bit over the media MTU of the OPPO Enco X3 in #897 (667:
 /// 665 for the encoder)
@@ -48,7 +49,7 @@ fn a_set_rate_between_table_steps_keeps_two_frames_per_packet() {
 
     // The sink's maximum still applies (P7 0x20: 500 kbps), and ABR is off
     with_rate(530);
-    let peer = PeerParams { lhdcv5_bitrate_limits: 0x20, ..Default::default() };
+    let peer = PeerParams::with(LhdcV5Peer { bitrate_limits: 0x20, low_latency: false });
     let enc = LhdcV5Encoder::new(&config(true, peer)).unwrap();
     assert_eq!(enc.bitrate_kbps(), 500);
     assert!(enc.bitrate_capped());

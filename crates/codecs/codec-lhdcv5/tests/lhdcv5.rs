@@ -5,6 +5,7 @@
 
 use codec_api::{CodecKind, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, PeerParams, Quality};
 use codec_lhdcv5::LhdcV5Encoder;
+use codec_lhdcv5::LhdcV5Peer;
 
 /// 1 kHz left, 1.5 kHz right (mono: the left), amplitude 0.5, in the
 /// encoder's input format (24-bit MSB-aligned in I32)
@@ -246,7 +247,7 @@ fn encoder_is_send() {
 fn peer_bitrate_limits() {
     let with = |p7: u8, quality: Quality, abr: bool| {
         let cfg = EncoderConfig {
-            peer: PeerParams { lhdcv5_bitrate_limits: p7, ..PeerParams::default() },
+            peer: PeerParams::with(LhdcV5Peer { bitrate_limits: p7, low_latency: false }),
             abr,
             ..config(48000, quality, 16, MTUS[1])
         };
@@ -270,7 +271,7 @@ fn peer_bitrate_limits() {
     // never under ABR (it stays at 400 kbps or below, as on Android)
     let capped = |p7: u8, quality: Quality, abr: bool| {
         let cfg = EncoderConfig {
-            peer: PeerParams { lhdcv5_bitrate_limits: p7, ..PeerParams::default() },
+            peer: PeerParams::with(LhdcV5Peer { bitrate_limits: p7, low_latency: false }),
             abr,
             ..config(48000, quality, 16, MTUS[1])
         };
@@ -287,7 +288,7 @@ fn peer_bitrate_limits() {
 
     // The limits hold while encoding
     let cfg = EncoderConfig {
-        peer: PeerParams { lhdcv5_bitrate_limits: 0x20, ..PeerParams::default() },
+        peer: PeerParams::with(LhdcV5Peer { bitrate_limits: 0x20, low_latency: false }),
         ..config(48000, Quality::High, 16, MTUS[1])
     };
     let mut enc = LhdcV5Encoder::new(&cfg).unwrap();

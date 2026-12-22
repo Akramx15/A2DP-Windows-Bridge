@@ -1953,7 +1953,6 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
     let codec = codec::descriptor(kind);
     let ignore_sink_max = codec::dev::overrides().ignore_sink_max;
     let mut peer = PeerParams {
-        lhdcv5_bitrate_limits: remote.lhdcv5_bitrate_limits(),
         sbc_min_bitpool: remote.sbc_min_bitpool(),
         sbc_max_bitpool: remote.sbc_max_bitpool(),
         sbc_unlisted: remote.sbc_unlisted(),
@@ -1994,7 +1993,6 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
             }
             c.ignore_sink_max(&mut peer);
         }
-        peer.lhdcv5_bitrate_limits &= !0x30;
         // Above every codec cap; the sink's minimum still applies
         if peer.sbc_max_bitpool >= 2 {
             peer.sbc_max_bitpool = u8::MAX;
@@ -4479,7 +4477,7 @@ mod tests {
         /// `peer` in the flat shape, its own family's fields filled
         fn of(peer: &PeerParams) -> Flat {
             Flat {
-                lhdcv5_bitrate_limits: peer.lhdcv5_bitrate_limits,
+                lhdcv5_bitrate_limits: peer.get::<codec::peer::LhdcV5Peer>().bitrate_limits,
                 sbc_min_bitpool: peer.sbc_min_bitpool,
                 sbc_max_bitpool: peer.sbc_max_bitpool,
                 sbc_bitpool: peer.sbc_bitpool,
@@ -4491,7 +4489,7 @@ mod tests {
                 aac_max_bitrate: peer.get::<codec::peer::AacPeer>().max_bitrate,
                 aptxad_r2: peer.get::<codec::peer::AptxAdaptivePeer>().r2,
                 aptxad_source_timed: peer.get::<codec::peer::AptxAdaptivePeer>().source_timed,
-                lhdcv5_low_latency: peer.lhdcv5_low_latency,
+                lhdcv5_low_latency: peer.get::<codec::peer::LhdcV5Peer>().low_latency,
                 ssc_unlimited: peer.get::<codec::peer::SscPeer>().unlimited,
             }
         }

@@ -16,6 +16,16 @@ pub struct LhdcV5Codec;
 
 pub static LHDCV5: LhdcV5Codec = LhdcV5Codec;
 
+/// LHDC V5's part of the encoder setup (`codec_api::PeerParams`)
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LhdcV5Peer {
+    /// The sink's bit rate limits (codec info byte 7, bits 7..4)
+    pub bitrate_limits: u8,
+    /// Low latency is in the configuration (asked for and listed by the
+    /// sink): the encoder runs every 10 ms instead of 20
+    pub low_latency: bool,
+}
+
 impl Negotiate for LhdcV5Codec {
     fn kind(&self) -> CodecKind {
         CodecKind::LhdcV5
@@ -68,22 +78,27 @@ impl Codec for LhdcV5Codec {
         Ok(Box::new(LhdcV5Encoder::new(config)?))
     }
 
-    /// Low latency when asked for and listed, as the SET_CONFIGURATION
-    /// took it
+    /// The sink's bit rate limits, and low latency when asked for and
+    /// listed, as the SET_CONFIGURATION took it
     fn peer(&self, inputs: &PeerInputs<'_>, peer: &mut PeerParams) -> Vec<String> {
-        let offer = inputs.offer;
-        let asks = inputs.asks;
-        peer.lhdcv5_low_latency = a2dp::low_latency(offer, asks);
+        peer.set(LhdcV5Peer {
+            bitrate_limits: a2dp::bitrate_limits(inputs.offer),
+            low_latency: a2dp::low_latency(inputs.offer, inputs.asks),
+        });
         Vec::new()
     }
 
     /// The sink lists a largest bit rate (P7[5:4])
     fn sink_max_listed(&self, peer: &PeerParams) -> bool {
-        peer.lhdcv5_bitrate_limits & 0x30 != 0
+        peer.get::<LhdcV5Peer>().bitrate_limits & 0x30 != 0
+    }
+
+    fn ignore_sink_max(&self, peer: &mut PeerParams) {
+        peer.family_mut::<LhdcV5Peer>().bitrate_limits &= !0x30;
     }
 
     fn low_latency(&self, peer: &PeerParams) -> Option<&'static str> {
-        peer.lhdcv5_low_latency.then_some("LHDC V5 low latency")
+        peer.get::<LhdcV5Peer>().low_latency.then_some("LHDC V5 low latency")
     }
 
     /// A set bit rate; the plan steps both sides of the frames-per-packet

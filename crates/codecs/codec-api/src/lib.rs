@@ -141,8 +141,6 @@ pub struct PeerParams {
     /// the piconet clock in µs and when it was read (None: no reading, the
     /// encoder is unavailable)
     pub link_clock: Option<(u32, std::time::Instant)>,
-    /// LHDC V5: the sink's bit rate limits (codec info byte 7, bits 7..4)
-    pub lhdcv5_bitrate_limits: u8,
     /// SBC / SBC XQ: the sink's SBC bitpool range (0 = not known); the
     /// encoder keeps its bitpool within it
     pub sbc_min_bitpool: u8,
@@ -157,9 +155,6 @@ pub struct PeerParams {
     /// SBC XQ: settings not held to the sink's list, its bitpool up to
     /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
     pub sbc_unlisted: bool,
-    /// LHDC V5: low latency is in the configuration (asked for and listed
-    /// by the sink): the encoder runs every 10 ms instead of 20
-    pub lhdcv5_low_latency: bool,
 }
 
 impl PeerParams {

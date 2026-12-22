@@ -25,7 +25,7 @@
 
 pub mod a2dp;
 mod descriptor;
-pub use descriptor::{LHDCV5, LhdcV5Codec};
+pub use descriptor::{LHDCV5, LhdcV5Codec, LhdcV5Peer};
 
 #[cfg(feature = "encoder")]
 mod encoder;
