@@ -5,12 +5,12 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
-use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice};
+use bt_api::{GattClient, HostInfo, L2cap, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice};
 
 use crate::{
-    BtHost, HostError, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId, LeDeviceInfo,
-    LeGattService, LeScanResult, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx,
-    VoiceTx,
+    BtHost, CtkdOutcome, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink,
+    LeAddr, LeBondAdded, LeDeviceId, LeDeviceInfo, LeGattService, LeKeys, LeScanResult, PairingBackup, RfcommError,
+    RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx, VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -214,5 +214,39 @@ impl Hid for BtHost {
 
     fn hid_connected(&self) -> Vec<[u8; 6]> {
         BtHost::hid_connected(self)
+    }
+}
+
+impl Pairing for BtHost {
+    fn forget_link_key(&self, addr: [u8; 6]) -> bool {
+        BtHost::forget_link_key(self, addr)
+    }
+
+    fn take_pairing(&self, addr: [u8; 6], classic: bool, le: bool) -> Option<PairingBackup> {
+        BtHost::take_pairing(self, addr, classic, le)
+    }
+
+    fn restore_pairing(&self, backup: &PairingBackup) -> Option<usize> {
+        BtHost::restore_pairing(self, backup)
+    }
+
+    fn forget_le_bond(&self, addr: [u8; 6]) -> bool {
+        BtHost::forget_le_bond(self, addr)
+    }
+
+    fn forget_link_key_only(&self, addr: [u8; 6]) -> bool {
+        BtHost::forget_link_key_only(self, addr)
+    }
+
+    fn store_link_key(&self, addr: [u8; 6], key: [u8; 16], key_type: i32) -> bool {
+        BtHost::store_link_key(self, addr, key, key_type)
+    }
+
+    fn le_keys(&self, addr: [u8; 6]) -> Option<Result<LeKeys, CtkdOutcome>> {
+        BtHost::le_keys(self, addr)
+    }
+
+    fn add_le_bond(&self, classic: [u8; 6], bond: ImportedLeBond) -> Option<LeBondAdded> {
+        BtHost::add_le_bond(self, classic, bond)
     }
 }

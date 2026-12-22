@@ -8,6 +8,7 @@
 //! - [`hid`]: keyboards and mice, role [`Hid`]
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
+//! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
 //! - [`rfcomm`]: RFCOMM client channels and service UUIDs
 //! - [`l2cap`]: classic L2CAP channels on a PSM
 //! - [`le`]: LE addresses, scan results, GATT services, LE keys
@@ -33,6 +34,7 @@ pub mod hid;
 pub mod host;
 pub mod l2cap;
 pub mod le;
+pub mod pairing;
 pub mod rfcomm;
 pub mod sdp;
 pub mod sink;
@@ -47,6 +49,7 @@ pub use le::{
     HearingAidAdvert, LE_NO_ANSWER, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeGattChar, LeGattService, LeKeys,
     LeScanResult,
 };
+pub use pairing::{CtkdOutcome, ImportedLeBond, LeBondAdded, Pairing, PairingBackup};
 pub use rfcomm::{
     RfcommCloseReason, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink, parse_uuid, uuid_str,
 };
