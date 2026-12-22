@@ -226,6 +226,10 @@ pub const COMPANY_ID_REALTEK: u16 = 0x005D;
 /// bt-host's other ids: 1 AFH, 2 playback)
 pub const TIMER_LE: u32 = 3;
 
+/// How many timer ids there are (0..TIMER_IDS): shim.c's
+/// BLUECASTER_MAX_TIMERS. A timer started with another id never runs.
+pub const TIMER_IDS: u32 = 24;
+
 /// Timer id btstack-sys keeps for itself: the time limit of a channel
 /// request held until its link is encrypted (never reaches the app)
 pub const TIMER_ENCRYPTION_GATE: u32 = 15;
@@ -387,3 +391,16 @@ pub const LE_PHY_2M: u8 = 0x02;
 pub const ISO_SDU_MAX: usize = 396;
 /// The largest GATT value the client writes ([`crate::Stack::gatt_write_value`])
 pub const ATT_VALUE_MAX: usize = 512;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_timer_count_is_the_shims() {
+        let shim = include_str!("../csrc/shim.c");
+        let line = shim.lines().find(|l| l.starts_with("#define BLUECASTER_MAX_TIMERS")).unwrap();
+        let count: u32 = line.rsplit(' ').next().unwrap().trim().parse().unwrap();
+        assert_eq!(count, TIMER_IDS);
+    }
+}
