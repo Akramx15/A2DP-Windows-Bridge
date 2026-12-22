@@ -4288,6 +4288,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
 }
 
 #[cfg(test)]
+#[path = "stream_golden.rs"]
+mod golden;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
