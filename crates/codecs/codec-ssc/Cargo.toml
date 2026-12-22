@@ -1,0 +1,21 @@
+[package]
+name = "codec-ssc"
+description = "The Samsung Scalable Codec (SSC) encoder on top of ssc-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+ssc-sys = { path = "../ssc-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# The decoder that comes with the SSC encoder, for tests/ssc.rs
+ssc-sys = { path = "../ssc-sys", features = ["decoder"] }
+# One test creates the encoder through the registry
+codec = { workspace = true, features = ["ssc"] }
+
+[lints]
+workspace = true

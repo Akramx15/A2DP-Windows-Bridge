@@ -1,0 +1,21 @@
+[package]
+name = "codec-ldac"
+description = "The LDAC encoder (with its ABR) on top of ldac-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+# The developer overrides
+a2dp-caps.workspace = true
+ldac-sys = { path = "../ldac-sys" }
+tracing.workspace = true
+
+[dev-dependencies]
+# One test creates the encoder through the registry
+codec = { workspace = true, features = ["ldac"] }
+
+[lints]
+workspace = true

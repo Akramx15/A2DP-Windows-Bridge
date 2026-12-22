@@ -1,8 +1,11 @@
-//! A2DP codecs for BlueCaster.
+//! A2DP codecs for BlueCaster: the registry.
 //!
-//! - [`Encoder`]: what the encode thread drives. One call encodes
-//!   [`Encoder::pcm_frames_per_encode`] PCM frames.
-//! - [`sbc`]: the SBC encoder, ported from Bluedroid to Rust (bit-exact).
+//! - [`create`]: builds the encoder for a [`CodecKind`], the one place that
+//!   lists the codec family crates. A codec whose feature is off is not
+//!   built in, and [`create`] answers [`EncoderError::NotAvailable`].
+//! - [`Encoder`] and its types: crate codec-api, re-exported.
+//! - [`sbc`]: the SBC encoder, ported from Bluedroid to Rust (bit-exact),
+//!   always built in; [`g722`] for ASHA, always built in too.
 //! - LDAC, aptX family, AAC, LHDC V5, Opus (Android's and PipeWire's Opus
 //!   05), SSC: safe wrappers of the C encoders
 //!   (crates `*-sys`), behind cargo features.
@@ -11,33 +14,36 @@
 //! - [`caps`]: codec information of the local stream endpoints, parsing of
 //!   the remote's capabilities, the configuration sent with
 //!   SET_CONFIGURATION, and the codec choice (Auto).
+//!
+//! Each codec family is its own crate (codec-sbc, codec-aac, ...) and is
+//! re-exported here at its old path (`codec::aac`, ...). No encoder code may
+//! be added here: a codec goes into its own crate, gets a feature here and
+//! an arm in [`create`].
 
 #![forbid(unsafe_code)]
 
-pub mod g722;
-pub mod sbc;
+pub use codec_g722 as g722;
+pub use codec_sbc as sbc;
 
 #[cfg(feature = "aac")]
-pub mod aac;
+pub use codec_aac as aac;
 #[cfg(feature = "aptx")]
-pub mod aptx;
+pub use codec_aptx as aptx;
 #[cfg(feature = "aptx-adaptive")]
-pub mod aptx_adaptive;
+pub use codec_aptx_adaptive as aptx_adaptive;
 #[cfg(feature = "lc3")]
-pub mod lc3;
+pub use codec_lc3 as lc3;
 #[cfg(feature = "ldac")]
-pub mod ldac;
+pub use codec_ldac as ldac;
 #[cfg(feature = "lhdcv5")]
-pub mod lhdcv5;
+pub use codec_lhdcv5 as lhdcv5;
 #[cfg(feature = "opus")]
-pub mod opus;
+pub use codec_opus as opus;
 #[cfg(feature = "ssc")]
-pub mod ssc;
+pub use codec_ssc as ssc;
 
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
-pub use codec_api::{
-    Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, PeerParams, Pcm, PcmFormat, abr,
-};
+pub use codec_api::{Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Pcm, PcmFormat, PeerParams, abr};
 
 /// Creates the encoder for `kind`
 pub fn create(kind: CodecKind, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {

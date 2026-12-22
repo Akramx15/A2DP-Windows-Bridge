@@ -1,0 +1,16 @@
+[package]
+name = "codec-aptx-adaptive"
+description = "The aptX Adaptive encoder: BlueCaster's wrapper around the vendored pure-Rust crate aptx-adaptive"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+codec-api.workspace = true
+# Vendored, outside the workspace (crates/codecs/aptx-adaptive)
+aptx-adaptive.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

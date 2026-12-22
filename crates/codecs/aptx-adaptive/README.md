@@ -24,4 +24,4 @@ Changes from upstream:
   that read those vectors are not run here; upstream's full suite (98 tests,
   bit-exact against the vectors) passes on Windows x64 with Rust 1.99.
 
-BlueCaster's own tests of the codec integration are in `crates/codecs/codec`.
+BlueCaster's own tests of the codec integration are in `crates/codecs/codec-aptx-adaptive`.

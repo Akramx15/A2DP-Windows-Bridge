@@ -1,11 +1,11 @@
 //! The SBC setup that the negotiation (caps) and the encoder (crate
-//! codec) share: channel mode, allocation, the frame setup a profile asks
+//! codec-sbc) share: channel mode, allocation, the frame setup a profile asks
 //! for and the bitpool limits.
 
 use crate::{CodecKind, Quality};
 
-// ChannelMode, Allocation and SbcConfig come from the port of Bluedroid's SBC encoder
-// (crate codec, sbc/frame.rs):
+// ChannelMode, Allocation and SbcConfig come from the port of Bluedroid's
+// SBC encoder (crate codec-sbc, frame.rs):
 //
 //   Copyright (C) 1999-2012 Broadcom Corporation
 //

@@ -1,7 +1,7 @@
 //! The SBC frame setup a profile may ask for (bitpool; in developer mode also
 //! blocks, subbands, allocation, channel mode) and the bit rate it gives, as
 //! the core works it out
-//! (crates/codecs/codec/src/sbc/mod.rs, caps.rs RemoteCaps::sbc_params): a value the
+//! (crates/codecs/codec-sbc/src/lib.rs, caps.rs RemoteCaps::sbc_params): a value the
 //! headphones do not list falls back to the default when connecting, Auto
 //! takes the default, the bitpool stays within the headphones' range.
 
@@ -325,7 +325,7 @@ pub(crate) mod mock {
     }
 }
 
-// The SBC bit rate as the core works it out (crates/codecs/codec/src/sbc/mod.rs
+// The SBC bit rate as the core works it out (crates/codecs/codec-sbc/src/lib.rs
 // tests have the same numbers)
 #[cfg(test)]
 mod tests {
