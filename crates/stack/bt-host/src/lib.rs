@@ -228,6 +228,9 @@ const UNANSWERED_LINK_WAIT: Duration = Duration::from_secs(25);
 const PROFILE_CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The capability discovery on an A2DP connection the device opened
 const DEVICE_A2DP_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long the device may take to encrypt the link itself after its
+/// encryption collided with ours (MOMENTUM True Wireless 5: 3 s, #671)
+const DEVICE_ENCRYPTION_WAIT: Duration = Duration::from_secs(6);
 /// A job the run loop should take at once
 const JOB_TIMEOUT: Duration = Duration::from_secs(5);
 /// The whole chip probe: every step timing out takes 8 s
@@ -677,6 +680,24 @@ fn auth_collision(status: u8) -> bool {
             | ERROR_CODE_LMP_ERROR_TRANSACTION_COLLISION
             | ERROR_CODE_DIFFERENT_TRANSACTION_COLLISION
     )
+}
+
+/// An Encryption Change that failed because the device started encryption
+/// at the same moment (LMP Error / Different Transaction Collision), not
+/// because the device refused the link key
+pub(crate) fn encryption_collision(status: u8) -> bool {
+    use btstack_sys::consts::{ERROR_CODE_DIFFERENT_TRANSACTION_COLLISION, ERROR_CODE_LMP_ERROR_TRANSACTION_COLLISION};
+    matches!(status, ERROR_CODE_LMP_ERROR_TRANSACTION_COLLISION | ERROR_CODE_DIFFERENT_TRANSACTION_COLLISION)
+}
+
+/// What became of a link whose encryption collided with the device's own
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DeviceEncryption {
+    /// The device encrypted the link itself: it is ready for a connection
+    Encrypted,
+    /// It did not within [`DEVICE_ENCRYPTION_WAIT`], or the link went down
+    NotEncrypted,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1706,6 +1727,7 @@ impl BtHost {
             s.target_acl_down_reason = 0;
             s.target_auth_status = None;
             s.target_encrypted = false;
+            s.target_encryption_collision = None;
             // A fresh user-initiated operation: clear a cancel left by an
             // earlier stop, or the wait below aborts at once
             s.cancel = false;
@@ -2091,6 +2113,36 @@ impl BtHost {
             );
             if cancelled() {
                 return Err(ConnectFailure::Cancelled);
+            }
+            if err == ConnectFailure::AuthFailed
+                && !collided
+                && let Some(status) = self.encryption_collided()
+            {
+                // Issue #671: the device paged the PC and encrypted the link
+                // at the moment we did. The key is fine: pairing again would
+                // drop it and fail on headphones not in pairing mode.
+                collided = true;
+                tracing::warn!(
+                    "encryption collided with the device's own (0x{status:02X}): waiting for the device to encrypt the link"
+                );
+                on_retry(attempt + 1, CONNECT_ATTEMPTS);
+                match self.wait_for_device_encryption(addr, cancelled) {
+                    DeviceEncryption::Cancelled => return Err(ConnectFailure::Cancelled),
+                    DeviceEncryption::Encrypted => {
+                        tracing::info!("the device encrypted the link itself: connecting over it");
+                    }
+                    DeviceEncryption::NotEncrypted => {
+                        tracing::info!("the device did not encrypt the link: connecting over a new link");
+                        self.drop_acl_link(Duration::from_secs(5));
+                        for _ in 0..10 {
+                            if cancelled() {
+                                return Err(ConnectFailure::Cancelled);
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                }
+                continue;
             }
             if err == ConnectFailure::AuthFailed && !repaired {
                 let status = self.target_auth_status();
@@ -2994,6 +3046,37 @@ impl BtHost {
         tracing::debug!("reconnect: previous configuration {config:?}");
         let up = match self.establish_again(addr) {
             Ok(up) => up,
+            // Issue #671: the device's encryption collided with ours. It may
+            // encrypt the link itself a moment later; else a new link.
+            Err(ConnectFailure::AuthFailed) if let Some(status) = self.encryption_collided() => {
+                let cancelled = || self.shared.lock().cancel;
+                tracing::warn!(
+                    "the device's encryption collided with ours (0x{status:02X}): waiting for the device to encrypt the link"
+                );
+                match self.wait_for_device_encryption(addr, &cancelled) {
+                    DeviceEncryption::Cancelled => return Err(ReconnectError::Failed),
+                    DeviceEncryption::Encrypted => {
+                        tracing::info!("the device encrypted the link itself: reconnecting over it");
+                    }
+                    DeviceEncryption::NotEncrypted => {
+                        tracing::info!("the device did not encrypt the link: reconnecting over a new link");
+                        self.drop_acl_link(Duration::from_secs(5));
+                        for _ in 0..10 {
+                            if cancelled() {
+                                return Err(ReconnectError::Failed);
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                }
+                match self.establish_again(addr) {
+                    Ok(up) => up,
+                    Err(_) => {
+                        tracing::warn!("reconnection failed");
+                        return Err(ReconnectError::Failed);
+                    }
+                }
+            }
             // Issue #775: on the link headphones turned back on opened, every
             // authentication of ours collided with theirs (EDIFIER W830NB,
             // 0x2A three times). A link of our own, as Connect opens, works.
@@ -3047,6 +3130,7 @@ impl BtHost {
             s.target_acl_down_reason = 0;
             s.target_auth_status = None;
             s.target_encrypted = false;
+            s.target_encryption_collision = None;
         });
         self.release_leftover_avdtp(addr);
         self.establish_and_wait(addr)
@@ -3057,6 +3141,38 @@ impl BtHost {
     /// the link key is fine. Its HCI status, None for any other failure.
     fn auth_collided(&self) -> Option<u8> {
         self.target_auth_status().filter(|&s| auth_collision(s))
+    }
+
+    /// The encryption on the link just tried collided with the device's own
+    /// (issue #671): its HCI status. BTstack fails the channel on the
+    /// Encryption Change itself, so it is in by then.
+    fn encryption_collided(&self) -> Option<u8> {
+        self.shared.lock().target_encryption_collision
+    }
+
+    /// Waits for the device to encrypt the link to `addr` after its
+    /// encryption collided with ours
+    fn wait_for_device_encryption(&self, addr: [u8; 6], cancelled: &dyn Fn() -> bool) -> DeviceEncryption {
+        let until = Instant::now() + DEVICE_ENCRYPTION_WAIT;
+        loop {
+            let (encrypted, up) = {
+                let s = self.shared.lock();
+                (s.target_encrypted, s.acl_link_to(&addr).is_some())
+            };
+            if !up {
+                return DeviceEncryption::NotEncrypted;
+            }
+            if encrypted {
+                return DeviceEncryption::Encrypted;
+            }
+            if cancelled() {
+                return DeviceEncryption::Cancelled;
+            }
+            if Instant::now() >= until {
+                return DeviceEncryption::NotEncrypted;
+            }
+            let _ = self.shared.wait(Duration::from_millis(100), false, |s| s.target_encrypted);
+        }
     }
 
     /// An A2DP connection the device opened itself, as headphones turned
@@ -3364,6 +3480,24 @@ mod pairing_backup_tests {
         for bad in ["", "010203040506", "010203040506 - K 44", "010203040506 - X"] {
             assert!(PairingBackup::from_line(bad).is_none(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod collision_tests {
+    use super::{auth_collision, encryption_collision};
+
+    #[test]
+    fn an_encryption_collision_is_no_refused_key() {
+        // Issue #671: MOMENTUM True Wireless 5 encrypting the link it opened
+        assert!(encryption_collision(0x2A));
+        assert!(encryption_collision(0x23));
+        // A missing key or a failed authentication is one
+        assert!(!encryption_collision(0x06));
+        assert!(!encryption_collision(0x05));
+        // Command Disallowed collides only with an authentication
+        assert!(!encryption_collision(0x0C));
+        assert!(auth_collision(0x0C));
     }
 }
 
