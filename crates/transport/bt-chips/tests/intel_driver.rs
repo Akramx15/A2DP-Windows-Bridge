@@ -1,8 +1,8 @@
 //! Tests of the firmware lookup in Intel's Windows driver
 //! (src/intel/driver.rs), on synthetic driver binaries
 
-use bt_host::intel::driver::{self, Kind, Request};
-use bt_host::intel::*;
+use bt_chips::intel::driver::{self, Kind, Request};
+use bt_chips::intel::*;
 
 const BASE: u64 = 0x1_4000_0000;
 const SECTION_VA: u32 = 0x1000;

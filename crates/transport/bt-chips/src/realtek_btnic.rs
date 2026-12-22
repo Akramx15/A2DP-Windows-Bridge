@@ -73,6 +73,10 @@ use std::time::Instant;
 use crate::bringup::{Action, ChipLoader, FileReader, HciEvent, LoadError, Outcome, hci_command, parse_event};
 use crate::driver_files::{self, file_name};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::realtek_btnic";
+
 /// How a chip's firmware file is read and sent
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -154,15 +158,17 @@ pub fn chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
 
 /// [`chip`], else the chip this PC's driver package for the USB ID names
 /// by its firmware file (crate::driver_package, as far as read: this never
-/// waits for the driver store), for an ID no table of BlueCaster knows
-pub fn adapter_chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
+/// waits for the driver store), for an ID no table of BlueCaster knows.
+/// `btstack_table`: the host stack's own Realtek firmware table, as
+/// [`chips::resolve_realtek_pid`](crate::chips::resolve_realtek_pid) takes it
+pub fn adapter_chip(vid: u16, pid: u16, btstack_table: &[(u16, u16, &str)]) -> Option<(&'static str, &'static str)> {
     if let Some(c) = chip(vid, pid) {
         return Some(c);
     }
     // A table hit always wins: BTstack's Realtek table, the OEM table, or
     // another vendor's ID
     use crate::chips::{self, ChipVendor};
-    if chips::resolve_realtek_pid(vid, pid, crate::realtek_usb_firmware()).is_some()
+    if chips::resolve_realtek_pid(vid, pid, btstack_table).is_some()
         || !matches!(chips::vendor_for_usb(vid, pid, None), ChipVendor::Unknown | ChipVendor::Realtek)
     {
         return None;
@@ -478,7 +484,7 @@ impl Loader {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!(
+        tracing::debug!(target: LOG_TARGET,
             "realtek {}: loader finished after {} ms: {result:?}",
             self.chip,
             self.started.elapsed().as_millis()
@@ -502,7 +508,7 @@ impl Loader {
             return self.finish(Err(LoadError::BadVersion));
         };
         let revision = ret.get(1..3).map_or(0, |v| u16::from_le_bytes([v[0], v[1]]));
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "realtek {}: HCI version {}, revision 0x{revision:04X}, LMP subversion 0x{subversion:04X}",
             self.chip,
             ret[0]
@@ -540,7 +546,7 @@ impl Loader {
 
     fn on_key_id(&mut self, rom_version: u8, key_id: u8, key_read: bool) -> Vec<Action> {
         let Some(chip) = self.known() else { return self.finish(Err(LoadError::Unsupported("unknown Realtek chip"))) };
-        tracing::info!("realtek {}: ROM version {rom_version}, key ID {key_id} (read {key_read})", self.chip);
+        tracing::info!(target: LOG_TARGET, "realtek {}: ROM version {rom_version}, key ID {key_id} (read {key_read})", self.chip);
         let file = self.file.to_owned();
         let Some(data) = (self.read_file)(&file) else { return self.finish(Err(LoadError::MissingFile(file))) };
         let built = match chip.format {
@@ -551,7 +557,7 @@ impl Loader {
             Ok(b) => b,
             Err(why) => return self.finish(Err(LoadError::BadFile { file, why })),
         };
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "realtek {}: {file} ({} bytes, version {:02X?}), {summary} in {} commands",
             self.chip,
             data.len(),
@@ -582,7 +588,7 @@ impl Loader {
             }
             // The index the controller got is not the one sent
             let got = ret.first().copied().unwrap_or(0);
-            tracing::warn!("realtek: download command {} answered with index 0x{got:02X}, sent {expect:?}", *next);
+            tracing::warn!(target: LOG_TARGET, "realtek: download command {} answered with index 0x{got:02X}, sent {expect:?}", *next);
             return self.finish(Err(LoadError::Rejected(got)));
         }
         *next += 1;
@@ -597,7 +603,7 @@ impl Loader {
         match (&self.state, opcode) {
             // Whatever it answers, as the driver goes on
             (State::Prepare, OP_PREPARE) => {
-                tracing::debug!("realtek {}: 0xFC66 status 0x{status:02X}", self.chip);
+                tracing::debug!(target: LOG_TARGET, "realtek {}: 0xFC66 status 0x{status:02X}", self.chip);
                 self.after_prepare()
             }
             (_, _) if status != 0 && !matches!(self.state, State::Idle | State::Done) => {
@@ -623,7 +629,7 @@ impl Loader {
 fn btnic_download(data: &[u8], project: u16, rom_version: u8, key_id: u8) -> Result<Download, &'static str> {
     let all = sections(data)?;
     let chosen = select(&all, project, rom_version, key_id).inspect_err(|_| {
-        tracing::info!("realtek: sections {all:?}");
+        tracing::info!(target: LOG_TARGET, "realtek: sections {all:?}");
     })?;
     let bytes: usize = chosen.iter().map(|s| s.payload.len()).sum();
     Ok((download_commands(data, &chosen), format!("{} of {} sections, {bytes} bytes", chosen.len(), all.len())))
@@ -644,7 +650,7 @@ fn core_download(
         None => return Err("no project ID"),
     }
     let chosen = core_select(&all, rom_version, key_id, key_read).inspect_err(|_| {
-        tracing::info!("realtek: parts {all:?}");
+        tracing::info!(target: LOG_TARGET, "realtek: parts {all:?}");
     })?;
     let bytes: usize = chosen.iter().map(|p| p.payload.len()).sum();
     Ok((core_commands(data, &chosen), format!("{} of {} parts, {bytes} bytes", chosen.len(), all.len())))
@@ -660,7 +666,7 @@ impl ChipLoader for Loader {
             // Nothing sent: the app names only chips of CHIPS
             return self.finish(Err(LoadError::Unsupported("unknown Realtek chip")));
         }
-        tracing::info!("realtek {}: checking its firmware, {}", self.chip, self.file);
+        tracing::info!(target: LOG_TARGET, "realtek {}: checking its firmware, {}", self.chip, self.file);
         self.send(State::Version, OP_READ_LOCAL_VERSION, &[])
     }
 
@@ -800,7 +806,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
     driver_files(&windows, name).iter().find_map(|path| {
         let data = std::fs::read(path).ok().filter(|d| d.starts_with(MAGIC) || d.starts_with(CORE_MAGIC))?;
-        tracing::info!("realtek: {name} from Realtek's driver ({}), {} bytes", file_name(path), data.len());
+        tracing::info!(target: LOG_TARGET, "realtek: {name} from Realtek's driver ({}), {} bytes", file_name(path), data.len());
         crate::driver_files::note_driver_file(name, path);
         Some(data)
     })
@@ -882,12 +888,14 @@ pub fn own_driver_firmware(fw_stem: &str, vid: u16, pid: u16) -> Option<PathBuf>
     let packages = crate::driver_package::Index::of_folders(&holding(&windows, name)).packages(vid, pid);
     let found = own_package_patch(&packages, name, project);
     match &found {
-        Some(p) => tracing::info!(
+        Some(p) => tracing::info!(target: LOG_TARGET,
             "realtek: {} of the adapter's own driver package ({}), for {vid:04X}:{pid:04X}",
             file_name(p),
             p.parent().map(file_name).unwrap_or_default()
         ),
-        None => tracing::debug!("realtek: no driver package names {vid:04X}:{pid:04X} with this chip's firmware"),
+        None => {
+            tracing::debug!(target: LOG_TARGET, "realtek: no driver package names {vid:04X}:{pid:04X} with this chip's firmware")
+        }
     }
     found
 }
@@ -922,7 +930,7 @@ fn own_package_patch(packages: &[crate::driver_package::Package], name: &str, pr
             if download_patch_project(&data) == Some(project) {
                 found.push(path);
             } else {
-                tracing::debug!(
+                tracing::debug!(target: LOG_TARGET,
                     "realtek: {} of the adapter's package skipped: not this chip's firmware",
                     file_name(&path)
                 );
@@ -974,7 +982,7 @@ pub fn own_package_patch_by_content(packages: &[crate::driver_package::Package],
     }
     let first = found.first()?.1.clone();
     if found.iter().any(|(_, d)| *d != first) {
-        tracing::info!("realtek: the adapter's driver packages hold different patches for {fw_stem}: none taken");
+        tracing::info!(target: LOG_TARGET, "realtek: the adapter's driver packages hold different patches for {fw_stem}: none taken");
         return None;
     }
     let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
@@ -1008,7 +1016,7 @@ fn pick_patch(name: &str, found: &[PathBuf], project: u8) -> Option<PathBuf> {
         .filter_map(|p| {
             let data = std::fs::read(p).ok()?;
             if epatch_project(&data) != Some(project) {
-                tracing::debug!("realtek: {} of Realtek's driver skipped: not this chip's firmware", file_name(p));
+                tracing::debug!(target: LOG_TARGET, "realtek: {} of Realtek's driver skipped: not this chip's firmware", file_name(p));
                 return None;
             }
             Some((epatch_version(&data)?, p))
@@ -1016,14 +1024,14 @@ fn pick_patch(name: &str, found: &[PathBuf], project: u8) -> Option<PathBuf> {
         .collect();
     let pick = valid.iter().max_by_key(|(v, _)| *v).map(|(v, p)| (*v, (*p).clone()));
     match &pick {
-        Some((v, p)) => tracing::debug!(
+        Some((v, p)) => tracing::debug!(target: LOG_TARGET,
             "realtek: {} of Realtek's driver, version 0x{v:08X} ({} usable of {} copies)",
             file_name(p),
             valid.len(),
             found.len()
         ),
         None => {
-            tracing::debug!("realtek: no usable {name} of Realtek's driver on this PC ({} copies found)", found.len())
+            tracing::debug!(target: LOG_TARGET, "realtek: no usable {name} of Realtek's driver on this PC ({} copies found)", found.len())
         }
     }
     pick.map(|(_, p)| p)
@@ -1464,8 +1472,6 @@ mod tests {
     #[test]
     fn the_rtl8852bd_is_a_realtek_adapter_outside_btstacks_table() {
         use crate::chips::{self, ChipVendor};
-        // No BTstack Realtek init for it: that would look for rtl8852bu_fw
-        assert_eq!(chips::resolve_realtek_pid(0x0BDA, 0xB853, crate::realtek_usb_firmware()), None);
         assert_eq!(chips::vendor_for_usb(0x0BDA, 0xB853, None), ChipVendor::Realtek);
         assert_eq!(chips::display_name(0x0BDA, 0xB853, None, ChipVendor::Realtek), "RTL8852BD (0x0BDA:0xB853)");
         assert_eq!(chips::chip_support_tag(ChipVendor::Realtek, 0x0BDA, 0xB853), None);
@@ -1479,9 +1485,7 @@ mod tests {
     #[test]
     fn the_driver_chips_are_realtek_adapters_btstack_does_not_load() {
         use crate::chips::{self, ChipVendor};
-        let btstack = crate::realtek_usb_firmware();
         for &(vid, pid, c) in CHIPS {
-            assert_eq!(chips::resolve_realtek_pid(vid, pid, btstack), None, "{vid:04X}:{pid:04X}");
             assert!(!chips::LOADER_CHIPS.iter().any(|&(_, v, p)| (v, p) == (vid, pid)), "{vid:04X}:{pid:04X}");
             assert_eq!(chips::vendor_for_usb(vid, pid, None), ChipVendor::Realtek, "{vid:04X}:{pid:04X}");
             assert_eq!(

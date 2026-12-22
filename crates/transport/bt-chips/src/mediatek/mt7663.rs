@@ -35,6 +35,10 @@ use super::{
 };
 use crate::bringup::{Action, FileReader, HciEvent, LoadError, Outcome, parse_event};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::mediatek::mt7663";
+
 /// The value of the chip ID register 0x80000008
 pub(super) const CHIP_ID: u32 = 0x7663;
 /// Its low byte + 1 is the patch file's number
@@ -145,7 +149,7 @@ pub(super) struct Mt7663 {
 impl Mt7663 {
     /// The chip ID read: the ROM version comes next
     pub(super) fn start() -> (Mt7663, Vec<Action>) {
-        tracing::info!("mediatek: chip MT7663");
+        tracing::info!(target: LOG_TARGET, "mediatek: chip MT7663");
         let m = Mt7663 {
             state: State::RomVersion,
             file: String::new(),
@@ -159,7 +163,7 @@ impl Mt7663 {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!("mediatek: MT7663 finished: {result:?}");
+        tracing::debug!(target: LOG_TARGET, "mediatek: MT7663 finished: {result:?}");
         self.state = State::Done;
         vec![Action::Done(result)]
     }
@@ -187,7 +191,7 @@ impl Mt7663 {
                 self.send(Wmt::Part, Action::BulkCommand(p))
             }
             None => {
-                tracing::info!("mediatek: MT7663 patch sent in {} parts", self.parts.len());
+                tracing::info!(target: LOG_TARGET, "mediatek: MT7663 patch sent in {} parts", self.parts.len());
                 self.send(Wmt::Reset, Action::Command(wmt_command(WMT_RESET, 4, &[])))
             }
         }
@@ -200,14 +204,14 @@ impl Mt7663 {
     /// The ROM version read: the file, checked before anything is sent
     fn on_rom_version(&mut self, version: u32, read_file: &mut FileReader) -> Vec<Action> {
         let file = firmware_name(version);
-        tracing::info!("mediatek: MT7663 ROM version 0x{version:08X}");
+        tracing::info!(target: LOG_TARGET, "mediatek: MT7663 ROM version 0x{version:08X}");
         let Some(data) = read_file(&file) else { return self.finish(Err(LoadError::MissingFile(file))) };
         let body = match patch_body(&data) {
             Ok(body) => body,
             Err(why) => return self.finish(Err(LoadError::BadFile { file, why })),
         };
         self.parts = parts(body);
-        tracing::info!("mediatek: {file}: {} bytes, {} parts", data.len(), self.parts.len());
+        tracing::info!(target: LOG_TARGET, "mediatek: {file}: {} bytes, {} parts", data.len(), self.parts.len());
         self.file = file;
         self.state = State::ColdWait;
         vec![Action::Timer(COLD_WAIT_MS)]
@@ -221,7 +225,7 @@ impl Mt7663 {
             Wmt::Reset => WMT_RESET,
         };
         if op != expected {
-            tracing::warn!("mediatek: WMT event for opcode 0x{op:02X}, waiting for 0x{expected:02X}");
+            tracing::warn!(target: LOG_TARGET, "mediatek: WMT event for opcode 0x{op:02X}, waiting for 0x{expected:02X}");
             return match what {
                 // MediaTek's driver goes on as if unanswered
                 Wmt::Query | Wmt::WifiOn => self.unanswered(what),
@@ -230,16 +234,16 @@ impl Mt7663 {
         }
         match what {
             Wmt::Query if flag <= 1 => {
-                tracing::info!("mediatek: the MT7663 has its patch already ({flag})");
+                tracing::info!(target: LOG_TARGET, "mediatek: the MT7663 has its patch already ({flag})");
                 self.bluetooth_on()
             }
             Wmt::Query => {
-                tracing::info!("mediatek: the MT7663 needs its patch ({flag})");
+                tracing::info!(target: LOG_TARGET, "mediatek: the MT7663 needs its patch ({flag})");
                 self.wifi_on()
             }
             Wmt::WifiOn => {
                 if flag != 0 {
-                    tracing::warn!("mediatek: MT7663 Wi-Fi on answered with {flag}");
+                    tracing::warn!(target: LOG_TARGET, "mediatek: MT7663 Wi-Fi on answered with {flag}");
                 }
                 self.downloaded = true;
                 self.next_part()
@@ -250,11 +254,11 @@ impl Mt7663 {
             }
             Wmt::Reset if flag == 0 => self.bluetooth_on(),
             Wmt::Part | Wmt::Reset => {
-                tracing::warn!("mediatek: MT7663 {what:?} answered with {flag}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: MT7663 {what:?} answered with {flag}");
                 self.finish(Err(LoadError::Rejected(flag)))
             }
             Wmt::BluetoothOn if flag == 0 => {
-                tracing::info!("mediatek: MT7663 Bluetooth on");
+                tracing::info!(target: LOG_TARGET, "mediatek: MT7663 Bluetooth on");
                 let detail = (!self.downloaded).then_some("the chip had the firmware already");
                 let firmware = std::mem::take(&mut self.file);
                 self.finish(Ok(Outcome::Loaded { firmware, detail }))
@@ -266,7 +270,7 @@ impl Mt7663 {
             }
             Wmt::BluetoothOn if flag == 2 => self.finish(Err(LoadError::Timeout("Bluetooth on"))),
             Wmt::BluetoothOn => {
-                tracing::warn!("mediatek: MT7663 Bluetooth on answered with {flag}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: MT7663 Bluetooth on answered with {flag}");
                 self.finish(Err(LoadError::Rejected(flag)))
             }
         }
@@ -277,11 +281,11 @@ impl Mt7663 {
     fn unanswered(&mut self, what: Wmt) -> Vec<Action> {
         match what {
             Wmt::Query => {
-                tracing::info!("mediatek: MT7663 patch query unanswered, downloading");
+                tracing::info!(target: LOG_TARGET, "mediatek: MT7663 patch query unanswered, downloading");
                 self.wifi_on()
             }
             Wmt::WifiOn => {
-                tracing::info!("mediatek: MT7663 Wi-Fi on unanswered");
+                tracing::info!(target: LOG_TARGET, "mediatek: MT7663 Wi-Fi on unanswered");
                 self.downloaded = true;
                 self.next_part()
             }
@@ -307,7 +311,7 @@ impl Mt7663 {
         match parse_wmt_event(&data) {
             Some((op, flag, _)) => self.on_wmt(what, op, flag),
             None => {
-                tracing::warn!("mediatek: unexpected answer to the WMT event read: {data:02X?}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: unexpected answer to the WMT event read: {data:02X?}");
                 self.finish(Err(LoadError::Unsupported("an answer that is not a WMT event")))
             }
         }
@@ -344,12 +348,12 @@ impl Mt7663 {
                 self.on_rom_version(u32::from_le_bytes([d[0], d[1], d[2], d[3]]), read_file)
             }
             (State::RomVersion, other) => {
-                tracing::warn!("mediatek: reading the MT7663 ROM version failed: {other:02X?}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: reading the MT7663 ROM version failed: {other:02X?}");
                 self.finish(Err(LoadError::Host("the chip's ROM version could not be read")))
             }
             (State::Waiting { .. }, Ok(d)) => self.on_poll(d),
             (State::Waiting { .. }, Err(e)) => {
-                tracing::warn!("mediatek: USB control transfer failed: {e}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: USB control transfer failed: {e}");
                 self.finish(Err(LoadError::Host("a USB control transfer to the chip failed")))
             }
             _ => Vec::new(),
@@ -391,7 +395,7 @@ pub(super) fn from_windows_driver(name: &str, windows: &std::path::Path) -> Opti
     found.iter().find_map(|path| {
         let data = std::fs::read(path).ok()?;
         patch_body(&data).ok()?;
-        tracing::info!("mediatek: {name} from MediaTek's driver, {} bytes", data.len());
+        tracing::info!(target: LOG_TARGET, "mediatek: {name} from MediaTek's driver, {} bytes", data.len());
         crate::driver_files::note_driver_file(name, path);
         Some(data)
     })

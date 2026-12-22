@@ -13,6 +13,7 @@ members = [
     "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
     "crates/transport/bt-hci",
+    "crates/transport/bt-chips",
     "crates/platform/win-sys",
     "crates/transport/hci-transport",
     "crates/codecs/a2dp-caps",
@@ -63,6 +64,7 @@ publish = false
 [workspace.dependencies]
 btstack-sys = { path = "crates/stack/btstack-sys" }
 bt-hci = { path = "crates/transport/bt-hci" }
+bt-chips = { path = "crates/transport/bt-chips" }
 extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
 a2dp-caps = { path = "crates/codecs/a2dp-caps" }

@@ -61,6 +61,10 @@ use std::time::Instant;
 
 pub use crate::bringup::{Action, ChipLoader, FileReader, LoadError, Outcome};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::intel";
+
 pub mod driver;
 
 /// Reads firmware from Intel's Windows driver when the firmware folder
@@ -889,7 +893,7 @@ impl Loader {
             return Some(data);
         }
         let data = self.driver.as_mut().and_then(|d| d(&req))?;
-        tracing::info!("Intel {file} is not in the firmware folder: read from Intel's Windows driver");
+        tracing::info!(target: LOG_TARGET, "Intel {file} is not in the firmware folder: read from Intel's Windows driver");
         Some(data)
     }
 
@@ -913,7 +917,7 @@ impl Loader {
         if let State::Version(tries) = self.state
             && tries < VERSION_TRIES
         {
-            tracing::info!("Intel Read Version: no answer, sending it again ({}/{VERSION_TRIES})", tries + 1);
+            tracing::info!(target: LOG_TARGET, "Intel Read Version: no answer, sending it again ({}/{VERSION_TRIES})", tries + 1);
             self.state = State::Version(tries + 1);
             return vec![Action::Command(command(OP_READ_VERSION, &[0xFF])), Action::Timer(VERSION_RETRY_MS)];
         }
@@ -921,7 +925,7 @@ impl Loader {
             // The ROM firmware still works: leave manufacturer mode without
             // the patch
             State::RomPatching(p) => {
-                tracing::warn!(
+                tracing::warn!(target: LOG_TARGET,
                     "Intel ROM patch {}: no answer to command {} of {} (0x{:04X}); the ROM firmware runs unpatched",
                     p.file,
                     p.at + 1,
@@ -931,7 +935,7 @@ impl Loader {
                 return self.exit_mfg(p.file, PatchEnd::Dropped);
             }
             State::RomVersion(file) => {
-                tracing::warn!("Intel Read Version after the ROM patch: no answer");
+                tracing::warn!(target: LOG_TARGET, "Intel Read Version after the ROM patch: no answer");
                 return self.finish(Ok(Outcome::Loaded { firmware: file, detail: Some("patch sent") }));
             }
             state => self.state = state,
@@ -958,7 +962,7 @@ impl Loader {
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
         let ms = self.started.elapsed().as_millis();
-        tracing::debug!("Intel firmware loader finished after {ms} ms: {result:?}");
+        tracing::debug!(target: LOG_TARGET, "Intel firmware loader finished after {ms} ms: {result:?}");
         self.state = State::Done;
         let mut actions = Vec::new();
         // A failure leaves the controller in its loader
@@ -993,7 +997,7 @@ impl Loader {
                 // Linux reads no status here either: vendor event 0x06 has
                 // the verdict on the whole image
                 if status != 0 {
-                    tracing::warn!("Intel Secure Send {} of {}: status 0x{status:02X}", d.next, d.commands.len());
+                    tracing::warn!(target: LOG_TARGET, "Intel Secure Send {} of {}: status 0x{status:02X}", d.next, d.commands.len());
                 }
                 if let Some(next) = d.commands.get(d.next) {
                     let next = next.clone();
@@ -1001,7 +1005,7 @@ impl Loader {
                     self.state = State::Sending(d);
                     return vec![Action::BulkCommand(next), Action::Timer(COMMAND_TIMEOUT_MS)];
                 }
-                tracing::debug!(
+                tracing::debug!(target: LOG_TARGET,
                     "Intel firmware {}: {} commands sent in {} ms",
                     d.file,
                     d.commands.len(),
@@ -1038,7 +1042,7 @@ impl Loader {
             State::Ddc { commands, next } => {
                 if status != 0 {
                     // The controller works without its DDC, as in Linux
-                    tracing::warn!("Intel Write DDC {next} of {}: status 0x{status:02X}", commands.len());
+                    tracing::warn!(target: LOG_TARGET, "Intel Write DDC {next} of {}: status 0x{status:02X}", commands.len());
                     return self.event_mask(false);
                 }
                 match commands.get(next) {
@@ -1048,14 +1052,14 @@ impl Loader {
                         vec![Action::Command(c), Action::Timer(COMMAND_TIMEOUT_MS)]
                     }
                     None => {
-                        tracing::info!("Intel DDC applied ({} records)", commands.len());
+                        tracing::info!(target: LOG_TARGET, "Intel DDC applied ({} records)", commands.len());
                         self.event_mask(true)
                     }
                 }
             }
             State::EventMask { ddc } => {
                 if status != 0 {
-                    tracing::warn!("Intel Set Event Mask: status 0x{status:02X}");
+                    tracing::warn!(target: LOG_TARGET, "Intel Set Event Mask: status 0x{status:02X}");
                 }
                 let firmware = self.last_firmware.take().unwrap_or_default();
                 let detail = if ddc { "DDC applied" } else { "DDC not applied" };
@@ -1063,7 +1067,7 @@ impl Loader {
             }
             State::RomMfgEnter(p) => {
                 if status != 0 {
-                    tracing::warn!(
+                    tracing::warn!(target: LOG_TARGET,
                         "Intel manufacturer mode: status 0x{status:02X}; the ROM firmware runs without {}",
                         p.file
                     );
@@ -1075,7 +1079,7 @@ impl Loader {
             }
             State::RomMfgExit { file, end } => {
                 if status != 0 {
-                    tracing::warn!("Intel manufacturer mode exit: status 0x{status:02X}");
+                    tracing::warn!(target: LOG_TARGET, "Intel manufacturer mode exit: status 0x{status:02X}");
                 }
                 match end {
                     PatchEnd::Active => {
@@ -1091,10 +1095,14 @@ impl Loader {
             State::RomVersion(file) => {
                 match parse_legacy_version(ret) {
                     Some(v) if v.fw_patch_num != 0 => {
-                        tracing::info!("Intel ROM patch {file} active: patch number 0x{:02X}", v.fw_patch_num)
+                        tracing::info!(target: LOG_TARGET, "Intel ROM patch {file} active: patch number 0x{:02X}", v.fw_patch_num)
                     }
-                    Some(_) => tracing::warn!("Intel ROM patch {file}: the controller reports no patch"),
-                    None => tracing::warn!("Intel Read Version after the ROM patch: unreadable answer"),
+                    Some(_) => {
+                        tracing::warn!(target: LOG_TARGET, "Intel ROM patch {file}: the controller reports no patch")
+                    }
+                    None => {
+                        tracing::warn!(target: LOG_TARGET, "Intel Read Version after the ROM patch: unreadable answer")
+                    }
                 }
                 self.finish(Ok(Outcome::Loaded { firmware: file, detail: Some("patch applied") }))
             }
@@ -1108,7 +1116,7 @@ impl Loader {
     // ---- legacy ----
 
     fn legacy(&mut self, v: LegacyVersion) -> Vec<Action> {
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "Intel legacy controller: variant 0x{:02X}, revision 0x{:02X}, {} (fw variant 0x{:02X}), firmware build {}-{}.{} revision 0x{:02X}",
             v.hw_variant,
             v.hw_revision,
@@ -1148,7 +1156,7 @@ impl Loader {
             let status = ret.first().copied().unwrap_or(0xFF);
             return self.finish(Err(LoadError::Command { opcode: OP_READ_BOOT_PARAMS, status }));
         };
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "Intel boot params: device revision {}, secure boot {}, OTP lock {}, API lock {}, debug lock {}, minimum firmware {}-{}.{}",
             params.dev_revid,
             params.secure_boot,
@@ -1174,12 +1182,12 @@ impl Loader {
     /// A ROM controller: its patch when the firmware folder has one
     fn rom(&mut self, v: LegacyVersion) -> Vec<Action> {
         if v.fw_patch_num != 0 {
-            tracing::info!("Intel ROM firmware is patched already (patch number 0x{:02X})", v.fw_patch_num);
+            tracing::info!(target: LOG_TARGET, "Intel ROM firmware is patched already (patch number 0x{:02X})", v.fw_patch_num);
             return self.finish(Ok(Outcome::AlreadyRunning));
         }
         let names = rom_patch_files(&v);
         let Some((file, data)) = names.iter().find_map(|f| (self.read_file)(f).map(|d| (f.clone(), d))) else {
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "Intel ROM patch {} (or {}) not in the firmware folder; the ROM firmware runs unpatched",
                 names[0],
                 names[1]
@@ -1189,11 +1197,11 @@ impl Loader {
         let steps = match parse_bseq(&data) {
             Ok(steps) => steps,
             Err(why) => {
-                tracing::warn!("Intel ROM patch {file}: {why}; the ROM firmware runs unpatched");
+                tracing::warn!(target: LOG_TARGET, "Intel ROM patch {file}: {why}; the ROM firmware runs unpatched");
                 return self.finish(Ok(Outcome::Rom));
             }
         };
-        tracing::info!("Intel ROM patch {file}: {} bytes, {} commands", data.len(), steps.len());
+        tracing::info!(target: LOG_TARGET, "Intel ROM patch {file}: {} bytes, {} commands", data.len(), steps.len());
         self.state = State::RomMfgEnter(RomPatch { file, steps, at: 0, started: Instant::now() });
         vec![Action::Command(command(OP_MFG_MODE, &[0x01, 0x00])), Action::Timer(COMMAND_TIMEOUT_MS)]
     }
@@ -1216,7 +1224,7 @@ impl Loader {
             },
         };
         if !matched {
-            tracing::warn!(
+            tracing::warn!(target: LOG_TARGET,
                 "Intel ROM patch {}: command {} of {} (0x{:04X}) answered with {:02X?}, the file has {:02X?}; the ROM firmware runs unpatched",
                 p.file,
                 p.at + 1,
@@ -1233,7 +1241,7 @@ impl Loader {
             self.state = State::RomPatching(p);
             return vec![Action::Command(next), Action::Timer(COMMAND_TIMEOUT_MS)];
         }
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "Intel ROM patch {}: {} commands sent in {} ms",
             p.file,
             p.steps.len(),
@@ -1288,7 +1296,7 @@ impl Loader {
             IMG_BOOTLOADER if v.sbe_type > 0x03 => self.finish(Err(LoadError::Unsupported("secure boot engine type"))),
             IMG_BOOTLOADER | IMG_IML if self.downloads < MAX_DOWNLOADS => {
                 if v.api_lock != 0 && v.unlock_policy == 0 && matches!(v.hw_variant(), 0x1C..=0x1E | 0x22) {
-                    tracing::warn!(
+                    tracing::warn!(target: LOG_TARGET,
                         "Intel controller is API-locked; the unlocker image (intel/unlocker.sfi) is not loaded"
                     );
                 }
@@ -1321,7 +1329,7 @@ impl Loader {
         let build = image
             .build
             .map_or_else(|| "unknown".to_owned(), |(num, ww, yy)| format!("{num}-{ww}.{}", 2000 + yy as u32));
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "Intel firmware {file}: {} bytes, {:?} header, {} Secure Send commands, boot address 0x{:08X}, build {build}",
             data.len(),
             image.header,
@@ -1329,7 +1337,7 @@ impl Loader {
             image.boot_address
         );
         if image.build.is_none() {
-            tracing::warn!("Intel firmware {file} has no Write Boot Params: booting from address 0");
+            tracing::warn!(target: LOG_TARGET, "Intel firmware {file} has no Write Boot Params: booting from address 0");
         }
         self.last_firmware = Some(file.clone());
         let first = image.commands[0].clone();
@@ -1363,7 +1371,7 @@ impl Loader {
                     self.state = State::Checking(d);
                     return self.finish(Err(LoadError::Rejected(result)));
                 }
-                tracing::info!("Intel firmware {} accepted in {} ms", d.file, d.started.elapsed().as_millis());
+                tracing::info!(target: LOG_TARGET, "Intel firmware {} accepted in {} ms", d.file, d.started.elapsed().as_millis());
                 // Reset type soft, patch enable, no DDC reload, boot from
                 // the address given
                 let mut params = vec![0x00, 0x01, 0x00, 0x01];
@@ -1381,11 +1389,11 @@ impl Loader {
     fn on_bootup(&mut self) -> Vec<Action> {
         let State::Booting(d) = std::mem::replace(&mut self.state, State::Idle) else {
             // Not waiting for one (e.g. the controller restarted on its own)
-            tracing::debug!("Intel bootup event outside a boot: ignored");
+            tracing::debug!(target: LOG_TARGET, "Intel bootup event outside a boot: ignored");
             return Vec::new();
         };
         self.downloads += 1;
-        tracing::info!("Intel firmware {} booted in {} ms", d.file, d.started.elapsed().as_millis());
+        tracing::info!(target: LOG_TARGET, "Intel firmware {} booted in {} ms", d.file, d.started.elapsed().as_millis());
         match d.then {
             // Legacy: the operational firmware runs
             AfterBoot::Ddc(stem, v) => {
@@ -1409,15 +1417,15 @@ impl Loader {
         let commands = match self.read(&file, req).map(|d| parse_ddc(&d)) {
             Some(Ok(c)) if !c.is_empty() => c,
             Some(Ok(_)) => {
-                tracing::warn!("Intel DDC {file} is empty");
+                tracing::warn!(target: LOG_TARGET, "Intel DDC {file} is empty");
                 return self.event_mask(false);
             }
             Some(Err(why)) => {
-                tracing::warn!("Intel DDC {file}: {why}; the controller runs with its defaults");
+                tracing::warn!(target: LOG_TARGET, "Intel DDC {file}: {why}; the controller runs with its defaults");
                 return self.event_mask(false);
             }
             None => {
-                tracing::warn!("Intel DDC {file} not found; the controller runs with its defaults");
+                tracing::warn!(target: LOG_TARGET, "Intel DDC {file} not found; the controller runs with its defaults");
                 return self.event_mask(false);
             }
         };
@@ -1485,7 +1493,7 @@ impl ChipLoader for Loader {
 }
 
 fn log_tlv(v: &TlvVersion) {
-    tracing::info!(
+    tracing::info!(target: LOG_TARGET,
         "Intel TLV controller: variant 0x{:02X}, {}, CNVi 0x{:08X}, CNVr 0x{:08X}, secure boot engine {}, minimum firmware {}-{}.{}, firmware file {}.sfi",
         v.hw_variant(),
         match v.img_type {

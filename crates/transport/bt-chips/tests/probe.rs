@@ -1,7 +1,7 @@
 //! Tests of the chip probe (src/probe.rs) against a simulated controller
 
-use bt_host::bringup::{Action, ChipLoader, ControlData, ControlRequest, Outcome};
-use bt_host::probe::{Probe, ProbeReport, StepKind};
+use bt_chips::bringup::{Action, ChipLoader, ControlData, ControlRequest, Outcome};
+use bt_chips::probe::{Probe, ProbeReport, StepKind};
 
 fn command_complete(opcode: u16, ret: &[u8]) -> Vec<u8> {
     let [lo, hi] = opcode.to_le_bytes();

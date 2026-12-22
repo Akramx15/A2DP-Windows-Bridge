@@ -31,6 +31,10 @@ use crate::chips::ChipVendor;
 use crate::driver_files::{self, Rejected, file_name};
 use crate::driver_package::Index;
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::firmware_pick";
+
 /// A loader's check of a file: Ok, or why it is not what its name says
 pub type Check = fn(&str, &[u8]) -> Result<(), &'static str>;
 
@@ -217,17 +221,17 @@ pub fn reader(dir: PathBuf, adapter: Option<(u16, u16)>, src: Source) -> crate::
         let index = crate::driver_package::this_pc_if_ready();
         let picked = pick(&dir, windows.as_deref(), index.as_deref(), adapter, &src, name);
         for r in &picked.rejected {
-            tracing::warn!("{} firmware: skipped {}", src.vendor, r.line());
+            tracing::warn!(target: LOG_TARGET, "{} firmware: skipped {}", src.vendor, r.line());
             driver_files::note_rejected(r.clone());
         }
         let (data, origin) = picked.data?;
         match &origin {
             Origin::Folder => {
-                tracing::info!("{} firmware: {name} from the firmware folder, {} bytes", src.vendor, data.len());
+                tracing::info!(target: LOG_TARGET, "{} firmware: {name} from the firmware folder, {} bytes", src.vendor, data.len());
                 driver_files::note_folder_file_named(name);
             }
             Origin::Driver { path, own } => {
-                tracing::info!(
+                tracing::info!(target: LOG_TARGET,
                     "{} firmware: {name} from the {}Windows driver ({}{}), {} bytes",
                     src.vendor,
                     if *own { "adapter's own " } else { "vendor's " },
@@ -428,17 +432,17 @@ pub fn preflight_in(
 
 /// The loader family of an adapter, None for a chip no loader of
 /// BlueCaster loads firmware into here (Realtek chips of BTstack's table
-/// have their own check, chips::firmware_check)
-pub fn family(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Family> {
+/// have their own check, chips::firmware_check). `btstack_table`: the host
+/// stack's own Realtek firmware table (crate::chips::resolve_realtek_pid)
+pub fn family(vendor: ChipVendor, vid: u16, pid: u16, btstack_table: &[(u16, u16, &str)]) -> Option<Family> {
     match vendor {
         ChipVendor::MediaTek if crate::chips::chip_supported(vendor, vid, pid) => Some(crate::mediatek::family(pid)),
         ChipVendor::Qualcomm if crate::chips::QUALCOMM_AR30XX.contains(&(vid, pid)) => Some(crate::atheros::family()),
         ChipVendor::Qualcomm if crate::chips::chip_supported(vendor, vid, pid) => Some(crate::qualcomm::family()),
         ChipVendor::Intel => Some(crate::intel::family()),
         ChipVendor::Broadcom => crate::broadcom::family(vid, pid),
-        ChipVendor::Realtek => {
-            crate::realtek_btnic::adapter_chip(vid, pid).map(|(_, file)| crate::realtek_btnic::family(file))
-        }
+        ChipVendor::Realtek => crate::realtek_btnic::adapter_chip(vid, pid, btstack_table)
+            .map(|(_, file)| crate::realtek_btnic::family(file)),
         _ => None,
     }
 }
@@ -452,8 +456,15 @@ pub const KEEP: Duration = Duration::from_secs(10);
 
 /// Whether firmware for this adapter is there, before it starts: None for
 /// a chip without a loader here. Never waits for the driver store's read
-/// (without it, only the name search runs).
-pub fn preflight(vendor: ChipVendor, vid: u16, pid: u16, dir: &Path) -> Option<Preflight> {
+/// (without it, only the name search runs). `btstack_table` as for
+/// [`family`].
+pub fn preflight(
+    vendor: ChipVendor,
+    vid: u16,
+    pid: u16,
+    dir: &Path,
+    btstack_table: &[(u16, u16, &str)],
+) -> Option<Preflight> {
     let key = (vendor, vid, pid, dir.to_path_buf());
     {
         let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
@@ -463,7 +474,7 @@ pub fn preflight(vendor: ChipVendor, vid: u16, pid: u16, dir: &Path) -> Option<P
             return Some(p.clone());
         }
     }
-    let family = family(vendor, vid, pid)?;
+    let family = family(vendor, vid, pid, btstack_table)?;
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
     let index = crate::driver_package::this_pc_if_ready();
     let found = preflight_in(&family, dir, windows.as_deref(), index.as_deref(), (vid, pid));
@@ -626,69 +637,5 @@ mod tests {
         let p = preflight_in(&none, &dir, Some(&windows), Some(&index), (0x1234, 0xABCD));
         assert_eq!((p.available, p.summary()), (false, "not found".to_string()));
         let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// Which firmware each adapter ID would get on this PC, and from which
-    /// package: read only, file and INF names only. The IDs come from
-    /// BLUECASTER_FW_IDS ("2357:0604,8087:0033"), the firmware folder from
-    /// BLUECASTER_FW_DIR (none: an empty folder).
-    /// `cargo test -p bt-host this_pcs_firmware_choice -- --ignored --nocapture`
-    #[test]
-    #[ignore = "reads this PC's driver store"]
-    fn this_pcs_firmware_choice() {
-        let ids = std::env::var("BLUECASTER_FW_IDS").unwrap_or_default();
-        let dir = std::env::var_os("BLUECASTER_FW_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| std::env::temp_dir().join("bc-no-firmware-folder"));
-        let index = crate::driver_package::this_pc().expect("the driver store");
-        let windows = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
-        for id in ids.split(',').filter(|s| !s.trim().is_empty()) {
-            let (v, p) = id.trim().split_once(':').unwrap();
-            let (vid, pid) = (u16::from_str_radix(v, 16).unwrap(), u16::from_str_radix(p, 16).unwrap());
-            let packages = index.packages(vid, pid);
-            let mut vendor = crate::chips::vendor_for_usb(vid, pid, None);
-            if vendor == ChipVendor::Unknown
-                && let Some(found) = crate::driver_package::identify(&packages)
-            {
-                vendor = found.vendor;
-            }
-            println!("{vid:04X}:{pid:04X} {}", vendor.name());
-            for p in &packages {
-                println!("  package {}", p.summary(6));
-            }
-            let realtek = crate::chips::resolve_realtek_pid(vid, pid, crate::realtek_usb_firmware());
-            if let Some((fw, _)) = realtek.and_then(|chip| crate::chips::firmware_files(chip, "")) {
-                let stem = fw.strip_suffix(".bin").unwrap_or(&fw).to_owned();
-                let own = crate::realtek_btnic::own_driver_firmware(&stem, vid, pid);
-                let generic = crate::realtek_btnic::driver_firmware(&stem);
-                let by_content = crate::realtek_btnic::own_package_patch_by_content(&packages, &stem);
-                let show = |p: &Option<PathBuf>| {
-                    p.as_ref().map_or("none".to_owned(), |p| {
-                        format!(
-                            "{} ({} {})",
-                            file_name(p),
-                            driver_files::package_inf(p).unwrap_or_else(|| "outside the driver store".into()),
-                            driver_files::package_version(p).unwrap_or_default()
-                        )
-                    })
-                };
-                println!(
-                    "  Realtek {stem}: own package {}, newest driver copy {}, own package by content {}",
-                    show(&own),
-                    show(&generic),
-                    show(&by_content)
-                );
-                let chosen = own.or(generic).or(by_content);
-                println!("  -> BTstack download: {}", show(&chosen));
-            }
-            match family(vendor, vid, pid) {
-                Some(f) => {
-                    let p = preflight_in(&f, &dir, Some(&windows), Some(&index), (vid, pid));
-                    println!("  -> loader firmware: {}", p.summary());
-                }
-                None if realtek.is_none() => println!("  -> no firmware loader for it"),
-                None => {}
-            }
-        }
     }
 }

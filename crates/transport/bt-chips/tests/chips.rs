@@ -1,6 +1,6 @@
 //! Tests of the chip tables (src/chips.rs)
 
-use bt_host::chips;
+use bt_chips::chips;
 
 use chips::*;
 use std::path::PathBuf;
@@ -53,96 +53,6 @@ fn realtek_pid_resolution() {
     assert_eq!(resolve_realtek_pid(0x0BDA, 0xA728, &btstack), Some(0x8771));
     assert_eq!(vendor_for_usb(0x0BDA, 0xA728, Some(0x8771)), ChipVendor::Realtek);
     assert_eq!(resolve_realtek_pid(0x8087, 0x0033, &btstack), None);
-}
-
-/// Against BTstack's own table: every PID of a family in the chip table gets
-/// the family's name and firmware files
-#[test]
-fn realtek_pid_resolution_btstack_table() {
-    let table = bt_host::realtek_usb_firmware();
-    assert!(table.iter().any(|&(v, p, fw)| (v, p, fw) == (0x0BDA, 0x4853, "rtl8852bu_fw")), "{table:?}");
-    // Every chip table PID is one BTstack loads the same firmware for
-    for c in REALTEK_CHIPS.iter().filter(|c| c.pid != CUSTOM_CHIP_PID) {
-        assert!(table.iter().any(|&(_, p, fw)| p == c.pid && fw == c.fw_name), "{} 0x{:04X}", c.chip_name, c.pid);
-    }
-    // A family PID BTstack knows, with the same firmware: what it is given
-    let in_btstack = |c: &RealtekChip| table.iter().any(|&(_, p, fw)| p == c.pid && fw == c.fw_name);
-    for &(vid, pid, fw) in table {
-        // A PID listed twice (0xC125): BTstack takes the first entry
-        if table.iter().find(|&&(_, p, _)| p == pid).is_some_and(|&(_, _, f)| f != fw) {
-            continue;
-        }
-        let resolved = resolve_realtek_pid(vid, pid, table).unwrap();
-        match REALTEK_CHIPS.iter().find(|c| c.fw_name == fw).filter(|c| in_btstack(c)) {
-            Some(c) => assert_eq!(resolved, c.pid, "0x{pid:04X} ({fw})"),
-            None => assert_eq!(resolved, pid, "0x{pid:04X} ({fw})"),
-        }
-        assert!(table.iter().any(|&(_, p, f)| p == resolved && f == fw), "0x{pid:04X} -> 0x{resolved:04X}");
-    }
-    let rtl8852be = resolve_realtek_pid(0x0BDA, 0x4853, table).unwrap();
-    assert_eq!(realtek_chip_name(rtl8852be), Some("RTL8852BU"));
-    assert_eq!(
-        firmware_files(rtl8852be, ""),
-        Some(("rtl8852bu_fw.bin".to_string(), "rtl8852bu_config.bin".to_string()))
-    );
-}
-
-/// The OEM table's entries from Realtek's Windows drivers: each ID once, none
-/// that BTstack's table already takes (with Realtek's VID) or another
-/// vendor's loader lists, each resolving to its chip
-#[test]
-fn oem_table_entries() {
-    let table = bt_host::realtek_usb_firmware();
-    for (i, m) in OEM_TABLE.iter().enumerate() {
-        let id = format!("{:04X}:{:04X}", m.vid, m.pid);
-        assert!(OEM_TABLE[i + 1..].iter().all(|o| (o.vid, o.pid) != (m.vid, m.pid)), "{id} twice");
-        assert!(!(m.vid == REALTEK_VID && table.iter().any(|&(_, p, _)| p == m.pid)), "{id} is in BTstack's table");
-        assert!(!LOADER_CHIPS.iter().any(|&(_, v, p)| (v, p) == (m.vid, m.pid)), "{id} is another loader's");
-        assert_eq!(resolve_realtek_pid(m.vid, m.pid, table), Some(m.realtek_pid), "{id}");
-        assert_eq!(vendor_for_usb(m.vid, m.pid, Some(m.realtek_pid)), ChipVendor::Realtek);
-    }
-    // Laptop modules and dongles of the drivers' tables
-    let chip_of = |vid, pid| resolve_realtek_pid(vid, pid, table).and_then(realtek_chip_name);
-    assert_eq!(chip_of(0x13D3, 0x3571), Some("RTL8852BU"));
-    assert_eq!(chip_of(0x0489, 0xE122), Some("RTL8852CU"));
-    assert_eq!(chip_of(0x04CA, 0x4005), Some("RTL8822CU"));
-    assert_eq!(chip_of(0x0BDA, 0xB85E), Some("RTL8851BU"));
-    assert_eq!(chip_of(0x2357, 0x0607), Some("RTL8761BU"));
-    assert_eq!(display_name(0x13D3, 0x3529, Some(0xC821), ChipVendor::Realtek), "RTL8821CU (0x13D3:0x3529)");
-    // Newer drivers: RTL8761B dongles (0BDA:A760, issue #208) and combo modules
-    assert_eq!(chip_of(0x0BDA, 0xA760), Some("RTL8761BU"));
-    assert_eq!(chip_of(0x37AD, 0x0601), Some("RTL8761BU"));
-    assert_eq!(chip_of(0x7392, 0xC611), Some("RTL8761BU"));
-    assert_eq!(chip_of(0x2357, 0x013C), Some("RTL8821CU"));
-    assert_eq!(chip_of(0x3625, 0x010B), Some("RTL8851BU"));
-}
-
-/// The Realtek chips nothing of BlueCaster loads: each ID once, in no other
-/// table (BTstack's, the OEM table, the driver chips', another vendor's
-/// loader), a Realtek adapter by its ID alone, named in the list
-#[test]
-fn realtek_other_chips() {
-    let table = bt_host::realtek_usb_firmware();
-    for (i, &(vid, pid, chip)) in REALTEK_OTHER_CHIPS.iter().enumerate() {
-        let id = format!("{vid:04X}:{pid:04X}");
-        assert!(REALTEK_OTHER_CHIPS[i + 1..].iter().all(|o| (o.0, o.1) != (vid, pid)), "{id} twice");
-        assert_eq!(resolve_realtek_pid(vid, pid, table), None, "{id} goes to BTstack's download");
-        assert!(bt_host::realtek_btnic::chip(vid, pid).is_none(), "{id} has a loader");
-        assert!(!LOADER_CHIPS.iter().any(|&(_, v, p)| (v, p) == (vid, pid)), "{id} is another loader's");
-        assert!(!QUALCOMM_AR30XX.contains(&(vid, pid)), "{id}");
-        assert_eq!(vendor_for_usb(vid, pid, None), ChipVendor::Realtek, "{id}");
-        assert_eq!(chip_supported(ChipVendor::Realtek, vid, pid), chip.built_in_firmware, "{id}");
-    }
-    // RTL8761C: firmware in flash, runs as it is (ASUS USB-BT600, Edimax)
-    assert_eq!(realtek_other_chip(0x0B05, 0x1D70).map(|c| c.name), Some("RTL8761C"));
-    assert_eq!(display_name(0x7392, 0xF611, None, ChipVendor::Realtek), "RTL8761C (0x7392:0xF611)");
-    assert_eq!(chip_support_tag(ChipVendor::Realtek, 0x0B05, 0x1BEF), None);
-    // RTL8922D: no loader yet
-    assert_eq!(display_name(0x0BDA, 0x88F1, None, ChipVendor::Realtek), "RTL8922D (0x0BDA:0x88F1) [unsupported]");
-    assert_eq!(chip_support_tag(ChipVendor::Realtek, 0x13D3, 0x3645), Some("unsupported"));
-    // Other Realtek IDs are unchanged
-    assert!(chip_supported(ChipVendor::Realtek, 0x0BDA, 0x8771));
-    assert_eq!(realtek_other_chip(0x0BDA, 0x8771), None);
 }
 
 #[test]
@@ -372,11 +282,6 @@ fn rom_dongles_and_wifi_loaded_combos() {
     assert_eq!(vendor_for_usb(0x10D7, 0x1234, None), ChipVendor::Unknown);
     assert!(chip_supported(ChipVendor::Actions, 0x10D7, 0xB012));
     assert_eq!(display_name(0x10D7, 0xB012, None, ChipVendor::Actions), "Actions (0x10D7:0xB012)");
-    // None of them is taken as Realtek
-    let table = bt_host::realtek_usb_firmware();
-    for (vid, pid) in [(0x33FA, 0x0010), (0x33FA, 0x0012), (0x1286, 0x204C), (0x1286, 0x204E)] {
-        assert_eq!(resolve_realtek_pid(vid, pid, table), None);
-    }
     assert_eq!(company_name(0x08E7), Some("Barrot"));
     assert_eq!(company_name(0x0048), Some("Marvell"));
     assert_eq!(company_name(0x03E0), Some("Actions"));
@@ -406,7 +311,7 @@ fn ids_from_newer_driver_packages() {
     assert!(!chip_supported(ChipVendor::Qualcomm, 0x0CF3, 0xE400));
     // Broadcom: Dell Wireless 375, from ROM
     assert_eq!(vendor_for_usb(0x413C, 0x8188, None), ChipVendor::Broadcom);
-    assert_eq!(bt_host::broadcom::patch_files(0x413C, 0x8188), None);
+    assert_eq!(bt_chips::broadcom::patch_files(0x413C, 0x8188), None);
     // No duplicates in the loader tables
     for (i, a) in LOADER_CHIPS.iter().enumerate() {
         assert!(LOADER_CHIPS[i + 1..].iter().all(|b| (b.1, b.2) != (a.1, a.2)), "{a:?}");

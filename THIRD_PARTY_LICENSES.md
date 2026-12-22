@@ -23,7 +23,7 @@ repository. The Rust crates are pinned in `Cargo.lock`.
 | libopenaptx | 0.2.0 (tag `0.2.0`, commit `2459ed4`) | LGPL-2.1-or-later | Aurelien Jacobs, Pali Rohár | aptX / aptX HD / aptX LL audio encoding, and decoding for the A2DP sink tool (developer mode; also in `bluecaster_decode`, §14) | `bluecaster-core.exe` |
 | fdk-aac | `v3.0.0` (commit `a68a51a`) | FDK-AAC | Fraunhofer-Gesellschaft | AAC-LC audio encoding, and decoding for the A2DP sink tool (developer mode; also in `bluecaster_decode`, §14) | `bluecaster-core.exe` |
 | BTstack | `v1.8.3-39-g9edb5d82e` (master, commit `9edb5d82e`) | LicenseRef-BTstack (BSD-3-Clause-style **with a non-commercial clause**) | BlueKitchen GmbH; Matthias Ringwald | User-mode Bluetooth stack | `bluecaster-core.exe` |
-| Bluedroid SBC encoder, ported to Rust | ported from BTstack `9edb5d82e` (`3rd-party/bluedroid/encoder/`) | Apache-2.0 | Broadcom Corporation | SBC audio encoding (`crates/codecs/codec/src/sbc/`) | `bluecaster-core.exe` |
+| Bluedroid SBC encoder, ported to Rust | ported from BTstack `9edb5d82e` (`3rd-party/bluedroid/encoder/`) | Apache-2.0 | Broadcom Corporation | SBC audio encoding (`crates/codecs/codec/src/sbc/`, `crates/codecs/a2dp-caps/src/sbc.rs`) | `bluecaster-core.exe` |
 | Bluedroid SBC encoder and decoder (C, bundled in BTstack) | as in BTstack `9edb5d82e` (`3rd-party/bluedroid/`) | Apache-2.0 | Broadcom Corporation; The Android Open Source Project; Open Interface North America, Inc. | mSBC voice codec of the headset microphone, §5 | `bluecaster-core.exe` |
 | rijndael (bundled in BTstack) | as in BTstack `9edb5d82e` (`3rd-party/rijndael/`) | Public domain | Philip J. Erdelsky | AES (used by BTstack) | `bluecaster-core.exe` |
 | tinydir (bundled in BTstack) | as in BTstack `9edb5d82e` (`3rd-party/tinydir/`) | BSD-2-Clause | tinydir authors | Directory listing in BTstack's Broadcom chipset driver | `bluecaster-core.exe` |
@@ -293,7 +293,7 @@ a commercial BTstack license from BlueKitchen GmbH.
 
 - **Source**: `extern/btstack/3rd-party/bluedroid/encoder/` (originally from AOSP
   Bluedroid), as contained in BTstack commit `9edb5d82e`
-- **Path in project**: `crates/codecs/codec/src/sbc/` — the fixed-point encoder
+- **Path in project**: `crates/codecs/codec/src/sbc/`, `crates/codecs/a2dp-caps/src/sbc.rs` — the fixed-point encoder
   translated from C to Rust. Each ported file carries the Broadcom copyright and
   the Apache-2.0 notice and states that it was ported
 - **License**: Apache License 2.0 (per the C file headers)
@@ -619,7 +619,7 @@ The BlueCaster project code itself (excluding third-party libraries) is licensed
 under **either the Apache License 2.0 or the MIT License, at your option**
 (SPDX `Apache-2.0 OR MIT`). See [`LICENSE`](LICENSE),
 [`LICENSE-APACHE`](LICENSE-APACHE) and [`LICENSE-MIT`](LICENSE-MIT) in the
-project root. The Rust SBC encoder in `crates/codecs/codec/src/sbc/` is a port
+project root. The Rust SBC encoder in `crates/codecs/codec/src/sbc/` (and `crates/codecs/a2dp-caps/src/sbc.rs`) is a port
 of Apache-2.0 code and carries its notices (§5).
 
 Versions up to and including v1.0.18-beta.2 were released under the MIT

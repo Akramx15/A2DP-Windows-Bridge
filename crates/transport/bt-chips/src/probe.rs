@@ -14,7 +14,7 @@
 //! descriptors Windows keeps ([`ProbeReport::usb`]).
 //!
 //! [`Probe`] is a [`ChipLoader`]: the app runs it on the raw transport in
-//! place of HCI init ([`crate::BtHost::probe`]), so its packets are in the
+//! place of HCI init (bt-host's `BtHost::probe`), so its packets are in the
 //! HCI capture as well.
 
 use std::collections::VecDeque;
@@ -22,6 +22,10 @@ use std::time::Instant;
 
 use crate::bringup::{Action, ChipLoader, ControlRequest, Outcome, UsbDescriptors};
 use crate::chips;
+
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::probe";
 
 const EVENT_COMMAND_COMPLETE: u8 = 0x0E;
 const EVENT_COMMAND_STATUS: u8 = 0x0F;
@@ -172,7 +176,7 @@ impl ProbeReport {
             s.company_name = s.company.and_then(chips::company_name);
         }
         if let Some(a) = self.ret(0x1009).and_then(|v| v.get(..6)) {
-            s.address = Some(crate::addr_str(&[a[5], a[4], a[3], a[2], a[1], a[0]]));
+            s.address = Some(bt_hci::addr_str(&[a[5], a[4], a[3], a[2], a[1], a[0]]));
         }
         if let Some(n) = self.ret(0x0C14) {
             let end = n.iter().position(|&b| b == 0).unwrap_or(n.len());
@@ -231,7 +235,7 @@ impl Probe {
             self.done = true;
             self.sent = None;
             self.report.millis = self.started.elapsed().as_millis() as u32;
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "chip probe: {} of {} requests answered in {} ms",
                 self.report.steps.iter().filter(|s| s.answer.is_some()).count(),
                 self.report.steps.len(),
@@ -289,7 +293,7 @@ impl ChipLoader for Probe {
 
     fn start(&mut self) -> Vec<Action> {
         *self = Probe::new();
-        tracing::info!("chip probe: {} HCI read commands and the USB descriptors, no HCI Reset", HCI_STEPS.len());
+        tracing::info!(target: LOG_TARGET, "chip probe: {} HCI read commands and the USB descriptors, no HCI Reset", HCI_STEPS.len());
         // Bootloader mode: closing the adapter afterwards sends no HCI Reset
         // either, and events on the bulk IN pipe (a bootloader's) count too
         let mut actions = vec![Action::Bootloader(true)];
@@ -307,7 +311,7 @@ impl ChipLoader for Probe {
             Some(step) if Probe::answers(event) == step.opcode() => {
                 step.millis = millis;
                 step.answer = Some(event.to_vec());
-                tracing::debug!("chip probe: {} answered in {millis} ms", step.name);
+                tracing::debug!(target: LOG_TARGET, "chip probe: {} answered in {millis} ms", step.name);
                 self.send_next()
             }
             _ => {
@@ -325,7 +329,7 @@ impl ChipLoader for Probe {
         }
         if let Some(step) = self.report.steps.last_mut() {
             step.millis = STEP_TIMEOUT_MS;
-            tracing::info!("chip probe: no answer to {}", step.name);
+            tracing::info!(target: LOG_TARGET, "chip probe: no answer to {}", step.name);
         }
         self.send_next()
     }
@@ -354,7 +358,7 @@ impl ChipLoader for Probe {
                 step.answer = Some(data);
             }
             Err(e) => {
-                tracing::info!("chip probe: {}: {e}", step.name);
+                tracing::info!(target: LOG_TARGET, "chip probe: {}: {e}", step.name);
                 step.error = Some(e);
             }
         }

@@ -26,6 +26,10 @@ use std::path::{Path, PathBuf};
 use super::{FW_VARIANT_OPERATIONAL, LegacyVersion, OP_WRITE_DDC, TlvVersion, parse_bseq, parse_ddc, top_id};
 use crate::driver_files;
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::intel::driver";
+
 /// What the loader looks for
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -239,7 +243,7 @@ pub fn find(sys: &[u8], req: &Request) -> Option<Found> {
         1 => Some(Found { data: candidates.remove(0), exact: false }),
         0 => None,
         several => {
-            tracing::debug!("intel: Intel's driver has {several} different images for this chip; none taken");
+            tracing::debug!(target: LOG_TARGET, "intel: Intel's driver has {several} different images for this chip; none taken");
             None
         }
     }
@@ -291,7 +295,7 @@ fn from_driver_in_order(windows: &Path, req: &Request, first: &[PathBuf]) -> Opt
         // The package folder, for the log (no user path in it)
         let package = path.parent().map(driver_files::file_name).unwrap_or_default();
         if found.exact {
-            tracing::info!("intel: {:?} read from Intel's driver ({package}), {} bytes", req.kind, found.data.len());
+            tracing::info!(target: LOG_TARGET, "intel: {:?} read from Intel's driver ({package}), {} bytes", req.kind, found.data.len());
             driver_files::note_driver_file_of(&driver_files::file_name(path), path, own);
             return Some(found.data);
         }
@@ -301,7 +305,7 @@ fn from_driver_in_order(windows: &Path, req: &Request, first: &[PathBuf]) -> Opt
     }
     let (package, data, path, own) = by_prefix?;
     driver_files::note_driver_file_of(&driver_files::file_name(&path), &path, own);
-    tracing::info!(
+    tracing::info!(target: LOG_TARGET,
         "intel: {:?} read from Intel's driver ({package}), {} bytes; only the chip's IDs matched",
         req.kind,
         data.len()

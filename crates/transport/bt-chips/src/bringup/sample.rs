@@ -33,6 +33,10 @@ use crate::bringup::{
     Outcome, hci_command, parse_event,
 };
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::bringup::sample";
+
 const OP_READ_LOCAL_VERSION: u16 = 0x1001;
 /// Made up: "download a firmware chunk" (vendor command, OGF 0x3F), taken
 /// on the bulk OUT pipe
@@ -100,7 +104,7 @@ impl Loader {
     /// goes off (HCI init may send HCI Reset again). A failure leaves it
     /// on: the chip is still in its bootloader.
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!("sample loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
+        tracing::debug!(target: LOG_TARGET, "sample loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
         self.state = State::Done;
         let mut actions = Vec::new();
         if result.is_ok() {
@@ -116,7 +120,7 @@ impl Loader {
         let Some(subversion) = ret.get(6..8).map(|v| u16::from_le_bytes([v[0], v[1]])) else {
             return self.finish(Err(LoadError::BadVersion));
         };
-        tracing::info!("sample chip: LMP subversion 0x{subversion:04X}");
+        tracing::info!(target: LOG_TARGET, "sample chip: LMP subversion 0x{subversion:04X}");
         if subversion != ROM_SUBVERSION {
             return self.finish(Ok(Outcome::AlreadyRunning));
         }
@@ -132,7 +136,7 @@ impl Loader {
     }
 
     fn on_chip_id(&mut self, id: u32) -> Vec<Action> {
-        tracing::info!("sample chip: chip ID 0x{id:08X}");
+        tracing::info!(target: LOG_TARGET, "sample chip: chip ID 0x{id:08X}");
         // The name only: the app also looks in the vendor's subfolder
         let file = format!("sample_{id:08x}.bin");
         let Some(data) = (self.read_file)(&file) else { return self.finish(Err(LoadError::MissingFile(file))) };
@@ -150,7 +154,7 @@ impl Loader {
                 hci_command(OP_DOWNLOAD, &params)
             })
             .collect();
-        tracing::info!("sample loader: {file}, {} bytes in {} commands", body.len(), chunks.len());
+        tracing::info!(target: LOG_TARGET, "sample loader: {file}, {} bytes in {} commands", body.len(), chunks.len());
         let first = chunks[0].clone();
         self.state = State::Downloading { file, chunks, next: 1 };
         vec![Action::BulkCommand(first), Action::Timer(COMMAND_TIMEOUT_MS)]
@@ -251,7 +255,7 @@ impl ChipLoader for Loader {
             Ok(d) if d.len() == 4 => self.on_chip_id(u32::from_le_bytes([d[0], d[1], d[2], d[3]])),
             Ok(_) => self.finish(Err(LoadError::Unsupported("chip ID register of another size"))),
             Err(e) => {
-                tracing::warn!("sample loader: reading the chip ID failed: {e}");
+                tracing::warn!(target: LOG_TARGET, "sample loader: reading the chip ID failed: {e}");
                 self.finish(Err(LoadError::Host("the chip ID could not be read over USB")))
             }
         }

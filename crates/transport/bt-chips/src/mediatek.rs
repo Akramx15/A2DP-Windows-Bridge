@@ -55,6 +55,10 @@ use crate::bringup::{
     Outcome, hci_command, parse_event,
 };
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::mediatek";
+
 const OP_READ_LOCAL_VERSION: u16 = 0x1001;
 /// The WMT command
 pub const OP_WMT: u16 = 0xFC6F;
@@ -375,7 +379,7 @@ impl Loader {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!("mediatek loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
+        tracing::debug!(target: LOG_TARGET, "mediatek loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
         self.state = State::Done;
         vec![Action::Done(result)]
     }
@@ -414,7 +418,7 @@ impl Loader {
             self.progress_waits = 0;
             return self.query(index);
         }
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "mediatek: {} of {} sections sent, switching Bluetooth on",
             self.sent_sections,
             self.sections.len()
@@ -442,7 +446,7 @@ impl Loader {
                 wmt_command(WMT_PATCH_DOWNLOAD, flag, part)
             })
             .collect();
-        tracing::info!("mediatek: sending section {index}, {} bytes in {n} commands", data.len());
+        tracing::info!(target: LOG_TARGET, "mediatek: sending section {index}, {} bytes in {n} commands", data.len());
         self.sent_sections += 1;
         self.next_chunk = 1;
         let first = self.chunks[0].clone();
@@ -470,13 +474,13 @@ impl Loader {
             Wmt::Query(_) | Wmt::Chunk => WMT_PATCH_DOWNLOAD,
         };
         if op != expected {
-            tracing::warn!("mediatek: WMT event for opcode 0x{op:02X}, waiting for 0x{expected:02X}");
+            tracing::warn!(target: LOG_TARGET, "mediatek: WMT event for opcode 0x{op:02X}, waiting for 0x{expected:02X}");
             return self.finish(Err(LoadError::Unsupported("the chip answered another WMT command")));
         }
         match what {
             Wmt::Query(index) => match flag {
                 SECTION_DONE => {
-                    tracing::info!("mediatek: the chip has section {index} already");
+                    tracing::info!(target: LOG_TARGET, "mediatek: the chip has section {index} already");
                     self.done_chunks += Self::chunk_count(&self.sections[index]);
                     self.section(index + 1)
                 }
@@ -505,15 +509,15 @@ impl Loader {
                 // MediaTek's driver stops on another answer; going on shows
                 // in the log whether the chip starts all the same
                 if (flag, data) == MT6639_SETUP_ANSWER {
-                    tracing::info!("mediatek: MT6639 setup command answered");
+                    tracing::info!(target: LOG_TARGET, "mediatek: MT6639 setup command answered");
                 } else {
-                    tracing::warn!("mediatek: MT6639 setup command answered with flag {flag}, data {data:02X?}");
+                    tracing::warn!(target: LOG_TARGET, "mediatek: MT6639 setup command answered with flag {flag}, data {data:02X?}");
                 }
                 self.func_on()
             }
             Wmt::FuncOn => {
                 let status = data.get(..2).map(|s| u16::from_be_bytes([s[0], s[1]]));
-                tracing::info!("mediatek: Bluetooth on, status {status:04X?}");
+                tracing::info!(target: LOG_TARGET, "mediatek: Bluetooth on, status {status:04X?}");
                 let file = std::mem::take(&mut self.file);
                 let detail = (self.sent_sections == 0).then_some("the chip had the firmware already");
                 self.finish(Ok(Outcome::Loaded { firmware: file, detail }))
@@ -535,13 +539,13 @@ impl Loader {
         let found = names.into_iter().find_map(|n| (self.read_file)(&n).map(|d| (n, d)));
         let Some((file, data)) = found else { return self.finish(Err(LoadError::MissingFile(wanted))) };
         if file != wanted {
-            tracing::info!("mediatek: {wanted} not found, using {file}");
+            tracing::info!(target: LOG_TARGET, "mediatek: {wanted} not found, using {file}");
         }
         self.chip = chip;
         match parse_firmware(&data, chip) {
             Ok(sections) => {
                 self.total_chunks = sections.iter().map(Self::chunk_count).sum();
-                tracing::info!(
+                tracing::info!(target: LOG_TARGET,
                     "mediatek: chip MT{chip:04X}, {file}: {} bytes, {} sections to check",
                     data.len(),
                     sections.len()
@@ -571,7 +575,7 @@ impl Loader {
                 vec![Action::UsbControl(read_register(REGISTER_FW_VERSION))]
             }
             State::ChipId => {
-                tracing::debug!("mediatek: chip ID register 0x{REGISTER_CHIP_ID:08X} = 0x{value:08X}");
+                tracing::debug!(target: LOG_TARGET, "mediatek: chip ID register 0x{REGISTER_CHIP_ID:08X} = 0x{value:08X}");
                 self.state = State::ChipId79xx;
                 vec![Action::UsbControl(read_register(REGISTER_CHIP_ID_79XX))]
             }
@@ -581,15 +585,15 @@ impl Loader {
                 actions
             }
             State::ChipId79xx => {
-                tracing::warn!("mediatek: chip ID 0x{value:08X} is not one this loader knows");
+                tracing::warn!(target: LOG_TARGET, "mediatek: chip ID 0x{value:08X} is not one this loader knows");
                 self.finish(Err(LoadError::Unsupported("a MediaTek chip this loader does not know")))
             }
             State::FwVersion { chip } => {
-                tracing::info!("mediatek: ROM version 0x{value:08X}");
+                tracing::info!(target: LOG_TARGET, "mediatek: ROM version 0x{value:08X}");
                 self.after_version(chip, value)
             }
             State::Flavor { chip, fw_version } => {
-                tracing::info!("mediatek: flavor register 0x{value:08X}");
+                tracing::info!(target: LOG_TARGET, "mediatek: flavor register 0x{value:08X}");
                 self.on_chip(chip, fw_version, value & FLAVOR_1A != 0)
             }
             state => {
@@ -623,7 +627,7 @@ impl Loader {
                 self.on_wmt(what, op, flag, &rest)
             }
             None => {
-                tracing::warn!("mediatek: unexpected answer to the WMT event read: {data:02X?}");
+                tracing::warn!(target: LOG_TARGET, "mediatek: unexpected answer to the WMT event read: {data:02X?}");
                 self.finish(Err(LoadError::Unsupported("an answer that is not a WMT event")))
             }
         }
@@ -652,7 +656,7 @@ impl ChipLoader for Loader {
             // The ROM refuses HCI: download
             (State::Version { .. }, HciEvent::Complete { opcode: OP_READ_LOCAL_VERSION, status, .. })
             | (State::Version { .. }, HciEvent::Status { opcode: OP_READ_LOCAL_VERSION, status }) => {
-                tracing::info!("mediatek: Read Local Version refused (0x{status:02X}): the ROM runs, downloading");
+                tracing::info!(target: LOG_TARGET, "mediatek: Read Local Version refused (0x{status:02X}): the ROM runs, downloading");
                 self.state = State::ChipId;
                 vec![Action::UsbControl(read_register(REGISTER_CHIP_ID))]
             }
@@ -681,7 +685,7 @@ impl ChipLoader for Loader {
         }
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Version { tries } if tries < VERSION_TRIES => {
-                tracing::info!("mediatek: no answer to Read Local Version, sending it again");
+                tracing::info!(target: LOG_TARGET, "mediatek: no answer to Read Local Version, sending it again");
                 self.read_version(tries + 1)
             }
             State::Version { .. } => {
@@ -689,7 +693,7 @@ impl ChipLoader for Loader {
                 // all. Not proof that the firmware runs (HCI Reset stays
                 // unanswered too): the ROM may wait for its download, so read
                 // the chip ID over endpoint 0 and take the normal path
-                tracing::info!("mediatek: no answer to Read Local Version, reading the chip ID to download");
+                tracing::info!(target: LOG_TARGET, "mediatek: no answer to Read Local Version, reading the chip ID to download");
                 self.state = State::ChipId;
                 vec![Action::UsbControl(read_register(REGISTER_CHIP_ID))]
             }
@@ -714,7 +718,7 @@ impl ChipLoader for Loader {
         // The first chip ID register unreadable: the second may still name
         // the chip (MediaTek's driver never reads the first on an MT7663)
         if matches!(self.state, State::ChipId) && !matches!(&result, Ok(d) if d.len() == 4) {
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "mediatek: chip ID register 0x{REGISTER_CHIP_ID:08X} unreadable ({result:02X?}), reading 0x{REGISTER_CHIP_ID_79XX:08X}"
             );
             self.state = State::ChipId79xx;
@@ -739,7 +743,7 @@ impl ChipLoader for Loader {
             Ok(d) => self.on_poll(d),
             Err(e) => {
                 if let Some((chip, v, version)) = unread(&self.state) {
-                    tracing::warn!(
+                    tracing::warn!(target: LOG_TARGET,
                         "mediatek: reading the {} failed: {e}",
                         if version { "ROM version" } else { "flavor" }
                     );
@@ -751,7 +755,7 @@ impl ChipLoader for Loader {
                 let at = self.started.elapsed().as_millis();
                 if let State::Waiting { what, polls, since, failed } = self.state {
                     let position = self.position(what);
-                    tracing::warn!(
+                    tracing::warn!(target: LOG_TARGET,
                         "mediatek: USB control transfer failed: {e} ({position}, {at} ms after the start, read {} of {})",
                         failed + 1,
                         READ_RETRIES + 1
@@ -762,7 +766,7 @@ impl ChipLoader for Loader {
                         return vec![Action::Timer(READ_RETRY_MS)];
                     }
                 } else {
-                    tracing::warn!("mediatek: USB control transfer failed: {e} ({at} ms after the start)");
+                    tracing::warn!(target: LOG_TARGET, "mediatek: USB control transfer failed: {e} ({at} ms after the start)");
                 }
                 self.finish(Err(LoadError::Host("a USB control transfer to the chip failed")))
             }
@@ -934,7 +938,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
         .find_map(|path| {
             let data = std::fs::read(path).ok()?;
             let file = driver_container_file(&data, name)?;
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "mediatek: {name} from MediaTek's driver ({}), {} bytes",
                 crate::driver_files::file_name(path),
                 file.len()

@@ -5,8 +5,8 @@ use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
-use bt_host::bringup::sim;
-use bt_host::intel::*;
+use bt_chips::bringup::sim;
+use bt_chips::intel::*;
 
 // ---- packets ----
 
@@ -673,7 +673,7 @@ fn bseq(records: &[(Vec<u8>, Vec<Vec<u8>>)]) -> Vec<u8> {
 }
 
 fn cmd(opcode: u16, params: &[u8]) -> Vec<u8> {
-    bt_host::bringup::hci_command(opcode, params)
+    bt_chips::bringup::hci_command(opcode, params)
 }
 
 /// The shape of Intel's 7260 patch: patch pieces, settings (0xFC2F, a
@@ -856,7 +856,7 @@ fn rom_patch_file_that_does_not_parse() {
 }
 #[test]
 fn rom_and_first_bootloader_adapters_are_intel() {
-    use bt_host::chips::{ChipVendor, chip_support_tag, chip_supported, vendor_for_usb};
+    use bt_chips::chips::{ChipVendor, chip_support_tag, chip_supported, vendor_for_usb};
     // 7260 / 3160, 7265 / 3165, 8260 / 8265, 3168: the Intel loader runs
     // for them, with no tag
     for pid in [0x07DC, 0x0A2A, 0x0A2B, 0x0AA7] {

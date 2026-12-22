@@ -60,6 +60,10 @@ use crate::bringup::{
     Action, ChipLoader, ControlData, ControlKind, ControlRecipient, ControlRequest, FileReader, LoadError, Outcome,
 };
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::qualcomm";
+
 /// Vendor requests: a download's header (OUT), the status byte, the
 /// version (IN)
 pub const REQUEST_DOWNLOAD: u8 = 0x01;
@@ -370,7 +374,7 @@ impl Loader {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!("qualcomm loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
+        tracing::debug!(target: LOG_TARGET, "qualcomm loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
         self.state = State::Done;
         vec![Action::Done(result)]
     }
@@ -388,12 +392,12 @@ impl Loader {
             .map_err(|why| LoadError::BadFile { file: file.clone(), why })?;
         let (for_rom, patch) =
             rampatch_version(&data, rom).ok_or(LoadError::BadFile { file: file.clone(), why: "cut short" })?;
-        tracing::info!("qualcomm: {file}: {} bytes, for ROM 0x{for_rom:08X}, patch version 0x{patch:04X}", data.len());
+        tracing::info!(target: LOG_TARGET, "qualcomm: {file}: {} bytes, for ROM 0x{for_rom:08X}, patch version 0x{patch:04X}", data.len());
         if for_rom != rom.version {
             return Err(LoadError::BadFile { file, why: "made for another ROM version" });
         }
         if u32::from(patch) <= self.version.patch {
-            tracing::info!("qualcomm: the chip's patch 0x{:04X} is as new as the file's: not sent", self.version.patch);
+            tracing::info!(target: LOG_TARGET, "qualcomm: the chip's patch 0x{:04X} is as new as the file's: not sent", self.version.patch);
             return Ok(None);
         }
         Ok(Some(Download { file, data, header: rom.rampatch_header, done_bit: STATUS_PATCHED, what: "rampatch" }))
@@ -403,10 +407,10 @@ impl Loader {
         let names = nvm_names(&self.version, usb);
         let Some((file, data)) = self.find(&names) else { return Err(LoadError::MissingFile(names[0].clone())) };
         if file != names[0] {
-            tracing::info!("qualcomm: {} not found, using {file}", names[0]);
+            tracing::info!(target: LOG_TARGET, "qualcomm: {} not found, using {file}", names[0]);
         }
         check_tlv(&data, TYPE_NVM, NVM_HEADER).map_err(|why| LoadError::BadFile { file: file.clone(), why })?;
-        tracing::info!("qualcomm: {file}: {} bytes", data.len());
+        tracing::info!(target: LOG_TARGET, "qualcomm: {file}: {} bytes", data.len());
         Ok(Download { file, data, header: NVM_HEADER, done_bit: STATUS_NVM, what: "NVM" })
     }
 
@@ -420,7 +424,7 @@ impl Loader {
                 // Nothing would be sent anyway
                 return self.finish(Ok(Outcome::AlreadyRunning));
             }
-            tracing::warn!("qualcomm: ROM version 0x{:08X} is not one this loader knows", v.rom);
+            tracing::warn!(target: LOG_TARGET, "qualcomm: ROM version 0x{:08X} is not one this loader knows", v.rom);
             return self.finish(Err(LoadError::Unsupported("a Qualcomm chip this loader does not know")));
         };
         if patched && nvm {
@@ -452,7 +456,7 @@ impl Loader {
     fn start_download(&mut self, index: usize) -> Vec<Action> {
         self.current = index;
         let d = &self.downloads[index];
-        tracing::info!("qualcomm: sending the {} {}, {} bytes", d.what, d.file, d.data.len());
+        tracing::info!(target: LOG_TARGET, "qualcomm: sending the {} {}, {} bytes", d.what, d.file, d.data.len());
         self.chunks = d.chunks();
         self.state = State::Header;
         vec![Action::UsbControl(send_header(&d.data[..d.header]))]
@@ -476,7 +480,7 @@ impl Loader {
     fn on_status(&mut self, status: u8) -> Vec<Action> {
         match std::mem::replace(&mut self.state, State::Idle) {
             State::Status => {
-                tracing::info!("qualcomm: status 0x{status:02X}");
+                tracing::info!(target: LOG_TARGET, "qualcomm: status 0x{status:02X}");
                 if STATUS_REFUSED.contains(&(status & 0x3F)) {
                     return self.finish(Err(LoadError::Unsupported(
                         "the chip reports a state Qualcomm's driver does not load it in",
@@ -489,7 +493,7 @@ impl Loader {
             State::Check { polls } => {
                 let d = &self.downloads[self.current];
                 if status & d.done_bit != 0 {
-                    tracing::info!("qualcomm: the chip took the {} (status 0x{status:02X})", d.what);
+                    tracing::info!(target: LOG_TARGET, "qualcomm: the chip took the {} (status 0x{status:02X})", d.what);
                     let next = self.current + 1;
                     if next < self.downloads.len() {
                         return self.start_download(next);
@@ -499,7 +503,7 @@ impl Loader {
                     return self.finish(Ok(Outcome::Loaded { firmware: file, detail }));
                 }
                 if polls + 1 >= MAX_POLLS {
-                    tracing::warn!("qualcomm: status 0x{status:02X} after the {}", d.what);
+                    tracing::warn!(target: LOG_TARGET, "qualcomm: status 0x{status:02X} after the {}", d.what);
                     return self.finish(Err(LoadError::Timeout(d.what)));
                 }
                 self.state = State::Check { polls: polls + 1 };
@@ -552,7 +556,7 @@ impl ChipLoader for Loader {
             (State::Status | State::Check { .. }, Ok(d)) if d.len() == 1 => self.on_status(d[0]),
             (State::Version, Ok(d)) => match Version::parse(&d) {
                 Some(v) => {
-                    tracing::info!(
+                    tracing::info!(target: LOG_TARGET,
                         "qualcomm: ROM 0x{:08X}, patch 0x{:08X}, SoC 0x{:08X}, chip {:02X} platform {:02X}, flag 0x{:04X}{}",
                         v.rom,
                         v.patch,
@@ -576,7 +580,7 @@ impl ChipLoader for Loader {
                         Some((u16::from_le_bytes([d[8], d[9]]), u16::from_le_bytes([d[10], d[11]])))
                     }
                     other => {
-                        tracing::warn!("qualcomm: the device descriptor could not be read: {other:02X?}");
+                        tracing::warn!(target: LOG_TARGET, "qualcomm: the device descriptor could not be read: {other:02X?}");
                         None
                     }
                 };
@@ -587,12 +591,12 @@ impl ChipLoader for Loader {
                 self.body(0)
             }
             (State::Status | State::Check { .. }, Ok(d)) => {
-                tracing::warn!("qualcomm: a status of {} bytes", d.len());
+                tracing::warn!(target: LOG_TARGET, "qualcomm: a status of {} bytes", d.len());
                 self.finish(Err(LoadError::Unsupported("a status answer of another size")))
             }
             (State::Idle | State::Done | State::VersionWait | State::Body { .. }, _) => Vec::new(),
             (_, Err(e)) => {
-                tracing::warn!("qualcomm: USB control transfer failed: {e}");
+                tracing::warn!(target: LOG_TARGET, "qualcomm: USB control transfer failed: {e}");
                 self.finish(Err(LoadError::Host("a USB control transfer to the chip failed")))
             }
         }
@@ -678,7 +682,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     crate::driver_files::find(&windows, crate::driver_files::Names::Exact(&names), &package, &[]).iter().find_map(
         |path| {
             let data = std::fs::read(path).ok().filter(|d| !d.is_empty())?;
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "qualcomm: {name} from Qualcomm's driver ({}), {} bytes",
                 crate::driver_files::file_name(path),
                 data.len()

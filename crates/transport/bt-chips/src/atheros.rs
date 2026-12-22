@@ -56,6 +56,10 @@ use crate::bringup::{
     Action, ChipLoader, ControlData, ControlKind, ControlRecipient, ControlRequest, FileReader, LoadError, Outcome,
 };
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::atheros";
+
 /// Vendor requests: a download's header, the warm reset (OUT); the state,
 /// the version (IN)
 pub const REQUEST_DOWNLOAD: u8 = 0x01;
@@ -314,7 +318,7 @@ impl Loader {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!("atheros loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
+        tracing::debug!(target: LOG_TARGET, "atheros loader finished after {} ms: {result:?}", self.started.elapsed().as_millis());
         self.state = Step::Done;
         vec![Action::Done(result)]
     }
@@ -323,7 +327,7 @@ impl Loader {
     fn file(&mut self, name: String, kind: u32, what: &'static str, done_bit: u8) -> Result<Download, LoadError> {
         let Some(data) = (self.read_file)(&name) else { return Err(LoadError::MissingFile(name)) };
         check_file(&data, kind).map_err(|why| LoadError::BadFile { file: name.clone(), why })?;
-        tracing::info!("atheros: {name}: {} bytes", data.len());
+        tracing::info!(target: LOG_TARGET, "atheros: {name}: {} bytes", data.len());
         Ok(Download { file: name, data, done_bit, what })
     }
 
@@ -337,11 +341,11 @@ impl Loader {
                 // Nothing would be sent anyway
                 return self.finish(Ok(Outcome::AlreadyRunning));
             }
-            tracing::warn!("atheros: ROM version 0x{:08X} is not one this loader knows", v.rom);
+            tracing::warn!(target: LOG_TARGET, "atheros: ROM version 0x{:08X} is not one this loader knows", v.rom);
             return self.finish(Err(LoadError::Unsupported("an Atheros chip this loader does not know")));
         };
         if !load {
-            tracing::info!("atheros: RAM version 0x{:X} of this ROM needs no download", v.ram);
+            tracing::info!(target: LOG_TARGET, "atheros: RAM version 0x{:X} of this ROM needs no download", v.ram);
             return self.finish(Ok(Outcome::Rom));
         }
         if patched && syscfg {
@@ -354,7 +358,7 @@ impl Loader {
         let Some((for_rom, for_ram)) = patch_version(&patch.data) else {
             return self.finish(Err(LoadError::BadFile { file: patch.file, why: "too short for a patch" }));
         };
-        tracing::info!("atheros: {} is for ROM 0x{for_rom:08X}, RAM version 0x{for_ram:X}", patch.file);
+        tracing::info!(target: LOG_TARGET, "atheros: {} is for ROM 0x{for_rom:08X}, RAM version 0x{for_ram:X}", patch.file);
         if for_rom != v.rom {
             return self.finish(Err(LoadError::BadFile { file: patch.file, why: "made for another ROM version" }));
         }
@@ -366,7 +370,7 @@ impl Loader {
         }
         let newer = for_ram > v.ram;
         if !newer {
-            tracing::info!("atheros: the chip's RAM version 0x{:X} is as new as the patch's: not sent", v.ram);
+            tracing::info!(target: LOG_TARGET, "atheros: the chip's RAM version 0x{:X} is as new as the patch's: not sent", v.ram);
             self.no_patch = Some("the chip's patch is as new as the file's");
         } else if patched {
             self.no_patch = Some("its patch was in the chip already");
@@ -401,7 +405,7 @@ impl Loader {
     fn start_download(&mut self, index: usize) -> Vec<Action> {
         self.current = index;
         let d = &self.downloads[index];
-        tracing::info!("atheros: sending the {} {}, {} bytes", d.what, d.file, d.data.len());
+        tracing::info!(target: LOG_TARGET, "atheros: sending the {} {}, {} bytes", d.what, d.file, d.data.len());
         self.chunks = d.chunks();
         self.state = Step::Header;
         vec![Action::UsbControl(send_header(&d.data[..HEADER]))]
@@ -425,7 +429,7 @@ impl Loader {
     fn on_state(&mut self, state: u8) -> Vec<Action> {
         match std::mem::replace(&mut self.state, Step::Idle) {
             Step::ReadState => {
-                tracing::info!("atheros: state 0x{state:02X}");
+                tracing::info!(target: LOG_TARGET, "atheros: state 0x{state:02X}");
                 if STATE_REFUSED.contains(&(state & 0x3F)) {
                     return self.finish(Err(LoadError::Unsupported(
                         "the chip is in a state Qualcomm Atheros' driver does not load it in",
@@ -437,7 +441,7 @@ impl Loader {
             }
             Step::ResetRead => {
                 let patched = state & STATE_PATCHED != 0;
-                tracing::info!("atheros: state 0x{state:02X} after the reset");
+                tracing::info!(target: LOG_TARGET, "atheros: state 0x{state:02X} after the reset");
                 self.no_patch = patched.then_some("its patch was in the chip already");
                 self.queue(!patched, state & STATE_SYSCFG == 0);
                 if self.downloads.is_empty() {
@@ -448,7 +452,7 @@ impl Loader {
             Step::Check { polls } => {
                 let d = &self.downloads[self.current];
                 if state & d.done_bit != 0 {
-                    tracing::info!("atheros: the chip took the {} (state 0x{state:02X})", d.what);
+                    tracing::info!(target: LOG_TARGET, "atheros: the chip took the {} (state 0x{state:02X})", d.what);
                     let next = self.current + 1;
                     if next < self.downloads.len() {
                         return self.start_download(next);
@@ -459,7 +463,7 @@ impl Loader {
                     return self.finish(Ok(Outcome::Loaded { firmware: file, detail }));
                 }
                 if polls + 1 >= MAX_POLLS {
-                    tracing::warn!("atheros: state 0x{state:02X} after the {}", d.what);
+                    tracing::warn!(target: LOG_TARGET, "atheros: state 0x{state:02X} after the {}", d.what);
                     return self.finish(Err(LoadError::Timeout(d.what)));
                 }
                 self.state = Step::Check { polls: polls + 1 };
@@ -497,7 +501,7 @@ impl ChipLoader for Loader {
             }
             Step::Settle => {
                 if self.reset_first {
-                    tracing::info!("atheros: the patch is in but not the system configuration: warm reset");
+                    tracing::info!(target: LOG_TARGET, "atheros: the patch is in but not the system configuration: warm reset");
                     self.state = Step::Reset;
                     return vec![Action::UsbControl(warm_reset())];
                 }
@@ -525,7 +529,7 @@ impl ChipLoader for Loader {
             (Step::ReadState | Step::ResetRead | Step::Check { .. }, Ok(d)) if d.len() == 1 => self.on_state(d[0]),
             (Step::Version, Ok(d)) => match Version::parse(&d) {
                 Some(v) => {
-                    tracing::info!(
+                    tracing::info!(target: LOG_TARGET,
                         "atheros: ROM 0x{:08X}, build 0x{:X}, RAM 0x{:X}, clock {}, class 0x{:02X}{}",
                         v.rom,
                         v.build,
@@ -549,7 +553,7 @@ impl ChipLoader for Loader {
                 vec![Action::Timer(SETTLE_MS)]
             }
             (Step::ReadState | Step::ResetRead | Step::Check { .. }, Ok(d)) => {
-                tracing::warn!("atheros: a state of {} bytes", d.len());
+                tracing::warn!(target: LOG_TARGET, "atheros: a state of {} bytes", d.len());
                 self.finish(Err(LoadError::Unsupported("a state answer of another size")))
             }
             (
@@ -563,7 +567,7 @@ impl ChipLoader for Loader {
                 _,
             ) => Vec::new(),
             (_, Err(e)) => {
-                tracing::warn!("atheros: USB control transfer failed: {e}");
+                tracing::warn!(target: LOG_TARGET, "atheros: USB control transfer failed: {e}");
                 self.finish(Err(LoadError::Host("a USB control transfer to the chip failed")))
             }
         }
@@ -644,7 +648,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     crate::driver_files::find(&windows, crate::driver_files::Names::Exact(&names), &package, &[]).iter().find_map(
         |path| {
             let data = std::fs::read(path).ok().filter(|d| !d.is_empty())?;
-            tracing::info!(
+            tracing::info!(target: LOG_TARGET,
                 "atheros: {name} from Qualcomm Atheros' driver ({}), {} bytes",
                 crate::driver_files::file_name(path),
                 data.len()

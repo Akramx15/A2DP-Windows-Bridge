@@ -29,6 +29,10 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::chips::ChipVendor;
 use crate::inf::{self, Inf};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::driver_package";
+
 /// A driver package that names a USB VID:PID
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Package {
@@ -508,7 +512,7 @@ fn read_index(windows: &Path, at: Stamp) -> (Index, &'static str) {
             std::fs::rename(&tmp, &file)
         });
         if let Err(e) = written {
-            tracing::debug!("driver packages: the list was not kept ({})", e.kind());
+            tracing::debug!(target: LOG_TARGET, "driver packages: the list was not kept ({})", e.kind());
         }
     }
     (index, "the driver store")
@@ -591,7 +595,7 @@ fn refresh(cache: &mut Cache, windows: &Path) {
         let at = stamp(&windows);
         let (index, from) = read_index(&windows, at);
         let index = Arc::new(index);
-        tracing::debug!(
+        tracing::debug!(target: LOG_TARGET,
             "driver packages: {} INFs, {} list USB IDs, {} not read; from {from} in {} ms",
             index.infs,
             index.usb_infs,
@@ -611,7 +615,7 @@ fn refresh(cache: &mut Cache, windows: &Path) {
         }
     };
     if let Err(e) = std::thread::Builder::new().name("driver-packages".into()).spawn(read) {
-        tracing::debug!("driver packages: no thread for the read ({e})");
+        tracing::debug!(target: LOG_TARGET, "driver packages: no thread for the read ({e})");
         cache.reading = false;
     }
 }
@@ -803,7 +807,7 @@ pub fn identify_usb(index: &Index, vid: u16, pid: u16) -> Option<Identified> {
             Some(RealtekChip::Driver(name)) => format!(" {name}"),
             None => String::new(),
         };
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "chip: {vid:04X}:{pid:04X} identified from the Windows driver: {}{chip}, {} {}",
             found.vendor.name(),
             found.package.inf,

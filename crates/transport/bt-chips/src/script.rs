@@ -36,6 +36,10 @@ use crate::bringup::{
 };
 use crate::probe::{ProbeReport, ProbeStep, StepKind};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::script";
+
 /// Default wait for an answer or an event
 pub const STEP_TIMEOUT_MS: u32 = 2000;
 /// Upper bound on a script's waits and timeouts
@@ -321,9 +325,9 @@ impl ScriptLoader {
         self.wait = Wait::None;
         self.report.millis = self.started.elapsed().as_millis() as u32;
         if let Some(e) = &error {
-            tracing::info!("chip script stopped: {e}");
+            tracing::info!(target: LOG_TARGET, "chip script stopped: {e}");
         } else {
-            tracing::info!("chip script: {} steps in {} ms", self.report.steps.len(), self.report.millis);
+            tracing::info!(target: LOG_TARGET, "chip script: {} steps in {} ms", self.report.steps.len(), self.report.millis);
         }
         self.report.error = error;
         vec![Action::Done(Ok(Outcome::Probed))]
@@ -407,7 +411,7 @@ impl ScriptLoader {
                         hci_command(opcode, &params)
                     })
                     .collect();
-                tracing::info!("chip script: {file}, {} bytes in {} commands", data.len(), commands.len());
+                tracing::info!(target: LOG_TARGET, "chip script: {file}, {} bytes in {} commands", data.len(), commands.len());
                 let first = commands[0].clone();
                 self.step().command = first.clone();
                 self.wait = Wait::Upload { commands, next: 1, opcode, ack, bulk, timeout };
@@ -455,7 +459,7 @@ impl ChipLoader for ScriptLoader {
     }
 
     fn start(&mut self) -> Vec<Action> {
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "chip script: {} steps, {} that may change the chip",
             self.script.lines.len(),
             self.script.writes().len()

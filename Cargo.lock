@@ -900,6 +900,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-chips"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-hci",
+ "serde_json",
+ "tracing",
+ "win-sys",
+]
+
+[[package]]
 name = "bt-hci"
 version = "3.2.0-beta.1.alpha.1"
 
@@ -908,6 +918,7 @@ name = "bt-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "a2dp-caps",
+ "bt-chips",
  "bt-hci",
  "btstack-sys",
  "hci-transport",
@@ -915,7 +926,6 @@ dependencies = [
  "le-audio",
  "media-queue",
  "rtrb",
- "serde_json",
  "tracing",
  "win-sys",
 ]

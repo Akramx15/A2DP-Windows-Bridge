@@ -4,8 +4,8 @@
 //! is built here from the layout the loader's own parser reads; no vendor
 //! firmware is used.
 
-use bt_host::firmware_pick::{Check, full_check};
-use bt_host::{atheros, broadcom, intel, mediatek, qualcomm, realtek_btnic};
+use bt_chips::firmware_pick::{Check, full_check};
+use bt_chips::{atheros, broadcom, intel, mediatek, qualcomm, realtek_btnic};
 
 const WEB_PAGE: &[u8] = b"<!DOCTYPE html>\n<html><head><title>linux-firmware</title></head></html>";
 
@@ -206,12 +206,12 @@ fn realtek_driver_files() {
 #[test]
 fn realtek_btstack_files() {
     // BTstack's download: "Realtech" or "RTBTCore", the extension signature
-    // at the end (bt_host::chips, as the Adapters screen checks them)
+    // at the end (bt_chips::chips, as the Adapters screen checks them)
     let mut fw = b"Realtech".to_vec();
     fw.extend([0x11; 40]);
     fw.extend([20, 0x01, 0x00, 0x51, 0x04, 0xFD, 0x77]);
-    assert!(bt_host::chips::firmware_content_valid(&fw));
-    assert!(!bt_host::chips::firmware_content_valid(&fw[..fw.len() - 1]));
-    assert!(!bt_host::chips::firmware_content_valid(WEB_PAGE));
-    assert!(!bt_host::chips::firmware_content_valid(b""));
+    assert!(bt_chips::chips::firmware_content_valid(&fw));
+    assert!(!bt_chips::chips::firmware_content_valid(&fw[..fw.len() - 1]));
+    assert!(!bt_chips::chips::firmware_content_valid(WEB_PAGE));
+    assert!(!bt_chips::chips::firmware_content_valid(b""));
 }

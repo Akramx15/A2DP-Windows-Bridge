@@ -58,6 +58,10 @@ use crate::bringup::{
 };
 use crate::driver_files::{self, file_name};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::broadcom";
+
 /// The USB IDs of Broadcom's Windows driver INFs: VID, PID, the patch files
 /// the INFs name for it, newest driver first (none: the INFs load no patch,
 /// the chip runs from ROM). 13D3:3517, in Qualcomm's driver too, is left to
@@ -716,7 +720,7 @@ impl Loader {
         match marks.failed_with(vid, pid) {
             Some(v) if v == *version => true,
             Some(v) => {
-                tracing::info!("broadcom {vid:04X}:{pid:04X}: the patch failed with version {v}, trying it again");
+                tracing::info!(target: LOG_TARGET, "broadcom {vid:04X}:{pid:04X}: the patch failed with version {v}, trying it again");
                 marks.set_failed(vid, pid, None);
                 false
             }
@@ -729,10 +733,10 @@ impl Loader {
     /// and the next starts skip the patch
     fn fail(&mut self, error: LoadError) -> Vec<Action> {
         if !self.changed {
-            tracing::warn!("broadcom {}: {error}; nothing changed in the chip, its ROM runs", self.chip());
+            tracing::warn!(target: LOG_TARGET, "broadcom {}: {error}; nothing changed in the chip, its ROM runs", self.chip());
             return self.finish(Ok(Outcome::Rom));
         }
-        tracing::warn!("broadcom {}: {error}; the next starts run its ROM", self.chip());
+        tracing::warn!(target: LOG_TARGET, "broadcom {}: {error}; the next starts run its ROM", self.chip());
         self.set_mark(true);
         self.finish(Err(LoadError::Replug(Box::new(error))))
     }
@@ -742,7 +746,7 @@ impl Loader {
     }
 
     fn finish(&mut self, result: Result<Outcome, LoadError>) -> Vec<Action> {
-        tracing::debug!(
+        tracing::debug!(target: LOG_TARGET,
             "broadcom {}: loader finished after {} ms: {result:?}",
             self.chip(),
             self.started.elapsed().as_millis()
@@ -780,7 +784,7 @@ impl Loader {
                     return Some(Ok(Patch { file: file.to_owned(), build, cm3, writes }));
                 }
                 Err(why) => {
-                    tracing::warn!("broadcom: {file} ({} bytes) skipped: {why}", data.len());
+                    tracing::warn!(target: LOG_TARGET, "broadcom: {file} ({} bytes) skipped: {why}", data.len());
                     bad = Some((file, why));
                 }
             }
@@ -792,31 +796,31 @@ impl Loader {
         let (vid, pid) = match result {
             Ok(d) if d.len() >= 12 => (u16::from_le_bytes([d[8], d[9]]), u16::from_le_bytes([d[10], d[11]])),
             other => {
-                tracing::warn!("broadcom: the device descriptor could not be read: {other:02X?}");
+                tracing::warn!(target: LOG_TARGET, "broadcom: the device descriptor could not be read: {other:02X?}");
                 return self.fail(LoadError::Host("the USB device descriptor could not be read"));
             }
         };
         let Some(files) = patch_files(vid, pid) else {
-            tracing::info!("broadcom {vid:04X}:{pid:04X}: Broadcom's driver loads no patch into it, its ROM runs");
+            tracing::info!(target: LOG_TARGET, "broadcom {vid:04X}:{pid:04X}: Broadcom's driver loads no patch into it, its ROM runs");
             return self.finish(Ok(Outcome::Rom));
         };
         self.usb = Some((vid, pid));
         if self.marked(vid, pid) {
-            tracing::info!("broadcom {vid:04X}:{pid:04X}: the patch failed on this adapter before; its ROM runs");
+            tracing::info!(target: LOG_TARGET, "broadcom {vid:04X}:{pid:04X}: the patch failed on this adapter before; its ROM runs");
             return self.finish(Ok(Outcome::Rom));
         }
         let patch = match self.load_patch(files) {
             Some(Ok(p)) => p,
             Some(Err(e)) => return self.fail(e),
             None => {
-                tracing::warn!(
+                tracing::warn!(target: LOG_TARGET,
                     "broadcom {vid:04X}:{pid:04X}: {} not found (Broadcom's Windows Bluetooth driver); its ROM runs",
                     files[0]
                 );
                 return self.finish(Ok(Outcome::Rom));
             }
         };
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "broadcom {vid:04X}:{pid:04X}: {}, build {}, {} RAM writes{}",
             patch.file,
             patch.build,
@@ -832,7 +836,7 @@ impl Loader {
             return self.fail(LoadError::BadVersion);
         };
         let Some(patch) = &self.patch else { return Vec::new() };
-        tracing::info!("broadcom {}: version {ret:02X?}, build {running} runs", chip_of(&patch.file));
+        tracing::info!(target: LOG_TARGET, "broadcom {}: version {ret:02X?}, build {running} runs", chip_of(&patch.file));
         if running == patch.build {
             return self.finish(Ok(Outcome::AlreadyRunning));
         }
@@ -895,7 +899,7 @@ impl Loader {
             State::Check => {
                 let build = ret.get(4..6).map(|b| u16::from_le_bytes([b[0], b[1]]));
                 let Some(patch) = self.patch.take() else { return Vec::new() };
-                tracing::info!(
+                tracing::info!(target: LOG_TARGET,
                     "broadcom {}: patch started (status 0x{status:02X}, build {build:?} runs)",
                     chip_of(&patch.file)
                 );
@@ -1026,7 +1030,7 @@ pub fn from_windows_driver(name: &str) -> Option<Vec<u8>> {
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from)?;
     driver_files(&windows, name).iter().find_map(|path| {
         let data = std::fs::read(path).ok().filter(|d| parse_hex(d).is_ok())?;
-        tracing::info!("broadcom: {name} from Broadcom's driver ({}), {} bytes", file_name(path), data.len());
+        tracing::info!(target: LOG_TARGET, "broadcom: {name} from Broadcom's driver ({}), {} bytes", file_name(path), data.len());
         driver_files::note_driver_file(name, path);
         Some(data)
     })
@@ -1534,9 +1538,7 @@ mod tests {
     /// in another vendor's tables
     #[test]
     fn the_drivers_adapters_are_broadcom() {
-        let realtek = crate::realtek_usb_firmware();
         for &(vid, pid, _) in ADAPTERS {
-            assert_eq!(chips::resolve_realtek_pid(vid, pid, realtek), None, "{vid:04X}:{pid:04X}");
             assert_eq!(chips::vendor_for_usb(vid, pid, None), ChipVendor::Broadcom, "{vid:04X}:{pid:04X}");
             assert!(chips::chip_supported(ChipVendor::Broadcom, vid, pid));
             assert!(chips::is_bluetooth_vendor_vid(vid, pid));

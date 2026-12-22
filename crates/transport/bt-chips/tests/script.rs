@@ -3,10 +3,10 @@
 
 use std::collections::HashMap;
 
-use bt_host::bringup::sim::{self, SimController, command_complete, command_status, event};
-use bt_host::bringup::{ControlData, ControlKind, ControlRecipient, ControlRequest, Outcome};
-use bt_host::probe::StepKind;
-use bt_host::script::{Ack, ScriptLoader, Step, parse};
+use bt_chips::bringup::sim::{self, SimController, command_complete, command_status, event};
+use bt_chips::bringup::{ControlData, ControlKind, ControlRecipient, ControlRequest, Outcome};
+use bt_chips::probe::StepKind;
+use bt_chips::script::{Ack, ScriptLoader, Step, parse};
 
 #[test]
 fn parses_every_request() {
@@ -118,13 +118,13 @@ impl SimController for Chip {
     }
 }
 
-fn run(text: &str, chip: &mut Chip, files: HashMap<&'static str, Vec<u8>>) -> bt_host::probe::ProbeReport {
+fn run(text: &str, chip: &mut Chip, files: HashMap<&'static str, Vec<u8>>) -> bt_chips::probe::ProbeReport {
     let script = parse(text).unwrap();
     let mut loader = ScriptLoader::new(script, Box::new(move |name| files.get(name).cloned()));
     let r = sim::run(&mut loader, chip);
     assert_eq!(r.result, Ok(Outcome::Probed));
     assert!(r.bootloader || text.contains("bootloader off"), "no HCI Reset on close");
-    use bt_host::bringup::ChipLoader;
+    use bt_chips::bringup::ChipLoader;
     loader.take_report().unwrap()
 }
 

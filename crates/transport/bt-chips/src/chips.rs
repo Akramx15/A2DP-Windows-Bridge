@@ -14,6 +14,10 @@
 
 use std::path::{Path, PathBuf};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::chips";
+
 /// Realtek's USB vendor ID
 pub const REALTEK_VID: u16 = 0x0BDA;
 /// Chip setting: user-supplied firmware (custom_fw.bin / custom_config.bin)
@@ -855,11 +859,11 @@ pub fn resolve_realtek_pid(vid: u16, pid: u16, btstack_table: &[(u16, u16, &str)
             c.fw_name == fw_name && btstack_table.iter().any(|&(v, p, f)| v == vid && p == c.pid && f == fw_name)
         });
         let resolved = family.map_or(pid, |c| c.pid);
-        tracing::debug!("realtek: 0x{vid:04X}:0x{pid:04X} in BTstack's table ({fw_name}), chip PID 0x{resolved:04X}");
+        tracing::debug!(target: LOG_TARGET, "realtek: 0x{vid:04X}:0x{pid:04X} in BTstack's table ({fw_name}), chip PID 0x{resolved:04X}");
         return Some(resolved);
     }
     if let Some(r) = oem {
-        tracing::debug!("realtek: 0x{vid:04X}:0x{pid:04X} is an OEM adapter, chip PID 0x{r:04X}");
+        tracing::debug!(target: LOG_TARGET, "realtek: 0x{vid:04X}:0x{pid:04X} is an OEM adapter, chip PID 0x{r:04X}");
     }
     oem
 }
@@ -1188,7 +1192,7 @@ pub fn firmware_check(dir: &Path, chip_pid: u16, fw_stem: &str) -> Option<Firmwa
     let (fw, cfg) = firmware_files(chip_pid, fw_stem)?;
     let fw_state = firmware_file_state(&dir.join(&fw));
     let cfg_state = config_file_state(&dir.join(&cfg));
-    tracing::debug!(
+    tracing::debug!(target: LOG_TARGET,
         "firmware check: chip 0x{chip_pid:04X} in {}: {fw} {fw_state:?}, {cfg} {cfg_state:?}",
         dir.display()
     );

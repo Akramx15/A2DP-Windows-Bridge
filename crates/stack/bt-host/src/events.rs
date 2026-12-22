@@ -29,26 +29,8 @@ pub fn subevent(p: &[u8]) -> Option<u8> {
     p.get(2).copied()
 }
 
-/// "XX:XX:XX:XX:XX:XX"
-pub fn addr_str(a: &[u8; 6]) -> String {
-    a.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(":")
-}
-
-/// Parses "XX:XX:XX:XX:XX:XX" (or with '-')
-pub fn parse_addr(s: &str) -> Option<[u8; 6]> {
-    let parts: Vec<&str> = s.trim().split([':', '-']).collect();
-    if parts.len() != 6 {
-        return None;
-    }
-    let mut a = [0u8; 6];
-    for (i, part) in parts.iter().enumerate() {
-        if part.len() != 2 {
-            return None;
-        }
-        a[i] = u8::from_str_radix(part, 16).ok()?;
-    }
-    Some(a)
-}
+/// "XX:XX:XX:XX:XX:XX" and back (crate bt-hci: stack-neutral)
+pub use bt_hci::{addr_str, parse_addr};
 
 /// HCI status / reason codes BlueCaster reports in the log
 pub fn hci_error_string(status: u8) -> &'static str {

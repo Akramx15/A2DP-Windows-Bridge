@@ -18,7 +18,7 @@ BlueCaster는 Bluetooth 어댑터를 WinUSB로 직접 다룹니다. 그래서 �
 
 "테스트하지 않음" 칩에는 로더가 있지만, 아직 실제 어댑터에서 시험해 본 사람이 없습니다.
 
-로더가 없는 칩은 아직 작동하지 않습니다. 아직 아무도 로더를 작성하지 않았기 때문입니다. 다른 MediaTek 칩을 지원하려면 `crates/stack/bt-host/src/mediatek.rs`의 MT79xx 로더에서 시작하세요.
+로더가 없는 칩은 아직 작동하지 않습니다. 아직 아무도 로더를 작성하지 않았기 때문입니다. 다른 MediaTek 칩을 지원하려면 `crates/transport/bt-chips/src/mediatek.rs`의 MT79xx 로더에서 시작하세요.
 
 이 페이지에서는 로더를 추가하는 방법을 설명합니다.
 
@@ -178,7 +178,7 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 
 - **확인 없이 실행**: 읽기 전용으로 알려진 요청만 해당합니다. 표준 HCI 읽기(정보 및 상태 파라미터, Read Local Name, LE 읽기), 표준 USB 디스크립터 요청, `wait`, `expect`, `bootloader`입니다.
 - **허용할 때만 실행**: 그 밖의 줄이 있는 스크립트입니다. 해당 줄 목록 아래의 **실행 허용**을 클릭하거나, 명령줄에서 `--allow-writes`를 지정하세요.
-- **절대 실행하지 않음**: 전원을 껐다 켜도 유지되는 칩 메모리에 쓸 수 있는 벤더 명령은 무엇을 허용하든 실행되지 않습니다. `crates/stack/bt-host/src/chips.rs`의 `denied_opcodes`에 정리되어 있습니다(현재는 CSR의 BCCMD).
+- **절대 실행하지 않음**: 전원을 껐다 켜도 유지되는 칩 메모리에 쓸 수 있는 벤더 명령은 무엇을 허용하든 실행되지 않습니다. `crates/transport/bt-chips/src/chips.rs`의 `denied_opcodes`에 정리되어 있습니다(현재는 CSR의 BCCMD).
 - 부트로더 모드가 처음부터 켜져 있으므로, 끝난 뒤 어댑터를 닫아도 HCI Reset을 보내지 않습니다.
 - 칩의 RAM에 로드한 펌웨어는 어댑터를 다시 꽂으면 사라집니다.
 
@@ -200,15 +200,15 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 - 로더는 앱이 실행할 **동작(action)**을 돌려줍니다.
 - 그래서 칩 없이도 로더를 테스트할 수 있고, USB와 스레드 처리는 로더 밖에 둘 수 있습니다.
 
-1. `crates/stack/bt-host/src/bringup/sample.rs`를 `crates/stack/bt-host/src/<vendor>.rs`(예: `mediatek.rs`)로 복사합니다. 샘플은 가상의 칩용 완전한 로더이며 테스트도 들어 있습니다.
-2. `crates/stack/bt-host/src/lib.rs`에 `pub mod <vendor>;`를 다른 모듈과 알파벳 순서에 맞춰 추가합니다.
+1. `crates/transport/bt-chips/src/bringup/sample.rs`를 `crates/transport/bt-chips/src/<vendor>.rs`(예: `mediatek.rs`)로 복사합니다. 샘플은 가상의 칩용 완전한 로더이며 테스트도 들어 있습니다.
+2. `crates/transport/bt-chips/src/lib.rs`에 `pub mod <vendor>;`를 다른 모듈과 알파벳 순서에 맞춰 추가합니다.
 3. 이름은 그대로 둡니다. 타입은 `Loader`(`<vendor>::Loader`로 사용)이고, `vendor()`는 벤더 이름을 돌려줍니다. 샘플처럼 테스트도 같은 파일에 둡니다.
 4. 샘플에서 "made up"으로 표시된 부분을 모두 2, 3단계에서 확인한 내용으로 바꿉니다: 버전 확인, USB 요청, 파일 이름, 다운로드 명령과 그 확인 방식, 펌웨어 시작 방법.
 5. 맨 위의 모듈 주석을 다시 씁니다: 칩에 필요한 것, 단계별 순서, 각 사실의 출처(직접 캡처한 Windows 드라이버의 동작, 제조사 문서, 프로브 보고서). 다른 드라이버의 소스 코드를 단계의 출처로 인용하지 마세요.
 
 ### 인터페이스
 
-모든 정의는 `crates/stack/bt-host/src/bringup.rs`에 있습니다.
+모든 정의는 `crates/transport/bt-chips/src/bringup.rs`에 있습니다.
 
 | `ChipLoader` 메서드 | 호출 시점 |
 |:--|:--|
@@ -282,7 +282,7 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 
 ## 5단계: 시뮬레이션 컨트롤러로 테스트
 
-테스트에는 `crates/stack/bt-host/src/bringup/sim.rs`를 사용합니다.
+테스트에는 `crates/transport/bt-chips/src/bringup/sim.rs`를 사용합니다.
 
 1. 작은 시뮬레이션 칩(`impl SimController`)을 작성합니다. 시뮬레이션 칩은 캡처에 기록된 실제 칩처럼 명령과 컨트롤 전송에 응답합니다. bulk 명령에는 `bulk_command`에서 응답합니다.
 2. `sim::run(&mut loader, &mut chip)`이 타이머까지 포함해 앱과 똑같이 로더를 구동합니다.
@@ -307,7 +307,7 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 캡처에서 복사한 바이트가 가장 좋은 테스트 데이터입니다. 테스트는 다음 명령으로 실행합니다.
 
 ```bat
-cargo test -p bt-host
+cargo test -p bt-chips
 ```
 
 ## 6단계: 앱에 연결
@@ -321,7 +321,7 @@ cargo test -p bt-host
 
 로더는 보통 벤더 칩의 일부만 다룹니다(MT7921은 되지만 MT7925는 안 되는 식). 이때는 해당 칩만 "unsupported"에서 벗어나야 합니다.
 
-- 그 칩들의 VID:PID를 `crates/stack/bt-host/src/chips.rs`의 `LOADER_CHIPS`에 넣고, 벤더는 `listed_chips_only()`에 그대로 두세요.
+- 그 칩들의 VID:PID를 `crates/transport/bt-chips/src/chips.rs`의 `LOADER_CHIPS`에 넣고, 벤더는 `listed_chips_only()`에 그대로 두세요.
 - 그러면 `chips::chip_supported(vendor, vid, pid)`와 `chip_support_tag()`가 어댑터별로 판단합니다.
 - 어댑터의 이름 태그, 어댑터 화면의 안내 문구, 그 화면의 WinUSB 할당 제공 여부, "구현되지 않음" 경고가 모두 그 판단을 따릅니다.
 
@@ -332,7 +332,7 @@ cargo test -p bt-host
 
 ### 감지
 
-`crates/stack/bt-host/src/chips.rs`에서:
+`crates/transport/bt-chips/src/chips.rs`에서:
 
 1. `ChipVendor`: 새 벤더에는 variant(문서 주석 한 줄 포함)와 `name()`의 arm을 추가합니다. 벤더와 관계없이 enum의 문서 주석(로더가 있는 벤더 목록)과 variant의 문서 주석("not supported")을 고칩니다.
 2. 일부 칩: 해당 VID:PID를 `LOADER_CHIPS`에 넣고, 로더의 칩 확인(칩 ID, 버전)이 정확히 그 항목들만 받아들이는지 확인하는 테스트를 로더 모듈에 추가합니다. 벤더 전체: `listed_chips_only()`에서 뺍니다.
@@ -341,7 +341,7 @@ cargo test -p bt-host
    - 여기 넣은 VID의 장치는 모두 `is_bluetooth_vendor_vid`에서 Bluetooth 어댑터로 취급됩니다.
    - BTstack의 Realtek 표나 `OEM_TABLE`(둘 다 이 파일의 `resolve_realtek_pid`에 있음)에 있는 VID:PID는 `vendor_for_usb`보다 먼저 Realtek으로 처리됩니다. 추가할 VID:PID가 어느 쪽에도 없는지 확인하세요.
 4. `company_name()`: Read Local Version으로 읽은 Bluetooth SIG company ID가 아직 없다면 추가합니다.
-5. 테스트: `crates/stack/bt-host/tests/chips.rs`(VID:PID와 태그)
+5. 테스트: `crates/transport/bt-chips/tests/chips.rs`(VID:PID와 태그)
 
 ### 어댑터 열기
 
@@ -356,7 +356,7 @@ Intel과 같은 방식으로 합니다(`intel_loader`로 검색).
    - `intel_loader` 같은 `HostConfig` 필드를 추가합니다. `HostConfig::new`의 기본값, `BtHost::launch`의 구조 분해, 디버그 줄도 함께 추가합니다.
    - `BtHost::launch`에 트랜스포트를 설치하고 `setup_hci_and_power_on` 대신 앱의 시작 함수를 호출하는 분기를 추가합니다. 이 분기는 H4가 아닐 때만 실행합니다(Intel처럼 `&& !tcp`). 에뮬레이터의 컨트롤러는 실제 칩이 아니기 때문입니다.
    - 시작할 때마다 로더는 하나만 실행됩니다. 두 벤더의 플래그가 모두 설정되면(두 어댑터 모두 WinUSB) 첫 번째 분기가 우선합니다. 그러니 테스트할 때는 자신의 어댑터에만 WinUSB를 할당하세요.
-7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` 같은 `start_<vendor>_loader`(`use crate::<vendor>;` 포함). 로더에 `read_firmware_file(&dir, "<vendor>", name)`(하위 폴더 이름은 linux-firmware와 같게)을 넘기고 `start_loader`를 호출합니다.
+7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` 같은 `start_<vendor>_loader`(`use bt_chips::<vendor>;` 포함). 로더에 `read_firmware_file(&dir, "<vendor>", name)`(하위 폴더 이름은 linux-firmware와 같게)을 넘기고 `start_loader`를 호출합니다.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)`인 해당 벤더의 어댑터가 WinUSB이고 사용 중이 아닐 때 필드를 설정합니다(`config.intel_loader`처럼, 나머지에는 Intel의 "in use by another program" 로그).
    - 그곳의 `adapter:` 디버그 줄에 필드를 추가합니다.

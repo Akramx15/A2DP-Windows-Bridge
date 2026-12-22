@@ -12,6 +12,10 @@ use std::path::{Path, PathBuf};
 
 use crate::inf::{self, Inf};
 
+/// Log target: this module's path in bt-host, where it was before (the
+/// core's diagnostics and verbose logging match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::driver_files";
+
 /// The file names to look for
 pub(crate) enum Names<'a> {
     /// These names (Windows ignores their case)
@@ -67,7 +71,7 @@ pub(crate) fn any_package(_: &str) -> bool {
 }
 
 /// The file name of a path, for the log (a folder may hold the user's name)
-pub(crate) fn file_name(p: &Path) -> String {
+pub fn file_name(p: &Path) -> String {
     p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
@@ -208,7 +212,7 @@ pub fn loaded_firmware() -> LoadedFirmware {
 }
 
 /// Forgets what an earlier stack's loader read
-pub(crate) fn reset_loaded() {
+pub fn reset_loaded() {
     *LOADED.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -221,7 +225,7 @@ pub(crate) fn note_driver_file(name: &str, path: &Path) {
 /// [`note_driver_file`]; `own`: the package's INF lists the adapter's USB ID
 pub(crate) fn note_driver_file_of(name: &str, path: &Path, own: bool) {
     let version = package_version(path);
-    tracing::debug!("firmware: {name} from the driver, package version {version:?}");
+    tracing::debug!(target: LOG_TARGET, "firmware: {name} from the driver, package version {version:?}");
     update_loaded(|l| {
         if !l.driver_files.iter().any(|f| f.eq_ignore_ascii_case(name)) {
             l.driver_files.push(name.to_owned());
@@ -254,7 +258,7 @@ pub(crate) fn note_rejected(rejected: Rejected) {
 }
 
 /// The controller kept its ROM code
-pub(crate) fn note_rom() {
+pub fn note_rom() {
     update_loaded(|l| l.rom = true);
 }
 

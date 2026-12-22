@@ -11,14 +11,17 @@
 //! and drives [`HciBackend`]); an own stack can take its place without
 //! touching a transport. So nothing specific to one stack may be added
 //! here: no BTstack types, constants or behaviour, and no dependency on a
-//! stack crate. Only what HCI, H4 and USB define, plus the transport
-//! contract itself.
+//! stack crate. Only what HCI, H4 and USB define (and BD_ADDR as text),
+//! plus the transport contract itself.
 
 #![forbid(unsafe_code)]
 
 use std::sync::Arc;
 
+pub mod addr;
 pub mod consts;
+
+pub use addr::{addr_str, parse_addr};
 
 /// An HCI transport, driven by the host stack on its own thread
 pub trait HciBackend: Send {
