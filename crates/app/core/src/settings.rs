@@ -959,9 +959,9 @@ impl Settings {
     /// A Realtek chip of BTstack's table other than the RTL8761B may take
     /// the patch of the adapter's own driver package without a config file
     /// (Developer > Features); the RTL8761B always may
-    /// (bt_host::realtek_btnic::package_patch_proven)
+    /// (bt_chips::realtek_btnic::package_patch_proven)
     pub fn realtek_package_patch(&self, fw_stem: &str) -> bool {
-        bt_host::realtek_btnic::package_patch_proven(fw_stem)
+        bt_chips::realtek_btnic::package_patch_proven(fw_stem)
             || (self.debug_mode && self.dev_features.realtek_package_patch)
     }
 

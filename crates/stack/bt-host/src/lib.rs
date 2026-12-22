@@ -16,7 +16,8 @@ mod bt_api_impl;
 mod btstack_codec;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
-    atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,
+    atheros, bringup, broadcom, chips, driver_facts, driver_package, firmware_pick, intel, mediatek, probe, qualcomm,
+    realtek_btnic, script,
 };
 use bt_chips::{driver_files, mtk_debug_steps};
 // The HCI capture (crate bt-hci) at its old path
@@ -571,33 +572,11 @@ fn backend(
     }
 }
 
-/// BTstack's Realtek firmware table: VID, PID, firmware name ("rtl8852bu_fw")
+/// BTstack's Realtek firmware table: VID, PID, firmware name ("rtl8852bu_fw").
+/// The callers of bt-chips hand it over as data (its `btstack_table`
+/// arguments).
 pub fn realtek_usb_firmware() -> &'static [(u16, u16, &'static str)] {
     btstack_sys::realtek_usb_firmware()
-}
-
-/// bt_chips::firmware_pick, with BTstack's Realtek table filled in
-pub mod firmware_pick {
-    use std::path::Path;
-
-    pub use bt_chips::firmware_pick::*;
-
-    use crate::chips::ChipVendor;
-
-    /// [`bt_chips::firmware_pick::preflight`] with BTstack's Realtek table
-    pub fn preflight(vendor: ChipVendor, vid: u16, pid: u16, dir: &Path) -> Option<Preflight> {
-        bt_chips::firmware_pick::preflight(vendor, vid, pid, dir, crate::realtek_usb_firmware())
-    }
-}
-
-/// bt_chips::realtek_btnic, with BTstack's Realtek table filled in
-pub mod realtek_btnic {
-    pub use bt_chips::realtek_btnic::*;
-
-    /// [`bt_chips::realtek_btnic::adapter_chip`] with BTstack's Realtek table
-    pub fn adapter_chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
-        bt_chips::realtek_btnic::adapter_chip(vid, pid, crate::realtek_usb_firmware())
-    }
 }
 
 /// The BTstack thread raises its priority (MMCSS "Pro Audio" on Windows, as
@@ -918,7 +897,7 @@ impl BtHost {
                             stack.install_transport(backend);
                             app.start_atheros_loader(stack);
                         } else if let Some((vid, pid)) = realtek_driver_chip.filter(|_| !virtual_controller)
-                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid)
+                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware())
                         {
                             // Its ROM needs the firmware of Realtek's Windows
                             // driver, sent in the driver's own sequence

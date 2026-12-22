@@ -33,9 +33,9 @@ pub struct Adapter {
 
 impl Adapter {
     /// A Realtek chip whose firmware only Realtek's Windows driver has
-    /// (bt_host::realtek_btnic): by its USB ID, else by its driver package
+    /// (bt_chips::realtek_btnic): by its USB ID, else by its driver package
     pub fn realtek_driver_chip(&self) -> Option<&'static str> {
-        if let Some((chip, _)) = bt_host::realtek_btnic::chip(self.device.vid, self.device.pid) {
+        if let Some((chip, _)) = bt_chips::realtek_btnic::chip(self.device.vid, self.device.pid) {
             return Some(chip);
         }
         match self.from_driver.as_ref()?.realtek? {
@@ -48,7 +48,7 @@ impl Adapter {
     /// alone does not tell the chip either
     fn unknown_to_tables(&self) -> bool {
         self.realtek_pid.is_none()
-            && bt_host::realtek_btnic::chip(self.device.vid, self.device.pid).is_none()
+            && bt_chips::realtek_btnic::chip(self.device.vid, self.device.pid).is_none()
             && matches!(self.vendor, ChipVendor::Unknown | ChipVendor::Realtek)
     }
 }
@@ -259,13 +259,13 @@ pub fn usb_known_ids(vendor_class: &[(u16, u16)]) -> Vec<(u16, u16)> {
 /// this PC has the chip's in a format BTstack's download reads (issue #86).
 /// No config file is needed with it.
 pub fn realtek_driver_firmware(fw_stem: &str) -> Option<std::path::PathBuf> {
-    bt_host::realtek_btnic::driver_firmware(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem))
+    bt_chips::realtek_btnic::driver_firmware(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem))
 }
 
 /// The same, from the driver package whose INF names the
-/// adapter's USB VID:PID ([`bt_host::realtek_btnic::own_driver_firmware`])
+/// adapter's USB VID:PID ([`bt_chips::realtek_btnic::own_driver_firmware`])
 pub fn realtek_own_driver_firmware(fw_stem: &str, vid: u16, pid: u16) -> Option<std::path::PathBuf> {
-    bt_host::realtek_btnic::own_driver_firmware(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem), vid, pid)
+    bt_chips::realtek_btnic::own_driver_firmware(fw_stem.strip_suffix(".bin").unwrap_or(fw_stem), vid, pid)
 }
 
 /// The USB ID of the adapter a firmware loader of `config` runs for, in the
@@ -668,7 +668,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
                 && let Some(a) = detected.iter().find(|a| a.realtek_pid == Some(pid) && !a.device.in_use())
                 && let Some(index) = driver_package::this_pc_within(std::time::Duration::from_secs(10))
             {
-                config.realtek_firmware_file = bt_host::realtek_btnic::own_package_patch_by_content(
+                config.realtek_firmware_file = bt_chips::realtek_btnic::own_package_patch_by_content(
                     &index.packages(a.device.vid, a.device.pid),
                     fw,
                 );
