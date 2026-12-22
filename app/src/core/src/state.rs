@@ -4855,7 +4855,7 @@ impl CoreState {
         req.source = settings.source_in_force(req.source);
         req.volume_sync = effective_volume_sync(settings.volume_sync, req.volume_sync);
         req.mute_output = settings.mutes_output();
-        req.sbc = settings.sbc_frame(req.sbc);
+        req.set_sbc_frame(settings.sbc_frame(req.sbc_frame()));
         req.max_media_payload = settings.media_payload_limit(req.max_media_payload);
         if auto.is_some() && settings.debug_mode {
             req.codec_values = p.all_codec_values();
@@ -8357,7 +8357,7 @@ impl CoreState {
                         let profile = me.starting_profile.lock().unwrap_or_else(|e| e.into_inner()).clone();
                         // A profile's developer settings, as its start has them
                         if profile.is_some() {
-                            req.sbc = settings.sbc_frame(req.sbc);
+                            req.set_sbc_frame(settings.sbc_frame(req.sbc_frame()));
                             req.max_media_payload = settings.media_payload_limit(req.max_media_payload);
                         }
                         me.begin_stream(req, profile);

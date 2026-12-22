@@ -4959,7 +4959,7 @@ mod tests {
         assert_eq!(s.inner.take_bitpool_change(), Some(new));
         // A Bluetooth restart keeps them
         let last = s.last_request.lock().unwrap().clone().unwrap();
-        assert_eq!((last.sbc_bitpool, last.sbc_min_bitpool), (30, 20));
+        assert_eq!((last.bitpools().sbc, last.bitpools().sbc_min), (30, 20));
         s.inner.running.store(false, Ordering::Release);
     }
 

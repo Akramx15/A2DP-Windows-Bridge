@@ -49,7 +49,8 @@ pub struct OptionDef {
 }
 
 /// The values of the options a stream is asked for, by key ([`OptionDef`]).
-/// Not set: false, 0 or "".
+/// Not set: false, 0 or "", which are not kept (two requests alike compare
+/// alike).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodecOptions(BTreeMap<&'static str, OptionValue>);
 
@@ -64,8 +65,13 @@ impl CodecOptions {
         &NONE
     }
 
+    /// Sets `key`; false, 0 or "" clears it
     pub fn set(&mut self, key: &'static str, value: OptionValue) {
-        self.0.insert(key, value);
+        if value.is_unset() {
+            self.0.remove(key);
+        } else {
+            self.0.insert(key, value);
+        }
     }
 
     pub fn set_bool(&mut self, key: &'static str, on: bool) {
@@ -128,5 +134,11 @@ mod tests {
         assert!(OptionValue::Bool(false).is_unset() && OptionValue::Int(0).is_unset());
         assert!(!OptionValue::Text("x".into()).is_unset());
         assert_eq!(CodecOptions::none(), &CodecOptions::default());
+        // Unset values are not kept
+        o.set_u8("a_level", 0);
+        o.set_bool("a_on", false);
+        o.set_text("a_mode", "");
+        o.set("a_big", OptionValue::Int(0));
+        assert_eq!(o, CodecOptions::new());
     }
 }

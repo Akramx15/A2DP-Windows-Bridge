@@ -45,27 +45,14 @@ pub struct StreamRequest {
     pub auto_order: codec::AutoOrder,
     pub quality: Quality,
     pub abr: bool,
-    /// LHDC V5: low latency asked for (P9[6] where the device lists it, and
-    /// the encoder every 10 ms; issue #543)
-    pub lhdcv5_low_latency: bool,
     /// Huawei earbuds: their low latency mode turned on at the connection
     /// (issue #842)
     pub earbuds_low_latency: bool,
-    /// aptX Adaptive: source-timed asked for (a time to play on the
-    /// piconet clock; the Bose QC Ultra drops a host-timed stream)
-    pub aptxad_source_timed: bool,
-    /// SBC / SBC XQ: the bitpool wanted (0 = by quality)
-    pub sbc_bitpool: u8,
-    /// The same for SBC XQ
-    pub sbcxq_bitpool: u8,
-    /// SBC / SBC XQ: the lowest bitpool wanted (0 = Auto), each codec its
-    /// own; [`StreamRequest::sbc_params`] puts it in the SBC setup
-    pub sbc_min_bitpool: u8,
-    pub sbcxq_min_bitpool: u8,
-    /// SBC / SBC XQ: blocks, subbands, allocation, channel mode wanted (the
-    /// defaults when not set; what the device does not list falls back).
-    /// Its `min_bitpool` is not used: see [`StreamRequest::sbc_params`].
-    pub sbc: codec::sbc::SbcParams,
+    /// Every codec's options, by their profile keys ([`codec::options`]):
+    /// LHDC V5's low latency, aptX Adaptive's source-timed, the SBC and
+    /// SBC XQ bitpools and SBC's frame setup ([`StreamRequest::sbc_params`]),
+    /// and those of later codecs, which only their codecs read
+    pub options: codec::CodecOptions,
     /// None = the device's rate
     pub sample_rate: Option<u32>,
     /// None = auto (24-bit where the codec carries it)
@@ -148,22 +135,55 @@ impl StreamRequest {
 
     /// The bitpools, as a profile saved while streaming has them
     pub fn set_bitpools(&mut self, b: Bitpools) {
-        self.sbc_bitpool = b.sbc;
-        self.sbcxq_bitpool = b.sbcxq;
-        self.sbc_min_bitpool = b.sbc_min;
-        self.sbcxq_min_bitpool = b.sbcxq_min;
+        self.options.set_u8("sbc_bitpool", b.sbc);
+        self.options.set_u8("sbcxq_bitpool", b.sbcxq);
+        self.options.set_u8("sbc_min_bitpool", b.sbc_min);
+        self.options.set_u8("sbcxq_min_bitpool", b.sbcxq_min);
     }
 
-    /// The SBC setup of a `kind` stream (SBC or SBC XQ): [`Self::sbc`] with
-    /// that codec's minimum bitpool, as the SET_CONFIGURATION and the
+    /// The SBC / SBC XQ bitpools wanted (0 = Auto)
+    pub fn bitpools(&self) -> Bitpools {
+        Bitpools {
+            sbc: self.options.u8("sbc_bitpool"),
+            sbcxq: self.options.u8("sbcxq_bitpool"),
+            sbc_min: self.options.u8("sbc_min_bitpool"),
+            sbcxq_min: self.options.u8("sbcxq_min_bitpool"),
+        }
+    }
+
+    /// SBC / SBC XQ: blocks, subbands, allocation, channel mode wanted (the
+    /// defaults when not set; what the device does not list falls back),
+    /// without bitpools ([`StreamRequest::sbc_params`] has them)
+    pub fn sbc_frame(&self) -> codec::sbc::SbcParams {
+        codec::sbc::SbcParams {
+            blocks: self.options.u8("sbc_blocks"),
+            subbands: self.options.u8("sbc_subbands"),
+            allocation: codec::sbc::Allocation::from_key(self.options.text("sbc_allocation")),
+            channel_mode: codec::sbc::ChannelMode::from_key(self.options.text("sbc_channel_mode")),
+            min_bitpool: 0,
+            max_bitpool: 0,
+        }
+    }
+
+    /// Replaces the SBC frame setup wanted ([`StreamRequest::sbc_frame`])
+    pub fn set_sbc_frame(&mut self, frame: codec::sbc::SbcParams) {
+        self.options.set_u8("sbc_blocks", frame.blocks);
+        self.options.set_u8("sbc_subbands", frame.subbands);
+        self.options.set_text("sbc_allocation", frame.allocation.map_or("", |a| a.key()));
+        self.options.set_text("sbc_channel_mode", frame.channel_mode.map_or("", |m| m.key()));
+    }
+
+    /// The SBC setup of a `kind` stream (SBC or SBC XQ): the frame setup
+    /// with that codec's minimum bitpool, as the SET_CONFIGURATION and the
     /// encoder take it
     pub fn sbc_params(&self, kind: CodecKind) -> codec::sbc::SbcParams {
+        let b = self.bitpools();
         let (min_bitpool, max_bitpool) = match kind {
-            CodecKind::Sbc => (self.sbc_min_bitpool, self.sbc_bitpool),
-            CodecKind::SbcXq => (self.sbcxq_min_bitpool, self.sbcxq_bitpool),
+            CodecKind::Sbc => (b.sbc_min, b.sbc),
+            CodecKind::SbcXq => (b.sbcxq_min, b.sbcxq),
             _ => (0, 0),
         };
-        codec::sbc::SbcParams { min_bitpool, max_bitpool, ..self.sbc }
+        codec::sbc::SbcParams { min_bitpool, max_bitpool, ..self.sbc_frame() }
     }
 
     /// Whether a session capturing `source` mutes the default output device
@@ -1874,11 +1894,8 @@ pub(crate) fn extra_codec(
     req.codec_values.clear();
     req.sample_rate = None;
     req.bit_depth = None;
-    req.aptxad_source_timed = false;
-    req.lhdcv5_low_latency = false;
     req.quality = Quality::High;
-    req.sbc = Default::default();
-    req.set_bitpools(Bitpools { sbc: 0, sbcxq: 0, sbc_min: 0, sbcxq_min: 0 });
+    req.options = codec::CodecOptions::new();
     let (remote, _) = without_developer_codecs(&req, remote.clone());
     let chosen = pick.choice.filter(|&k| built_in(k) && remote.has(k));
     if let Some(k) = pick.choice.filter(|_| chosen.is_none()) {
@@ -1973,8 +1990,8 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         kind.name(),
         remote.sbc_min_bitpool(),
         remote.sbc_max_bitpool(),
-        req.sbc_bitpool,
-        req.sbcxq_bitpool,
+        req.options.u8("sbc_bitpool"),
+        req.options.u8("sbcxq_bitpool"),
         remote.aac_max_bitrate(),
         remote.lhdcv5_bitrate_limits()
     );
@@ -2116,13 +2133,13 @@ fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk<'_> {
         abr: req.abr,
         wanted: caps::Asks {
             vbr: req.abr,
-            lhdcv5_low_latency: req.lhdcv5_low_latency,
-            aptxad_source_timed: req.aptxad_source_timed,
+            lhdcv5_low_latency: req.options.bool("lhdcv5_low_latency"),
+            aptxad_source_timed: req.options.bool("aptxad_source_timed"),
         },
         sbc: req.sbc_params(kind),
-        sbc_bitpool: req.sbc_bitpool,
-        sbcxq_bitpool: req.sbcxq_bitpool,
-        options: codec::CodecOptions::none(),
+        sbc_bitpool: req.options.u8("sbc_bitpool"),
+        sbcxq_bitpool: req.options.u8("sbcxq_bitpool"),
+        options: &req.options,
     }
 }
 
@@ -2277,12 +2294,7 @@ fn rate_test_apply(
         }
         Step::Bitpool(b) => {
             codec::dev::set_test_kbps(None);
-            let mut pools = Bitpools {
-                sbc: req.sbc_bitpool,
-                sbcxq: req.sbcxq_bitpool,
-                sbc_min: req.sbc_min_bitpool,
-                sbcxq_min: req.sbcxq_min_bitpool,
-            };
+            let mut pools = req.bitpools();
             if kind == CodecKind::SbcXq {
                 (pools.sbcxq, pools.sbcxq_min) = (b, b);
             } else {
@@ -4428,13 +4440,17 @@ mod tests {
                     }
                     .to_request(1023)
                     .unwrap();
-                    r.lhdcv5_low_latency = card;
-                    r.aptxad_source_timed = card;
+                    r.options.set_bool("lhdcv5_low_latency", card);
+                    r.options.set_bool("aptxad_source_timed", card);
                     if card {
-                        r.sbc_bitpool = 40;
-                        r.sbcxq_bitpool = 45;
-                        r.sbc.blocks = 8;
-                        r.sbc.channel_mode = Some(codec::sbc::ChannelMode::DualChannel);
+                        r.options.set_u8("sbc_bitpool", 40);
+                        r.options.set_u8("sbcxq_bitpool", 45);
+                        let frame = codec::sbc::SbcParams {
+                            blocks: 8,
+                            channel_mode: Some(codec::sbc::ChannelMode::DualChannel),
+                            ..r.sbc_frame()
+                        };
+                        r.set_sbc_frame(frame);
                     }
                     out.push(r);
                 }
@@ -4545,8 +4561,8 @@ mod tests {
                 sbc_min_bitpool: remote.sbc_min_bitpool(),
                 sbc_max_bitpool: remote.sbc_max_bitpool(),
                 sbc_bitpool: match kind {
-                    CodecKind::Sbc => req.sbc_bitpool,
-                    CodecKind::SbcXq => req.sbcxq_bitpool,
+                    CodecKind::Sbc => req.bitpools().sbc,
+                    CodecKind::SbcXq => req.bitpools().sbcxq,
                     _ => 0,
                 },
                 sbc,

@@ -1521,7 +1521,12 @@ pub fn run(args: &[String]) -> i32 {
         }
     };
     outln!("Target device: {}", bt_host::addr_str(&device));
-    let request = StreamRequest {
+    let mut options = codec::CodecOptions::new();
+    options.set_bool("lhdcv5_low_latency", a.lhdcv5_low_latency);
+    options.set_bool("aptxad_source_timed", a.aptxad_source_timed);
+    options.set_u8("sbc_bitpool", a.sbc_bitpool);
+    options.set_u8("sbcxq_bitpool", a.sbc_bitpool);
+    let mut request = StreamRequest {
         device,
         device_name,
         codec: a.codec,
@@ -1533,14 +1538,8 @@ pub fn run(args: &[String]) -> i32 {
         auto_order: codec::AutoOrder::default(),
         quality: a.quality,
         abr: a.abr,
-        lhdcv5_low_latency: a.lhdcv5_low_latency,
         earbuds_low_latency: a.earbuds_low_latency,
-        aptxad_source_timed: a.aptxad_source_timed,
-        sbc_bitpool: a.sbc_bitpool,
-        sbcxq_bitpool: a.sbc_bitpool,
-        sbc_min_bitpool: 0,
-        sbcxq_min_bitpool: 0,
-        sbc: a.sbc,
+        options,
         sample_rate: a.rate,
         bit_depth: a.bits,
         codec_values: Vec::new(),
@@ -1563,9 +1562,9 @@ pub fn run(args: &[String]) -> i32 {
         voice_codec: a.voice_codec,
         mic_processing: a.mic_processing,
     };
+    request.set_sbc_frame(a.sbc);
 
     let mut code = 0;
-    let mut request = request;
     let mut also_run = AlsoRun::default();
     if !a.also.devices.is_empty() {
         service.outputs_allow();
