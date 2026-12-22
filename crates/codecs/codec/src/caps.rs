@@ -17,12 +17,6 @@ use crate::{Accept, AutoOrder, CodecKind, Offer, Setup, negotiation};
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
 
-// LDAC byte 6: 0x20 44.1k, 0x10 48k, 0x08 88.2k, 0x04 96k; byte 7: 0x04 mono, 0x02 dual, 0x01 stereo
-const LDAC_FREQ_ALL: u8 = 0x3C;
-/// LDAC rates by byte 6 bit, highest first
-const LDAC_RATES: [(u8, u32); 4] = [(0x04, 96000), (0x08, 88200), (0x10, 48000), (0x20, 44100)];
-const LDAC_CH_ALL: u8 = 0x07;
-
 // aptX family byte 6: high nibble frequency (0x20 44.1k, 0x10 48k), low nibble channels (0x02 stereo, 0x01 mono)
 const APTX_FREQ_44100: u8 = 0x20;
 const APTX_FREQ_48000: u8 = 0x10;
@@ -137,7 +131,8 @@ const AAC_MAX_BITRATE: u32 = 256_000;
 
 /// The codecs whose family reads their own codec information: the others
 /// are read here until they move
-const OWN_READING: [CodecKind; 4] = [CodecKind::Opus, CodecKind::Opus05, CodecKind::FastStream, CodecKind::Ssc];
+const OWN_READING: [CodecKind; 5] =
+    [CodecKind::Ldac, CodecKind::Opus, CodecKind::Opus05, CodecKind::FastStream, CodecKind::Ssc];
 
 /// `kind`'s family reads the offer `kind` streams on
 fn reads_own(kind: CodecKind) -> bool {
@@ -157,14 +152,7 @@ pub fn local_endpoints() -> Vec<LocalEndpoint> {
         LocalEndpoint { kind, codec_type: CODEC_TYPE_VENDOR, caps, config }
     };
     if CodecKind::Ldac.available() {
-        eps.push(vendor(
-            CodecKind::Ldac,
-            LDAC_VENDOR_ID,
-            LDAC_CODEC_ID,
-            8,
-            &[LDAC_FREQ_ALL, LDAC_CH_ALL],
-            &[0x10, 0x01],
-        ));
+        eps.extend(negotiation(CodecKind::Ldac).local_endpoint());
     }
     if CodecKind::AptxHd.available() {
         eps.push(vendor(
@@ -298,9 +286,6 @@ pub struct RemoteCaps {
     pub aac: Option<RemoteSep>,
     /// The AAC SEP's capabilities, when reported
     pub aac_caps: Option<AacCapabilities>,
-    pub ldac: Option<RemoteSep>,
-    /// LDAC byte 6: the rates the sink lists (0 = not reported: assume all)
-    pub ldac_rates: u8,
     pub aptx: Option<RemoteSep>,
     pub aptx_hd: Option<RemoteSep>,
     pub aptx_ll: Option<RemoteSep>,
@@ -342,13 +327,12 @@ impl RemoteCaps {
 
     pub fn sep(&self, kind: CodecKind) -> Option<RemoteSep> {
         match kind {
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 self.offer(k).filter(|o| negotiation(k).usable(o)).map(|o| RemoteSep { seid: o.seid })
             }
             CodecKind::Sbc => self.sbc,
             CodecKind::SbcXq => self.sbc.filter(|_| self.sbc_caps.is_some_and(|c| c.allows_xq())),
             CodecKind::Aac => self.aac.filter(|_| self.aac_caps.is_none_or(|c| c.usable())),
-            CodecKind::Ldac => self.ldac,
             CodecKind::Aptx => self.aptx,
             CodecKind::AptxHd => self.aptx_hd,
             CodecKind::AptxLl => self.aptx_ll,
@@ -538,11 +522,6 @@ impl RemoteCaps {
             return VendorCapability::TooShort;
         };
         let byte = |i: usize| info.get(i).copied().unwrap_or(0);
-        if vid == LDAC_VENDOR_ID && cid == LDAC_CODEC_ID {
-            self.ldac = Some(RemoteSep { seid });
-            self.ldac_rates = byte(6) & LDAC_FREQ_ALL;
-            return VendorCapability::Taken(CodecKind::Ldac);
-        }
         if vid == APTXHD_VENDOR_ID && cid == APTXHD_CODEC_ID {
             // Only stereo is sent: skip mono-only sinks
             let caps = byte(6);
@@ -714,14 +693,11 @@ impl RemoteCaps {
         };
         match kind {
             _ if !self.has(kind) => Vec::new(),
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 negotiation(k).listed(self.offer_or_none(k)).rates
             }
             CodecKind::Sbc | CodecKind::SbcXq => self.sbc_caps.map(|c| c.sample_rates()).unwrap_or_default(),
             CodecKind::Aac => self.aac_caps.map(|c| c.sample_rates()).unwrap_or_default(),
-            CodecKind::Ldac => {
-                from_bits(&LDAC_RATES, if self.ldac_rates == 0 { LDAC_FREQ_ALL } else { self.ldac_rates })
-            }
             CodecKind::LhdcV5 => from_bits(
                 &[
                     (LHDCV5_SR_44100, 44100),
@@ -774,7 +750,7 @@ impl RemoteCaps {
     pub fn listed_max_bitrate(&self, kind: CodecKind) -> u32 {
         match kind {
             _ if !self.has(kind) => 0,
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 negotiation(k).listed(self.offer_or_none(k)).max_bitrate
             }
             CodecKind::Aac => self.aac_caps.map_or(0, |c| c.bit_rate),
@@ -903,7 +879,7 @@ impl RemoteCaps {
     pub fn unlisted(&self, kind: CodecKind) -> RemoteCaps {
         let mut caps = self.clone();
         match kind {
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 if let Some(offer) = caps.offer_mut(k) {
                     negotiation(k).widen(offer);
                 }
@@ -927,7 +903,6 @@ impl RemoteCaps {
                     c.vbr = true;
                 }
             }
-            CodecKind::Ldac => caps.ldac_rates = 0,
             CodecKind::Aptx => caps.aptx_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
             CodecKind::AptxHd => caps.aptxhd_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
             CodecKind::AptxLl => caps.aptxll_caps |= APTX_FREQ_44100 | APTX_FREQ_48000,
@@ -972,7 +947,7 @@ impl RemoteCaps {
                 });
             }
             CodecKind::Aac => caps.add_aac(seid),
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 let info = negotiation(k).forced(self.offer(k))?;
                 caps.add_vendor(seid, &info);
             }
@@ -999,7 +974,7 @@ impl RemoteCaps {
         [
             self.sbc,
             self.aac,
-            self.ldac,
+            self.held(CodecKind::Ldac),
             self.aptx,
             self.aptx_hd,
             self.aptx_ll,
@@ -1061,11 +1036,7 @@ impl RemoteCaps {
     /// highest listed rate below it, else the lowest above it (88.2 / 96 kHz
     /// are optional for a sink)
     pub fn pick_ldac_sample_rate(&self, wanted: u32) -> u32 {
-        let rates = if self.ldac_rates == 0 { LDAC_FREQ_ALL } else { self.ldac_rates };
-        let listed = || LDAC_RATES.into_iter().filter(|&(bit, _)| rates & bit != 0).map(|(_, r)| r);
-        let rate = listed().find(|&r| r <= wanted).or_else(|| listed().next_back()).unwrap_or(wanted);
-        tracing::debug!(target: LOG_TARGET, "caps: LDAC rate {wanted} -> {rate} (rates 0x{rates:02x})");
-        rate
+        negotiation(CodecKind::Ldac).pick_rate(self, wanted, crate::Quality::High)
     }
 
     /// Capture rate for FastStream: 44.1 or 48 kHz as the sink lists them,
@@ -1145,9 +1116,8 @@ impl RemoteCaps {
             return Err(ConfigError::NotOffered(kind));
         };
         let remote_seid = sep.seid;
-        let mono = channels == 1;
         let request = match kind {
-            k @ (CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
+            k @ (CodecKind::Ldac | CodecKind::Opus | CodecKind::Opus05 | CodecKind::FastStream | CodecKind::Ssc) => {
                 let setup = Setup { sample_rate, channels, bits: bits_per_sample, asks, sbc, unlisted: false };
                 negotiation(k).configure(self.offer_or_none(k), &setup)?
             }
@@ -1203,17 +1173,6 @@ impl RemoteCaps {
                     bit_rate: if crate::dev::overrides().aac_config_bitrate0 { 0 } else { self.aac_max_bitrate() },
                     vbr: asks.vbr && self.aac_vbr(),
                 }
-            }
-            CodecKind::Ldac => {
-                let freq = match sample_rate {
-                    44100 => 0x20,
-                    48000 => 0x10,
-                    88200 => 0x08,
-                    _ => 0x04,
-                };
-                let mut info = vendor_header(LDAC_VENDOR_ID, LDAC_CODEC_ID);
-                info.extend_from_slice(&[freq, if mono { 0x04 } else { 0x01 }]);
-                ConfigRequest::Vendor(info)
             }
             CodecKind::AptxHd => {
                 let freq = aptx_freq_bits(kind, self.aptxhd_caps, sample_rate)?;
@@ -1353,10 +1312,6 @@ impl crate::Remote for RemoteCaps {
 
     fn aptxad_r2(&self) -> bool {
         RemoteCaps::aptxad_r2(self)
-    }
-
-    fn pick_ldac_sample_rate(&self, wanted: u32) -> u32 {
-        RemoteCaps::pick_ldac_sample_rate(self, wanted)
     }
 
     fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32 {
@@ -1741,12 +1696,13 @@ mod tests {
         let ldac = |rates: u8| {
             let mut caps = RemoteCaps::default();
             let mut info = vendor_header(LDAC_VENDOR_ID, LDAC_CODEC_ID);
-            info.extend_from_slice(&[rates, LDAC_CH_ALL]);
+            // Every channel mode
+            info.extend_from_slice(&[rates, 0x07]);
             assert_eq!(caps.add_vendor(1, &info), VendorCapability::Taken(CodecKind::Ldac));
             caps
         };
         // Every rate: as asked (96 kHz chosen, Auto's 48 kHz)
-        let all = ldac(LDAC_FREQ_ALL);
+        let all = ldac(0x3C);
         assert_eq!((all.pick_ldac_sample_rate(96000), all.pick_ldac_sample_rate(48000)), (96000, 48000));
         // Not reported: as every rate
         assert_eq!(RemoteCaps::default().pick_ldac_sample_rate(96000), 96000);
@@ -1947,10 +1903,9 @@ mod tests {
         // SBC from its capabilities; LDAC's rates, every one when not said
         caps.add_sbc_caps(3, SbcCapabilities { sampling_frequency: SBC_FREQ_48000, ..sbc_all() });
         assert_eq!(caps.listed_sample_rates(CodecKind::Sbc), vec![48000]);
-        caps.ldac = Some(RemoteSep { seid: 4 });
-        caps.ldac_rates = 0x30;
+        caps.add_vendor(4, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x30, 0x07]);
         assert_eq!(caps.listed_sample_rates(CodecKind::Ldac), vec![44100, 48000]);
-        caps.ldac_rates = 0;
+        caps.add_vendor(4, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x00, 0x07]);
         assert_eq!(caps.listed_sample_rates(CodecKind::Ldac), vec![44100, 48000, 88200, 96000]);
 
         // aptX Adaptive: 96 kHz only to an R2 sink that lists it
@@ -2795,6 +2750,19 @@ mod tests {
             assert_eq!(caps.ignored, [(Ssc, RemoteSep { seid: 5 })]);
             assert!(!caps.has(Ssc) && caps.listed_sample_rates(Ssc).is_empty());
             assert_eq!(caps.forcing(Ssc), None);
+        }
+        // LDAC: taken and listed whether built in or not, never chosen when
+        // not
+        let mut caps = RemoteCaps::default();
+        caps.add_sbc(1);
+        assert_eq!(caps.add_vendor(4, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x30, 0x07]), VendorCapability::Taken(Ldac));
+        assert!(caps.has(Ldac));
+        assert_eq!(caps.listed_sample_rates(Ldac), [44100, 48000]);
+        assert_eq!(caps.pick_ldac_sample_rate(96000), 48000);
+        if !Ldac.available() {
+            assert_eq!(caps.best(), Some(Sbc));
+            assert_eq!(caps.forcing(Ldac), None);
+            assert!(local_endpoints().iter().all(|e| e.kind != Ldac));
         }
         // Opus and Opus 05: taken and listed whether built in or not, never
         // chosen when not

@@ -19,6 +19,7 @@
 
 #![forbid(unsafe_code)]
 
+mod a2dp;
 mod descriptor;
 pub use descriptor::{LDAC, LdacCodec};
 

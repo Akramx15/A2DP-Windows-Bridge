@@ -1,9 +1,12 @@
 //! LDAC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, RateSteps};
-use codec_api::{CodecKind, Negotiate, Quality, Remote};
+use codec_api::{CodecKind, Listed, Negotiate, Offer, Quality, Remote, Setup};
+
+use crate::a2dp;
 
 #[cfg(feature = "encoder")]
 use crate::LdacEncoder;
@@ -22,10 +25,31 @@ impl Negotiate for LdacCodec {
         CodecKind::Ldac
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::local_endpoint())
+    }
+
+    /// The last SEP listed
+    fn prefer(&self, _held: &Offer, _new: &Offer) -> bool {
+        true
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        a2dp::widen(offer);
+    }
+
+    fn listed(&self, offer: &Offer) -> Listed {
+        a2dp::listed(offer)
+    }
+
     /// The rate when the sink lists it, else the highest listed below it,
     /// else the lowest above it
     fn pick_rate(&self, remote: &dyn Remote, preferred: u32, _quality: Quality) -> u32 {
-        remote.pick_ldac_sample_rate(preferred)
+        a2dp::pick_rate(remote.offer(CodecKind::Ldac), preferred)
+    }
+
+    fn configure(&self, _offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        Ok(ConfigRequest::Vendor(a2dp::configure(setup)))
     }
 
     /// 24-bit unless 16-bit is wanted

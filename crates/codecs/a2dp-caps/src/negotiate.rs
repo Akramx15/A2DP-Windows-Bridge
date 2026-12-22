@@ -86,7 +86,6 @@ pub trait Remote {
     fn pick_aptx_sample_rate(&self, kind: CodecKind, wanted: u32) -> u32;
     fn pick_aptxad_sample_rate(&self, wanted: u32, quality: Quality) -> u32;
     fn aptxad_r2(&self) -> bool;
-    fn pick_ldac_sample_rate(&self, wanted: u32) -> u32;
     fn pick_lhdcv5_sample_rate(&self, wanted: u32) -> u32;
     fn lhdcv5_24bit(&self) -> bool;
     fn lhdcv5_low_latency(&self, asks: Asks) -> bool;

@@ -240,7 +240,7 @@ impl CapsObserver for Observer {
         format!(
             "LDAC={} aptX HD={} aptX LL={} aptX={} aptX Adaptive={}{} SBC={} SBC XQ={} AAC={} LHDC V5={} Opus={} \
              Opus 05={} SSC={} FastStream={}{}",
-            c.ldac.is_some(),
+            c.offered(CodecKind::Ldac),
             c.aptx_hd.is_some(),
             c.aptx_ll.is_some(),
             c.aptx.is_some(),
