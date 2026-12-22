@@ -2933,7 +2933,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         remote.best().map(CodecKind::name),
         remote.audio_sinks,
         remote.audio_sinks_in_use,
-        remote.aptx_adaptive
+        remote.aptx_adaptive()
     );
     tracing::trace!("codec: device capabilities {remote:?}");
     // What it streamed with before though it does not list it: logged

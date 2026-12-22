@@ -51,6 +51,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{APTX_ADAPTIVE, AptxAdaptiveCodec};
 
