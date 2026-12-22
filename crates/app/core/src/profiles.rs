@@ -2607,3 +2607,36 @@ mod tests {
         assert_eq!(back, p);
     }
 }
+
+/// profiles.json as this version writes it (tests/fixtures/profiles.json,
+/// written by the release format: every codec option, kept settings of
+/// other cards, a key of a later version, an LE Audio entry)
+#[cfg(test)]
+mod release_file {
+    use super::*;
+
+    const RELEASE: &str = include_str!("../tests/fixtures/profiles.json");
+
+    /// A file of the release format loads and saves back byte for byte
+    #[test]
+    fn a_release_profiles_file_saves_back_byte_identically() {
+        let dir = std::env::temp_dir().join(format!("bc-profiles-release-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(path(&dir), RELEASE).unwrap();
+        let list = load(&dir);
+        assert_eq!(list.len(), 3);
+        save(&dir, &list).unwrap();
+        let saved = std::fs::read_to_string(path(&dir)).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(saved, RELEASE);
+        // What the codec options load as
+        let p = &list[0];
+        assert_eq!((p.sbc_bitpool, p.sbcxq_bitpool, p.sbc_min_bitpool, p.sbcxq_min_bitpool), (40, 45, 20, 30));
+        assert_eq!((p.sbc_blocks, p.sbc_subbands), (8, 4));
+        assert_eq!((p.sbc_allocation.as_str(), p.sbc_channel_mode.as_str()), ("snr", "stereo"));
+        assert!(p.codec_settings["aptxadll"].aptxad_source_timed && p.codec_settings["lhdcv5"].lhdcv5_low_latency);
+        assert_eq!(p.codec_settings["sbcxq"].sbcxq_bitpool, 38);
+        assert!(p.other.contains_key("a_later_key"));
+        assert!(list[1].lhdcv5_low_latency && list[1].aptxad_source_timed);
+    }
+}

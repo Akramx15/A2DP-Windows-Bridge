@@ -12460,4 +12460,28 @@ mod tests {
         assert_eq!(find_le_profile(&list, "", "CC:00:00:00:00:01", &sets), None);
         assert_eq!(find_le_profile(&list, "", "DD:00:00:00:00:01", &sets), None);
     }
+
+    /// A release profiles.json's profiles go to the UI and come back as
+    /// they were: every codec option, the kept settings of other cards and
+    /// the keys of a later version (only the LE Audio microphone rate older
+    /// versions chose goes, as with every save)
+    #[test]
+    fn release_profiles_travel_to_the_ui_and_back_unchanged() {
+        #[derive(serde::Deserialize)]
+        struct File {
+            profiles: Vec<CoreProfile>,
+        }
+        let file: File =
+            serde_json::from_str(include_str!("../../../../crates/app/core/tests/fixtures/profiles.json")).unwrap();
+        for p in &file.profiles {
+            let ipc = to_ipc_profile(p, 1023);
+            let back = merge_profile(Some(p), &ipc);
+            let want =
+                CoreProfile { mic_rate: 0, max_media_payload: Some(p.max_media_payload.unwrap_or(1023)), ..p.clone() };
+            assert_eq!(back, want, "{}", p.name);
+            // Onto nothing stored: the same but the later version's keys
+            let fresh = merge_profile(None, &ipc);
+            assert_eq!(fresh, CoreProfile { other: Default::default(), ..want }, "{}", p.name);
+        }
+    }
 }
