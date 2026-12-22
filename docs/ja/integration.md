@@ -18,7 +18,7 @@ nav_order: 2.7
 こうしたツールは[連携するツール](works-with)に載せています。
 
 {: .warning }
-> プロトコルは、バージョン間で変わる可能性があります。仕様の正となるのは [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) と、そこから生成した [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings) の TypeScript の型です。このページではその使い方を説明しており、すべてのフィールドは挙げていません。
+> プロトコルは、バージョン間で変わる可能性があります。仕様の正となるのは [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) と、そこから生成した [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) の TypeScript の型です。このページではその使い方を説明しており、すべてのフィールドは挙げていません。
 
 ## 目次
 {: .no_toc .text-delta }

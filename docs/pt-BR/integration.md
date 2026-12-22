@@ -18,7 +18,7 @@ Uma ferramenta de terceiros pode se comunicar com o núcleo do BlueCaster para:
 As ferramentas que fazem isso estão listadas em [Funciona com](works-with).
 
 {: .warning }
-> O protocolo ainda pode mudar entre versões. A referência oficial é [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs), junto com os tipos TypeScript gerados a partir dele em [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). Esta página explica como usá-los, mas não lista todos os campos.
+> O protocolo ainda pode mudar entre versões. A referência oficial é [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs), junto com os tipos TypeScript gerados a partir dele em [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Esta página explica como usá-los, mas não lista todos os campos.
 
 ## Conteúdo
 {: .no_toc .text-delta }

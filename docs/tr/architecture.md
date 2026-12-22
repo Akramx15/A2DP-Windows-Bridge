@@ -134,7 +134,7 @@ USB aktarımı, gerçek bağdaştırıcıların v1'de ihtiyaç duyduğu kurtarma
 Kod, beş katmandan oluşan tek bir Cargo çalışma alanıdır (`Cargo.toml` deponun kökünde).
 
 - Her katman yalnızca altındaki katmanlara bağlıdır.
-- **Kitaplıklar**: `app/src/crates/`.
+- **Kitaplıklar**: `crates/`.
 - **Programlar**: `app/src/core`, `app/src/ui` ve `app/src/driver`.
 - Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
 - Yalnızca `*-sys` crate'leri ve `win-sys`, `unsafe` kod içerebilir. Diğer tüm crate'lerde `#![forbid(unsafe_code)]` bulunur.
@@ -555,7 +555,7 @@ Her şey ayarlar klasöründe (`%APPDATA%\BlueCaster`) veya `BLUECASTER_CONFIG_D
   - Her `-sys` crate'i, kendi C kitaplığını `extern/` içindeki git alt modülünden `build.rs` içinde MSVC ile derler.
   - CMake ile yalnızca geliştirici aracı `tools/a2dp_decode` derlenir.
 - **Pencere** de geri kalan kod gibi Rust ile yazılmıştır, bu nedenle `bluecaster.exe` dosyasını tek başına Cargo derler.
-- Üçüncü taraf araçlar için **TypeScript türleri**: `cargo test -p ipc export_bindings`, IPC protokolünün TypeScript türlerini Rust türlerinden `app/src/crates/ipc/bindings` içine üretir.
+- Üçüncü taraf araçlar için **TypeScript türleri**: `cargo test -p ipc export_bindings`, IPC protokolünün TypeScript türlerini Rust türlerinden `crates/platform/ipc/bindings` içine üretir.
 - **Dil dosyalarını** (`app/lang/*.json`) hem pencere hem de çekirdeğin bildirim alanı menüsü kullanır.
 - **Sürüm**: `installer/build-release.ps1`, kurulum programını (Inno Setup, `installer/BlueCaster.iss`), taşınabilir zip dosyasını ve güncelleştirici bildirimini oluşturur. Bkz. [Derleme](building).
 

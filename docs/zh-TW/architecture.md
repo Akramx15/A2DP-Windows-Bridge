@@ -134,7 +134,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 程式碼是一個 Cargo 工作區（儲存庫根目錄的 `Cargo.toml`），分為五層。
 
 - 每一層只依賴下方的層。
-- **程式庫**：`app/src/crates/`。
+- **程式庫**：`crates/`。
 - **程式**：`app/src/core`、`app/src/ui` 與 `app/src/driver`。
 - 內含於專案的 `aptx-adaptive` crate 是 `codec` 的路徑相依項目，不屬於工作區。
 - 只有 `*-sys` crate 與 `win-sys` 可以包含 `unsafe` 程式碼。其他所有 crate 都標有 `#![forbid(unsafe_code)]`。
@@ -555,7 +555,7 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
   - 每個 `-sys` crate 會在 `build.rs` 中以 MSVC 編譯 `extern/` 內 git 子模組的 C 程式庫。
   - 只有開發者工具 `tools/a2dp_decode` 以 CMake 建置。
 - **視窗** 與其他部分一樣以 Rust 撰寫，因此只靠 Cargo 就能建置 `bluecaster.exe`。
-- **供第三方工具使用的 TypeScript 型別**：`cargo test -p ipc export_bindings` 會從 Rust 型別產生 IPC 通訊協定的 TypeScript 型別，輸出到 `app/src/crates/ipc/bindings`。
+- **供第三方工具使用的 TypeScript 型別**：`cargo test -p ipc export_bindings` 會從 Rust 型別產生 IPC 通訊協定的 TypeScript 型別，輸出到 `crates/platform/ipc/bindings`。
 - **語言檔**（`app/lang/*.json`）：由視窗與核心的系統匣選單共同使用。
 - **發行**：`installer/build-release.ps1` 會產生安裝程式（Inno Setup，`installer/BlueCaster.iss`）、免安裝版 zip 與更新程式資訊清單。請參閱 [建置](building)。
 

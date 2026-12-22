@@ -37,9 +37,9 @@ specification's minimum of 20.
 
 | Part | Where |
 |:--|:--|
-| Code | `app/src/crates/bt-host/src/afh.rs` (`blend`, `ControllerHistory`) |
-| Tests | `app/src/crates/bt-host/tests/afh.rs` |
-| Scans | `app/src/crates/core/src/adapter.rs` (`WifiAfh`) |
+| Code | `crates/stack/bt-host/src/afh.rs` (`blend`, `ControllerHistory`) |
+| Tests | `crates/stack/bt-host/tests/afh.rs` |
+| Scans | `crates/app/core/src/adapter.rs` (`WifiAfh`) |
 
 ### Scores
 

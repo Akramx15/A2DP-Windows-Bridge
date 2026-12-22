@@ -133,7 +133,7 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 The code is one Cargo workspace (`Cargo.toml` at the repository root) in five layers.
 
 - Each layer depends only on the layers below it.
-- **Libraries**: `app/src/crates/`.
+- **Libraries**: `crates/`.
 - **Programs**: `app/src/core`, `app/src/ui` and `app/src/driver`.
 - The vendored `aptx-adaptive` crate is a path dependency of `codec` and stays out of the workspace.
 - Only the `*-sys` crates and `win-sys` may contain `unsafe` code. All other crates have `#![forbid(unsafe_code)]`.
@@ -572,7 +572,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
   - Each `-sys` crate compiles its C library from the git submodule in `extern/` with MSVC in `build.rs`.
   - Only the developer tool `tools/a2dp_decode` is built with CMake.
 - **The window** is written in Rust like the rest, so Cargo alone builds `bluecaster.exe`.
-- **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `app/src/crates/ipc/bindings`.
+- **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `crates/platform/ipc/bindings`.
 - **Language files** (`app/lang/*.json`): the window and the core's tray menu both use them.
 - **Release**: `installer/build-release.ps1` makes the installer (Inno Setup, `installer/BlueCaster.iss`), the portable zip and the updater manifest. See [Building](building).
 

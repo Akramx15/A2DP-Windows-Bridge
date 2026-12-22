@@ -18,7 +18,7 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 
 “尚未在实际硬件上测试”的芯片已有加载程序，但还没有人在真实的适配器上试过。
 
-没有加载程序的芯片目前还不能使用，因为还没有人编写。要支持其他 MediaTek 芯片，可以从 `app/src/crates/bt-host/src/mediatek.rs` 中的 MT79xx 加载程序入手。
+没有加载程序的芯片目前还不能使用，因为还没有人编写。要支持其他 MediaTek 芯片，可以从 `crates/stack/bt-host/src/mediatek.rs` 中的 MT79xx 加载程序入手。
 
 本页介绍如何添加加载程序。
 
@@ -178,7 +178,7 @@ upload-bulk patch.bin fc09 01      # 同上，但在 bulk OUT 管道上发送
 
 - **直接运行**：只有已知为只读的请求。即标准 HCI 读取命令（信息参数和状态参数、Read Local Name、LE 读取命令）、标准 USB 描述符请求、`wait`、`expect` 和 `bootloader`。
 - **只在你允许后运行**：含有其他任何行的脚本。请单击这些行的列表下方的**允许运行**，或在命令行中使用 `--allow-writes`。
-- **绝不运行**：可能写入芯片断电后仍保留的存储器的厂商命令，无论你是否允许。这些命令列在 `app/src/crates/bt-host/src/chips.rs` 的 `denied_opcodes` 中（目前为 CSR 的 BCCMD）。
+- **绝不运行**：可能写入芯片断电后仍保留的存储器的厂商命令，无论你是否允许。这些命令列在 `crates/stack/bt-host/src/chips.rs` 的 `denied_opcodes` 中（目前为 CSR 的 BCCMD）。
 - bootloader 模式从一开始就是开启的，因此之后关闭适配器时不会发送 HCI Reset。
 - 加载到芯片 RAM 中的固件在重新插拔后就会消失。
 
@@ -188,8 +188,8 @@ upload-bulk patch.bin fc09 01      # 同上，但在 bulk OUT 管道上发送
 
 | Crate（包） | 文件夹 | 内容 |
 |:--|:--|:--|
-| `bt-host` | `app/src/crates/bt-host` | 蓝牙主机：加载程序、探测、芯片检测 |
-| `bluecaster-core`（库） | `app/src/crates/core` | 设置和适配器：决定运行哪个加载程序 |
+| `bt-host` | `crates/stack/bt-host` | 蓝牙主机：加载程序、探测、芯片检测 |
+| `bluecaster-core`（库） | `crates/app/core` | 设置和适配器：决定运行哪个加载程序 |
 | `bluecaster-core-exe` | `app/src/core` | 服务可执行文件（`bluecaster-core.exe`）：处理窗口的请求、适配器说明 |
 
 后两者的名称中都有“core”。`cargo -p` 使用的是上表中的包名。
@@ -200,15 +200,15 @@ upload-bulk patch.bin fc09 01      # 同上，但在 bulk OUT 管道上发送
 - 加载程序返回由应用执行的**动作（action）**。
 - 这样不需要芯片也能测试加载程序，USB 和线程方面的细节也不会混入其中。
 
-1. 把 `app/src/crates/bt-host/src/bringup/sample.rs` 复制为 `app/src/crates/bt-host/src/<vendor>.rs`（例如 `mediatek.rs`）。该示例是一个针对虚构芯片的完整加载程序，附带测试。
-2. 在 `app/src/crates/bt-host/src/lib.rs` 中添加 `pub mod <vendor>;`，与其他模块一起按字母顺序排列。
+1. 把 `crates/stack/bt-host/src/bringup/sample.rs` 复制为 `crates/stack/bt-host/src/<vendor>.rs`（例如 `mediatek.rs`）。该示例是一个针对虚构芯片的完整加载程序，附带测试。
+2. 在 `crates/stack/bt-host/src/lib.rs` 中添加 `pub mod <vendor>;`，与其他模块一起按字母顺序排列。
 3. 保留名称：类型为 `Loader`（以 `<vendor>::Loader` 形式使用），`vendor()` 返回厂商名称。像示例一样把测试保留在该文件中。
 4. 把示例中标为“made up”的内容全部替换为第 2 步和第 3 步得到的信息：版本检查、USB 请求、文件名、下载命令及其确认方式、固件的启动方式。
 5. 重写文件开头的模块注释：芯片需要什么、按顺序的各个步骤，以及每条事实的来源（你对 Windows 驱动程序的抓包、厂商文档、探测报告）。不要把其他驱动程序的源代码列为某个步骤的来源。
 
 ### 接口
 
-全部位于 `app/src/crates/bt-host/src/bringup.rs`。
+全部位于 `crates/stack/bt-host/src/bringup.rs`。
 
 | `ChipLoader` 方法 | 调用时机 |
 |:--|:--|
@@ -282,7 +282,7 @@ upload-bulk patch.bin fc09 01      # 同上，但在 bulk OUT 管道上发送
 
 ## 第 5 步：用模拟控制器测试
 
-测试使用 `app/src/crates/bt-host/src/bringup/sim.rs`。
+测试使用 `crates/stack/bt-host/src/bringup/sim.rs`。
 
 1. 编写一个小型的模拟芯片（`impl SimController`）。让模拟芯片像抓包中的真实芯片那样应答命令和控制传输。bulk 命令在 `bulk_command` 中应答。
 2. `sim::run(&mut loader, &mut chip)` 会完全按照应用的方式（包括计时器）驱动加载程序。
@@ -321,7 +321,7 @@ cargo test -p bt-host
 
 加载程序通常只覆盖某厂商的部分芯片（例如支持 MT7921 但不支持 MT7925）。这时只能去掉这些芯片的“不支持”状态：
 
-- 在 `app/src/crates/bt-host/src/chips.rs` 的 `LOADER_CHIPS` 中列出它们的 VID:PID，厂商保留在 `listed_chips_only()` 中。
+- 在 `crates/stack/bt-host/src/chips.rs` 的 `LOADER_CHIPS` 中列出它们的 VID:PID，厂商保留在 `listed_chips_only()` 中。
 - `chips::chip_supported(vendor, vid, pid)` 和 `chip_support_tag()` 随后会按适配器给出结果。
 - 以下内容以此为准：适配器的名称标签、它在适配器页面上的说明、该页面是否提供 WinUSB，以及“not implemented”警告。
 
@@ -332,7 +332,7 @@ cargo test -p bt-host
 
 ### 检测
 
-在 `app/src/crates/bt-host/src/chips.rs` 中：
+在 `crates/stack/bt-host/src/chips.rs` 中：
 
 1. `ChipVendor`：新厂商需要一个变体（带一行文档注释）以及 `name()` 中的一个分支。无论哪个厂商，都要更新该枚举的文档注释（哪些厂商有加载程序）和变体的文档注释（"not supported"）。
 2. 部分芯片：在 `LOADER_CHIPS` 中列出它们的 VID:PID，并在加载程序的模块中添加测试，确认加载程序自身的芯片检查（芯片 ID、版本）恰好接受这些条目。整个厂商：把该厂商从 `listed_chips_only()` 中去掉。
@@ -341,27 +341,27 @@ cargo test -p bt-host
    - 这里列出的每个 VID 还会让 `is_bluetooth_vendor_vid` 把该制造商的设备视为蓝牙适配器。
    - 位于 BTstack 的 Realtek 表或 `OEM_TABLE`（两者都在本文件的 `resolve_realtek_pid` 中）中的 VID:PID，会在询问 `vendor_for_usb` 之前被认定为 Realtek。请确认你的 VID:PID 不在其中。
 4. `company_name()`：Read Local Version 中的蓝牙 SIG company ID（如果还没有的话）。
-5. 测试：`app/src/crates/bt-host/tests/chips.rs`（VID:PID 和标签）。
+5. 测试：`crates/stack/bt-host/tests/chips.rs`（VID:PID 和标签）。
 
 ### 打开适配器
 
 - 蓝牙类设备（类 E0/01/01）无需修改即可打开。
-- 在 ROM 中报告厂商类（FF）的芯片，还需要把它的 VID:PID 加入 `app/src/crates/core/src/adapter.rs` 的 `BUILTIN_VENDOR_CLASS`。探测报告的 `usb.interfaces` 行会显示类。
+- 在 ROM 中报告厂商类（FF）的芯片，还需要把它的 VID:PID 加入 `crates/app/core/src/adapter.rs` 的 `BUILTIN_VENDOR_CLASS`。探测报告的 `usb.interfaces` 行会显示类。
 
 ### 启动加载程序
 
 参照 Intel 的做法（搜索 `intel_loader`）：
 
-6. `app/src/crates/bt-host/src/lib.rs`：
+6. `crates/stack/bt-host/src/lib.rs`：
    - 添加一个类似 `intel_loader` 的 `HostConfig` 字段，包括 `HostConfig::new` 中的默认值、`BtHost::launch` 中的解构以及调试行。
    - 在 `BtHost::launch` 中添加分支：安装传输层并调用应用的启动函数，代替 `setup_hci_and_power_on`。仅在非 H4 时进入该分支（`&& !tcp`，与 Intel 相同）：模拟器的控制器不是真实芯片。
    - 每次启动只运行一个加载程序。如果两个厂商的标志都被设置（两个适配器都使用 WinUSB），先出现的分支生效，因此测试时请只让你的适配器使用 WinUSB。
-7. `app/src/crates/bt-host/src/app.rs`：一个类似 `start_intel_loader` 的 `start_<vendor>_loader`（带 `use crate::<vendor>;`）。它把 `read_firmware_file(&dir, "<vendor>", name)`（子文件夹名称与 linux-firmware 相同）交给加载程序，并调用 `start_loader`。
-8. `app/src/crates/core/src/adapter.rs` 的 `configure()`：
+7. `crates/stack/bt-host/src/app.rs`：一个类似 `start_intel_loader` 的 `start_<vendor>_loader`（带 `use crate::<vendor>;`）。它把 `read_firmware_file(&dir, "<vendor>", name)`（子文件夹名称与 linux-firmware 相同）交给加载程序，并调用 `start_loader`。
+8. `crates/app/core/src/adapter.rs` 的 `configure()`：
    - 当该厂商的某个适配器满足 `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)`、使用 WinUSB 且未被占用时设置该字段（与 `config.intel_loader` 相同，其他情况沿用 Intel 的“in use by another program”日志）。
    - 把该字段加入该处的 `adapter:` 调试行。
    - 其下方的“firmware loading for this chip is not implemented”警告已经以 `chip_supported` 为准。
-9. `app/src/crates/core/src/service.rs` 的 `host_config()`：把该字段加入调试行。
+9. `crates/app/core/src/service.rs` 的 `host_config()`：把该字段加入调试行。
 
 ### 窗口中显示的内容
 
@@ -372,7 +372,7 @@ cargo test -p bt-host
     - 其中提到按钮或文件夹时，使用同一文件中该语言自己的措辞（固件文件夹的按钮是 `firmware.open_folder`）。
     - 整个厂商：把它的名称从 `firmware.vendor_unsupported` 中去掉。
     - 部分芯片：保留在那里，因为该厂商的其他芯片仍会显示这段文字。
-12. `app/src/crates/ui-model/src/links.rs`：该厂商的固件页面（在 `LINKS`、`firmware_url()` 和 `vendor_firmware_url()` 中，参照 Intel 的 linux-firmware 文件夹），让适配器页面显示从哪里获取文件。在同一文件中添加测试。
+12. `crates/app/ui-model/src/links.rs`：该厂商的固件页面（在 `LINKS`、`firmware_url()` 和 `vendor_firmware_url()` 中，参照 Intel 的 linux-firmware 文件夹），让适配器页面显示从哪里获取文件。在同一文件中添加测试。
     - 适配器页面只为说明不是 `firmware.vendor_unsupported` 的适配器显示该页面，因此该厂商的其他芯片不会显示。
 
 ### 文档

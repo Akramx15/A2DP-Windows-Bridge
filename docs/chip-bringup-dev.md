@@ -127,7 +127,7 @@ The probe sends no vendor commands:
 ### Report button
 
 After **Read chip info**, the adapter's card keeps the summary and opens a
-prefilled `chip_report.yml` issue (`chip_report_url` in `crates/ui-model/src/links.rs`).
+prefilled `chip_report.yml` issue (`chip_report_url` in `crates/app/ui-model/src/links.rs`).
 
 - The issue gets the summary, the version and the Windows build.
 - The report itself goes into the issue as a JSON block (`ProbeResult.report`).

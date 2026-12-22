@@ -134,7 +134,7 @@ sequenceDiagram
 Весь код — одна рабочая область Cargo (`Cargo.toml` в корне репозитория) из пяти уровней.
 
 - Каждый уровень зависит только от уровней ниже.
-- **Библиотеки**: `app/src/crates/`.
+- **Библиотеки**: `crates/`.
 - **Программы**: `app/src/core`, `app/src/ui` и `app/src/driver`.
 - Встроенный в репозиторий крейт `aptx-adaptive` подключён к `codec` как зависимость по пути и в рабочую область не входит.
 - Код `unsafe` могут содержать только крейты `*-sys` и `win-sys`. Во всех остальных крейтах стоит `#![forbid(unsafe_code)]`.
@@ -555,7 +555,7 @@ AAC и SBC используют стандартные идентификато�
   - Каждый крейт `-sys` компилирует свою библиотеку на C из подмодуля git в `extern/` с помощью MSVC в `build.rs`.
   - С помощью CMake собирается только инструмент разработчика `tools/a2dp_decode`.
 - **Окно** написано на Rust, как и остальные части, поэтому `bluecaster.exe` собирает один Cargo.
-- **Типы TypeScript** для сторонних инструментов: `cargo test -p ipc export_bindings` генерирует из типов Rust типы TypeScript для протокола IPC в `app/src/crates/ipc/bindings`.
+- **Типы TypeScript** для сторонних инструментов: `cargo test -p ipc export_bindings` генерирует из типов Rust типы TypeScript для протокола IPC в `crates/platform/ipc/bindings`.
 - **Языковые файлы** (`app/lang/*.json`) используются и окном, и меню ядра в области уведомлений.
 - **Выпуск**: `installer/build-release.ps1` создаёт установщик (Inno Setup, `installer/BlueCaster.iss`), портативный ZIP-архив и манифест обновлений. См. [Сборка](building).
 

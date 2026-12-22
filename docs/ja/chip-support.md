@@ -18,7 +18,7 @@ BlueCaster は Bluetooth アダプターを（WinUSB を通して）直接動か
 
 「実機では未検証」のチップにはローダーがありますが、実際のアダプターではまだ誰も試していません。
 
-ローダーのないチップは、まだ誰もローダーを書いていないため使えません。ほかの MediaTek チップに取り組むときは、`app/src/crates/bt-host/src/mediatek.rs` にある MT79xx 用のローダーを土台にしてください。
+ローダーのないチップは、まだ誰もローダーを書いていないため使えません。ほかの MediaTek チップに取り組むときは、`crates/stack/bt-host/src/mediatek.rs` にある MT79xx 用のローダーを土台にしてください。
 
 このページでは、ローダーを追加する手順を説明します。
 
@@ -178,7 +178,7 @@ upload-bulk patch.bin fc09 01      # 同じものを Bulk OUT パイプで
 
 - **確認なしで実行**: 読み取りだけだとわかっている要求だけです。標準の HCI の読み取り（情報パラメーターとステータスパラメーター、Read Local Name、LE の読み取り）、標準の USB ディスクリプター要求、`wait`、`expect`、`bootloader` が該当します。
 - **許可したときだけ実行**: それ以外の行を含むスクリプトです。該当する行の一覧の下にある **実行を許可** をクリックするか、コマンドラインで `--allow-writes` を使います。
-- **決して実行しない**: 電源を切っても保持されるメモリーに書き込めるベンダーコマンドは、許可しても実行されません。`app/src/crates/bt-host/src/chips.rs` の `denied_opcodes` に挙げてあります（現在は CSR の BCCMD）。
+- **決して実行しない**: 電源を切っても保持されるメモリーに書き込めるベンダーコマンドは、許可しても実行されません。`crates/stack/bt-host/src/chips.rs` の `denied_opcodes` に挙げてあります（現在は CSR の BCCMD）。
 - ブートローダーモードは最初からオンなので、実行後にアダプターを閉じても HCI Reset は送られません。
 - チップの RAM に読み込んだファームウェアは、挿し直すと消えます。
 
@@ -188,8 +188,8 @@ upload-bulk patch.bin fc09 01      # 同じものを Bulk OUT パイプで
 
 | クレート（パッケージ） | フォルダー | 中身 |
 |:--|:--|:--|
-| `bt-host` | `app/src/crates/bt-host` | Bluetooth ホスト: ローダー、プローブ、チップの検出 |
-| `bluecaster-core`（ライブラリ） | `app/src/crates/core` | 設定とアダプター: どのローダーを動かすか |
+| `bt-host` | `crates/stack/bt-host` | Bluetooth ホスト: ローダー、プローブ、チップの検出 |
+| `bluecaster-core`（ライブラリ） | `crates/app/core` | 設定とアダプター: どのローダーを動かすか |
 | `bluecaster-core-exe` | `app/src/core` | サービスの実行ファイル（`bluecaster-core.exe`）: ウィンドウからの要求、アダプターの説明 |
 
 下の 2 つは、どちらも名前に "core" が付いています。`cargo -p` には、表のパッケージ名を渡します。
@@ -200,15 +200,15 @@ upload-bulk patch.bin fc09 01      # 同じものを Bulk OUT パイプで
 - ローダーは、アプリが実行する **アクション** を返します。
 - そのため、チップがなくてもテストでき、USB やスレッドの細かい処理をローダーに書く必要もありません。
 
-1. `app/src/crates/bt-host/src/bringup/sample.rs` を、`app/src/crates/bt-host/src/<vendor>.rs`（例: `mediatek.rs`）にコピーします。サンプルは、架空のチップ用の完全なローダーとそのテストです。
-2. `app/src/crates/bt-host/src/lib.rs` に、ほかのモジュールとアルファベット順になる位置で `pub mod <vendor>;` を追加します。
+1. `crates/stack/bt-host/src/bringup/sample.rs` を、`crates/stack/bt-host/src/<vendor>.rs`（例: `mediatek.rs`）にコピーします。サンプルは、架空のチップ用の完全なローダーとそのテストです。
+2. `crates/stack/bt-host/src/lib.rs` に、ほかのモジュールとアルファベット順になる位置で `pub mod <vendor>;` を追加します。
 3. 名前は変えません。型は `Loader`（`<vendor>::Loader` として使います）で、`vendor()` はベンダー名を返します。テストは、サンプルと同じくそのファイルに書きます。
 4. サンプルで "made up" となっている箇所を、手順 2 と 3 でわかったことにすべて置き換えます。バージョンの確認、USB 要求、ファイル名、ダウンロードのコマンドとその確認方法、ファームウェアの起動方法です。
 5. 先頭のモジュールコメントを書き直します。チップに必要な処理、手順の順番、それぞれの事実の出典（Windows のドライバーのキャプチャ、メーカーの資料、プローブのレポート）を書いてください。手順の出典として、ほかのドライバーのソースコードを挙げないでください。
 
 ### インターフェイス
 
-すべて `app/src/crates/bt-host/src/bringup.rs` にあります。
+すべて `crates/stack/bt-host/src/bringup.rs` にあります。
 
 | `ChipLoader` のメソッド | 呼ばれるとき |
 |:--|:--|
@@ -282,7 +282,7 @@ upload-bulk patch.bin fc09 01      # 同じものを Bulk OUT パイプで
 
 ## 手順 5: シミュレートしたコントローラーでテストする
 
-テストには `app/src/crates/bt-host/src/bringup/sim.rs` を使います。
+テストには `crates/stack/bt-host/src/bringup/sim.rs` を使います。
 
 1. 小さな模擬チップ（`impl SimController`）を書きます。模擬チップは、キャプチャで実物が応答したとおりに、コマンドとコントロール転送に応答します。バルクのコマンドには `bulk_command` で応答します。
 2. `sim::run(&mut loader, &mut chip)` は、タイマーも含めてアプリとまったく同じようにローダーを動かします。
@@ -321,7 +321,7 @@ cargo test -p bt-host
 
 ローダーは通常、ベンダーのチップの一部だけに対応します（MT7921 には対応しても MT7925 には対応しない、など）。その場合、"unsupported" から外してよいのはそのチップだけです。
 
-- その VID:PID を `app/src/crates/bt-host/src/chips.rs` の `LOADER_CHIPS` に並べ、ベンダーは `listed_chips_only()` に残します。
+- その VID:PID を `crates/stack/bt-host/src/chips.rs` の `LOADER_CHIPS` に並べ、ベンダーは `listed_chips_only()` に残します。
 - すると、`chips::chip_supported(vendor, vid, pid)` と `chip_support_tag()` がアダプターごとに判定します。
 - アダプター名のタグ、アダプター画面の説明、そこで WinUSB を勧めるかどうか、"not implemented" の警告が、その判定に従います。
 
@@ -332,7 +332,7 @@ cargo test -p bt-host
 
 ### 検出
 
-`app/src/crates/bt-host/src/chips.rs` で:
+`crates/stack/bt-host/src/chips.rs` で:
 
 1. `ChipVendor`: 新しいベンダーの場合は、バリアント（doc の行付き）と `name()` のアームを追加します。どのベンダーでも、enum の doc コメント（ローダーのあるベンダー）とバリアントの doc の行（"not supported"）を現在の状態に合わせます。
 2. 一部のチップの場合: その VID:PID を `LOADER_CHIPS` に追加します。さらに、ローダー自身のチップの確認（チップ ID、バージョン）がそれらのエントリーと過不足なく一致することを確かめるテストを、ローダーのモジュールに追加します。ベンダー全体の場合: `listed_chips_only()` から外します。
@@ -341,27 +341,27 @@ cargo test -p bt-host
    - ここに挙げた VID はどれも、`is_bluetooth_vendor_vid` がそのメーカーのデバイスを Bluetooth アダプターとして扱う原因にもなります。
    - BTstack の Realtek の表か `OEM_TABLE`（どちらもこのファイルの `resolve_realtek_pid` にあります）にある VID:PID は、`vendor_for_usb` が呼ばれる前に Realtek と判定されます。追加する VID:PID がどちらにもないことを確認してください。
 4. `company_name()`: Read Local Version で得られる Bluetooth SIG の company ID を、まだなければ追加します。
-5. テスト: `app/src/crates/bt-host/tests/chips.rs`（VID:PID とタグ）
+5. テスト: `crates/stack/bt-host/tests/chips.rs`（VID:PID とタグ）
 
 ### アダプターを開く
 
 - Bluetooth クラスのデバイス（クラス E0/01/01）は、変更なしで開けます。
-- ROM でベンダークラス（FF）を名乗るチップは、`app/src/crates/core/src/adapter.rs` の `BUILTIN_VENDOR_CLASS` にもその VID:PID を追加する必要があります。クラスは、プローブのレポートの `usb.interfaces` の行で確認できます。
+- ROM でベンダークラス（FF）を名乗るチップは、`crates/app/core/src/adapter.rs` の `BUILTIN_VENDOR_CLASS` にもその VID:PID を追加する必要があります。クラスは、プローブのレポートの `usb.interfaces` の行で確認できます。
 
 ### ローダーを起動する
 
 Intel と同じように行います（`intel_loader` で検索してください）。
 
-6. `app/src/crates/bt-host/src/lib.rs`:
+6. `crates/stack/bt-host/src/lib.rs`:
    - `intel_loader` のような `HostConfig` のフィールドを追加します。`HostConfig::new` での既定値、`BtHost::launch` での分割代入、debug の行も追加します。
    - `BtHost::launch` に、トランスポートを設定し、`setup_hci_and_power_on` の代わりにアプリの起動関数を呼ぶ分岐を追加します。この分岐は H4 でないときだけ通ります（Intel と同じく `&& !tcp`）。エミュレーターのコントローラーは実際のチップではないためです。
    - 1 回の起動で動くローダーは 1 つだけです。2 つのベンダーのフラグが立っているとき（両方のアダプターが WinUSB）は最初の分岐が優先されるので、自分のアダプターだけを WinUSB にしてテストしてください。
-7. `app/src/crates/bt-host/src/app.rs`: `start_intel_loader` のような `start_<vendor>_loader`（`use crate::<vendor>;` 付き）。ローダーに `read_firmware_file(&dir, "<vendor>", name)`（サブフォルダー名は linux-firmware と同じ）を渡して、`start_loader` を呼びます。
-8. `app/src/crates/core/src/adapter.rs` の `configure()`:
+7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` のような `start_<vendor>_loader`（`use crate::<vendor>;` 付き）。ローダーに `read_firmware_file(&dir, "<vendor>", name)`（サブフォルダー名は linux-firmware と同じ）を渡して、`start_loader` を呼びます。
+8. `crates/app/core/src/adapter.rs` の `configure()`:
    - そのベンダーのアダプターのうち `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` を満たすものが WinUSB にあり、使用中でないときにフィールドを設定します（`config.intel_loader` と同じように。それ以外には Intel と同じ "in use by another program" のログ）。
    - そこにある `adapter:` の debug の行にフィールドを追加します。
    - その下の "firmware loading for this chip is not implemented" の警告は、すでに `chip_supported` に従っています。
-9. `app/src/crates/core/src/service.rs` の `host_config()`: debug の行にフィールドを追加します。
+9. `crates/app/core/src/service.rs` の `host_config()`: debug の行にフィールドを追加します。
 
 ### ウィンドウに出る内容
 
@@ -372,7 +372,7 @@ Intel と同じように行います（`intel_loader` で検索してくださ�
     - ボタンやフォルダーの名前を書くときは、同じファイルにあるその言語の表記を使います（ファームウェアフォルダーを開くボタンは `firmware.open_folder`）。
     - ベンダー全体の場合: `firmware.vendor_unsupported` からそのベンダー名を外します。
     - 一部のチップの場合: ベンダーのほかのチップがまだその文を表示するので、そのまま残します。
-12. `app/src/crates/ui-model/src/links.rs`: ベンダーのファームウェアのページ（`LINKS`、`firmware_url()`、`vendor_firmware_url()` に。Intel の linux-firmware のフォルダーと同じように）。これで、アダプター画面にファイルの入手先が表示されます。テストは同じファイルに書きます。
+12. `crates/app/ui-model/src/links.rs`: ベンダーのファームウェアのページ（`LINKS`、`firmware_url()`、`vendor_firmware_url()` に。Intel の linux-firmware のフォルダーと同じように）。これで、アダプター画面にファイルの入手先が表示されます。テストは同じファイルに書きます。
     - アダプター画面がこのページを示すのは、説明が `firmware.vendor_unsupported` でないアダプターだけです。そのため、ベンダーのほかのチップには表示されません。
 
 ### ドキュメント

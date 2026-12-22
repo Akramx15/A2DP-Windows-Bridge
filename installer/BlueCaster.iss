@@ -87,7 +87,7 @@
 ; after 3.0.0, once nobody updates from 2.0.x any more.
 ;
 ; Command line, besides Inno Setup's own (/SILENT, /VERYSILENT, /DIR=, ...):
-;   /UPDATE  the in-app update (app/src/crates/ui-host/src/update.rs, with
+;   /UPDATE  the in-app update (crates/app/ui-host/src/update.rs, with
 ;            /SILENT /NORESTART; 3.0.4 and earlier: tauri-plugin-updater,
 ;            the same arguments): starts bluecaster.exe again when done;
 ;   /P       NSIS's passive mode, which the updater of 2.0.2-beta.5 and

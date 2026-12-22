@@ -81,12 +81,12 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: núcleo residente, área de notificação, servidor IPC, --cli
 │   │   ├── ui/             bluecaster.exe: a janela e o janela da área de notificação (GPUI)
-│   │   ├── driver/         bluecaster-driver.exe: atribuir / restaurar o WinUSB (privilégios elevados)
-│   │   └── crates/         Bibliotecas: btstack-sys, hci-transport, bt-host, codec, os crates -sys dos codecs,
-│   │                       pipeline, audio-capture, win-sys, core (bluecaster-core), ipc, le-audio, lc3-sys,
-│   │                       aptx-adaptive (codificador aptX Adaptive), ui-model e ui-host (a lógica da janela)
+│   │   └── driver/         bluecaster-driver.exe: atribuir / restaurar o WinUSB (privilégios elevados)
 │   ├── lang/               Localização (en.json é o original; tools/check_lang.py verifica os demais)
 │   └── resources/          Ícone e manifesto
+├── crates/                 Bibliotecas: btstack-sys, hci-transport, bt-host, codec, os crates -sys dos codecs,
+│                           pipeline, audio-capture, win-sys, core (bluecaster-core), ipc, le-audio, lc3-sys,
+│                           aptx-adaptive (codificador aptX Adaptive), ui-model e ui-host (a lógica da janela)
 ├── Cargo.toml              Workspace do Cargo
 ├── installer/              Script de lançamento, script do Inno Setup, notas do atualizador (installer/README.md)
 ├── compat/                 Cabeçalhos de compatibilidade MSVC para o código do AOSP

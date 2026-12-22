@@ -214,7 +214,7 @@ if ($doPackage) {
 if ($doPrograms) {
     # --- The programs: the core, the driver helper and the window ---
     # The window takes the updater's public key from BLUECASTER_UPDATER_PUBKEY at
-    # build time (app/src/crates/ui-host/build.rs), and any key there turns its
+    # build time (crates/app/ui-host/build.rs), and any key there turns its
     # in-app update on. So the variable is set only for a signed build. An
     # unsigned build removes it from the environment: a key left over in the
     # shell would otherwise make an unsigned build install updates. Both cases
@@ -253,7 +253,7 @@ if ($doPrograms) {
         'third-party/lhdcv5-enc-LICENSE.txt'      = Join-Path $ext 'lhdcv5-enc/LICENSE'
         'third-party/opus-COPYING.txt'            = Join-Path $ext 'opus/COPYING'
         'third-party/ssc-enc-LICENSE.txt'         = Join-Path $ext 'ssc-enc/LICENSE'
-        'third-party/aptx-adaptive-LICENSE.txt'   = Join-Path $repo 'app/src/crates/aptx-adaptive/LICENSE'
+        'third-party/aptx-adaptive-LICENSE.txt'   = Join-Path $repo 'crates/codecs/aptx-adaptive/LICENSE'
         # LE Audio (experimental): LC3 encoder and LE Secure Connections' P-256
         'third-party/liblc3-LICENSE.txt'          = Join-Path $ext 'btstack/3rd-party/lc3-google/LICENSE'
         'third-party/micro-ecc-LICENSE.txt'       = Join-Path $ext 'btstack/3rd-party/micro-ecc/LICENSE.txt'

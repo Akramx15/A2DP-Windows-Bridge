@@ -134,7 +134,7 @@ El transporte USB conserva los pasos de recuperación que necesitaron los adapta
 El código es un único workspace de Cargo (`Cargo.toml` en la raíz del repositorio) en cinco capas.
 
 - Cada capa depende solo de las capas inferiores.
-- **Bibliotecas**: `app/src/crates/`.
+- **Bibliotecas**: `crates/`.
 - **Programas**: `app/src/core`, `app/src/ui` y `app/src/driver`.
 - El crate `aptx-adaptive`, incluido en el repositorio, es una dependencia por ruta de `codec` y queda fuera del workspace.
 - Solo los crates `*-sys` y `win-sys` pueden contener código `unsafe`. Todos los demás crates tienen `#![forbid(unsafe_code)]`.
@@ -555,7 +555,7 @@ Todo se guarda en la carpeta de configuración, `%APPDATA%\BlueCaster`, o en la 
   - Cada crate `-sys` compila su biblioteca en C desde el submódulo git de `extern/` con MSVC en `build.rs`.
   - Solo la herramienta para desarrolladores `tools/a2dp_decode` se compila con CMake.
 - **La ventana** está escrita en Rust, como el resto, así que basta con Cargo para compilar `bluecaster.exe`.
-- **Tipos de TypeScript** para herramientas de terceros: `cargo test -p ipc export_bindings` genera los tipos de TypeScript del protocolo IPC a partir de los tipos de Rust en `app/src/crates/ipc/bindings`.
+- **Tipos de TypeScript** para herramientas de terceros: `cargo test -p ipc export_bindings` genera los tipos de TypeScript del protocolo IPC a partir de los tipos de Rust en `crates/platform/ipc/bindings`.
 - **Archivos de idioma** (`app/lang/*.json`): los usan tanto la ventana como el menú de la bandeja del núcleo.
 - **Versión publicada**: `installer/build-release.ps1` genera el instalador (Inno Setup, `installer/BlueCaster.iss`), el zip portable y el manifiesto del actualizador. Consulte [Compilación](building).
 
