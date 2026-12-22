@@ -41,7 +41,7 @@ use pipeline::le::{LePipeline, LePipelineConfig};
 use pipeline::le_rx::{LeRxPipeline, MicCounters, PcmOut};
 use voice_link::PcmProducer;
 
-use crate::capture_path::CapturePath;
+use crate::capture_path::{CapturePath, Overrides, encode};
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::pc_link::RemoteMic;
@@ -272,7 +272,7 @@ impl LeAudioPath {
     ) -> Result<LeAudioPath, String> {
         let plan = &started.status.plan;
         let rate = plan.top_sampling_hz();
-        let path = CapturePath::start(source, rate, |format, channel_mask| {
+        let path = CapturePath::start(source, rate, &Overrides, |format, channel_mask| {
             tracing::info!(
                 "LE Audio: capture {} Hz, {} channel(s), {:?} -> LC3 at {rate} Hz",
                 format.sample_rate,
@@ -299,6 +299,7 @@ impl LeAudioPath {
                 started.sink.clone(),
                 stats,
             )
+            .map(|e| encode(e, LePipeline::stop))
         })?;
         Ok(LeAudioPath { path, rate })
     }
