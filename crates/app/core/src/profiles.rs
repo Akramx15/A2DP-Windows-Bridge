@@ -2790,15 +2790,18 @@ mod release_file {
     /// A file of the release format loads and saves back byte for byte
     #[test]
     fn a_release_profiles_file_saves_back_byte_identically() {
+        // BlueCaster writes LF; a checkout that converts line endings (Git on
+        // Windows, as the CI runners) gives the fixture CRLF
+        let release = RELEASE.replace("\r\n", "\n");
         let dir = std::env::temp_dir().join(format!("bc-profiles-release-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(path(&dir), RELEASE).unwrap();
+        std::fs::write(path(&dir), &release).unwrap();
         let list = load(&dir);
         assert_eq!(list.len(), 3);
         save(&dir, &list).unwrap();
         let saved = std::fs::read_to_string(path(&dir)).unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(saved, RELEASE);
+        assert_eq!(saved, release);
         // What the codec options load as
         let p = &list[0];
         assert_eq!((p.sbc_bitpool, p.sbcxq_bitpool, p.sbc_min_bitpool, p.sbcxq_min_bitpool), (40, 45, 20, 30));

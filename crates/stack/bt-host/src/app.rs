@@ -51,8 +51,9 @@ const TIMER_STALL_WATCH: u32 = 10;
 /// The keyboards' lights follow Windows' lock keys (crate::hid)
 const TIMER_HID_LEDS: u32 = 11;
 /// A role switch to central the piconet clock reading waits for
-/// (link_details.rs)
-const TIMER_CENTRAL_WAIT: u32 = 14;
+/// (link_details.rs). Not 14 or 15: btstack-sys keeps those for itself and
+/// never hands them to the app.
+const TIMER_CENTRAL_WAIT: u32 = 16;
 const RTK_VERIFY_RETRY_MS: u32 = 100;
 const RTK_VERIFY_TRIES: u8 = 20;
 /// Each L2CAP packet starts with a 4-byte header
@@ -3619,6 +3620,36 @@ mod tests {
     };
     use crate::Button;
     use btstack_sys::consts::*;
+
+    /// Two uses of one id share one timer: each restarts or stops the
+    /// other's, and the ids btstack-sys keeps never reach the app.
+    #[test]
+    fn every_timer_has_its_own_id() {
+        let ids = [
+            ("AFH", super::TIMER_AFH),
+            ("playback", super::TIMER_PLAYBACK),
+            ("LE", TIMER_LE),
+            ("ISO", crate::le::iso_send::TIMER_ISO),
+            ("Realtek verify", super::TIMER_RTK_VERIFY),
+            ("RFCOMM", crate::rfcomm::TIMER_RFCOMM),
+            ("loader", super::TIMER_LOADER),
+            ("link command", super::TIMER_LINK_COMMAND),
+            ("eSCO watch", super::TIMER_ESCO_WATCH),
+            ("stall watch", super::TIMER_STALL_WATCH),
+            ("HID lights", super::TIMER_HID_LEDS),
+            ("sink visible", crate::sink::TIMER_SINK_VISIBLE),
+            ("sink radio", crate::sink::TIMER_SINK_RADIO),
+            ("central wait", super::TIMER_CENTRAL_WAIT),
+            ("early ACL", TIMER_EARLY_ACL),
+            ("encryption gate", TIMER_ENCRYPTION_GATE),
+        ];
+        for (i, (name, id)) in ids.iter().enumerate() {
+            assert!(*id < TIMER_IDS, "{name}: id {id} is past the shim's timers");
+            for (other, other_id) in &ids[..i] {
+                assert_ne!(id, other_id, "{name} and {other} share timer id {id}");
+            }
+        }
+    }
 
     #[test]
     fn a2dp_the_device_opens_after_a_failed_connect_is_reported() {

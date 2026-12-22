@@ -180,6 +180,17 @@ class EmuController(Controller):
     encryption_collision_delay = 0
     on_device_encryption = None
 
+    # --role-switch-silent: Switch Role is accepted (Command Status) and no
+    # Role Change follows, as a controller that never answers
+    role_switch_silent = False
+
+    def on_hci_switch_role_command(self, command):
+        if not self.role_switch_silent:
+            return super().on_hci_switch_role_command(command)
+        print('role switch: accepted, never answered', flush=True)
+        self._send_hci_command_status(hci.HCI_COMMAND_STATUS_PENDING, command.op_code)
+        return None
+
     def on_hci_authentication_requested_command(self, command):
         connection = self.find_classic_connection_by_handle(command.connection_handle)
         if connection is not None and connection.peer_address == self.auth_collision_from:
@@ -1788,6 +1799,7 @@ async def main(args):
     bluecaster_controller.le_drop_first = args.le_drop_first and int(args.le_drop_first, 16)
     bluecaster_controller.encryption_change_delay = args.encryption_change_delay
     bluecaster_controller.silent_remote_version = args.silent_remote_version
+    bluecaster_controller.role_switch_silent = args.role_switch_silent
     if args.link_policy_delay is not None:
         bluecaster_controller.link_policy_delay = args.link_policy_delay
         bluecaster_controller.supported_commands = bluecaster_controller.supported_commands | {
@@ -2465,6 +2477,8 @@ if __name__ == '__main__':
     parser.add_argument('--opens-a2dp', action='store_true', help='with --turn-off-after, open A2DP after paging')
     parser.add_argument('--auth-collision', action='store_true',
                         help="with --turn-off-after, BlueCaster's authentication on the sink's own link collides (0x2A)")
+    parser.add_argument('--role-switch-silent', action='store_true',
+                        help="BlueCaster's controller accepts Switch Role and never sends Role Change")
     parser.add_argument('--encryption-collision', type=float, metavar='S',
                         help="with --turn-off-after or --pages-after-disconnect, BlueCaster's encryption of the sink's "
                              'own link collides (0x2A), and the sink encrypts it S seconds later')

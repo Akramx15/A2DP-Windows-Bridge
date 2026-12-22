@@ -2203,6 +2203,14 @@ LINK_CASES = {
         ('sink.log', r'paged the PC by itself', True),
         ('bluecaster.log', r'role switch to central .*(failed|not taken|no answer)', False),
     ]),
+    # ...and when the controller never answers the role switch, BlueCaster
+    # reads the clock on the link as it is after a second and streams
+    'device-back-central-silent': (['--pages-first', '2', '--role-switch-silent'] + APTXAD_SINK,
+                                   ['-c', 'aptxad', '--duration', '6', '--listen-idle'], [
+        ('bluecaster.log', r'role switch: asking to be the central of the A2DP link'
+                           r'.*role switch to central: no answer within 1000 ms.*state Streaming', True),
+        ('sink.log', r'role switch: accepted, never answered', True),
+    ]),
     'device-link-collision': (['--turn-off-after', '4', '--ssp-host', '--auth-collision'],
                               ['--duration', '16', '--wait-off'], [
         ('sink.log', r'turned on.*collision \(0x2A\)', True),
