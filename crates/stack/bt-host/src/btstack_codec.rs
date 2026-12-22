@@ -269,7 +269,7 @@ pub(crate) fn configured_info(p: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use a2dp_caps::caps::{AacCapabilities, AacObjectType, ConfigRequest, RemoteCaps, SbcCapabilities};
+    use a2dp_caps::caps::{AacCapabilities, AacObjectType, ConfigRequest, SbcCapabilities};
     use a2dp_caps::sbc::{Allocation, ChannelMode};
 
     use super::*;
@@ -297,7 +297,7 @@ mod tests {
         e
     }
 
-    /// What the stack fed RemoteCaps before: the event's fields
+    /// The capabilities as the stack read them before: the event's fields
     fn old_sbc(p: &[u8]) -> SbcCapabilities {
         let f = sbc_fields(p);
         SbcCapabilities {
@@ -333,11 +333,7 @@ mod tests {
                     let event = sbc_event(3, info);
                     let sep = raw_sep(&event).expect("an SBC capability");
                     assert_eq!((sep.seid, sep.codec_type, sep.info.as_slice()), (3, CODEC_TYPE_SBC, &info[..]));
-                    let mut before = RemoteCaps::default();
-                    before.add_sbc_caps(3, old_sbc(&event));
-                    let mut now = RemoteCaps::default();
-                    assert_eq!(now.add_raw(sep.seid, sep.codec_type, &sep.info), None);
-                    assert_eq!(now, before, "{info:02X?}");
+                    assert_eq!(SbcCapabilities::from_info(&sep.info), Some(old_sbc(&event)), "{info:02X?}");
                 }
             }
         }
@@ -349,11 +345,7 @@ mod tests {
             let event = aac_event(2, info);
             let sep = raw_sep(&event).expect("an AAC capability");
             assert_eq!((sep.seid, sep.codec_type, sep.info.as_slice()), (2, CODEC_TYPE_AAC, &info[..]));
-            let mut before = RemoteCaps::default();
-            before.add_aac_caps(2, old_aac(&event));
-            let mut now = RemoteCaps::default();
-            assert_eq!(now.add_raw(sep.seid, sep.codec_type, &sep.info), None);
-            assert_eq!(now, before, "{info:02X?}");
+            assert_eq!(AacCapabilities::from_info(&sep.info), Some(old_aac(&event)), "{info:02X?}");
         };
         // Each object type set (with and without DRC), all and none
         for b0 in 0..=255u8 {

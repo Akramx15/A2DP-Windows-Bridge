@@ -156,10 +156,10 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/audio` | `test-signal` | 用于测量的测试信号（音调、扫频、噪声、咔嗒声）及其 WAV 文件 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
 | `crates/codecs` | `sbc-voice-sys` | 独立于协议栈构建 BTstack 自带的编解码器：SBC 解码器、mSBC 编码器和解码器、CVSD 丢包补偿 |
-| `crates/codecs` | `a2dp-caps` | A2DP 编解码器及其协商（不含编码器）：Codec Information 解析、编解码器选择、开发者模式设置 |
+| `crates/codecs` | `a2dp-caps` | A2DP 编解码器及其协商所用的类型（不含编码器）：编解码器表（`CodecKind`）、SBC 和 AAC 的 Codec Information 格式、`Negotiate` trait 及其读取的 `Offer`、配置、开发者模式设置 |
 | `crates/codecs` | `codec-api` | 编码器的公共接口：`Encoder` trait 及其配置和错误类型，不含任何编解码器专用内容 |
-| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每个编解码器系列一个编码器 crate：SBC 编码器（Bluedroid 编码器的 Rust 移植版，也用于 SBC XQ 和 FastStream）、Rust 编写的 G.722，以及其他编码器的安全封装 |
-| `crates/codecs` | `codec` | 注册中心：为编解码器创建编码器；每个编解码器系列对应一个 feature，关闭后该编解码器就不会编入程序 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每个编解码器系列一个 crate：该系列的编码器；A2DP 系列还包含读取自身 Codec Information 的代码（始终编入）和各编解码器的描述符（`Codec`）。SBC 编码器是 Bluedroid 编码器的 Rust 移植版，也用于 SBC XQ 和 FastStream；G.722 用 Rust 编写；其他编码器是安全封装 |
+| `crates/codecs` | `codec` | 注册中心：提供每个编解码器的协商和编码器，保存设备提供的内容（`RemoteCaps`）并选择编解码器。每个编解码器系列的 feature 负责编入它的编码器；关闭 feature 后，仍会在设备提供的内容中识别该编解码器，但不会使用 |
 | `crates/codecs` | `aptx-adaptive` | Rust 编写的 aptX Adaptive 编码器（内置自 AKS-Logic/aptx-adaptive-linux，MIT） |
 | `crates/codecs` | `le-game-codec` | 游戏模式：LE Audio 游戏适配器的游戏编解码器，包括编码器和解码器 |
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：对音源发送的数据解包并解码 |

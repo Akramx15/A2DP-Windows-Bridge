@@ -1,11 +1,13 @@
 //! The descriptors of SBC, SBC XQ and FastStream: their negotiation and
 //! their encoders, for crate codec's registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use codec_api::{
-    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality,
-    RateSteps, Refusal, RemoteCaps, Retry, StreamAsk,
+    Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
+    PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
 };
 
+use crate::a2dp;
 use crate::{FastStreamEncoder, SbcEncoder, max_bitpool};
 
 /// One of the codecs on the SBC frame encoder
@@ -21,13 +23,77 @@ impl Negotiate for SbcFamily {
         self.0
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        match self.0 {
+            CodecKind::FastStream => Some(a2dp::faststream_endpoint()),
+            CodecKind::Sbc => Some(a2dp::sbc_endpoint()),
+            _ => None,
+        }
+    }
+
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        match self.0 {
+            CodecKind::FastStream => Some(a2dp::faststream_sink_endpoint()),
+            CodecKind::Sbc => Some(a2dp::sbc_sink_endpoint()),
+            _ => None,
+        }
+    }
+
+    fn accept(&self, offer: &Offer) -> Accept {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_accept(offer),
+            _ => {
+                a2dp::sbc_log_taken(offer);
+                Accept::Taken
+            }
+        }
+    }
+
+    /// SBC (SBC XQ reads its offer): the first SEP that allows SBC XQ, else
+    /// the last. FastStream: the first.
+    fn prefer(&self, held: &Offer, new: &Offer) -> bool {
+        self.is_sbc() && a2dp::sbc_prefer(held, new)
+    }
+
+    fn usable(&self, offer: &Offer) -> bool {
+        a2dp::sbc_usable(self.0, offer)
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_widen(offer),
+            _ => a2dp::sbc_widen(offer),
+        }
+    }
+
+    fn forced(&self, listed: Option<&Offer>) -> Option<Vec<u8>> {
+        match self.0 {
+            CodecKind::FastStream => self.local_endpoint().map(|ep| ep.caps),
+            kind => Some(a2dp::sbc_forced(kind, listed)),
+        }
+    }
+
+    fn listed(&self, offer: &Offer) -> Listed {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_listed(offer),
+            _ => a2dp::sbc_listed(offer),
+        }
+    }
+
     /// SBC and SBC XQ: 44.1 kHz when preferred, else 48 kHz. FastStream:
     /// 44.1 or 48 kHz as the sink lists them.
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
         match self.0 {
-            CodecKind::FastStream => remote.pick_faststream_sample_rate(preferred),
+            CodecKind::FastStream => a2dp::faststream_pick_rate(offer, preferred),
             _ if preferred != 44100 => 48000,
             _ => preferred,
+        }
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        match self.0 {
+            CodecKind::FastStream => a2dp::faststream_configure(offer, setup),
+            kind => a2dp::sbc_configure(kind, offer, setup),
         }
     }
 
@@ -59,18 +125,11 @@ impl Codec for SbcFamily {
     /// SBC and SBC XQ: the frame setup of the SET_CONFIGURATION (what the
     /// sink does not list falls back to the default, said in the notes) and
     /// the bitpool the profile asks for
-    fn peer(
-        &self,
-        remote: &RemoteCaps,
-        ask: &StreamAsk,
-        _channels: u32,
-        _asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
+    fn peer(&self, offer: &Offer, ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
         if !self.is_sbc() {
             return Vec::new();
         }
-        let (sbc, notes) = remote.sbc_params(self.0, ask.sbc);
+        let (sbc, notes) = a2dp::params(self.0, offer, ask.sbc);
         peer.sbc = sbc;
         peer.sbc_bitpool = if self.0 == CodecKind::SbcXq { ask.sbcxq_bitpool } else { ask.sbc_bitpool };
         notes

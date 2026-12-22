@@ -1,12 +1,16 @@
 //! The descriptors of Opus and Opus 05: their negotiation and their
 //! encoders, for crate codec's registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+#[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
-use codec_api::{
-    Asks, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, RateSteps,
-    RemoteCaps, StreamAsk,
-};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
+#[cfg(feature = "encoder")]
+use codec_api::{Asks, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps, StreamAsk};
 
+use crate::a2dp;
+
+#[cfg(feature = "encoder")]
 use crate::OpusEncoder;
 
 /// Android's Opus or PipeWire's Opus 05
@@ -21,12 +25,41 @@ impl Negotiate for OpusFamily {
         self.0
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::local_endpoint(self.0))
+    }
+
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::sink_endpoint(self.0))
+    }
+
+    fn accept(&self, offer: &Offer) -> Accept {
+        a2dp::accept(self.0, offer)
+    }
+
+    fn prefer(&self, held: &Offer, new: &Offer) -> bool {
+        a2dp::prefer(self.0, held, new)
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        a2dp::widen(self.0, offer);
+    }
+
+    fn listed(&self, _offer: &Offer) -> Listed {
+        a2dp::listed()
+    }
+
     /// 48 kHz only
-    fn pick_rate(&self, _remote: &RemoteCaps, _preferred: u32, _quality: Quality) -> u32 {
+    fn pick_rate(&self, _offer: &Offer, _preferred: u32, _quality: Quality) -> u32 {
         48000
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        a2dp::configure(self.0, offer, setup)
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for OpusFamily {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(OpusEncoder::new(self.0, config)?))
@@ -34,15 +67,8 @@ impl Codec for OpusFamily {
 
     /// The frame duration, the channels on the wire and (Opus 05) the bit
     /// rate limit, as configured
-    fn peer(
-        &self,
-        remote: &RemoteCaps,
-        _ask: &StreamAsk,
-        channels: u32,
-        _asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
-        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) = remote.opus_params(self.0, channels);
+    fn peer(&self, offer: &Offer, _ask: &StreamAsk, channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+        (peer.opus_frame_ms, peer.opus_channels, peer.opus_max_bitrate) = a2dp::params(self.0, offer, channels);
         Vec::new()
     }
 

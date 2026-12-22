@@ -1,12 +1,16 @@
 //! AAC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
+use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
+#[cfg(feature = "encoder")]
 use a2dp_caps::dev::AAC_KBPS;
-use codec_api::{
-    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality,
-    RateSteps, RemoteCaps, StreamAsk,
-};
+use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, StreamAsk};
 
+use crate::a2dp;
+#[cfg(feature = "encoder")]
+use codec_api::{BudgetLevel, Codec, Encoder, EncoderConfig, EncoderError, PeerParams, RateSteps};
+
+#[cfg(feature = "encoder")]
 use crate::AacEncoder;
 
 #[derive(Debug)]
@@ -19,33 +23,65 @@ impl Negotiate for AacCodec {
         CodecKind::Aac
     }
 
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::local_endpoint())
+    }
+
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        Some(a2dp::sink_endpoint())
+    }
+
+    fn accept(&self, offer: &Offer) -> Accept {
+        a2dp::log_taken(offer);
+        Accept::Taken
+    }
+
+    fn prefer(&self, held: &Offer, new: &Offer) -> bool {
+        a2dp::prefer(held, new)
+    }
+
+    fn usable(&self, offer: &Offer) -> bool {
+        a2dp::usable_offer(offer)
+    }
+
+    fn widen(&self, offer: &mut Offer) {
+        a2dp::widen(offer);
+    }
+
+    /// The SEP with its capabilities not known
+    fn forced(&self, _listed: Option<&Offer>) -> Option<Vec<u8>> {
+        Some(Vec::new())
+    }
+
+    fn listed(&self, offer: &Offer) -> Listed {
+        a2dp::listed(offer)
+    }
+
     /// 44.1 or 48 kHz as the sink lists them
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, _quality: Quality) -> u32 {
-        remote.pick_aac_sample_rate(preferred)
+    fn pick_rate(&self, offer: &Offer, preferred: u32, _quality: Quality) -> u32 {
+        a2dp::pick_rate(offer, preferred)
     }
 
     /// Variable bit rate: asked for by name with ABR on, where the sink
     /// lists it
-    fn asks(&self, ask: &StreamAsk, remote: &RemoteCaps) -> Asks {
-        Asks { vbr: ask.wanted.vbr && ask.named && remote.aac_vbr(), ..Asks::default() }
+    fn asks(&self, ask: &StreamAsk, offer: &Offer) -> Asks {
+        Asks { vbr: ask.wanted.vbr && ask.named && a2dp::vbr(offer), ..Asks::default() }
+    }
+
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError> {
+        a2dp::configure(offer, setup)
     }
 }
 
+#[cfg(feature = "encoder")]
 impl Codec for AacCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(AacEncoder::new(config)?))
     }
 
     /// The largest bit rate of the configuration
-    fn peer(
-        &self,
-        remote: &RemoteCaps,
-        _ask: &StreamAsk,
-        _channels: u32,
-        _asks: Asks,
-        peer: &mut PeerParams,
-    ) -> Vec<String> {
-        peer.aac_max_bitrate = remote.aac_max_bitrate();
+    fn peer(&self, offer: &Offer, _ask: &StreamAsk, _channels: u32, _asks: Asks, peer: &mut PeerParams) -> Vec<String> {
+        peer.aac_max_bitrate = a2dp::max_bitrate(offer);
         Vec::new()
     }
 

@@ -4743,7 +4743,8 @@ mod tests {
         let s = service_in(dir.clone());
         let addr = "12:34:56:78:9A:BC";
         let id = |vendor| bt_host::DeviceId { source: bt_host::ID_SOURCE_BLUETOOTH, vendor, product: 1 };
-        let remote = codec::caps::RemoteCaps { vendor_codec_ids: vec![0x027D], ..Default::default() };
+        let mut remote = codec::caps::RemoteCaps::default();
+        remote.vendor_codec_ids = vec![0x027D];
         s.inner.record_codecs(addr, stream::KnownCodecs::of(&remote));
         s.inner.learn_device_id(addr, id(0x02B0));
         assert_eq!(s.inner.kept_vendor(addr).as_deref(), Some(crate::vendor::HUAWEI));

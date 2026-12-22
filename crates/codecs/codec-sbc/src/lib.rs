@@ -23,6 +23,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod a2dp;
 mod descriptor;
 pub use descriptor::{FASTSTREAM, SBC, SBC_XQ, SbcFamily};
 mod analysis;
@@ -57,7 +58,7 @@ pub fn quality_bitpool(quality: Quality) -> u8 {
 }
 
 /// `wanted` within the sink's SBC bitpool range when it is known (as the
-/// SET_CONFIGURATION's range, `caps::RemoteCaps::sbc_bitpool_range`)
+/// SET_CONFIGURATION's range, [`a2dp::bitpool_range`])
 fn sink_bitpool(wanted: u8, config: &EncoderConfig) -> u8 {
     let (min, max) = (config.peer.sbc_min_bitpool, config.peer.sbc_max_bitpool);
     if max < 2 {

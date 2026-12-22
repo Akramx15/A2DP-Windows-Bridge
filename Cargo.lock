@@ -1347,6 +1347,7 @@ dependencies = [
 name = "codec-aptx"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "codec",
  "codec-api",
  "openaptx-sys",
@@ -1357,6 +1358,7 @@ dependencies = [
 name = "codec-aptx-adaptive"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "aptx-adaptive",
  "codec-api",
  "tracing",
@@ -1423,6 +1425,7 @@ dependencies = [
 name = "codec-ssc"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "codec",
  "codec-api",
  "ssc-sys",

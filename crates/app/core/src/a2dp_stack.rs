@@ -183,7 +183,7 @@ impl CapsObserver for Observer {
                         sbc.allocation_method,
                         sbc.min_bitpool,
                         sbc.max_bitpool,
-                        match sbc.xq_refusal() {
+                        match codec::caps::sbc_xq_refusal(&sbc) {
                             None => " - SBC XQ possible".to_string(),
                             Some(why) => format!(" - no SBC XQ: {why}"),
                         }
@@ -201,7 +201,7 @@ impl CapsObserver for Observer {
                         aac.channels,
                         aac.bit_rate,
                         aac.vbr,
-                        if aac.usable() { "" } else { " - not usable" }
+                        if codec::caps::aac_usable(&aac) { "" } else { " - not usable" }
                     )
                 });
                 SepHint { wants_link_clock: false, log }
@@ -240,20 +240,20 @@ impl CapsObserver for Observer {
         format!(
             "LDAC={} aptX HD={} aptX LL={} aptX={} aptX Adaptive={}{} SBC={} SBC XQ={} AAC={} LHDC V5={} Opus={} \
              Opus 05={} SSC={} FastStream={}{}",
-            c.ldac.is_some(),
-            c.aptx_hd.is_some(),
-            c.aptx_ll.is_some(),
-            c.aptx.is_some(),
-            c.aptx_adaptive,
-            if c.aptx_adaptive && c.aptxad.is_none() { " [not usable]" } else { "" },
-            c.sbc.is_some(),
+            c.offered(CodecKind::Ldac),
+            c.offered(CodecKind::AptxHd),
+            c.offered(CodecKind::AptxLl),
+            c.offered(CodecKind::Aptx),
+            c.aptx_adaptive(),
+            if c.aptx_adaptive() && !c.offered(CodecKind::AptxAdaptive) { " [not usable]" } else { "" },
+            c.offered(CodecKind::Sbc),
             c.has(CodecKind::SbcXq),
-            c.aac.is_some(),
-            c.lhdcv5.is_some(),
-            c.opus.is_some(),
-            c.opus05.is_some(),
-            c.ssc.is_some(),
-            c.faststream.is_some(),
+            c.offered(CodecKind::Aac),
+            c.offered(CodecKind::LhdcV5),
+            c.offered(CodecKind::Opus),
+            c.offered(CodecKind::Opus05),
+            c.offered(CodecKind::Ssc),
+            c.offered(CodecKind::FastStream),
             if c.audio_sinks_in_use > 0 {
                 format!(", {} of {} audio sink SEP(s) in use", c.audio_sinks_in_use, c.audio_sinks)
             } else {

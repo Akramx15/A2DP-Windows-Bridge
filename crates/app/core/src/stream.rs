@@ -442,14 +442,14 @@ pub fn codec_details(
             caps::ConfigRequest::Sbc { min_bitpool, max_bitpool, .. } => Some((min_bitpool.into(), max_bitpool.into())),
             _ => None,
         },
-        device: remote.sbc_caps.filter(|_| kind != CodecKind::FastStream).as_ref().map(sbc_device_caps),
+        device: remote.sbc_caps().filter(|_| kind != CodecKind::FastStream).as_ref().map(sbc_device_caps),
         abr_bitpool: e.sbc_abr.map(|(lo, hi)| (lo.into(), hi.into())),
     });
     let aac = match config.request {
         caps::ConfigRequest::Aac { object_type, bit_rate, .. } => Some(AacDetails {
             object_type: object_type.name().into(),
             bit_rate,
-            device: remote.aac_caps.map(|d| AacDeviceCaps {
+            device: remote.aac_caps().map(|d| AacDeviceCaps {
                 object_types: d.object_type_names().into_iter().map(String::from).collect(),
                 sample_rates: d.sample_rates(),
                 channels: d.channel_counts().into_iter().map(u32::from).collect(),
@@ -596,7 +596,7 @@ impl KnownCodecs {
     pub fn of(remote: &caps::RemoteCaps) -> KnownCodecs {
         KnownCodecs {
             keys: codec_keys(remote),
-            sbc: remote.sbc_caps.as_ref().map(sbc_device_caps),
+            sbc: remote.sbc_caps().as_ref().map(sbc_device_caps),
             caps: codec_device_caps(remote),
             hi_res_asked: false,
             le_audio_asked: false,
@@ -1823,7 +1823,7 @@ fn piconet_clock(host: &BtHost) -> Option<(u32, Instant)> {
 /// The rate a `kind` stream to `remote` runs at for the `preferred` one
 /// (the codec's own pick, [`codec::Negotiate::pick_rate`])
 fn picked_rate(remote: &RemoteCaps, kind: CodecKind, preferred: u32, quality: codec::Quality) -> u32 {
-    codec::descriptor(kind).map_or(preferred, |c| c.pick_rate(remote, preferred, quality))
+    codec::descriptor(kind).map_or(preferred, |c| c.pick_rate(remote.offer_or_none(kind), preferred, quality))
 }
 
 /// The bit depth of a `kind` stream to `remote` at `rate`
@@ -1832,7 +1832,7 @@ fn picked_rate(remote: &RemoteCaps, kind: CodecKind, preferred: u32, quality: co
 /// profile says 16, or a 16-bit source is matched); aptX Adaptive always;
 /// SSC by its mode (96 kHz 24-bit, 44.1 kHz 16-bit, 48 kHz either)
 fn stream_bits(remote: &RemoteCaps, kind: CodecKind, rate: u32, want_16: bool) -> u8 {
-    codec::descriptor(kind).map_or(16, |c| c.bits(remote, rate, want_16))
+    codec::descriptor(kind).map_or(16, |c| c.bits(remote.offer_or_none(kind), rate, want_16))
 }
 
 /// The codec's encoder has an adaptive bit rate that follows the send queue
@@ -1949,11 +1949,12 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
         lhdcv5_bitrate_limits: remote.lhdcv5_bitrate_limits(),
         sbc_min_bitpool: remote.sbc_min_bitpool(),
         sbc_max_bitpool: remote.sbc_max_bitpool(),
-        sbc_unlisted: remote.sbc_unlisted,
+        sbc_unlisted: remote.sbc_unlisted(),
         ..PeerParams::default()
     };
     if let Some(c) = codec {
-        let notes = c.peer(remote, &stream_ask(req, kind), channels, asks(req, kind, remote), &mut peer);
+        let notes =
+            c.peer(remote.offer_or_none(kind), &stream_ask(req, kind), channels, asks(req, kind, remote), &mut peer);
         for n in notes {
             tracing::warn!("{n}");
         }
@@ -2130,7 +2131,8 @@ fn stream_ask(req: &StreamRequest, kind: CodecKind) -> codec::StreamAsk {
 /// with ABR where the sink lists it, LHDC V5's low latency (issue #543),
 /// aptX Adaptive's source-timed (everyone's since issue #671)
 fn asks(req: &StreamRequest, kind: CodecKind, remote: &RemoteCaps) -> caps::Asks {
-    codec::descriptor(kind).map_or_else(caps::Asks::default, |c| c.asks(&stream_ask(req, kind), remote))
+    codec::descriptor(kind)
+        .map_or_else(caps::Asks::default, |c| c.asks(&stream_ask(req, kind), remote.offer_or_none(kind)))
 }
 
 /// The ABR of a `kind` stream configured with `asks`
@@ -2933,7 +2935,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         remote.best().map(CodecKind::name),
         remote.audio_sinks,
         remote.audio_sinks_in_use,
-        remote.aptx_adaptive
+        remote.aptx_adaptive()
     );
     tracing::trace!("codec: device capabilities {remote:?}");
     // What it streamed with before though it does not list it: logged
@@ -4332,12 +4334,20 @@ mod tests {
 
     #[test]
     fn airpods_only_for_sbc_and_aac_devices() {
-        let sep = Some(codec::caps::RemoteSep { seid: 1 });
-        let airpods = RemoteCaps { sbc: sep, aac: sep, ..Default::default() };
+        let mut airpods = RemoteCaps::default();
+        airpods.add_sbc(1);
+        airpods.add_aac(1);
         assert!(!lists_codec_airpods_lack(&airpods));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { lhdcv5: sep, ..airpods.clone() }));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { ldac: sep, ..airpods.clone() }));
-        assert!(lists_codec_airpods_lack(&RemoteCaps { aptx: sep, ..airpods }));
+        // LHDC V5 (a Realme Buds Air 8 Pro's codec information), LDAC, aptX
+        for info in [
+            &[0x3A, 0x05, 0x00, 0x00, 0x35, 0x4C, 0x35, 0x06, 0x11, 0xF7, 0x80][..],
+            &[0x2D, 0x01, 0x00, 0x00, 0xAA, 0x00, 0x3C, 0x07],
+            &[0x4F, 0x00, 0x00, 0x00, 0x01, 0x00, 0x32],
+        ] {
+            let mut other = airpods.clone();
+            other.add_vendor(1, info);
+            assert!(lists_codec_airpods_lack(&other), "{info:02X?}");
+        }
     }
 
     /// A sink with every codec, and variants: R2 aptX Adaptive, LHDC V5
@@ -4446,7 +4456,7 @@ mod tests {
                     _ => 0,
                 },
                 sbc,
-                sbc_unlisted: remote.sbc_unlisted,
+                sbc_unlisted: remote.sbc_unlisted(),
                 opus_frame_ms,
                 opus_channels,
                 opus_max_bitrate,

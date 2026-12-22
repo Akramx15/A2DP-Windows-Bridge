@@ -2,15 +2,74 @@
 //!
 //! Each codec family implements it in its own crate (codec-sbc, codec-ldac,
 //! ...), beside its encoder, and crate codec hands the descriptors out by
-//! kind (`codec::descriptor`). A codec that is not built in has none. The
-//! methods run when a stream is set up, never per packet.
+//! kind (`codec::negotiation`; `codec::descriptor` only for a codec whose
+//! encoder is built in). The methods run when a stream is set up, never per
+//! packet.
 //!
-//! For now the families' implementations delegate to [`RemoteCaps`]; the
-//! parsing and the configuration bytes move into the families later.
+//! A device's offer of a codec reaches it as raw codec information
+//! ([`Offer`]), which the family reads itself: whether it takes it
+//! ([`Negotiate::accept`]), what it lists ([`Negotiate::listed`]) and the
+//! bytes of the configuration ([`Negotiate::configure`]). Crate codec's
+//! `RemoteCaps` holds the offers and asks the families.
 
-use crate::caps::{Asks, ConfigError, Configuration, RemoteCaps};
+use crate::caps::{Asks, ConfigError, ConfigRequest, LocalEndpoint};
 use crate::sbc::SbcParams;
 use crate::{CodecKind, Quality};
+
+/// A device's offer of one codec: the stream endpoint (SEP) it is on and
+/// its codec information as the device sent it (a vendor codec's from the
+/// vendor header on; BTstack hands up at most 30 bytes)
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offer {
+    pub seid: u8,
+    pub info: Vec<u8>,
+}
+
+impl Offer {
+    /// What a codec reads when the device does not offer it: no bytes,
+    /// each of them 0 ([`Offer::byte`])
+    pub fn none() -> &'static Offer {
+        static NONE: Offer = Offer { seid: 0, info: Vec::new() };
+        &NONE
+    }
+
+    /// Byte `i` of the codec information, 0 past its end
+    pub fn byte(&self, i: usize) -> u8 {
+        self.info.get(i).copied().unwrap_or(0)
+    }
+}
+
+/// How a codec's negotiation takes a capability of its codec
+/// ([`Negotiate::accept`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Accept {
+    /// A SEP the codec can stream to (kept unless one is held already,
+    /// [`Negotiate::prefer`])
+    Taken,
+    /// The codec, in a form BlueCaster does not stream (English, for the
+    /// log): the SEP to ask when the codec is forced
+    Ignored(&'static str),
+    /// The codec, whose encoder is not built in and whose offer is not read
+    /// (aptX Adaptive): only noted as offered
+    NotBuilt,
+}
+
+/// A stream's setup as its SET_CONFIGURATION is built from
+/// ([`Negotiate::configure`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Setup {
+    pub sample_rate: u32,
+    /// Input channels (1 or 2)
+    pub channels: u32,
+    pub bits: u8,
+    /// The optional features the profile asks for
+    pub asks: Asks,
+    /// SBC, SBC XQ: the frame setup the profile asks for
+    pub sbc: SbcParams,
+    /// The codec's settings are not held to what the sink lists
+    /// (`RemoteCaps::unlisted`)
+    pub unlisted: bool,
+}
 
 /// What a sink lists for one codec, as the codec settings offer it
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -87,13 +146,57 @@ pub trait Negotiate: Sync {
         self.kind().shares_endpoint_of()
     }
 
-    /// The capture rate a stream to `remote` runs at for the `preferred`
-    /// one (the profile's, the source's or Auto's), in `quality`
-    fn pick_rate(&self, remote: &RemoteCaps, preferred: u32, quality: Quality) -> u32;
+    /// The local endpoint the codec streams from (registered when its
+    /// encoder is built in); None: it streams on another's (SBC XQ)
+    fn local_endpoint(&self) -> Option<LocalEndpoint> {
+        None
+    }
 
-    /// The bit depth of a stream at `sample_rate`. `want_16`: the profile
-    /// asks for 16-bit, or a 16-bit source is matched (developer mode).
-    fn bits(&self, _remote: &RemoteCaps, _sample_rate: u32, _want_16: bool) -> u8 {
+    /// The A2DP sink tool's endpoint of the codec; None: no decoder
+    fn sink_endpoint(&self) -> Option<LocalEndpoint> {
+        None
+    }
+
+    /// Whether the codec streams to the SEP of this offer
+    fn accept(&self, _offer: &Offer) -> Accept {
+        Accept::Taken
+    }
+
+    /// Another SEP of the codec is taken while `held` is kept: whether
+    /// `new` replaces it (by default the first one stays)
+    fn prefer(&self, _held: &Offer, _new: &Offer) -> bool {
+        false
+    }
+
+    /// The offer held can stream the codec (SBC XQ needs more of SBC's)
+    fn usable(&self, _offer: &Offer) -> bool {
+        true
+    }
+
+    /// The offer with every setting BlueCaster has for the codec, as if
+    /// the sink listed them (its codec card's "Show only supported
+    /// options" off, issue #86); nothing by default
+    fn widen(&self, _offer: &mut Offer) {}
+
+    /// The codec information to take as offered when the codec is forced
+    /// on a sink that does not list it: by default the capabilities of the
+    /// local endpoint. `listed`: the offer it reads, if the sink made one.
+    fn forced(&self, _listed: Option<&Offer>) -> Option<Vec<u8>> {
+        self.local_endpoint().map(|ep| ep.caps)
+    }
+
+    /// What an offer the codec can stream lists
+    fn listed(&self, offer: &Offer) -> Listed;
+
+    /// The capture rate a stream to the sink of `offer` (the one the codec
+    /// reads, [`Offer::none`] when it made none) runs at for the `preferred`
+    /// one (the profile's, the source's or Auto's), in `quality`
+    fn pick_rate(&self, offer: &Offer, preferred: u32, quality: Quality) -> u32;
+
+    /// The bit depth of a stream at `sample_rate` to the sink of `offer`.
+    /// `want_16`: the profile asks for 16-bit, or a 16-bit source is
+    /// matched (developer mode).
+    fn bits(&self, _offer: &Offer, _sample_rate: u32, _want_16: bool) -> u8 {
         16
     }
 
@@ -112,7 +215,7 @@ pub trait Negotiate: Sync {
     /// What the profile asks of the configuration of this codec's stream:
     /// the optional features of [`Asks`] it has, each where it applies
     /// (none by default)
-    fn asks(&self, _ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+    fn asks(&self, _ask: &StreamAsk, _offer: &Offer) -> Asks {
         Asks::default()
     }
 
@@ -122,27 +225,7 @@ pub trait Negotiate: Sync {
         Retry::No
     }
 
-    /// What `remote` lists for the codec
-    fn listed(&self, remote: &RemoteCaps) -> Listed {
-        let kind = self.kind();
-        Listed {
-            rates: remote.listed_sample_rates(kind),
-            depths: remote.listed_bit_depths(kind),
-            max_bitrate: remote.listed_max_bitrate(kind),
-        }
-    }
-
-    /// The SET_CONFIGURATION of a stream to `remote`
-    /// ([`RemoteCaps::configuration_with`])
-    fn configure(
-        &self,
-        remote: &RemoteCaps,
-        sample_rate: u32,
-        channels: u32,
-        bits: u8,
-        asks: Asks,
-        sbc: SbcParams,
-    ) -> Result<Configuration, ConfigError> {
-        remote.configuration_with(self.kind(), sample_rate, channels, bits, asks, sbc)
-    }
+    /// The SET_CONFIGURATION of a stream set up as `setup` to the SEP of
+    /// `offer`, which the codec can stream to
+    fn configure(&self, offer: &Offer, setup: &Setup) -> Result<ConfigRequest, ConfigError>;
 }

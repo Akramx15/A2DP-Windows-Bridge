@@ -156,10 +156,10 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/audio` | `test-signal` | 측정용 테스트 신호(톤, 스윕, 노이즈, 클릭)와 그 WAV 파일 |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C 인코더를 빌드하여 제공. 라이브러리마다 크레이트 하나씩이므로 각 라이선스가 분리됨 |
 | `crates/codecs` | `sbc-voice-sys` | BTstack에 포함된 코덱을 스택과 따로 빌드: SBC 디코더, mSBC 인코더와 디코더, CVSD 패킷 손실 은닉 |
-| `crates/codecs` | `a2dp-caps` | A2DP 코덱과 그 협상(인코더 제외): Codec Information 구문 분석, 코덱 선택, 개발자 모드 설정 |
+| `crates/codecs` | `a2dp-caps` | A2DP 코덱과 협상에 쓰는 형식(인코더 제외): 코덱 표(`CodecKind`), SBC와 AAC의 Codec Information 형식, `Negotiate` 트레이트와 이것이 읽는 `Offer`, 구성, 개발자 모드 설정 |
 | `crates/codecs` | `codec-api` | 인코더 공통 규약: `Encoder` 트레이트와 그 설정·오류 타입(특정 코덱 전용 내용은 없음) |
-| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 코덱 계열마다 하나씩인 인코더 크레이트: SBC 인코더(Bluedroid 인코더의 Rust 포팅, SBC XQ와 FastStream에도 사용), Rust로 작성된 G.722, 나머지 인코더의 안전한 래퍼 |
-| `crates/codecs` | `codec` | 레지스트리: 코덱에 맞는 인코더를 만들며 코덱 계열마다 feature가 있음. feature를 끄면 해당 코덱이 빌드에서 빠짐 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 코덱 계열마다 하나씩인 크레이트: 해당 인코더. A2DP 계열은 자신의 Codec Information을 읽는 코드(항상 포함)와 코덱 디스크립터(`Codec`)도 가짐. SBC 인코더는 Bluedroid 인코더의 Rust 포팅(SBC XQ와 FastStream에도 사용), G.722는 Rust로 작성, 나머지 인코더는 안전한 래퍼 |
+| `crates/codecs` | `codec` | 레지스트리: 각 코덱의 협상과 인코더를 제공하고, 장치가 제시하는 내용(`RemoteCaps`)을 보관하며 코덱을 선택함. 코덱 계열마다 있는 feature가 인코더를 빌드에 넣음. feature를 꺼도 장치가 제시한 내용에서 해당 코덱을 인식하지만 사용하지는 않음 |
 | `crates/codecs` | `aptx-adaptive` | Rust로 작성된 aptX Adaptive 인코더 (AKS-Logic/aptx-adaptive-linux에서 가져옴, MIT) |
 | `crates/codecs` | `le-game-codec` | 게임 모드: LE Audio 게이밍 동글의 게임용 코덱. 인코더와 디코더 |
 | `crates/codecs` | `a2dp-sink` | A2DP 싱크 도구의 수신 쪽: 소스가 보낸 데이터의 패킷을 풀고 디코딩 |

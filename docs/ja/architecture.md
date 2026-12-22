@@ -156,10 +156,10 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 | `crates/audio` | `test-signal` | 測定用のテスト信号（トーン、スイープ、ノイズ、クリック）とその WAV ファイル |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |
 | `crates/codecs` | `sbc-voice-sys` | BTstack に含まれるコーデックを、スタックとは別にビルドする: SBC デコーダー、mSBC のエンコーダーとデコーダー、CVSD のパケット損失補償 |
-| `crates/codecs` | `a2dp-caps` | A2DP のコーデックとそのネゴシエーション（エンコーダーは含まない）: Codec Information の解析、コーデックの選択、開発者モードの設定 |
+| `crates/codecs` | `a2dp-caps` | A2DP のコーデックとネゴシエーションの型（エンコーダーは含まない）: コーデック表（`CodecKind`）、SBC と AAC の Codec Information の形式、`Negotiate` トレイトとそれが読む `Offer`、構成、開発者モードの設定 |
 | `crates/codecs` | `codec-api` | エンコーダーの共通インターフェース: `Encoder` トレイトとその設定・エラーの型（特定のコーデック固有のものは含まない） |
-| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | コーデックファミリーごとのエンコーダークレート: SBC エンコーダー（Bluedroid 版の Rust 移植、SBC XQ と FastStream にも使用）、Rust の G.722、その他のエンコーダーの安全なラッパー |
-| `crates/codecs` | `codec` | レジストリ: コーデックのエンコーダーを作成。コーデックファミリーごとに feature があり、オフにするとそのコーデックはビルドに含まれない |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | コーデックファミリーごとのクレート: そのエンコーダー。A2DP のファミリーでは、自分の Codec Information を読むコード（常に含まれる）とコーデックの記述子（`Codec`）も持つ。SBC エンコーダーは Bluedroid 版の Rust 移植（SBC XQ と FastStream にも使用）、G.722 は Rust、その他のエンコーダーは安全なラッパー |
+| `crates/codecs` | `codec` | レジストリ: 各コーデックのネゴシエーションとエンコーダーを提供し、デバイスが提示する内容（`RemoteCaps`）を保持してコーデックを選択。コーデックファミリーごとの feature でエンコーダーを組み込む。オフにしても、そのコーデックはデバイスの提示内容で認識されるが、使われることはない |
 | `crates/codecs` | `aptx-adaptive` | Rust の aptX Adaptive エンコーダー（AKS-Logic/aptx-adaptive-linux から取り込み、MIT） |
 | `crates/codecs` | `le-game-codec` | ゲームモード: LE Audio ゲーミングドングルのゲーム用コーデック。エンコーダーとデコーダー |
 | `crates/codecs` | `a2dp-sink` | A2DP シンクツールの受信側: ソースから届いたデータのパケットを解き、デコードする |

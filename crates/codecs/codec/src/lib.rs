@@ -1,9 +1,11 @@
 //! A2DP codecs for BlueCaster: the registry.
 //!
 //! - [`descriptor`]: the [`Codec`] descriptor of a [`CodecKind`] (its
-//!   negotiation and its encoder), the one place that lists the codec
-//!   family crates. A codec whose feature is off is not built in: it has no
-//!   descriptor, and [`create`] answers [`EncoderError::NotAvailable`].
+//!   negotiation and its encoder), and [`negotiation`], its negotiation
+//!   alone: the one place that lists the codec family crates. A codec whose
+//!   feature is off is not built in: it has no descriptor, and [`create`]
+//!   answers [`EncoderError::NotAvailable`]. Its negotiation is built in
+//!   all the same, so its offers are read as before.
 //! - [`create`]: builds the encoder for a [`CodecKind`].
 //! - [`Encoder`] and its types: crate codec-api, re-exported.
 //! - [`sbc`]: the SBC encoder, ported from Bluedroid to Rust (bit-exact),
@@ -13,16 +15,18 @@
 //!   (crates `*-sys`), behind cargo features.
 //! - [`aptx_adaptive`]: aptX Adaptive, a pure-Rust encoder (crate
 //!   `aptx-adaptive`), behind a cargo feature too.
-//! - [`caps`]: codec information of the local stream endpoints, parsing of
-//!   the remote's capabilities, the configuration sent with
-//!   SET_CONFIGURATION, and the codec choice (Auto).
+//! - [`caps`]: what a device offers ([`caps::RemoteCaps`], each offer read
+//!   by its codec family), the local stream endpoints in their slot order,
+//!   and the codec choice (Auto).
 //!
 //! Each codec family is its own crate (codec-sbc, codec-aac, ...) and is
 //! re-exported here at its old path (`codec::aac`, ...). No encoder code may
 //! be added here, and no rule of one codec: a codec goes into its own crate
 //! with its encoder, its packet rules ([`PacketRules`], which its encoder
-//! hands out with [`Encoder::packet_rules`]) and its descriptor, gets a row
-//! in a2dp-caps's codec table, a feature here and a line in [`descriptor`].
+//! hands out with [`Encoder::packet_rules`]), its descriptor and its
+//! negotiation (how it reads its codec information), gets a row in
+//! a2dp-caps's codec table, a feature here, a line in [`descriptor`] and in
+//! [`negotiation`], and its place in caps's endpoint lists.
 //! The packetizer in crate pipeline follows those rules and knows no codec.
 
 #![forbid(unsafe_code)]
@@ -47,12 +51,35 @@ pub use codec_opus as opus;
 #[cfg(feature = "ssc")]
 pub use codec_ssc as ssc;
 
-pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
+pub mod caps;
+
+pub use a2dp_caps::{AutoOrder, CodecKind, Quality, dev};
 pub use codec_api::{
-    BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate, PacketLayout,
-    PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal, Retry, StreamAsk, abr,
-    packet,
+    Accept, BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate,
+    Offer, PacketLayout, PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal,
+    Retry, Setup, StreamAsk, abr, packet,
 };
+
+/// How `kind` negotiates, whether its encoder is built in or not: an offer
+/// of a codec that is not built in is still read. For the setup of a
+/// stream, not per packet.
+pub fn negotiation(kind: CodecKind) -> &'static dyn Negotiate {
+    match kind {
+        CodecKind::Sbc => &sbc::SBC,
+        CodecKind::SbcXq => &sbc::SBC_XQ,
+        CodecKind::FastStream => &sbc::FASTSTREAM,
+        CodecKind::Aac => &codec_aac::AAC,
+        CodecKind::Aptx => &codec_aptx::APTX,
+        CodecKind::AptxHd => &codec_aptx::APTX_HD,
+        CodecKind::AptxLl => &codec_aptx::APTX_LL,
+        CodecKind::Ldac => &codec_ldac::LDAC,
+        CodecKind::LhdcV5 => &codec_lhdcv5::LHDCV5,
+        CodecKind::Opus => &codec_opus::OPUS,
+        CodecKind::Opus05 => &codec_opus::OPUS05,
+        CodecKind::AptxAdaptive => &codec_aptx_adaptive::APTX_ADAPTIVE,
+        CodecKind::Ssc => &codec_ssc::SSC,
+    }
+}
 
 /// The descriptor of `kind`: how it negotiates and builds its encoder. None
 /// when it is not built in (its feature is off). For the setup of a stream,
@@ -117,10 +144,11 @@ mod tests {
     use super::*;
 
     /// Every codec built in has its descriptor, of its own kind, and none
-    /// other has one
+    /// other has one; every codec has its negotiation
     #[test]
     fn a_descriptor_for_each_codec_built_in() {
         for kind in CodecKind::ALL {
+            assert_eq!(negotiation(kind).kind(), kind);
             let d = descriptor(kind);
             assert_eq!(d.is_some(), kind.available(), "{kind}");
             if let Some(d) = d {
