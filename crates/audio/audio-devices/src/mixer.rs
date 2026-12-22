@@ -8,6 +8,9 @@ use std::collections::BTreeMap;
 use win_sys::audio_policy::{self, ComApartment, OutputSession};
 use win_sys::process;
 
+/// The log target this module had in audio-capture, which log filters match on
+const LOG_TARGET: &str = "audio_capture::mixer";
+
 /// The key of the system sounds session
 pub const SYSTEM_SOUNDS: &str = "*system";
 
@@ -45,7 +48,7 @@ pub fn mixer_apps() -> Vec<MixerApp> {
         return Vec::new();
     };
     let sessions = audio_policy::output_sessions().unwrap_or_else(|e| {
-        tracing::debug!("mixer: listing sessions failed: {e}");
+        tracing::debug!(target: LOG_TARGET, "mixer: listing sessions failed: {e}");
         Vec::new()
     });
     let mut by_key: BTreeMap<String, MixerApp> = BTreeMap::new();
@@ -73,6 +76,6 @@ pub fn set_mixer_app(key: &str, volume: Option<u8>, muted: Option<bool>) -> bool
     };
     let level = volume.map(|v| f32::from(v.min(100)) / 100.0);
     let r = audio_policy::set_output_sessions(|s| key_of(s).is_some_and(|(k, _)| k == key), level, muted);
-    tracing::debug!("mixer: {key}: volume {volume:?}, muted {muted:?}: {r:?}");
+    tracing::debug!(target: LOG_TARGET, "mixer: {key}: volume {volume:?}, muted {muted:?}: {r:?}");
     r.is_ok_and(|n| n > 0)
 }

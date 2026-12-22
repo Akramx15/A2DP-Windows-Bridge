@@ -8,11 +8,7 @@ use std::sync::{Mutex, OnceLock};
 use win_sys::audio_policy::{self, ComApartment};
 use win_sys::process::{self, ProcessWatch};
 
-/// Per-process loopback (AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK).
-/// Microsoft documents build 20348, but it works from Windows 10 2004
-/// (build 19041), which covers 20H2-22H2 (19042-19045). OBS's Application
-/// Audio Capture uses the same threshold.
-pub const APP_CAPTURE_MIN_BUILD: u32 = 19041;
+pub use audio_devices::APP_CAPTURE_MIN_BUILD;
 
 /// Windows build number (RtlGetVersion, not subject to manifest lies);
 /// 0 if unknown. Read once.

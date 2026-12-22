@@ -7,12 +7,14 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The device lists, default device, endpoint volume and mixer, and the
+# error type (re-exported)
+audio-devices.workspace = true
 wasapi = "0.26.0"
 win-sys.workspace = true
 # remote.rs: the capture agent's audio link and control frames
 pcm-link.workspace = true
 serde.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 # The test signals the tone thread plays in place of the tone
 test-signal.workspace = true

@@ -10,6 +10,9 @@ use win_sys::audio_policy::{self, ComApartment, EndpointHints};
 
 use crate::CaptureError;
 
+/// The log target this module had in audio-capture, which log filters match on
+const LOG_TARGET: &str = "audio_capture::devices";
+
 /// E_NOTFOUND (HRESULT_FROM_WIN32(ERROR_NOT_FOUND)): no such endpoint, or
 /// no default one
 const E_NOTFOUND: u32 = 0x8007_0490;
@@ -95,12 +98,14 @@ pub fn render_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
             d.capture_rate = side.rate;
             d.capture_is_default = side.is_default;
         }),
-        Err(e) => tracing::debug!("audio devices: capture sides not read: HRESULT 0x{:08x}", e.code().0 as u32),
+        Err(e) => {
+            tracing::debug!(target: LOG_TARGET, "audio devices: capture sides not read: HRESULT 0x{:08x}", e.code().0 as u32)
+        }
     }
-    if tracing::enabled!(tracing::Level::DEBUG) {
-        tracing::debug!("audio devices: {} active render endpoints, default {default_id:?}", out.len());
+    if tracing::enabled!(target: LOG_TARGET, tracing::Level::DEBUG) {
+        tracing::debug!(target: LOG_TARGET, "audio devices: {} active render endpoints, default {default_id:?}", out.len());
         for d in &out {
-            tracing::debug!(
+            tracing::debug!(target: LOG_TARGET,
                 "audio devices: \"{}\" id {}{}{}{}",
                 d.name,
                 d.id,
@@ -149,7 +154,7 @@ pub fn capture_devices() -> Result<Vec<DeviceInfo>, CaptureError> {
             capture_is_default: false,
         });
     }
-    tracing::debug!("audio devices: {} active capture endpoints, default {default_id:?}", out.len());
+    tracing::debug!(target: LOG_TARGET, "audio devices: {} active capture endpoints, default {default_id:?}", out.len());
     Ok(out)
 }
 
@@ -167,9 +172,9 @@ pub fn set_default_render_device(id: &str) -> Result<(), CaptureError> {
         return Err(CaptureError::DeviceNotFound(String::new()));
     }
     let _com = com()?;
-    tracing::debug!("audio devices: setting default render endpoint to {id}");
+    tracing::debug!(target: LOG_TARGET, "audio devices: setting default render endpoint to {id}");
     audio_policy::set_default_endpoint(id).map_err(|e| {
-        tracing::debug!("audio devices: SetDefaultEndpoint({id}) failed: HRESULT 0x{:08x}", e.code().0 as u32);
+        tracing::debug!(target: LOG_TARGET, "audio devices: SetDefaultEndpoint({id}) failed: HRESULT 0x{:08x}", e.code().0 as u32);
         if not_found(e.code().0) {
             CaptureError::DeviceNotFound(id.to_owned())
         } else {
@@ -190,7 +195,7 @@ pub fn paired_capture_device(id: &str) -> Option<String> {
     let _com = com().ok()?;
     audio_policy::paired_capture_endpoint(id)
         .inspect_err(|e| {
-            tracing::debug!("audio devices: capture side of {id} not read: HRESULT 0x{:08x}", e.code().0 as u32)
+            tracing::debug!(target: LOG_TARGET, "audio devices: capture side of {id} not read: HRESULT 0x{:08x}", e.code().0 as u32)
         })
         .ok()
         .flatten()
@@ -261,7 +266,7 @@ pub fn mix_rate(device_id: Option<&str>) -> Option<u32> {
     };
     let client = device.get_iaudioclient().ok()?;
     let mix = client.get_mixformat().ok()?;
-    tracing::debug!("audio devices: mix rate of {device_id:?}: {} Hz", mix.get_samplespersec());
+    tracing::debug!(target: LOG_TARGET, "audio devices: mix rate of {device_id:?}: {} Hz", mix.get_samplespersec());
     Some(mix.get_samplespersec())
 }
 
@@ -297,7 +302,7 @@ pub fn mix_format(device_id: Option<&str>) -> Option<MixFormat> {
         channels: mix.get_nchannels(),
         bits: if bits > 0 { bits } else { valid_bits(mix.get_validbitspersample(), mix.get_bitspersample()) },
     };
-    tracing::debug!(
+    tracing::debug!(target: LOG_TARGET,
         "audio devices: format of {device_id:?}: {format:?} (device format {} bit, mix {} bit)",
         bits,
         mix.get_bitspersample()

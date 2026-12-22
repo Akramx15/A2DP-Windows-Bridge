@@ -1,7 +1,8 @@
 //! Audio sources for BlueCaster: WASAPI loopback of the default output device
 //! or a chosen one (virtual or output device mode), per-application loopback, and the
 //! test tone; plus the device list, endpoint volume and app list the UI and
-//! core need around them.
+//! core need around them (the device functions, the mixer and
+//! [`CaptureError`] come from audio-devices and are re-exported here).
 //!
 //! Port of v1's wasapi_capture, audio_device_enum, app_audio, test_tone and
 //! capture_mode. The sources deliver audio in their native format
@@ -12,11 +13,9 @@
 #![forbid(unsafe_code)]
 
 mod apps;
-mod devices;
 mod format;
 mod gaps;
 mod loopback;
-mod mixer;
 pub mod received;
 mod remote;
 mod silence;
@@ -29,13 +28,12 @@ use std::thread::{self, JoinHandle};
 pub use apps::{
     APP_CAPTURE_MIN_BUILD, AudioApp, app_capture_supported, audio_apps, find_process, process_exited, windows_build,
 };
-pub use devices::{
-    DeviceInfo, EndpointVolume, MixFormat, capture_devices, default_capture_device, default_render_device,
-    mic_capture_active, mic_recorders, mix_format, mix_rate, paired_capture_device, render_devices,
-    set_default_capture_device, set_default_render_device,
+pub use audio_devices::{
+    CaptureError, DeviceInfo, EndpointVolume, MixFormat, MixerApp, SYSTEM_SOUNDS, capture_devices,
+    default_capture_device, default_render_device, mic_capture_active, mic_recorders, mix_format, mix_rate, mixer_apps,
+    paired_capture_device, render_devices, set_default_capture_device, set_default_render_device, set_mixer_app,
 };
 pub use format::{DEFAULT_RATE, Format, SampleFormat};
-pub use mixer::{MixerApp, SYSTEM_SOUNDS, mixer_apps, set_mixer_app};
 pub use remote::{
     AgentChannel, CAPTURE_RING_BYTES, CaptureAgent, CaptureWireError, CaptureWorker, Link, capture_agent_in_use,
     generate_in_agent, use_capture_agent, valid_channel,
@@ -142,81 +140,6 @@ pub enum EndReason {
     /// The session agent that ran the source was lost (see
     /// [`use_capture_agent`]); opening the source again uses the next one
     AgentLost,
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum CaptureError {
-    #[error("no audio output device")]
-    NoDevice,
-    #[error("audio output device not found: {0}")]
-    DeviceNotFound(String),
-    #[error("application capture needs Windows 10 2004 (build {APP_CAPTURE_MIN_BUILD}) or later; this is build {0}")]
-    UnsupportedBuild(u32),
-    #[error("process {0} is not running")]
-    ProcessNotFound(u32),
-    #[error("activating the audio client failed: HRESULT 0x{hresult:08x} ({message})")]
-    Activation { hresult: u32, message: String },
-    #[error("unsupported audio format: {0}")]
-    UnsupportedFormat(String),
-    #[error("{context} failed: HRESULT 0x{hresult:08x} ({message})")]
-    Windows { context: &'static str, hresult: u32, message: String },
-    #[error("{context} failed: {message}")]
-    Wasapi { context: &'static str, message: String },
-    #[error("{0} timed out")]
-    Timeout(&'static str),
-    #[error("cannot start the capture thread: {0}")]
-    Thread(String),
-    #[error("the capture thread stopped unexpectedly")]
-    ThreadGone,
-    /// A test signal whose text does not parse
-    #[error("test signal: {0}")]
-    Signal(String),
-    /// The capture agent failed (it did not start, answer or stay)
-    #[error("capture agent: {0}")]
-    Agent(String),
-    /// An error the capture agent's source reported, as its text
-    #[error("{message}")]
-    Remote { hresult: Option<u32>, message: String },
-}
-
-const AUDCLNT_E_DEVICE_IN_USE: u32 = 0x8889_000A;
-
-impl CaptureError {
-    /// The Windows error code behind this error, if there is one
-    pub fn hresult(&self) -> Option<u32> {
-        match self {
-            CaptureError::Activation { hresult, .. } | CaptureError::Windows { hresult, .. } => Some(*hresult),
-            CaptureError::Remote { hresult, .. } => *hresult,
-            _ => None,
-        }
-    }
-
-    /// Another app plays to the device in exclusive mode
-    /// (AUDCLNT_E_DEVICE_IN_USE). That audio bypasses Windows' mixer, so no
-    /// loopback capture can record it.
-    pub fn in_exclusive_use(&self) -> bool {
-        self.hresult() == Some(AUDCLNT_E_DEVICE_IN_USE)
-    }
-
-    pub(crate) fn windows(context: &'static str, code: i32, message: String) -> CaptureError {
-        CaptureError::Windows { context, hresult: code as u32, message }
-    }
-
-    pub(crate) fn from_wasapi(context: &'static str, e: wasapi::WasapiError) -> CaptureError {
-        match e {
-            wasapi::WasapiError::Windows(w) => Self::windows(context, w.code().0, w.message()),
-            other => CaptureError::Wasapi { context, message: other.to_string() },
-        }
-    }
-
-    pub(crate) fn activation(e: &wasapi::WasapiError) -> CaptureError {
-        match e {
-            wasapi::WasapiError::Windows(w) => {
-                CaptureError::Activation { hresult: w.code().0 as u32, message: w.message() }
-            }
-            other => CaptureError::Activation { hresult: 0, message: other.to_string() },
-        }
-    }
 }
 
 /// State shared between a capture thread and its [`Running`]
