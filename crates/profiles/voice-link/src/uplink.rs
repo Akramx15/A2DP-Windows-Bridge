@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use audio_capture::{Format, SampleFormat, Sink};
 
-use crate::drift::Primed;
 use crate::resample::Resampler;
+use audio_render::drift::Primed;
 
 /// Queued before the first samples go out, and again after an underrun:
 /// a 10 ms capture packet, a 7.5 ms SCO pull and scheduling jitter

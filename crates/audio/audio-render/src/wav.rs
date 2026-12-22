@@ -14,6 +14,9 @@ use std::time::Duration;
 
 use crate::render::{PcmConsumer, PcmProducer, pcm_channel};
 
+/// The log target this module had in voice-link, which log filters match on
+const LOG_TARGET: &str = "voice_link::wav";
+
 /// How often the writer thread drains the queue
 const DRAIN_EVERY: Duration = Duration::from_millis(20);
 /// The header's sizes are brought up to date about this often, so a file
@@ -49,7 +52,7 @@ impl WavSink {
         let thread = thread::Builder::new()
             .name("voice-wav".into())
             .spawn(move || write_loop(file, rate, channels, consumer, &thread_stop))?;
-        tracing::info!("voice link: WAV file {} ({rate} Hz, {channels} ch)", path.display());
+        tracing::info!(target: LOG_TARGET, "voice link: WAV file {} ({rate} Hz, {channels} ch)", path.display());
         Ok(WavSink { path: path.to_owned(), rate, channels, producer: Some(producer), stop, thread: Some(thread) })
     }
 
@@ -67,13 +70,17 @@ impl Drop for WavSink {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Release);
         match self.thread.take().map(JoinHandle::join) {
-            Some(Ok(Ok(samples))) => tracing::info!(
+            Some(Ok(Ok(samples))) => tracing::info!(target: LOG_TARGET,
                 "voice link: {} written, {samples} samples ({:.1} s)",
                 self.path.display(),
                 samples as f64 / f64::from(self.rate) / f64::from(self.channels)
             ),
-            Some(Ok(Err(e))) => tracing::warn!("voice link: writing {} failed: {e}", self.path.display()),
-            _ => tracing::warn!("voice link: the WAV writer of {} stopped unexpectedly", self.path.display()),
+            Some(Ok(Err(e))) => {
+                tracing::warn!(target: LOG_TARGET, "voice link: writing {} failed: {e}", self.path.display())
+            }
+            _ => {
+                tracing::warn!(target: LOG_TARGET, "voice link: the WAV writer of {} stopped unexpectedly", self.path.display())
+            }
         }
     }
 }

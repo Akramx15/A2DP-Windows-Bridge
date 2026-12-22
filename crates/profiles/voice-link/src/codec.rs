@@ -12,8 +12,8 @@ use lc3_sys::{Lc3Decoder, Lc3Encoder};
 use sbc_voice_sys::voice::{CvsdPlc, MSBC_FRAME_LEN, MSBC_SAMPLES, MsbcDecoder, MsbcEncoder};
 
 use crate::h2::{self, H2Frame, H2Framer, H2Sync};
-use crate::render::PcmProducer;
 use crate::uplink::UplinkConsumer;
+use audio_render::PcmProducer;
 
 /// LC3-SWB: 7.5 ms frames of 58 octets at 32 kHz
 const LC3_SWB_FRAME_US: u32 = 7500;
@@ -470,9 +470,9 @@ fn summary_samples(codec: VoiceCodec) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::render::{PcmConsumer, pcm_channel};
     use crate::uplink::UplinkSink;
     use audio_capture::{Format, SampleFormat, Sink};
+    use audio_render::{PcmConsumer, pcm_channel};
 
     const ALL: [VoiceCodec; 3] = [VoiceCodec::Cvsd, VoiceCodec::Msbc, VoiceCodec::Lc3Swb];
 

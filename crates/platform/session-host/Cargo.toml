@@ -10,7 +10,7 @@ publish.workspace = true
 audio-capture.workspace = true
 pcm-link.workspace = true
 # render: the headset microphone's renderer (WASAPI, drift control) and WAV file
-voice-link.workspace = true
+audio-render.workspace = true
 # The instance suffix of the pipe name, and the frame format
 ipc.workspace = true
 win-sys.workspace = true

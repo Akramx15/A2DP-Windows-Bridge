@@ -25,6 +25,9 @@ use win_sys::audio_policy::ComApartment;
 use crate::drift::{Primed, pop_into, push_from};
 use crate::process::Processor;
 
+/// The log target this module had in voice-link, which log filters match on
+const LOG_TARGET: &str = "voice_link::render";
+
 /// The stream buffer asked for (100 ns units); the engine period decides
 /// how much is written per event, normally 10 ms
 const BUFFER_HNS: i64 = 200_000;
@@ -358,7 +361,7 @@ impl Feeder {
             self.since_summary = 0;
             let now = s.stats();
             let w = &self.window;
-            tracing::debug!(
+            tracing::debug!(target: LOG_TARGET,
                 "voice link: render last {} s: {} frames, {} silence, {} underruns, {} overflow, \
                  {} dropped / {} repeated (drift), queue {} frames",
                 crate::SUMMARY_INTERVAL.as_secs(),
@@ -415,7 +418,7 @@ impl Renderer {
                 // Stuck inside Windows: the thread sees `stop` if the call
                 // ever returns
                 shared.stop.store(true, Ordering::Release);
-                tracing::warn!("voice link: opening the microphone output timed out");
+                tracing::warn!(target: LOG_TARGET, "voice link: opening the microphone output timed out");
                 return Err(RenderError::Timeout);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -432,7 +435,7 @@ impl Renderer {
     pub fn producer(&self) -> PcmProducer {
         let taken = self.producer.lock().unwrap_or_else(|e| e.into_inner()).take();
         taken.unwrap_or_else(|| {
-            tracing::warn!("voice link: render producer requested twice; the second one is not connected");
+            tracing::warn!(target: LOG_TARGET, "voice link: render producer requested twice; the second one is not connected");
             PcmProducer { queue: None, shared: self.shared.clone(), tap: None, downstream: false, copy: None }
         })
     }
@@ -571,7 +574,7 @@ fn open_stream(device_id: &str, rate: u32) -> Result<(Wasapi, Duration, String),
     let mut layout = Layout::for_device(channels);
     let wave = WaveFormat::new(16, 16, &SampleType::Int, rate as usize, layout.channels, Some(mask));
     if let Err(e) = client.initialize_client(&wave, &Direction::Render, &mode) {
-        tracing::debug!(
+        tracing::debug!(target: LOG_TARGET,
             "voice link: {} ch mask 0x{mask:x} refused ({}), trying mono",
             layout.channels,
             RenderError::from_wasapi("initializing the audio output", e)
@@ -593,7 +596,7 @@ fn open_stream(device_id: &str, rate: u32) -> Result<(Wasapi, Duration, String),
         .filter(|&hns| hns > 0)
         .map(|hns| Duration::from_nanos(hns * 100))
         .unwrap_or(DEFAULT_PERIOD);
-    tracing::debug!(
+    tracing::debug!(target: LOG_TARGET,
         "voice link: render client for \u{201C}{name}\u{201D}: {rate} Hz i16 {} ch, mono on {:?} (converted by \
          Windows), buffer {:?} frames, period {:.2} ms",
         layout.channels,
@@ -626,7 +629,7 @@ fn thread_main(
     let (mut stream, period, name) = match open_stream(device_id, rate) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!("voice link: microphone output: {e}");
+            tracing::warn!(target: LOG_TARGET, "voice link: microphone output: {e}");
             let _ = ready.send(Err(e));
             return;
         }
@@ -647,12 +650,12 @@ fn thread_main(
     let _mmcss = match win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::Audio) {
         Ok(g) => Some(g),
         Err(e) => {
-            tracing::warn!("voice link: MMCSS registration failed: {e}");
+            tracing::warn!(target: LOG_TARGET, "voice link: MMCSS registration failed: {e}");
             None
         }
     };
     let period_frames = (period.as_secs_f64() * f64::from(rate)).round() as usize;
-    tracing::info!(
+    tracing::info!(target: LOG_TARGET,
         "voice link: rendering the microphone to \u{201C}{name}\u{201D}, {rate} Hz, prefill {} ms",
         prefill * 1000 / rate as usize
     );
@@ -667,7 +670,7 @@ fn thread_main(
     };
     let _ = stream.client.stop_stream();
     let s = shared.stats();
-    tracing::debug!(
+    tracing::debug!(target: LOG_TARGET,
         "voice link: render totals: {} frames, {} silence, {} underruns, {} overflow, {} dropped / {} repeated",
         s.frames_written,
         s.silence_frames,
@@ -677,12 +680,12 @@ fn thread_main(
         s.duplicated
     );
     match result {
-        Ok(()) => tracing::info!("voice link: microphone render stopped"),
+        Ok(()) => tracing::info!(target: LOG_TARGET, "voice link: microphone render stopped"),
         Err(e) => {
             if e.hresult() == Some(AUDCLNT_E_DEVICE_INVALIDATED) {
-                tracing::info!("voice link: microphone output went away");
+                tracing::info!(target: LOG_TARGET, "voice link: microphone output went away");
             } else {
-                tracing::warn!("voice link: microphone render ended: {e}");
+                tracing::warn!(target: LOG_TARGET, "voice link: microphone render ended: {e}");
             }
             let _ = shared.end_error.set(e.to_string());
             shared.ended.store(true, Ordering::Release);
@@ -791,7 +794,7 @@ impl StereoRenderer {
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 shared.stop.store(true, Ordering::Release);
-                tracing::warn!("sink render: opening the audio output timed out");
+                tracing::warn!(target: LOG_TARGET, "sink render: opening the audio output timed out");
                 return Err(RenderError::Timeout);
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -819,7 +822,7 @@ impl StereoRenderer {
         let thread = thread::Builder::new()
             .name("sink-render-wav".into())
             .spawn(move || paced_wav_thread(file, rate, prefill, consumer, thread_shared))?;
-        tracing::info!("sink render: paced WAV file {} ({rate} Hz stereo)", path.display());
+        tracing::info!(target: LOG_TARGET, "sink render: paced WAV file {} ({rate} Hz stereo)", path.display());
         let producer = StereoProducer { queue: producer, shared: shared.clone(), frames: Vec::new() };
         Ok(StereoRenderer { rate, shared, producer: Mutex::new(Some(producer)), thread: Some(thread) })
     }
@@ -994,7 +997,7 @@ fn paced_wav_thread(
         file.flush()
     })();
     if let Err(e) = result {
-        tracing::warn!("sink render: the paced WAV file failed: {e}");
+        tracing::warn!(target: LOG_TARGET, "sink render: the paced WAV file failed: {e}");
         let _ = shared.end_error.set(e.to_string());
         shared.ended.store(true, Ordering::Release);
     }
@@ -1022,7 +1025,7 @@ fn stereo_thread(
     let (mut stream, period, name) = match open_stream(device_id, rate) {
         Ok(s) => s,
         Err(e) => {
-            tracing::warn!("sink render: {e}");
+            tracing::warn!(target: LOG_TARGET, "sink render: {e}");
             let _ = ready.send(Err(e));
             return;
         }
@@ -1041,7 +1044,7 @@ fn stereo_thread(
     }
     let _mmcss = win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::Audio).ok();
     let period_frames = ((period.as_secs_f64() * f64::from(rate)).round() as usize).max(1);
-    tracing::info!(
+    tracing::info!(target: LOG_TARGET,
         "sink render: playing to \u{201C}{name}\u{201D}, {rate} Hz stereo, prefill {} ms",
         prefill * 1000 / rate as usize
     );
@@ -1073,9 +1076,9 @@ fn stereo_thread(
     };
     let _ = stream.client.stop_stream();
     match result {
-        Ok(()) => tracing::info!("sink render: stopped"),
+        Ok(()) => tracing::info!(target: LOG_TARGET, "sink render: stopped"),
         Err(e) => {
-            tracing::warn!("sink render: ended: {e}");
+            tracing::warn!(target: LOG_TARGET, "sink render: ended: {e}");
             let _ = shared.end_error.set(e.to_string());
             shared.ended.store(true, Ordering::Release);
         }

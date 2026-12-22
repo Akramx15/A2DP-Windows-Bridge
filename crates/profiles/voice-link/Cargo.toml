@@ -1,6 +1,6 @@
 [package]
 name = "voice-link"
-description = "Headset microphone audio: HFP voice codecs (CVSD, mSBC, LC3-SWB) over SCO payloads, the uplink from a capture, and the WASAPI render of the microphone"
+description = "Headset microphone audio: HFP voice codecs (CVSD, mSBC, LC3-SWB) over SCO payloads and the uplink from a capture; the render of the microphone comes from audio-render"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,11 +8,10 @@ publish.workspace = true
 
 [dependencies]
 audio-capture.workspace = true
+# The microphone's render, WAV writer, tap and processing (re-exported)
+audio-render.workspace = true
 sbc-voice-sys.workspace = true
-dsp.workspace = true
 lc3-sys.workspace = true
-win-sys.workspace = true
-wasapi = "0.26.0"
 rtrb.workspace = true
 thiserror.workspace = true
 tracing.workspace = true

@@ -7,14 +7,14 @@
 //!
 //! Targets: [`RenderTarget::Discard`] (reads and counts: the transport's
 //! tests), [`RenderTarget::Endpoint`] (a Windows render endpoint through
-//! `voice_link`'s renderer: WASAPI, prefill, drift control, all beside the
+//! `audio_render`'s renderer: WASAPI, prefill, drift control, all beside the
 //! device) and [`RenderTarget::Wav`] (a WAV file: the developer CLI and the
 //! emulator tests).
 //!
 //! The headset microphone opens its output with [`open_voice`]
-//! ([`VoiceOutput`]). With the local host that is `voice_link`'s renderer or
+//! ([`VoiceOutput`]). With the local host that is `audio_render`'s renderer or
 //! WAV writer in this process, as before the agent existed. With the agent
-//! the decoded PCM still goes into a `voice_link` queue (the BTstack or
+//! the decoded PCM still goes into a `audio_render` queue (the BTstack or
 //! decode thread pushes without waiting), and a thread of the core
 //! ("voice-agent-render") reads it, runs the microphone's processing and
 //! tap there, and writes it into a render channel; when the agent is lost
@@ -29,7 +29,7 @@ use std::time::{Duration, Instant};
 use audio_capture::{Format, Link, SampleFormat};
 use pcm_link::{Kind, LOST_UNKNOWN, Stat, Writer};
 use serde::{Deserialize, Serialize};
-use voice_link::{PcmConsumer, PcmProducer};
+use audio_render::{PcmConsumer, PcmProducer};
 
 use crate::handlers::render::Renderer;
 use crate::hub::{ChannelState, Hub, new_channel};
@@ -64,7 +64,7 @@ pub enum RenderTarget {
 }
 
 /// The counters of an [`RenderTarget::Endpoint`]'s renderer
-/// (`voice_link::RenderStats`)
+/// (`audio_render::RenderStats`)
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputStats {
     pub frames_written: u64,
@@ -79,8 +79,8 @@ pub struct OutputStats {
     pub ratio_ppm: i32,
 }
 
-impl From<voice_link::RenderStats> for OutputStats {
-    fn from(s: voice_link::RenderStats) -> OutputStats {
+impl From<audio_render::RenderStats> for OutputStats {
+    fn from(s: audio_render::RenderStats) -> OutputStats {
         OutputStats {
             frames_written: s.frames_written,
             silence_frames: s.silence_frames,
@@ -94,9 +94,9 @@ impl From<voice_link::RenderStats> for OutputStats {
     }
 }
 
-impl From<OutputStats> for voice_link::RenderStats {
-    fn from(s: OutputStats) -> voice_link::RenderStats {
-        voice_link::RenderStats {
+impl From<OutputStats> for audio_render::RenderStats {
+    fn from(s: OutputStats) -> audio_render::RenderStats {
+        audio_render::RenderStats {
             frames_written: s.frames_written,
             silence_frames: s.silence_frames,
             underruns: s.underruns,
@@ -148,7 +148,7 @@ pub trait RenderHost {
 
     /// Opens the headset microphone's output `target` (an endpoint or a
     /// WAV file) for mono 16-bit PCM at `rate` Hz. Err: the error text for
-    /// the log (the output's own, as `voice_link` words it). Blocks until
+    /// the log (the output's own, as `audio_render` words it). Blocks until
     /// the output runs: not for the BTstack or an audio thread.
     fn open_voice(&self, target: &RenderTarget, rate: u32) -> Result<VoiceOutput, String>;
 }
@@ -180,11 +180,11 @@ impl RenderHost for LocalHost {
     fn open_voice(&self, target: &RenderTarget, rate: u32) -> Result<VoiceOutput, String> {
         match target {
             RenderTarget::Endpoint { device_id, prefill_ms } => {
-                voice_link::Renderer::open(device_id, rate, *prefill_ms)
+                audio_render::Renderer::open(device_id, rate, *prefill_ms)
                     .map(|r| VoiceOutput(Voice::Device(r)))
                     .map_err(|e| e.to_string())
             }
-            RenderTarget::Wav { path } => voice_link::WavSink::create(path, rate)
+            RenderTarget::Wav { path } => audio_render::WavSink::create(path, rate)
                 .map(|w| VoiceOutput(Voice::Wav(w)))
                 .map_err(|e| format!("{}: {e}", path.display())),
             RenderTarget::Discard | RenderTarget::Signal { .. } | RenderTarget::PacedWav { .. } => {
@@ -345,9 +345,9 @@ pub struct VoiceOutput(Voice);
 
 enum Voice {
     /// In this process: the renderer (prefill, drift control)
-    Device(voice_link::Renderer),
+    Device(audio_render::Renderer),
     /// In this process: the WAV writer
-    Wav(voice_link::WavSink),
+    Wav(audio_render::WavSink),
     /// In the session agent, fed from here
     Agent(AgentVoice),
 }
@@ -388,7 +388,7 @@ impl VoiceOutput {
     /// (about once a second), over every agent that rendered it, with
     /// what could not be handed to an agent counted as overflow. Does not
     /// wait.
-    pub fn stats(&self) -> Option<voice_link::RenderStats> {
+    pub fn stats(&self) -> Option<audio_render::RenderStats> {
         match &self.0 {
             Voice::Device(r) => Some(r.stats()),
             Voice::Wav(_) => None,
@@ -425,7 +425,7 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
 struct VoiceShared {
     stop: AtomicBool,
     ended: OnceLock<String>,
-    stats: Mutex<voice_link::RenderStats>,
+    stats: Mutex<audio_render::RenderStats>,
     reopened: AtomicU64,
 }
 
@@ -466,7 +466,7 @@ impl AgentVoice {
         };
         let format = Format { sample_rate: rate, channels: 1, sample_format: SampleFormat::I16 };
         let channel = open_remote(hub, format, target.clone()).map_err(|e| open_error(&e))?;
-        let (producer, queue) = voice_link::pcm_channel((rate as usize * VOICE_QUEUE_MS / 1000).max(1));
+        let (producer, queue) = audio_render::pcm_channel((rate as usize * VOICE_QUEUE_MS / 1000).max(1));
         let shared = Arc::new(VoiceShared::default());
         let endpoint = matches!(target, RenderTarget::Endpoint { .. });
         let now = Instant::now();
@@ -477,8 +477,8 @@ impl AgentVoice {
             queue,
             channel: Some(channel),
             shared: shared.clone(),
-            base: voice_link::RenderStats::default(),
-            current: voice_link::RenderStats::default(),
+            base: audio_render::RenderStats::default(),
+            current: audio_render::RenderStats::default(),
             refused: 0,
             discarded: 0,
             next_stats: now + STATS_EVERY,
@@ -514,8 +514,8 @@ struct Pump {
     channel: Option<RenderChannel>,
     shared: Arc<VoiceShared>,
     /// The counters of the channels before this one, and of this one
-    base: voice_link::RenderStats,
-    current: voice_link::RenderStats,
+    base: audio_render::RenderStats,
+    current: audio_render::RenderStats,
     /// Frames the ring had no room for, and frames read while no agent
     /// rendered them
     refused: u64,
@@ -526,8 +526,8 @@ struct Pump {
     bytes: Vec<u8>,
 }
 
-fn add(a: voice_link::RenderStats, b: voice_link::RenderStats) -> voice_link::RenderStats {
-    voice_link::RenderStats {
+fn add(a: audio_render::RenderStats, b: audio_render::RenderStats) -> audio_render::RenderStats {
+    audio_render::RenderStats {
         frames_written: a.frames_written + b.frames_written,
         silence_frames: a.silence_frames + b.silence_frames,
         underruns: a.underruns + b.underruns,
@@ -608,7 +608,7 @@ impl Pump {
         if let Some(ch) = self.channel.take() {
             if ch.lost() {
                 self.base = add(self.base, self.current);
-                self.current = voice_link::RenderStats::default();
+                self.current = audio_render::RenderStats::default();
                 self.next_open = now;
                 tracing::warn!("voice render: the session agent was lost, opening the microphone output again");
             } else {
