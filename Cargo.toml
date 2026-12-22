@@ -35,6 +35,7 @@ members = [
     "crates/audio/audio-render",
     "crates/audio/audio-devices",
     "crates/profiles/le-audio",
+    "crates/profiles/auracast",
     "crates/stack/bt-host",
     "crates/codecs/a2dp-sink",
     "crates/processing/media-queue",
@@ -115,6 +116,7 @@ audio-devices = { path = "crates/audio/audio-devices" }
 ipc = { path = "crates/platform/ipc" }
 vendor-control = { path = "crates/profiles/vendor-control" }
 le-audio = { path = "crates/profiles/le-audio" }
+auracast = { path = "crates/profiles/auracast" }
 lc3-sys = { path = "crates/codecs/lc3-sys" }
 sbc-voice-sys = { path = "crates/codecs/sbc-voice-sys" }
 aptx-adaptive = { path = "crates/codecs/aptx-adaptive" }

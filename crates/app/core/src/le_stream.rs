@@ -2092,62 +2092,10 @@ fn stop_mic(inner: &Inner, mic: &mut Option<LeMicPath>) {
     }
 }
 
-/// The broadcast configuration of a request: name and code checked, the
-/// preset (`--le-preset`, else [`le_audio::broadcast::DEFAULT_PRESET`]), the
-/// Broadcast_ID of [`broadcast_id_of`]. Err: why, for the user.
+/// The broadcast configuration of a request ([`auracast::broadcast_config`]).
+/// Err: why, for the user.
 pub fn broadcast_config(le: &LeRequest) -> Result<BroadcastConfig, String> {
-    let b = le.broadcast.clone().unwrap_or_default();
-    let name = broadcast::check_name(&b.name)?;
-    let code = match b.code.as_deref().filter(|c| !c.is_empty()) {
-        Some(c) => Some(broadcast::broadcast_code(c)?),
-        None => None,
-    };
-    let preset_name = le.preset.as_deref().unwrap_or(broadcast::DEFAULT_PRESET);
-    let mut preset = broadcast::find_preset(preset_name).ok_or_else(|| {
-        let names: Vec<String> = broadcast::presets().into_iter().map(|p| p.name).collect();
-        format!("no broadcast configuration \"{preset_name}\" (one of {})", names.join(", "))
-    })?;
-    b.latency.apply(&mut preset);
-    let rear_preset = match b.rear_preset.as_deref() {
-        Some(n) => {
-            let mut r = broadcast::find_preset(n).ok_or_else(|| format!("no broadcast configuration \"{n}\""))?;
-            b.latency.apply(&mut r);
-            if r.frame_us != preset.frame_us {
-                return Err(format!("the rear's {n} has another frame duration than {}", preset.name));
-            }
-            Some(r)
-        }
-        None => None,
-    };
-    let layout = if b.mono { broadcast::BroadcastLayout::Mono } else { b.layout };
-    // One audio stream feeds front and rear: a rear at another sample rate
-    // stopped the broadcast ("LC3 32000 Hz next to 48000 Hz in one
-    // stream"); it takes the front's quality then. 5.1 on two adapters
-    // keeps it (each adapter's process encodes its own; on one adapter
-    // see surround_rear::own_part).
-    let two_streams = layout.two_halves();
-    let rear_preset = match rear_preset {
-        Some(r) if r.sampling_hz != preset.sampling_hz && !two_streams => {
-            tracing::warn!(
-                "Auracast: rear quality {} at another sample rate than the front's {}: the front's used",
-                r.name,
-                preset.name
-            );
-            None
-        }
-        other => other,
-    };
-    let computer = std::env::var("COMPUTERNAME").unwrap_or_default();
-    let broadcast_id = broadcast_id_of(&computer, &name, b.code.as_deref().unwrap_or_default(), layout);
-    Ok(BroadcastConfig { name, code, preset, rear_preset, layout, broadcast_id })
-}
-
-/// The Broadcast_ID of a broadcast: the same as long as the PC, the name,
-/// the code and the layout are (quality and latency may change), so that
-/// receivers and phone assistants that know it find it again after a
-/// restart; another PC broadcasting the same name gets another
-pub fn broadcast_id_of(computer: &str, name: &str, code: &str, layout: broadcast::BroadcastLayout) -> u32 {
-    broadcast::stable_broadcast_id(&format!("BlueCaster\0{computer}\0{name}\0{code}\0{}", layout.as_str()))
+    auracast::broadcast_config(le.preset.as_deref(), &le.broadcast.clone().unwrap_or_default())
 }
 
 /// Set-ups of a broadcast after its adapter stopped working: a reset or
@@ -2431,17 +2379,7 @@ fn broadcast_once(
                         le.broadcast.as_ref().map(|b| b.latency).unwrap_or_default()
                     );
                     audio.stop_now();
-                    let own = match next.half(1).filter(|_| split) {
-                        Some(front) => {
-                            // The rear's process takes its half
-                            if let Some(rear) = next.half(0) {
-                                crate::surround_rear::want_rear(&rear);
-                            }
-                            front
-                        }
-                        // One adapter sends both: one audio stream
-                        None => crate::surround_rear::one_stream(&next),
-                    };
+                    let own = crate::surround_rear::own_part_of_change(&next, split);
                     match host.le_reconfigure_broadcast(own, &le_silence_set) {
                         Ok(s) => {
                             started = s;
@@ -3118,30 +3056,6 @@ mod tests {
         let lowest = broadcast_config(&le(le_audio::broadcast::BroadcastLatency::Lowest)).unwrap();
         assert_eq!(values(&lowest.preset), (10_000, 10, 1));
         assert_eq!(lowest.preset.octets, 100);
-    }
-
-    #[test]
-    fn a_broadcast_keeps_its_id_until_its_name_code_or_layout_change() {
-        use le_audio::broadcast::BroadcastLayout::{Split, Stereo};
-        let id = broadcast_id_of("PC", "Speakers", "", Stereo);
-        assert_eq!(id, broadcast_id_of("PC", "Speakers", "", Stereo));
-        for other in [
-            broadcast_id_of("PC2", "Speakers", "", Stereo),
-            broadcast_id_of("PC", "Speaker", "", Stereo),
-            broadcast_id_of("PC", "Speakers", "12345678", Stereo),
-            broadcast_id_of("PC", "Speakers", "", Split),
-        ] {
-            assert_ne!(id, other);
-        }
-        // Another quality or latency: the same broadcast
-        let le = |preset: &str, latency| LeRequest {
-            preset: Some(preset.into()),
-            broadcast: Some(crate::le_request::LeBroadcast { name: "Speakers".into(), latency, ..Default::default() }),
-            ..LeRequest::default()
-        };
-        let a = broadcast_config(&le("48_2_2", le_audio::broadcast::BroadcastLatency::Normal)).unwrap();
-        let b = broadcast_config(&le("24_2_2", le_audio::broadcast::BroadcastLatency::Lowest)).unwrap();
-        assert_eq!(a.broadcast_id, b.broadcast_id);
     }
 
     #[test]

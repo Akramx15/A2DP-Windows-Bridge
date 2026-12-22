@@ -26,6 +26,8 @@ media-queue.workspace = true
 a2dp-sink.workspace = true
 # LE Audio (experimental): plans, SDU sets, --le-sim-volume, the MCP backend
 le-audio.workspace = true
+# Broadcasts: their configuration, volume, two-adapter split and assistant
+auracast.workspace = true
 hci-transport.workspace = true
 codec = { workspace = true, features = ["default"] }
 pipeline.workspace = true

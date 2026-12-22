@@ -14,6 +14,10 @@
 
 # LE Audio, Auracast and multi-speaker playback
 /crates/profiles/le-audio/
+/crates/profiles/auracast/src/assistant.rs
+/crates/profiles/auracast/src/volume.rs
+/crates/processing/multi-output/src/
+/crates/processing/multi-output/tests/
 /crates/codecs/le-game-codec/
 /crates/stack/bt-host/src/le/broadcast.rs
 /crates/app/core/src/auracast_assist.rs
