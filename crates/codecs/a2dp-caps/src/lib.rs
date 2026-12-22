@@ -35,7 +35,7 @@ pub mod options;
 pub mod sbc;
 pub mod ui;
 
-pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Retry, Setup, StreamAsk};
+pub use negotiate::{Accept, Listed, Negotiate, Offer, Refusal, Retry, Setup, SinkFormat, StreamAsk};
 pub use options::{CodecOptions, OptionDef, OptionKind, OptionValue};
 pub use ui::{UiBars, UiCard, UiQuality};
 

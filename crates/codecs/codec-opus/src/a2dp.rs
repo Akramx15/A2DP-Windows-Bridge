@@ -6,7 +6,7 @@ use a2dp_caps::caps::{
     CODEC_TYPE_VENDOR, ConfigError, ConfigRequest, LocalEndpoint, OPUS_CODEC_ID, OPUS_VENDOR_ID, OPUS05_CODEC_ID,
     OPUS05_VENDOR_ID, vendor_header,
 };
-use codec_api::{Accept, CodecKind, Listed, Offer, Setup};
+use codec_api::{Accept, CodecKind, Listed, Offer, Setup, SinkFormat};
 
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
@@ -92,6 +92,30 @@ pub(crate) fn sink_endpoint(kind: CodecKind) -> LocalEndpoint {
         _ => element(kind, &[OPUS_CAPS]),
     };
     LocalEndpoint { kind, codec_type: CODEC_TYPE_VENDOR, caps, config: Vec::new() }
+}
+
+/// The stream a source configured on the Opus sink endpoint
+pub(crate) fn opus_sink_format(info: &[u8]) -> SinkFormat {
+    let b = info.get(6).copied().unwrap_or(0);
+    let rate = if b & OPUS_FREQ_48000 != 0 { 48000 } else { 0 };
+    let channels = match b & (OPUS_CH_MONO | OPUS_CH_STEREO | OPUS_CH_DUAL_MONO) {
+        OPUS_CH_MONO => 1,
+        OPUS_CH_STEREO | OPUS_CH_DUAL_MONO => 2,
+        _ => 0,
+    };
+    let ms = if b & OPUS_FRAME_20MS != 0 { 20 } else { 10 };
+    let mut format = SinkFormat::of_channels(rate, channels);
+    format.detail += &format!(", {ms} ms");
+    format
+}
+
+/// The stream a source configured on the Opus 05 sink endpoint: the main
+/// direction's channels (one stream: mono, or stereo as one coupled stream)
+pub(crate) fn opus05_sink_format(info: &[u8]) -> Result<SinkFormat, String> {
+    match info.get(OPUS05_MAIN).copied().unwrap_or(0) {
+        channels @ 3.. => Err(format!("{channels} channels")),
+        channels => Ok(SinkFormat::of_channels(48000, channels)),
+    }
 }
 
 /// Opus: 48 kHz, a frame duration, and mono or stereo (dual mono, two

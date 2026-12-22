@@ -539,7 +539,7 @@ impl Decode {
             tracing::warn!("A2DP sink: a configuration of an endpoint not known (tag {})", config.tag);
             return;
         };
-        let format = match a2dp_sink::stream_format(kind, config.rate, config.channels, &config.info) {
+        let format = match a2dp_sink::stream_format(kind, &config.info) {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!("A2DP sink: {e}");

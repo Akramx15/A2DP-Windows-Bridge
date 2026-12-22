@@ -5,7 +5,7 @@ use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use a2dp_caps::ui::{UiCard, UiQuality};
 use codec_api::{
     Accept, Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Listed, Negotiate, Offer,
-    OptionDef, OptionKind, PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, StreamAsk,
+    OptionDef, OptionKind, PeerInputs, PeerParams, Quality, RateSteps, Refusal, Retry, Setup, SinkFormat, StreamAsk,
 };
 
 use crate::a2dp;
@@ -102,6 +102,13 @@ impl Negotiate for SbcFamily {
             CodecKind::Sbc => Some(a2dp::sbc_sink_endpoint()),
             _ => None,
         }
+    }
+
+    fn sink_format(&self, info: &[u8]) -> Result<SinkFormat, String> {
+        Ok(match self.0 {
+            CodecKind::FastStream => a2dp::faststream_sink_format(info),
+            _ => a2dp::sbc_sink_format(info),
+        })
     }
 
     fn accept(&self, offer: &Offer) -> Accept {

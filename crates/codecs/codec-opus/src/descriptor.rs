@@ -5,7 +5,7 @@ use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::OPUS_KBPS;
 use a2dp_caps::ui::{UiCard, UiQuality};
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup, SinkFormat};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams, RateSteps};
 
@@ -64,6 +64,13 @@ impl Negotiate for OpusFamily {
 
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         Some(a2dp::sink_endpoint(self.0))
+    }
+
+    fn sink_format(&self, info: &[u8]) -> Result<SinkFormat, String> {
+        match self.0 {
+            CodecKind::Opus05 => a2dp::opus05_sink_format(info),
+            _ => Ok(a2dp::opus_sink_format(info)),
+        }
     }
 
     fn accept(&self, offer: &Offer) -> Accept {

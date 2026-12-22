@@ -6,7 +6,7 @@ use a2dp_caps::caps::{
     APTX_CODEC_ID, APTX_VENDOR_ID, APTXHD_CODEC_ID, APTXHD_VENDOR_ID, APTXLL_CODEC_ID, APTXLL_VENDOR_ID,
     CODEC_TYPE_VENDOR, ConfigError, ConfigRequest, LocalEndpoint, read_vendor, vendor_header,
 };
-use codec_api::{Accept, CodecKind, Listed, Offer, Setup};
+use codec_api::{Accept, CodecKind, Listed, Offer, Setup, SinkFormat};
 
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
@@ -59,6 +59,21 @@ pub(crate) fn local_endpoint(kind: CodecKind) -> LocalEndpoint {
 /// The A2DP sink tool's endpoint: the same capabilities
 pub(crate) fn sink_endpoint(kind: CodecKind) -> LocalEndpoint {
     LocalEndpoint { kind, codec_type: CODEC_TYPE_VENDOR, caps: element(kind, APTX_CAPS_ALL), config: Vec::new() }
+}
+
+/// The stream a source configured on the sink endpoint: aptX is stereo (mono
+/// is not defined for A2DP sources)
+pub(crate) fn sink_format(info: &[u8]) -> SinkFormat {
+    let b = info.get(6).copied().unwrap_or(0);
+    let rate = match b & APTX_FREQ_MASK {
+        APTX_FREQ_48000 => 48000,
+        APTX_FREQ_44100 => 44100,
+        0x40 => 32000,
+        0x80 => 16000,
+        _ => 0,
+    };
+    let channels = if b & 0x0F == APTX_CH_STEREO { 2 } else { 0 };
+    SinkFormat::of_channels(rate, channels)
 }
 
 /// Only stereo is sent: mono-only sinks are skipped

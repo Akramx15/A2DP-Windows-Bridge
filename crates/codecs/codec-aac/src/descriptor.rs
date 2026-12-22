@@ -5,7 +5,7 @@ use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 #[cfg(feature = "encoder")]
 use a2dp_caps::dev::AAC_KBPS;
 use a2dp_caps::ui::{UiCard, UiQuality};
-use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, StreamAsk};
+use codec_api::{Accept, Asks, CodecKind, Listed, Negotiate, Offer, Quality, Setup, SinkFormat, StreamAsk};
 
 use crate::a2dp;
 #[cfg(feature = "encoder")]
@@ -47,6 +47,10 @@ impl Negotiate for AacCodec {
 
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         Some(a2dp::sink_endpoint())
+    }
+
+    fn sink_format(&self, info: &[u8]) -> Result<SinkFormat, String> {
+        Ok(a2dp::sink_format(info))
     }
 
     fn accept(&self, offer: &Offer) -> Accept {

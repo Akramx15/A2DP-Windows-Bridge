@@ -18,7 +18,9 @@
 //! tool takes a device's that is not the headphones'.
 //!
 //! The media packets go as they arrived (RTP header and all) to the core's
-//! decoder ([`SinkSetup::media`]); nothing here decodes.
+//! decoder ([`SinkSetup::media`]), and the configuration a source sets as
+//! its codec information ([`SinkConfig`]). Nothing here decodes or knows a
+//! codec: that must not be added (BTstack's events: btstack_codec).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,7 +32,8 @@ use bt_api::EndpointDef;
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
 
-use crate::events::{addr_at, le16, le24, subevent, u8_at};
+use crate::btstack_codec::{SinkConfigured, sink_configured};
+use crate::events::{addr_at, le16, subevent, u8_at};
 use crate::stats::RemoteFeatures;
 
 /// The BTstack timer that ends the discoverable time
@@ -74,11 +77,8 @@ pub struct SinkPacket {
 pub struct SinkConfig {
     /// The endpoint configured ([`EndpointDef::tag`])
     pub tag: u16,
-    /// SBC and AAC: from the configuration; vendor codecs: 0 (read from
-    /// `info`)
-    pub rate: u32,
-    pub channels: u8,
-    /// Vendor codecs: the codec information (vendor and codec ID first)
+    /// The codec information the source set (vendor codecs: vendor and
+    /// codec ID first)
     pub info: Vec<u8>,
 }
 
@@ -352,49 +352,23 @@ impl Sink {
                 self.notify();
             }
             Some(
-                e @ (AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION
+                AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION
                 | AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION
-                | AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION),
+                | AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION,
             ) => {
-                let seid = u8_at(p, 5).unwrap_or(0);
+                let Some(SinkConfigured { seid, info, format }) = sink_configured(p) else { return true };
                 let Some(&(tag, label)) = self.seids.get(&seid) else { return false };
-                let config = match e {
-                    // 12111121111111: ... media type, frequency (Hz), channel
-                    // mode, channels, ...
-                    AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION => SinkConfig {
-                        tag,
-                        rate: u32::from(le16(p, 9).unwrap_or(0)),
-                        channels: u8_at(p, 12).unwrap_or(2),
-                        info: Vec::new(),
-                    },
-                    // 121111131311: ... media type, object type, frequency
-                    // (Hz, 24 bits), channels, ...
-                    AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION => SinkConfig {
-                        tag,
-                        rate: le24(p, 10).unwrap_or(0),
-                        channels: u8_at(p, 13).unwrap_or(2),
-                        info: Vec::new(),
-                    },
-                    // 1211112LV: ... codec type, length, information
-                    _ => {
-                        let len = le16(p, 11).unwrap_or(0) as usize;
-                        let info = p.get(13..13 + len).map(<[u8]>::to_vec).unwrap_or_default();
-                        SinkConfig { tag, rate: 0, channels: 0, info }
-                    }
-                };
-                tracing::info!(
-                    "A2DP sink: configured {label}{} (local SEID {seid}, {:02X?})",
-                    if config.rate > 0 {
-                        format!(", {} Hz, {} ch", config.rate, config.channels)
-                    } else {
-                        String::new()
-                    },
-                    config.info
-                );
+                match format {
+                    // SBC and AAC, which BTstack hands as fields
+                    Some((rate, channels)) => tracing::info!(
+                        "A2DP sink: configured {label}, {rate} Hz, {channels} ch (local SEID {seid}, [])"
+                    ),
+                    None => tracing::info!("A2DP sink: configured {label} (local SEID {seid}, {info:02X?})"),
+                }
                 self.seid = seid;
                 self.avdtp_cid = cid;
                 self.update(|s| {
-                    s.config = Some(config);
+                    s.config = Some(SinkConfig { tag, info });
                     s.streaming = false;
                     s.generation = s.generation.wrapping_add(1);
                 });

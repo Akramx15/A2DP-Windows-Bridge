@@ -9,7 +9,7 @@
 use a2dp_caps::caps::{
     CODEC_TYPE_VENDOR, ConfigError, ConfigRequest, LocalEndpoint, SSC_CODEC_ID, SSC_VENDOR_ID, vendor_header,
 };
-use codec_api::{Accept, CodecKind, Listed, Offer, Setup};
+use codec_api::{Accept, CodecKind, Listed, Offer, Setup, SinkFormat};
 
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
@@ -49,6 +49,19 @@ pub(crate) fn local_endpoint() -> LocalEndpoint {
 
 pub(crate) fn sink_endpoint() -> LocalEndpoint {
     LocalEndpoint { config: Vec::new(), ..local_endpoint() }
+}
+
+/// The stream a source configured on the sink endpoint: one mode, the
+/// unlimited flag aside
+pub(crate) fn sink_format(info: &[u8]) -> SinkFormat {
+    let (rate, bits) = match info.get(6).copied().unwrap_or(0) & !SSC_UNLIMITED {
+        SSC_SR_44100 => (44100, 16),
+        SSC_SR_48000 => (48000, 16),
+        SSC_HIFI => (48000, 24),
+        SSC_UHQ => (96000, 24),
+        _ => (0, 0),
+    };
+    SinkFormat { rate, channels: 2, detail: format!(", {bits}-bit") }
 }
 
 /// The modes and flags of an offer (byte 6, `SSC_*`)

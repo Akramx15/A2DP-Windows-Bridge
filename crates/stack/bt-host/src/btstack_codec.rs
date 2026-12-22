@@ -13,8 +13,10 @@
 //! - Configuration: BTstack configures SBC and AAC from fields and stores
 //!   their bytes itself. The bytes from above are read back into those
 //!   fields ([`SbcArgs`], [`AacArgs`]), so BTstack sends the same bytes.
-//! - The configuration a device set itself: BTstack's event gives the
+//! - The configuration a device set itself: BTstack's events give the
 //!   bytes only for codecs other than SBC and AAC ([`configured_info`]).
+//!   For the sink tool's endpoints SBC's and AAC's are rebuilt here from
+//!   the event's fields ([`sink_configured`]).
 //!
 //! This is the only place in the stack that knows a codec's layout, and
 //! only because BTstack takes it apart. An own stack hands the bytes up as
@@ -135,6 +137,9 @@ pub(crate) fn raw_sep(p: &[u8]) -> Option<RawSep> {
     }
 }
 
+/// AAC's sampling frequencies, from bit 0 of its codec information's 12
+const AAC_RATES: [u32; 12] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
+
 /// BTstack's arguments of an SBC SET_CONFIGURATION
 /// (a2dp_source_set_config_sbc)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,10 +204,12 @@ impl AacArgs {
         // MPEG-2 AAC-LC (bit 7) is BTstack's 1, then one up per bit
         let object = b0 & 0xFE;
         let object_type = if object.count_ones() == 1 { 8 - object.trailing_zeros() as i32 } else { 0 };
-        const RATES: [u32; 12] = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000];
         let freq = (u16::from(b1) << 4) | u16::from(b2 >> 4);
-        let sampling_frequency =
-            if freq.count_ones() == 1 { RATES.get(freq.trailing_zeros() as usize).copied().unwrap_or(0) } else { 0 };
+        let sampling_frequency = if freq.count_ones() == 1 {
+            AAC_RATES.get(freq.trailing_zeros() as usize).copied().unwrap_or(0)
+        } else {
+            0
+        };
         Some(AacArgs {
             object_type,
             sampling_frequency,
@@ -265,6 +272,98 @@ pub(crate) fn configured_info(p: &[u8]) -> Option<Vec<u8>> {
     (subevent(p) == Some(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION))
         .then(|| le16(p, 11).and_then(|n| p.get(13..13 + n as usize)).map(<[u8]>::to_vec))
         .flatten()
+}
+
+/// The configuration a source set on one of the sink tool's endpoints
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SinkConfigured {
+    /// The local endpoint
+    pub seid: u8,
+    /// The codec information the source set
+    pub info: Vec<u8>,
+    /// SBC and AAC: the sample rate and channels of BTstack's event (for
+    /// the log)
+    pub format: Option<(u32, u8)>,
+}
+
+/// The configuration in an AVDTP configuration event of BTstack's sink
+/// role; None for any other event
+pub(crate) fn sink_configured(p: &[u8]) -> Option<SinkConfigured> {
+    let at = |i: usize| u8_at(p, i).unwrap_or(0);
+    let seid = at(5);
+    match subevent(p)? {
+        // 12111121111111: ... media type, frequency (Hz), channel mode,
+        // channels, block length, subbands, allocation, bitpool range
+        AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION => {
+            let rate = le16(p, 9).unwrap_or(0);
+            let info = SbcFields {
+                sampling_frequency: match rate {
+                    16000 => 0x08,
+                    32000 => 0x04,
+                    44100 => 0x02,
+                    48000 => 0x01,
+                    _ => 0,
+                },
+                channel_mode: match i32::from(at(11)) {
+                    AVDTP_CHANNEL_MODE_MONO => 0x08,
+                    AVDTP_CHANNEL_MODE_DUAL_CHANNEL => 0x04,
+                    AVDTP_CHANNEL_MODE_STEREO => 0x02,
+                    AVDTP_CHANNEL_MODE_JOINT_STEREO => 0x01,
+                    _ => 0,
+                },
+                block_length: match at(13) {
+                    4 => 0x08,
+                    8 => 0x04,
+                    12 => 0x02,
+                    16 => 0x01,
+                    _ => 0,
+                },
+                subbands: match at(14) {
+                    4 => 0x02,
+                    8 => 0x01,
+                    _ => 0,
+                },
+                // Its bits as they are
+                allocation_method: at(15),
+                min_bitpool: at(16),
+                max_bitpool: at(17),
+            }
+            .info();
+            Some(SinkConfigured { seid, info, format: Some((u32::from(rate), at(12))) })
+        }
+        // 121111131311: ... media type, object type, frequency (Hz, 24
+        // bits), channels, bit rate, VBR, DRC
+        AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION => {
+            let rate = le24(p, 10).unwrap_or(0);
+            let info = AacFields {
+                // MPEG-2 AAC-LC is BTstack's 1 and the highest of 7 bits
+                object_types: match at(9) {
+                    t @ 1..=7 => 1 << (7 - t),
+                    _ => 0,
+                },
+                sampling_frequency: AAC_RATES.iter().position(|&r| r == rate).map_or(0, |i| 1 << i),
+                channels: match at(13) {
+                    1 => 0x08,
+                    2 => 0x04,
+                    6 => 0x02,
+                    8 => 0x01,
+                    _ => 0,
+                },
+                bit_rate: le24(p, 14).unwrap_or(0),
+                vbr: at(17) != 0,
+                drc: at(18) != 0,
+            }
+            .info();
+            Some(SinkConfigured { seid, info, format: Some((rate, at(13))) })
+        }
+        // 1211112LV: ... codec type, length, information
+        AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION => {
+            let len = le16(p, 11).unwrap_or(0) as usize;
+            let info = p.get(13..13 + len).map(<[u8]>::to_vec).unwrap_or_default();
+            Some(SinkConfigured { seid, info, format: None })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -376,6 +475,91 @@ mod tests {
             let b = x.to_le_bytes();
             check([b[0], b[1], b[2], b[3], b[4], b[5]]);
         }
+    }
+
+    /// BTstack's SBC configuration event of `info`
+    /// (avdtp_signaling_setup_media_codec_sbc_config_event)
+    fn sbc_configured_event(seid: u8, info: [u8; 4]) -> Vec<u8> {
+        let one = |bits: u8, values: [u16; 4]| values[bits.trailing_zeros() as usize];
+        let mut e = vec![HCI_EVENT_AVDTP_META, 16, AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION, 0x41, 0x00];
+        e.extend_from_slice(&[seid, 1, 0, CODEC_TYPE_SBC]);
+        e.extend_from_slice(&one(info[0] >> 4, [48000, 44100, 32000, 16000]).to_le_bytes());
+        let mode = one(info[0] & 0x0F, [4, 3, 2, 1]) as u8;
+        e.extend_from_slice(&[mode, if mode == 1 { 1 } else { 2 }]);
+        e.push(one(info[1] >> 4, [16, 12, 8, 4]) as u8);
+        e.push(if (info[1] >> 2) & 0x03 == 1 { 8 } else { 4 });
+        e.extend_from_slice(&[info[1] & 0x03, info[2], info[3]]);
+        e
+    }
+
+    /// BTstack's AAC configuration event of `info`
+    /// (avdtp_signaling_setup_media_codec_mpec_aac_config_event)
+    fn aac_configured_event(seid: u8, info: [u8; 6]) -> Vec<u8> {
+        let freq = (u16::from(info[1]) << 4) | u16::from(info[2] >> 4);
+        let mut e =
+            vec![HCI_EVENT_AVDTP_META, 17, AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_MPEG_AAC_CONFIGURATION, 0x41, 0x00];
+        e.extend_from_slice(&[seid, 1, 0, CODEC_TYPE_AAC, 7 - (info[0] >> 1).trailing_zeros() as u8]);
+        e.extend_from_slice(&AAC_RATES[freq.trailing_zeros() as usize].to_le_bytes()[..3]);
+        e.push([8, 6, 2, 1][(info[2] & 0x0F).trailing_zeros() as usize]);
+        e.extend_from_slice(&[info[5], info[4], info[3] & 0x7F, info[3] >> 7, info[0] & 0x01]);
+        e
+    }
+
+    /// Every configuration BTstack takes (one bit of each field) comes back
+    /// as the source sent it
+    #[test]
+    fn a_sources_configuration_comes_back_as_it_was_sent() {
+        for freq in 0..4 {
+            for mode in 0..4 {
+                for blocks in 0..4 {
+                    for subbands in 0..2 {
+                        for allocation in 0..2 {
+                            for (min, max) in [(2, 53), (2, 250), (29, 29)] {
+                                let b0 = (0x10 << freq) | (1 << mode);
+                                let b1 = (0x10 << blocks) | (0x04 << subbands) | (1 << allocation);
+                                let info = [b0, b1, min, max];
+                                let c = sink_configured(&sbc_configured_event(3, info)).unwrap();
+                                assert_eq!((c.seid, c.info.as_slice()), (3, &info[..]));
+                                let caps = SbcCapabilities::from_info(&info).unwrap();
+                                let channels = if mode == 3 { 1 } else { 2 };
+                                assert_eq!(c.format, Some((caps.sample_rates()[0], channels)));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for object in 1..8 {
+            for freq in 0..12 {
+                for channels in 0..4 {
+                    for rate in [0u32, 1, 128_000, 320_000, 0x7F_FFFF] {
+                        for (vbr, drc) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                            let f = 1u16 << freq;
+                            let info = [
+                                (1 << object) | drc,
+                                (f >> 4) as u8,
+                                ((f as u8 & 0x0F) << 4) | (1 << channels),
+                                (vbr << 7) | (rate >> 16) as u8,
+                                (rate >> 8) as u8,
+                                rate as u8,
+                            ];
+                            let c = sink_configured(&aac_configured_event(2, info)).unwrap();
+                            assert_eq!((c.seid, c.info.as_slice()), (2, &info[..]));
+                            let caps = AacCapabilities::from_info(&info).unwrap();
+                            let count = [8, 6, 2, 1][channels];
+                            assert_eq!(c.format, Some((caps.sample_rates()[0], count)));
+                        }
+                    }
+                }
+            }
+        }
+        let aptx = [0x4F, 0, 0, 0, 1, 0, 0x12];
+        let mut e =
+            vec![HCI_EVENT_AVDTP_META, 18, AVDTP_SUBEVENT_SIGNALING_MEDIA_CODEC_OTHER_CONFIGURATION, 0x41, 0x00];
+        e.extend_from_slice(&[4, 1, 0, 0, 0xFF, 0, 7, 0]);
+        e.extend_from_slice(&aptx);
+        assert_eq!(sink_configured(&e), Some(SinkConfigured { seid: 4, info: aptx.to_vec(), format: None }));
+        assert_eq!(sink_configured(&[HCI_EVENT_AVDTP_META, 3, AVDTP_SUBEVENT_SIGNALING_ACCEPT, 0x41, 0]), None);
     }
 
     #[test]

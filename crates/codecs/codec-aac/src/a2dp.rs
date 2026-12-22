@@ -10,7 +10,7 @@ use a2dp_caps::caps::{
     AAC_CH_1, AAC_CH_2, AAC_FREQ_44100, AAC_FREQ_48000, AAC_OBJ_MPEG2_LC, AAC_OBJ_MPEG4_LC, AacCapabilities,
     AacObjectType, CODEC_TYPE_AAC, ConfigError, ConfigRequest, LocalEndpoint,
 };
-use codec_api::{CodecKind, Listed, Offer, Setup};
+use codec_api::{CodecKind, Listed, Offer, Setup, SinkFormat};
 
 /// The log target of the negotiation's lines, as before they moved here
 const LOG_TARGET: &str = "a2dp_caps::caps";
@@ -38,6 +38,20 @@ pub(crate) fn sink_endpoint() -> LocalEndpoint {
         caps: vec![0xC0, 0xFF, 0x8C, 0x84, 0xE2, 0x00],
         config: Vec::new(),
     }
+}
+
+/// The stream a source configured on the sink endpoint
+pub(crate) fn sink_format(info: &[u8]) -> SinkFormat {
+    let c = AacCapabilities::from_info(info).unwrap_or_default();
+    let rate = if let [rate] = c.sample_rates()[..] { rate } else { 0 };
+    let channels = match c.channels {
+        AAC_CH_1 => 1,
+        AAC_CH_2 => 2,
+        0x02 => 6,
+        0x01 => 8,
+        _ => 0,
+    };
+    SinkFormat::of_channels(rate, channels)
 }
 
 /// The capabilities of an offer, when it reported them

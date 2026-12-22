@@ -3,7 +3,7 @@
 
 use a2dp_caps::caps::{ConfigError, ConfigRequest, LocalEndpoint};
 use a2dp_caps::ui::{HI_RES_DEPTHS, UiCard, UiQuality};
-use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup};
+use codec_api::{Accept, CodecKind, Listed, Negotiate, Offer, Quality, Setup, SinkFormat};
 #[cfg(feature = "encoder")]
 use codec_api::{Codec, Encoder, EncoderConfig, EncoderError, PeerInputs, PeerParams};
 
@@ -53,6 +53,10 @@ impl Negotiate for SscCodec {
 
     fn sink_endpoint(&self) -> Option<LocalEndpoint> {
         Some(a2dp::sink_endpoint())
+    }
+
+    fn sink_format(&self, info: &[u8]) -> Result<SinkFormat, String> {
+        Ok(a2dp::sink_format(info))
     }
 
     fn accept(&self, offer: &Offer) -> Accept {
