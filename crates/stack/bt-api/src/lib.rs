@@ -5,6 +5,7 @@
 //! - [`a2dp`]: A2DP stream endpoints as raw codec information: the
 //!   local endpoints to register, the device's, the SET_CONFIGURATION, and
 //!   [`CapsObserver`], told of the capability discovery
+//! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
 //! - [`hid`]: keyboards and mice, role [`Hid`]
 //! - [`host`]: the role traits ([`Rfcomm`], [`L2cap`], [`GattClient`],
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
@@ -30,6 +31,7 @@
 #![forbid(unsafe_code)]
 
 pub mod a2dp;
+pub mod discovery;
 pub mod hid;
 pub mod host;
 pub mod l2cap;
@@ -42,6 +44,7 @@ pub mod voice;
 
 pub use a2dp::{A2dpSetup, CapsObserver, EndpointDef, NoObserver, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use bt_hci::{addr_str, parse_addr};
+pub use discovery::{DiscoveredDevice, Discovery, NearbyLe};
 pub use hid::{Hid, HidEvent, Passkey};
 pub use host::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, VendorHost};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};

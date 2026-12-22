@@ -52,6 +52,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
+pub use bt_api::discovery::DiscoveredDevice;
 pub use bt_api::pairing::PairingBackup;
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
@@ -452,22 +453,6 @@ pub enum ConnectFailure {
     Cancelled,
     /// Anything else, e.g. no A2DP service
     Other,
-}
-
-/// A device found by [`BtHost::scan`]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredDevice {
-    pub addr: [u8; 6],
-    pub name: String,
-    pub class_of_device: u32,
-    pub rssi: i8,
-}
-
-impl DiscoveredDevice {
-    /// Major device class "Audio/Video"
-    pub fn is_audio(&self) -> bool {
-        (self.class_of_device >> 8) & 0x1F == 0x04
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

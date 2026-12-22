@@ -5,7 +5,10 @@ use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use bt_api::hid::{Hid, HidCounters, InputSink};
-use bt_api::{GattClient, HostInfo, L2cap, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice};
+use bt_api::{
+    DiscoveredDevice, Discovery, GattClient, HostInfo, L2cap, NearbyLe, Pairing, Rfcomm, Sdp, SinkSetup, SinkShared,
+    SinkTool, Voice,
+};
 
 use crate::{
     BtHost, CtkdOutcome, HostError, ImportedLeBond, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink,
@@ -248,5 +251,31 @@ impl Pairing for BtHost {
 
     fn add_le_bond(&self, classic: [u8; 6], bond: ImportedLeBond) -> Option<LeBondAdded> {
         BtHost::add_le_bond(self, classic, bond)
+    }
+}
+
+impl Discovery for BtHost {
+    fn scan(&self, seconds: u32) -> Vec<DiscoveredDevice> {
+        BtHost::scan(self, seconds)
+    }
+
+    fn scan_with(&self, seconds: u32, on_found: &mut dyn FnMut(&[DiscoveredDevice])) -> Vec<DiscoveredDevice> {
+        BtHost::scan_with(self, seconds, on_found)
+    }
+
+    fn stop_scan(&self) {
+        BtHost::stop_scan(self)
+    }
+
+    fn scan_stopped(&self) -> bool {
+        BtHost::scan_stopped(self)
+    }
+
+    fn le_survey(&self, seconds: u32) -> Option<Vec<NearbyLe>> {
+        BtHost::le_survey(self, seconds)
+    }
+
+    fn remote_name(&self, addr: [u8; 6]) -> Option<String> {
+        BtHost::remote_name(self, addr)
     }
 }

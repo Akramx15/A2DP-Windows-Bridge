@@ -4084,7 +4084,7 @@ impl Service {
     /// Adapter > Share with Windows: the LE advertisers nearby. Beside a
     /// stream on its stack (a short scan window), else on the stack it
     /// starts.
-    pub fn le_survey(&self, seconds: u32) -> Result<Vec<bt_host::le_survey::NearbyLe>, Msg> {
+    pub fn le_survey(&self, seconds: u32) -> Result<Vec<bt_api::NearbyLe>, Msg> {
         let host = match self.host() {
             Some(h) if self.is_running() => h,
             _ => self.inner.ensure_host()?,
