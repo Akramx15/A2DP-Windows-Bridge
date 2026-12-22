@@ -14,8 +14,8 @@
 //! encoder outputs whole payloads of one or two frames, and its RTP timestamp
 //! counts packets (1, 2, 3, ...) as a Galaxy phone's does, not samples.
 
-use bt_host::media::{MAX_MEDIA_PACKET_SIZE, MediaPacket, RTP_HEADER_SIZE};
 use codec::CodecKind;
+use media_queue::media::{MAX_MEDIA_PACKET_SIZE, MediaPacket, RTP_HEADER_SIZE};
 
 /// Each encoder output is a packet of its own. libldac sizes each output for
 /// one packet (frames per 2-DH5 / 3-DH5): send it as is, as Android does,

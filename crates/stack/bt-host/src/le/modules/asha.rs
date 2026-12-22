@@ -45,8 +45,7 @@ pub const UUID_VOLUME: [u8; 16] = uuid128(0x00e4ca9e_ab14_41e4_8823_f9e70c7e91df
 /// LE_PSM_OUT: the PSM of the audio channel (2)
 pub const UUID_LE_PSM_OUT: [u8; 16] = uuid128(0x2d410339_82b6_42aa_b34e_e2e01df8cc1a);
 
-/// One SDU: the sequence counter and 20 ms of G.722
-pub const SDU_BYTES: usize = 161;
+pub use media_queue::asha::SDU_BYTES;
 /// SDUs waiting for one hearing aid (80 ms); the oldest goes when full
 const MAX_QUEUED: usize = 4;
 /// The connection interval ASHA streams G.722 at 16 kHz with: 20 ms, in
@@ -122,6 +121,12 @@ impl AshaSink {
     /// The channel or its link is gone
     pub fn closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
+    }
+}
+
+impl media_queue::AshaOut for AshaSink {
+    fn push(&self, sdu: Vec<u8>) {
+        AshaSink::push(self, sdu);
     }
 }
 

@@ -8,8 +8,8 @@
 //! - LC3-SWB (32 kHz): 60-byte H2 frames (header, 58-byte LC3 frame of
 //!   7.5 ms) per 240 samples; liblc3, H2 sync in [`crate::h2`], LC3's PLC.
 
-use btstack_sys::voice::{CvsdPlc, MSBC_FRAME_LEN, MSBC_SAMPLES, MsbcDecoder, MsbcEncoder};
 use lc3_sys::{Lc3Decoder, Lc3Encoder};
+use sbc_voice_sys::voice::{CvsdPlc, MSBC_FRAME_LEN, MSBC_SAMPLES, MsbcDecoder, MsbcEncoder};
 
 use crate::h2::{self, H2Frame, H2Framer, H2Sync};
 use crate::render::PcmProducer;

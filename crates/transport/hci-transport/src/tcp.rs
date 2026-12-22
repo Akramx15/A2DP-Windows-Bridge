@@ -7,7 +7,7 @@ use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use btstack_sys::{HciBackend, Upstream};
+use bt_hci::{HciBackend, Upstream};
 
 use crate::reassembly::packet_length;
 

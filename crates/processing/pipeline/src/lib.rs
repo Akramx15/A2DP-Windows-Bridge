@@ -1,7 +1,7 @@
 //! The audio path from capture to the Bluetooth thread:
 //!
 //! capture thread --[`CaptureInput`] (SPSC byte ring)--> encode thread
-//! --[`bt_host::MediaSink`] (SPSC packet ring)--> BTstack thread
+//! --[`media_queue::MediaSink`] (SPSC packet ring)--> BTstack thread
 //!
 //! The encode thread converts the captured format to what the encoder takes,
 //! downmixes, encodes in whole encoder blocks (keeping the rest for the next
@@ -32,8 +32,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use bt_host::{LinkStats, LiveCodec, MediaSink};
 use codec::{CodecKind, Encoder, Pcm, PcmFormat};
+use media_queue::{LinkStats, LiveCodec, MediaSink};
 
 pub use convert::SampleType;
 pub use game::set_tuning as set_game_tuning;
@@ -91,7 +91,7 @@ pub struct PipelineConfig {
     /// unencoded, so what ABR lowers meanwhile applies to it too
     pub hold: bool,
     /// True while the audio is to be sent as silence (the headphones'
-    /// volume is 0, [`bt_host::BtHost::volume_is_zero`]); None: never
+    /// volume is 0, bt-host's `BtHost::volume_is_zero`); None: never
     pub mute: Option<Box<dyn Fn() -> bool + Send>>,
     /// The playback EQ, applied before encoding while it is on; None: none
     pub media_eq: Option<eq::EqHandle>,
@@ -1144,7 +1144,7 @@ mod tests {
     fn abr_waits_while_the_stream_is_not_started() {
         let calls = Arc::new(Calls::default());
         let mut enc = Mock(calls.clone());
-        let (sink, _consumer, streaming) = bt_host::media::detached_queue(Arc::new(LinkStats::default()));
+        let (sink, _consumer, streaming) = media_queue::media::detached_queue(Arc::new(LinkStats::default()));
         let mut last = Instant::now() - ABR_INTERVAL * 2;
         abr_round(&mut enc, &sink, true, 40, 0, 3, &mut last);
         abr_round(&mut enc, &sink, false, 40, 0, 3, &mut last);
@@ -1164,7 +1164,7 @@ mod tests {
     #[test]
     fn sbc_abr_publishes_the_bitpool_as_the_queue_backs_up() {
         let stats = Arc::new(LinkStats::default());
-        let (sink, mut consumer, streaming) = bt_host::media::detached_queue(stats.clone());
+        let (sink, mut consumer, streaming) = media_queue::media::detached_queue(stats.clone());
         let config = codec::EncoderConfig {
             sample_rate: 48000,
             channels: 2,
@@ -1241,7 +1241,7 @@ mod tests {
     fn no_live_codec_without_abr() {
         let stats = Arc::new(LinkStats::default());
         stats.set_live_codec(Some(LiveCodec { bitrate_kbps: 1, bitpool: 2, frame_bytes: 3 }));
-        let (sink, _consumer, _streaming) = bt_host::media::detached_queue(stats.clone());
+        let (sink, _consumer, _streaming) = media_queue::media::detached_queue(stats.clone());
         let config = PipelineConfig {
             encoder: Box::new(Mock(Arc::new(Calls::default()))),
             input: InputFormat { sample_rate: 48000, channels: 2, sample: SampleType::I16 },
@@ -1267,7 +1267,7 @@ mod tests {
     fn a_reset_resets_abr_and_nothing_queues_while_not_streaming() {
         let calls = Arc::new(Calls::default());
         let stats = Arc::new(LinkStats::default());
-        let (sink, mut consumer, streaming) = bt_host::media::detached_queue(stats.clone());
+        let (sink, mut consumer, streaming) = media_queue::media::detached_queue(stats.clone());
         let config = PipelineConfig {
             encoder: Box::new(Mock(calls.clone())),
             input: InputFormat { sample_rate: 48000, channels: 2, sample: SampleType::I16 },
@@ -1333,8 +1333,8 @@ mod tests {
 
     fn sbc_hold_config(
         stats: &Arc<LinkStats>,
-    ) -> (Pipeline, CaptureInput, rtrb::Consumer<bt_host::media::MediaPacket>) {
-        let (sink, consumer, streaming) = bt_host::media::detached_queue(stats.clone());
+    ) -> (Pipeline, CaptureInput, rtrb::Consumer<media_queue::media::MediaPacket>) {
+        let (sink, consumer, streaming) = media_queue::media::detached_queue(stats.clone());
         let config = codec::EncoderConfig {
             sample_rate: 48000,
             channels: 2,
@@ -1426,7 +1426,7 @@ mod tests {
     fn volume_0_sends_silence() {
         let calls = Arc::new(Calls::default());
         let stats = Arc::new(LinkStats::default());
-        let (sink, _consumer, _streaming) = bt_host::media::detached_queue(stats.clone());
+        let (sink, _consumer, _streaming) = media_queue::media::detached_queue(stats.clone());
         let zero = Arc::new(AtomicBool::new(true));
         let config = PipelineConfig {
             encoder: Box::new(Mock(calls.clone())),
@@ -1535,7 +1535,7 @@ mod tests {
         swap: Option<channels::ChannelsHandle>,
     ) -> Vec<i64> {
         let stats = Arc::new(LinkStats::default());
-        let (sink, _consumer, _streaming) = bt_host::media::detached_queue(stats.clone());
+        let (sink, _consumer, _streaming) = media_queue::media::detached_queue(stats.clone());
         let kept = Arc::new(std::sync::Mutex::new(Vec::new()));
         let config = PipelineConfig {
             encoder: Box::new(Recorder(fmt, kept.clone())),

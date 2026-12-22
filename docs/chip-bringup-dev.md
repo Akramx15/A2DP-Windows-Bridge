@@ -40,16 +40,17 @@ tools, not the vendor code:
 | Raw packets in the HCI capture | `log_packet` in `btstack-sys/src/callbacks.rs` | probe and loader traffic in `.pklg` |
 | Flight recorder and diagnostic bundle | `bt-host/src/capture.rs`, `core/src/bundle.rs` | carry the probe reports |
 | Bootloader mode (events on bulk IN, no HCI Reset on close) | `hci-transport/src/usb.rs` | `Action::Bootloader` |
-| Vendor detection | `bt-host/src/chips.rs` (`ChipVendor`) | picks the loader |
+| Vendor detection | `bt-chips/src/chips.rs` (`ChipVendor`) | picks the loader |
 
 ## 1. Common loader interface
 
 A new loader implements one trait; the runner does all I/O.
+The trait and the loaders are in `bt-chips`, which has no Bluetooth stack in it. The runner is in `bt-host`.
 
 | Piece | Where | What it does |
 |:--|:--|:--|
-| `Action`, `Outcome`, `LoadError`, `ChipLoader` trait (`vendor`, `start`, `on_event`, `on_control`, `on_timeout`, `missing_file_hint`) | `bt-host/src/bringup.rs` | the interface |
-| `HostApp::start_loader` / `run_loader` | `app.rs` | carry out the actions for any loader |
+| `Action`, `Outcome`, `LoadError`, `ChipLoader` trait (`vendor`, `start`, `on_event`, `on_control`, `on_timeout`, `missing_file_hint`) | `bt-chips/src/bringup.rs` | the interface |
+| `HostApp::start_loader` / `run_loader` | `bt-host/src/app.rs` | carry out the actions for any loader |
 | `intel::Loader` | | implements the trait |
 | `hci_command` / `parse_event` | `bringup.rs` | helpers |
 | simulated controller | `bringup/sim.rs` | runs a loader with the runner's rules (the timer, `UsbControl` before the next action), so loader tests need no driver of their own |
@@ -77,7 +78,7 @@ Support is decided per chip:
 
 ## 2. Chip probe
 
-`bt-host/src/probe.rs` is a `ChipLoader` that never writes to the chip.
+`bt-chips/src/probe.rs` is a `ChipLoader` that never writes to the chip.
 
 - It runs in place of HCI init (`BtHost::probe`) on any adapter with WinUSB,
   including vendors marked unsupported.
@@ -136,7 +137,7 @@ prefilled `chip_report.yml` issue (`chip_report_url` in `crates/app/ui-model/src
 
 ### Chip scripts
 
-`bt-host/src/script.rs`: plain text, one request per line.
+`bt-chips/src/script.rs`: plain text, one request per line.
 
 - Requests: `hci`, `bulk`, `usb in/out`, `wait`, `expect`, `bootloader`,
   `upload`, `upload-bulk`.

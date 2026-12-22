@@ -2,7 +2,7 @@
 //! le_audio_stream.cpp):
 //!
 //! capture thread --[`CaptureInput`] (the same SPSC byte ring as A2DP)-->
-//! LE encode thread --[`SduSink`] (bt-host's `LeSduSink`, the jitter
+//! LE encode thread --[`SduSink`] (media-queue's `LeSduSink`, the jitter
 //! buffer [`le_audio::sdu_queue::SduQueue`])--> BTstack thread (ISO)
 //!
 //! Any captured PCM is downmixed to stereo (ITU-R BS.775 for more than two
@@ -28,11 +28,11 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_host::{LeSduSink, LinkStats};
 use codec::lc3::{Lc3ChannelEncoder, Lc3Error, Lc3Params};
 use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
 use le_audio::plan::{ChannelSource, StreamPlan};
 use le_audio::sdu_queue::{SduQueue, SduSet};
+use media_queue::{LeSduSink, LinkStats};
 
 use crate::{BufferPreset, CaptureInput, Control, InputFormat, SampleType};
 

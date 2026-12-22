@@ -30,8 +30,8 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use btstack_sys::consts::{HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
-use btstack_sys::{HciBackend, Upstream, UpstreamTap};
+use bt_hci::consts::{HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
+use bt_hci::{HciBackend, Upstream, UpstreamTap};
 use hci_transport::usb::{UsbSelector, UsbTransport};
 use hci_transport::usb_link::winusb::WinUsbLink;
 

@@ -10,15 +10,20 @@ members = [
     "crates/codecs/opus-sys",
     "crates/codecs/ssc-sys",
     "crates/codecs/lc3-sys",
+    "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
+    "crates/transport/bt-hci",
+    "crates/transport/bt-chips",
     "crates/platform/win-sys",
     "crates/transport/hci-transport",
+    "crates/codecs/a2dp-caps",
     "crates/codecs/codec",
     "crates/codecs/le-game-codec",
     "crates/audio/audio-capture",
     "crates/profiles/le-audio",
     "crates/stack/bt-host",
     "crates/codecs/a2dp-sink",
+    "crates/processing/media-queue",
     "crates/processing/pipeline",
     "crates/app/core",
     "crates/platform/ipc",
@@ -58,13 +63,17 @@ publish = false
 
 [workspace.dependencies]
 btstack-sys = { path = "crates/stack/btstack-sys" }
+bt-hci = { path = "crates/transport/bt-hci" }
+bt-chips = { path = "crates/transport/bt-chips" }
 extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
+a2dp-caps = { path = "crates/codecs/a2dp-caps" }
 # Members opt in to codecs: core takes "default", the others only what they use
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
 bt-host = { path = "crates/stack/bt-host" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
+media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
@@ -73,6 +82,7 @@ audio-capture = { path = "crates/audio/audio-capture" }
 ipc = { path = "crates/platform/ipc" }
 le-audio = { path = "crates/profiles/le-audio" }
 lc3-sys = { path = "crates/codecs/lc3-sys" }
+sbc-voice-sys = { path = "crates/codecs/sbc-voice-sys" }
 aptx-adaptive = { path = "crates/codecs/aptx-adaptive" }
 voice-link = { path = "crates/profiles/voice-link" }
 dsp = { path = "crates/processing/dsp" }

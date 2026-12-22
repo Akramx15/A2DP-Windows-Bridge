@@ -7,8 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The Bluedroid SBC decoder (btstack-sys sbc_decoder)
-btstack-sys.workspace = true
+# The Bluedroid SBC decoder (sbc-voice-sys sbc_decoder)
+sbc-voice-sys.workspace = true
 codec = { workspace = true, features = ["aac", "aptx", "opus", "ssc"] }
 fdkaac-sys = { path = "../fdkaac-sys", features = ["decoder"] }
 openaptx-sys = { path = "../openaptx-sys" }

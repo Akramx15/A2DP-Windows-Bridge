@@ -7,8 +7,8 @@
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use btstack_sys::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
-use btstack_sys::{HciBackend, Upstream, UpstreamTap};
+use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
+use bt_hci::{HciBackend, Upstream, UpstreamTap};
 
 use super::driver::{DriverLink, ReadTiming, take_read_timing};
 use super::fake::{FakeLink, FakeSpec, FakeState};
@@ -435,7 +435,7 @@ fn sco_audio_comes_in_through_the_driver() {
     let mut sco = vec![0x01, 0x00, 48];
     sco.extend((0..48).map(|i| i as u8));
     state.push_in(0x83, &sco);
-    assert!(received.wait_for((btstack_sys::consts::HCI_SCO_DATA_PACKET, sco)));
+    assert!(received.wait_for((bt_hci::consts::HCI_SCO_DATA_PACKET, sco)));
     usb.set_sco_config(0x0060, 0);
     usb.close();
 }

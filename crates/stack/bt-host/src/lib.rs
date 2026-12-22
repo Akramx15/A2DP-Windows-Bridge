@@ -11,22 +11,18 @@
 
 pub mod afh;
 mod app;
-pub mod atheros;
-pub mod bringup;
-pub mod broadcom;
+// Controller bring-up (crate bt-chips, no stack in it) at its old paths
+pub use bt_chips::{
+    atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,
+};
+use bt_chips::{driver_files, mtk_debug_steps};
 pub mod capture;
-pub mod chips;
 pub mod debug_command;
-pub mod driver_facts;
-mod driver_files;
-pub mod driver_package;
 pub mod esco_watch;
 pub mod events;
-pub mod firmware_pick;
 pub mod hid;
 /// Windows driver package INFs (in win-sys: the elevated helper reads them too)
 pub use win_sys::inf;
-pub mod intel;
 pub mod l2cap;
 mod l2cap_closes;
 mod l2cap_configs;
@@ -36,15 +32,9 @@ pub mod le_import;
 pub mod le_survey;
 pub mod link_details;
 pub mod link_keys;
-pub mod media;
-pub mod mediatek;
-mod mtk_debug_steps;
+pub use media_queue::media;
 pub mod outputs;
-pub mod probe;
-pub mod qualcomm;
-pub mod realtek_btnic;
 pub mod rfcomm;
-pub mod script;
 pub mod sdp_services;
 mod shared;
 pub mod sink;
@@ -58,8 +48,9 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use btstack_sys::{AclState, HciBackend, Remote, Stack};
-use codec::caps::{Configuration, RemoteCaps};
+use a2dp_caps::caps::{Configuration, RemoteCaps};
+use bt_hci::HciBackend;
+use btstack_sys::{AclState, Remote, Stack};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 
 use app::{HostApp, Job, Setup};
@@ -249,6 +240,12 @@ pub(crate) type ToolLoader = Box<dyn FnOnce(&std::path::Path) -> Box<dyn bringup
 
 /// How long a chip script may take: its waits and every step timing out,
 /// and 5 minutes per upload (thousands of acknowledged commands)
+/// What wakes the BTstack thread after the encode thread queued a media
+/// packet ([`media::queue`])
+pub(crate) fn media_wake(remote: Remote) -> media::WakeFn {
+    Arc::new(move || remote.wake())
+}
+
 fn script_timeout(script: &script::Script) -> Duration {
     let ms: u64 = script
         .lines
@@ -832,6 +829,30 @@ pub fn realtek_usb_firmware() -> &'static [(u16, u16, &'static str)] {
     btstack_sys::realtek_usb_firmware()
 }
 
+/// bt_chips::firmware_pick, with BTstack's Realtek table filled in
+pub mod firmware_pick {
+    use std::path::Path;
+
+    pub use bt_chips::firmware_pick::*;
+
+    use crate::chips::ChipVendor;
+
+    /// [`bt_chips::firmware_pick::preflight`] with BTstack's Realtek table
+    pub fn preflight(vendor: ChipVendor, vid: u16, pid: u16, dir: &Path) -> Option<Preflight> {
+        bt_chips::firmware_pick::preflight(vendor, vid, pid, dir, crate::realtek_usb_firmware())
+    }
+}
+
+/// bt_chips::realtek_btnic, with BTstack's Realtek table filled in
+pub mod realtek_btnic {
+    pub use bt_chips::realtek_btnic::*;
+
+    /// [`bt_chips::realtek_btnic::adapter_chip`] with BTstack's Realtek table
+    pub fn adapter_chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
+        bt_chips::realtek_btnic::adapter_chip(vid, pid, crate::realtek_usb_firmware())
+    }
+}
+
 /// The BTstack thread raises its priority (MMCSS "Pro Audio" on Windows, as
 /// the encode thread and the USB ACL writer: every media packet passes
 /// through it) through a hook core installs, so this crate stays free of
@@ -1061,7 +1082,7 @@ impl BtHost {
                             closes.track_l2cap_configs(t, incoming, p);
                             logger.log_packet(t, incoming, p)
                         })));
-                        let (sink, consumer, media_streaming) = media::queue(stats.clone(), remote);
+                        let (sink, consumer, media_streaming) = media::queue(stats.clone(), media_wake(remote));
                         let _ = remote_tx.send((remote, sink));
                         // A Broadcom adapter the patch of Broadcom's Windows
                         // driver is for (crate::broadcom)

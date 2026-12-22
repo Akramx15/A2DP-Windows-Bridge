@@ -8,17 +8,21 @@ publish.workspace = true
 
 [dependencies]
 btstack-sys.workspace = true
+bt-hci.workspace = true
+# Controller bring-up: chip loaders, tables, probe, scripts, driver store
+bt-chips.workspace = true
 hci-transport.workspace = true
-codec.workspace = true
+# A2DP capabilities and the codec choice (no encoders)
+a2dp-caps.workspace = true
 le-audio.workspace = true
+# media.rs, stats.rs, the LE Audio SDU ends: what the encode threads hand over
+media-queue.workspace = true
 # dpapi.rs: the pairing keys encrypted at rest
 win-sys.workspace = true
 # hid.rs: keyboard and mouse reports to Windows input (experimental)
 hid-input.workspace = true
 tracing.workspace = true
 rtrb.workspace = true
-# driver_package.rs: the kept list of the driver store's USB INFs
-serde_json.workspace = true
 
 [lints]
 workspace = true

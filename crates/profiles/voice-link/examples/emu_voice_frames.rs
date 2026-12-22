@@ -8,8 +8,8 @@
 //! at 16 kHz and 4 x 240 at 32 kHz are 45 periods), so they repeat without a
 //! seam. They are taken after eight frames, once the encoders settled.
 
-use btstack_sys::voice::{MSBC_SAMPLES, MsbcEncoder};
 use lc3_sys::Lc3Encoder;
+use sbc_voice_sys::voice::{MSBC_SAMPLES, MsbcEncoder};
 
 const TONE_HZ: f64 = 1500.0;
 const AMPLITUDE: f64 = 8000.0;

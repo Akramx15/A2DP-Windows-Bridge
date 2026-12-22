@@ -5,7 +5,7 @@
 //! interrupt transfers) or, for ACL, more than one. The packet's own length
 //! field tells where it ends.
 
-use btstack_sys::consts::{HCI_ACL_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET};
+use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET};
 
 /// Header length and payload length of an HCI packet of `packet_type`, once
 /// enough of the header is there

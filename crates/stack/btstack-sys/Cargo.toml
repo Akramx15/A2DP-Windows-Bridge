@@ -8,14 +8,13 @@ publish.workspace = true
 links = "btstack"
 build = "build.rs"
 
-[features]
-# Bluedroid SBC encoder (C), for the bit-exactness test of the Rust SBC port
-sbc-reference = []
-# Upstream::for_test: backend tests without a running stack
-test-util = []
-
 [dependencies]
+bt-hci.workspace = true
 tracing.workspace = true
+
+[dev-dependencies]
+# tests/codec_defaults.rs: the codecs built there use BTstack's functions
+sbc-voice-sys.workspace = true
 
 [build-dependencies]
 cc.workspace = true

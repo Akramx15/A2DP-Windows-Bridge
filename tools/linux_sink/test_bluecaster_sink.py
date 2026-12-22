@@ -49,7 +49,7 @@ class Endpoints(unittest.TestCase):
         self.assertNotIn(s.SBC_XQ, s.offered_codecs(s.ALL_CODECS, 42))
 
     def test_vendor_capabilities(self):
-        # as crates/codecs/codec/src/caps.rs parses them
+        # as crates/codecs/a2dp-caps/src/caps.rs parses them
         t, caps = s.endpoint_capabilities(s.OPUS, 53)
         self.assertEqual((t, struct.unpack_from('<IH', caps)), (0xFF, (0x000000E0, 0x0001)))
         self.assertEqual(caps[6], 0x80 | 0x18 | 0x03)  # 48 kHz, 10 / 20 ms, mono / stereo

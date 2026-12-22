@@ -3,14 +3,23 @@
 version = 4
 
 [[package]]
+name = "a2dp-caps"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
 name = "a2dp-sink"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "btstack-sys",
  "codec",
  "fdkaac-sys",
  "openaptx-sys",
  "opus-sys",
+ "sbc-voice-sys",
  "ssc-sys",
  "tracing",
 ]
@@ -891,16 +900,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-chips"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-hci",
+ "serde_json",
+ "tracing",
+ "win-sys",
+]
+
+[[package]]
+name = "bt-hci"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
 name = "bt-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
+ "bt-chips",
+ "bt-hci",
  "btstack-sys",
- "codec",
  "hci-transport",
  "hid-input",
  "le-audio",
+ "media-queue",
  "rtrb",
- "serde_json",
  "tracing",
  "win-sys",
 ]
@@ -909,8 +934,10 @@ dependencies = [
 name = "btstack-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "bt-hci",
  "cc",
  "extern-version",
+ "sbc-voice-sys",
  "tracing",
 ]
 
@@ -1246,8 +1273,8 @@ dependencies = [
 name = "codec"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "a2dp-caps",
  "aptx-adaptive",
- "btstack-sys",
  "fdkaac-sys",
  "lc3-sys",
  "ldac-sys",
@@ -1255,6 +1282,7 @@ dependencies = [
  "openaptx-sys",
  "opus-sys",
  "proptest",
+ "sbc-voice-sys",
  "serde",
  "ssc-sys",
  "thiserror 2.0.21",
@@ -3911,7 +3939,7 @@ dependencies = [
 name = "hci-transport"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "btstack-sys",
+ "bt-hci",
  "driver-proto",
  "nusb",
  "tracing",
@@ -5108,6 +5136,15 @@ checksum = "d89e7ee0cfbedfc4da3340218492196241d89eefb6dab27de5df917a6d2e78cf"
 dependencies = [
  "cfg-if",
  "digest 0.10.7",
+]
+
+[[package]]
+name = "media-queue"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "le-audio",
+ "rtrb",
+ "tracing",
 ]
 
 [[package]]
@@ -6383,11 +6420,11 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 name = "pipeline"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "bt-host",
  "codec",
  "dsp",
  "le-audio",
  "le-game-codec",
+ "media-queue",
  "proptest",
  "rtrb",
  "speaker-layout",
@@ -7547,6 +7584,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
+]
+
+[[package]]
+name = "sbc-voice-sys"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "cc",
+ "extern-version",
 ]
 
 [[package]]
@@ -9291,10 +9336,10 @@ name = "voice-link"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-capture",
- "btstack-sys",
  "dsp",
  "lc3-sys",
  "rtrb",
+ "sbc-voice-sys",
  "thiserror 2.0.21",
  "tracing",
  "wasapi",

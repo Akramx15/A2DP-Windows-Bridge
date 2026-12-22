@@ -33,8 +33,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{JoinHandle, Thread};
 use std::time::Duration;
 
-use btstack_sys::Upstream;
-use btstack_sys::consts::HCI_ISO_DATA_PACKET;
+use bt_hci::Upstream;
+use bt_hci::consts::HCI_ISO_DATA_PACKET;
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, TransferError};
 

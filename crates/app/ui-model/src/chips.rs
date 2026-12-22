@@ -1,6 +1,6 @@
 //! Bluetooth chips for the firmware (settings.bt_chip_pid / bt_chip_fw_stem),
 //! the table of v1 (bt_adapter_enum.cpp chip_db, develop branch) and the core
-//! (crates/stack/bt-host/src/chips.rs).
+//! (crates/transport/bt-chips/src/chips.rs).
 
 use std::collections::HashSet;
 

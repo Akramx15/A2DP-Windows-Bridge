@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use btstack_sys::{ControlRequest, HciBackend, Upstream, UpstreamTap, UsbDescriptors};
+use bt_hci::{ControlRequest, HciBackend, Upstream, UpstreamTap, UsbDescriptors};
 
 use crate::usb::{UsbSelector, usb_backend};
 use crate::usb_link::LinkMethod;

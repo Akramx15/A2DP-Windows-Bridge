@@ -7,9 +7,10 @@
 //! stack through a [`Remote`], which only wakes the run loop up; the
 //! application ([`App`]) then picks up its work there.
 //!
-//! The HCI transport ([`HciBackend`]) and the link key store
-//! ([`LinkKeyStore`]) are implemented in Rust (crate hci-transport, bt-host)
-//! and plugged into BTstack through function tables in csrc/shim.c.
+//! The HCI transport ([`HciBackend`], whose contract is in crate bt-hci) and
+//! the link key store ([`LinkKeyStore`]) are implemented in Rust (crate
+//! hci-transport, bt-host) and plugged into BTstack through function tables
+//! in csrc/shim.c.
 //!
 //! # LE (experimental LE Audio)
 //!
@@ -37,11 +38,9 @@ pub mod events;
 mod ffi;
 mod le;
 mod le_bonds;
-pub mod sbc_decoder;
 mod stack;
 mod timer_resolution;
 mod transport;
-pub mod voice;
 
 pub use att::AttWriteRequest;
 pub use ctkd::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, ctkd_enabled, set_ctkd};
@@ -49,9 +48,14 @@ pub use le::{BROADCAST_SLOTS, BigParams, CigParams, CisParams, ConnectionType, L
 pub use le_bonds::{EvictedLeBond, ccc_device_index, ccc_slots, ccc_tag, service_changed_tag};
 pub use stack::{AclState, AvdtpState, HciState, Stack};
 pub use timer_resolution::HighTimerResolution;
+// The transport contract lives in crate bt-hci; re-exported for the stack's
+// own users (bt-host, tests) so they need not name both crates
+pub use bt_hci::{
+    ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, HostSink, Upstream, UpstreamTap,
+    UsbDescriptors,
+};
 pub use transport::{
-    ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, LE_HIDDEN_COMMAND_BITS,
-    LE_SUPPORTED_FEATURE, Upstream, UpstreamTap, UsbDescriptors, expect_transport_loss, le_hidden_command_complete,
+    LE_HIDDEN_COMMAND_BITS, LE_SUPPORTED_FEATURE, expect_transport_loss, le_hidden_command_complete,
     le_hidden_intercept, le_hidden_patch_event,
 };
 
@@ -541,54 +545,5 @@ mod realtek_download_tests {
         let length = patch_length(&fw, &std::env::temp_dir().join("bc-no-such-dir").join("rtl8761bu_config.bin"), 1);
         println!("patch length {length}");
         assert!(length > 0);
-    }
-}
-
-#[cfg(feature = "sbc-reference")]
-pub mod sbc_reference {
-    //! The Bluedroid SBC encoder (C), for comparing the Rust port against it
-
-    use crate::ffi;
-
-    pub struct Encoder(*mut core::ffi::c_void);
-
-    impl Encoder {
-        /// channel_mode / allocation: Bluedroid's values (SBC_MONO 0 ..
-        /// SBC_JOINT_STEREO 3; SBC_LOUDNESS 0, SBC_SNR 1)
-        pub fn new(
-            sample_rate: u16,
-            channel_mode: i32,
-            blocks: i32,
-            subbands: i32,
-            allocation: i32,
-            bitpool: i32,
-        ) -> Encoder {
-            // SAFETY: plain values; returns an owned, heap-allocated state.
-            let p = unsafe {
-                ffi::bluecaster_sbc_ref_new(sample_rate, channel_mode, blocks, subbands, allocation, bitpool)
-            };
-            assert!(!p.is_null());
-            Encoder(p)
-        }
-
-        /// One frame from `pcm` (blocks * subbands samples per channel,
-        /// interleaved)
-        pub fn encode(&mut self, pcm: &[i16]) -> Vec<u8> {
-            let mut out = vec![0u8; 1024];
-            // SAFETY: self.0 is a live state; the encoder reads blocks *
-            // subbands * channels samples, which the caller provides; out has
-            // out.len() bytes.
-            let n = unsafe { ffi::bluecaster_sbc_ref_encode(self.0, pcm.as_ptr(), out.as_mut_ptr(), out.len() as i32) };
-            assert!(n >= 0);
-            out.truncate(n as usize);
-            out
-        }
-    }
-
-    impl Drop for Encoder {
-        fn drop(&mut self) {
-            // SAFETY: allocated by bluecaster_sbc_ref_new, freed once.
-            unsafe { ffi::bluecaster_sbc_ref_free(self.0) };
-        }
     }
 }

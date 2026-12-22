@@ -369,7 +369,7 @@ classic devices, the media configuration on LE Audio devices.
 
 - `#![forbid(unsafe_code)]`.
 - Dependencies: `wasapi`, `audio-capture` (for `Format`, `Sink`,
-  `render_devices`), `rtrb`, `tracing`, `btstack-sys` / `lc3-sys` (codecs),
+  `render_devices`), `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys` (codecs),
   `win-sys` (COM apartment, MMCSS), `thiserror`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
 
@@ -420,7 +420,7 @@ pub struct VoiceDecoder { .. } // new(codec), decode(payload, status, &mut PcmPr
 
 ### Codecs
 
-The codec primitives come from `btstack-sys` (`btstack_sys::voice`, C glue in
+The codec primitives come from `sbc-voice-sys` (`sbc_voice_sys::voice`, C glue in
 `csrc/voice_codecs.c`), except LC3-SWB.
 
 | Codec | Primitives | Encoder output |
@@ -494,7 +494,7 @@ With `ENABLE_SCO_OVER_HCI`, BTstack's HCI init sends:
 
 ### `HciBackend`
 
-`HciBackend` (`btstack-sys/src/transport.rs`):
+`HciBackend` (`bt-hci/src/lib.rs`):
 
 ```rust
 /// BTstack's set_sco_config: voice setting and number of SCO connections.
