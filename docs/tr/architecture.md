@@ -166,8 +166,10 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 | `crates/codecs` | `a2dp-sink` | A2DP alıcı aracının alma tarafı: bir kaynağın gönderdiklerini paketlerden çıkarır ve çözer |
 | `crates/processing` | `pipeline` | PCM halka arabellekleri, biçim dönüştürme, kanal indirme, kodlama, medya yükleri, gönderim temposu, ABR |
 | `crates/processing` | `media-queue` | Kodlanmış sesi kodlama iş parçacıklarından yığına taşır: medya paketi halkası, LE Audio SDU kuyrukları, bağlantı istatistikleri |
+| `crates/processing` | `multi-output` | Tek bir yakalamayı birden çok çıkışa gönderir: çıkışları eşzamanlı tutan gecikmeler, her kulak için bir çıkıştan oluşan çift, bit hızının paylaştırılması |
 | `crates/processing` | `dsp`, `speaker-layout` | Ekolayzır, gürültü kapısı ve sınırlayıcı; her kanalın hoparlörü ve stereoya indirme |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack ve Windows olmadan mantık (atanmış numaralar, LTV, PACS / ASCS PDU'ları, ön ayarlar, CSIP / VCP / MCP / CCP modelleri) |
+| `crates/profiles` | `auracast` | Auracast yayınları: yayının yapılandırması ve ses düzeyi, iki bağdaştırıcıdan gönderilen 5.1, alıcılara yayını çalmalarını söyleyen yardımcı |
 | `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri. Mikrofon sesini seçilen çıkış cihazında `audio-render` çalar |
 | `crates/profiles` | `lan-audio` | PC ses bağlantısı: yerel ağ üzerinden bir PC'den diğerine PCM, eşleştirilmiş ve şifreli |
 | `crates/profiles` | `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir |
