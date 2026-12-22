@@ -76,35 +76,7 @@ pub struct HidConfig {
 /// keyboard lights brought up to date
 pub(crate) const LEDS_TICK_MS: u32 = 150;
 
-/// A keyboard or mouse connected or went away
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HidEvent {
-    Connected([u8; 6]),
-    Disconnected([u8; 6]),
-    /// [`crate::BtHost::hid_connect`] did not get its channels (HCI or
-    /// L2CAP status)
-    ConnectFailed([u8; 6], u8),
-    /// A device connected and is ready for input: its report descriptor is
-    /// read (or known from before) and, over LE, its input reports are
-    /// subscribed to. `kind` from the descriptor; all false when none is
-    /// usable. Sent once per connection.
-    Ready([u8; 6], InputKind),
-    /// Pairing the device the user adds: the user types this number on it
-    /// ([`crate::BtHost::hid_pairing_begin`])
-    Passkey([u8; 6], Passkey),
-    /// That pairing ended (done, failed or timed out): the number goes away
-    PasskeyDone([u8; 6]),
-    /// An LE device listed with a resolvable private address told its
-    /// identity address when it paired: listed with the identity from now on
-    /// (the stack's list is changed already), so that it is found again
-    /// once its private address changes
-    Identity {
-        listed: LeAddr,
-        identity: LeAddr,
-    },
-}
-
-pub use hid_input::sink::HidCounters;
+pub use bt_api::hid::{HidCounters, HidEvent};
 
 /// The sink a stack with `config` passes input to: the one given, else
 /// [`LocalSink`] (with the guard's section), or [`DryRunSink`] in dry run

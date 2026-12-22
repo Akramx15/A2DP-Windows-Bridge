@@ -4,6 +4,7 @@
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
+use bt_api::hid::{Hid, HidCounters, InputSink};
 use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, SinkSetup, SinkShared, SinkTool, Voice};
 
 use crate::{
@@ -163,5 +164,55 @@ impl SinkTool for BtHost {
 
     fn sink_disable(&self) {
         BtHost::sink_disable(self)
+    }
+}
+
+impl Hid for BtHost {
+    fn hid_enabled(&self) -> bool {
+        BtHost::hid_enabled(self)
+    }
+
+    fn hid_sink(&self) -> Option<Arc<dyn InputSink>> {
+        BtHost::hid_sink(self)
+    }
+
+    fn hid_counters(&self) -> &Arc<HidCounters> {
+        BtHost::hid_counters(self)
+    }
+
+    fn hid_set_devices(&self, devices: Vec<[u8; 6]>, le_devices: Vec<LeAddr>) {
+        BtHost::hid_set_devices(self, devices, le_devices)
+    }
+
+    fn hid_le_ready(&self) -> bool {
+        BtHost::hid_le_ready(self)
+    }
+
+    fn hid_le_unavailable(&self) -> bool {
+        BtHost::hid_le_unavailable(self)
+    }
+
+    fn hid_le_connect(&self, addr: LeAddr) -> Result<(), u8> {
+        BtHost::hid_le_connect(self, addr)
+    }
+
+    fn hid_connect(&self, addr: [u8; 6]) -> Result<(), u8> {
+        BtHost::hid_connect(self, addr)
+    }
+
+    fn hid_virtual_keyboard(&self, addr: Option<[u8; 6]>) {
+        BtHost::hid_virtual_keyboard(self, addr)
+    }
+
+    fn hid_pairing_begin(&self, addr: [u8; 6], le: bool) -> u32 {
+        BtHost::hid_pairing_begin(self, addr, le)
+    }
+
+    fn hid_pairing_end(&self, addr: [u8; 6], generation: Option<u32>) {
+        BtHost::hid_pairing_end(self, addr, generation)
+    }
+
+    fn hid_connected(&self) -> Vec<[u8; 6]> {
+        BtHost::hid_connected(self)
     }
 }

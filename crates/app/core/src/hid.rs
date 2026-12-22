@@ -102,7 +102,7 @@ pub(crate) struct HidState {
     cli: Mutex<Option<bt_host::HidConfig>>,
     /// The number the user types on the device being added, while its
     /// pairing shows one (never logged)
-    passkey: Mutex<Option<([u8; 6], bt_host::Passkey)>>,
+    passkey: Mutex<Option<([u8; 6], bt_api::Passkey)>>,
     /// The executable that runs the guard ([`Service::enable_hid_guard`]);
     /// None: no guard is started
     guard_exe: Mutex<Option<PathBuf>>,
@@ -419,24 +419,24 @@ impl Inner {
             || self.settings.lock().unwrap_or_else(|e| e.into_inner()).hid_host()
     }
 
-    pub(crate) fn on_hid_event(&self, e: bt_host::HidEvent) {
+    pub(crate) fn on_hid_event(&self, e: bt_api::HidEvent) {
         // The number to type: to the UI only, never to the log
         match e {
-            bt_host::HidEvent::Passkey(a, k) => {
+            bt_api::HidEvent::Passkey(a, k) => {
                 *self.hid.passkey.lock().unwrap_or_else(|e| e.into_inner()) = Some((a, k));
                 tracing::info!("keyboards and mice: showing the number to type on the new device");
                 self.send_event(ServiceEvent::HidPasskey);
                 return;
             }
-            bt_host::HidEvent::PasskeyDone(a) => {
+            bt_api::HidEvent::PasskeyDone(a) => {
                 self.hid_passkey_clear(Some(a));
                 return;
             }
-            bt_host::HidEvent::Identity { listed, identity } => {
+            bt_api::HidEvent::Identity { listed, identity } => {
                 self.hid_identity(listed, identity);
                 return;
             }
-            bt_host::HidEvent::Ready(a, kind) => {
+            bt_api::HidEvent::Ready(a, kind) => {
                 if kind.keyboard {
                     self.hid_virtual_keyboard_check(a);
                 }
@@ -458,7 +458,7 @@ impl Inner {
                 return;
             }
             // Its pairing is over either way
-            bt_host::HidEvent::Connected(a) | bt_host::HidEvent::ConnectFailed(a, _) => {
+            bt_api::HidEvent::Connected(a) | bt_api::HidEvent::ConnectFailed(a, _) => {
                 self.hid_passkey_clear(Some(a));
                 // Not waited for: the stack ends the window itself too, and
                 // so does the timeout
@@ -466,9 +466,9 @@ impl Inner {
                     host.hid_pairing_end(a, None);
                 }
             }
-            bt_host::HidEvent::Disconnected(_) => {}
+            bt_api::HidEvent::Disconnected(_) => {}
         }
-        if let bt_host::HidEvent::Disconnected(a) | bt_host::HidEvent::ConnectFailed(a, _) = e {
+        if let bt_api::HidEvent::Disconnected(a) | bt_api::HidEvent::ConnectFailed(a, _) = e {
             for c in self.hid.checks.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|c| c.is(&a)) {
                 c.on_disconnected();
             }
@@ -476,16 +476,16 @@ impl Inner {
         {
             let mut c = self.hid.connected.lock().unwrap_or_else(|e| e.into_inner());
             match e {
-                bt_host::HidEvent::Connected(a) => {
+                bt_api::HidEvent::Connected(a) => {
                     if !c.contains(&a) {
                         c.push(a);
                     }
                 }
-                bt_host::HidEvent::Disconnected(a) | bt_host::HidEvent::ConnectFailed(a, _) => c.retain(|&x| x != a),
-                bt_host::HidEvent::Passkey(..)
-                | bt_host::HidEvent::PasskeyDone(_)
-                | bt_host::HidEvent::Ready(..)
-                | bt_host::HidEvent::Identity { .. } => {}
+                bt_api::HidEvent::Disconnected(a) | bt_api::HidEvent::ConnectFailed(a, _) => c.retain(|&x| x != a),
+                bt_api::HidEvent::Passkey(..)
+                | bt_api::HidEvent::PasskeyDone(_)
+                | bt_api::HidEvent::Ready(..)
+                | bt_api::HidEvent::Identity { .. } => {}
             }
             tracing::info!("keyboards and mice: {} connected", c.len());
         }
