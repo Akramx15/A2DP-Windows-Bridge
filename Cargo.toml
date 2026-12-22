@@ -39,6 +39,7 @@ members = [
     "crates/codecs/a2dp-sink",
     "crates/processing/media-queue",
     "crates/processing/pipeline",
+    "crates/processing/multi-output",
     "crates/app/core",
     "crates/platform/ipc",
     "crates/profiles/voice-link",
@@ -104,6 +105,7 @@ bt-host = { path = "crates/stack/bt-host" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }
+multi-output = { path = "crates/processing/multi-output" }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }

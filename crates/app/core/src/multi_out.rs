@@ -8,7 +8,9 @@
 //! ([`crate::stream::extra_codec`]: Auto from what it lists), and runs an
 //! encode thread ([`Pipeline`]) with its own send queue, ABR and stale-audio
 //! drops. All of them are fed from the stream's capture ([`tap_audio`]),
-//! converted to float and to the headphone's rate where it differs.
+//! converted to float and to the headphone's rate where it differs. The
+//! fan-out, its delays, the TWS pair and the budget are the profile-neutral
+//! `multi-output` crate's; this module delivers each headphone over A2DP.
 //!
 //! Alignment: every headphone plays a packet some time after it arrives
 //! (the delay it reports, AVDTP Delay Reporting). Those that play sooner get
@@ -46,21 +48,22 @@
 //! None of this runs unless a headphone was added: the stream's capture then
 //! goes to its encoder exactly as before.
 
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use audio_capture::{Format, SampleFormat};
+use audio_capture::Format;
 use bt_api::Host;
 use codec::CodecKind;
-use codec::caps::RemoteCaps;
 use media_queue::stats::LinkStats;
+use multi_output::{DropWatch, FanOut, Output};
 use pipeline::channels::{Pick, PickHandle};
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 use crate::stream::StreamRequest;
+
+pub use multi_output::{Budget, MAX_SHIFT_US, Pair, added_delays, auto_codec};
 
 /// Further headphones beside the stream's at most
 pub const MAX_OUTPUTS: usize = bt_api::outputs::MAX_OUTPUTS;
@@ -76,41 +79,6 @@ const STUCK: Duration = Duration::from_secs(3);
 /// How often a headphone's figures are logged and its drops looked at
 const WATCH_WINDOW: Duration = Duration::from_secs(5);
 
-/// What Auto keeps a further headphone's stream to. Several streams share
-/// one radio: classic Bluetooth carries roughly 1 to 1.4 Mbit/s in practice,
-/// less with interference, and each link also needs its polls and
-/// retransmissions. Three streams of 200 to 380 kbps leave room for that;
-/// aptX HD (576 kbps) or LDAC (330 to 990) beside two others do not.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Budget {
-    /// AAC at 192 kbps, aptX Adaptive under ABR from its middle level (318
-    /// to 364 kbps), aptX (352 / 384 kbps), SBC at bitpool 35 (229 / 249
-    /// kbps)
-    #[default]
-    Modest,
-    /// After sustained drops: AAC at 128 kbps or SBC at bitpool 29 (196 /
-    /// 213 kbps)
-    Low,
-}
-
-impl Budget {
-    /// The codecs Auto takes, best first
-    fn codecs(self) -> &'static [CodecKind] {
-        match self {
-            Budget::Modest => &[CodecKind::Aac, CodecKind::AptxAdaptive, CodecKind::Aptx, CodecKind::Sbc],
-            Budget::Low => &[CodecKind::Aac, CodecKind::Sbc],
-        }
-    }
-
-    /// The level each codec takes its bit rate by ([`codec::Codec::apply_budget`])
-    pub(crate) fn level(self) -> codec::BudgetLevel {
-        match self {
-            Budget::Modest => codec::BudgetLevel::Modest,
-            Budget::Low => codec::BudgetLevel::Low,
-        }
-    }
-}
-
 /// How a further headphone's codec is picked ([`crate::stream::extra_codec`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ExtraPick {
@@ -119,49 +87,6 @@ pub(crate) struct ExtraPick {
     /// The stream's own codec
     pub primary: Option<CodecKind>,
     pub budget: Budget,
-}
-
-/// Auto's codec for a further headphone that lists `remote`: the stream's
-/// (`primary`) where it is within the budget and listed, else the first of
-/// the budget's codecs it lists. None when it lists none of them (every
-/// sink lists SBC).
-pub(crate) fn auto_codec(remote: &RemoteCaps, primary: Option<CodecKind>, budget: Budget) -> Option<CodecKind> {
-    let usable = |k: CodecKind| crate::stream::built_in(k) && remote.has(k);
-    let list = budget.codecs();
-    primary.filter(|&p| list.contains(&p) && usable(p)).or_else(|| list.iter().copied().find(|&k| usable(k)))
-}
-
-/// A headphone that keeps dropping packets: [`DropWatch::BAD_WINDOWS`]
-/// windows in a row (not the first one, which holds the start) each with at
-/// least [`DropWatch::MIN_DROPS`] packets dropped and
-/// [`DropWatch::PERCENT`] % of those sent or dropped
-#[derive(Debug, Default)]
-struct DropWatch {
-    sent: u64,
-    dropped: u64,
-    windows: u32,
-    bad: u32,
-}
-
-impl DropWatch {
-    const BAD_WINDOWS: u32 = 3;
-    const MIN_DROPS: u64 = 10;
-    const PERCENT: u64 = 2;
-
-    fn new(sent: u64, dropped: u64) -> DropWatch {
-        DropWatch { sent, dropped, ..Default::default() }
-    }
-
-    /// The totals at the end of a window; true when it keeps dropping
-    fn window(&mut self, sent: u64, dropped: u64) -> bool {
-        let ds = sent.saturating_sub(self.sent);
-        let dd = dropped.saturating_sub(self.dropped);
-        (self.sent, self.dropped) = (sent, dropped);
-        self.windows += 1;
-        let bad = self.windows > 1 && dd >= Self::MIN_DROPS && dd * 100 >= (ds + dd) * Self::PERCENT;
-        self.bad = if bad { self.bad + 1 } else { 0 };
-        self.bad >= Self::BAD_WINDOWS
-    }
 }
 
 /// What a further headphone is doing
@@ -215,48 +140,6 @@ pub struct OutputStatus {
     pub volume: Option<u8>,
     /// Its slot while connected
     pub slot: Option<usize>,
-}
-
-/// A TWS pair's settings: the stream's own headphones on the left and the
-/// one added on the right, unless swapped
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Pair {
-    /// The stream's own on the right, the one added on the left
-    pub swap: bool,
-    /// Both play both channels mixed
-    pub mono: bool,
-    /// us, -100 to 100 ms; positive: the left one later (the sound moves
-    /// to the right), as Developer > TWS's shift
-    pub shift_us: i32,
-    /// The two volumes move together: one changed (here, on the device or
-    /// by Windows) sets the other
-    pub linked: bool,
-}
-
-impl Default for Pair {
-    fn default() -> Pair {
-        Pair { swap: false, mono: false, shift_us: 0, linked: true }
-    }
-}
-
-/// A pair's shift at most, either way (us)
-pub const MAX_SHIFT_US: i32 = 100_000;
-
-impl Pair {
-    /// What the stream's own headphones and the one added play
-    pub fn picks(self) -> (Pick, Pick) {
-        match (self.mono, self.swap) {
-            (true, _) => (Pick::Mono, Pick::Mono),
-            (false, false) => (Pick::Left, Pick::Right),
-            (false, true) => (Pick::Right, Pick::Left),
-        }
-    }
-
-    /// The offset of the one added (us): later when it is the left one
-    /// and the left is to be later
-    pub fn offset_us(self) -> i32 {
-        if self.swap { self.shift_us } else { -self.shift_us }
-    }
 }
 
 /// What the stream's own headphones play of the sound, read by their
@@ -564,11 +447,7 @@ impl MultiOut {
         let primary = req.device;
         {
             let mut tap = tap();
-            *tap = Some(Tap {
-                primary: PrimaryLine::new(host.stats().clone()),
-                outs: Vec::new(),
-                next_log: Instant::now(),
-            });
+            *tap = Some(FanOut::new(host.stats().clone()));
         }
         let pending: Vec<_> = s
             .wanted
@@ -880,7 +759,7 @@ fn play(
         "more headphones: output {n} plays {codec}, {bitrate} kbps, {} capture -> {rate} Hz, ABR {abr}",
         if rate == a.rate { "same rate as the" } else { "resampled from the" }
     );
-    tap_add(TapOut::new(slot, input, a.rate, rate, input_channels as usize, out.stats.clone(), offset.clone()));
+    tap_add(Output::new(slot, input, a.rate, rate, input_channels as usize, out.stats.clone(), offset.clone()));
     set_phase(a, status, |s| {
         s.slot = Some(slot);
         s.phase = OutputPhase::Playing;
@@ -967,365 +846,51 @@ fn totals(stats: &LinkStats, added: u32) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// Alignment
+// The stream's capture, for every headphone
 // ---------------------------------------------------------------------------
 
-/// `us` of audio at `rate`, in frames
-fn frames_in(rate: u32, us: u32) -> usize {
-    (u64::from(rate) * u64::from(us) / 1_000_000) as usize
-}
+/// The fan-out of the stream running (None: no stream, or not set up for
+/// further headphones)
+static TAP: Mutex<Option<FanOut>> = Mutex::new(None);
 
-/// "12 ms", "12.3 ms"
-fn ms_text(us: u32) -> String {
-    if us.is_multiple_of(1000) { format!("{} ms", us / 1000) } else { format!("{:.1} ms", f64::from(us) / 1000.0) }
-}
-
-/// How much later each headphone gets the audio (us): the stream's
-/// (`primary`, the delay it reports) and the further ones (`outs`: reported
-/// delay, developer offset). One that reports nothing counts as 0. The
-/// offset makes a headphone play that much later than the reports say;
-/// the smallest addition is 0.
-pub fn added_delays(primary: u32, outs: &[(u32, i32)]) -> (u32, Vec<u32>) {
-    let latest = outs.iter().map(|&(r, _)| r).chain([primary]).max().unwrap_or(0) as i64;
-    let raw: Vec<i64> = outs.iter().map(|&(r, off)| latest - r as i64 + off as i64).collect();
-    let primary_raw = latest - primary as i64;
-    let min = raw.iter().copied().chain([primary_raw]).min().unwrap_or(0);
-    ((primary_raw - min) as u32, raw.iter().map(|&v| (v - min) as u32).collect())
-}
-
-/// A delay line of whole frames: holds `target` bytes, releases the rest.
-/// A longer delay inserts silence where it changes (the output goes on), a
-/// shorter one skips audio.
-#[derive(Default)]
-struct DelayLine {
-    buf: VecDeque<u8>,
-    target: usize,
-}
-
-impl DelayLine {
-    fn set_target(&mut self, bytes: usize) {
-        if bytes > self.target {
-            self.buf.extend(std::iter::repeat_n(0u8, bytes - self.target));
-        } else if bytes < self.target {
-            let skip = (self.target - bytes).min(self.buf.len());
-            self.buf.drain(..skip);
-        }
-        self.target = bytes;
-    }
-
-    /// Appends `data`; returns what is due now (empty while the delay fills)
-    fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) {
-        self.buf.extend(data);
-        out.clear();
-        if self.buf.len() > self.target {
-            let n = self.buf.len() - self.target;
-            out.extend(self.buf.drain(..n));
-        }
-    }
-}
-
-/// The stream's own capture, delayed when a further headphone plays later
-struct PrimaryLine {
-    stats: Arc<LinkStats>,
-    line: DelayLine,
-    format: Option<Format>,
-    /// us
-    added_us: u32,
-    scratch: Vec<u8>,
-}
-
-impl PrimaryLine {
-    fn new(stats: Arc<LinkStats>) -> PrimaryLine {
-        PrimaryLine { stats, line: DelayLine::default(), format: None, added_us: 0, scratch: Vec::new() }
-    }
-}
-
-/// One further headphone's share of the capture: to float, its rate, its
-/// delay, its encoder
-struct TapOut {
-    slot: usize,
-    input: CaptureInput,
-    channels: usize,
-    from_rate: u32,
-    to_rate: u32,
-    /// Per channel, at 10 ms blocks, when the rates differ
-    resamplers: Vec<dsp::resample::BlockResampler>,
-    /// Float samples waiting for a whole block (interleaved)
-    pending: Vec<f32>,
-    line: DelayLine,
-    stats: Arc<LinkStats>,
-    /// The developer offset (us)
-    offset: Arc<AtomicI32>,
-    /// us
-    added_us: u32,
-    floats: Vec<f32>,
-    bytes: Vec<u8>,
-    due: Vec<u8>,
-    /// One channel's block in and out of its resampler, and the block out
-    /// interleaved again
-    block_in: Vec<f32>,
-    block_out: Vec<f32>,
-    block_mixed: Vec<f32>,
-}
-
-impl TapOut {
-    fn new(
-        slot: usize,
-        input: CaptureInput,
-        from_rate: u32,
-        to_rate: u32,
-        channels: usize,
-        stats: Arc<LinkStats>,
-        offset: Arc<AtomicI32>,
-    ) -> TapOut {
-        let block = (from_rate / 100) as usize;
-        let resamplers = if from_rate != to_rate && from_rate.is_multiple_of(100) && to_rate.is_multiple_of(100) {
-            (0..channels).map(|_| dsp::resample::BlockResampler::new(from_rate, to_rate, block)).collect()
-        } else {
-            Vec::new()
-        };
-        if from_rate != to_rate && resamplers.is_empty() {
-            tracing::warn!("more headphones: no resampler from {from_rate} to {to_rate} Hz");
-        }
-        TapOut {
-            slot,
-            input,
-            channels,
-            from_rate,
-            to_rate,
-            resamplers,
-            pending: Vec::new(),
-            line: DelayLine::default(),
-            stats,
-            offset,
-            added_us: 0,
-            floats: Vec::new(),
-            bytes: Vec::new(),
-            due: Vec::new(),
-            block_in: Vec::new(),
-            block_out: Vec::new(),
-            block_mixed: Vec::new(),
-        }
-    }
-
-    fn frame_bytes(&self) -> usize {
-        self.channels * 4
-    }
-
-    fn set_added(&mut self, us: u32) {
-        if us.abs_diff(self.added_us) >= 1000 || (us != self.added_us && us.is_multiple_of(1000)) {
-            tracing::info!(
-                "more headphones: output {} gets the audio {} later (was {})",
-                self.slot + 1,
-                ms_text(us),
-                ms_text(self.added_us)
-            );
-        }
-        self.added_us = us;
-        self.line.set_target(frames_in(self.to_rate, us) * self.frame_bytes());
-    }
-
-    /// Captured audio (`format`), or `silence` frames of it
-    fn feed(&mut self, data: &[u8], silence: usize, format: Format) {
-        to_float(data, silence, format, self.channels, &mut self.floats);
-        if self.resamplers.is_empty() {
-            floats_to_bytes(&self.floats, &mut self.bytes);
-        } else {
-            self.pending.extend_from_slice(&self.floats);
-            self.bytes.clear();
-            let ch = self.channels;
-            let block = (self.from_rate / 100) as usize;
-            let out_len = self.resamplers[0].output_len();
-            self.block_in.resize(block, 0.0);
-            self.block_out.resize(out_len, 0.0);
-            self.block_mixed.resize(out_len * ch, 0.0);
-            while self.pending.len() >= block * ch {
-                for (c, r) in self.resamplers.iter_mut().enumerate() {
-                    for (i, v) in self.block_in.iter_mut().enumerate() {
-                        *v = self.pending[i * ch + c];
-                    }
-                    r.process(&self.block_in, &mut self.block_out);
-                    for (i, v) in self.block_out.iter().enumerate() {
-                        self.block_mixed[i * ch + c] = *v;
-                    }
-                }
-                self.pending.drain(..block * ch);
-                for v in &self.block_mixed {
-                    self.bytes.extend_from_slice(&v.to_le_bytes());
-                }
-            }
-        }
-        self.line.feed(&self.bytes, &mut self.due);
-        if !self.due.is_empty() {
-            self.input.push(&self.due);
-        }
-    }
-}
-
-/// `data` (or `silence` frames) of `format` as interleaved float with
-/// `channels` channels: the first ones kept, mono doubled
-fn to_float(data: &[u8], silence: usize, format: Format, channels: usize, out: &mut Vec<f32>) {
-    out.clear();
-    let in_ch = usize::from(format.channels).max(1);
-    if silence > 0 {
-        out.resize(silence * channels, 0.0);
-        return;
-    }
-    let bps = format.sample_format.bytes_per_sample();
-    for frame in data.chunks_exact(in_ch * bps) {
-        for c in 0..channels {
-            let s = &frame[c.min(in_ch - 1) * bps..][..bps];
-            out.push(match format.sample_format {
-                SampleFormat::F32 => f32::from_le_bytes([s[0], s[1], s[2], s[3]]),
-                SampleFormat::I16 => f32::from(i16::from_le_bytes([s[0], s[1]])) / 32768.0,
-                SampleFormat::I32 => i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f32 / 2_147_483_648.0,
-            });
-        }
-    }
-}
-
-fn floats_to_bytes(f: &[f32], out: &mut Vec<u8>) {
-    out.clear();
-    for v in f {
-        out.extend_from_slice(&v.to_le_bytes());
-    }
-}
-
-struct Tap {
-    primary: PrimaryLine,
-    outs: Vec<TapOut>,
-    next_log: Instant,
-}
-
-impl Tap {
-    /// Each one's added delay from the reports and offsets now
-    fn align(&mut self) {
-        let us = |s: &LinkStats| s.sink_delay().map_or(0, |d| d.as_micros() as u32);
-        let reports: Vec<(u32, i32)> =
-            self.outs.iter().map(|o| (us(&o.stats), o.offset.load(Ordering::Acquire))).collect();
-        let (primary, outs) = added_delays(us(&self.primary.stats), &reports);
-        for (o, d) in self.outs.iter_mut().zip(outs) {
-            o.set_added(d);
-        }
-        if primary.abs_diff(self.primary.added_us) >= 1000
-            || (primary != self.primary.added_us && primary.is_multiple_of(1000))
-        {
-            tracing::info!(
-                "more headphones: the stream's headphones get the audio {} later (was {})",
-                ms_text(primary),
-                ms_text(self.primary.added_us)
-            );
-        }
-        self.primary.added_us = primary;
-        if let Some(f) = self.primary.format {
-            self.primary.line.set_target(frames_in(f.sample_rate, primary) * f.bytes_per_frame());
-        }
-    }
-}
-
-static TAP: Mutex<Option<Tap>> = Mutex::new(None);
-
-fn tap() -> MutexGuard<'static, Option<Tap>> {
+fn tap() -> MutexGuard<'static, Option<FanOut>> {
     TAP.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn tap_add(mut out: TapOut) {
-    let mut t = tap();
-    if let Some(t) = t.as_mut() {
-        t.outs.retain(|o| o.slot != out.slot);
-        // The delay it starts with: filled with silence, so it plays at once
-        out.set_added(0);
-        t.outs.push(out);
-        t.align();
+fn tap_add(out: Output) {
+    if let Some(t) = tap().as_mut() {
+        t.add(out);
     }
 }
 
 fn tap_remove(slot: usize) {
-    let removed = {
-        let mut t = tap();
-        let Some(t) = t.as_mut() else { return };
-        let i = t.outs.iter().position(|o| o.slot == slot);
-        let r = i.map(|i| t.outs.remove(i));
-        t.align();
-        r
-    };
+    // Dropped with the lock given back
+    let removed = tap().as_mut().and_then(|t| t.remove(slot));
     drop(removed);
 }
 
 /// How much later a headphone gets the audio now (ms)
 fn tap_added(slot: usize) -> u32 {
-    tap().as_ref().and_then(|t| t.outs.iter().find(|o| o.slot == slot)).map_or(0, |o| o.added_us / 1000)
+    tap().as_ref().map_or(0, |t| t.added_ms(slot))
 }
 
 /// The stream's capture for its own encoder while further headphones are
 /// added (`input`): delayed when one of them plays later. False when there
 /// is nothing to do here (the caller pushes as always).
 pub(crate) fn primary_audio(input: &mut CaptureInput, data: &[u8], silence: usize, format: Format) -> bool {
-    let mut t = tap();
-    let Some(t) = t.as_mut() else { return false };
-    let p = &mut t.primary;
-    if p.format != Some(format) {
-        p.format = Some(format);
-        p.line = DelayLine::default();
-        p.line.set_target(frames_in(format.sample_rate, p.added_us) * format.bytes_per_frame());
-    }
-    if p.line.target == 0 && p.line.buf.is_empty() {
-        return false;
-    }
-    if silence > 0 {
-        p.scratch.clear();
-        p.scratch.resize(silence * format.bytes_per_frame(), 0);
-        let zeros = std::mem::take(&mut p.scratch);
-        let mut due = Vec::new();
-        p.line.feed(&zeros, &mut due);
-        p.scratch = zeros;
-        if !due.is_empty() {
-            input.push(&due);
-        }
-    } else {
-        let mut due = Vec::new();
-        p.line.feed(data, &mut due);
-        if !due.is_empty() {
-            input.push(&due);
-        }
-    }
-    true
+    tap().as_mut().is_some_and(|t| t.primary(input, data, silence, crate::stream::input_format(format)))
 }
 
 /// The stream's capture: audio for the further headphones too
 pub(crate) fn tap_audio(data: &[u8], silence: usize, format: Format) {
-    let mut t = tap();
-    let Some(t) = t.as_mut() else { return };
-    if t.outs.is_empty() {
-        return;
-    }
-    if t.next_log <= Instant::now() {
-        // The reports change rarely: looked at every 200 ms
-        t.next_log = Instant::now() + Duration::from_millis(200);
-        t.align();
-    }
-    for o in &mut t.outs {
-        o.feed(data, silence, format);
+    if let Some(t) = tap().as_mut() {
+        t.feed(data, silence, crate::stream::input_format(format));
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_headphones_that_play_sooner_get_the_audio_later() {
-        // The stream's 150 ms, a further one 50 ms: that one 100 ms later
-        assert_eq!(added_delays(150_000, &[(50_000, 0)]), (0, vec![100_000]));
-        // A further one later than the stream's: the stream's delayed
-        assert_eq!(added_delays(40_000, &[(200_000, 0), (100_000, 0)]), (160_000, vec![0, 100_000]));
-        // No reports: nothing added
-        assert_eq!(added_delays(0, &[(0, 0)]), (0, vec![0]));
-        // An offset plays that one later...
-        assert_eq!(added_delays(100_000, &[(100_000, 30_000)]), (0, vec![30_000]));
-        // ...or sooner, the others then later, to a tenth of a millisecond
-        assert_eq!(added_delays(100_000, &[(100_000, -300)]), (300, vec![0]));
-    }
 
     #[test]
     fn a_tws_pair_plays_left_and_right_swapped_mono_and_shifted() {
@@ -1358,90 +923,5 @@ mod tests {
         assert_eq!(m.primary_pick(), Pick::Stereo);
         assert!(!m.set_pair(Some(true), None, None, None));
         m.remove(two);
-    }
-
-    #[test]
-    fn auto_takes_a_modest_codec_for_a_further_headphone() {
-        let mut remote = RemoteCaps::default();
-        remote.add_sbc(1);
-        // LDAC and aptX HD listed: never taken by Auto here
-        remote.add_vendor(2, &[0x2D, 0x01, 0, 0, 0xAA, 0x00, 0x3C, 0x07]);
-        remote.add_vendor(3, &[0xD7, 0, 0, 0, 0x24, 0x00, 0x32, 0, 0, 0, 0]);
-        assert_eq!(auto_codec(&remote, Some(CodecKind::Ldac), Budget::Modest), Some(CodecKind::Sbc));
-        remote.add_vendor(4, &[0x4F, 0, 0, 0, 0x01, 0x00, 0x32]);
-        let aptx = if CodecKind::Aptx.available() { CodecKind::Aptx } else { CodecKind::Sbc };
-        assert_eq!(auto_codec(&remote, None, Budget::Modest), Some(aptx));
-        // The stream's codec where it is a modest one, though aptX ranks higher
-        assert_eq!(auto_codec(&remote, Some(CodecKind::Sbc), Budget::Modest), Some(CodecKind::Sbc));
-        remote.add_aac(5);
-        let aac = if CodecKind::Aac.available() { CodecKind::Aac } else { aptx };
-        assert_eq!(auto_codec(&remote, Some(CodecKind::AptxHd), Budget::Modest), Some(aac));
-        // A lower budget: no aptX
-        let low = if CodecKind::Aac.available() { CodecKind::Aac } else { CodecKind::Sbc };
-        assert_eq!(auto_codec(&remote, Some(CodecKind::Aptx), Budget::Low), Some(low));
-        assert_eq!(auto_codec(&RemoteCaps::default(), None, Budget::Modest), None);
-    }
-
-    #[test]
-    fn sustained_drops_step_down_after_three_windows() {
-        let mut w = DropWatch::new(0, 0);
-        // The first window holds the start: not counted
-        assert!(!w.window(100, 50));
-        // 20 of 120 dropped: bad; a clean window starts the count again
-        assert!(!w.window(200, 70));
-        assert!(!w.window(300, 70));
-        assert!(!w.window(400, 90));
-        assert!(!w.window(500, 110));
-        assert!(w.window(600, 130));
-        // Few drops, or under 2 %, do not count
-        let mut w = DropWatch::new(0, 0);
-        w.window(0, 0);
-        for i in 1..=5 {
-            assert!(!w.window(i * 1000, i * 9));
-        }
-        let mut w = DropWatch::new(0, 0);
-        w.window(0, 0);
-        for i in 1..=5 {
-            assert!(!w.window(i * 1000, i * 15));
-        }
-    }
-
-    #[test]
-    fn a_delay_line_holds_its_target_and_changes_with_silence_or_a_skip() {
-        let mut l = DelayLine::default();
-        let mut out = Vec::new();
-        l.set_target(4);
-        l.feed(&[1, 2], &mut out);
-        assert_eq!(out, [0, 0]);
-        l.feed(&[3, 4], &mut out);
-        assert_eq!(out, [0, 0]);
-        l.feed(&[5, 6], &mut out);
-        assert_eq!(out, [1, 2]);
-        // Longer: silence where it changes, the audio goes on after it
-        l.set_target(6);
-        l.feed(&[7, 8], &mut out);
-        assert_eq!(out, [3, 4]);
-        l.feed(&[9, 10], &mut out);
-        assert_eq!(out, [5, 6]);
-        l.feed(&[11, 12], &mut out);
-        assert_eq!(out, [0, 0]);
-        // Shorter: skips the oldest (7 to 10)
-        l.set_target(2);
-        l.feed(&[13, 14], &mut out);
-        assert_eq!(out, [11, 12]);
-    }
-
-    #[test]
-    fn captured_audio_becomes_float_with_the_channels_asked_for() {
-        let mut out = Vec::new();
-        let f = Format { sample_rate: 48000, channels: 1, sample_format: SampleFormat::I16 };
-        to_float(&i16::MIN.to_le_bytes(), 0, f, 2, &mut out);
-        assert_eq!(out, [-1.0, -1.0]);
-        let f = Format { sample_rate: 48000, channels: 4, sample_format: SampleFormat::F32 };
-        let data: Vec<u8> = [0.5f32, -0.5, 0.1, 0.2].iter().flat_map(|v| v.to_le_bytes()).collect();
-        to_float(&data, 0, f, 2, &mut out);
-        assert_eq!(out, [0.5, -0.5]);
-        to_float(&[], 3, f, 2, &mut out);
-        assert_eq!(out, [0.0; 6]);
     }
 }

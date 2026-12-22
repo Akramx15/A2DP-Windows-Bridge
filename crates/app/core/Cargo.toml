@@ -29,6 +29,8 @@ le-audio.workspace = true
 hci-transport.workspace = true
 codec = { workspace = true, features = ["default"] }
 pipeline.workspace = true
+# multi_out.rs: one capture for several headphones (fan-out, delays, budget)
+multi-output.workspace = true
 # media_eq.rs: the playback EQ's points as profiles.json keeps them
 dsp.workspace = true
 audio-capture.workspace = true

@@ -1,0 +1,107 @@
+//! Keeping the outputs in step: how much later each one gets the audio, and
+//! the line that holds it back.
+
+use std::collections::VecDeque;
+
+/// `us` of audio at `rate`, in frames
+pub(crate) fn frames_in(rate: u32, us: u32) -> usize {
+    (u64::from(rate) * u64::from(us) / 1_000_000) as usize
+}
+
+/// "12 ms", "12.3 ms"
+pub(crate) fn ms_text(us: u32) -> String {
+    if us.is_multiple_of(1000) { format!("{} ms", us / 1000) } else { format!("{:.1} ms", f64::from(us) / 1000.0) }
+}
+
+/// How much later each headphone gets the audio (us): the stream's
+/// (`primary`, the delay it reports) and the further ones (`outs`: reported
+/// delay, developer offset). One that reports nothing counts as 0. The
+/// offset makes a headphone play that much later than the reports say;
+/// the smallest addition is 0.
+pub fn added_delays(primary: u32, outs: &[(u32, i32)]) -> (u32, Vec<u32>) {
+    let latest = outs.iter().map(|&(r, _)| r).chain([primary]).max().unwrap_or(0) as i64;
+    let raw: Vec<i64> = outs.iter().map(|&(r, off)| latest - r as i64 + off as i64).collect();
+    let primary_raw = latest - primary as i64;
+    let min = raw.iter().copied().chain([primary_raw]).min().unwrap_or(0);
+    ((primary_raw - min) as u32, raw.iter().map(|&v| (v - min) as u32).collect())
+}
+
+/// A delay line of whole frames: holds `target` bytes, releases the rest.
+/// A longer delay inserts silence where it changes (the output goes on), a
+/// shorter one skips audio.
+#[derive(Default)]
+pub(crate) struct DelayLine {
+    buf: VecDeque<u8>,
+    target: usize,
+}
+
+impl DelayLine {
+    /// Nothing held back, and nothing to hold back
+    pub(crate) fn idle(&self) -> bool {
+        self.target == 0 && self.buf.is_empty()
+    }
+
+    pub(crate) fn set_target(&mut self, bytes: usize) {
+        if bytes > self.target {
+            self.buf.extend(std::iter::repeat_n(0u8, bytes - self.target));
+        } else if bytes < self.target {
+            let skip = (self.target - bytes).min(self.buf.len());
+            self.buf.drain(..skip);
+        }
+        self.target = bytes;
+    }
+
+    /// Appends `data`; returns what is due now (empty while the delay fills)
+    pub(crate) fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) {
+        self.buf.extend(data);
+        out.clear();
+        if self.buf.len() > self.target {
+            let n = self.buf.len() - self.target;
+            out.extend(self.buf.drain(..n));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_headphones_that_play_sooner_get_the_audio_later() {
+        // The stream's 150 ms, a further one 50 ms: that one 100 ms later
+        assert_eq!(added_delays(150_000, &[(50_000, 0)]), (0, vec![100_000]));
+        // A further one later than the stream's: the stream's delayed
+        assert_eq!(added_delays(40_000, &[(200_000, 0), (100_000, 0)]), (160_000, vec![0, 100_000]));
+        // No reports: nothing added
+        assert_eq!(added_delays(0, &[(0, 0)]), (0, vec![0]));
+        // An offset plays that one later...
+        assert_eq!(added_delays(100_000, &[(100_000, 30_000)]), (0, vec![30_000]));
+        // ...or sooner, the others then later, to a tenth of a millisecond
+        assert_eq!(added_delays(100_000, &[(100_000, -300)]), (300, vec![0]));
+    }
+
+    #[test]
+    fn a_delay_line_holds_its_target_and_changes_with_silence_or_a_skip() {
+        let mut l = DelayLine::default();
+        let mut out = Vec::new();
+        l.set_target(4);
+        l.feed(&[1, 2], &mut out);
+        assert_eq!(out, [0, 0]);
+        l.feed(&[3, 4], &mut out);
+        assert_eq!(out, [0, 0]);
+        l.feed(&[5, 6], &mut out);
+        assert_eq!(out, [1, 2]);
+        // Longer: silence where it changes, the audio goes on after it
+        l.set_target(6);
+        l.feed(&[7, 8], &mut out);
+        assert_eq!(out, [3, 4]);
+        l.feed(&[9, 10], &mut out);
+        assert_eq!(out, [5, 6]);
+        l.feed(&[11, 12], &mut out);
+        assert_eq!(out, [0, 0]);
+        // Shorter: skips the oldest (7 to 10)
+        l.set_target(2);
+        l.feed(&[13, 14], &mut out);
+        assert_eq!(out, [11, 12]);
+    }
+}
