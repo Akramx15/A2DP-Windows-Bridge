@@ -60,6 +60,7 @@ pub mod peer {
     pub use codec_aptx_adaptive::AptxAdaptivePeer;
     pub use codec_lhdcv5::LhdcV5Peer;
     pub use codec_opus::OpusPeer;
+    pub use codec_sbc::SbcPeer;
     pub use codec_ssc::SscPeer;
 }
 

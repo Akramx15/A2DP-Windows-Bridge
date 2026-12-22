@@ -1952,13 +1952,8 @@ fn timed_by_link_clock(kind: CodecKind, peer: &PeerParams) -> bool {
 fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
     let codec = codec::descriptor(kind);
     let ignore_sink_max = codec::dev::overrides().ignore_sink_max;
-    let mut peer = PeerParams {
-        sbc_min_bitpool: remote.sbc_min_bitpool(),
-        sbc_max_bitpool: remote.sbc_max_bitpool(),
-        sbc_unlisted: remote.sbc_unlisted(),
-        listed_key: remote.listed_key(ignore_sink_max),
-        ..PeerParams::default()
-    };
+    let mut peer = PeerParams::default();
+    peer.listed_key = remote.listed_key(ignore_sink_max);
     if let Some(c) = codec {
         let ask = stream_ask(req, kind);
         let inputs = codec::PeerInputs {
@@ -1986,17 +1981,11 @@ fn peer_inputs(remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &Stream
     // Developer mode: the encoder goes by the quality, not the sink's
     // maximum (LHDC V5's P7[5:4], AAC's bit rate, Opus 05's, the SBC
     // bitpool); the SET_CONFIGURATION still echoes the sink's (issue #237)
-    if ignore_sink_max {
-        if let Some(c) = codec {
-            if c.sink_max_listed(&peer) {
-                tracing::warn!("{}: ignoring the sink's maximum bit rate (developer mode)", kind.name());
-            }
-            c.ignore_sink_max(&mut peer);
+    if ignore_sink_max && let Some(c) = codec {
+        if c.sink_max_listed(&peer) {
+            tracing::warn!("{}: ignoring the sink's maximum bit rate (developer mode)", kind.name());
         }
-        // Above every codec cap; the sink's minimum still applies
-        if peer.sbc_max_bitpool >= 2 {
-            peer.sbc_max_bitpool = u8::MAX;
-        }
+        c.ignore_sink_max(&mut peer);
     }
     peer
 }
@@ -4478,11 +4467,11 @@ mod tests {
         fn of(peer: &PeerParams) -> Flat {
             Flat {
                 lhdcv5_bitrate_limits: peer.get::<codec::peer::LhdcV5Peer>().bitrate_limits,
-                sbc_min_bitpool: peer.sbc_min_bitpool,
-                sbc_max_bitpool: peer.sbc_max_bitpool,
-                sbc_bitpool: peer.sbc_bitpool,
-                sbc: peer.sbc,
-                sbc_unlisted: peer.sbc_unlisted,
+                sbc_min_bitpool: peer.get::<codec::peer::SbcPeer>().min_bitpool,
+                sbc_max_bitpool: peer.get::<codec::peer::SbcPeer>().max_bitpool,
+                sbc_bitpool: peer.get::<codec::peer::SbcPeer>().bitpool,
+                sbc: peer.get::<codec::peer::SbcPeer>().params,
+                sbc_unlisted: peer.get::<codec::peer::SbcPeer>().unlisted,
                 opus_frame_ms: peer.get::<codec::peer::OpusPeer>().frame_ms,
                 opus_channels: peer.get::<codec::peer::OpusPeer>().channels,
                 opus_max_bitrate: peer.get::<codec::peer::OpusPeer>().max_bitrate,
@@ -4610,6 +4599,20 @@ mod tests {
                         }
                         assert_eq!(peer.listed_key, old.listed_key(), "{kind}");
                         assert_eq!(peer.link_clock, None);
+                        // Developer mode's clearing of the sink's maximums
+                        let mut cleared = old;
+                        cleared.lhdcv5_bitrate_limits &= !0x30;
+                        if cleared.sbc_max_bitpool >= 2 {
+                            cleared.sbc_max_bitpool = u8::MAX;
+                        }
+                        cleared.aac_max_bitrate = 0;
+                        cleared.opus_max_bitrate = 0;
+                        assert_eq!(remote.listed_key(true), cleared.listed_key(), "{kind}");
+                        if let Some(c) = codec::descriptor(kind) {
+                            let mut p = peer.clone();
+                            c.ignore_sink_max(&mut p);
+                            assert_eq!(Flat::of(&p).of_kind(kind), cleared.of_kind(kind), "{kind} {req:?}");
+                        }
                         assert_eq!(
                             built_in(kind) && old_listed(kind, &old),
                             codec::descriptor(kind).is_some_and(|c| c.sink_max_listed(&peer)),

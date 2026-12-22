@@ -39,7 +39,7 @@ fn encoder(kind: CodecKind, bitpool: u8, unlisted: bool, mtu: u16) -> SbcEncoder
         mtu,
         bits_per_sample: 16,
         abr: false,
-        peer: PeerParams { sbc_bitpool: bitpool, sbc_unlisted: unlisted, ..Default::default() },
+        peer: PeerParams::with(codec_sbc::SbcPeer { bitpool, unlisted, ..Default::default() }),
     };
     match kind {
         CodecKind::SbcXq => SbcEncoder::new_xq(&config).unwrap(),

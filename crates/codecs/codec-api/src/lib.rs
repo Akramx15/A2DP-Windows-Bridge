@@ -4,8 +4,9 @@
 //!
 //! - [`Encoder`]: what the encode thread drives. One call encodes
 //!   [`Encoder::pcm_frames_per_encode`] PCM frames.
-//! - [`EncoderConfig`] with [`PeerParams`], [`Pcm`] / [`PcmFormat`],
-//!   [`Encoded`], [`EncoderDetails`] and [`EncoderError`].
+//! - [`EncoderConfig`] with [`PeerParams`] (each codec family's own part,
+//!   [`FamilyPeer`], and what every codec shares), [`Pcm`] /
+//!   [`PcmFormat`], [`Encoded`], [`EncoderDetails`] and [`EncoderError`].
 //! - [`abr`]: the stall memory that more than one codec's adaptive bit rate
 //!   uses.
 //! - [`packet`]: [`PacketRules`], how a codec's output goes into A2DP media
@@ -14,10 +15,9 @@
 //!   its encoder; each family implements it, crate codec hands them out.
 //!
 //! Nothing codec-specific may be added here: no encoder, no C library, no
-//! unsafe code, no table or rule of one codec. A helper that only one codec
-//! uses lives in that codec's crate. [`PeerParams`] is the one exception for
-//! now: a flat struct with a field group per codec, to be split per codec
-//! later.
+//! unsafe code, no table or rule of one codec, no field of one codec in
+//! [`PeerParams`] (it goes into that family's [`FamilyPeer`] struct). A
+//! helper that only one codec uses lives in that codec's crate.
 
 #![forbid(unsafe_code)]
 
@@ -94,7 +94,7 @@ impl<T: Any + std::fmt::Debug + Clone + PartialEq + Default + Send + Sync> Famil
 /// The family part of [`PeerParams`], if any. Compared as the one flat
 /// struct it replaced was: a part all at its defaults equals none.
 #[derive(Default)]
-pub struct FamilySlot(Option<Box<dyn FamilyPeer>>);
+struct FamilySlot(Option<Box<dyn FamilyPeer>>);
 
 impl Clone for FamilySlot {
     fn clone(&self) -> Self {
@@ -129,9 +129,7 @@ impl std::fmt::Debug for FamilySlot {
 /// an encoder reads it in its constructor, never per packet.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PeerParams {
-    /// Public only while the flat fields below move into their families
-    #[doc(hidden)]
-    pub family: FamilySlot,
+    family: FamilySlot,
     /// What the sink lists for codecs beyond the stream's own, as one
     /// number to compare (crate codec's `RemoteCaps::listed_key`): a
     /// reconnect sets the encoder up again when it changed, as when one
@@ -141,20 +139,6 @@ pub struct PeerParams {
     /// the piconet clock in µs and when it was read (None: no reading, the
     /// encoder is unavailable)
     pub link_clock: Option<(u32, std::time::Instant)>,
-    /// SBC / SBC XQ: the sink's SBC bitpool range (0 = not known); the
-    /// encoder keeps its bitpool within it
-    pub sbc_min_bitpool: u8,
-    pub sbc_max_bitpool: u8,
-    /// SBC / SBC XQ: the bitpool the profile (or a further headphone's
-    /// budget, more headphones) asks for (0 = by quality),
-    /// still within the sink's range
-    pub sbc_bitpool: u8,
-    /// SBC / SBC XQ: blocks, subbands, allocation and channel mode, those
-    /// of the SET_CONFIGURATION (`codec::caps::RemoteCaps::sbc_params`)
-    pub sbc: sbc::SbcParams,
-    /// SBC XQ: settings not held to the sink's list, its bitpool up to
-    /// SBC's 53 instead of [`sbc::xq_max_bitpool`] (issue #86)
-    pub sbc_unlisted: bool,
 }
 
 impl PeerParams {

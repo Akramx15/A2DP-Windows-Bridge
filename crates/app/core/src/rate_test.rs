@@ -135,12 +135,13 @@ fn stepping(kind: CodecKind, c: &EncoderConfig) -> Option<RateSteps> {
 
 /// SBC frames in one packet at `bitpool` (4 bits count them)
 fn sbc_frames_per_packet(kind: CodecKind, c: &EncoderConfig, bitpool: u8) -> u32 {
+    let params = c.peer.get::<codec::peer::SbcPeer>().params;
     let frame = codec::sbc::SbcConfig {
         sample_rate: c.sample_rate,
-        channel_mode: c.peer.sbc.channel_mode(kind, c.channels),
-        blocks: c.peer.sbc.blocks(),
-        subbands: c.peer.sbc.subbands(),
-        allocation: c.peer.sbc.allocation(),
+        channel_mode: params.channel_mode(kind, c.channels),
+        blocks: params.blocks(),
+        subbands: params.subbands(),
+        allocation: params.allocation(),
         bitpool,
     }
     .frame_len();
@@ -834,8 +835,8 @@ mod tests {
     #[test]
     fn sbc_steps_are_bitpools_around_the_frame_count_changes() {
         let mut c = config(48000, 895);
-        c.peer.sbc_min_bitpool = 2;
-        c.peer.sbc_max_bitpool = 53;
+        let sbc = c.peer.family_mut::<codec::peer::SbcPeer>();
+        (sbc.min_bitpool, sbc.max_bitpool) = (2, 53);
         let p = plan(CodecKind::Sbc, &c).unwrap();
         assert_eq!(p.unit, RateUnit::Bitpool);
         assert_eq!((p.min, p.max), (2, 53));
