@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 
+use bt_api::tuning::le_side_names;
 use btstack_sys::consts::*;
 use btstack_sys::{AttWriteRequest, CigParams, ConnectionType, Remote, Stack, events};
 use le_audio::defs::{
@@ -402,16 +403,7 @@ pub(crate) struct ConnectResult {
     pub reason: u8,
 }
 
-/// The parameters a link starts with
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LeLinkParams {
-    /// Connection interval, 1.25 ms units
-    pub interval: u16,
-    /// Connection events the peripheral may skip
-    pub latency: u16,
-    /// Supervision timeout, 10 ms units
-    pub supervision_timeout: u16,
-}
+pub use bt_api::central::LeLinkParams;
 
 /// How a connection attempt sets the link up
 #[derive(Clone, Copy, Debug, Default)]
@@ -633,7 +625,7 @@ impl<'a> LeCtx<'a> {
         let d = self.device_by_handle(con)?;
         let addr = d.addr.addr;
         let identity = self.resolved_identity(&addr).map(|a| a.addr);
-        [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
+        [Some(addr), identity].into_iter().flatten().find(bt_api::on_air::receiver_silenced)
     }
 
     /// The device on `con`: the identity its address resolves to, else
@@ -2491,12 +2483,12 @@ impl<'a> LeCtx<'a> {
         // only by name: a device's own preset or --le-preset game_48; never
         // planned on its own
         let mut presets = self.presets().clone();
-        if crate::le::bap::game_mode() {
+        if bt_api::tuning::game_mode() {
             for p in le_audio::presets::game_presets() {
                 presets.add(p);
             }
             // Its microphone (developer test, game_codec.json)
-            if let Some(octets) = crate::le::bap::game_mic() {
+            if let Some(octets) = bt_api::tuning::game_mic() {
                 for p in le_audio::presets::game_mic_presets(octets) {
                     presets.add(p);
                 }
@@ -2826,22 +2818,13 @@ fn parse_ad(r: &mut LeScanResult, data: &[u8]) {
     // the LE side of a dual-mode device (a Philips TAZ6000 advertises
     // "Philips TAZ6000-LE" with its name and maker data only): a candidate
     // as well, connecting tells. A name is no proof, so not for everyone.
-    if !r.le_audio && r.connectable && LE_SIDE_NAMES.load(Ordering::Relaxed) && le_side_name(&r.name) {
+    if !r.le_audio && r.connectable && le_side_names() && le_side_name(&r.name) {
         r.le_audio = true;
         r.appearance_only = r.rsi.is_none();
         if r.note.is_empty() {
             r.note = "LE side by its name, LE Audio not advertised".into();
         }
     }
-}
-
-/// [`set_le_side_names`]
-static LE_SIDE_NAMES: AtomicBool = AtomicBool::new(false);
-
-/// Developer mode: a connectable advertiser whose name ends like an LE
-/// side's ("-LE", " LEA") is listed as LE Audio, without advertising it
-pub fn set_le_side_names(on: bool) {
-    LE_SIDE_NAMES.store(on, Ordering::Relaxed);
 }
 
 /// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
@@ -3649,7 +3632,7 @@ mod tests {
         assert!(e.le_audio && !e.appearance_only);
         // A name that tells an LE side, nothing else: a candidate too (in
         // developer mode)
-        set_le_side_names(true);
+        bt_api::tuning::set_le_side_names(true);
         let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
         let mut ad = vec![2, 0x01, 0x06, 19, 0x09];
         ad.extend_from_slice(b"Philips TAZ6000-LE");

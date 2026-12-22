@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use bt_host::HeadsetMic;
-use bt_host::media::clamp_media_payload_limit;
+use bt_api::HeadsetMic;
 use codec::{CodecKind, Quality};
+use media_queue::media::clamp_media_payload_limit;
 
 use crate::media_eq::MediaEq;
 use crate::stream::{Bitpools, SourceRequest, StreamRequest, VolumeSync};
@@ -935,7 +935,7 @@ impl Profile {
         if self.le_audio {
             return None;
         }
-        let aid = bt_host::parse_addr(&self.hearing_aid_beside)?;
+        let aid = bt_api::parse_addr(&self.hearing_aid_beside)?;
         Some(crate::stream::AshaRequest::Beside {
             aid,
             delay_ms: self.hearing_aid_delay_ms.min(crate::asha::MAX_DELAY_MS),
@@ -944,7 +944,7 @@ impl Profile {
     }
 
     pub fn to_request(&self, legacy_max_media_payload: u16) -> Result<StreamRequest, ProfileError> {
-        let device = bt_host::parse_addr(&self.device_address)
+        let device = bt_api::parse_addr(&self.device_address)
             .ok_or_else(|| ProfileError::Address(self.device_address.clone()))?;
         let source = self.source();
         let volume_sync = match self.volume_sync.as_str() {
@@ -1000,20 +1000,20 @@ impl Profile {
                 // headphones or the build not have it), its own microphone
                 // (the stream keeps it first next to the microphone)
                 if self.le_game {
-                    return bt_host::LeRequest {
+                    return crate::le_request::LeRequest {
                         preferred_preset: Some(le_audio::presets::GAME.into()),
                         mic_side,
-                        ..bt_host::LeRequest::default()
+                        ..crate::le_request::LeRequest::default()
                     };
                 }
-                bt_host::LeRequest {
+                crate::le_request::LeRequest {
                     low_latency: self.le_low_latency,
                     preferred_preset: (!self.le_preset.is_empty()).then(|| self.le_preset.clone()),
                     preferred_call_preset: (!self.le_call_preset.is_empty()).then(|| self.le_call_preset.clone()),
                     call_game: !self.le_call_preset.is_empty() && self.le_call_game,
                     preferred_mic_preset: (!self.le_mic_preset.is_empty()).then(|| self.le_mic_preset.clone()),
                     mic_side,
-                    ..bt_host::LeRequest::default()
+                    ..crate::le_request::LeRequest::default()
                 }
             }),
             asha: self.asha_request(),
@@ -1089,7 +1089,7 @@ pub fn make_names_unique(list: &mut [Profile]) -> usize {
 /// without a valid address are left as they are. Returns the names of the
 /// profiles folded away, in order.
 pub fn consolidate(list: &mut Vec<Profile>, last_profile: &str) -> Vec<String> {
-    let key = |p: &Profile| bt_host::parse_addr(&p.device_address).map(|a| (a, p.le_audio));
+    let key = |p: &Profile| bt_api::parse_addr(&p.device_address).map(|a| (a, p.le_audio));
     // The kept profile of each device
     let mut keeper: std::collections::HashMap<_, usize> = std::collections::HashMap::new();
     for (i, p) in list.iter().enumerate() {
@@ -2453,7 +2453,10 @@ mod tests {
         assert_eq!(r.device, [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x12]);
         // GMAP low latency (LC3 LL): off unless the profile says otherwise
         // (issue #86: LC3 is the default)
-        assert_eq!(r.le, Some(bt_host::LeRequest { low_latency: false, ..bt_host::LeRequest::default() }));
+        assert_eq!(
+            r.le,
+            Some(crate::le_request::LeRequest { low_latency: false, ..crate::le_request::LeRequest::default() })
+        );
         assert_eq!(r.source, SourceRequest::SystemLoopback);
         // Written back as v1 wrote it; a classic profile has no key
         let out = serde_json::to_value(p).unwrap();

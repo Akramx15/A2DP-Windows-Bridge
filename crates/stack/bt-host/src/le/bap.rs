@@ -38,6 +38,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use bt_api::tuning::{CigOverrides, cig_overrides, game_flush_timeout, game_presentation_delay};
 use btstack_sys::consts::{ERROR_CODE_ACL_CONNECTION_ALREADY_EXISTS, ERROR_CODE_MEMORY_CAPACITY_EXCEEDED};
 use btstack_sys::{CigParams, CisParams, events};
 use le_audio::defs::*;
@@ -390,116 +391,6 @@ const REFRESH_MS: u32 = 500;
 /// server that did not start
 const WAIT_REFRESH_MS: u32 = 2000;
 
-/// Developer > Debug: LE Set CIG Parameters values that replace what the
-/// plan and the servers' preferences give (Config QoS gets the same), for
-/// trying a controller's ISO interval choice without a new build (issue
-/// #86). Taken as they are: no server preference caps them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CigOverrides {
-    /// Max transport latency C->P in ms; 0: as planned
-    pub latency_c_to_p_ms: u16,
-    /// Max transport latency P->C in ms; 0: as planned
-    pub latency_p_to_c_ms: u16,
-    /// RTN C->P; None: as planned
-    pub rtn_c_to_p: Option<u8>,
-    /// RTN P->C; None: as planned
-    pub rtn_p_to_c: Option<u8>,
-    /// Interleaved packing instead of sequential
-    pub interleaved: bool,
-}
-
-static CIG_OVERRIDES: std::sync::Mutex<CigOverrides> = std::sync::Mutex::new(CigOverrides {
-    latency_c_to_p_ms: 0,
-    latency_p_to_c_ms: 0,
-    rtn_c_to_p: None,
-    rtn_p_to_c: None,
-    interleaved: false,
-});
-
-/// Developer > Debug's jitter buffer margin (sets over the prefill
-/// base at the start); u8::MAX: the default
-static BUFFER_MARGIN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
-
-/// Sets the jitter buffer margin of the next LE Audio stream (unicast and
-/// broadcast; frames, capped at 7); None: the default (3)
-pub fn set_buffer_margin(margin: Option<u8>) {
-    BUFFER_MARGIN.store(margin.unwrap_or(u8::MAX), std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_buffer_margin`]'s value
-pub(crate) fn buffer_margin() -> Option<u8> {
-    Some(BUFFER_MARGIN.load(std::sync::atomic::Ordering::Acquire)).filter(|&m| m != u8::MAX)
-}
-
-/// Game Mode (vendor codec, experimental) may be planned: set by the core
-/// in a build with its encoder while the Developer setting is on, or for a
-/// developer replay
-static GAME_MODE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Lets the next LE Audio streams offer and plan Game Mode (a device's own
-/// preset only) or not (the default)
-pub fn set_game_mode(on: bool) {
-    GAME_MODE.store(on, std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_game_mode`]'s value
-pub(crate) fn game_mode() -> bool {
-    GAME_MODE.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// Game Mode's microphone: 0 off, else 1 + the octets per SDU asked for
-/// (1: the presets' own, the default)
-static GAME_MIC: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(1);
-
-/// Lets the next Game Mode streams take the headset's game codec
-/// microphone (on by default; game_codec.json can turn it off): `octets`
-/// per SDU, 0 for the presets' own (le_audio::presets::game_mic_presets)
-pub fn set_game_mic(on: bool, octets: u16) {
-    let v = if on { octets.saturating_add(1) } else { 0 };
-    GAME_MIC.store(v, std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_game_mic`]'s value: the octets asked for (0: the presets' own),
-/// None when off
-pub fn game_mic() -> Option<u16> {
-    match GAME_MIC.load(std::sync::atomic::Ordering::Acquire) {
-        0 => None,
-        v => Some(v - 1),
-    }
-}
-
-/// Game Mode's flush timeout C->P (ISO intervals an SDU may be sent in);
-/// 0: [`GAME_FLUSH_TIMEOUT_DEFAULT`]
-static GAME_FLUSH_TIMEOUT: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Game Mode's flush timeout when none is set: 3 intervals (12.5 ms at
-/// 5 ms) kept a BNC500 on a Realtek adapter clean where 1 lost about one
-/// SDU a second
-pub const GAME_FLUSH_TIMEOUT_DEFAULT: u8 = 3;
-
-/// Sets the flush timeout of the next Game Mode CIG (1..=8 intervals; 0:
-/// the default)
-pub fn set_game_flush_timeout(ft: u8) {
-    GAME_FLUSH_TIMEOUT.store(ft.min(8), std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_game_flush_timeout`]'s value, the default for 0
-pub(crate) fn game_flush_timeout() -> u8 {
-    match GAME_FLUSH_TIMEOUT.load(std::sync::atomic::Ordering::Acquire) {
-        0 => GAME_FLUSH_TIMEOUT_DEFAULT,
-        ft => ft,
-    }
-}
-
-/// Game Mode's presentation delay (ms); 0: the preset's
-static GAME_PRESENTATION_MS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// Sets the presentation delay of the next Game Mode stream in ms, kept
-/// within what the headphones take (0: the preset's)
-pub fn set_game_presentation_delay(ms: u8) {
-    GAME_PRESENTATION_MS.store(ms, std::sync::atomic::Ordering::Release);
-}
-
 /// `preset` with [`set_game_presentation_delay`]'s delay, if it is Game Mode's
 fn with_game_presentation(preset: &StreamPreset, ms: u8) -> StreamPreset {
     let mut p = preset.clone();
@@ -509,67 +400,6 @@ fn with_game_presentation(preset: &StreamPreset, ms: u8) -> StreamPreset {
     p
 }
 
-/// Developer > Debug: a CIS a frame behind the others is left as it is
-static REALIGN_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-static FAST_REALIGN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
-
-/// Use shorter CIS alignment windows, including during playback.
-pub fn set_fast_realign(enabled: bool) {
-    FAST_REALIGN.store(enabled, std::sync::atomic::Ordering::Relaxed);
-}
-
-pub(crate) fn fast_realign() -> bool {
-    FAST_REALIGN.load(std::sync::atomic::Ordering::Relaxed)
-}
-
-/// Turns the realignment of a CIS that plays a frame behind the others off
-/// (true) or on again (the default); followed while a stream runs
-pub fn set_realign_off(off: bool) {
-    REALIGN_OFF.store(off, std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_realign_off`]'s value
-pub(crate) fn realign_off() -> bool {
-    REALIGN_OFF.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// Developer > Debug: the SDU sets the CIS sender runs ahead of real time;
-/// 0: the default (iso_send's LEAD_SETS)
-static SEND_LEAD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-
-/// The most [`set_send_lead`] takes
-pub const SEND_LEAD_MAX: u8 = 4;
-
-/// Sets how many SDU sets the CIS sender hands to the controller ahead of
-/// their interval (1..=[`SEND_LEAD_MAX`]; 0: the default, 2). Each set less
-/// is a frame less delay, and a frame less room for a late timer. Followed
-/// while a stream runs; its queue and prefill are sized when it starts
-pub fn set_send_lead(sets: u8) {
-    SEND_LEAD.store(sets.min(SEND_LEAD_MAX), std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_send_lead`]'s value; None: the default
-pub(crate) fn send_lead() -> Option<u8> {
-    Some(SEND_LEAD.load(std::sync::atomic::Ordering::Acquire)).filter(|&n| n != 0)
-}
-
-/// Developer > Debug: the jitter buffer gives back what it holds beyond its
-/// first prefill
-static BUFFER_TRIM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// The next LE Audio stream's jitter buffer drops a set once it held more
-/// than its first prefill for a while (true), or keeps what underruns and
-/// clock drift added (the default); unicast and broadcast
-pub fn set_buffer_trim(on: bool) {
-    BUFFER_TRIM.store(on, std::sync::atomic::Ordering::Release);
-}
-
-/// [`set_buffer_trim`]'s value
-pub(crate) fn buffer_trim() -> bool {
-    BUFFER_TRIM.load(std::sync::atomic::Ordering::Acquire)
-}
-
-/// Sets the overrides the next CIG is created with (default: none)
 /// The presentation delay LC3 LL asks of the sinks of a low-latency
 /// preset (Target_Latency low), as GMAP's game settings ask: BAP's 40 ms
 /// is only its presets' default, and earbuds that take 8 to 40 ms played
@@ -589,14 +419,6 @@ fn sink_presentation_delay(preset: &StreamPreset, low_latency: bool, range: (u32
         preset.presentation_delay_us
     };
     wanted.min(range.1).max(range.0)
-}
-
-pub fn set_cig_overrides(o: CigOverrides) {
-    *CIG_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner()) = o;
-}
-
-fn cig_overrides() -> CigOverrides {
-    *CIG_OVERRIDES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Max transport latency (0..=4000 ms) and RTN (0..=15) out of range are
@@ -1290,8 +1112,7 @@ impl Unicast {
                 phy = PHY_1M;
             }
         }
-        let preset =
-            with_game_presentation(&plan.preset, GAME_PRESENTATION_MS.load(std::sync::atomic::Ordering::Acquire));
+        let preset = with_game_presentation(&plan.preset, game_presentation_delay());
         let pd = sink_presentation_delay(&preset, env.low_latency(), range[0], preferred_pd_min);
         let mut latency = [latency[0].max(5), latency[1].max(5)];
         let mut rtn =

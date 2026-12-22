@@ -139,7 +139,7 @@ pub const LEAD_SETS: u64 = 2;
 
 /// The SDU sets the CIS sender runs ahead of real time now
 pub(crate) fn lead_sets() -> u64 {
-    super::bap::send_lead().map_or(LEAD_SETS, u64::from)
+    bt_api::tuning::send_lead().map_or(LEAD_SETS, u64::from)
 }
 
 /// Intervals a stopping broadcast waits at most for the rest of its round:
@@ -1225,7 +1225,7 @@ impl IsoSender {
             }
             // Receivers may drop their BIS now: the assistants tell them
             // again rather than take it for their own pause
-            crate::le::broadcast::note_big_slow();
+            bt_api::on_air::note_big_slow();
             tracing::debug!(
                 "LE Audio: {} BIG round(s) in {span} ms ({pct} % of the intervals), {} slow window(s) in a row",
                 self.rate_rounds,
@@ -1632,7 +1632,7 @@ impl IsoSender {
         self.last_health_ms = now;
         self.last_align_ms = now;
         self.last_trim_ms = now;
-        self.fast_realign = super::bap::fast_realign();
+        self.fast_realign = bt_api::tuning::fast_realign();
         self.arm_alignment();
         for c in &mut self.cis {
             c.progress_ms = now;
@@ -1829,7 +1829,7 @@ impl IsoSender {
         } else if stalled > 0 && stalled < up && self.stall.is_none() {
             tracing::trace!("LE Audio: {stalled} of {up} CIS stalled, the others play on");
         }
-        self.check_windows(now, super::bap::fast_realign());
+        self.check_windows(now, bt_api::tuning::fast_realign());
         if now.wrapping_sub(self.last_stats_ms) >= STATS_MS {
             self.last_stats_ms = now;
             self.refresh_queue_stats();
@@ -1859,7 +1859,7 @@ impl IsoSender {
             if let Some(h) = self.quality_reading.take() {
                 tracing::info!("LE Audio: CIS 0x{h:04X}: no answer to the ISO link quality read in 10 s");
             }
-            if !self.quality_off && super::bap::game_mode() {
+            if !self.quality_off && bt_api::tuning::game_mode() {
                 self.quality_todo = self.cis.iter().filter(|c| c.alive).map(|c| c.handle).collect();
             }
         }
@@ -1932,7 +1932,7 @@ impl IsoSender {
             .filter(|(_, c)| c.alive)
             .filter_map(|(i, c)| c.take_align_delays(min_samples).map(|(low, median)| (i, low, median)))
             .collect();
-        if delays.len() < 2 || super::bap::realign_off() {
+        if delays.len() < 2 || bt_api::tuning::realign_off() {
             self.align_suspect = None;
             return;
         }
@@ -2068,7 +2068,11 @@ impl IsoSender {
         self.saturation.observe(
             late,
             &sequences,
-            saturated && exhausted && self.trim_settle == 0 && losses >= RESYNC_MIN_LOSS && !super::bap::realign_off(),
+            saturated
+                && exhausted
+                && self.trim_settle == 0
+                && losses >= RESYNC_MIN_LOSS
+                && !bt_api::tuning::realign_off(),
         );
         let Some(low) = low else {
             self.drained_windows = 0;
@@ -2886,7 +2890,7 @@ mod tests {
         assert_eq!(s.realigns, 1);
         let gaps: Vec<u16> = right.windows(2).filter(|w| w[1] != w[0] + 1).map(|w| w[1]).collect();
         assert_eq!(gaps.len(), 1, "{gaps:?}");
-        let correction = if super::super::bap::fast_realign() { 190..=210 } else { 790..=810 };
+        let correction = if bt_api::tuning::fast_realign() { 190..=210 } else { 790..=810 };
         assert!(correction.contains(&gaps[0]), "{gaps:?}");
     }
 

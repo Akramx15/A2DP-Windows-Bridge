@@ -16,8 +16,8 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
-use bt_host::a2dp::{A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
-use bt_host::{BtHost, ReconnectError};
+use bt_api::a2dp::{A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
+use bt_api::{A2dpSource, ReconnectError};
 use codec::CodecKind;
 use codec::caps::{
     AacCapabilities, CODEC_TYPE_AAC, CODEC_TYPE_SBC, Configuration, LocalEndpoint, RemoteCaps, SbcCapabilities,
@@ -74,7 +74,7 @@ pub fn set_configuration(config: &Configuration) -> SetConfiguration {
     }
 }
 
-/// A stream set up again ([`bt_host::Reconnected`]), with the
+/// A stream set up again ([`bt_api::Reconnected`]), with the
 /// configuration as the codecs built it
 #[derive(Debug, Clone)]
 pub struct Reconnected {
@@ -103,7 +103,7 @@ impl<'a> Rebuild<'a> {
     }
 
     /// The stack streams only with a configuration it got from here
-    fn done(self, r: bt_host::Reconnected) -> Result<Reconnected, ReconnectError> {
+    fn done(self, r: bt_api::Reconnected) -> Result<Reconnected, ReconnectError> {
         let built = self.built.into_inner();
         let Some(config) = built.into_iter().rev().find(|c| set_configuration(c) == r.config) else {
             tracing::warn!("reconnect: the stack streams with a configuration not built here");
@@ -115,7 +115,7 @@ impl<'a> Rebuild<'a> {
 
 /// [`BtHost::reconnect`] with the configuration built from [`RemoteCaps`]
 pub fn reconnect(
-    host: &BtHost,
+    host: &dyn A2dpSource,
     rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
 ) -> Result<Reconnected, ReconnectError> {
     let r = Rebuild::new(rebuild);
@@ -126,7 +126,7 @@ pub fn reconnect(
 /// [`BtHost::configure_and_start`] with the configuration built from
 /// [`RemoteCaps`]
 pub fn configure_and_start(
-    host: &BtHost,
+    host: &dyn A2dpSource,
     remote: RemoteSeps,
     before: &Configuration,
     rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
@@ -431,13 +431,13 @@ mod tests {
         let second = r.call(&seps).unwrap();
         assert_ne!(first, second);
         assert!(r.call(&seps).is_none());
-        let up = bt_host::Reconnected { remote: seps.clone(), config: second, mtu: 600 };
+        let up = bt_api::Reconnected { remote: seps.clone(), config: second, mtu: 600 };
         let done = r.done(up).unwrap();
         assert_eq!(done.config, emulator_caps().configuration(CodecKind::Sbc, 44100, 2, 16).unwrap());
         assert_eq!(done.mtu, 600);
         // A configuration not built here
         let r = Rebuild::new(&next);
-        let up = bt_host::Reconnected { remote: seps, config: first, mtu: 600 };
+        let up = bt_api::Reconnected { remote: seps, config: first, mtu: 600 };
         assert_eq!(r.done(up).unwrap_err(), ReconnectError::Failed);
     }
 

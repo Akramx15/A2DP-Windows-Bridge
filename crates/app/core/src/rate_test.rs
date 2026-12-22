@@ -30,9 +30,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::LinkStats;
 use codec::{CodecKind, EncoderConfig, PacketRules, Quality, RateSteps};
 use ipc::{RateDrops, RateTestPhase, RateTestPlan, RateTestRow, RateTestState, RateUnit};
+use media_queue::LinkStats;
 
 /// Drops this long after a change count as its startup
 pub const STARTUP: Duration = Duration::from_secs(5);

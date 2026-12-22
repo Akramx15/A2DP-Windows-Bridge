@@ -426,7 +426,7 @@ pub fn adapter_caps_file(config: &Path) -> PathBuf {
 }
 
 /// Which INFs of the driver store list USB IDs, kept for the first read
-/// after Windows started (bt_host::driver_package::set_kept_file): names
+/// after Windows started (bt_chips::driver_package::set_kept_file): names
 /// of Windows' files only, checked against the store when read, safe to
 /// delete
 pub fn driver_packages_file(config: &Path) -> PathBuf {

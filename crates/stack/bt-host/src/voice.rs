@@ -25,49 +25,9 @@ use btstack_sys::consts::{
 };
 use btstack_sys::events::BufferSize;
 
+pub use bt_api::voice::{HeadsetMic, HostError, NO_SCO_PATH, VoiceEvent, VoiceRx, VoiceTx};
+
 use crate::events::{event_type, le16, u8_at};
-
-/// Headset mode of a stream (the profile's `headset_mic`, developer mode)
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub enum HeadsetMic {
-    #[default]
-    Off,
-    /// The voice link for as long as the stream runs
-    On,
-    /// The microphone only while an application records from the
-    /// microphone output's capture side: classic devices open the voice
-    /// link (full-quality A2DP otherwise), LE Audio sets the stream up
-    /// again in the conversational configuration (the media one otherwise)
-    Auto,
-}
-
-impl HeadsetMic {
-    /// "off" | "on" | "auto"; anything else is off
-    pub fn parse(s: &str) -> HeadsetMic {
-        match s {
-            "on" => HeadsetMic::On,
-            "auto" => HeadsetMic::Auto,
-            _ => HeadsetMic::Off,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            HeadsetMic::Off => "off",
-            HeadsetMic::On => "on",
-            HeadsetMic::Auto => "auto",
-        }
-    }
-
-    /// Not off: the stack offers voice, the profile's output is needed
-    pub fn is_on(self) -> bool {
-        self != HeadsetMic::Off
-    }
-}
-
-/// The status of [`VoiceEvent::Failed`] and [`HostError::Refused`] when the
-/// transport or the controller cannot carry SCO for the link
-pub const NO_SCO_PATH: u8 = 0xFF;
 
 /// Failed SCO sends in a row after which the audio connection is given up
 const SEND_FAILURES: u32 = 10;
@@ -79,56 +39,6 @@ const SEND_FAILURES: u32 = 10;
 const SLC_SETTLE: Duration = Duration::from_millis(1000);
 /// ... and since the last command the headphones sent
 const HF_QUIET: Duration = Duration::from_millis(500);
-
-/// What happens to the HFP audio connection ([`crate::HostEvent::Voice`])
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum VoiceEvent {
-    /// The audio connection is up: the negotiated codec (HFP codec id: 1
-    /// CVSD, 2 mSBC, 3 LC3-SWB), the SCO handle, and the packet lengths
-    /// of the (e)SCO link over the air (0 for SCO)
-    Established { codec: u8, sco_handle: u16, rx_len: u16, tx_len: u16 },
-    /// The audio connection went down (asked for, or by the headphones)
-    Released,
-    /// The audio connection could not be opened (HCI / BTstack status), or
-    /// SCO cannot flow on it ([`NO_SCO_PATH`], or the status of the sends
-    /// that kept failing): closed already when it was asked for, otherwise
-    /// the caller closes it
-    Failed { status: u8 },
-}
-
-/// Payload bytes to send, on the BTstack thread
-pub trait VoiceTx: Send {
-    /// Fills `out` completely (the SCO payload of one packet)
-    fn fill(&mut self, out: &mut [u8]);
-    /// The last `len` bytes filled were not sent (the send failed): the
-    /// byte stream on the link is that much shorter
-    fn unsent(&mut self, _len: usize) {}
-}
-
-/// Received payloads, on the BTstack thread
-pub trait VoiceRx: Send {
-    /// One SCO packet's payload; `status` is the HCI packet status flag (0
-    /// correctly received, 1 possibly invalid, 2 no data, 3 partially lost)
-    fn packet(&mut self, payload: &[u8], status: u8);
-}
-
-/// Why a voice request failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HostError {
-    /// The stack was set up without voice ([`crate::HostConfig::voice`])
-    NotEnabled,
-    /// No HFP service level connection (yet)
-    NotConnected,
-    /// An audio connection is already open or being opened
-    Busy,
-    /// The service level connection is too fresh, or the headphones are
-    /// still sending commands: ask again shortly
-    Settling,
-    /// BTstack refused the request (its status)
-    Refused(u8),
-    /// The BTstack thread did not answer
-    NoAnswer,
-}
 
 /// "CVSD", "mSBC", "LC3-SWB"
 pub fn codec_name(codec: u8) -> &'static str {

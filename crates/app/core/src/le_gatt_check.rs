@@ -24,7 +24,7 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeAddr, LeKeys};
+use bt_api::{Host, LeAddr, LeKeys};
 
 /// How long the device's adverts are looked for: the address it advertises
 /// with now (a private one, or its identity)
@@ -43,7 +43,7 @@ const CONNECT_MIN: Duration = Duration::from_secs(2);
 /// is no longer looked at
 pub const MAX_TRIES: u8 = 3;
 /// [`Record::bond`] of a device whose pairing gave no LE keys: no
-/// generation ([`bt_host::LeKeys::generation`]) is ever this, so keys given
+/// generation ([`bt_api::LeKeys::generation`]) is ever this, so keys given
 /// later start the record anew
 pub const NO_KEYS: u32 = u32::MAX;
 
@@ -79,7 +79,7 @@ pub struct Record {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub tries: u8,
     /// The generation of the LE bond it was looked at with
-    /// ([`bt_host::LeKeys::generation`]): a new bond (a new pairing) looks
+    /// ([`bt_api::LeKeys::generation`]): a new bond (a new pairing) looks
     /// again. Never anything of the keys: this file goes into diagnostics.
     #[serde(default)]
     pub bond: u32,
@@ -186,7 +186,7 @@ impl Gates {
 /// up, or went down while it was set up or secured. Never a device that
 /// wants to pair or refuses the stored key.
 pub fn retryable(error: &str) -> bool {
-    [bt_host::LE_SECURING_CUT, bt_host::LE_LINK_DOWN, bt_host::LE_NO_LINK, bt_host::LE_CONNECT_TIMED_OUT]
+    [bt_api::LE_SECURING_CUT, bt_api::LE_LINK_DOWN, bt_api::LE_NO_LINK, bt_api::LE_CONNECT_TIMED_OUT]
         .iter()
         .any(|e| error.starts_with(e))
 }
@@ -241,7 +241,7 @@ pub fn outcome_of(services: &[u16]) -> Outcome {
 /// advertise (a failed try). A link that goes down as it is set up is
 /// connected again ([`retryable`]), [`CONNECT_ATTEMPTS`] times at most
 /// within [`TOTAL`]: one try for the record however many.
-pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
+pub fn look(host: &dyn Host, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
     let start = Instant::now();
     let at = match seen {
         Some(a) => a,
@@ -263,7 +263,7 @@ pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn
         let left = TOTAL.saturating_sub(start.elapsed());
         match host.le_connect_with_keys(at, CONNECT_TIMEOUT.min(left)) {
             Ok(d) => break d,
-            Err(e) if stopped() || e == bt_host::LE_CONNECT_BUSY => {
+            Err(e) if stopped() || e == bt_api::LE_CONNECT_BUSY => {
                 tracing::info!("LE Audio check: not done ({e})");
                 return Outcome::Skipped;
             }
@@ -401,14 +401,14 @@ mod tests {
 
     #[test]
     fn a_link_lost_while_set_up_is_connected_again_a_refusal_is_not() {
-        assert!(retryable(&format!("{} (0x3e)", bt_host::LE_SECURING_CUT)));
-        assert!(retryable(&format!("{} (0x08)", bt_host::LE_LINK_DOWN)));
-        assert!(retryable(bt_host::LE_NO_LINK));
-        assert!(retryable(bt_host::LE_CONNECT_TIMED_OUT));
-        assert!(!retryable(bt_host::LE_PAIRING_NOT_ASKED));
-        assert!(!retryable(&format!("{} (0x06)", bt_host::LE_PAIRING_NOT_ASKED)));
+        assert!(retryable(&format!("{} (0x3e)", bt_api::LE_SECURING_CUT)));
+        assert!(retryable(&format!("{} (0x08)", bt_api::LE_LINK_DOWN)));
+        assert!(retryable(bt_api::LE_NO_LINK));
+        assert!(retryable(bt_api::LE_CONNECT_TIMED_OUT));
+        assert!(!retryable(bt_api::LE_PAIRING_NOT_ASKED));
+        assert!(!retryable(&format!("{} (0x06)", bt_api::LE_PAIRING_NOT_ASKED)));
         assert!(!retryable("encryption failed (0x05)"));
-        assert!(!retryable(bt_host::LE_CONNECT_BUSY));
+        assert!(!retryable(bt_api::LE_CONNECT_BUSY));
     }
 
     #[test]

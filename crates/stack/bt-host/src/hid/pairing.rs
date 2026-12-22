@@ -16,6 +16,7 @@
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
+pub use bt_api::hid::Passkey;
 use btstack_sys::Stack;
 
 use super::{HidEngine, HidEvent};
@@ -27,36 +28,6 @@ static GENERATION: AtomicU32 = AtomicU32::new(1);
 /// not end a new one)
 pub(crate) fn next_pairing_generation() -> u32 {
     GENERATION.fetch_add(1, Ordering::Relaxed)
-}
-
-/// A passkey to show: six digits. Its Debug form hides it, so that a log
-/// of a whole event never holds it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Passkey(u32);
-
-impl Passkey {
-    pub fn new(value: u32) -> Passkey {
-        Passkey(value % 1_000_000)
-    }
-
-    /// A fresh one (legacy pairing's PIN, which BlueCaster chooses)
-    pub fn random() -> Passkey {
-        use std::hash::{BuildHasher, Hasher};
-        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-        h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos()));
-        Passkey::new((h.finish() % 1_000_000) as u32)
-    }
-
-    /// The six digits, leading zeros included
-    pub fn digits(&self) -> String {
-        format!("{:06}", self.0)
-    }
-}
-
-impl std::fmt::Debug for Passkey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Passkey(hidden)")
-    }
 }
 
 struct Target {

@@ -347,7 +347,7 @@ fn system_text(config: &Path) -> String {
     // the [Environment] section are in diagnostics.txt: here only what
     // identifies the devices, and every package that names their USB ID
     s.push_str("\n== USB devices that look like Bluetooth adapters (their facts: diagnostics.txt) ==\n");
-    let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(10));
+    let packages = bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(10));
     match win_sys::usb_adapters::enumerate(false) {
         Ok(devices) => {
             for d in devices.iter().filter(|d| d.looks_like_bluetooth()) {

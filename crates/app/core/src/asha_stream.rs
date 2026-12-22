@@ -5,7 +5,7 @@
 //! Same lifecycle as the LE Audio session ([`crate::le_stream`]), much
 //! shorter: refuse while Bluetooth LE is off for the stack
 //! (error.hearing_aid_needs_le); BTstack up with LE (wait for
-//! `BtHost::asha_ready`, else error.hearing_aid_unavailable); connect the
+//! `bt_api::Asha::asha_ready`, else error.hearing_aid_unavailable); connect the
 //! hearing aid and, when it is one of a pair, look for the other side by
 //! what both advertise and connect it too (not found: the stream plays to
 //! the one, status.hearing_aid_one); start them ([`AshaStream::start`]);
@@ -18,7 +18,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::{GattClient, Host};
 
 use crate::asha::{AshaAudioPath, AshaStream, HearingAid};
 use crate::messages::Msg;
@@ -51,7 +51,7 @@ struct Playing {
 
 /// The other side of `aid`'s pair, by what both advertise; None when it
 /// does not show up in time (or `stopped`)
-fn find_partner(host: &BtHost, aid: &HearingAid, stopped: &dyn Fn() -> bool) -> Option<[u8; 6]> {
+fn find_partner(host: &dyn GattClient, aid: &HearingAid, stopped: &dyn Fn() -> bool) -> Option<[u8; 6]> {
     if !host.le_scan_start() {
         return None;
     }
@@ -71,14 +71,14 @@ fn find_partner(host: &BtHost, aid: &HearingAid, stopped: &dyn Fn() -> bool) -> 
 
 /// Connects the hearing aid of `req`, the other side of its pair when there
 /// is one, and starts them
-fn set_up(host: &Arc<BtHost>, req: &StreamRequest, stopped: &dyn Fn() -> bool) -> Result<Playing, Msg> {
+fn set_up(host: &Arc<dyn Host>, req: &StreamRequest, stopped: &dyn Fn() -> bool) -> Result<Playing, Msg> {
     let connect_error = |e: String| Msg::with("error.hearing_aid_connect", &[&e]);
-    let first = crate::asha::connect(host, req.device).map_err(connect_error)?;
+    let first = crate::asha::connect(&**host, req.device).map_err(connect_error)?;
     let mut aids = vec![first];
     let mut alone = false;
     if aids[0].binaural && !stopped() {
-        match find_partner(host, &aids[0], stopped) {
-            Some(address) => match crate::asha::connect(host, address) {
+        match find_partner(&**host, &aids[0], stopped) {
+            Some(address) => match crate::asha::connect(&**host, address) {
                 Ok(other) if other.hi_sync_id == aids[0].hi_sync_id && other.right != aids[0].right => {
                     aids.push(other);
                 }
@@ -106,7 +106,7 @@ fn set_up(host: &Arc<BtHost>, req: &StreamRequest, stopped: &dyn Fn() -> bool) -
     let volume = crate::asha::saved_volume(req.device).unwrap_or(START_VOLUME);
     tracing::info!("ASHA: starting at volume {volume}");
     let stream =
-        AshaStream::start(host, aids, volume, false, 0).map_err(|e| Msg::with("error.hearing_aid_stream", &[&e]))?;
+        AshaStream::start(&**host, aids, volume, false, 0).map_err(|e| Msg::with("error.hearing_aid_stream", &[&e]))?;
     host.asha_volume_targets(stream.volume_targets(), volume);
     let default = match req.source.default_switch_device() {
         Some((id, name)) => DefaultDeviceGuard::switch_to(id, name),
@@ -117,19 +117,19 @@ fn set_up(host: &Arc<BtHost>, req: &StreamRequest, stopped: &dyn Fn() -> bool) -
         Err(e) => {
             tracing::error!("ASHA: audio capture: {e}");
             host.asha_volume_targets(Vec::new(), 0);
-            stream.stop(host);
+            stream.stop(&**host);
             Err(Msg::new("error.wasapi_init"))
         }
     }
 }
 
 /// Ends what plays: the capture, the hearing aids, their links
-fn tear_down(host: &Arc<BtHost>, playing: Playing) {
+fn tear_down(host: &Arc<dyn Host>, playing: Playing) {
     let Playing { stream, audio, .. } = playing;
     audio.stop();
     host.asha_volume_targets(Vec::new(), 0);
     tracing::info!("ASHA: {}", stream.stats_line());
-    stream.stop(host);
+    stream.stop(&**host);
     host.le_disconnect_all();
 }
 
@@ -199,7 +199,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     if let Some(p) = &playing {
         report(p);
     }
-    inner.save_le_device(&bt_host::addr_str(&req.device), &req.device_name);
+    inner.save_le_device(&bt_api::addr_str(&req.device), &req.device_name);
 
     let sync_volume = req.source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;
     let mut volume = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &req.source)
@@ -218,11 +218,11 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             break;
         }
         if let Some(v) = volume.as_mut() {
-            v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&host));
+            v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);
-            crate::asha::remember_volume(req.device, bt_host::asha_volume_of_level(level));
+            crate::asha::remember_volume(req.device, bt_api::asha::volume_of_level(level));
             inner.send_event(crate::service::ServiceEvent::Volume(level));
         }
         output_mute.tick(mutes_output);

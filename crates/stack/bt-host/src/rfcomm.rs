@@ -13,21 +13,33 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, Stack};
 
+pub use bt_api::rfcomm::{MAX_SEND_BYTES, OPEN_DEADLINE, is_voice_service};
+use bt_api::rfcomm::{Refusal, RefusalReason};
+
 use crate::events::{addr_str, event_type, le16, u8_at};
+
+/// BTstack's status when a channel of ours to that server channel exists
+/// already (bluetooth.h's RFCOMM_CHANNEL_ALREADY_REGISTERED)
+const CHANNEL_ALREADY_REGISTERED: u8 = 0x71;
+
+/// The refusal a BTstack status is: limited resources is what it makes of
+/// the device's DM answer
+fn refused(status: u8) -> RfcommError {
+    let why = match status {
+        CHANNEL_ALREADY_REGISTERED => RefusalReason::AlreadyOpen,
+        ERROR_CODE_CONNECTION_REJECTED_DUE_TO_LIMITED_RESOURCES => RefusalReason::Declined,
+        _ => RefusalReason::Other,
+    };
+    RfcommError::Refused(Refusal { why, status })
+}
 
 /// Channels open or opening at a time (all clients together)
 const MAX_CHANNELS: usize = 8;
-/// Bytes a channel queues for sending before a send is refused; also the
-/// largest single send
-pub const MAX_SEND_BYTES: usize = 64 * 1024;
-/// An open is answered within this time from its request, also while it
-/// waits behind other opens
-pub const OPEN_DEADLINE: Duration = Duration::from_secs(20);
 /// The deadline of the first open to end
 pub(crate) const TIMER_RFCOMM: u32 = 6;
 
@@ -148,7 +160,7 @@ impl Rfcomm {
                     break;
                 }
                 Err(status) => {
-                    self.end_first(stack, Err(RfcommError::Refused(status)));
+                    self.end_first(stack, Err(refused(status)));
                 }
             }
         }
@@ -228,10 +240,10 @@ impl Rfcomm {
                     (ERROR_CODE_SUCCESS, Some(server_channel)) => stack
                         .rfcomm_create_channel(&open.addr, server_channel)
                         .map(|cid| open.stage = Stage::Connecting(cid))
-                        .map_err(RfcommError::Refused),
+                        .map_err(refused),
                     (ERROR_CODE_SUCCESS, None) => Err(RfcommError::ServiceNotFound),
                     _ if !matches!(stack.acl_state(&open.addr), AclState::Open(_)) => Err(RfcommError::NotConnected),
-                    _ => Err(RfcommError::Refused(status)),
+                    _ => Err(refused(status)),
                 };
                 if let Err(e) = result {
                     self.end_first(stack, Err(e));
@@ -308,7 +320,7 @@ impl Rfcomm {
             Ok((RfcommOpened { id, mtu }, cid))
         } else {
             tracing::info!("RFCOMM: #{id} refused by the device (0x{status:02X})");
-            Err(RfcommError::Refused(status))
+            Err(refused(status))
         };
         if let Some(open) = self.end_first(stack, r) {
             tracing::info!("RFCOMM: #{id} open (cid 0x{cid:04X}, frames up to {mtu} bytes)");
@@ -418,43 +430,19 @@ impl Channel {
     }
 }
 
-/// Headset (0x1108), Headset AG (0x1112), Hands-Free (0x111E) and
-/// Hands-Free AG (0x111F): the services of BlueCaster's own headset
-/// microphone link
-const VOICE_SERVICES: [u16; 4] = [0x1108, 0x1112, 0x111E, 0x111F];
-
-/// The UUID is one of the headset / hands-free services on the Bluetooth
-/// base UUID, which BlueCaster's headset microphone uses itself
-pub fn is_voice_service(uuid: &[u8; 16]) -> bool {
-    const BASE_TAIL: [u8; 12] = [0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
-    uuid[..2] == [0, 0] && uuid[4..] == BASE_TAIL && VOICE_SERVICES.contains(&u16::from_be_bytes([uuid[2], uuid[3]]))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn voice_services() {
-        let voice = |s: &str| is_voice_service(&parse_uuid(s).unwrap());
-        for s in ["1108", "1112", "111E", "111f", "0x111E", "0000111F"] {
-            assert!(voice(s), "{s}");
-        }
-        assert!(voice("0000111e-0000-1000-8000-00805f9b34fb"));
-        assert!(voice("{00001108-0000-1000-8000-00805F9B34FB}"));
-        assert!(voice("0000111200001000800000805F9B34FB"));
-        // Other services, and the same short value on another base
-        for s in [
-            "1101",
-            "110B",
-            "111D",
-            "1120",
-            "0001111E",
-            "0000111E-0000-1000-8000-00805F9B34FC",
-            "0000111E-d102-11e1-9b23-00025b00a5a5",
-            "0000079a-d102-11e1-9b23-00025b00a5a5",
-        ] {
-            assert!(!voice(s), "{s}");
-        }
+    fn a_status_says_whether_someone_else_holds_the_channel() {
+        let why = |status| match refused(status) {
+            RfcommError::Refused(r) if r.status == status => r.why,
+            e => panic!("{e:?}"),
+        };
+        assert_eq!(why(0x71), RefusalReason::AlreadyOpen);
+        assert_eq!(why(0x0D), RefusalReason::Declined);
+        // SDP queries that failed (BTstack's SDP_QUERY_INCOMPLETE)
+        assert_eq!((why(0x81), why(0x84)), (RefusalReason::Other, RefusalReason::Other));
     }
 }

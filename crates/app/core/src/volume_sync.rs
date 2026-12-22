@@ -70,19 +70,22 @@ pub trait Headphones {
     fn request_volume(&self, volume: u8);
 }
 
-impl Headphones for bt_host::BtHost {
+/// The classic headphones' volume (AVRCP)
+pub struct AvrcpHeadphones<'a>(pub &'a dyn bt_api::Avrcp);
+
+impl Headphones for AvrcpHeadphones<'_> {
     fn remote_volume(&self) -> Option<u8> {
-        bt_host::BtHost::remote_volume(self)
+        self.0.remote_volume()
     }
 
     fn request_volume(&self, volume: u8) {
-        bt_host::BtHost::request_volume(self, volume)
+        self.0.request_volume(volume)
     }
 }
 
 /// LE Audio (experimental): the headset volume through the LE core's
 /// modules (VCP), on the 0..127 scale of AVRCP
-pub struct LeHeadphones<'a>(pub &'a bt_host::BtHost);
+pub struct LeHeadphones<'a>(pub &'a dyn bt_api::LeCentral);
 
 impl Headphones for LeHeadphones<'_> {
     fn remote_volume(&self) -> Option<u8> {

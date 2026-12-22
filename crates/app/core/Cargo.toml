@@ -15,7 +15,13 @@ default = ["le-game-codec"]
 le-game-codec = ["pipeline/le-game-codec"]
 
 [dependencies]
+# The stack's API (roles, data types); bt-host is the stack behind it
+bt-api.workspace = true
 bt-host.workspace = true
+# Chip loaders, tables, probe and scripts; the driver store
+bt-chips.workspace = true
+# The link statistics and the encode threads' ends of the stack's queues
+media-queue.workspace = true
 # sink.rs: the A2DP sink tool's decoders (developer mode)
 a2dp-sink.workspace = true
 # LE Audio (experimental): plans, SDU sets, --le-sim-volume, the MCP backend

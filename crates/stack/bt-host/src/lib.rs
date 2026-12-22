@@ -52,6 +52,22 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
+pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
+pub use bt_api::adapter::{Canceller, FirmwareFailure, InitFailure};
+pub use bt_api::avrcp::VolumeWatch;
+pub use bt_api::discovery::DiscoveredDevice;
+pub use bt_api::events::{Button, HostEvent, MediaKey};
+pub use bt_api::on_air::{
+    big_disturbed_ago, big_disturbed_within, big_set_up_ago, big_set_up_within, broadcast_on_air, last_player_command,
+    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_player_forward,
+    set_silenced_receivers, silenced_receivers,
+};
+pub use bt_api::pairing::PairingBackup;
+pub use bt_api::tuning::{
+    CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
+    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
+    set_game_presentation_delay, set_le_side_names, set_mic_game_any_chip, set_realign_off, set_send_lead,
+};
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
@@ -59,99 +75,6 @@ use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 use app::{HostApp, Job, Setup};
 pub use btstack_sys::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, expect_transport_loss, set_ctkd};
 
-/// The pairing keys of a device [`BtHost::take_pairing`] took out of the
-/// stack (no Debug: they are secrets)
-#[derive(Clone)]
-pub struct PairingBackup {
-    pub addr: [u8; 6],
-    /// The adapter they were taken from (None: its address was not read)
-    pub adapter: Option<[u8; 6]>,
-    link_key: Option<([u8; 16], i32)>,
-    le_bonds: Vec<ImportedLeBond>,
-}
-
-impl PairingBackup {
-    /// A backup of a link key alone, as [`BtHost::take_pairing`] makes one
-    /// (for tests of what keeps the backups)
-    #[doc(hidden)]
-    pub fn of_link_key(addr: [u8; 6], adapter: Option<[u8; 6]>, key: [u8; 16], key_type: i32) -> PairingBackup {
-        PairingBackup { addr, adapter, link_key: Some((key, key_type)), le_bonds: Vec::new() }
-    }
-
-    /// The backup as one line of text, for a file encrypted like the link
-    /// keys ([`PairingBackup::from_line`] reads it): the device, the
-    /// adapter (`-`: not known), then `K` key type for the link key and
-    /// `B` ... for each LE bond
-    pub fn to_line(&self) -> String {
-        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
-        let mut line = format!("{} {}", hex(&self.addr), self.adapter.map_or("-".into(), |a| hex(&a)));
-        if let Some((key, key_type)) = &self.link_key {
-            line.push_str(&format!(" K {} {key_type}", hex(key)));
-        }
-        for b in &self.le_bonds {
-            line.push_str(&format!(
-                " B {} {} {} {} {} {} {} {} {}",
-                b.identity_addr_type,
-                hex(&b.identity_addr),
-                hex(&b.irk),
-                hex(&b.ltk),
-                b.key_size,
-                b.ediv,
-                hex(&b.rand),
-                u8::from(b.authenticated),
-                u8::from(b.secure_connection)
-            ));
-        }
-        line
-    }
-
-    /// A backup from its line ([`PairingBackup::to_line`]); None for a
-    /// line that is not one
-    pub fn from_line(line: &str) -> Option<PairingBackup> {
-        fn bytes<const N: usize>(s: &str) -> Option<[u8; N]> {
-            let s = s.as_bytes();
-            if s.len() != N * 2 {
-                return None;
-            }
-            let digit = |c: u8| char::from(c).to_digit(16);
-            let mut out = [0u8; N];
-            for (i, o) in out.iter_mut().enumerate() {
-                *o = (digit(s[i * 2])? * 16 + digit(s[i * 2 + 1])?) as u8;
-            }
-            Some(out)
-        }
-        let mut t = line.split_whitespace();
-        let addr = bytes::<6>(t.next()?)?;
-        let adapter = match t.next()? {
-            "-" => None,
-            a => Some(bytes::<6>(a)?),
-        };
-        let mut backup = PairingBackup { addr, adapter, link_key: None, le_bonds: Vec::new() };
-        while let Some(kind) = t.next() {
-            match kind {
-                "K" => backup.link_key = Some((bytes::<16>(t.next()?)?, t.next()?.parse().ok()?)),
-                "B" => backup.le_bonds.push(ImportedLeBond {
-                    identity_addr_type: t.next()?.parse().ok()?,
-                    identity_addr: bytes::<6>(t.next()?)?,
-                    irk: bytes::<16>(t.next()?)?,
-                    ltk: bytes::<16>(t.next()?)?,
-                    key_size: t.next()?.parse().ok()?,
-                    ediv: t.next()?.parse().ok()?,
-                    rand: bytes::<8>(t.next()?)?,
-                    authenticated: t.next()? == "1",
-                    secure_connection: t.next()? == "1",
-                }),
-                _ => return None,
-            }
-        }
-        Some(backup)
-    }
-
-    /// No key was taken: nothing to put back
-    pub fn is_empty(&self) -> bool {
-        self.link_key.is_none() && self.le_bonds.is_empty()
-    }
-}
 pub use capture::{HciCapture, Keep as CaptureKeep, MASKED_NOTE};
 pub use driver_files::{
     LoadedFirmware, Rejected as RejectedFirmware, loaded_firmware, package_inf as driver_package_inf,
@@ -164,17 +87,7 @@ pub use le::api::{
     LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED,
     LE_PAIRING_REFUSED, LE_SECURING_CUT,
 };
-pub use le::bap::{
-    CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
-    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
-    set_game_presentation_delay, set_realign_off, set_send_lead,
-};
-pub use le::broadcast::{
-    big_disturbed_ago, big_disturbed_within, big_set_up_ago, big_set_up_within, broadcast_on_air, last_player_command,
-    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_player_forward,
-    set_silenced_receivers, silenced_receivers,
-};
-pub use le::core::{LeLinkParams, set_le_side_names};
+pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
 pub use le::iso_recv::{
@@ -189,11 +102,9 @@ pub use le::modules::asha::{
     UUID_VOLUME as ASHA_VOLUME, level_of_volume as asha_level_of_volume, volume_of_level as asha_volume_of_level,
 };
 pub use le::modules::csip::{forget_stored_file as le_forget_stored_sirk, stored_sets as le_stored_sets};
-pub use le::modules::tmap_gmap::set_mic_game_any_chip;
 pub use le::{
-    BroadcastLatency, BroadcastLayout, HearingAidAdvert, LeAddr, LeBroadcast, LeConfig, LeDeviceId, LeDeviceInfo,
-    LeReconfigureError, LeRequest, LeScanResult, LeSduSink, LeStreamRequest, LeStreamStarted, LeStreamStats,
-    LeStreamStatus, SingleMode,
+    HearingAidAdvert, LeAddr, LeConfig, LeDeviceId, LeDeviceInfo, LeReconfigureError, LeScanResult, LeSduSink,
+    LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus,
 };
 pub use media::{MediaPacket, MediaSink};
 pub use rfcomm::{
@@ -473,45 +384,6 @@ impl HostConfig {
     }
 }
 
-/// How starting the stack failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InitFailure {
-    /// The controller sent no HCI event at all after power on (e.g. it hangs
-    /// on HCI Reset)
-    NoAnswer,
-    /// The transport could not be opened, or a firmware loader gave up
-    Failed,
-    /// The controller answered but did not finish init in time
-    Timeout,
-    /// Another BtHost runs in this process
-    Busy,
-    /// A firmware loader left the controller in a state only a power cycle
-    /// ends: the adapter must be unplugged and plugged back in
-    NeedsReplug,
-    /// A firmware loader did not find its files, or found only unusable
-    /// ones ([`firmware_failure`]), e.g. an Intel
-    /// controller in its bootloader after a cold boot
-    FirmwareMissing,
-    /// A firmware download started and stopped part way
-    /// ([`firmware_failure`] tells the step)
-    FirmwareFailed,
-}
-
-/// Why a firmware loader stopped the adapter's start
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FirmwareFailure {
-    /// These files were not found. `folder`: they go in the firmware folder
-    /// (Intel's, from linux-firmware); else the vendor's Windows driver has
-    /// them, and `driver_installed` tells whether a vendor's Bluetooth
-    /// package for the adapter's USB ID is installed
-    /// (driver_facts::vendor_driver_installed; None: not known)
-    Missing { vendor: String, files: Vec<String>, folder: bool, driver_installed: Option<bool> },
-    /// The only file found in the firmware folder is not usable firmware
-    Invalid { vendor: String, file: String },
-    /// The download began and stopped at this step ("download")
-    Download { vendor: String, step: String },
-}
-
 static FIRMWARE_FAILURE: std::sync::Mutex<Option<FirmwareFailure>> = std::sync::Mutex::new(None);
 
 /// Why the last loader failed, after [`InitFailure::FirmwareMissing`] or
@@ -524,105 +396,11 @@ pub(crate) fn set_firmware_failure(f: Option<FirmwareFailure>) {
     *FIRMWARE_FAILURE.lock().unwrap_or_else(|e| e.into_inner()) = f;
 }
 
-/// How a connection attempt failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConnectFailure {
-    /// Page timeout: the device did not answer
-    NoAnswer,
-    /// Link up, then no answer on it (L2CAP RTX / connection timeout)
-    LinkLost,
-    /// Link up, then ended by the device itself (turning off, not accepting)
-    Refused,
-    /// Authentication / security refused, e.g. a stale link key
-    AuthFailed,
-    /// The device was connecting to us at that moment: the controller
-    /// refused our own page (ACL Connection Already Exists)
-    Crossed,
-    /// The adapter or BTstack stopped working: only a new stack helps
-    Stalled,
-    /// Cancelled by the user
-    Cancelled,
-    /// Anything else, e.g. no A2DP service
-    Other,
-}
-
-/// A device found by [`BtHost::scan`]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DiscoveredDevice {
-    pub addr: [u8; 6],
-    pub name: String,
-    pub class_of_device: u32,
-    pub rssi: i8,
-}
-
-impl DiscoveredDevice {
-    /// Major device class "Audio/Video"
-    pub fn is_audio(&self) -> bool {
-        (self.class_of_device >> 8) & 0x1F == 0x04
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MediaKey {
-    PlayPause,
-    Stop,
-    Next,
-    Previous,
-}
-
-/// A headphone button as it arrived ([`HostEvent::Button`]), also one with
-/// no Windows media key
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Button {
-    Play,
-    Pause,
-    Stop,
-    Next,
-    Previous,
-    FastForward,
-    Rewind,
-    VolumeUp,
-    VolumeDown,
-    Mute,
-}
-
-/// Things that happen without a call
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum HostEvent {
-    /// The A2DP connection went down (also see [`BtHost::check_disconnected`])
-    ConnectionLost,
-    /// The headphones reported their volume (0..127)
-    Volume(u8),
-    /// The headphones reported their battery level (percent)
-    Battery(u8),
-    /// The headphones refused the HFP connection that reports the battery
-    /// level, typically because another device (a phone) holds their HFP
-    BatteryRefused,
-    /// A headphone button to pass to Windows as a media key
-    MediaKey(MediaKey),
-    /// A headphone button was pressed or released (AVRCP), or pressed (LE
-    /// Audio's media control, which has no release), whatever the "media
-    /// keys" setting: for the IPC clients
-    Button { button: Button, pressed: bool, le_audio: bool },
-    /// The HCI transport stopped working for good
-    TransportFailed,
-    /// The HFP audio connection ([`BtHost::voice_start`])
-    Voice(VoiceEvent),
-    /// The voice codecs the headphones listed on their HFP service level
-    /// connection ("cvsd", "msbc", "lc3_swb")
-    VoiceCodecs(Vec<&'static str>),
-    /// A keyboard or mouse of the HID host (experimental)
-    Hid(HidEvent),
-    /// The A2DP sink tool's state changed ([`BtHost::sink_state`])
-    Sink,
-    /// A remote device initiated an ACL connection while no stream ran
-    DeviceConnected([u8; 6]),
-}
-
 /// Settings and readings shared with the BTstack thread without locks
 pub(crate) struct Controls {
-    /// Last volume the headphones reported (0..127), -1 unknown
-    pub volume: AtomicI32,
+    /// Last volume the headphones reported (0..127), -1 unknown; what the
+    /// encode thread watches ([`BtHost::volume_watch`])
+    pub volume: Arc<AtomicI32>,
     /// Queued volume request, -1 none
     pub volume_request: AtomicI32,
     /// Volume to set when AVRCP connects, -1 keep the headphones' own
@@ -638,37 +416,6 @@ impl Controls {
     pub fn afh_policy(&self) -> String {
         self.afh_policy.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
-}
-
-/// Ends the blocking waits of a [`BtHost`] from another thread (a user stop)
-#[derive(Clone)]
-pub struct Canceller(Arc<Shared>);
-
-impl Canceller {
-    pub fn cancel(&self) {
-        self.0.update(|s| s.cancel = true);
-    }
-}
-
-/// Why [`BtHost::configure`] failed
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigureError {
-    NotConnected,
-    /// BTstack or the device refused the configuration
-    Refused,
-    /// No answer in time, or cancelled
-    NoAnswer,
-}
-
-/// A stream set up again by [`BtHost::reconnect`]
-#[derive(Debug, Clone)]
-pub struct Reconnected {
-    /// The device's capabilities as it lists them now
-    pub remote: RemoteSeps,
-    /// The configuration built from them
-    pub config: SetConfiguration,
-    /// Media payload size of the new stream (RTP header excluded)
-    pub mtu: u16,
 }
 
 /// An authentication that failed because it collided with one the device
@@ -703,14 +450,6 @@ enum DeviceEncryption {
     /// It did not within [`DEVICE_ENCRYPTION_WAIT`], or the link went down
     NotEncrypted,
     Cancelled,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReconnectError {
-    /// Not connected, configured or started (worth another attempt)
-    Failed,
-    /// The device no longer offers a stream like the one before
-    CodecGone,
 }
 
 /// The stream of the last successful configuration, for [`BtHost::reconnect`]
@@ -939,7 +678,7 @@ impl BtHost {
         let shared = Arc::new(Shared::default());
         let outputs_shared = Arc::new(outputs::OutputsShared::default());
         let controls = Arc::new(Controls {
-            volume: AtomicI32::new(-1),
+            volume: Arc::new(AtomicI32::new(-1)),
             volume_request: AtomicI32::new(-1),
             restore_volume: AtomicI32::new(-1),
             media_keys: AtomicBool::new(true),
@@ -1310,7 +1049,8 @@ impl BtHost {
     }
 
     pub fn canceller(&self) -> Canceller {
-        Canceller(self.shared.clone())
+        let shared = self.shared.clone();
+        Canceller::new(move || shared.update(|s| s.cancel = true))
     }
 
     /// Events that happen without a call (once; None afterwards)
@@ -3295,12 +3035,11 @@ impl BtHost {
         u8::try_from(self.controls.volume.load(Ordering::Acquire)).ok()
     }
 
-    /// For the encode thread: true while the headphones' volume is 0 (sent
-    /// or reported). Many headphones still play faintly at absolute volume
+    /// For the encode thread: whether the headphones' volume is 0 (sent or
+    /// reported). Many headphones still play faintly at absolute volume
     /// 0, so the audio is silenced there too (issue #86).
-    pub fn volume_is_zero(&self) -> impl Fn() -> bool + Send + 'static {
-        let controls = self.controls.clone();
-        move || controls.volume.load(Ordering::Acquire) == 0
+    pub fn volume_watch(&self) -> VolumeWatch {
+        VolumeWatch::new(self.controls.volume.clone())
     }
 
     /// Sets the headphones' volume; while one request is in flight, newer
@@ -3452,42 +3191,6 @@ mod local_name_tests {
         assert!(name.len() <= 248, "{}", name.len());
         assert!(name.ends_with(" (BlueCaster)"));
         assert!(name.starts_with("あああ"));
-    }
-}
-
-#[cfg(test)]
-mod pairing_backup_tests {
-    use super::*;
-
-    #[test]
-    fn a_backup_reads_back_from_its_line() {
-        let bond = ImportedLeBond {
-            identity_addr_type: 1,
-            identity_addr: [1, 2, 3, 4, 5, 6],
-            irk: [0x11; 16],
-            ltk: [0x22; 16],
-            key_size: 16,
-            ediv: 0xBEEF,
-            rand: [0x33; 8],
-            authenticated: true,
-            secure_connection: false,
-        };
-        let backup = PairingBackup {
-            addr: [1, 2, 3, 4, 5, 6],
-            adapter: Some([0xA1; 6]),
-            link_key: Some(([0x44; 16], 7)),
-            le_bonds: vec![bond, ImportedLeBond { secure_connection: true, ..bond }],
-        };
-        let read = PairingBackup::from_line(&backup.to_line()).unwrap();
-        assert_eq!((read.addr, read.adapter, read.link_key), (backup.addr, backup.adapter, backup.link_key));
-        assert_eq!(read.le_bonds, backup.le_bonds);
-        // A link key alone, the adapter not known
-        let alone = PairingBackup::of_link_key([9; 6], None, [8; 16], 4);
-        let read = PairingBackup::from_line(&alone.to_line()).unwrap();
-        assert_eq!((read.adapter, read.link_key, read.le_bonds.len()), (None, Some(([8; 16], 4)), 0));
-        for bad in ["", "010203040506", "010203040506 - K 44", "010203040506 - X"] {
-            assert!(PairingBackup::from_line(bad).is_none(), "{bad}");
-        }
     }
 }
 

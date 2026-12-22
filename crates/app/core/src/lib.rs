@@ -27,6 +27,7 @@ pub mod hid;
 mod idle_suspend;
 pub mod le_channels;
 pub mod le_gatt_check;
+pub mod le_request;
 pub mod le_sets;
 mod le_stream;
 pub mod link;
@@ -53,6 +54,7 @@ pub mod stream;
 pub mod surround_rear;
 /// The headphone makers' own control protocols, a crate of their own
 pub use vendor_control as vendor;
+mod stack;
 mod voice;
 
 pub use hid::{HidCounts, HidDevice};

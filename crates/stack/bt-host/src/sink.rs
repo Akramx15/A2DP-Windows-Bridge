@@ -23,12 +23,12 @@
 //! codec: that must not be added (BTstack's events: btstack_codec).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{SyncSender, TrySendError};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::TrySendError;
 
 use bt_api::EndpointDef;
+pub use bt_api::sink::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
 
@@ -52,96 +52,6 @@ pub const SINK_CLASS_OF_DEVICE: u32 = 0x240414;
 /// headphones' buttons, as always) and 2 (a source's absolute volume)
 const TARGET_FEATURES: u16 =
     AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER | AVRCP_FEATURE_MASK_CATEGORY_MONITOR_OR_AMPLIFIER;
-
-/// What the core gives the tool when it turns it on
-pub struct SinkSetup {
-    /// Where the media packets go (never waited on: a full queue drops)
-    pub media: SyncSender<SinkPacket>,
-    /// How long other devices can find the PC
-    pub visible: Duration,
-    /// The endpoints offered to a source, by their tags
-    /// ([`EndpointDef::tag`]); the others stay out of BTstack's list
-    pub listed: Vec<u16>,
-}
-
-/// A media packet as the source sent it
-#[derive(Debug)]
-pub struct SinkPacket {
-    /// The configuration it belongs to ([`SinkState::generation`])
-    pub generation: u32,
-    pub data: Vec<u8>,
-}
-
-/// The configuration a source set on one of the sink's endpoints
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SinkConfig {
-    /// The endpoint configured ([`EndpointDef::tag`])
-    pub tag: u16,
-    /// The codec information the source set (vendor codecs: vendor and
-    /// codec ID first)
-    pub info: Vec<u8>,
-}
-
-/// Radio readings of the source's link (its ACL link to this adapter),
-/// read while a source is connected
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SinkRadio {
-    /// BR/EDR RSSI: relative to the golden receive range, not dBm
-    pub rssi: Option<i8>,
-    /// Channels the link hops over (Read AFH Channel Map), and which: bit n
-    /// = channel n (all set while AFH is off)
-    pub afh_in_use: Option<u32>,
-    pub afh_map: Option<[u8; 10]>,
-    /// The source's LMP features (page 0): the packet types it can send
-    pub features: Option<RemoteFeatures>,
-}
-
-/// The tool as the core reads it
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct SinkState {
-    pub on: bool,
-    /// Other devices can find the PC now
-    pub visible: bool,
-    /// The device whose AVDTP connection is open (never logged)
-    pub remote: Option<[u8; 6]>,
-    pub config: Option<SinkConfig>,
-    /// The source started the stream (and did not suspend it)
-    pub streaming: bool,
-    /// The source's absolute volume (0..127), once it set one
-    pub volume: Option<u8>,
-    /// Counts configurations: packets of an older one are stale
-    pub generation: u32,
-    /// The source's link
-    pub radio: SinkRadio,
-}
-
-/// What the BTstack thread and the core share
-#[derive(Debug, Default)]
-pub struct SinkShared {
-    state: Mutex<SinkState>,
-    /// Media packets received, and those the core's queue had no room for
-    pub packets: AtomicU64,
-    pub dropped: AtomicU64,
-    /// The bytes of the media packets received (L2CAP payload: RTP and
-    /// media headers included)
-    pub bytes: AtomicU64,
-}
-
-impl SinkShared {
-    pub fn state(&self) -> SinkState {
-        self.lock().clone()
-    }
-
-    /// The state as another process's stack reported it (the tool on an
-    /// adapter of its own: the core's sink_child)
-    pub fn set(&self, state: SinkState) {
-        *self.lock() = state;
-    }
-
-    fn lock(&self) -> MutexGuard<'_, SinkState> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
 
 /// The tool's side of [`crate::app::HostApp`]
 #[derive(Default)]
@@ -209,7 +119,7 @@ impl Sink {
     }
 
     fn update(&self, f: impl FnOnce(&mut SinkState)) {
-        f(&mut self.shared.lock());
+        self.shared.update(f);
     }
 
     /// Turns the tool on: `endpoints` (the stack's sink endpoints, made at
@@ -459,7 +369,7 @@ impl Sink {
         }
         self.shared.packets.fetch_add(1, Ordering::Relaxed);
         self.shared.bytes.fetch_add(data.len() as u64, Ordering::Relaxed);
-        let generation = self.shared.lock().generation;
+        let generation = self.shared.update(|s| s.generation);
         match setup.media.try_send(SinkPacket { generation, data: data.to_vec() }) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
@@ -496,7 +406,7 @@ impl Sink {
                 // The volume a source reads when it registers for our
                 // changes: the one it set before on this connection, else
                 // full (BTstack's 0 made a BlueCaster source send silence)
-                let volume = self.shared.lock().volume.unwrap_or(127);
+                let volume = self.shared.update(|s| s.volume).unwrap_or(127);
                 stack.avrcp_target_volume_changed(cid, volume);
                 // The source registers for our volume changes; without the
                 // event listed it sends no absolute volume

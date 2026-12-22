@@ -660,7 +660,7 @@ impl<'a> LeLink<'a> {
     /// Finds the earbuds with this classic address over LE, connects and
     /// subscribes to the answers
     fn open(host: &'a dyn VendorHost, addr: [u8; 6]) -> Option<LeLink<'a>> {
-        if !host.le_ready() && !host.asha_ready() {
+        if !host.gatt_ready() {
             tracing::info!(target: LOG_TARGET,
                 "QCY: Bluetooth LE is not running (LE Audio or hearing aids off), the setting is not reached"
             );
@@ -803,7 +803,7 @@ fn find_control(host: &dyn VendorHost, addr: [u8; 6]) -> Option<LeAddr> {
 
 /// QCY's place while LE runs; none without LE (asked again later)
 fn places(host: &dyn VendorHost, _addr: [u8; 6]) -> Vec<Place> {
-    if host.le_ready() || host.asha_ready() { vec![Place::GattAdvertised(PLACE)] } else { Vec::new() }
+    if host.gatt_ready() { vec![Place::GattAdvertised(PLACE)] } else { Vec::new() }
 }
 
 /// Asks for the LDAC setting on ([`CodecSwitch::ask`])

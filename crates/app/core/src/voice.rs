@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Running, Source};
-use bt_host::voice::NO_SCO_PATH;
-use bt_host::{BtHost, HostError, LinkStats, VoiceEvent, VoiceRx, VoiceTx};
+use bt_api::{Host, HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};
+use media_queue::LinkStats;
 use voice_link::{
     MicDsp, MicTap, PcmConsumer, PcmProducer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
     VoiceEncoder,
@@ -49,7 +49,7 @@ use crate::messages::Msg;
 use crate::service::{Inner, VoiceChange};
 use crate::stream::{SourceRequest, StreamState};
 
-pub use bt_host::HeadsetMic;
+pub use bt_api::HeadsetMic;
 
 /// The microphone render's prefill (HFP and LE Audio alike: the renderer's
 /// drift control absorbs the headset's clock around it)
@@ -418,7 +418,7 @@ impl std::fmt::Display for MicTarget {
 }
 
 /// The microphone output of a request ([`crate::StreamRequest::mic_output`],
-/// `bt_host::LeRequest::mic_output`): a path ending in ".wav"; a render
+/// `crate::le_request::LeRequest::mic_output`): a path ending in ".wav"; a render
 /// endpoint by id, or (command line) by a part of its friendly name; none
 /// or empty: the default output. None when there is no output device at all.
 pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget> {
@@ -1110,7 +1110,7 @@ impl HeadsetMode {
 
     /// Tells the stack which call codecs to offer (at the session's start
     /// and when the choice changes): it keeps the last one it was told
-    pub fn offer_codecs(&self, host: &BtHost) {
+    pub fn offer_codecs(&self, host: &dyn Voice) {
         host.voice_codec(self.voice_codec.map(VoiceCodec::hfp_id));
     }
 
@@ -1189,7 +1189,7 @@ impl HeadsetMode {
     pub fn tick(
         &mut self,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1215,7 +1215,7 @@ impl HeadsetMode {
     fn tick_link(
         &mut self,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1273,7 +1273,7 @@ impl HeadsetMode {
         }
     }
 
-    fn change(&mut self, c: VoiceChange, inner: &Inner, host: &BtHost, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
+    fn change(&mut self, c: VoiceChange, inner: &Inner, host: &dyn Host, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
         tracing::info!(
             "voice: headset mode {} (microphone output {:?})",
             c.mode.as_str(),
@@ -1343,7 +1343,7 @@ impl HeadsetMode {
         &mut self,
         event: VoiceEvent,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1419,7 +1419,7 @@ impl HeadsetMode {
         &mut self,
         codec: VoiceCodec,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1474,7 +1474,13 @@ impl HeadsetMode {
     /// audio connection asked for, once the service level connection is up.
     /// The output is resolved (a device enumeration) and checked against
     /// the capture only then, not on every tick of the wait.
-    fn enter(&mut self, inner: &Inner, host: &BtHost, source: &SourceRequest, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
+    fn enter(
+        &mut self,
+        inner: &Inner,
+        host: &dyn Host,
+        source: &SourceRequest,
+        a2dp: &mut dyn A2dp,
+    ) -> Result<(), Msg> {
         match host.voice_check() {
             Ok(()) => {}
             Err(HostError::NotConnected) => {
@@ -1547,7 +1553,7 @@ impl HeadsetMode {
         &mut self,
         stop: bool,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Voice,
         a2dp: &mut dyn A2dp,
         msg: Option<Msg>,
     ) -> Result<(), Msg> {
@@ -1593,7 +1599,7 @@ impl HeadsetMode {
     }
 
     /// The session ends: the audio connection closed, A2DP is not resumed
-    pub fn end(&mut self, inner: &Inner, host: &BtHost) {
+    pub fn end(&mut self, inner: &Inner, host: &dyn Voice) {
         let Some(mut link) = self.link.take() else { return };
         tracing::info!("voice: the session ends, closing the audio connection");
         let _ = host.voice_stop();

@@ -281,7 +281,7 @@ fn worth_a_link(d: Option<DeviceId>) -> bool {
 /// Harman's GATT service while LE runs, unless the Device ID names a model
 /// of another family
 fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
-    if !host.le_ready() && !host.asha_ready() {
+    if !host.gatt_ready() {
         tracing::info!(target: LOG_TARGET, "{NAME}: Bluetooth LE is not running, the headphones' control is not reached");
         return Vec::new();
     }

@@ -105,7 +105,7 @@ pub fn load(dir: &Path) -> Vec<Vec<String>> {
     text.lines()
         .map(|l| {
             l.split_whitespace()
-                .filter(|a| bt_host::parse_addr(a).is_some())
+                .filter(|a| bt_api::parse_addr(a).is_some())
                 .map(str::to_uppercase)
                 .collect::<Vec<String>>()
         })

@@ -110,6 +110,14 @@ impl L2cap for FakeHost {
 }
 
 impl GattClient for FakeHost {
+    fn gatt_ready(&self) -> bool {
+        false
+    }
+
+    fn le_radio_taken(&self) -> bool {
+        false
+    }
+
     fn le_scan(&self, _: Duration) -> Vec<LeScanResult> {
         Vec::new()
     }
@@ -159,6 +167,14 @@ impl GattClient for FakeHost {
     fn le_watch(&self, _: LeDeviceId, _: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
         Err(bt_api::LE_NO_ANSWER)
     }
+
+    fn le_watch_any(&self, _: LeDeviceId, _: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        Err(bt_api::LE_NO_ANSWER)
+    }
+
+    fn le_read(&self, _: LeDeviceId, _: u16) -> Result<Vec<u8>, u8> {
+        Err(bt_api::LE_NO_ANSWER)
+    }
 }
 
 impl Sdp for FakeHost {
@@ -170,17 +186,5 @@ impl Sdp for FakeHost {
 impl HostInfo for FakeHost {
     fn local_address(&self) -> Option<String> {
         None
-    }
-
-    fn le_ready(&self) -> bool {
-        false
-    }
-
-    fn asha_ready(&self) -> bool {
-        false
-    }
-
-    fn le_broadcast_streaming(&self) -> bool {
-        false
     }
 }

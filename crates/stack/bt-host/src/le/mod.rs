@@ -46,7 +46,6 @@ pub mod modules;
 use std::path::PathBuf;
 
 use le_audio::mcp_model::MediaBackend;
-use le_audio::plan::StreamPlan;
 
 // The device types are bt-api's: what code above the stack programs against
 pub use bt_api::le::{HearingAidAdvert, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeScanResult};
@@ -75,136 +74,7 @@ pub struct LeConfig {
     pub ccp_console: bool,
 }
 
-/// What core's session wants of an LE Audio stream (core's
-/// `StreamRequest::le`; `StreamRequest::device` is the first device)
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LeRequest {
-    /// More devices of the group (`--le-device`, repeatable), addresses as
-    /// [`crate::parse_addr`] returns them
-    pub extra_devices: Vec<[u8; 6]>,
-    /// Try only this preset (`--le-preset`, e.g. "48_2_2"); None: the
-    /// default order
-    pub preset: Option<String>,
-    /// The profile's preset (the LC3 manual card): tried first, then the
-    /// usual order; None: the usual order
-    pub preferred_preset: Option<String>,
-    /// The profile's preset of the headphones while the microphone runs:
-    /// tried first, then the usual order; None: they follow the microphone
-    pub preferred_call_preset: Option<String>,
-    /// Request Game playback alongside the manually configured microphone.
-    pub call_game: bool,
-    /// The profile's microphone preset: tried first, then the usual order
-    pub preferred_mic_preset: Option<String>,
-    /// GMAP low-latency presets for a gaming headset (setting
-    /// le_audio_low_latency, `--le-low-latency`)
-    pub low_latency: bool,
-    /// Broadcast instead (Auracast source, developer mode): no device;
-    /// `preset` is a broadcast preset (`le_audio::broadcast::presets`)
-    pub broadcast: Option<LeBroadcast>,
-    /// Headset microphone: the conversational configuration (a source ASE
-    /// sends the microphone; `--headset-mic`). With [`HeadsetMic::Auto`]
-    /// the session starts without it and sets the stream up again with it
-    /// while an app records (issue #86).
-    ///
-    /// [`HeadsetMic::Auto`]: crate::HeadsetMic::Auto
-    pub headset_mic: crate::HeadsetMic,
-    /// Where the microphone goes (the profile's `mic_device_id`,
-    /// `--mic-output`): a path ending in ".wav" (a WAV file), else a render
-    /// device's id or part of its name; None: the default output
-    pub mic_output: Option<String>,
-    /// The microphone's sampling rate chosen (Hz, `--mic-rate`); None:
-    /// Auto. One the headphones do not allow falls back to Auto's.
-    pub mic_rate: Option<u32>,
-    /// The earbud whose microphone is used (the profile's `le_mic_side`)
-    pub mic_side: le_audio::plan::MicSide,
-}
-
-pub use le_audio::broadcast::{BroadcastLatency, BroadcastLayout, SingleMode};
-
-/// What a broadcast was asked for (`stream.start_broadcast`, `--auracast`)
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LeBroadcast {
-    /// Broadcast Name
-    pub name: String,
-    /// Broadcast Code as typed; None or empty: open
-    pub code: Option<String>,
-    /// One mono BIS instead of left and right
-    pub mono: bool,
-    /// The channels and broadcasts (Mono when `mono`)
-    pub layout: le_audio::broadcast::BroadcastLayout,
-    /// A matrix layout's rear at another preset (same frame duration);
-    /// None: the request's
-    pub rear_preset: Option<String>,
-    /// Presentation delay, transport latency and retransmissions
-    pub latency: BroadcastLatency,
-}
-
-/// What a stream tries (v1 le_audio::StreamRequest); modules may change it
-/// in [`module::LeGroupHooks::adjust_stream_request`]
-pub type LeStreamRequest = le_audio::plan::StreamRequest;
-
-/// The stream for the UI / log (v1 StreamStatus)
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LeStreamStatus {
-    pub active: bool,
-    pub plan: StreamPlan,
-    pub devices: Vec<LeDeviceId>,
-    /// `plan.describe()`
-    pub summary: String,
-}
-
-/// Counters of the running stream (v1 Stream::Stats)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct LeStreamStats {
-    /// SDU sets from captured audio
-    pub sets_encoded: u64,
-    /// SDU sets sent (audio + silence)
-    pub sets_sent: u64,
-    pub sdus_sent: u64,
-    /// Bytes of the SDUs sent (Link Quality's bit rate)
-    pub bytes_sent: u64,
-    /// Sets sent while the buffer was empty
-    pub silence_sets: u64,
-    /// Times the buffer ran empty
-    pub underruns: u64,
-    /// Sets dropped, buffer full
-    pub overflows: u64,
-    pub send_errors: u64,
-    /// Sets the buffer fills before sending audio (queue + 3, growing to
-    /// queue + 7 after underruns)
-    pub prefill: u32,
-    /// SDUs dropped unsent: their CIS had no room in the controller in
-    /// time (or the send failed)
-    pub late_sdus: u64,
-    /// Persistent multi-frame skew after loss and local recovery attempts.
-    pub cis_resync_needed: bool,
-    /// CIS that are up but had no SDU completed for 2 s (the others play)
-    pub cis_stalled: u32,
-    /// The largest transport latency C->P of the stream's CIS (LE CIS
-    /// Established), us; 0 while none is known (or a broadcast)
-    pub transport_latency_us: u32,
-}
-
+// The streams' types are bt-api's
+pub use bt_api::broadcast::LeReconfigureError;
+pub use bt_api::le_stream::{LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus};
 pub use media_queue::LeSduSink;
-
-/// Why [`crate::BtHost::le_reconfigure_broadcast`] did not change the
-/// broadcast
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum LeReconfigureError {
-    /// Nothing was changed: the broadcast goes on as it was (its BIGs are
-    /// being set up again just now, the SDUs do not fit, another layout)
-    Refused(String),
-    /// The BIGs did not come back: the broadcast is ending
-    /// ([`crate::BtHost::le_stop_broadcast`] finishes it)
-    Failed(String),
-}
-
-/// What [`crate::BtHost::le_start_stream`] returns once audio may flow
-pub struct LeStreamStarted {
-    pub status: LeStreamStatus,
-    /// Push the encoded SDU sets here (pipeline's LE encode thread)
-    pub sink: LeSduSink,
-    /// The microphone's SDUs (a conversational stream with a source
-    /// direction; pipeline's le_rx decodes them)
-    pub rx: Option<iso_recv::LeRxHandle>,
-}

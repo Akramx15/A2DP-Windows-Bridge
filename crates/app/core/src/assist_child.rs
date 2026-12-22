@@ -36,7 +36,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, HostConfig, TransportConfig};
+use bt_api::Host;
+use bt_host::{HostConfig, TransportConfig};
 use le_audio::broadcast::BroadcastGroup;
 use serde::{Deserialize, Serialize};
 
@@ -219,15 +220,15 @@ impl WireGroup {
 }
 
 /// The broadcast running on `host` now
-fn broadcast_of(host: Option<&BtHost>) -> WireBroadcast {
+fn broadcast_of(host: Option<&dyn Host>) -> WireBroadcast {
     let Some(h) = host else { return WireBroadcast::default() };
     WireBroadcast {
         groups: h.le_broadcast_groups().iter().map(WireGroup::new).collect(),
-        public: h.local_address().and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6]),
-        set_up_ms_ago: bt_host::big_disturbed_ago().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+        public: h.local_address().and_then(|a| bt_api::parse_addr(&a)).unwrap_or([0; 6]),
+        set_up_ms_ago: bt_api::on_air::big_disturbed_ago().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
         sound: None,
         rear_config: None,
-        silenced: Some(bt_host::silenced_receivers()),
+        silenced: Some(bt_api::on_air::silenced_receivers()),
         sync_volume: crate::auracast_assist::sync_master_volume(),
     }
 }
@@ -356,7 +357,7 @@ impl assist::Remote for ChildAssistants {
 /// the broadcast; `out` gets the assistants' steps.
 pub fn start(
     spec: ChildSpec,
-    host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+    host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
     jobs: Vec<Job>,
     out: Out,
 ) -> Assistants {
@@ -372,7 +373,7 @@ pub fn start(
 /// sends its front once the rear is up ([`crate::surround_rear`]).
 pub fn start_rear(
     spec: ChildSpec,
-    host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+    host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
     jobs: Vec<Job>,
     rear: WireRear,
     start: u64,
@@ -408,7 +409,7 @@ fn ask_of(inner: &Arc<Inner>) -> assist::AskElsewhere {
 fn spawn(
     spec: ChildSpec,
     inner: &Arc<Inner>,
-    host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+    host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
     jobs: Vec<Job>,
     rear: Option<(WireRear, u64)>,
     report: Report,
@@ -467,7 +468,7 @@ fn spawn(
 fn run_core_side(
     spec: &ChildSpec,
     inner: &Arc<Inner>,
-    host: impl Fn() -> Option<Arc<BtHost>>,
+    host: impl Fn() -> Option<Arc<dyn Host>>,
     jobs: Vec<Job>,
     rear: Option<WireRear>,
     rear_start: Option<u64>,
@@ -591,7 +592,7 @@ fn run_core_side(
         }
     }
     let with_rear = rear.is_some();
-    let feed = |host: Option<&BtHost>| WireBroadcast {
+    let feed = |host: Option<&dyn Host>| WireBroadcast {
         sound: with_rear.then(WireSound::now),
         rear_config: if with_rear { crate::surround_rear::wanted_rear() } else { None },
         ..broadcast_of(host)
@@ -631,9 +632,9 @@ fn run_core_side(
 
 /// A media command a receiver on the second adapter gave: carried out on
 /// the core's player, unless that receiver may not control it
-fn player_command(host: Option<&BtHost>, from: [u8; 6], op: u8) {
+fn player_command(host: Option<&dyn Host>, from: [u8; 6], op: u8) {
     let name = le_audio::mcp_model::opcode_name(op);
-    if bt_host::receiver_silenced(&from) {
+    if bt_api::on_air::receiver_silenced(&from) {
         tracing::info!(
             "Auracast assistant: {name} from a receiver on the second adapter ignored (not let to control the player)"
         );
@@ -753,7 +754,7 @@ pub fn run_child(args: &[String]) -> i32 {
     }
     let core = ToCore(Arc::new(Mutex::new(io::stdout())));
     let host = match start_host(&opts) {
-        Ok(h) => Arc::new(h),
+        Ok(h) => h,
         Err(m) => {
             core.send(&FromChild::Ready { error: Some(m.key.to_string()), args: m.args.clone() });
             return 1;
@@ -792,7 +793,7 @@ pub fn run_child(args: &[String]) -> i32 {
     let mut rear_run = None;
     let mut jobs = jobs;
     if let Some(r) = &rear {
-        match RearRun::start(&host, r, broadcast.sound.as_ref()) {
+        match RearRun::start(&*host, r, broadcast.sound.as_ref()) {
             Ok(run) => {
                 core.send(&FromChild::Rear { error: None });
                 rear_run = Some(run);
@@ -810,7 +811,7 @@ pub fn run_child(args: &[String]) -> i32 {
     // has only a simulated one)
     {
         let core = core.clone();
-        bt_host::set_player_forward(Some(Arc::new(move |from, op| {
+        bt_api::on_air::set_player_forward(Some(Arc::new(move |from, op| {
             core.send(&FromChild::Player { from, op });
         })));
     }
@@ -850,7 +851,7 @@ pub fn run_child(args: &[String]) -> i32 {
                     RearRun::hear(s);
                 }
                 if let (Some(r), Some(w)) = (rear_run.as_mut(), b.rear_config.as_ref())
-                    && let Err(why) = r.reconfigure(&host, w)
+                    && let Err(why) = r.reconfigure(&*host, w)
                 {
                     tracing::warn!("Auracast: the rear ended: {why}");
                     core.send(&FromChild::Rear { error: Some(why) });
@@ -876,7 +877,7 @@ pub fn run_child(args: &[String]) -> i32 {
             Ok(ToChild::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if let Some(why) = rear_run.as_mut().and_then(|r| r.ended(&host)) {
+        if let Some(why) = rear_run.as_mut().and_then(|r| r.ended(&*host)) {
             tracing::warn!("Auracast: the rear ended: {why}");
             core.send(&FromChild::Rear { error: Some(why) });
         }
@@ -901,7 +902,7 @@ pub fn run_child(args: &[String]) -> i32 {
     assistants.stop();
     core.send(&FromChild::Receivers(assist::receivers()));
     if let Some(r) = rear_run.take() {
-        r.stop(&host);
+        r.stop(&*host);
     }
     drop(feeding);
     host.shutdown();
@@ -909,7 +910,7 @@ pub fn run_child(args: &[String]) -> i32 {
 }
 
 /// The child's stack on the adapter named, with LE and its own bonds
-fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
+fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     let own = assist_dir(&opts.config);
     let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
     let mut settings = crate::settings::Settings::default();
@@ -942,7 +943,7 @@ fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
         bond_dir: Some(crate::paths::pairing_dir(&own)),
         ..bt_host::LeConfig::default()
     });
-    match BtHost::start(c, Arc::new(bt_host::stats::LinkStats::default())) {
+    match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("assist host: the stack did not start ({f:?})");

@@ -102,7 +102,7 @@ pub(crate) struct HidState {
     cli: Mutex<Option<bt_host::HidConfig>>,
     /// The number the user types on the device being added, while its
     /// pairing shows one (never logged)
-    passkey: Mutex<Option<([u8; 6], bt_host::Passkey)>>,
+    passkey: Mutex<Option<([u8; 6], bt_api::Passkey)>>,
     /// The executable that runs the guard ([`Service::enable_hid_guard`]);
     /// None: no guard is started
     guard_exe: Mutex<Option<PathBuf>>,
@@ -271,11 +271,11 @@ struct Entry {
 
 impl Entry {
     fn addr(&self) -> Option<[u8; 6]> {
-        bt_host::parse_addr(&self.address)
+        bt_api::parse_addr(&self.address)
     }
 
-    fn le_addr(&self) -> Option<bt_host::LeAddr> {
-        Some(bt_host::LeAddr { addr: self.addr()?, addr_type: self.le? })
+    fn le_addr(&self) -> Option<bt_api::LeAddr> {
+        Some(bt_api::LeAddr { addr: self.addr()?, addr_type: self.le? })
     }
 }
 
@@ -283,11 +283,11 @@ fn parse_line(line: &str) -> Option<Entry> {
     let mut fields = line.trim_end_matches(['\r', '\n']).splitn(3, '|');
     let address = fields.next()?;
     let name = fields.next()?;
-    bt_host::parse_addr(address)?;
+    bt_api::parse_addr(address)?;
     let le = match fields.next().map(str::trim) {
         None | Some("") => None,
-        Some("le:public") => Some(bt_host::LeAddr::PUBLIC),
-        Some("le:random") => Some(bt_host::LeAddr::RANDOM),
+        Some("le:public") => Some(bt_api::LeAddr::PUBLIC),
+        Some("le:random") => Some(bt_api::LeAddr::RANDOM),
         // A kind this version does not know: left out
         Some(_) => return None,
     };
@@ -313,7 +313,7 @@ fn save(config: &Path, list: &[Entry]) -> std::io::Result<()> {
                 Some(t) => format!(
                     "{}|{name}|le:{}\n",
                     e.address,
-                    if t == bt_host::LeAddr::PUBLIC { "public" } else { "random" }
+                    if t == bt_api::LeAddr::PUBLIC { "public" } else { "random" }
                 ),
             }
         })
@@ -336,7 +336,7 @@ fn rename_entry(list: &mut Vec<Entry>, from: &str, to: &str, addr_type: u8) -> b
 }
 
 /// The classic and the LE addresses of a list
-fn addresses(list: &[Entry]) -> (Vec<[u8; 6]>, Vec<bt_host::LeAddr>) {
+fn addresses(list: &[Entry]) -> (Vec<[u8; 6]>, Vec<bt_api::LeAddr>) {
     let classic = list.iter().filter(|e| e.le.is_none()).filter_map(Entry::addr).collect();
     let le = list.iter().filter_map(Entry::le_addr).collect();
     (classic, le)
@@ -344,9 +344,9 @@ fn addresses(list: &[Entry]) -> (Vec<[u8; 6]>, Vec<bt_host::LeAddr>) {
 
 /// The command line's devices as list entries (no names)
 fn cli_entries(cli: &bt_host::HidConfig) -> Vec<Entry> {
-    let classic = cli.devices.iter().map(|a| Entry { address: bt_host::addr_str(a), name: String::new(), le: None });
+    let classic = cli.devices.iter().map(|a| Entry { address: bt_api::addr_str(a), name: String::new(), le: None });
     let le = cli.le_devices.iter().map(|a| Entry {
-        address: bt_host::addr_str(&a.addr),
+        address: bt_api::addr_str(&a.addr),
         name: String::new(),
         le: Some(a.addr_type),
     });
@@ -419,24 +419,24 @@ impl Inner {
             || self.settings.lock().unwrap_or_else(|e| e.into_inner()).hid_host()
     }
 
-    pub(crate) fn on_hid_event(&self, e: bt_host::HidEvent) {
+    pub(crate) fn on_hid_event(&self, e: bt_api::HidEvent) {
         // The number to type: to the UI only, never to the log
         match e {
-            bt_host::HidEvent::Passkey(a, k) => {
+            bt_api::HidEvent::Passkey(a, k) => {
                 *self.hid.passkey.lock().unwrap_or_else(|e| e.into_inner()) = Some((a, k));
                 tracing::info!("keyboards and mice: showing the number to type on the new device");
                 self.send_event(ServiceEvent::HidPasskey);
                 return;
             }
-            bt_host::HidEvent::PasskeyDone(a) => {
+            bt_api::HidEvent::PasskeyDone(a) => {
                 self.hid_passkey_clear(Some(a));
                 return;
             }
-            bt_host::HidEvent::Identity { listed, identity } => {
+            bt_api::HidEvent::Identity { listed, identity } => {
                 self.hid_identity(listed, identity);
                 return;
             }
-            bt_host::HidEvent::Ready(a, kind) => {
+            bt_api::HidEvent::Ready(a, kind) => {
                 if kind.keyboard {
                     self.hid_virtual_keyboard_check(a);
                 }
@@ -458,7 +458,7 @@ impl Inner {
                 return;
             }
             // Its pairing is over either way
-            bt_host::HidEvent::Connected(a) | bt_host::HidEvent::ConnectFailed(a, _) => {
+            bt_api::HidEvent::Connected(a) | bt_api::HidEvent::ConnectFailed(a, _) => {
                 self.hid_passkey_clear(Some(a));
                 // Not waited for: the stack ends the window itself too, and
                 // so does the timeout
@@ -466,9 +466,9 @@ impl Inner {
                     host.hid_pairing_end(a, None);
                 }
             }
-            bt_host::HidEvent::Disconnected(_) => {}
+            bt_api::HidEvent::Disconnected(_) => {}
         }
-        if let bt_host::HidEvent::Disconnected(a) | bt_host::HidEvent::ConnectFailed(a, _) = e {
+        if let bt_api::HidEvent::Disconnected(a) | bt_api::HidEvent::ConnectFailed(a, _) = e {
             for c in self.hid.checks.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().filter(|c| c.is(&a)) {
                 c.on_disconnected();
             }
@@ -476,16 +476,16 @@ impl Inner {
         {
             let mut c = self.hid.connected.lock().unwrap_or_else(|e| e.into_inner());
             match e {
-                bt_host::HidEvent::Connected(a) => {
+                bt_api::HidEvent::Connected(a) => {
                     if !c.contains(&a) {
                         c.push(a);
                     }
                 }
-                bt_host::HidEvent::Disconnected(a) | bt_host::HidEvent::ConnectFailed(a, _) => c.retain(|&x| x != a),
-                bt_host::HidEvent::Passkey(..)
-                | bt_host::HidEvent::PasskeyDone(_)
-                | bt_host::HidEvent::Ready(..)
-                | bt_host::HidEvent::Identity { .. } => {}
+                bt_api::HidEvent::Disconnected(a) | bt_api::HidEvent::ConnectFailed(a, _) => c.retain(|&x| x != a),
+                bt_api::HidEvent::Passkey(..)
+                | bt_api::HidEvent::PasskeyDone(_)
+                | bt_api::HidEvent::Ready(..)
+                | bt_api::HidEvent::Identity { .. } => {}
             }
             tracing::info!("keyboards and mice: {} connected", c.len());
         }
@@ -505,7 +505,7 @@ impl Inner {
         }
         let Ok(Some(host)) = self.host.try_lock().map(|h| h.clone()) else { return };
         let _ = std::thread::Builder::new().name("hid-usb-keyboard".into()).spawn(move || {
-            let id = host.device_services(addr).ok().and_then(|r| bt_host::device_id(&r));
+            let id = host.device_services(addr).ok().and_then(|r| bt_api::device_id(&r));
             if id.is_some_and(|i| hci_transport::usb_hid::serves(i.source, i.vendor, i.product)) {
                 tracing::info!("keyboards and mice: a Magic Keyboard shows in Windows as a USB keyboard");
                 host.hid_virtual_keyboard(Some(addr));
@@ -540,9 +540,9 @@ impl Inner {
     /// An LE device on the list with a private address told its identity
     /// address: the saved list (and the command line's) has the identity
     /// from now on, so the next stack finds the device too
-    fn hid_identity(&self, listed: bt_host::LeAddr, identity: bt_host::LeAddr) {
-        let from = bt_host::addr_str(&listed.addr).to_uppercase();
-        let to = bt_host::addr_str(&identity.addr).to_uppercase();
+    fn hid_identity(&self, listed: bt_api::LeAddr, identity: bt_api::LeAddr) {
+        let from = bt_api::addr_str(&listed.addr).to_uppercase();
+        let to = bt_api::addr_str(&identity.addr).to_uppercase();
         let mut list = load(self.config_dir());
         if rename_entry(&mut list, &from, &to, identity.addr_type) {
             match save(self.config_dir(), &list) {
@@ -673,7 +673,7 @@ impl Inner {
         if let Err(e) = save(self.config_dir(), &list) {
             tracing::warn!("keyboards and mice: the list was not saved ({e})");
         }
-        let addr = bt_host::parse_addr(address);
+        let addr = bt_api::parse_addr(address);
         let cli_le = match (self.hid.cli.lock().unwrap_or_else(|e| e.into_inner()).as_mut(), addr) {
             (Some(cli), Some(a)) => {
                 let le = cli.le_devices.iter().any(|l| l.addr == a);
@@ -847,7 +847,7 @@ impl Inner {
     /// The self-test of a stack that started with the feature on, once per
     /// process (later starts, or the first stack after hid.enable when that
     /// found none): a failure only warns. In a thread of its own.
-    fn hid_start_test(&self, host: &Arc<bt_host::BtHost>) {
+    fn hid_start_test(&self, host: &Arc<dyn bt_api::Host>) {
         let on = self.settings.lock().unwrap_or_else(|e| e.into_inner()).hid_host();
         let cli = self.hid.cli.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if !on || cli || !host.hid_enabled() || self.hid.start_tested.swap(true, Ordering::AcqRel) {
@@ -890,7 +890,7 @@ fn log_self_test(moment: TestMoment, result: hid_input::sink::SelfTest) {
 impl Service {
     /// The command line's keyboards and mice, classic and LE, instead of
     /// the setting and the saved list (before the first stack starts)
-    pub fn set_hid_cli(&self, devices: Vec<[u8; 6]>, le_devices: Vec<bt_host::LeAddr>, dry_run: bool) {
+    pub fn set_hid_cli(&self, devices: Vec<[u8; 6]>, le_devices: Vec<bt_api::LeAddr>, dry_run: bool) {
         *self.inner.hid.cli.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(bt_host::HidConfig { devices, le_devices, dry_run, ..Default::default() });
     }
@@ -1070,7 +1070,7 @@ impl Service {
         if !self.inner.hid_wanted() {
             return Err(Msg::new("error.hid.off"));
         }
-        if bt_host::parse_addr(address).is_none() || le.is_some_and(|t| t > bt_host::LeAddr::RANDOM) {
+        if bt_api::parse_addr(address).is_none() || le.is_some_and(|t| t > bt_api::LeAddr::RANDOM) {
             return Err(Msg::new("error.hid.connect_failed"));
         }
         // An LE device needs an adapter with LE: not saved without one
@@ -1130,7 +1130,7 @@ impl Service {
     }
 
     /// The running stack with keyboards and mice, ready for LE ones
-    fn hid_le_host(&self) -> Result<Arc<bt_host::BtHost>, Msg> {
+    fn hid_le_host(&self) -> Result<Arc<dyn bt_api::Host>, Msg> {
         let host = self.inner.ensure_host()?;
         if !host.hid_enabled() {
             return Err(Msg::new("error.hid.restart_pending"));
@@ -1215,7 +1215,7 @@ impl Service {
             .passkey
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .map(|(a, k)| (bt_host::addr_str(&a), k.digits()))
+            .map(|(a, k)| (bt_api::addr_str(&a), k.digits()))
     }
 
     /// Removes a keyboard or mouse: disconnected, off the list, its pairing
@@ -1399,7 +1399,7 @@ mod tests {
         );
         let (classic, le) = addresses(&load(&dir));
         assert_eq!(classic, vec![[0x00, 0x11, 0x22, 0x33, 0x44, 0x55], [0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0x01]]);
-        assert_eq!(le, vec![bt_host::LeAddr { addr: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x66], addr_type: 1 }]);
+        assert_eq!(le, vec![bt_api::LeAddr { addr: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x66], addr_type: 1 }]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

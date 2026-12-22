@@ -36,7 +36,7 @@ static DEVICES_FILE: Mutex<()> = Mutex::new(());
 fn parse_line(line: &str) -> Option<(String, &str)> {
     let line = line.trim_end_matches(['\r', '\n']);
     let (addr, name) = line.split_once('|')?;
-    bt_host::parse_addr(addr)?;
+    bt_api::parse_addr(addr)?;
     Some((addr.to_uppercase(), name))
 }
 
@@ -188,7 +188,7 @@ pub fn save_classic_sides(dir: &Path, keys: &[bt_host::link_keys::LinkKeyEntry])
     let mut n = 0;
     for d in all.iter().filter(|d| d.le_audio) {
         let classic_saved = all.iter().any(|c| !c.le_audio && c.address.eq_ignore_ascii_case(&d.address));
-        let keyed = bt_host::parse_addr(&d.address).is_some_and(|a| keys.iter().any(|k| k.addr == a));
+        let keyed = bt_api::parse_addr(&d.address).is_some_and(|a| keys.iter().any(|k| k.addr == a));
         if classic_saved || !keyed {
             continue;
         }
@@ -389,7 +389,7 @@ mod tests {
         save_le(&dir, "00:A2:D0:00:00:72", "Both").unwrap();
         save(&dir, "00:A2:D0:00:00:72", "Both").unwrap();
         let key = |a: &str| bt_host::link_keys::LinkKeyEntry {
-            addr: bt_host::parse_addr(a).unwrap(),
+            addr: bt_api::parse_addr(a).unwrap(),
             key: [0; 16],
             key_type: 7,
         };

@@ -143,6 +143,7 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 - transport のクレートは、スタック（`btstack-sys`、`bt-host`）に依存しません。
 - processing のクレートも、スタックに依存しません。
 - `vendor-control` も、スタックに依存しません。Bluetooth スタックは `bt-api` を通してだけ使い、`bt-host` がそれを実装します。
+- `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。`bt-host` を直接使うのは、スタックの構成と起動、キーファイル、HCI キャプチャだけです。
 - スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。`a2dp-caps` は開発者モードの設定にだけ使い、エンコード済みのパケットは `media-queue` から受け取ります。
 
 ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使い、`audio-render` は `processing` の `dsp` を使います。
@@ -173,7 +174,7 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 | `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
 | `crates/stack` | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
 | `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、リンクキー、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、HCI キャプチャ（`.pklg`）、LE Audio（`le/`） |
-| `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（RFCOMM、L2CAP、LE スキャンを含む GATT クライアント、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。`bt-host` が `BtHost` に実装する |
+| `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。`bt-host` が `BtHost` に実装する |
 | `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路 |
 | `crates/transport` | `hci-transport` | `nusb` による HCI over USB（"H2"）と、仮想コントローラー（`tools/emu`）への H4 over TCP |
 | `crates/transport` | `bt-chips` | HCI の初期化前のコントローラーの準備: チップのローダー（`bringup`）、ファームウェアの検索、チップのプローブとチップスクリプト、チップの検出 |

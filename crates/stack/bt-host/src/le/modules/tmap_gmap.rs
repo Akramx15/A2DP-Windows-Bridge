@@ -52,6 +52,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use bt_api::tuning::mic_game_any_chip;
 use le_audio::defs::{
     CONTEXT_CONVERSATIONAL, CONTEXT_GAME, CONTEXT_MEDIA, GMAP_ROLE_UGT, LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT,
     PC_GMAP_ROLE, PC_TMAP_ROLE, PC_UGG_FEATURES, UGT_FEATURE_SINK, UGT_FEATURE_SOURCE, UUID_CHR_GMAP_ROLE,
@@ -260,20 +261,6 @@ fn game_duplex_sinks(sinks: &[u16]) -> Option<DuplexSinks> {
 
 /// Company ID of Qualcomm (Read Remote Version)
 const COMPANY_ID_QUALCOMM: u16 = 0x001D;
-
-/// [`stereo_headset_game`] for any controller, not only Qualcomm's: set by
-/// the core from developer mode
-static MIC_GAME_ANY_CHIP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Lets the next LE Audio streams offer the Game context next to the
-/// microphone to one stereo headset of any controller (developer mode)
-pub fn set_mic_game_any_chip(on: bool) {
-    MIC_GAME_ANY_CHIP.store(on, std::sync::atomic::Ordering::Release);
-}
-
-fn mic_game_any_chip() -> bool {
-    MIC_GAME_ANY_CHIP.load(std::sync::atomic::Ordering::Acquire)
-}
 
 /// What [`stereo_headset_game`] needs of one device of the group
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

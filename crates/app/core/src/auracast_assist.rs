@@ -25,7 +25,7 @@ use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeDeviceId};
+use bt_api::{GattClient, Host, LeDeviceId};
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
@@ -392,7 +392,7 @@ pub fn begin_elsewhere(jobs: &[Job], ask: AskElsewhere) -> u64 {
     list.0 += 1;
     list.1 = jobs.iter().map(waiting).collect();
     *ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner()) = Some((list.0, ask));
-    bt_host::set_silenced_receivers(silenced(jobs));
+    bt_api::on_air::set_silenced_receivers(silenced(jobs));
     list.0
 }
 
@@ -413,7 +413,7 @@ pub fn end_elsewhere(run: u64) {
     if slot.as_ref().is_some_and(|(r, _)| *r == run) {
         *slot = None;
         if !superseded(run) {
-            bt_host::set_silenced_receivers(Vec::new());
+            bt_api::on_air::set_silenced_receivers(Vec::new());
         }
     }
 }
@@ -751,11 +751,11 @@ impl Assistants {
     /// restarted after sleep or for changed settings), and a receiver looked
     /// for on that one is never found.
     pub fn start(
-        host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+        host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
         jobs: Vec<Job>,
         out: Out,
     ) -> Assistants {
-        let host: Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync> = Arc::new(host);
+        let host: Arc<dyn Fn() -> Option<Arc<dyn Host>> + Send + Sync> = Arc::new(host);
         let side = Arc::new(OnHost(host.clone()));
         Assistants::start_apart(move || host(), side, jobs, out)
     }
@@ -765,7 +765,7 @@ impl Assistants {
     /// (`--assist-host`, [`crate::assist_child`]), its broadcast running in
     /// the core
     pub fn start_apart(
-        host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+        host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
         side: Arc<dyn BroadcastSide>,
         jobs: Vec<Job>,
         out: Out,
@@ -779,7 +779,7 @@ impl Assistants {
                 (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
-        bt_host::set_silenced_receivers(silenced(&jobs));
+        bt_api::on_air::set_silenced_receivers(silenced(&jobs));
         if jobs.is_empty() {
             return Assistants { stop, threads: Vec::new(), run, remote: None, apart: None };
         }
@@ -808,7 +808,7 @@ impl Assistants {
                             std::thread::sleep(Duration::from_millis(100));
                         };
                         match host {
-                            Some(h) => assist(&h, &*side, i, &job, &stopped, &turn, &start, &*out),
+                            Some(h) => assist(&*h, &*side, i, &job, &stopped, &turn, &start, &*out),
                             None => {
                                 if !stopped() {
                                     out(&format!("Assistant {}: the broadcast did not start", job.address));
@@ -860,7 +860,7 @@ impl Assistants {
         }
         self.stop.store(true, Ordering::Release);
         if !superseded(self.run) {
-            bt_host::set_silenced_receivers(Vec::new());
+            bt_api::on_air::set_silenced_receivers(Vec::new());
         }
     }
 
@@ -919,7 +919,7 @@ pub trait BroadcastSide: Send + Sync {
     /// which the advertisers' addresses are made
     fn public(&self) -> [u8; 6];
     /// Its BIGs were set up, or their rounds dipped, within `within`
-    /// ([`bt_host::big_disturbed_within`])
+    /// ([`bt_api::on_air::big_disturbed_within`])
     fn set_up_within(&self, within: Duration) -> bool;
     /// The public address of the adapter that runs broadcast `broadcast`
     /// of [`BroadcastSide::groups`]
@@ -929,7 +929,7 @@ pub trait BroadcastSide: Send + Sync {
 }
 
 /// The broadcast on `host`'s stack
-pub fn on_host(host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static) -> Arc<dyn BroadcastSide> {
+pub fn on_host(host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static) -> Arc<dyn BroadcastSide> {
     Arc::new(OnHost(Arc::new(host)))
 }
 
@@ -964,7 +964,7 @@ impl BroadcastSide for Both {
 }
 
 /// The broadcast on the stack the assistant runs on
-struct OnHost(Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync>);
+struct OnHost(Arc<dyn Fn() -> Option<Arc<dyn Host>> + Send + Sync>);
 
 impl BroadcastSide for OnHost {
     fn groups(&self) -> Vec<BroadcastGroup> {
@@ -972,11 +972,11 @@ impl BroadcastSide for OnHost {
     }
 
     fn public(&self) -> [u8; 6] {
-        (self.0)().and_then(|h| h.local_address()).and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6])
+        (self.0)().and_then(|h| h.local_address()).and_then(|a| bt_api::parse_addr(&a)).unwrap_or([0; 6])
     }
 
     fn set_up_within(&self, within: Duration) -> bool {
-        bt_host::big_disturbed_within(within)
+        bt_api::on_air::big_disturbed_within(within)
     }
 }
 
@@ -1000,9 +1000,9 @@ struct Link {
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
-/// Err: the ATT error, [`bt_host::LE_NO_ANSWER`] for none, 0 for a value
+/// Err: the ATT error, [`bt_api::LE_NO_ANSWER`] for none, 0 for a value
 /// that is no Volume State
-fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
+fn read_volume(host: &dyn GattClient, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
     let s = VolumeState::parse(&host.le_read(id, vcs.0)?).ok_or(0)?;
     update(i, |r| r.volume = Some(s.setting));
     Ok(s)
@@ -1013,7 +1013,7 @@ fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<
 /// Change Counter (it moved meanwhile). false: it gave no answer (left
 /// alone after that: a speaker such as the Avantree Harmony hangs on it and
 /// drops the link at the next BASS write)
-fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) -> bool {
+fn write_volume(host: &dyn GattClient, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) -> bool {
     use le_audio::vcp_scale::{ATT_ERROR_INVALID_CHANGE_COUNTER, OP_UNMUTE, cp_set_absolute_volume, cp_simple};
     let Some(vcs) = link.vcs else {
         out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
@@ -1061,7 +1061,7 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
 /// On each connection, after its source is told: the volume asked for,
 /// else the one it has, read. `answers` false: it gave no answer before,
 /// left alone; set false when it gives none now
-fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str), answers: &mut bool) {
+fn settle_volume(host: &dyn GattClient, i: At, link: &Link, who: &str, out: &dyn Fn(&str), answers: &mut bool) {
     if !*answers {
         return;
     }
@@ -1080,8 +1080,8 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
 /// A GATT request on `link` failed with `e` because the receiver hangs on
 /// it: no answer while its link stays up (a link that went down tells
 /// nothing of that)
-fn hangs(host: &BtHost, link: &Link, e: u8) -> bool {
-    e == bt_host::LE_NO_ANSWER && host.le_connected(link.id)
+fn hangs(host: &dyn GattClient, link: &Link, e: u8) -> bool {
+    e == bt_api::LE_NO_ANSWER && host.le_connected(link.id)
 }
 
 /// A Broadcast Receive State told; the state when it has a source
@@ -1097,10 +1097,10 @@ const OWN_PAUSE_AFTER: Duration = Duration::from_secs(1);
 /// It may control the player (Developer > Debug's
 /// auracast_control_receivers)
 fn controls(address: &str) -> bool {
-    let Some(a) = bt_host::parse_addr(address) else { return false };
+    let Some(a) = bt_api::parse_addr(address) else { return false };
     match &*FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) {
         Some(list) => !list.contains(&a),
-        None => !bt_host::receiver_silenced(&a),
+        None => !bt_api::on_air::receiver_silenced(&a),
     }
 }
 
@@ -1180,7 +1180,7 @@ fn set_paused_by_command(i: At, address: &str) {
     // The player's last Play / Pause came from it or another earbud of
     // its set, and was Pause
     let set = set_addresses(i, address);
-    let paused = bt_host::last_player_command()
+    let paused = bt_api::on_air::last_player_command()
         .is_some_and(|(from, op)| op == le_audio::mcp_model::OP_PAUSE && set.contains(&from));
     update(i, |r| {
         if r.phase != Phase::Playing {
@@ -1198,7 +1198,7 @@ fn set_paused_by_command(i: At, address: &str) {
 /// ([`Job::set_of`]), as addresses
 fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
     let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<[u8; 6]> = bt_host::parse_addr(address).into_iter().collect();
+    let mut out: Vec<[u8; 6]> = bt_api::parse_addr(address).into_iter().collect();
     if list.0 != i.run {
         return out;
     }
@@ -1207,7 +1207,7 @@ fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
         let member =
             r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
         if member
-            && let Some(a) = bt_host::parse_addr(&r.address)
+            && let Some(a) = bt_api::parse_addr(&r.address)
             && !out.contains(&a)
         {
             out.push(a);
@@ -1224,7 +1224,7 @@ fn left_its_bis(s: &bass::ReceiveState) -> bool {
 /// A Broadcast Receive State notified: one cut at the link's MTU (two
 /// subgroups with metadata: 25 bytes of JBL Tour Pro 3's) is read whole,
 /// as BASS has a client do
-fn whole(host: &BtHost, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
+fn whole(host: &dyn GattClient, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
     if bass::parse_receive_state(&v).is_ok() {
         return v;
     }
@@ -1253,7 +1253,7 @@ fn show_state(out: &dyn Fn(&str), who: &str, handle: u16, v: &[u8]) -> Option<ba
 /// `keep` (connected again while it runs: [`Link::kept`]). `turn`: held
 /// throughout; `cancel`: nothing done when it holds once `turn` is had.
 fn connect(
-    host: &BtHost,
+    host: &dyn Host,
     i: At,
     who: &str,
     cancel: &dyn Fn() -> bool,
@@ -1268,7 +1268,7 @@ fn connect(
 /// and connected to (one shown playing whose link it closed)
 #[allow(clippy::too_many_arguments)]
 fn connect_as(
-    host: &BtHost,
+    host: &dyn Host,
     i: At,
     who: &str,
     cancel: &dyn Fn() -> bool,
@@ -1282,7 +1282,7 @@ fn connect_as(
     const UUID_SERVICE_BATTERY: u16 = 0x180F;
     const UUID_CHR_BATTERY_LEVEL: u16 = 0x2A19;
 
-    let Some(parsed) = bt_host::parse_addr(who) else {
+    let Some(parsed) = bt_api::parse_addr(who) else {
         out(&format!("Assistant {who}: invalid address"));
         set_phase(i, Phase::Failed, "invalid address");
         return None;
@@ -1309,7 +1309,7 @@ fn connect_as(
         Ok(id) => id,
         Err(e) => {
             out(&format!("Assistant {who}: cannot connect: {e}"));
-            match e.strip_prefix(bt_host::LE_PAIRING_REFUSED) {
+            match e.strip_prefix(bt_api::LE_PAIRING_REFUSED) {
                 // Its phase says it: "reason 0x05" beside it
                 Some(rest) => set_phase(i, Phase::Refused, rest.trim().trim_matches(['(', ')'])),
                 None => set_phase(i, Phase::Failed, &e),
@@ -1390,7 +1390,15 @@ fn connect_as(
 }
 
 /// Modify Source (PA off, no BIS) and Remove Source
-fn take_off(host: &BtHost, id: LeDeviceId, cp: u16, source_id: u8, subgroups: usize, who: &str, out: &dyn Fn(&str)) {
+fn take_off(
+    host: &dyn GattClient,
+    id: LeDeviceId,
+    cp: u16,
+    source_id: u8,
+    subgroups: usize,
+    who: &str,
+    out: &dyn Fn(&str),
+) {
     let off = vec![0; subgroups];
     let modify = bass::modify_source(source_id, bass::PA_SYNC_OFF, bass::PA_INTERVAL_UNKNOWN, &off);
     if let Err(e) = host.le_write(id, cp, modify) {
@@ -1526,7 +1534,7 @@ fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
 /// The receivers whose media commands are ignored while the broadcast runs:
 /// those not let to control it ([`Job::control`])
 fn silenced(jobs: &[Job]) -> Vec<[u8; 6]> {
-    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_host::parse_addr(&j.address)).collect()
+    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_api::parse_addr(&j.address)).collect()
 }
 
 /// The setting of the receivers let to control the player changed: those
@@ -1538,9 +1546,9 @@ pub fn apply_control(allowed: &[String]) {
         .1
         .iter()
         .filter(|r| !allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address)))
-        .filter_map(|r| bt_host::parse_addr(&r.address))
+        .filter_map(|r| bt_api::parse_addr(&r.address))
         .collect();
-    bt_host::set_silenced_receivers(silenced);
+    bt_api::on_air::set_silenced_receivers(silenced);
 }
 
 /// The Audio Location bit of an output named as the API names it (FL,
@@ -1645,7 +1653,7 @@ fn phase_of(i: At) -> Option<Phase> {
 /// without BASS: it never will be) and at once when [`reconnect`] asks.
 /// None: the broadcast stopped first.
 fn connect_later(
-    host: &BtHost,
+    host: &dyn Host,
     side: &dyn BroadcastSide,
     i: At,
     job: &Job,
@@ -1686,7 +1694,7 @@ fn connect_later(
 /// One receiver from connection to stop (see the module's description)
 #[allow(clippy::too_many_arguments)]
 fn assist(
-    host: &BtHost,
+    host: &dyn Host,
     side: &dyn BroadcastSide,
     i: At,
     job: &Job,
@@ -1830,7 +1838,7 @@ fn assist(
                     // Shown its own pause (Xiaomi Buds 5 without control):
                     // shown playing, it comes back to its BIS only on that
                     if !m
-                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && let Some(a) = bt_api::parse_addr(&job.address)
                         && host.le_resume_receiver(a)
                     {
                         out(&format!("Assistant {who}: shown playing again (its own pause was kept to it)"));
@@ -1975,8 +1983,8 @@ fn assist(
                     // Back from its own pause: the player goes on
                     // Not when its control was taken away meanwhile
                     if paused
-                        && let Some(a) = bt_host::parse_addr(&job.address)
-                        && !bt_host::receiver_silenced(&a)
+                        && let Some(a) = bt_api::parse_addr(&job.address)
+                        && !bt_api::on_air::receiver_silenced(&a)
                     {
                         host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
@@ -1996,7 +2004,7 @@ fn assist(
                                 "Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"
                             ));
                             // It sends no command (Xiaomi Buds 5): the player pauses
-                            if let Some(a) = bt_host::parse_addr(&job.address) {
+                            if let Some(a) = bt_api::parse_addr(&job.address) {
                                 host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
                             }
                             paused = true;
@@ -2054,7 +2062,7 @@ fn assist(
                 if controls(&job.address) {
                     out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
                     // It sends no command (Xiaomi Buds 5): the player pauses
-                    if let Some(a) = bt_host::parse_addr(&job.address) {
+                    if let Some(a) = bt_api::parse_addr(&job.address) {
                         host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
                     }
                     paused = true;

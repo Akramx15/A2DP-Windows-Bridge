@@ -15,7 +15,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use bt_host::LinkStats;
+use media_queue::LinkStats;
 use serde::Serialize;
 use tracing::Level;
 
@@ -1395,7 +1395,7 @@ pub fn driver_name(kind: win_sys::driver::DriverKind, service: &str) -> String {
 /// counts the adapters.
 pub fn adapter_block(
     a: &crate::adapter::Adapter,
-    packages: Option<&bt_host::driver_package::Index>,
+    packages: Option<&bt_chips::driver_package::Index>,
     info: Option<&ipc::AdapterInfo>,
     radio: Option<&crate::environment::RadioIn>,
 ) -> String {
@@ -1457,9 +1457,9 @@ fn vendor_firmware_text(note: Option<&str>) -> &'static str {
 /// "; ", what tells its chip when no table knows it: the driver's INF,
 /// version and provider (not WinUSB's), its filter drivers, and the
 /// vendors' driver packages on this PC that name its USB ID with the files
-/// they install for it (`packages`: bt_host::driver_package, None when not
+/// they install for it (`packages`: bt_chips::driver_package, None when not
 /// read)
-pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_host::driver_package::Index>) -> String {
+pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_chips::driver_package::Index>) -> String {
     use win_sys::driver::DriverKind;
     let d = &a.device;
     let mut s =
@@ -1525,7 +1525,7 @@ pub struct DiagInput<'a> {
     /// lines)
     pub adapters: &'a [String],
     /// What the last firmware loader of this run read
-    /// (bt_host::LoadedFirmware::summary); None: none ran
+    /// (bt_chips::driver_files::LoadedFirmware::summary); None: none ran
     pub firmware: Option<&'a str>,
     /// The selected / active profile
     pub profile: Option<&'a Profile>,
@@ -1564,9 +1564,9 @@ pub struct LeAudioDiag {
     /// The stream's summary (v1's StreamPlan::describe), while one runs
     pub stream: Option<String>,
     /// The ISO sender's counters of the running (or last) stream
-    pub stats: Option<bt_host::LeStreamStats>,
+    pub stats: Option<bt_api::LeStreamStats>,
     /// The devices the LE core knows
-    pub devices: Vec<bt_host::LeDeviceInfo>,
+    pub devices: Vec<bt_api::LeDeviceInfo>,
 }
 
 /// The [LE Audio (experimental)] section: only with the setting on or an LE stack running
@@ -1707,11 +1707,11 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
     out.push('\n');
 
     out.push_str("\n[Adapter]\n");
-    let chip_kind = if bt_host::chips::is_auto_chip(s.bt_chip_pid, &s.bt_chip_fw_stem) {
+    let chip_kind = if bt_chips::chips::is_auto_chip(s.bt_chip_pid, &s.bt_chip_fw_stem) {
         " (auto)"
-    } else if s.bt_chip_pid == bt_host::chips::NON_REALTEK_CHIP_PID {
+    } else if s.bt_chip_pid == bt_chips::chips::NON_REALTEK_CHIP_PID {
         " (not Realtek)"
-    } else if s.bt_chip_pid == bt_host::chips::CUSTOM_CHIP_PID {
+    } else if s.bt_chip_pid == bt_chips::chips::CUSTOM_CHIP_PID {
         " (custom)"
     } else {
         ""
@@ -1947,7 +1947,7 @@ mod tests {
         let mut a = crate::adapter::Adapter {
             device,
             realtek_pid: None,
-            vendor: bt_host::chips::ChipVendor::Unknown,
+            vendor: bt_chips::chips::ChipVendor::Unknown,
             display_name: "0x1234:0x0001".into(),
             from_driver: None,
         };
@@ -1969,7 +1969,7 @@ mod tests {
     #[test]
     #[ignore = "reads this PC's adapters and driver store"]
     fn this_pcs_adapter_lines() {
-        let packages = bt_host::driver_package::this_pc();
+        let packages = bt_chips::driver_package::this_pc();
         for a in crate::adapter::adapters(false, true) {
             println!("{}", adapter_line(&a, packages.as_deref()));
         }
@@ -2660,16 +2660,16 @@ mod tests {
         stats.acl_packets_sent.store(3000, std::sync::atomic::Ordering::Relaxed);
         stats.controller_backlog.store(3, std::sync::atomic::Ordering::Relaxed);
         stats.controller_backlog_stream_max.store(8, std::sync::atomic::Ordering::Relaxed);
-        stats.link.lock().unwrap().clone_from(&bt_host::LinkDetails {
-            remote_version: Some(bt_host::RemoteVersion {
+        stats.link.lock().unwrap().clone_from(&media_queue::LinkDetails {
+            remote_version: Some(media_queue::RemoteVersion {
                 lmp_version: 11,
                 company_id: 0x000A,
                 lmp_subversion: 0x22BB,
             }),
-            remote_features: Some(bt_host::RemoteFeatures([0x03, 0, 0, 0x06, 0x80, 0x01, 0, 0])),
+            remote_features: Some(media_queue::RemoteFeatures([0x03, 0, 0, 0x06, 0x80, 0x01, 0, 0])),
             central: Some(true),
             role_changes: 1,
-            mode: Some(bt_host::LinkMode::Active),
+            mode: Some(media_queue::LinkMode::Active),
             encryption_key_size: Some(16),
             supervision_timeout_slots: Some(8000),
             failed_contacts: Some(0),
@@ -2813,7 +2813,7 @@ mod tests {
         ));
         let le = LeAudioDiag {
             stream: Some("LC3 48 kHz 10 ms 100 octets (80 kbps/ch), 2 ch over 2 CIS, 48_4_2".into()),
-            stats: Some(bt_host::LeStreamStats {
+            stats: Some(bt_api::LeStreamStats {
                 sets_encoded: 990,
                 sets_sent: 1000,
                 sdus_sent: 2000,
@@ -2825,9 +2825,9 @@ mod tests {
                 prefill: 6,
                 ..Default::default()
             }),
-            devices: vec![bt_host::LeDeviceInfo {
-                id: bt_host::LeDeviceId(1),
-                addr: bt_host::LeAddr { addr: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55], addr_type: 0 },
+            devices: vec![bt_api::LeDeviceInfo {
+                id: bt_api::LeDeviceId(1),
+                addr: bt_api::LeAddr { addr: [0xC0, 0x11, 0x22, 0x33, 0x44, 0x55], addr_type: 0 },
                 name: "Earbuds".into(),
                 connected: true,
                 ready: true,

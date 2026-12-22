@@ -250,7 +250,7 @@ pub fn shared_radio_controller(r: &win_sys::bt_radios::WindowsRadio) -> bool {
 
 fn company(id: Option<u16>) -> Option<String> {
     let id = id?;
-    Some(match bt_host::chips::company_name(id) {
+    Some(match bt_chips::chips::company_name(id) {
         Some(n) => n.to_owned(),
         None => format!("company 0x{id:04X}"),
     })

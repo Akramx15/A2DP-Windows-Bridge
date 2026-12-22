@@ -36,30 +36,6 @@ thread_local! {
     static OUTCOMES: RefCell<Vec<([u8; 6], CtkdOutcome)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Why BlueCaster has no LE keys of a classic device (issue #86: "not
-/// available" alone did not say)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CtkdOutcome {
-    /// SM is not set up, so nothing is asked
-    NoLe,
-    /// Not asked during this run yet (no connection since)
-    NotAsked,
-    /// Asked, no answer yet
-    Asking,
-    /// The link is not encrypted with Secure Connections
-    NotSecure,
-    /// The device opened the connection; only one BlueCaster opens asks
-    DeviceLed,
-    /// The device does not take SMP over BR/EDR (no CID 7)
-    NoSupport,
-    /// The device refused
-    Refused,
-    /// The device did not answer within SM's 30 s
-    NoAnswer,
-    /// The device answered without keys
-    NoneGiven,
-}
-
 /// What C tells about a device (bluecaster_rs_ctkd_note)
 const NOTE_NOT_SECURE: c_int = 1;
 const NOTE_DEVICE_LED: c_int = 2;
@@ -99,8 +75,10 @@ pub(crate) fn reset() {
     OUTCOMES.with(|o| o.borrow_mut().clear());
 }
 
-// The LE keys BlueCaster has of a classic device: bt-api's type
+// The LE keys BlueCaster has of a classic device and the bonds: bt-api's
+// types
 pub use bt_api::le::LeKeys;
+pub use bt_api::pairing::{CtkdOutcome, ImportedLeBond, LeBondAdded};
 
 /// Ours, beside le_device_db's bond `index`: the classic device it came from
 pub(crate) fn tag(index: usize) -> u32 {
@@ -312,35 +290,6 @@ impl Stack {
         );
         LeBondAdded::Added
     }
-}
-
-/// An LE bond to add ([`Stack::add_le_bond_of_classic`]); keys most
-/// significant octet first, as BTstack keeps them
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ImportedLeBond {
-    /// BD_ADDR_TYPE_LE_PUBLIC / _RANDOM
-    pub identity_addr_type: u8,
-    pub identity_addr: [u8; 6],
-    /// All zero: none
-    pub irk: [u8; 16],
-    pub ltk: [u8; 16],
-    pub key_size: u8,
-    pub ediv: u16,
-    /// Most significant octet first
-    pub rand: [u8; 8],
-    pub authenticated: bool,
-    pub secure_connection: bool,
-}
-
-/// What [`Stack::add_le_bond_of_classic`] did
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeBondAdded {
-    Added,
-    /// The device has LE keys already
-    Kept,
-    /// SM is not set up
-    NoLe,
-    Failed,
 }
 
 /// SM events over a classic link: an LE bond created is noted with the

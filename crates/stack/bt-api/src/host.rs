@@ -1,20 +1,35 @@
-//! The stack's calls by role, as traits: [`Rfcomm`], [`L2cap`],
-//! [`GattClient`], [`Sdp`] and [`HostInfo`], and [`VendorHost`], all of
-//! them together (what vendor-control takes).
+//! The stack's calls by role, as traits: here [`Rfcomm`], [`L2cap`],
+//! [`GattClient`], [`Sdp`] and [`HostInfo`], the others in a module each.
+//! Several roles together: [`VendorHost`] (what vendor-control takes),
+//! [`HearingAidHost`], and [`Host`], all of them (what the core keeps).
 //!
 //! The calls wait for the stack with timeouts, as bt-host's do. The sinks
 //! and accepts given to a call run on the stack's thread and must not
 //! block. The traits are object safe: code above the stack takes
-//! `&dyn VendorHost` or `Arc<dyn VendorHost>`; bt-host's `BtHost`
+//! `&dyn Role` or `Arc<dyn Host>`; bt-host's `BtHost`
 //! implements them.
 
 use std::sync::mpsc;
 use std::time::Duration;
 
+use crate::a2dp::A2dpSource;
+use crate::adapter::Adapter;
+use crate::asha::Asha;
+use crate::avrcp::Avrcp;
+use crate::broadcast::Auracast;
+use crate::central::LeCentral;
+use crate::discovery::Discovery;
+use crate::hid::Hid;
 use crate::l2cap::{L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink};
 use crate::le::{LeAddr, LeDeviceId, LeDeviceInfo, LeGattService, LeScanResult};
+use crate::link::Links;
+use crate::outputs::Outputs;
+use crate::pairing::Pairing;
 use crate::rfcomm::{RfcommError, RfcommOpened, RfcommReply, RfcommSink};
 use crate::sdp::{SdpRecord, ServicesError};
+use crate::sink::SinkTool;
+use crate::unicast::LeUnicast;
+use crate::voice::Voice;
 
 /// RFCOMM client channels to the device being streamed to
 pub trait Rfcomm: Send + Sync {
@@ -70,6 +85,14 @@ pub trait L2cap: Send + Sync {
 /// that is gone or does not answer give empty or false results, or
 /// [`crate::LE_NO_ANSWER`].
 pub trait GattClient: Send + Sync {
+    /// LE devices may be scanned for and connected: the stack runs LE Audio
+    /// or hearing aids, and HCI works
+    fn gatt_ready(&self) -> bool;
+
+    /// A broadcast of the PC is on air and needs the LE radio: no scan is
+    /// started and no link opened beside it for less
+    fn le_radio_taken(&self) -> bool;
+
     /// LE scan for `duration` (blocks that long): all advertisers,
     /// `le_audio` marks LE Audio devices. Empty when LE is not usable.
     fn le_scan(&self, duration: Duration) -> Vec<LeScanResult>;
@@ -125,6 +148,16 @@ pub trait GattClient: Send + Sync {
     /// [`crate::LE_NO_ANSWER`], or 0x0A when the device has no such
     /// characteristic.
     fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8>;
+
+    /// [`GattClient::le_watch`], with indications for a characteristic that
+    /// indicates and does not notify (the IPC GATT passthrough: any
+    /// characteristic a vendor service has)
+    fn le_watch_any(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8>;
+
+    /// Reads a characteristic value of a connected device (a long one
+    /// whole). Err: the ATT error, or [`crate::LE_NO_ANSWER`] when the
+    /// device is gone or did not answer.
+    fn le_read(&self, device: LeDeviceId, value_handle: u16) -> Result<Vec<u8>, u8>;
 }
 
 /// SDP queries
@@ -142,17 +175,6 @@ pub trait HostInfo: Send + Sync {
     /// The controller's own address ("XX:XX:XX:XX:XX:XX"), once it has
     /// answered
     fn local_address(&self) -> Option<String>;
-
-    /// LE Audio usable: configured, the LE core initialized and HCI working
-    fn le_ready(&self) -> bool;
-
-    /// Hearing aids usable: configured, the LE core initialized and HCI
-    /// working; with or without LE Audio
-    fn asha_ready(&self) -> bool;
-
-    /// The running Auracast broadcast's BIGs are up and sending: false
-    /// before they are, while they are set up again and while it stops
-    fn le_broadcast_streaming(&self) -> bool;
 }
 
 /// Everything vendor-control calls: RFCOMM, L2CAP, the GATT client, SDP
@@ -160,3 +182,50 @@ pub trait HostInfo: Send + Sync {
 pub trait VendorHost: Rfcomm + L2cap + GattClient + Sdp + HostInfo {}
 
 impl<T: Rfcomm + L2cap + GattClient + Sdp + HostInfo + ?Sized> VendorHost for T {}
+
+/// Everything the core calls on a running stack: all roles together. The
+/// core keeps its stack as `Arc<dyn Host>`; only the start names the stack.
+/// Implemented for every type that has the roles. Code that needs one role
+/// takes that role's trait.
+pub trait Host:
+    VendorHost
+    + Adapter
+    + Discovery
+    + Links
+    + Pairing
+    + A2dpSource
+    + Avrcp
+    + Outputs
+    + Voice
+    + HearingAidHost
+    + LeUnicast
+    + Auracast
+    + Hid
+    + SinkTool
+{
+}
+
+impl<T> Host for T where
+    T: VendorHost
+        + Adapter
+        + Discovery
+        + Links
+        + Pairing
+        + A2dpSource
+        + Avrcp
+        + Outputs
+        + Voice
+        + HearingAidHost
+        + LeUnicast
+        + Auracast
+        + Hid
+        + SinkTool
+        + ?Sized
+{
+}
+
+/// What a hearing aid session calls: the hearing aids' own role, the LE
+/// central and the GATT client. Implemented for every type that has them.
+pub trait HearingAidHost: Asha + LeCentral + GattClient {}
+
+impl<T: Asha + LeCentral + GattClient + ?Sized> HearingAidHost for T {}

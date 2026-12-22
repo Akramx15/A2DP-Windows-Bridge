@@ -91,7 +91,7 @@ pub struct PipelineConfig {
     /// unencoded, so what ABR lowers meanwhile applies to it too
     pub hold: bool,
     /// True while the audio is to be sent as silence (the headphones'
-    /// volume is 0, bt-host's `BtHost::volume_is_zero`); None: never
+    /// volume is 0, bt-api's `VolumeWatch`); None: never
     pub mute: Option<Box<dyn Fn() -> bool + Send>>,
     /// The playback EQ, applied before encoding while it is on; None: none
     pub media_eq: Option<eq::EqHandle>,

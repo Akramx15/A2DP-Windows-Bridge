@@ -2,6 +2,7 @@
 //! advertiser heard, with its name and appearance, whether LE Audio runs or
 //! not ([`crate::BtHost::le_survey`]).
 
+pub use bt_api::discovery::NearbyLe;
 use btstack_sys::events::AdvReport;
 
 /// AD types read here
@@ -10,19 +11,6 @@ const AD_NAME_COMPLETE: u8 = 0x09;
 const AD_APPEARANCE: u8 = 0x19;
 /// Advertisers kept at most: a busy place has hundreds
 const MAX_FOUND: usize = 128;
-
-/// An LE advertiser heard
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct NearbyLe {
-    pub addr: [u8; 6],
-    /// A random address (else public)
-    pub random: bool,
-    pub name: String,
-    /// dBm, of its last report
-    pub rssi: i8,
-    pub appearance: u16,
-    pub connectable: bool,
-}
 
 #[derive(Debug, Default)]
 pub(crate) struct Survey {

@@ -5,7 +5,7 @@
 //! rates of the "Audio sending" step, and what the controller's backlog
 //! holds in time.
 
-use bt_host::{LinkDetails, LinkMode, RemoteFeatures};
+use media_queue::{LinkDetails, LinkMode, RemoteFeatures};
 
 use crate::diag::AudioRates;
 
@@ -154,7 +154,7 @@ pub fn slots_ms(slots: u16) -> f64 {
 pub fn remote_chip_text(d: &LinkDetails) -> Option<String> {
     let mut parts = Vec::new();
     if let Some(v) = d.remote_version {
-        let company = match bt_host::chips::company_name(v.company_id) {
+        let company = match bt_chips::chips::company_name(v.company_id) {
             Some(n) => format!("{n} (0x{:04X})", v.company_id),
             None => format!("company 0x{:04X}", v.company_id),
         };
@@ -170,7 +170,7 @@ pub fn remote_chip_text(d: &LinkDetails) -> Option<String> {
             (false, true) => "EDR 3 Mbps",
             (false, false) => "no EDR",
         };
-        parts.push(format!("{edr}, up to {}", bt_host::link_details::best_packet(f)));
+        parts.push(format!("{edr}, up to {}", media_queue::stats::best_packet(f)));
     }
     (!parts.is_empty()).then(|| parts.join("; "))
 }
@@ -266,7 +266,7 @@ mod tests {
 
     #[test]
     fn link_detail_lines() {
-        use bt_host::RemoteVersion;
+        use media_queue::RemoteVersion;
         let mut d = LinkDetails::default();
         assert_eq!(remote_chip_text(&d), None);
         assert_eq!(link_state_text(&d), None);

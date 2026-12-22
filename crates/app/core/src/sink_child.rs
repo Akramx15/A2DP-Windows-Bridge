@@ -32,8 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::sink::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
-use bt_host::{BtHost, HostConfig, TransportConfig};
+use bt_api::{Host, SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
+use bt_host::{HostConfig, TransportConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::messages::Msg;
@@ -167,7 +167,7 @@ impl WireState {
                 rssi: self.radio.rssi,
                 afh_in_use: self.radio.afh_in_use,
                 afh_map: self.radio.afh_map,
-                features: self.radio.features.map(bt_host::stats::RemoteFeatures),
+                features: self.radio.features.map(media_queue::stats::RemoteFeatures),
             },
         }
     }
@@ -576,7 +576,7 @@ pub fn run_child(args: &[String]) -> i32 {
     }
     let mut frames = Frames(io::stdout().lock());
     let host = match start_host(&opts) {
-        Ok(h) => Arc::new(h),
+        Ok(h) => h,
         Err(m) => {
             frames.ready(Some(&m));
             return 1;
@@ -616,7 +616,7 @@ pub fn run_child(args: &[String]) -> i32 {
         let changed = changed.clone();
         let _ = std::thread::Builder::new().name("sink-host-events".into()).spawn(move || {
             while let Ok(e) = events.recv() {
-                if matches!(e, bt_host::HostEvent::Sink) {
+                if matches!(e, bt_api::HostEvent::Sink) {
                     changed.store(true, Ordering::Release);
                 }
             }
@@ -680,7 +680,7 @@ pub fn run_child(args: &[String]) -> i32 {
 }
 
 /// The child's stack on the adapter named
-fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
+fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     let own = sink_dir(&opts.config);
     let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
     let mut settings = crate::settings::Settings::default();
@@ -706,7 +706,7 @@ fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &settings, &own);
     c.local_name = bt_host::local_name(&win_sys::computer::computer_name().unwrap_or_default());
-    match BtHost::start(c, Arc::new(bt_host::stats::LinkStats::default())) {
+    match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("sink host: the stack did not start ({f:?})");
@@ -775,7 +775,7 @@ mod tests {
                 rssi: Some(-4),
                 afh_in_use: Some(40),
                 afh_map: Some([0xFF, 0xFF, 0, 0, 0xFF, 0xFF, 0xFF, 0, 0, 0x7F]),
-                features: Some(bt_host::stats::RemoteFeatures([0x03, 0, 0, 0x06, 0x80, 0x01, 0, 0])),
+                features: Some(media_queue::stats::RemoteFeatures([0x03, 0, 0, 0x06, 0x80, 0x01, 0, 0])),
             },
         };
         let w = WireState::new(&s, Some("Phone".into()));

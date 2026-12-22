@@ -143,6 +143,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - transport 中的 crate 不依赖协议栈（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依赖协议栈。
 - `vendor-control` 也不依赖协议栈。它只通过 `bt-api` 使用蓝牙协议栈，`bt-api` 由 `bt-host` 实现。
+- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈、处理密钥文件以及 HCI 捕获时直接使用 `bt-host`。
 - 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它只为开发者模式设置使用 `a2dp-caps`，并从 `media-queue` 取得编码后的数据包。
 
 其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
@@ -173,7 +174,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
 | `crates/stack` | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
 | `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、链接密钥、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、HCI 捕获（`.pklg`）、LE Audio（`le/`） |
-| `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（RFCOMM、L2CAP、含 LE 扫描的 GATT 客户端、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点；`bt-host` 为 `BtHost` 实现这些 trait |
+| `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（A2DP 流、音量和按键、语音链路、LE Audio、广播、助听器、键盘和鼠标、配对、设备搜索、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点；`bt-host` 为 `BtHost` 实现这些 trait |
 | `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径 |
 | `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |

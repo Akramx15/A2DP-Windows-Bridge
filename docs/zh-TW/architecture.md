@@ -143,6 +143,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - transport 中的 crate 不依賴協定堆疊（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依賴協定堆疊。
 - `vendor-control` 也不依賴協定堆疊。它只透過 `bt-api` 使用藍牙協定堆疊，`bt-api` 由 `bt-host` 實作。
+- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊、處理金鑰檔案以及 HCI 擷取時直接使用 `bt-host`。
 - 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它只為開發人員模式設定使用 `a2dp-caps`，並從 `media-queue` 取得編碼後的封包。
 
 其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
@@ -173,7 +174,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
 | `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、連結金鑰、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、HCI 擷取（`.pklg`）、LE Audio（`le/`） |
-| `crates/stack` | `bt-api` | 供協定堆疊之上的程式碼使用、不依賴特定協定堆疊的 API：依角色劃分的呼叫（RFCOMM、L2CAP、含 LE 掃描的 GATT 用戶端、SDP）以 trait 形式提供，以及其資料型別；還有以原始編解碼器資訊表示的 A2DP 串流端點；`bt-host` 為 `BtHost` 實作這些 trait |
+| `crates/stack` | `bt-api` | 供協定堆疊之上的程式碼使用、不依賴特定協定堆疊的 API：依角色劃分的呼叫（A2DP 串流、音量和按鍵、語音連結、LE Audio、廣播、助聽器、鍵盤和滑鼠、配對、裝置搜尋、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及其資料型別；還有以原始編解碼器資訊表示的 A2DP 串流端點；`bt-host` 為 `BtHost` 實作這些 trait |
 | `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑 |
 | `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |

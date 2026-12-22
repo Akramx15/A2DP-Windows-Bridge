@@ -8,9 +8,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bt_chips::chips::{self, ChipVendor};
+use bt_chips::driver_package;
 use bt_host::afh;
-use bt_host::chips::{self, ChipVendor};
-use bt_host::driver_package;
 use bt_host::{AfhClassification, AfhSource, HostConfig, TransportConfig};
 use hci_transport::LinkMethod;
 use win_sys::driver::DriverKind;
@@ -54,7 +54,7 @@ impl Adapter {
 }
 
 /// The chip of an adapter no table knows, as the driver packages of `index`
-/// tell it (bt_host::driver_package): the vendor, and for Realtek the chip
+/// tell it (bt_chips::driver_package): the vendor, and for Realtek the chip
 /// when its firmware files name one. A fallback only: an adapter a table
 /// knows keeps what the table says, and one under Realtek's VID takes only
 /// a Realtek package's word.
@@ -112,7 +112,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
             let realtek_pid = chips::resolve_realtek_pid(d.vid, d.pid, ids);
             // A vendor's filter over Windows' Bluetooth driver tells a chip
             // the USB ID does not (#616: Barrot's brbtusb)
-            let vendor = bt_host::driver_facts::vendor_with_filters(
+            let vendor = bt_chips::driver_facts::vendor_with_filters(
                 chips::vendor_for_usb(d.vid, d.pid, realtek_pid),
                 d.driver_kind == win_sys::driver::DriverKind::Bluetooth,
                 &d.driver,
@@ -239,13 +239,13 @@ const BUILTIN_VENDOR_CLASS: &[(u16, u16)] = &[
 /// VID:PIDs the USB transport opens besides Bluetooth-class devices (bt-host
 /// adds BTstack's Realtek table, CSR and Intel): v1's built-in vendor-class
 /// list, the OEM adapters with a Realtek chip, the adapters of Broadcom's
-/// Windows driver (bt_host::broadcom), and the WinUSB adapters whose
+/// Windows driver (bt_chips::broadcom), and the WinUSB adapters whose
 /// interface 0 was found to be vendor-class Bluetooth with the HCI pipes
 pub fn usb_known_ids(vendor_class: &[(u16, u16)]) -> Vec<(u16, u16)> {
     let mut ids: Vec<(u16, u16)> = BUILTIN_VENDOR_CLASS.to_vec();
     ids.extend(chips::OEM_TABLE.iter().map(|m| (m.vid, m.pid)));
     // The adapters of Broadcom's Windows driver, some of them vendor-class
-    let broadcom = bt_host::broadcom::ADAPTERS.iter().map(|a| (a.0, a.1));
+    let broadcom = bt_chips::broadcom::ADAPTERS.iter().map(|a| (a.0, a.1));
     for id in broadcom.chain(vendor_class.iter().copied()) {
         if !ids.contains(&id) {
             ids.push(id);
@@ -948,7 +948,7 @@ pub struct BroadcomPatchMarks {
     pub dir: std::path::PathBuf,
 }
 
-impl bt_host::broadcom::PatchMarks for BroadcomPatchMarks {
+impl bt_chips::broadcom::PatchMarks for BroadcomPatchMarks {
     fn failed_with(&self, vid: u16, pid: u16) -> Option<String> {
         load_caps(&self.dir).get(&caps_key(vid, pid)).and_then(|c| c.broadcom_patch_failed.clone())
     }
@@ -1119,7 +1119,13 @@ pub fn save_company(dir: &Path, vid: u16, pid: u16, address: Option<&str>, compa
 /// Remembers the firmware a stack's loader read for the adapter: from the
 /// vendor's driver, or none once it read the firmware folder's. A loader
 /// that read nothing (the firmware runs already) leaves it as it was.
-pub fn save_loaded_firmware(dir: &Path, vid: u16, pid: u16, address: Option<&str>, loaded: &bt_host::LoadedFirmware) {
+pub fn save_loaded_firmware(
+    dir: &Path,
+    vid: u16,
+    pid: u16,
+    address: Option<&str>,
+    loaded: &bt_chips::driver_files::LoadedFirmware,
+) {
     let firmware = if !loaded.driver_files.is_empty() {
         Some(ipc::DriverFirmware {
             files: loaded.driver_files.clone(),
@@ -1220,7 +1226,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String], own
             Ok(address) => {
                 // Never the address itself: logs are sent to others
                 tracing::info!("adapter: {vid:04X}:{pid:04X} is not in use, its address was read");
-                save_address(dir, vid, pid, &a.device.instance_id, &bt_host::addr_str(&address));
+                save_address(dir, vid, pid, &a.device.instance_id, &bt_api::addr_str(&address));
             }
             // Another program has it: asked again later
             Err(e) if e.starts_with("open failed") => {
@@ -1682,12 +1688,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bluecaster-driver-fw-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let driver_firmware = |pid| Known::load(&dir).of(0x0E8D, pid, r"USB\VID_0E8D\1", true).driver_firmware;
-        let from_driver = bt_host::LoadedFirmware {
+        let from_driver = bt_chips::driver_files::LoadedFirmware {
             driver_files: vec!["BT_RAM_CODE_MT7925_1_1_hdr.bin".into()],
             driver_version: Some("26.40.3.69".into()),
             folder: false,
             driver_package: Some("mtkbtfilterx.inf".into()),
-            ..bt_host::LoadedFirmware::default()
+            ..bt_chips::driver_files::LoadedFirmware::default()
         };
         save_loaded_firmware(&dir, 0x0E8D, 0x7925, None, &from_driver);
         let saved = driver_firmware(0x7925).unwrap();
@@ -1695,10 +1701,10 @@ mod tests {
         assert_eq!(saved.version.as_deref(), Some("26.40.3.69"));
         assert_eq!(driver_firmware(0x7922), None);
         // Nothing read (the firmware ran already): kept
-        save_loaded_firmware(&dir, 0x0E8D, 0x7925, None, &bt_host::LoadedFirmware::default());
+        save_loaded_firmware(&dir, 0x0E8D, 0x7925, None, &bt_chips::driver_files::LoadedFirmware::default());
         assert!(driver_firmware(0x7925).is_some());
         // The firmware folder's: dropped
-        let folder = bt_host::LoadedFirmware { folder: true, ..Default::default() };
+        let folder = bt_chips::driver_files::LoadedFirmware { folder: true, ..Default::default() };
         save_loaded_firmware(&dir, 0x0E8D, 0x7925, None, &folder);
         assert_eq!(driver_firmware(0x7925), None);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1706,7 +1712,7 @@ mod tests {
 
     #[test]
     fn broadcom_patch_marks_are_kept_per_adapter() {
-        use bt_host::broadcom::PatchMarks;
+        use bt_chips::broadcom::PatchMarks;
         let dir = std::env::temp_dir().join(format!("bluecaster-bcm-marks-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let hci_version = || Known::load(&dir).of(0x0B05, 0x17CB, r"USB\VID_0B05&PID_17CB\1", true).hci_version;

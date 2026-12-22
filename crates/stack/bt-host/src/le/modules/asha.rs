@@ -22,6 +22,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bt_api::asha::AshaLink;
+pub use bt_api::asha::{
+    INTERVAL_20_MS, LATENCY, SDU_BYTES, SUPERVISION_TIMEOUT, UUID_AUDIO_CONTROL_POINT, UUID_AUDIO_STATUS,
+    UUID_LE_PSM_OUT, UUID_READ_ONLY_PROPERTIES, UUID_SERVICE_ASHA, UUID_VOLUME, level_of_volume, volume_of_level,
+};
 use btstack_sys::events::{cbm_channel_opened, l2cap_channel_closed, l2cap_packet_sent};
 use tracing::{debug, info, warn};
 
@@ -30,33 +35,10 @@ use super::super::module::{LeGroupHooks, LeModule, LeModuleEntry, LeModuleSetup}
 use super::super::{HearingAidAdvert, LeDeviceId, LeScanResult};
 use crate::BtHost;
 
-/// The ASHA service
-pub const UUID_SERVICE_ASHA: u16 = 0xFDF0;
-/// ReadOnlyProperties: version, capabilities, HiSyncId (8), feature map,
-/// render delay (2, ms), reserved (2), supported codecs (2)
-pub const UUID_READ_ONLY_PROPERTIES: [u8; 16] = uuid128(0x6333651e_c481_4a3e_9169_7c902aad37bb);
-/// AudioControlPoint: start (1, codec, audio type, volume, other side
-/// connected), stop (2), status (3, what changed)
-pub const UUID_AUDIO_CONTROL_POINT: [u8; 16] = uuid128(0xf0d4de7e_4a88_476c_9d9f_1937b0996cc0);
-/// AudioStatus: notified after start / stop, 0 = ok
-pub const UUID_AUDIO_STATUS: [u8; 16] = uuid128(0x38663f1a_e711_4cac_b641_326b56404837);
-/// Volume: one signed byte, -128 (muted) to 0
-pub const UUID_VOLUME: [u8; 16] = uuid128(0x00e4ca9e_ab14_41e4_8823_f9e70c7e91df);
-/// LE_PSM_OUT: the PSM of the audio channel (2)
-pub const UUID_LE_PSM_OUT: [u8; 16] = uuid128(0x2d410339_82b6_42aa_b34e_e2e01df8cc1a);
-
-pub use media_queue::asha::SDU_BYTES;
 /// SDUs waiting for one hearing aid (80 ms); the oldest goes when full
 const MAX_QUEUED: usize = 4;
-/// The connection interval ASHA streams G.722 at 16 kHz with: 20 ms, in
-/// 1.25 ms units
-pub const INTERVAL_20_MS: u16 = 16;
-/// The rest of the connection update as Android sends it: the connection
-/// events a hearing aid may skip while nothing is sent, a supervision
-/// timeout of 1 s (10 ms units) and a connection event length of 7.5 ms
-/// (0.625 ms units; the specification wants it non-zero)
-pub const LATENCY: u16 = 10;
-pub const SUPERVISION_TIMEOUT: u16 = 100;
+/// The connection event length asked for: 7.5 ms (0.625 ms units; the
+/// specification wants it non-zero)
 const CE_LENGTH: u16 = 12;
 /// Link layer PDUs that hold a whole audio SDU: 160 bytes of G.722, the
 /// sequence counter, the SDU length (2) and the L2CAP header (4)
@@ -65,10 +47,6 @@ const DATA_LENGTH: u8 = 167;
 /// busy with another command, this many times
 const UPDATE_RETRY_MS: u32 = 20;
 const UPDATE_TRIES: u32 = 50;
-
-const fn uuid128(v: u128) -> [u8; 16] {
-    v.to_be_bytes()
-}
 
 /// What the encode thread and the BTstack thread share of one channel
 #[derive(Default)]
@@ -130,6 +108,32 @@ impl media_queue::AshaOut for AshaSink {
     }
 }
 
+impl AshaLink for AshaSink {
+    fn id(&self) -> u16 {
+        self.cid
+    }
+
+    fn out(&self) -> Box<dyn media_queue::AshaOut> {
+        Box::new(self.clone())
+    }
+
+    fn sent(&self) -> u64 {
+        AshaSink::sent(self)
+    }
+
+    fn dropped(&self) -> u64 {
+        AshaSink::dropped(self)
+    }
+
+    fn closed(&self) -> bool {
+        AshaSink::closed(self)
+    }
+
+    fn end(&self) {
+        self.shared.closed.store(true, Ordering::Release);
+    }
+}
+
 struct Channel {
     dev: LeDeviceId,
     /// [`BtHost::asha_open`] waits for the channel
@@ -175,23 +179,6 @@ impl VolumeState {
                 }
             }
         });
-    }
-}
-
-/// The hearing aids' volume (-128 muted, -127 to 0 in steps of 0.375 dB) for
-/// a level of the AVRCP scale
-pub fn volume_of_level(level: u8) -> i8 {
-    match level.min(127) {
-        0 => -128,
-        l => (-127 + ((i32::from(l) - 1) * 127 + 63) / 126) as i8,
-    }
-}
-
-/// The level of the AVRCP scale for a hearing aid volume
-pub fn level_of_volume(volume: i8) -> u8 {
-    match volume {
-        -128 => 0,
-        v => (1 + ((i32::from(v) + 127) * 126 + 63) / 127) as u8,
     }
 }
 
@@ -435,7 +422,7 @@ impl BtHost {
 
     /// Opens the audio channel of a connected hearing aid on `psm` (its
     /// LE_PSM_OUT). Err: why, for the log.
-    pub fn asha_open(&self, device: LeDeviceId, psm: u16, timeout: Duration) -> Result<AshaSink, String> {
+    pub fn asha_open(&self, device: LeDeviceId, psm: u16, timeout: Duration) -> Result<Arc<dyn AshaLink>, String> {
         let out = Arc::new(Mutex::new(None::<Result<AshaSink, String>>));
         let o = out.clone();
         let ok = self.le_call(timeout, move |ctx, done| {
@@ -461,10 +448,10 @@ impl BtHost {
         });
         let result = out.lock().unwrap_or_else(|e| e.into_inner()).take();
         match (ok, result) {
-            (true, Some(Ok(sink))) => Ok(sink),
+            (true, Some(Ok(sink))) => Ok(Arc::new(sink)),
             (_, Some(Err(e))) => Err(e),
             (_, Some(Ok(sink))) => {
-                self.asha_close(sink);
+                self.asha_close(&sink);
                 Err("the hearing aid did not open the audio channel".into())
             }
             (_, None) => Err("no answer (timeout)".into()),
@@ -472,9 +459,9 @@ impl BtHost {
     }
 
     /// Closes an audio channel; SDUs still waiting are dropped
-    pub fn asha_close(&self, sink: AshaSink) {
-        let cid = sink.cid;
-        sink.shared.closed.store(true, Ordering::Release);
+    pub fn asha_close(&self, link: &dyn AshaLink) {
+        let cid = link.id();
+        link.end();
         self.le_run(Duration::from_secs(3), move |ctx| {
             let known = ctx.module_mut::<AshaModule>().is_some_and(|m| m.channels.contains_key(&cid));
             if known {

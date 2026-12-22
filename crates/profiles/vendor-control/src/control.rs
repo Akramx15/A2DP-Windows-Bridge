@@ -1004,7 +1004,8 @@ mod tests {
 
     #[test]
     fn a_probe_waits_a_little_for_a_place_held_busy_or_silent() {
-        for error in [RfcommError::Busy, RfcommError::Refused(0x0D), RfcommError::NoAnswer] {
+        let refused = RfcommError::Refused(bt_api::Refusal { why: bt_api::RefusalReason::Declined, status: 0x0D });
+        for error in [RfcommError::Busy, refused, RfcommError::NoAnswer] {
             let mut t = Tries { probing: true, ..Tries::default() };
             t.found(1);
             // A few short waits, then the maker is given up
