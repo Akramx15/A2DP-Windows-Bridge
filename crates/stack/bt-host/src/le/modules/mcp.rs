@@ -314,7 +314,7 @@ fn publish(ctx: &mut LeCtx<'_>) {
     let notes = m.publish_values(now_ms());
     // Playing again (from the PC, say): no receiver's pause stands
     if m.last.state == le_audio::mcp_model::STATE_PLAYING {
-        super::super::broadcast::player_playing();
+        bt_api::on_air::player_playing();
     }
     if !notes.is_empty() {
         tracing::debug!("MCP: publishing {:04X?}", notes.iter().map(|(h, _, _)| *h).collect::<Vec<_>>());
@@ -496,11 +496,11 @@ impl LeModule for McpModule {
             && ctx.media_keys()
             && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
         {
-            super::super::broadcast::note_command(addr, op);
+            bt_api::on_air::note_command(addr, op);
         }
         // The assistants' own process: the core's player carries it out
         if write.handle == self.h.cp
-            && let Some(forward) = super::super::broadcast::player_forward()
+            && let Some(forward) = bt_api::on_air::player_forward()
             && let (Some(&op), Some(addr)) = (write.value.first(), ctx.peer_identity(write.con))
             && mcp_button(op).is_some()
         {
@@ -524,13 +524,13 @@ impl LeModule for McpModule {
 /// sends no command); as a control point write would, the media keys
 /// setting heeded. False: no MCP server, or the keys off.
 pub(crate) fn player_command(ctx: &mut LeCtx<'_>, from: [u8; 6], op: u8) -> bool {
-    if let Some(forward) = super::super::broadcast::player_forward() {
+    if let Some(forward) = bt_api::on_air::player_forward() {
         tracing::info!(
             "MCP: {} for an Auracast receiver that left the BIS or came back, to the core's player",
             opcode_name(op)
         );
         forward(from, op);
-        super::super::broadcast::note_command(from, op);
+        bt_api::on_air::note_command(from, op);
         return true;
     }
     let keys = ctx.media_keys();
@@ -541,7 +541,7 @@ pub(crate) fn player_command(ctx: &mut LeCtx<'_>, from: [u8; 6], op: u8) -> bool
     }
     tracing::info!("MCP: {} for an Auracast receiver that left the BIS or came back", opcode_name(op));
     m.backend.command(op, 0, Box::new(|_| {}));
-    super::super::broadcast::note_command(from, op);
+    bt_api::on_air::note_command(from, op);
     true
 }
 

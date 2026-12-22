@@ -57,7 +57,17 @@ pub use bt_api::adapter::{Canceller, FirmwareFailure, InitFailure};
 pub use bt_api::avrcp::VolumeWatch;
 pub use bt_api::discovery::DiscoveredDevice;
 pub use bt_api::events::{Button, HostEvent, MediaKey};
+pub use bt_api::on_air::{
+    big_disturbed_ago, big_disturbed_within, big_set_up_ago, big_set_up_within, broadcast_on_air, last_player_command,
+    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_player_forward,
+    set_silenced_receivers, silenced_receivers,
+};
 pub use bt_api::pairing::PairingBackup;
+pub use bt_api::tuning::{
+    CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
+    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
+    set_game_presentation_delay, set_le_side_names, set_mic_game_any_chip, set_realign_off, set_send_lead,
+};
 use bt_hci::HciBackend;
 use btstack_sys::{AclState, Remote, Stack};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
@@ -77,17 +87,7 @@ pub use le::api::{
     LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED,
     LE_PAIRING_REFUSED, LE_SECURING_CUT,
 };
-pub use le::bap::{
-    CigOverrides, GAME_FLUSH_TIMEOUT_DEFAULT, SEND_LEAD_MAX, game_mic, set_buffer_margin, set_buffer_trim,
-    set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
-    set_game_presentation_delay, set_realign_off, set_send_lead,
-};
-pub use le::broadcast::{
-    big_disturbed_ago, big_disturbed_within, big_set_up_ago, big_set_up_within, broadcast_on_air, last_player_command,
-    note_big_slow, receiver_silenced, set_big_interleaved, set_keep_big_with_links, set_player_forward,
-    set_silenced_receivers, silenced_receivers,
-};
-pub use le::core::{LeLinkParams, set_le_side_names};
+pub use le::core::LeLinkParams;
 pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
 pub use le::iso_recv::{
@@ -102,7 +102,6 @@ pub use le::modules::asha::{
     UUID_VOLUME as ASHA_VOLUME, level_of_volume as asha_level_of_volume, volume_of_level as asha_volume_of_level,
 };
 pub use le::modules::csip::{forget_stored_file as le_forget_stored_sirk, stored_sets as le_stored_sets};
-pub use le::modules::tmap_gmap::set_mic_game_any_chip;
 pub use le::{
     BroadcastLatency, BroadcastLayout, HearingAidAdvert, LeAddr, LeBroadcast, LeConfig, LeDeviceId, LeDeviceInfo,
     LeReconfigureError, LeRequest, LeScanResult, LeSduSink, LeStreamRequest, LeStreamStarted, LeStreamStats,

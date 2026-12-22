@@ -19,6 +19,7 @@
 //!   [`Sdp`], [`HostInfo`]) and [`VendorHost`], all of them together
 //! - [`le_stream`]: what LE Audio streams and broadcasts share
 //! - [`link`]: classic links with devices, role [`Links`]
+//! - [`on_air`]: the state of the process's broadcast, for its receivers
 //! - [`outputs`]: more headphones beside the stream's, role [`Outputs`]
 //! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
 //! - [`rfcomm`]: RFCOMM client channels and service UUIDs
@@ -26,6 +27,7 @@
 //! - [`le`]: LE addresses, scan results, GATT services, LE keys
 //! - [`sdp`]: SDP records and the Device ID
 //! - [`sink`]: the A2DP sink tool, role [`SinkTool`]
+//! - [`tuning`]: switches of the LE Audio streams
 //! - [`unicast`]: LE Audio streams, role [`LeUnicast`]
 //! - [`voice`]: the headset microphone's voice link (HFP), role [`Voice`]
 //!
@@ -56,11 +58,13 @@ pub mod l2cap;
 pub mod le;
 pub mod le_stream;
 pub mod link;
+pub mod on_air;
 pub mod outputs;
 pub mod pairing;
 pub mod rfcomm;
 pub mod sdp;
 pub mod sink;
+pub mod tuning;
 pub mod unicast;
 pub mod voice;
 

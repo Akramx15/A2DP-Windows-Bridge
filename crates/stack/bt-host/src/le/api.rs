@@ -547,8 +547,8 @@ impl BtHost {
         tracing::debug!("LE Audio: jitter buffer for {sending} CIS, {ahead} set(s) taken at once");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.set_prefill_extra(super::bap::buffer_margin());
-            q.set_trim(super::bap::buffer_trim());
+            q.set_prefill_extra(bt_api::tuning::buffer_margin());
+            q.set_trim(bt_api::tuning::buffer_trim());
             q.configure(ahead, silence(&plan));
             // A vendor codec's developer replay: its frames in place of the
             // audio, one per SDU interval
@@ -671,8 +671,8 @@ impl BtHost {
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.set_prefill_extra(super::bap::buffer_margin());
-            q.set_trim(super::bap::buffer_trim());
+            q.set_prefill_extra(bt_api::tuning::buffer_margin());
+            q.set_trim(bt_api::tuning::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
@@ -702,7 +702,7 @@ impl BtHost {
             names.join(" + "),
             if config.code.is_some() { "encrypted" } else { "open" }
         );
-        super::broadcast::set_on_air(true);
+        bt_api::on_air::set_on_air(true);
         let status = LeStreamStatus { active: true, plan, devices: Vec::new(), summary };
         Ok(LeStreamStarted { status, sink: LeSduSink::new(queue), rx: None })
     }
@@ -737,8 +737,8 @@ impl BtHost {
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
-            q.set_prefill_extra(super::bap::buffer_margin());
-            q.set_trim(super::bap::buffer_trim());
+            q.set_prefill_extra(bt_api::tuning::buffer_margin());
+            q.set_trim(bt_api::tuning::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
