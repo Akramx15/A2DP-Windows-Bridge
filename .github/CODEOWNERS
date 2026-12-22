@@ -18,6 +18,9 @@
 /crates/processing/multi-output/
 /crates/codecs/le-game-codec/
 /crates/stack/bt-host/src/le/broadcast.rs
+/crates/stack/bt-host/src/le/stream_roles.rs
+/crates/stack/bt-api/src/broadcast.rs
+/crates/stack/bt-api/src/unicast.rs
 /crates/app/core/src/auracast_assist.rs
 /crates/app/core/src/auracast_last.rs
 /crates/app/core/src/broadcast_volume.rs
