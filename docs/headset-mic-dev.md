@@ -494,7 +494,7 @@ With `ENABLE_SCO_OVER_HCI`, BTstack's HCI init sends:
 
 ### `HciBackend`
 
-`HciBackend` (`btstack-sys/src/transport.rs`):
+`HciBackend` (`bt-hci/src/lib.rs`):
 
 ```rust
 /// BTstack's set_sco_config: voice setting and number of SCO connections.

@@ -7,9 +7,10 @@
 //! stack through a [`Remote`], which only wakes the run loop up; the
 //! application ([`App`]) then picks up its work there.
 //!
-//! The HCI transport ([`HciBackend`]) and the link key store
-//! ([`LinkKeyStore`]) are implemented in Rust (crate hci-transport, bt-host)
-//! and plugged into BTstack through function tables in csrc/shim.c.
+//! The HCI transport ([`HciBackend`], whose contract is in crate bt-hci) and
+//! the link key store ([`LinkKeyStore`]) are implemented in Rust (crate
+//! hci-transport, bt-host) and plugged into BTstack through function tables
+//! in csrc/shim.c.
 //!
 //! # LE (experimental LE Audio)
 //!
@@ -49,9 +50,14 @@ pub use le::{BROADCAST_SLOTS, BigParams, CigParams, CisParams, ConnectionType, L
 pub use le_bonds::{EvictedLeBond, ccc_device_index, ccc_slots, ccc_tag, service_changed_tag};
 pub use stack::{AclState, AvdtpState, HciState, Stack};
 pub use timer_resolution::HighTimerResolution;
+// The transport contract lives in crate bt-hci; re-exported for the stack's
+// own users (bt-host, tests) so they need not name both crates
+pub use bt_hci::{
+    ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, HostSink, Upstream, UpstreamTap,
+    UsbDescriptors,
+};
 pub use transport::{
-    ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, LE_HIDDEN_COMMAND_BITS,
-    LE_SUPPORTED_FEATURE, Upstream, UpstreamTap, UsbDescriptors, expect_transport_loss, le_hidden_command_complete,
+    LE_HIDDEN_COMMAND_BITS, LE_SUPPORTED_FEATURE, expect_transport_loss, le_hidden_command_complete,
     le_hidden_intercept, le_hidden_patch_event,
 };
 

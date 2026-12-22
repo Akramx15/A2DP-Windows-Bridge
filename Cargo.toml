@@ -11,6 +11,7 @@ members = [
     "crates/codecs/ssc-sys",
     "crates/codecs/lc3-sys",
     "crates/transport/driver-proto",
+    "crates/transport/bt-hci",
     "crates/platform/win-sys",
     "crates/transport/hci-transport",
     "crates/codecs/codec",
@@ -58,6 +59,7 @@ publish = false
 
 [workspace.dependencies]
 btstack-sys = { path = "crates/stack/btstack-sys" }
+bt-hci = { path = "crates/transport/bt-hci" }
 extern-version = { path = "crates/platform/extern-version" }
 hci-transport = { path = "crates/transport/hci-transport" }
 # Members opt in to codecs: core takes "default", the others only what they use

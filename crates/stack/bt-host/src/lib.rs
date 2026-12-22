@@ -58,7 +58,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use btstack_sys::{AclState, HciBackend, Remote, Stack};
+use bt_hci::HciBackend;
+use btstack_sys::{AclState, Remote, Stack};
 use codec::caps::{Configuration, RemoteCaps};
 use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 

@@ -13,7 +13,7 @@
 
 use std::fmt;
 
-pub use btstack_sys::{ControlData, ControlKind, ControlRecipient, ControlRequest, UsbDescriptors};
+pub use bt_hci::{ControlData, ControlKind, ControlRecipient, ControlRequest, UsbDescriptors};
 
 #[cfg(test)]
 mod sample;

@@ -1,4 +1,4 @@
-//! HCI transports for BTstack ([`btstack_sys::HciBackend`]):
+//! HCI transports for BTstack ([`bt_hci::HciBackend`]):
 //!
 //! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
 //!   "H2") through a [`usb_link::UsbLink`]: WinUSB through `nusb`, or

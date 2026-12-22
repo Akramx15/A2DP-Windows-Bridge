@@ -99,11 +99,11 @@ use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use btstack_sys::consts::{
+use bt_hci::consts::{
     HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS, HCI_EVENT_PACKET,
     HCI_EVENT_SCO_CAN_SEND_NOW, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
 };
-use btstack_sys::{ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, Upstream, UsbDescriptors};
+use bt_hci::{ControlData, ControlKind, ControlRecipient, ControlRequest, HciBackend, Upstream, UsbDescriptors};
 use nusb::Speed;
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, ControlIn, ControlOut, ControlType, Recipient, TransferError};

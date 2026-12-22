@@ -12,8 +12,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use bt_hci::HciBackend;
 use btstack_sys::consts::*;
-use btstack_sys::{AclState, App, AvdtpState, HciBackend, HciState, Source, Stack};
+use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
 use codec::CodecKind;
 use codec::caps::{AacCapabilities, AacObjectType, ConfigRequest, Configuration, SbcCapabilities, VendorCapability};
 use codec::sbc::{Allocation, ChannelMode};

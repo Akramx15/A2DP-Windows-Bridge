@@ -2,11 +2,9 @@
 //! avrcp.h of the BTstack version in extern/btstack)
 
 // ---- HCI packet types (H4) ----
-pub const HCI_COMMAND_DATA_PACKET: u8 = 0x01;
-pub const HCI_ACL_DATA_PACKET: u8 = 0x02;
-pub const HCI_SCO_DATA_PACKET: u8 = 0x03;
-pub const HCI_EVENT_PACKET: u8 = 0x04;
-pub const HCI_ISO_DATA_PACKET: u8 = 0x05;
+pub use bt_hci::consts::{
+    HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
+};
 /// BTstack's log message pseudo packet type (HCI dump)
 pub const LOG_MESSAGE_PACKET: u8 = 0xFC;
 
@@ -19,7 +17,7 @@ pub const HCI_EVENT_AUTHENTICATION_COMPLETE: u8 = 0x06;
 pub const HCI_EVENT_REMOTE_NAME_REQUEST_COMPLETE: u8 = 0x07;
 pub const HCI_EVENT_COMMAND_COMPLETE: u8 = 0x0E;
 pub const HCI_EVENT_COMMAND_STATUS: u8 = 0x0F;
-pub const HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS: u8 = 0x13;
+pub use bt_hci::consts::HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS;
 pub const HCI_EVENT_PIN_CODE_REQUEST: u8 = 0x16;
 pub const HCI_EVENT_LINK_KEY_REQUEST: u8 = 0x17;
 pub const HCI_EVENT_LINK_KEY_NOTIFICATION: u8 = 0x18;
@@ -42,6 +40,8 @@ pub const HCI_EVENT_TRANSPORT_PACKET_SENT: u8 = 0x6E;
 /// SCO: a packet can be sent now ([`crate::Stack::sco_request_can_send_now`]);
 /// the H2 transport sends it too, as its send token
 pub const HCI_EVENT_SCO_CAN_SEND_NOW: u8 = 0x6F;
+// The H2 transport contract (crate bt-hci) delivers BTstack's own value
+const _: () = assert!(HCI_EVENT_SCO_CAN_SEND_NOW == bt_hci::consts::HCI_EVENT_SCO_CAN_SEND_NOW);
 pub const GAP_EVENT_INQUIRY_RESULT: u8 = 0xDC;
 pub const GAP_EVENT_INQUIRY_COMPLETE: u8 = 0xDD;
 pub const HCI_EVENT_AVDTP_META: u8 = 0xEB;
