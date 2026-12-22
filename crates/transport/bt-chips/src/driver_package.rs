@@ -321,7 +321,7 @@ impl Index {
     }
 
     /// The packages a tool generated for USB `vid`:`pid` alone (Zadig's
-    /// WinUSB package, win_sys::generated_package), installed ones only
+    /// WinUSB package, driver_info::generated_package), installed ones only
     /// (they have their oemNN.inf name), sorted by that name
     pub fn generated(&self, vid: u16, pid: u16) -> Vec<GeneratedPackage> {
         let mut out: Vec<GeneratedPackage> = self
@@ -332,7 +332,7 @@ impl Index {
             .filter_map(|&i| {
                 let l = &self.listed[i];
                 let published = l.published.clone()?;
-                let generated = win_sys::generated_package::classify(&l.inf)?;
+                let generated = driver_info::generated_package::classify(&l.inf)?;
                 Some(GeneratedPackage { published, original: l.name.clone(), generated })
             })
             .collect();
@@ -355,7 +355,7 @@ pub struct GeneratedPackage {
     /// The name it came with ("tp-link_ub500_adapter.inf"); the published
     /// name for one no longer in the driver store
     pub original: String,
-    pub generated: win_sys::generated_package::Generated,
+    pub generated: driver_info::generated_package::Generated,
 }
 
 /// 14 of "oem14.inf", for sorting

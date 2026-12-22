@@ -1,7 +1,7 @@
 //! What Windows' driver setup tells about an adapter beyond its function
 //! driver: the filter drivers on it and on its setup class, and whether the
 //! vendor's Bluetooth driver package is installed and in use. Plain rules
-//! over win-sys's DriverInfo and the packages of [`crate::driver_package`];
+//! over driver-info's DriverInfo and the packages of [`crate::driver_package`];
 //! nothing here reads the device or the disk.
 //!
 //! The filter names are the services of the vendors' Windows Bluetooth
@@ -9,7 +9,7 @@
 //! RtkBtFilter, MediaTek's mtkbtfilterx, Qualcomm's BtFilter, Intel's ibtusb,
 //! Barrot's brbtusb of issue #616), and filters Microsoft ships with Windows.
 
-use win_sys::driver::DriverInfo;
+use driver_info::DriverInfo;
 
 use crate::chips::ChipVendor;
 use crate::driver_package::{Package, vendor_of};

@@ -11,6 +11,8 @@ tracing.workspace = true
 thiserror.workspace = true
 # binding.rs: the own driver's service, interface GUID and INF name
 driver-proto.workspace = true
+# driver.rs: the driver of a device, INFs, generated packages (re-exported)
+driver-info.workspace = true
 # input_inject.rs: the inputs it sends
 hid-types.workspace = true
 tokio = { version = "1", features = ["net"] }

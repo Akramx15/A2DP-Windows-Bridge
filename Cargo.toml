@@ -13,6 +13,7 @@ members = [
     "crates/codecs/lc3-sys",
     "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
+    "crates/transport/driver-info",
     "crates/transport/bt-hci",
     "crates/transport/bt-chips",
     "crates/platform/win-sys",
@@ -113,6 +114,7 @@ multi-output = { path = "crates/processing/multi-output" }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
+driver-info = { path = "crates/transport/driver-info" }
 audio-capture = { path = "crates/audio/audio-capture" }
 audio-render = { path = "crates/audio/audio-render" }
 audio-devices = { path = "crates/audio/audio-devices" }
