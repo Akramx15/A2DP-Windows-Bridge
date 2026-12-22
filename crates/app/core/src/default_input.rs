@@ -22,53 +22,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 pub use audio_capture::EndpointRole as Role;
+pub use session_host::control::{InputEndpoints, WindowsInputs};
 
 /// How long a release waits for the device to connect again
 pub const RELEASE_GRACE: Duration = Duration::from_secs(3);
-
-/// Windows' capture endpoints, behind a trait so the logic is tested with
-/// fakes
-pub trait InputEndpoints: Send + Sync {
-    /// The default input device's ID for `role`
-    fn default_input(&self, role: Role) -> Option<String>;
-    /// The recording side of the render endpoint `render_id`
-    fn capture_side(&self, render_id: &str) -> Option<String>;
-    /// Makes `id` the default input for `role`; false when it failed
-    fn set_default_input(&self, id: &str, role: Role) -> bool;
-    /// What is switched after each change: `ours` for the roles in
-    /// `restore`, each with its device before (None: nothing). The session
-    /// agent restores it if the core goes away.
-    fn held(&self, ours: Option<&str>, restore: &[(Role, String)]) {
-        let _ = (ours, restore);
-    }
-}
-
-/// Windows' own endpoints (through the session host)
-pub struct WindowsInputs;
-
-impl InputEndpoints for WindowsInputs {
-    fn default_input(&self, role: Role) -> Option<String> {
-        session_host::default_device::default_capture_device(role)
-    }
-
-    fn capture_side(&self, render_id: &str) -> Option<String> {
-        session_host::default_device::paired_capture_device(render_id)
-    }
-
-    fn set_default_input(&self, id: &str, role: Role) -> bool {
-        match session_host::default_device::set_default_capture_device(id, role) {
-            Ok(()) => true,
-            Err(e) => {
-                tracing::warn!("default input: could not switch ({role:?}): {e}");
-                false
-            }
-        }
-    }
-
-    fn held(&self, ours: Option<&str>, restore: &[(Role, String)]) {
-        session_host::default_device::hold_capture_default(ours, restore);
-    }
-}
 
 /// What the default input should do now
 #[derive(Debug, Clone, PartialEq, Eq)]

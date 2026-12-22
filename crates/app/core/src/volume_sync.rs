@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 
 use le_audio::vcp_scale::SimVolumeSpec;
 
+pub use session_host::control::{Endpoint, EndpointProvider, WindowsEndpoints};
+
 use crate::stream::{SourceRequest, VolumeSync};
 
 /// After a Windows change is sent to the headphones, their volume may still
@@ -94,125 +96,6 @@ impl Headphones for LeHeadphones<'_> {
 
     fn request_volume(&self, volume: u8) {
         self.0.le_request_volume(volume);
-    }
-}
-
-/// The Windows side: the master volume of one output device
-pub trait Endpoint {
-    /// The endpoint ID this volume belongs to
-    fn device_id(&self) -> &str;
-    /// Master volume scalar 0.0..=1.0 (the Windows slider); None if it
-    /// cannot be read (device removed, ...)
-    fn volume(&self) -> Option<f32>;
-    /// Sets the master volume scalar; false if it failed
-    fn set_volume(&self, scalar: f32) -> bool;
-    /// The volume it had is given back when syncing stops (not for the
-    /// simulated volume, as in v1)
-    fn restores(&self) -> bool {
-        true
-    }
-    /// Whether the device is muted; None if it cannot be read
-    fn muted(&self) -> Option<bool> {
-        None
-    }
-    /// Sets the device's mute; false if it failed
-    fn set_muted(&self, _muted: bool) -> bool {
-        false
-    }
-    /// Whether a mute set here is kept by the endpoint's side itself (the
-    /// session agent mutes it again after Windows' keys and reports them,
-    /// [`session_host::volume::on_mute_key`]); false: the caller watches
-    fn keeps_mute(&self) -> bool {
-        false
-    }
-    /// Shows Windows' volume indicator, which is the default output's, with
-    /// a volume key ([`win_sys::volume_indicator`]): Volume Up if `up`.
-    /// False if it was not shown.
-    fn show_indicator(&self, _up: bool) -> bool {
-        false
-    }
-}
-
-/// Opens [`Endpoint`]s and tells which device is the default output
-pub trait EndpointProvider {
-    type Endpoint: Endpoint;
-    /// ID of the default output device (Console role), if there is one
-    fn default_device(&self) -> Option<String>;
-    /// Opens the volume of this endpoint
-    fn open(&self, device_id: &str) -> Result<Self::Endpoint, String>;
-}
-
-/// The real endpoints, through the session host: in this process (COM on
-/// the calling thread) or in the session agent, which watches them and
-/// reports changes, so reading them on every tick asks nothing
-#[derive(Debug, Default, Clone, Copy)]
-pub struct WindowsEndpoints;
-
-impl Endpoint for audio_capture::EndpointVolume {
-    fn device_id(&self) -> &str {
-        audio_capture::EndpointVolume::device_id(self)
-    }
-
-    fn volume(&self) -> Option<f32> {
-        audio_capture::EndpointVolume::volume(self).ok()
-    }
-
-    fn set_volume(&self, scalar: f32) -> bool {
-        audio_capture::EndpointVolume::set_volume(self, scalar).is_ok()
-    }
-
-    fn muted(&self) -> Option<bool> {
-        audio_capture::EndpointVolume::muted(self).ok()
-    }
-
-    fn set_muted(&self, muted: bool) -> bool {
-        audio_capture::EndpointVolume::set_muted(self, muted).is_ok()
-    }
-
-    fn show_indicator(&self, up: bool) -> bool {
-        win_sys::volume_indicator::show(up).is_ok()
-    }
-}
-
-impl Endpoint for session_host::volume::OutputVolume {
-    fn device_id(&self) -> &str {
-        session_host::volume::OutputVolume::device_id(self)
-    }
-
-    fn volume(&self) -> Option<f32> {
-        session_host::volume::OutputVolume::volume(self)
-    }
-
-    fn set_volume(&self, scalar: f32) -> bool {
-        session_host::volume::OutputVolume::set_volume(self, scalar)
-    }
-
-    fn muted(&self) -> Option<bool> {
-        session_host::volume::OutputVolume::muted(self)
-    }
-
-    fn set_muted(&self, muted: bool) -> bool {
-        session_host::volume::OutputVolume::set_muted(self, muted)
-    }
-
-    fn keeps_mute(&self) -> bool {
-        session_host::volume::OutputVolume::keeps_mute(self)
-    }
-
-    fn show_indicator(&self, up: bool) -> bool {
-        session_host::volume::OutputVolume::show_indicator(self, up)
-    }
-}
-
-impl EndpointProvider for WindowsEndpoints {
-    type Endpoint = session_host::volume::OutputVolume;
-
-    fn default_device(&self) -> Option<String> {
-        session_host::volume::default_output()
-    }
-
-    fn open(&self, device_id: &str) -> Result<session_host::volume::OutputVolume, String> {
-        session_host::volume::open_output_volume(device_id)
     }
 }
 
