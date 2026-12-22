@@ -53,6 +53,7 @@ pub mod stream;
 pub mod surround_rear;
 /// The headphone makers' own control protocols, a crate of their own
 pub use vendor_control as vendor;
+mod stack;
 mod voice;
 
 pub use hid::{HidCounts, HidDevice};

@@ -53,7 +53,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use audio_capture::{Format, SampleFormat};
-use bt_host::BtHost;
+use bt_api::Host;
 use bt_host::stats::LinkStats;
 use codec::CodecKind;
 use codec::caps::RemoteCaps;
@@ -299,7 +299,7 @@ impl Worker {
 /// What a running stream gives the workers
 #[derive(Clone)]
 struct Attached {
-    host: Arc<BtHost>,
+    host: Arc<dyn Host>,
     req: StreamRequest,
     /// The stream's own codec
     codec: CodecKind,
@@ -542,7 +542,7 @@ impl MultiOut {
     /// beside it (not `primary` itself) until the guard is dropped
     pub(crate) fn attach(
         &self,
-        host: Arc<BtHost>,
+        host: Arc<dyn Host>,
         req: &StreamRequest,
         codec: CodecKind,
         format: Format,
@@ -807,7 +807,7 @@ fn play(
     }
     let pick = ExtraPick { choice, primary: Some(a.codec), budget: budget.0 };
     let (config, mut enc, auto_budget) =
-        crate::stream::extra_codec(&a.host, &a.req, &listed, a.rate, a.channels, pick)?;
+        crate::stream::extra_codec(&*a.host, &a.req, &listed, a.rate, a.channels, pick)?;
     let kind = config.kind;
     let mtu = a
         .host

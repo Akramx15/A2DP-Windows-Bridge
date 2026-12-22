@@ -10,9 +10,10 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use bt_api::Host;
 use bt_host::{
-    BtHost, DiscoveredDevice, HciCapture, HeadsetMic, HostConfig, HostEvent, InitFailure, LeConfig, LeDeviceId,
-    LeScanResult, LinkStats, TransportConfig,
+    DiscoveredDevice, HciCapture, HeadsetMic, HostConfig, HostEvent, InitFailure, LeConfig, LeDeviceId, LeScanResult,
+    LinkStats, TransportConfig,
 };
 use hci_transport::UsbSelector;
 
@@ -780,13 +781,16 @@ struct RepairBackup {
     due: bool,
 }
 
+/// A stack and the device it streams to
+type StreamTo = (Arc<dyn Host>, [u8; 6]);
+
 pub(crate) struct Inner {
     opts: ServiceOptions,
     pub settings: Mutex<Settings>,
     /// One change of the saved settings at a time ([`Service::settings_tx`])
     settings_tx: SettingsTx,
     events: Mutex<Sender<ServiceEvent>>,
-    pub(crate) host: Mutex<Option<Arc<BtHost>>>,
+    pub(crate) host: Mutex<Option<Arc<dyn Host>>>,
     stats: Arc<LinkStats>,
     stop: AtomicBool,
     running: AtomicBool,
@@ -847,7 +851,7 @@ pub(crate) struct Inner {
     earbuds_control: Mutex<EarbudsControl>,
     /// Huawei earbuds that report low latency, while their stream runs:
     /// the stack and their address, for a change from Home
-    huawei: Mutex<Option<(Arc<BtHost>, [u8; 6])>>,
+    huawei: Mutex<Option<StreamTo>>,
     /// An A2DP stream ran on the running stack (issue #84)
     streamed: AtomicBool,
     /// The running adapter has LE Audio's isochronous channels: known once
@@ -940,7 +944,7 @@ impl crate::pc_link::Owner for LinkOwner {
 struct EarbudsControl {
     /// The stream's earbuds and the makers whose control they may have,
     /// while it streams
-    target: Option<(crate::vendor::control::Makers, Arc<BtHost>, [u8; 6])>,
+    target: Option<(crate::vendor::control::Makers, Arc<dyn Host>, [u8; 6])>,
     /// The devices each connected IPC client opened an RFCOMM channel to
     claims: std::collections::HashMap<u64, std::collections::HashSet<[u8; 6]>>,
     /// While a client controls the target's earbuds: their state as its
@@ -1505,7 +1509,7 @@ impl Inner {
         c
     }
 
-    fn start_host(self: &Arc<Self>) -> Result<Arc<BtHost>, Msg> {
+    fn start_host(self: &Arc<Self>) -> Result<Arc<dyn Host>, Msg> {
         // A controller that did not answer at all is opened once more right
         // away: opening it resets its USB pipes, which can be enough
         let attempts = 2;
@@ -1525,7 +1529,7 @@ impl Inner {
             let t = Instant::now();
             // Not while a free adapter is open to read its address (#786)
             let _opening = self.opts.hci_tcp.is_none().then(crate::adapter::opening);
-            let started = BtHost::start(self.host_config(le_on, asha_on, true), self.stats.clone());
+            let started = crate::stack::start(self.host_config(le_on, asha_on, true), self.stats.clone());
             tracing::debug!(
                 "host start: attempt {attempt}/{attempts} {} after {} ms",
                 if started.is_ok() { "ok" } else { "failed" },
@@ -1533,7 +1537,6 @@ impl Inner {
             );
             match started {
                 Ok(h) => {
-                    let h = Arc::new(h);
                     let s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     h.set_media_keys(s.media_keys);
                     h.set_afh_policy(self.opts.afh.as_deref().unwrap_or(afh_policy(&s)));
@@ -1600,7 +1603,7 @@ impl Inner {
 
     /// Remembers whether the adapter the stack opened has LE Audio's
     /// isochronous channels, also for the next start (adapter_caps.json)
-    fn note_le_capable(&self, host: &Arc<BtHost>) {
+    fn note_le_capable(&self, host: &Arc<dyn Host>) {
         let capable = host.le_audio_capable();
         tracing::debug!("adapter: LE Audio capable {capable}, opened {:?}", hci_transport::usb::last_opened());
         *self.le_support.lock().unwrap_or_else(|e| e.into_inner()) = Some(capable);
@@ -1650,7 +1653,7 @@ impl Inner {
 
     /// Headphone buttons to Windows media keys, volume reports to the
     /// service's events
-    fn pump_events(self: &Arc<Self>, host: &Arc<BtHost>) {
+    fn pump_events(self: &Arc<Self>, host: &Arc<dyn Host>) {
         let Some(rx) = host.take_events() else { return };
         let weak: Weak<Inner> = Arc::downgrade(self);
         // The emulator's buttons press no key on this PC
@@ -1753,7 +1756,7 @@ impl Inner {
     }
 
     /// The running stack, started (or restarted) as needed
-    pub fn ensure_host(self: &Arc<Self>) -> Result<Arc<BtHost>, Msg> {
+    pub fn ensure_host(self: &Arc<Self>) -> Result<Arc<dyn Host>, Msg> {
         let mut slot = self.host.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = slot.as_ref() {
             // A stack that stopped working stays so until it is started anew
@@ -1832,7 +1835,7 @@ impl Inner {
     /// that just ended does not count. Also kept while a keyboard or mouse
     /// is connected through BlueCaster: losing input for the reconnection
     /// is worse than the stutter.
-    pub fn host_for_stream(self: &Arc<Self>, device: [u8; 6]) -> Result<Arc<BtHost>, Msg> {
+    pub fn host_for_stream(self: &Arc<Self>, device: [u8; 6]) -> Result<Arc<dyn Host>, Msg> {
         let old = self.host.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let streamed = self.streamed.swap(false, Ordering::AcqRel);
         if let Some(h) = old {
@@ -1870,7 +1873,7 @@ impl Inner {
 
     /// Shuts the stack down and starts a new one (the session thread, for a
     /// stack that stopped working or is left from before sleep)
-    pub fn restart_host(self: &Arc<Self>, why: &str, max_media_payload: u16) -> Result<Arc<BtHost>, Msg> {
+    pub fn restart_host(self: &Arc<Self>, why: &str, max_media_payload: u16) -> Result<Arc<dyn Host>, Msg> {
         if why == stream::RESUMED {
             tracing::info!("restarting BTstack: {why}");
         } else {
@@ -1919,7 +1922,7 @@ impl Inner {
     /// [`Service::probe_adapter`]: holds the stack slot meanwhile, so no
     /// stack starts on the adapter during the probe
     fn probe(&self, instance_id: Option<String>) -> Result<bt_host::probe::ProbeReport, Msg> {
-        self.tool(instance_id, "chip probe", BtHost::probe)
+        self.tool(instance_id, "chip probe", crate::stack::probe)
     }
 
     /// [`Service::run_script`], as [`Inner::probe`]
@@ -1928,7 +1931,7 @@ impl Inner {
         instance_id: Option<String>,
         script: bt_host::script::Script,
     ) -> Result<bt_host::probe::ProbeReport, Msg> {
-        self.tool(instance_id, "chip script", move |c| BtHost::run_script(c, script))
+        self.tool(instance_id, "chip script", move |c| crate::stack::run_script(c, script))
     }
 
     /// A tool in place of a stack on the adapter `instance_id` (None: the one
@@ -2056,7 +2059,7 @@ impl Inner {
     /// (None when not known).
     pub fn learn_services(
         self: &Arc<Self>,
-        host: Arc<BtHost>,
+        host: Arc<dyn Host>,
         device: [u8; 6],
         known: Option<Vec<bt_host::SdpRecord>>,
     ) -> std::sync::mpsc::Receiver<Option<Vec<bt_host::SdpRecord>>> {
@@ -2329,7 +2332,7 @@ impl Inner {
     /// Opens the AirPods control channel of the stream to `device` (a
     /// running one ends first); `product`: Apple's product id in its Device
     /// ID record, if any
-    pub fn start_apple(&self, host: Arc<BtHost>, device: [u8; 6], product: Option<u16>) {
+    pub fn start_apple(&self, host: Arc<dyn Host>, device: [u8; 6], product: Option<u16>) {
         let session = crate::vendor::apple::Session::start(host, device, product, self.buds_report());
         *self.earbuds.lock().unwrap_or_else(|e| e.into_inner()) =
             session.map(|s| Box::new(s) as Box<dyn crate::vendor::control::Earbuds>);
@@ -2339,7 +2342,7 @@ impl Inner {
     /// maker `makers` tries now (a running one ends first). While an IPC
     /// client controls the earbuds ([`Inner::external_channel`]), only
     /// watches what it does instead.
-    pub fn start_earbuds_control(&self, makers: crate::vendor::control::Makers, host: Arc<BtHost>, device: [u8; 6]) {
+    pub fn start_earbuds_control(&self, makers: crate::vendor::control::Makers, host: Arc<dyn Host>, device: [u8; 6]) {
         let claimed = {
             let mut c = self.lock_earbuds_control();
             c.target = Some((makers.clone(), host.clone(), device));
@@ -2476,7 +2479,7 @@ impl Inner {
 
     /// Huawei earbuds of the stream report low latency `on`: Home shows it,
     /// and a change goes to them
-    pub fn huawei_low_latency(&self, host: Arc<BtHost>, device: [u8; 6], on: bool) {
+    pub fn huawei_low_latency(&self, host: Arc<dyn Host>, device: [u8; 6], on: bool) {
         *self.huawei.lock().unwrap_or_else(|e| e.into_inner()) = Some((host, device));
         self.send_event(ServiceEvent::Buds(Some(ipc::BudsStatus { low_latency: Some(on), ..Default::default() })));
     }
@@ -2502,13 +2505,13 @@ impl Inner {
 
     /// The coordinated sets known: those learned (le_audio_sets.txt), those
     /// of the running stack's CSIP and those kept with the bonds
-    pub fn known_le_sets(&self, host: Option<&BtHost>) -> crate::le_sets::KnownSets {
+    pub fn known_le_sets(&self, host: Option<&dyn Host>) -> crate::le_sets::KnownSets {
         let dir = &self.opts.config_dir;
         let mut sets = crate::le_sets::KnownSets::of(crate::le_sets::load(dir));
         for members in bt_host::le_stored_sets(&crate::paths::pairing_dir(dir)) {
             sets.add(members.iter().map(bt_host::addr_str), None);
         }
-        for (id, members) in host.map(BtHost::le_known_sets).unwrap_or_default() {
+        for (id, members) in host.map(|h| h.le_known_sets()).unwrap_or_default() {
             sets.add(members.iter().map(bt_host::addr_str), Some(id));
         }
         sets
@@ -2520,7 +2523,7 @@ impl Inner {
     /// saved entries of one set ([`ServiceEvent::LeSetLearned`]). `device`:
     /// the address the session was asked for; `alone`: no other device was
     /// asked for, so every device streamed came with it.
-    pub fn learn_le_set(&self, host: &BtHost, device: &[u8; 6], streamed: &[LeDeviceId], alone: bool) {
+    pub fn learn_le_set(&self, host: &dyn Host, device: &[u8; 6], streamed: &[LeDeviceId], alone: bool) {
         let addrs: Vec<[u8; 6]> = match alone {
             true => host.le_devices().into_iter().filter(|d| streamed.contains(&d.id)).map(|d| d.addr.addr).collect(),
             false => Vec::new(),
@@ -2554,7 +2557,7 @@ impl Inner {
     /// with the classic side the last scan found under it (issue #827: the
     /// two showed as two devices, and the classic side's codecs were not
     /// offered). A coordinated set's members are [`Inner::learn_le_set`]'s.
-    pub fn learn_le_identity(&self, host: &BtHost, device: &[u8; 6], streamed: &[LeDeviceId]) {
+    pub fn learn_le_identity(&self, host: &dyn Host, device: &[u8; 6], streamed: &[LeDeviceId]) {
         let [id] = streamed else { return };
         let Some(told) = host.le_devices().into_iter().find(|d| d.id == *id).map(|d| d.addr) else { return };
         if !moves_to_identity(device, &told) {
@@ -3192,7 +3195,7 @@ impl Service {
 
     /// The running stack, started (or restarted, as for a connection) as
     /// needed: the command line's LE Audio flow
-    pub fn ensure_host(&self) -> Result<Arc<BtHost>, Msg> {
+    pub fn ensure_host(&self) -> Result<Arc<dyn Host>, Msg> {
         self.inner.ensure_host()
     }
 
@@ -3942,7 +3945,7 @@ impl Service {
     }
 
     /// The running stack, if any (for diagnostics)
-    pub fn host(&self) -> Option<Arc<BtHost>> {
+    pub fn host(&self) -> Option<Arc<dyn Host>> {
         self.inner.host.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
@@ -4094,7 +4097,7 @@ impl Service {
 
     /// The stack for work beside whatever runs (a re-pair takes the keys
     /// out of it): the running session's, else the stack it starts
-    pub fn le_host(&self) -> Result<Arc<BtHost>, Msg> {
+    pub fn le_host(&self) -> Result<Arc<dyn Host>, Msg> {
         match self.host() {
             Some(h) if self.is_running() => Ok(h),
             _ => self.inner.ensure_host(),
@@ -4261,7 +4264,7 @@ impl Service {
             if audio_le || aids_le { crate::devices::load_le(&self.inner.opts.config_dir) } else { Vec::new() };
         let (own, sets) = if audio_le {
             let own: Vec<String> = win_sys::bt_radios::radios().into_iter().filter_map(|r| r.address).collect();
-            (own, self.inner.known_le_sets(Some(&host)))
+            (own, self.inner.known_le_sets(Some(&*host)))
         } else {
             (Vec::new(), Default::default())
         };

@@ -847,7 +847,7 @@ impl Inner {
     /// The self-test of a stack that started with the feature on, once per
     /// process (later starts, or the first stack after hid.enable when that
     /// found none): a failure only warns. In a thread of its own.
-    fn hid_start_test(&self, host: &Arc<bt_host::BtHost>) {
+    fn hid_start_test(&self, host: &Arc<dyn bt_api::Host>) {
         let on = self.settings.lock().unwrap_or_else(|e| e.into_inner()).hid_host();
         let cli = self.hid.cli.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         if !on || cli || !host.hid_enabled() || self.hid.start_tested.swap(true, Ordering::AcqRel) {
@@ -1130,7 +1130,7 @@ impl Service {
     }
 
     /// The running stack with keyboards and mice, ready for LE ones
-    fn hid_le_host(&self) -> Result<Arc<bt_host::BtHost>, Msg> {
+    fn hid_le_host(&self) -> Result<Arc<dyn bt_api::Host>, Msg> {
         let host = self.inner.ensure_host()?;
         if !host.hid_enabled() {
             return Err(Msg::new("error.hid.restart_pending"));

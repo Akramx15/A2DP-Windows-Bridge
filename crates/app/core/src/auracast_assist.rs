@@ -25,7 +25,8 @@ use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeDeviceId};
+use bt_api::{GattClient, Host};
+use bt_host::LeDeviceId;
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
@@ -751,11 +752,11 @@ impl Assistants {
     /// restarted after sleep or for changed settings), and a receiver looked
     /// for on that one is never found.
     pub fn start(
-        host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+        host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
         jobs: Vec<Job>,
         out: Out,
     ) -> Assistants {
-        let host: Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync> = Arc::new(host);
+        let host: Arc<dyn Fn() -> Option<Arc<dyn Host>> + Send + Sync> = Arc::new(host);
         let side = Arc::new(OnHost(host.clone()));
         Assistants::start_apart(move || host(), side, jobs, out)
     }
@@ -765,7 +766,7 @@ impl Assistants {
     /// (`--assist-host`, [`crate::assist_child`]), its broadcast running in
     /// the core
     pub fn start_apart(
-        host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static,
+        host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static,
         side: Arc<dyn BroadcastSide>,
         jobs: Vec<Job>,
         out: Out,
@@ -808,7 +809,7 @@ impl Assistants {
                             std::thread::sleep(Duration::from_millis(100));
                         };
                         match host {
-                            Some(h) => assist(&h, &*side, i, &job, &stopped, &turn, &start, &*out),
+                            Some(h) => assist(&*h, &*side, i, &job, &stopped, &turn, &start, &*out),
                             None => {
                                 if !stopped() {
                                     out(&format!("Assistant {}: the broadcast did not start", job.address));
@@ -929,7 +930,7 @@ pub trait BroadcastSide: Send + Sync {
 }
 
 /// The broadcast on `host`'s stack
-pub fn on_host(host: impl Fn() -> Option<Arc<BtHost>> + Send + Sync + 'static) -> Arc<dyn BroadcastSide> {
+pub fn on_host(host: impl Fn() -> Option<Arc<dyn Host>> + Send + Sync + 'static) -> Arc<dyn BroadcastSide> {
     Arc::new(OnHost(Arc::new(host)))
 }
 
@@ -964,7 +965,7 @@ impl BroadcastSide for Both {
 }
 
 /// The broadcast on the stack the assistant runs on
-struct OnHost(Arc<dyn Fn() -> Option<Arc<BtHost>> + Send + Sync>);
+struct OnHost(Arc<dyn Fn() -> Option<Arc<dyn Host>> + Send + Sync>);
 
 impl BroadcastSide for OnHost {
     fn groups(&self) -> Vec<BroadcastGroup> {
@@ -1002,7 +1003,7 @@ struct Link {
 /// The receiver's own volume read through `vcs` (shown with its state)
 /// Err: the ATT error, [`bt_host::LE_NO_ANSWER`] for none, 0 for a value
 /// that is no Volume State
-fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
+fn read_volume(host: &dyn GattClient, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
     let s = VolumeState::parse(&host.le_read(id, vcs.0)?).ok_or(0)?;
     update(i, |r| r.volume = Some(s.setting));
     Ok(s)
@@ -1013,7 +1014,7 @@ fn read_volume(host: &BtHost, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<
 /// Change Counter (it moved meanwhile). false: it gave no answer (left
 /// alone after that: a speaker such as the Avantree Harmony hangs on it and
 /// drops the link at the next BASS write)
-fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) -> bool {
+fn write_volume(host: &dyn GattClient, i: At, link: &Link, setting: u8, who: &str, out: &dyn Fn(&str)) -> bool {
     use le_audio::vcp_scale::{ATT_ERROR_INVALID_CHANGE_COUNTER, OP_UNMUTE, cp_set_absolute_volume, cp_simple};
     let Some(vcs) = link.vcs else {
         out(&format!("Assistant {who}: no Volume Control Service; its volume stays"));
@@ -1061,7 +1062,7 @@ fn write_volume(host: &BtHost, i: At, link: &Link, setting: u8, who: &str, out: 
 /// On each connection, after its source is told: the volume asked for,
 /// else the one it has, read. `answers` false: it gave no answer before,
 /// left alone; set false when it gives none now
-fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str), answers: &mut bool) {
+fn settle_volume(host: &dyn GattClient, i: At, link: &Link, who: &str, out: &dyn Fn(&str), answers: &mut bool) {
     if !*answers {
         return;
     }
@@ -1080,7 +1081,7 @@ fn settle_volume(host: &BtHost, i: At, link: &Link, who: &str, out: &dyn Fn(&str
 /// A GATT request on `link` failed with `e` because the receiver hangs on
 /// it: no answer while its link stays up (a link that went down tells
 /// nothing of that)
-fn hangs(host: &BtHost, link: &Link, e: u8) -> bool {
+fn hangs(host: &dyn GattClient, link: &Link, e: u8) -> bool {
     e == bt_host::LE_NO_ANSWER && host.le_connected(link.id)
 }
 
@@ -1224,7 +1225,7 @@ fn left_its_bis(s: &bass::ReceiveState) -> bool {
 /// A Broadcast Receive State notified: one cut at the link's MTU (two
 /// subgroups with metadata: 25 bytes of JBL Tour Pro 3's) is read whole,
 /// as BASS has a client do
-fn whole(host: &BtHost, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
+fn whole(host: &dyn GattClient, id: LeDeviceId, handle: u16, v: Vec<u8>) -> Vec<u8> {
     if bass::parse_receive_state(&v).is_ok() {
         return v;
     }
@@ -1253,7 +1254,7 @@ fn show_state(out: &dyn Fn(&str), who: &str, handle: u16, v: &[u8]) -> Option<ba
 /// `keep` (connected again while it runs: [`Link::kept`]). `turn`: held
 /// throughout; `cancel`: nothing done when it holds once `turn` is had.
 fn connect(
-    host: &BtHost,
+    host: &dyn Host,
     i: At,
     who: &str,
     cancel: &dyn Fn() -> bool,
@@ -1268,7 +1269,7 @@ fn connect(
 /// and connected to (one shown playing whose link it closed)
 #[allow(clippy::too_many_arguments)]
 fn connect_as(
-    host: &BtHost,
+    host: &dyn Host,
     i: At,
     who: &str,
     cancel: &dyn Fn() -> bool,
@@ -1390,7 +1391,15 @@ fn connect_as(
 }
 
 /// Modify Source (PA off, no BIS) and Remove Source
-fn take_off(host: &BtHost, id: LeDeviceId, cp: u16, source_id: u8, subgroups: usize, who: &str, out: &dyn Fn(&str)) {
+fn take_off(
+    host: &dyn GattClient,
+    id: LeDeviceId,
+    cp: u16,
+    source_id: u8,
+    subgroups: usize,
+    who: &str,
+    out: &dyn Fn(&str),
+) {
     let off = vec![0; subgroups];
     let modify = bass::modify_source(source_id, bass::PA_SYNC_OFF, bass::PA_INTERVAL_UNKNOWN, &off);
     if let Err(e) = host.le_write(id, cp, modify) {
@@ -1645,7 +1654,7 @@ fn phase_of(i: At) -> Option<Phase> {
 /// without BASS: it never will be) and at once when [`reconnect`] asks.
 /// None: the broadcast stopped first.
 fn connect_later(
-    host: &BtHost,
+    host: &dyn Host,
     side: &dyn BroadcastSide,
     i: At,
     job: &Job,
@@ -1686,7 +1695,7 @@ fn connect_later(
 /// One receiver from connection to stop (see the module's description)
 #[allow(clippy::too_many_arguments)]
 fn assist(
-    host: &BtHost,
+    host: &dyn Host,
     side: &dyn BroadcastSide,
     i: At,
     job: &Job,

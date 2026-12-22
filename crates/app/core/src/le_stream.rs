@@ -29,7 +29,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Format, Running, Sink, Source};
-use bt_host::{BtHost, LeAddr, LeDeviceId, LeRequest, LeRxHandle, LeStreamRequest, LeStreamStarted, LinkStats};
+use bt_api::{GattClient, Host, LeCentral};
+use bt_host::{LeAddr, LeDeviceId, LeRequest, LeRxHandle, LeStreamRequest, LeStreamStarted, LinkStats};
 use le_audio::broadcast::{self, BroadcastConfig};
 use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
 use le_audio::plan::StreamPlan;
@@ -1038,12 +1039,12 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
         }
         let t = Instant::now();
-        let others = other_set_members(inner, &host, req.device, &devices);
+        let others = other_set_members(inner, &*host, req.device, &devices);
         host.le_set_member_wait(match skip {
             [] => member_wait(inner.auto_reconnect(), devices.len() + others.len(), how),
             _ => Some(Duration::ZERO),
         });
-        let ids = connect_devices(&host, &devices, &others, skip, &req.device_name, &stopped)?;
+        let ids = connect_devices(&*host, &devices, &others, skip, &req.device_name, &stopped)?;
         if how == SetUp::First {
             // Its classic side too when an LE pairing gave its key and it is
             // not listed yet (nothing to do once it is)
@@ -1063,7 +1064,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                 return Ok(ids);
             }
             host.le_disconnect_all();
-            connect_devices(&host, &devices, &others, skip, &req.device_name, &stopped)
+            connect_devices(&*host, &devices, &others, skip, &req.device_name, &stopped)
         };
         // The Game context next to the microphone failed: the microphone
         // stays, with the usual configuration (issue #743)
@@ -1203,8 +1204,8 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     let mic_now = || mic_target.borrow().clone().filter(|_| mic_live.get() && !mic_refused.get());
     if wait_first {
         let mut members = devices.clone();
-        members.extend(other_set_members(inner, &host, req.device, &devices));
-        match wait_for_device(inner, &host, &members) {
+        members.extend(other_set_members(inner, &*host, req.device, &devices));
+        match wait_for_device(inner, &*host, &members) {
             LeWait::Back(_) => {
                 tracing::info!("the headphones are back, resuming");
                 inner.notify(StreamState::Connecting, Msg::new("status.device_back"));
@@ -1296,7 +1297,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         |started: &LeStreamStarted, audio: Option<&LeAudioPath>, note: Option<&Msg>, source: &SourceRequest| {
             // Which earbuds of a set play (a member may be left out: not found,
             // or its link went down)
-            inner.notify(StreamState::Streaming, note.cloned().unwrap_or_else(|| set_status(&host, started, &[], 0)));
+            inner.notify(StreamState::Streaming, note.cloned().unwrap_or_else(|| set_status(&*host, started, &[], 0)));
             let details = LeStreamDetails::of(started);
             let (sinks, mics) = host.le_supported_presets();
             crate::devices::keep_le_presets(inner.config_dir(), &addr, sinks, mics);
@@ -1340,11 +1341,11 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         };
     report(&started, audio.as_ref(), mic_note.as_ref(), &source);
     // The set first: the other earbud is never saved as a device of its own
-    inner.learn_le_set(&host, &req.device, &started.status.devices, le.extra_devices.is_empty());
+    inner.learn_le_set(&*host, &req.device, &started.status.devices, le.extra_devices.is_empty());
     inner.save_le_device(&addr, &req.device_name);
     // Saved under a private address before its first pairing: under its
     // identity from now on, one device with its classic side (issue #827)
-    inner.learn_le_identity(&host, &req.device, &started.status.devices);
+    inner.learn_le_identity(&*host, &req.device, &started.status.devices);
 
     // Windows volume <-> headset volume through the VCP module
     let mut sync_volume = source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;
@@ -1468,14 +1469,14 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                 rebuild = true;
             } else if stalled > 0 {
                 tracing::warn!("LE Audio: {stalled} CIS get no audio through, the others play on");
-                inner.notify(StreamState::Streaming, set_status(&host, &started, &dropped, stalled));
+                inner.notify(StreamState::Streaming, set_status(&*host, &started, &dropped, stalled));
             } else {
                 tracing::info!("LE Audio: every CIS gets audio through again");
                 rebuild = false;
                 recovering = false;
                 inner.notify(
                     StreamState::Streaming,
-                    mic_note.clone().unwrap_or_else(|| set_status(&host, &started, &dropped, 0)),
+                    mic_note.clone().unwrap_or_else(|| set_status(&*host, &started, &dropped, 0)),
                 );
             }
         }
@@ -1500,7 +1501,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             recovering = true;
         }
         if let Some(v) = volume.as_mut() {
-            v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&host));
+            v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);
@@ -1547,14 +1548,14 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             // keep their link.
             let joins = |a: &[u8; 6]| joining.as_ref().is_some_and(|j| j.missing.contains(a));
             let in_set =
-                !lost || devices.len() > 1 || !other_set_members(inner, &host, req.device, &devices).is_empty();
+                !lost || devices.len() > 1 || !other_set_members(inner, &*host, req.device, &devices).is_empty();
             for d in known.iter().filter(|d| in_set && d.connected && dropped.contains(&d.id) && !joins(&d.addr.addr)) {
                 tracing::info!("LE Audio: disconnecting {}, it left the stream", d.addr);
                 host.le_disconnect(d.id);
                 let_go |= lost;
             }
             if !lost {
-                inner.notify(StreamState::Streaming, set_status(&host, &started, &dropped, stalled));
+                inner.notify(StreamState::Streaming, set_status(&*host, &started, &dropped, stalled));
             }
             rejoin.look_soon(Instant::now());
         }
@@ -1584,7 +1585,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
             // one there plays on (a failed connection costs it nothing),
             // then the stream is set up again with both (a short gap on the
             // one that played)
-            let missing = missing_members(inner, &host, req.device, &devices, &started, &dropped);
+            let missing = missing_members(inner, &*host, req.device, &devices, &started, &dropped);
             rejoin.looked(Instant::now(), false);
             // One connected already does not advertise: no scan finds it, the
             // stream is set up with it (a failure lets it go)
@@ -1661,7 +1662,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                 // Nobody records any more: the refusal no longer applies
                 auto_checked = None;
                 mic_note = None;
-                inner.notify(StreamState::Streaming, set_status(&host, &started, &[], 0));
+                inner.notify(StreamState::Streaming, set_status(&*host, &started, &[], 0));
             }
         }
         // Another LC3 choice (LC3 or LC3 LL, a preset) saved while it
@@ -1828,7 +1829,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         }
         // Either earbud of a set may be the one the session connected
         let mut members = devices.clone();
-        members.extend(other_set_members(inner, &host, req.device, &devices));
+        members.extend(other_set_members(inner, &*host, req.device, &devices));
         let playing: Vec<LeDeviceId> = started.status.devices.clone();
         for d in host.le_devices().iter().filter(|d| playing.contains(&d.id)) {
             if !left.iter().any(|(a, _)| *a == d.addr.addr) {
@@ -1837,7 +1838,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         }
         // The last earbud let go: as one that ended its link itself
         let mut off = (let_go && !host.le_devices().iter().any(|d| d.connected && members.contains(&d.addr.addr)))
-            || device_turned_off(inner, &host, &members);
+            || device_turned_off(inner, &*host, &members);
         if !off {
             tracing::warn!("LE Audio stream lost, reconnecting");
             if !shown_lost {
@@ -1880,7 +1881,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
                     switch_default_again = true;
                 }
                 output_mute.tick(false);
-                let back = match wait_for_device(inner, &host, &members) {
+                let back = match wait_for_device(inner, &*host, &members) {
                     LeWait::Back(a) => a,
                     LeWait::RestartStack => {
                         restart_while_waiting = true;
@@ -2579,7 +2580,7 @@ fn broadcast_once(
 /// A device of the stream ended the link itself (turned off, or its user
 /// switched it away), as `stream::device_turned_off`; the disconnection may
 /// come a moment after the stream broke
-fn device_turned_off(inner: &Inner, host: &BtHost, devices: &[[u8; 6]]) -> bool {
+fn device_turned_off(inner: &Inner, host: &dyn GattClient, devices: &[[u8; 6]]) -> bool {
     let until = Instant::now() + Duration::from_millis(1500);
     loop {
         // Off: one ended its link itself and none is connected any more (an
@@ -2664,7 +2665,7 @@ enum SetUp {
 
 /// The status of a stream that plays: which earbuds of a set do
 /// ([`set_status_key`]), from the locations they report
-fn set_status(host: &BtHost, started: &LeStreamStarted, dropped: &[LeDeviceId], stalled: u32) -> Msg {
+fn set_status(host: &dyn Host, started: &LeStreamStarted, dropped: &[LeDeviceId], stalled: u32) -> Msg {
     let known = host.le_devices();
     let playing: Vec<u32> = started
         .status
@@ -2712,20 +2713,20 @@ enum Joined {
 }
 
 impl Joining {
-    fn start(inner: &Arc<Inner>, host: &Arc<BtHost>, missing: Vec<[u8; 6]>) -> Option<Joining> {
+    fn start(inner: &Arc<Inner>, host: &Arc<dyn Host>, missing: Vec<[u8; 6]>) -> Option<Joining> {
         if missing.is_empty() {
             return None;
         }
         let (inner, host, look_for) = (inner.clone(), host.clone(), missing.clone());
         std::thread::Builder::new()
             .name("le-join".into())
-            .spawn(move || Joining::run(&inner, &host, &look_for))
+            .spawn(move || Joining::run(&inner, &*host, &look_for))
             .inspect_err(|e| tracing::warn!("LE Audio: no thread to look for the missing member: {e}"))
             .ok()
             .map(|thread| Joining { missing, thread })
     }
 
-    fn run(inner: &Inner, host: &BtHost, missing: &[[u8; 6]]) -> Joined {
+    fn run(inner: &Inner, host: &dyn LeCentral, missing: &[[u8; 6]]) -> Joined {
         for _ in 0..LINK_TRIES {
             if let Some(j) = Joining::try_one(inner, host, missing) {
                 return j;
@@ -2738,7 +2739,7 @@ impl Joining {
     }
 
     /// One scan and connection; None: seen, but not at that address any more
-    fn try_one(inner: &Inner, host: &BtHost, missing: &[[u8; 6]]) -> Option<Joined> {
+    fn try_one(inner: &Inner, host: &dyn LeCentral, missing: &[[u8; 6]]) -> Option<Joined> {
         let Some((i, seen)) = host.le_find_any_quietly(missing, REJOIN_SCAN) else { return Some(Joined::NotSeen) };
         // A stop the scan's start may have taken for an earlier one
         if inner.stop_requested() {
@@ -2788,7 +2789,7 @@ fn just_left(left: &[([u8; 6], Instant)], a: &[u8; 6]) -> bool {
 /// The members of the set missing from the stream
 fn missing_members(
     inner: &Inner,
-    host: &BtHost,
+    host: &dyn Host,
     device: [u8; 6],
     devices: &[[u8; 6]],
     started: &LeStreamStarted,
@@ -2815,7 +2816,7 @@ fn forgot_pairing(securing_cuts: u32) -> bool {
 
 /// The other members of `device`'s coordinated set (the other earbud), not
 /// in `devices` already: either one may be the earbud out of its case
-fn other_set_members(inner: &Inner, host: &BtHost, device: [u8; 6], devices: &[[u8; 6]]) -> Vec<[u8; 6]> {
+fn other_set_members(inner: &Inner, host: &dyn Host, device: [u8; 6], devices: &[[u8; 6]]) -> Vec<[u8; 6]> {
     let sets = inner.known_le_sets(Some(host));
     let Some(group) = sets.group_of(&bt_host::addr_str(&device)) else { return Vec::new() };
     group.iter().filter_map(|a| bt_host::parse_addr(a)).filter(|a| !devices.contains(a)).collect()
@@ -2831,7 +2832,7 @@ enum LeWait {
 /// earbuds of a set) advertises again: its address. `RestartStack` when
 /// sleep or a stalled/unresponsive controller requires a fresh stack so
 /// waiting can continue; `Ended` when stopped or automatic reconnecting is off.
-fn wait_for_device(inner: &Inner, host: &BtHost, devices: &[[u8; 6]]) -> LeWait {
+fn wait_for_device(inner: &Inner, host: &dyn Host, devices: &[[u8; 6]]) -> LeWait {
     inner.waiting_for_device();
     let t = Instant::now();
     let mut last_probe = Instant::now();
@@ -2872,7 +2873,7 @@ fn wait_for_device(inner: &Inner, host: &BtHost, devices: &[[u8; 6]]) -> LeWait 
 /// that shows up first is connected: the earbud out of its case (none of
 /// `skip`, on their way off). CSIP then connects the rest of the set.
 fn connect_devices(
-    host: &BtHost,
+    host: &dyn Host,
     devices: &[[u8; 6]],
     others: &[[u8; 6]],
     skip: &[[u8; 6]],

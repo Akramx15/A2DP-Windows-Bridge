@@ -8,7 +8,8 @@ use std::time::{Duration, Instant};
 
 use audio_capture::supervise::{AppHost, AppSource, DeviceSource, open_or_recording_side};
 use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
-use bt_host::{BtHost, ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError, SdpRecord};
+use bt_api::{A2dpSource, Adapter, Host, Links, Sdp};
+use bt_host::{ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError, SdpRecord};
 use codec::caps::{self, ConfigError, Configuration, RemoteCaps, Unavailable};
 use codec::{CodecKind, Encoder, EncoderConfig, PeerParams, Quality};
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
@@ -927,7 +928,7 @@ fn restart_pipeline(
     (format, mask): (Format, u32),
     channels: u32,
     input: &SharedInput,
-    host: &BtHost,
+    host: &dyn Host,
 ) -> Result<(), Msg> {
     let Some(p) = pipeline.take() else { return Ok(()) };
     let Some(sink) = p.stop() else { return Err(Msg::new("error.encode_thread")) };
@@ -1141,7 +1142,7 @@ const FLUSH_QUEUE_MAX_WAIT_MS: u32 = 100;
 /// from scratch, without the delay they added. The pipeline goes on; its
 /// packets are dropped uncounted while the stream is suspended. A stream
 /// that does not start again drops the link, so the session connects again.
-fn resync_stream(host: &BtHost, why: &str) {
+fn resync_stream(host: &dyn Host, why: &str) {
     tracing::info!("stream: {why}; restarting the stream so the headphones drop the delay they added");
     let t = Instant::now();
     if host.restart_stream() {
@@ -1271,7 +1272,7 @@ fn check_link(lost: bool, stalled: bool, stale: bool, suspending: bool) -> LinkC
 }
 
 struct DeviceOffWait<'a> {
-    host: &'a mut Arc<BtHost>,
+    host: &'a mut Arc<dyn Host>,
     addr: &'a str,
     max_media_payload: u16,
     fresh_stack: &'a mut bool,
@@ -1315,7 +1316,7 @@ fn should_wait_for_late_device_off(back_on: bool, restart_why: Option<&str>, los
 /// The headphones ended the link themselves (turned off). Headphones that
 /// switch off release A2DP first and drop the link a moment later, so a
 /// release is given that moment before reconnecting.
-fn device_turned_off(inner: &Inner, host: &BtHost) -> bool {
+fn device_turned_off(inner: &Inner, host: &dyn Links) -> bool {
     let until = Instant::now() + Duration::from_millis(1500);
     loop {
         if host.lost_to_the_device() {
@@ -1339,7 +1340,7 @@ fn device_turned_off(inner: &Inner, host: &BtHost) -> bool {
 /// connected nothing).
 fn wait_for_device(
     inner: &Arc<Inner>,
-    host: &mut Arc<BtHost>,
+    host: &mut Arc<dyn Host>,
     device: [u8; 6],
     addr: &str,
     max_media_payload: u16,
@@ -1444,7 +1445,7 @@ fn sleep_through(inner: &Inner, pipeline: &mut Option<Pipeline>) -> Option<&'sta
 /// A Bluetooth failure on a Realtek adapter that runs its ROM code is the
 /// missing firmware, whatever the step that failed (issue #81: the adapter
 /// opens and HCI comes up, then nothing connects or streams)
-fn rom_or(host: &BtHost, msg: Msg) -> Msg {
+fn rom_or(host: &dyn Adapter, msg: Msg) -> Msg {
     if !host.realtek_rom_firmware() {
         return msg;
     }
@@ -1463,7 +1464,7 @@ enum Records {
 }
 
 impl Records {
-    fn get(&mut self, host: &BtHost, device: [u8; 6]) -> Option<&[SdpRecord]> {
+    fn get(&mut self, host: &dyn Sdp, device: [u8; 6]) -> Option<&[SdpRecord]> {
         if let Records::Asking(rx) = self {
             let got = rx.recv_timeout(bt_host::sdp_services::DEADLINE + Duration::from_secs(3)).ok().flatten();
             // Its query failed (the link went down meanwhile): asked again
@@ -1496,7 +1497,7 @@ impl Records {
 }
 
 /// The device's SDP records; a moment's wait while the dialog's query runs
-fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
+fn ask_records(host: &dyn Sdp, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
     for _ in 0..5 {
         match host.device_services(device) {
             Ok(r) => return Some(r),
@@ -1518,7 +1519,7 @@ fn ask_records(host: &BtHost, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
 /// when not. `again`: whatever its record says (developer mode).
 fn le_check_due(
     inner: &Inner,
-    host: &BtHost,
+    host: &dyn Host,
     req: &StreamRequest,
     remote: &RemoteCaps,
     again: bool,
@@ -1590,7 +1591,7 @@ fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, bond: u32, outcome: cr
 /// Runs on a thread of its own; never a pairing ([`crate::le_gatt_check`]).
 pub(crate) fn look_from_scan(
     inner: &Arc<Inner>,
-    host: &Arc<BtHost>,
+    host: &Arc<dyn Host>,
     seen: &bt_host::LeScanResult,
     saved: &[crate::devices::SavedDevice],
 ) {
@@ -1618,7 +1619,7 @@ pub(crate) fn look_from_scan(
     let (inner, host, name, at) = (inner.clone(), host.clone(), d.name.clone(), seen.addr);
     let spawned = std::thread::Builder::new().name("le-side-look".into()).spawn(move || {
         tracing::info!("LE scan: {} seen over LE, its LE side looked at", crate::diag::quoted(&name));
-        let outcome = look(&host, &keys, Some(at), &|| false);
+        let outcome = look(&*host, &keys, Some(at), &|| false);
         le_gatt_checked(&inner, &addr, &name, keys.generation, outcome);
     });
     if let Err(e) = spawned {
@@ -1630,7 +1631,7 @@ pub(crate) fn look_from_scan(
 /// by their name. Developer mode may say always or never.
 /// `kept`: the vendor remembered from an earlier connection.
 fn vendor_made(
-    host: &BtHost,
+    host: &dyn Sdp,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
@@ -1643,7 +1644,7 @@ fn vendor_made(
 /// As [`vendor_made`]; `log_others`: also logs the Device ID of earbuds
 /// that are not the vendor's
 fn vendor_told(
-    host: &BtHost,
+    host: &dyn Sdp,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
@@ -1702,7 +1703,7 @@ fn vendor_told(
 /// Whether the vendor claims the device or only developer mode's Always
 /// selected it. Logs nothing.
 fn control_pick(
-    host: &BtHost,
+    host: &dyn Sdp,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
@@ -1729,7 +1730,7 @@ fn control_pick(
 /// added.
 fn probe_makers(
     inner: &Inner,
-    host: &BtHost,
+    host: &dyn Sdp,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
@@ -1765,7 +1766,7 @@ fn probe_makers(
 /// opens nothing without a match. Whether it was added.
 fn advertised_maker(
     inner: &Inner,
-    host: &BtHost,
+    host: &dyn Host,
     req: &StreamRequest,
     records: &mut Records,
     kept: Option<&str>,
@@ -1777,7 +1778,7 @@ fn advertised_maker(
     if list.iter().any(|&(pick, ..)| matches!(pick, Pick::Claimed | Pick::Always)) {
         return false;
     }
-    let le = host.le_ready() || host.asha_ready();
+    let le = host.gatt_ready();
     let Some(records) = records.get(host, req.device) else { return false };
     let Some(v) = vendor::probe::advertised(req.device, records, kept, vendor_codec_ids, le).and_then(vendor::vendor)
     else {
@@ -1815,7 +1816,7 @@ const PICONET_CLOCK_WAIT: Duration = Duration::from_millis(1500);
 /// sink's capabilities arrive (bt-host); on a busy controller its answer can
 /// come after AVDTP OPEN, so this waits up to [`PICONET_CLOCK_WAIT`], unless
 /// the controller does not have the command.
-fn piconet_clock(host: &BtHost) -> Option<(u32, Instant)> {
+fn piconet_clock(host: &dyn Adapter) -> Option<(u32, Instant)> {
     let deadline = Instant::now() + PICONET_CLOCK_WAIT;
     loop {
         let link = host.stats().link();
@@ -1881,7 +1882,7 @@ fn low_latency(kind: CodecKind, peer: &PeerParams) -> Option<&'static str> {
 /// Returns the configuration, the encoder setup without its media payload
 /// size, and the budget Auto kept to (None: the codec chosen).
 pub(crate) fn extra_codec(
-    host: &BtHost,
+    host: &dyn Adapter,
     req: &StreamRequest,
     remote: &RemoteCaps,
     capture_rate: u32,
@@ -1949,7 +1950,13 @@ fn apply_budget(kind: CodecKind, budget: crate::multi_out::Budget, encoder: &mut
     }
 }
 
-fn peer_params(host: &BtHost, remote: &RemoteCaps, kind: CodecKind, channels: u32, req: &StreamRequest) -> PeerParams {
+fn peer_params(
+    host: &dyn Adapter,
+    remote: &RemoteCaps,
+    kind: CodecKind,
+    channels: u32,
+    req: &StreamRequest,
+) -> PeerParams {
     let mut peer = peer_inputs(remote, kind, channels, req);
     if timed_by_link_clock(kind, &peer) {
         peer.link_clock = piconet_clock(host);
@@ -2018,7 +2025,7 @@ enum ConfigFailure {
 /// SET_CONFIGURATION of a `kind` stream; the media payload size
 #[allow(clippy::too_many_arguments)]
 fn configure_stream(
-    host: &BtHost,
+    host: &dyn A2dpSource,
     remote: &RemoteCaps,
     kind: CodecKind,
     sample_rate: u32,
@@ -2216,7 +2223,7 @@ struct SwapLink<'a> {
     config: &'a Configuration,
     remote: &'a RemoteCaps,
     input: &'a SharedInput,
-    host: &'a BtHost,
+    host: &'a dyn Host,
 }
 
 /// A new encoder for `encoder_config` in place of the running one, on the
@@ -2313,7 +2320,7 @@ fn start_pipeline(
     channels: u32,
     mtu: u16,
     sink: MediaSink,
-    host: &BtHost,
+    host: &dyn Host,
 ) -> (Pipeline, CaptureInput) {
     start_pipeline_from(encoder, format, mask, channels, mtu, (sink, None), host)
 }
@@ -2328,7 +2335,7 @@ fn start_pipeline_from(
     channels: u32,
     mtu: u16,
     (sink, from): (MediaSink, Option<pipeline::packetizer::Continuation>),
-    host: &BtHost,
+    host: &dyn Host,
 ) -> (Pipeline, CaptureInput) {
     // The queue guard takes the queue depth as ABR does
     let abr = encoder.abr_active() || encoder.queue_guard_active();
@@ -2384,7 +2391,7 @@ fn start_pipeline_from(
 /// stops and starts around the voice link
 struct A2dpSide<'a> {
     inner: &'a Inner,
-    host: &'a BtHost,
+    host: &'a dyn Host,
     pipeline: &'a mut Option<Pipeline>,
     active: &'a mut ActiveSource,
     input: &'a SharedInput,
@@ -2597,7 +2604,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
 
     // ---- connect ----
     inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
-    let connect = |h: &BtHost| {
+    let connect = |h: &dyn Host| {
         let t = Instant::now();
         let r = h.connect_retrying(req.device, &stopped, &mut |attempt, attempts| {
             tracing::debug!("connect: retry {attempt}/{attempts} after {} ms", t.elapsed().as_millis());
@@ -2613,7 +2620,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         }
         r.map(|seps| crate::a2dp_stack::remote_caps(&seps))
     };
-    let mut result = connect(&host);
+    let mut result = connect(&*host);
     if result.is_err() && !stopped() && host.last_connect_failure() == Some(ConnectFailure::Stalled) {
         tracing::debug!("connect: the stack stalled, restarting it and connecting again");
         // Not the device: the stack it went through stopped working
@@ -2626,12 +2633,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             return inner.notify(StreamState::Idle, Msg::new("status.ready"));
         }
         inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
-        result = connect(&host);
+        result = connect(&*host);
     }
     let mut remote = match result {
         Ok(caps) => caps,
         Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-        Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+        Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
     };
     // However the session ends, the next one starts on a new stack
     let _streamed = StreamedMark(inner, req.device);
@@ -2643,7 +2650,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
         inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
-        connect(&host)
+        connect(&*host)
     };
     let mut records = Records::NotAsked;
     // The vendor an earlier connection's Device ID (or vendor codec) gave:
@@ -2658,7 +2665,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && !remote.has(CodecKind::Ldac)
         && remote.audio_sinks_in_use == 0
         && !stopped()
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::HUAWEI)
+        && vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::HUAWEI)
     {
         other_vendor = true;
         inner.notify(StreamState::Connecting, Msg::with("status.asking_codec", &[&CodecKind::Ldac.name()]));
@@ -2674,7 +2681,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             remote = match result {
                 Ok(caps) => caps,
                 Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
             };
         }
     }
@@ -2684,7 +2691,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut _huawei = None;
     if !stopped()
         && inner.developer()
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::HUAWEI)
+        && vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::HUAWEI)
     {
         other_vendor = true;
         if let Some(on) = vendor::huawei::low_latency(&*host, req.device, req.earbuds_low_latency.then_some(true)) {
@@ -2719,17 +2726,17 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let oppo_candidate = remote.has(CodecKind::LhdcV5) && (ask_again || !inner.hi_res_asked(&addr)) && !stopped();
     if oppo_candidate
         && let Some(why) = oppo_blocked
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::OPPO)
+        && vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::OPPO)
     {
         other_vendor = true;
         tracing::info!("OPPO: Hi-Res not asked for: {why}");
     }
     let oppo_target = if !oppo_candidate || oppo_blocked.is_some() {
         None
-    } else if vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::OPPO) {
+    } else if vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::OPPO) {
         Some(vendor::oppo::HiResTarget::Known)
     } else if vendor::mode(vendor::OPPO) == vendor::Mode::Auto
-        && records.get(&host, req.device).is_some_and(vendor::oppo::x3_candidate)
+        && records.get(&*host, req.device).is_some_and(vendor::oppo::x3_candidate)
     {
         Some(vendor::oppo::HiResTarget::CheckEncoX3)
     } else {
@@ -2761,7 +2768,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             remote = match connect_again() {
                 Ok(caps) => caps,
                 Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
             };
             let now = remote.listed_max_bitrate(CodecKind::LhdcV5);
             if now != listed {
@@ -2775,7 +2782,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     remote = match connect_again() {
                         Ok(caps) => caps,
                         Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                        Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                        Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
                     };
                 }
             } else {
@@ -2791,14 +2798,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // without game mode. Their old once-only mark (vivo_checked) no longer
     // counts: a look that failed with 3.1.7-beta.1 is made again.
     let vivo_again = vendor::option(vendor::VIVO, vendor::VIVO_EVERY_CONNECTION);
-    let due = le_check_due(inner, &host, &req, &remote, false, &stopped);
+    let due = le_check_due(inner, &*host, &req, &remote, false, &stopped);
     let forced =
-        if due.is_none() && vivo_again { le_check_due(inner, &host, &req, &remote, true, &stopped) } else { None };
+        if due.is_none() && vivo_again { le_check_due(inner, &*host, &req, &remote, true, &stopped) } else { None };
     let check = due.or(forced);
     let looking = check.is_some();
     let keys = check.as_ref().is_some_and(|(k, _)| k.is_some());
     let step = crate::le_gatt_check::step(due.is_some(), forced.is_some(), keys, || {
-        vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::VIVO)
+        vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::VIVO)
     });
     use crate::le_gatt_check::{NO_KEYS, Outcome, Step};
     if let (Step::Vivo | Step::VivoAdverts, Some((keys, bond))) = (step, check) {
@@ -2809,7 +2816,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // try all the same; keys from a later pairing start anew)
         let checked = std::cell::Cell::new(None);
         let services = |keys: &bt_host::LeKeys, at| {
-            let outcome = crate::le_gatt_check::look(&host, keys, at, &stopped);
+            let outcome = crate::le_gatt_check::look(&*host, keys, at, &stopped);
             checked.set(Some(outcome));
             outcome == Outcome::LeAudio
         };
@@ -2828,7 +2835,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 remote = match connect_again() {
                     Ok(caps) => caps,
                     Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                    Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                    Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
                 };
                 reconnect =
                     std::mem::take(&mut set_back) && vendor::vivo::set_game_off(&*host, req.device).unwrap_or(false);
@@ -2836,7 +2843,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         }
     } else if let (Step::General, Some((Some(keys), bond))) = (step, check) {
         inner.notify(StreamState::Connecting, Msg::new("status.le_audio_check"));
-        let outcome = crate::le_gatt_check::look(&host, &keys, None, &stopped);
+        let outcome = crate::le_gatt_check::look(&*host, &keys, None, &stopped);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
     } else if let (Step::None, Some((None, NO_KEYS))) = (step, due) {
         // Not vivo's, no keys: nothing to look at, and their records are
@@ -2854,7 +2861,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         && remote.audio_sinks_in_use == 0
         && !stopped()
         && inner.le_side_used(&addr)
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::VIVO)
+        && vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::VIVO)
     {
         other_vendor = true;
         if vendor::vivo::keep_game_on(&*host, req.device) == Some(true) && !stopped() {
@@ -2862,7 +2869,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             remote = match connect_again() {
                 Ok(caps) => caps,
                 Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
             };
         }
     }
@@ -2906,7 +2913,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             if stopped() {
                 continue;
             }
-            let theirs = vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v.id);
+            let theirs = vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v.id);
             vendors_checked.push((v.id, theirs));
             if !theirs {
                 continue;
@@ -2927,7 +2934,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     remote = match result {
                         Ok(caps) => caps,
                         Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-                        Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+                        Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
                     };
                 }
                 vendor::Asked::AlreadySet => {
@@ -3152,7 +3159,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // ---- stream configuration ----
     let t = Instant::now();
     let mut configured =
-        configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
+        configure_stream(&*host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
     if let Err(failure) = &configured {
         tracing::debug!("configure: {} failed after {} ms: {failure:?}", kind.name(), t.elapsed().as_millis());
     }
@@ -3172,10 +3179,10 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         );
         host.disconnect();
         inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
-        remote = match connect(&host) {
+        remote = match connect(&*host) {
             Ok(caps) => caps,
             Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-            Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+            Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
         };
         listed_remote = remote.clone();
         let refused = kind;
@@ -3185,7 +3192,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             replaced = Some((refused, Unavailable::NotSupported));
         }
         configured =
-            configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
+            configure_stream(&*host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
         if let Err(failure) = &configured {
             tracing::debug!("configure: {} after {} failed: {failure:?}", kind.name(), refused.name());
         }
@@ -3199,16 +3206,16 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         tracing::warn!("{}: the device refused {what}, connecting again", kind.name());
         host.disconnect();
         inner.notify(StreamState::Connecting, Msg::new("status.connecting_device"));
-        let caps = match connect(&host) {
+        let caps = match connect(&*host) {
             Ok(caps) => caps,
             Err(_) if stopped() => return inner.notify(StreamState::Idle, Msg::new("status.ready")),
-            Err(f) => return inner.notify(StreamState::Error, rom_or(&host, connect_error(Some(f)))),
+            Err(f) => return inner.notify(StreamState::Error, rom_or(&*host, connect_error(Some(f)))),
         };
         let caps = with_assumed(caps, &assumed);
         listed_remote = as_asked(caps.clone(), forced, None);
         remote = as_asked(caps, forced, unlisted);
         configured =
-            configure_stream(&host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
+            configure_stream(&*host, &remote, kind, format.sample_rate, channels, bits, asks, req.sbc_params(kind));
         if let Err(failure) = &configured {
             tracing::debug!("configure: {} after the refusal failed: {failure:?}", kind.name());
         }
@@ -3250,7 +3257,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             return if stopped() {
                 inner.notify(StreamState::Idle, Msg::new("status.ready"))
             } else {
-                inner.notify(StreamState::Error, rom_or(&host, msg))
+                inner.notify(StreamState::Error, rom_or(&*host, msg))
             };
         }
     };
@@ -3268,7 +3275,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // it on, in place of the plain reason
     let app_hint = match &replaced {
         Some((wanted, Unavailable::NotSupported)) if !stopped() => {
-            app_hint_text(records.get(&host, req.device), *wanted)
+            app_hint_text(records.get(&*host, req.device), *wanted)
         }
         _ => None,
     };
@@ -3294,7 +3301,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         bits_per_sample: bits,
         // For AAC: variable bit rate, where the sink lists it
         abr: stream_abr(&req, kind, asks),
-        peer: peer_params(&host, &remote, kind, channels, &req),
+        peer: peer_params(&*host, &remote, kind, channels, &req),
     };
     // What the encoder goes by: `req` with the bitpools chosen during the stream
     let mut encoder_req = req.clone();
@@ -3320,7 +3327,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         return if stopped() {
             inner.notify(StreamState::Idle, Msg::new("status.ready"))
         } else {
-            inner.notify(StreamState::Error, rom_or(&host, Msg::new("error.stream_start")))
+            inner.notify(StreamState::Error, rom_or(&*host, Msg::new("error.stream_start")))
         };
     }
 
@@ -3358,7 +3365,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     // goes when the stream does
     crate::matrix_mix::set_tws_in_force(inner.tws_mixer());
     let _tws_live = TwsLive::new();
-    let (pipeline, input) = start_pipeline(encoder, format, mask, channels, mtu, sink, &host);
+    let (pipeline, input) = start_pipeline(encoder, format, mask, channels, mtu, sink, &*host);
     let input = SharedInput(Arc::new(Mutex::new(input)));
     let Some(mut active) = start_source(opened, &source, preferred, &input) else {
         if let Some(s) = pipeline.stop() {
@@ -3379,12 +3386,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let airpods = !stopped()
         && inner.developer()
         && (maybe_airpods || vendor::mode(vendor::APPLE) == vendor::Mode::Always)
-        && vendor_made(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::APPLE);
+        && vendor_made(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, vendor::APPLE);
     // Apple's product id in the Device ID record: Beats models are told by
     // it, as they report no model number of Apple's
     let apple_product = if airpods {
         records
-            .get(&host, req.device)
+            .get(&*host, req.device)
             .and_then(bt_host::device_id)
             .filter(|d| (d.source, d.vendor) == (bt_host::ID_SOURCE_BLUETOOTH, vendor::apple::COMPANY))
             .map(|d| d.product)
@@ -3412,20 +3419,20 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 Some(&(_, theirs)) => theirs,
                 None => {
                     asked += 1;
-                    vendor_told(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v.id, false)
+                    vendor_told(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v.id, false)
                 }
             };
             if theirs {
                 list.push((
-                    control_pick(&host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v),
+                    control_pick(&*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, v),
                     v.name,
                     control,
                 ));
             }
         }
         let probed =
-            probe_makers(inner, &host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, &mut list);
-        advertised_maker(inner, &host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, &mut list);
+            probe_makers(inner, &*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, &mut list);
+        advertised_maker(inner, &*host, &req, &mut records, kept.as_deref(), &remote.vendor_codec_ids, &mut list);
         let found_by = inner.clone();
         let device = addr.clone();
         let makers =
@@ -3546,7 +3553,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             }
         }
         if let Some(v) = volume.as_mut() {
-            v.tick(true, &*host);
+            v.tick(true, &crate::volume_sync::AvrcpHeadphones(&*host));
         }
         if let Some(k) = assumed_once.tick(inner.state() == StreamState::Streaming, Instant::now()) {
             inner.set_assumed(&addr, k, true);
@@ -3605,7 +3612,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     (input_format, input_mask),
                     channels,
                     &input,
-                    &host,
+                    &*host,
                 );
                 if let Err(m) = renewed {
                     inner.notify(StreamState::Error, m);
@@ -3641,11 +3648,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         {
             // Taken by the encoder A2DP resumes with
             encoder_req.set_bitpools(b);
-            encoder_config.peer = peer_params(&host, &remote, kind, channels, &encoder_req);
+            encoder_config.peer = peer_params(&*host, &remote, kind, channels, &encoder_req);
         } else if let Some(b) = inner.take_bitpool_change() {
             encoder_req.set_bitpools(b);
-            encoder_config.peer = peer_params(&host, &remote, kind, channels, &encoder_req);
-            let link = SwapLink { config: &config, remote: &remote, input: &input, host: &host };
+            encoder_config.peer = peer_params(&*host, &remote, kind, channels, &encoder_req);
+            let link = SwapLink { config: &config, remote: &remote, input: &input, host: &*host };
             if let Err(m) =
                 swap_encoder(&mut pipeline, kind, &encoder_config, (input_format, input_mask), &link, &mut info)
             {
@@ -3664,9 +3671,9 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 inner.rate_test().applied(id, Err(crate::rate_test::End::Voice));
             } else {
                 rate_test_apply(change, &mut rate_own, kind, &mut encoder_req, &mut encoder_config, |r| {
-                    peer_params(&host, &remote, kind, channels, r)
+                    peer_params(&*host, &remote, kind, channels, r)
                 });
-                let link = SwapLink { config: &config, remote: &remote, input: &input, host: &host };
+                let link = SwapLink { config: &config, remote: &remote, input: &input, host: &*host };
                 match swap_encoder(&mut pipeline, kind, &encoder_config, (input_format, input_mask), &link, &mut info) {
                     Ok(abr) => {
                         info.abr = abr || (vbr && encoder_config.abr);
@@ -3760,7 +3767,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                         (input_format, input_mask),
                         channels,
                         &input,
-                        &host,
+                        &*host,
                     );
                     if let Err(m) = renewed {
                         inner.notify(StreamState::Error, m);
@@ -3797,7 +3804,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         if check == LinkCheck::Fine {
             let mut side = A2dpSide {
                 inner,
-                host: &host,
+                host: &*host,
                 pipeline: &mut pipeline,
                 active: &mut active,
                 input: &input,
@@ -3811,7 +3818,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 rate: format.sample_rate,
             };
             let was_in_call = headset.active();
-            if let Err(m) = headset.tick(inner, &host, &current_source, &mut side) {
+            if let Err(m) = headset.tick(inner, &*host, &current_source, &mut side) {
                 inner.notify(StreamState::Error, m);
                 lost_for_good = true;
                 break;
@@ -3893,9 +3900,9 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 if idle.as_ref().is_some_and(|i| i.suspended()) {
                     let _ = resync.tick(Instant::now(), lost, made);
                 } else if inner.take_resync_request() {
-                    resync_stream(&host, "asked for by hand");
+                    resync_stream(&*host, "asked for by hand");
                 } else if let Some(share) = resync.tick(Instant::now(), lost, made) {
-                    resync_stream(&host, &format!("the link is clean again after losing {share}% of the audio"));
+                    resync_stream(&*host, &format!("the link is clean again after losing {share}% of the audio"));
                 }
             }
         } else if headset.link_lost(inner) {
@@ -3931,7 +3938,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         let mut fresh_stack = false;
         let mut restart_why = match check {
             LinkCheck::Fine => continue,
-            LinkCheck::Reconnect if device_turned_off(inner, &host) => {
+            LinkCheck::Reconnect if device_turned_off(inner, &*host) => {
                 // As Windows and Android: the headphones went off, nothing
                 // to retry; when they are back on they connect to the PC
                 // and the stream resumes
@@ -4135,14 +4142,14 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             let t = Instant::now();
             let result = if fresh_stack {
                 match host.connect(req.device) {
-                    Ok(seps) => crate::a2dp_stack::configure_and_start(&host, seps, &config, &rebuild),
+                    Ok(seps) => crate::a2dp_stack::configure_and_start(&*host, seps, &config, &rebuild),
                     Err(f) => {
                         tracing::debug!("reconnect: connect on the new stack failed: {f:?}");
                         Err(ReconnectError::Failed)
                     }
                 }
             } else {
-                crate::a2dp_stack::reconnect(&host, &rebuild)
+                crate::a2dp_stack::reconnect(&*host, &rebuild)
             };
             tracing::debug!(
                 "reconnect: attempt {attempt} ({}) took {} ms: {:?}",
@@ -4210,7 +4217,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // settings (e.g. its SBC bitpool range) may have changed
         let new_config = EncoderConfig {
             mtu: r.mtu,
-            peer: peer_params(&host, &listed_now, kind, channels, &encoder_req),
+            peer: peer_params(&*host, &listed_now, kind, channels, &encoder_req),
             ..encoder_config
         };
         if r.mtu != encoder_config.mtu {
@@ -4281,7 +4288,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             set_queue_max_wait(host.stats(), kind, &encoder_config.peer);
             info.details =
                 Some(Box::new(codec_details(kind, &config, &listed_now, &*encoder, r.mtu, format.sample_rate)));
-            let (p, new_input) = start_pipeline(encoder, input_format, input_mask, channels, r.mtu, sink, &host);
+            let (p, new_input) = start_pipeline(encoder, input_format, input_mask, channels, r.mtu, sink, &*host);
             if let Ok(mut i) = input.0.lock() {
                 *i = new_input;
             }

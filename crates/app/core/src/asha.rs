@@ -16,8 +16,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Format, Running, Sink};
-use bt_api::AshaLink;
-use bt_host::{BtHost, HearingAidAdvert, LeAddr, LeDeviceId, LeLinkParams, LeScanResult, LinkStats};
+use bt_api::Host;
+use bt_api::{AshaLink, GattClient, HearingAidHost};
+use bt_host::{HearingAidAdvert, LeAddr, LeDeviceId, LeLinkParams, LeScanResult, LinkStats};
 use pipeline::CaptureInput;
 pub use pipeline::asha::MAX_DELAY_MS;
 use pipeline::asha::{ASHA_RATE, AshaChannel, AshaPipeline, AshaPipelineConfig};
@@ -281,7 +282,7 @@ fn is_resolvable_private(addr: LeAddr) -> bool {
 
 /// Finds and connects a hearing aid, secures the link (pairing when needed)
 /// and reads its ASHA service. Err: why, for the user.
-pub fn connect(host: &BtHost, address: [u8; 6]) -> Result<HearingAid, String> {
+pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid, String> {
     let seen = remembered(address);
     let mut advert = seen.map(|(_, a)| a);
     // A link that fails to be established (0x3E) is looked for again: a
@@ -413,7 +414,7 @@ impl AshaStream {
     /// `volume` (-128 muted to 0). `own_side`: a single hearing aid plays
     /// its side only. On an error the hearing aids stay connected.
     pub fn start(
-        host: &BtHost,
+        host: &dyn HearingAidHost,
         aids: Vec<HearingAid>,
         volume: i8,
         own_side: bool,
@@ -506,7 +507,7 @@ impl AshaStream {
     }
 
     /// Sets the volume of every hearing aid (-128 muted to 0)
-    pub fn set_volume(&self, host: &BtHost, volume: i8) {
+    pub fn set_volume(&self, host: &dyn GattClient, volume: i8) {
         for (aid, _) in &self.aids {
             if let Some(handle) = aid.volume
                 && let Err(status) = host.le_write_command(aid.device, handle, vec![volume as u8])
@@ -542,7 +543,7 @@ impl AshaStream {
 
     /// Tells the hearing aids to stop and closes their channels (they stay
     /// connected)
-    pub fn stop(self, host: &BtHost) {
+    pub fn stop(self, host: &dyn HearingAidHost) {
         for (aid, sink) in self.aids {
             if !sink.closed() {
                 let _ = host.le_write(aid.device, aid.control, vec![OP_STOP]);
@@ -731,7 +732,7 @@ impl Beside {
 
     /// `le_on`: the stack was started with hearing aids on; without it there
     /// is nothing to do but say so
-    pub fn start(host: Arc<BtHost>, aid: [u8; 6], delay_ms: u32, volume: i8, le_on: bool) -> Beside {
+    pub fn start(host: Arc<dyn Host>, aid: [u8; 6], delay_ms: u32, volume: i8, le_on: bool) -> Beside {
         set_beside_settings(volume, delay_ms);
         let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let state = Arc::new(std::sync::atomic::AtomicU8::new(if le_on { 0 } else { 3 }));
@@ -749,7 +750,7 @@ impl Beside {
         };
         let thread = std::thread::Builder::new()
             .name("asha-beside".into())
-            .spawn(move || Beside::run(&host, aid, &stopped, &set))
+            .spawn(move || Beside::run(&*host, aid, &stopped, &set))
             .map_err(|e| tracing::error!("ASHA: the hearing aid's thread did not start: {e}"))
             .ok();
         Beside { stop, state, thread }
@@ -760,7 +761,7 @@ impl Beside {
         BesideState::of(self.state.load(std::sync::atomic::Ordering::Acquire))
     }
 
-    fn run(host: &BtHost, aid: [u8; 6], stopped: &dyn Fn() -> bool, set: &dyn Fn(BesideState)) {
+    fn run(host: &dyn HearingAidHost, aid: [u8; 6], stopped: &dyn Fn() -> bool, set: &dyn Fn(BesideState)) {
         let pause = |d: Duration| {
             let until = Instant::now() + d;
             while Instant::now() < until && !stopped() {

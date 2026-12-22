@@ -32,8 +32,8 @@ use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_api::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
-use bt_host::{BtHost, HostConfig, TransportConfig};
+use bt_api::{Host, SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
+use bt_host::{HostConfig, TransportConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::messages::Msg;
@@ -576,7 +576,7 @@ pub fn run_child(args: &[String]) -> i32 {
     }
     let mut frames = Frames(io::stdout().lock());
     let host = match start_host(&opts) {
-        Ok(h) => Arc::new(h),
+        Ok(h) => h,
         Err(m) => {
             frames.ready(Some(&m));
             return 1;
@@ -680,7 +680,7 @@ pub fn run_child(args: &[String]) -> i32 {
 }
 
 /// The child's stack on the adapter named
-fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
+fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     let own = sink_dir(&opts.config);
     let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
     let mut settings = crate::settings::Settings::default();
@@ -706,7 +706,7 @@ fn start_host(opts: &ChildArgs) -> Result<BtHost, Msg> {
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &settings, &own);
     c.local_name = bt_host::local_name(&win_sys::computer::computer_name().unwrap_or_default());
-    match BtHost::start(c, Arc::new(bt_host::stats::LinkStats::default())) {
+    match crate::stack::start(c, Arc::new(bt_host::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("sink host: the stack did not start ({f:?})");

@@ -2601,24 +2601,27 @@ fn record_held(lines: &[String]) -> usize {
     held.len()
 }
 
-fn le_print_stats(host: &bt_host::BtHost) {
+fn le_print_stats(host: &dyn bt_api::LeUnicast) {
     outln!("{}", bluecaster_core::le_stats_line(&host.le_stream_stats()));
 }
 
-/// What the CLI needs of the LE core (v1 le_audio::Core): [`bt_host::BtHost`],
-/// or a fake in the tests
+/// What the CLI needs of the LE core (v1 le_audio::Core): the running
+/// stack, or a fake in the tests
 trait LeHost {
     fn le_find(&self, addr: [u8; 6], timeout: Duration) -> Option<bt_host::LeScanResult>;
     fn le_connect(&self, addr: bt_host::LeAddr, name: &str, timeout: Duration) -> Result<bt_host::LeDeviceId, String>;
 }
 
-impl LeHost for bt_host::BtHost {
+/// The running stack
+struct OnStack<'a>(&'a dyn bt_api::LeCentral);
+
+impl LeHost for OnStack<'_> {
     fn le_find(&self, addr: [u8; 6], timeout: Duration) -> Option<bt_host::LeScanResult> {
-        bt_host::BtHost::le_find(self, addr, timeout)
+        self.0.le_find(addr, timeout)
     }
 
     fn le_connect(&self, addr: bt_host::LeAddr, name: &str, timeout: Duration) -> Result<bt_host::LeDeviceId, String> {
-        bt_host::BtHost::le_connect(self, addr, name, timeout)
+        self.0.le_connect(addr, name, timeout)
     }
 }
 
@@ -2746,7 +2749,7 @@ fn run_script(service: &Service, file: &std::path::Path, allow_writes: bool, ada
 /// connected: its services and characteristics, the values of Device
 /// Information and BASS (Broadcast Receive State) read and shown. Nothing is
 /// written but what pairing stores.
-fn le_probe(host: &bt_host::BtHost, target: &str) -> i32 {
+fn le_probe(host: &dyn bt_api::Host, target: &str) -> i32 {
     use le_audio::ad::{char_name, describe_ad, service_name, uuid128_str};
     use le_audio::defs::{UUID_CHR_BROADCAST_RECEIVE_STATE, UUID_SERVICE_BASS};
 
@@ -2936,12 +2939,12 @@ fn le_scan_line(r: &bt_host::LeScanResult) -> String {
 /// Connects the group and starts the stream; Err: the error to print (empty
 /// when it was printed already)
 fn le_setup(
-    host: &bt_host::BtHost,
+    host: &dyn bt_api::Host,
     devices: &[String],
     request: &bt_host::LeStreamRequest,
 ) -> Result<bt_host::LeStreamStarted, String> {
     // (a failed connection printed why)
-    let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+    let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
     let r = host.le_start_stream(ids, request.clone(), &bluecaster_core::le_silence_set);
     // The Game context next to the microphone failed: the usual
     // configuration on a new link, as the app does
@@ -2951,7 +2954,7 @@ fn le_setup(
         tracing::warn!("LE Audio: {}", bluecaster_core::split_failed_line(e));
         host.le_stop_stream();
         host.le_disconnect_all();
-        let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+        let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
         let one = bt_host::LeStreamRequest { one_cis_per_device: true, ..request.clone() };
         let r = host.le_start_stream(ids, one.clone(), &bluecaster_core::le_silence_set);
         return match &r {
@@ -2968,7 +2971,7 @@ fn le_setup(
     tracing::warn!("LE Audio: {}", bluecaster_core::duplex_failed_line(e));
     host.le_stop_stream();
     host.le_disconnect_all();
-    let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+    let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
     let usual = bt_host::LeStreamRequest { duplex_refused: true, ..request.clone() };
     host.le_start_stream(ids, usual, &bluecaster_core::le_silence_set)
 }
@@ -2976,7 +2979,7 @@ fn le_setup(
 /// LC3 LL's 7.5 ms presets failed: `request` again with 10 ms frames
 /// first, on a new link, as the app does
 fn le_setup_ten_ms(
-    host: &bt_host::BtHost,
+    host: &dyn bt_api::Host,
     devices: &[String],
     request: &bt_host::LeStreamRequest,
     why: &str,
@@ -2984,7 +2987,7 @@ fn le_setup_ten_ms(
     tracing::warn!("LE Audio: {}", bluecaster_core::short_frames_failed_line(why));
     host.le_stop_stream();
     host.le_disconnect_all();
-    let ids = le_connect_group(host, devices, &mut std::io::stdout()).ok_or_else(String::new)?;
+    let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
     let ten = bt_host::LeStreamRequest { short_frames_refused: true, ..request.clone() };
     host.le_start_stream(ids, ten, &bluecaster_core::le_silence_set)
 }
@@ -3110,7 +3113,7 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
         service.sink_stop();
     }
     if let Some(host) = service.host() {
-        le_print_stats(&host);
+        le_print_stats(&*host);
     }
     code
 }
@@ -3172,7 +3175,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
         return 0;
     }
     if let Some(target) = &le.probe {
-        return le_probe(&host, target);
+        return le_probe(&*host, target);
     }
 
     let devices: Vec<String> = a.device.iter().chain(le.devices.iter()).cloned().collect();
@@ -3246,7 +3249,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     }
 
     outln!("\nConnecting {} LE Audio device(s)...", devices.len());
-    let started = match le_setup(&host, &devices, &request) {
+    let started = match le_setup(&*host, &devices, &request) {
         Ok(s) => s,
         Err(e) => {
             if !e.is_empty() {
@@ -3341,10 +3344,10 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
         }
         if last_print.elapsed() >= LE_STATS_EVERY {
             last_print = Instant::now();
-            le_print_stats(&host);
+            le_print_stats(&*host);
         }
         if let Some(v) = sim_volume.as_mut() {
-            v.tick(&bluecaster_core::volume_sync::LeHeadphones(&host));
+            v.tick(&bluecaster_core::volume_sync::LeHeadphones(&*host));
         }
         // A member left while the others play on: looked for, then the
         // stream is set up again with it
@@ -3392,7 +3395,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
             while again.is_none() && restarts < LE_RESTORE_ATTEMPTS && is_running() {
                 restarts += 1;
                 std::thread::sleep(Duration::from_secs(2));
-                match le_setup(&host, &devices, &request) {
+                match le_setup(&*host, &devices, &request) {
                     Ok(s) => again = Some(s),
                     Err(e) => {
                         if !e.is_empty() {
@@ -3423,7 +3426,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
         p.stop();
     }
     std::thread::sleep(Duration::from_millis(100));
-    le_print_stats(&host);
+    le_print_stats(&*host);
     host.le_stop_stream();
     // After the stream stopped (Disable ends the receiving): every SDU that
     // arrived is decoded

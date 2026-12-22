@@ -17,7 +17,7 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use bt_host::BtHost;
+use bt_api::{Adapter, Host};
 use le_audio::broadcast::{self, BroadcastConfig, BroadcastLayout};
 use serde::{Deserialize, Serialize};
 
@@ -274,7 +274,7 @@ pub(crate) struct RearRun {
 
 impl RearRun {
     /// Starts the rear on `host`, with the core's sound as `sound` says
-    pub(crate) fn start(host: &BtHost, rear: &WireRear, sound: Option<&WireSound>) -> Result<RearRun, String> {
+    pub(crate) fn start(host: &dyn Host, rear: &WireRear, sound: Option<&WireSound>) -> Result<RearRun, String> {
         let config = rear.config.config()?;
         if let Some(s) = sound {
             RearRun::hear(s);
@@ -290,7 +290,7 @@ impl RearRun {
         Ok(RearRun { audio, rear: rear.clone(), started, ended: false })
     }
 
-    fn capture(host: &BtHost, rear: &WireRear, started: &bt_host::LeStreamStarted) -> Result<LeAudioPath, String> {
+    fn capture(host: &dyn Adapter, rear: &WireRear, started: &bt_host::LeStreamStarted) -> Result<LeAudioPath, String> {
         LeAudioPath::start(
             &rear.source.request(),
             started,
@@ -306,7 +306,7 @@ impl RearRun {
     /// Another configuration asked for (quality, latency), as the core's
     /// own broadcast takes it: the BIG set up again, the capture started
     /// again. Err: the rear ended (why).
-    pub(crate) fn reconfigure(&mut self, host: &BtHost, wanted: &WireConfig) -> Result<(), String> {
+    pub(crate) fn reconfigure(&mut self, host: &dyn Host, wanted: &WireConfig) -> Result<(), String> {
         if *wanted == self.rear.config || self.ended {
             return Ok(());
         }
@@ -344,7 +344,7 @@ impl RearRun {
 
     /// The broadcast ended under it (the adapter ended it, or went away):
     /// Some(why) once
-    pub(crate) fn ended(&mut self, host: &BtHost) -> Option<String> {
+    pub(crate) fn ended(&mut self, host: &dyn Host) -> Option<String> {
         if self.ended {
             return None;
         }
@@ -359,7 +359,7 @@ impl RearRun {
         Some(why.into())
     }
 
-    pub(crate) fn stop(self, host: &BtHost) {
+    pub(crate) fn stop(self, host: &dyn Host) {
         self.audio.stop();
         if !host.stalled() {
             host.le_stop_broadcast();

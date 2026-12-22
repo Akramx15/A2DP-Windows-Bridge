@@ -24,7 +24,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeAddr, LeKeys};
+use bt_api::Host;
+use bt_host::{LeAddr, LeKeys};
 
 /// How long the device's adverts are looked for: the address it advertises
 /// with now (a private one, or its identity)
@@ -241,7 +242,7 @@ pub fn outcome_of(services: &[u16]) -> Outcome {
 /// advertise (a failed try). A link that goes down as it is set up is
 /// connected again ([`retryable`]), [`CONNECT_ATTEMPTS`] times at most
 /// within [`TOTAL`]: one try for the record however many.
-pub fn look(host: &BtHost, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
+pub fn look(host: &dyn Host, keys: &LeKeys, seen: Option<LeAddr>, stopped: &dyn Fn() -> bool) -> Outcome {
     let start = Instant::now();
     let at = match seen {
         Some(a) => a,

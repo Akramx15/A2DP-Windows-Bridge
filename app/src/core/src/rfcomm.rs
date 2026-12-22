@@ -139,7 +139,7 @@ impl Channels {
     }
 
     /// The stack, for a channel of this connection
-    fn host_for(&self, channel_id: u32) -> Result<Arc<bt_host::BtHost>, ErrorInfo> {
+    fn host_for(&self, channel_id: u32) -> Result<Arc<dyn bt_api::Host>, ErrorInfo> {
         if !self.lock().owned.contains(&channel_id) {
             return Err(no_channel());
         }

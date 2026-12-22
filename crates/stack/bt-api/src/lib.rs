@@ -80,7 +80,7 @@ pub use central::{
 pub use discovery::{DiscoveredDevice, Discovery, NearbyLe};
 pub use events::{Button, HostEvent, MediaKey};
 pub use hid::{Hid, HidEvent, Passkey};
-pub use host::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, VendorHost};
+pub use host::{GattClient, HearingAidHost, Host, HostInfo, L2cap, Rfcomm, Sdp, VendorHost};
 pub use l2cap::{L2capAccept, L2capCloseReason, L2capError, L2capEvent, L2capOpened, L2capReply, L2capSink};
 pub use le::{
     HearingAidAdvert, LE_NO_ANSWER, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeGattChar, LeGattService, LeKeys,

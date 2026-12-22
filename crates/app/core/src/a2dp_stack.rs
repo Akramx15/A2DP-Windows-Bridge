@@ -16,8 +16,9 @@
 use std::cell::RefCell;
 use std::sync::{Arc, Mutex};
 
+use bt_api::A2dpSource;
+use bt_host::ReconnectError;
 use bt_host::a2dp::{A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
-use bt_host::{BtHost, ReconnectError};
 use codec::CodecKind;
 use codec::caps::{
     AacCapabilities, CODEC_TYPE_AAC, CODEC_TYPE_SBC, Configuration, LocalEndpoint, RemoteCaps, SbcCapabilities,
@@ -115,7 +116,7 @@ impl<'a> Rebuild<'a> {
 
 /// [`BtHost::reconnect`] with the configuration built from [`RemoteCaps`]
 pub fn reconnect(
-    host: &BtHost,
+    host: &dyn A2dpSource,
     rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,
 ) -> Result<Reconnected, ReconnectError> {
     let r = Rebuild::new(rebuild);
@@ -126,7 +127,7 @@ pub fn reconnect(
 /// [`BtHost::configure_and_start`] with the configuration built from
 /// [`RemoteCaps`]
 pub fn configure_and_start(
-    host: &BtHost,
+    host: &dyn A2dpSource,
     remote: RemoteSeps,
     before: &Configuration,
     rebuild: &dyn Fn(&RemoteCaps) -> Option<Configuration>,

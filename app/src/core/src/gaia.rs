@@ -16,7 +16,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_host::{BtHost, LeDeviceId, RfcommEvent};
+use bt_api::Host;
+use bt_host::{LeDeviceId, RfcommEvent};
 use ipc::{ErrorInfo, Event, GaiaBand, GaiaPreset, GaiaState};
 
 use crate::state::{CoreState, bad_request, err};
@@ -326,7 +327,7 @@ trait Link: Send {
 
 struct RfcommLink {
     state: Arc<CoreState>,
-    host: Arc<BtHost>,
+    host: Arc<dyn Host>,
     id: u32,
     addr: [u8; 6],
     rx: Receiver<Option<Vec<u8>>>,
@@ -372,7 +373,7 @@ impl Link for RfcommLink {
 }
 
 struct GattLink {
-    host: Arc<BtHost>,
+    host: Arc<dyn Host>,
     device: LeDeviceId,
     command: u16,
     rx: Receiver<Vec<u8>>,
@@ -466,7 +467,7 @@ struct Session {
     claimed: Option<[u8; 6]>,
 }
 
-fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<BtHost>, t: &Target, claim: bool) -> Result<Session, &'static str> {
+fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target, claim: bool) -> Result<Session, &'static str> {
     if claim {
         state.service.external_channel(CLAIM, t.addr);
     }
@@ -516,7 +517,7 @@ fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<BtHost>, t: &Target, claim: bo
     Err(if taken { "taken" } else { "unsupported" })
 }
 
-fn open_gatt(state: &Arc<CoreState>, host: &Arc<BtHost>, t: &Target) -> Result<Session, &'static str> {
+fn open_gatt(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target) -> Result<Session, &'static str> {
     let service = bt_host::parse_uuid(GATT_SERVICE).ok_or("unsupported")?;
     let (command, response) = (bt_host::parse_uuid(GATT_COMMAND), bt_host::parse_uuid(GATT_RESPONSE));
     // Earbuds over LE Audio are two devices: the streamed address and the

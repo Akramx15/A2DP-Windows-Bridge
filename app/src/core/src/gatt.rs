@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use bt_host::{BtHost, LeDeviceId, LeGattChar, LeGattService};
+use bt_api::Host;
+use bt_host::{LeDeviceId, LeGattChar, LeGattService};
 use ipc::{
     ErrorInfo, Event, GattCharacteristic, GattClosed, GattDevice, GattNotification, GattOpened, GattServiceInfo,
     GattValue, Method, Msg, ServerMessage,
@@ -141,7 +142,7 @@ struct Inner {
 struct Session {
     id: u32,
     device: LeDeviceId,
-    host: Weak<BtHost>,
+    host: Weak<dyn Host>,
     /// The service's characteristics with their UUIDs as the client sees
     /// them
     chars: Vec<(String, LeGattChar)>,
@@ -270,7 +271,7 @@ impl Shared {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn host(&self) -> Result<Arc<BtHost>, ErrorInfo> {
+    fn host(&self) -> Result<Arc<dyn Host>, ErrorInfo> {
         self.state.service.host().ok_or_else(not_connected)
     }
 
@@ -364,7 +365,7 @@ impl Shared {
         &self,
         session_id: u32,
         characteristic: &str,
-    ) -> Result<(Arc<BtHost>, LeDeviceId, LeGattChar), ErrorInfo> {
+    ) -> Result<(Arc<dyn Host>, LeDeviceId, LeGattChar), ErrorInfo> {
         let g = self.lock();
         let s = g.sessions.get(&session_id).ok_or_else(no_session)?;
         let host = s.host.upgrade().ok_or_else(no_session)?;
@@ -454,7 +455,7 @@ impl Shared {
     fn watch_link(
         shared: &Arc<Shared>,
         session_id: u32,
-        host: Weak<BtHost>,
+        host: Weak<dyn Host>,
         device: LeDeviceId,
         alive: Arc<AtomicBool>,
     ) {

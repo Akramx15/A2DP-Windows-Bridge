@@ -36,8 +36,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Running, Source};
+use bt_api::Host;
 use bt_api::{HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};
-use bt_host::{BtHost, LinkStats};
+use bt_host::LinkStats;
 use voice_link::{
     MicDsp, MicTap, PcmConsumer, PcmProducer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
     VoiceEncoder,
@@ -1189,7 +1190,7 @@ impl HeadsetMode {
     pub fn tick(
         &mut self,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1215,7 +1216,7 @@ impl HeadsetMode {
     fn tick_link(
         &mut self,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1273,7 +1274,7 @@ impl HeadsetMode {
         }
     }
 
-    fn change(&mut self, c: VoiceChange, inner: &Inner, host: &BtHost, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
+    fn change(&mut self, c: VoiceChange, inner: &Inner, host: &dyn Host, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
         tracing::info!(
             "voice: headset mode {} (microphone output {:?})",
             c.mode.as_str(),
@@ -1343,7 +1344,7 @@ impl HeadsetMode {
         &mut self,
         event: VoiceEvent,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1419,7 +1420,7 @@ impl HeadsetMode {
         &mut self,
         codec: VoiceCodec,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Host,
         source: &SourceRequest,
         a2dp: &mut dyn A2dp,
     ) -> Result<(), Msg> {
@@ -1474,7 +1475,13 @@ impl HeadsetMode {
     /// audio connection asked for, once the service level connection is up.
     /// The output is resolved (a device enumeration) and checked against
     /// the capture only then, not on every tick of the wait.
-    fn enter(&mut self, inner: &Inner, host: &BtHost, source: &SourceRequest, a2dp: &mut dyn A2dp) -> Result<(), Msg> {
+    fn enter(
+        &mut self,
+        inner: &Inner,
+        host: &dyn Host,
+        source: &SourceRequest,
+        a2dp: &mut dyn A2dp,
+    ) -> Result<(), Msg> {
         match host.voice_check() {
             Ok(()) => {}
             Err(HostError::NotConnected) => {

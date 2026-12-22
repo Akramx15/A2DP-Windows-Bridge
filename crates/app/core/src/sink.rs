@@ -29,8 +29,8 @@ use std::time::{Duration, Instant};
 
 use a2dp_sink::{Decoder, StreamFormat};
 use audio_capture::{Format, SampleFormat};
+use bt_api::Host;
 use bt_api::{SinkPacket, SinkSetup, SinkShared};
-use bt_host::BtHost;
 use codec::CodecKind;
 use session_host::host::render::{RenderChannel, RenderTarget};
 
@@ -53,7 +53,7 @@ const REOPEN_EVERY: Duration = Duration::from_secs(1);
 /// Where the tool receives: on the core's stack, or on an adapter of its own
 /// in a process of its own ([`crate::sink_child`])
 enum Origin {
-    Stack(Arc<BtHost>),
+    Stack(Arc<dyn Host>),
     Child {
         child: Arc<SinkChild>,
         /// The adapter's instance ID (a virtual controller's address with
@@ -174,7 +174,7 @@ impl SinkTool {
     /// again). Err: the stack did not answer.
     pub fn start(
         &self,
-        host: Arc<BtHost>,
+        host: Arc<dyn Host>,
         output: SinkOutput,
         codecs: Vec<CodecKind>,
         events: Sender<ServiceEvent>,
@@ -305,7 +305,7 @@ impl SinkTool {
     }
 
     /// The tool runs on `host`
-    pub fn runs_on(&self, host: &Arc<BtHost>) -> bool {
+    pub fn runs_on(&self, host: &Arc<dyn Host>) -> bool {
         let slot = self.run.lock().unwrap_or_else(|e| e.into_inner());
         slot.as_ref().is_some_and(|r| !r.ended() && matches!(&r.origin, Origin::Stack(h) if Arc::ptr_eq(h, host)))
     }
@@ -416,7 +416,7 @@ struct Stream {
 
 struct Decode {
     /// The core's stack, when the tool runs on it
-    host: Option<Arc<BtHost>>,
+    host: Option<Arc<dyn Host>>,
     names: Names,
     /// SinkState::adapter
     adapter: String,
