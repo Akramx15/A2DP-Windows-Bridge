@@ -1,9 +1,12 @@
 //! LDAC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, Quality, RemoteCaps};
+use codec_api::{Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, Quality, RateSteps, RemoteCaps};
 
 use crate::LdacEncoder;
+
+/// LDAC's quality modes, as a bit rate test steps them (kbps)
+const RATE_STEPS: [(u32, Quality); 3] = [(330, Quality::Mobile), (660, Quality::Standard), (990, Quality::High)];
 
 #[derive(Debug)]
 pub struct LdacCodec;
@@ -34,5 +37,9 @@ impl Negotiate for LdacCodec {
 impl Codec for LdacCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(LdacEncoder::new(config)?))
+    }
+
+    fn rate_steps(&self, _config: &EncoderConfig) -> Option<RateSteps> {
+        Some(RateSteps::Qualities(&RATE_STEPS))
     }
 }

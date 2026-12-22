@@ -49,8 +49,9 @@ pub use codec_ssc as ssc;
 
 pub use a2dp_caps::{AutoOrder, CodecKind, Quality, caps, dev};
 pub use codec_api::{
-    Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate, PacketLayout, PacketRules,
-    PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, abr, packet,
+    BudgetLevel, Codec, Encoded, Encoder, EncoderConfig, EncoderDetails, EncoderError, Listed, Negotiate, PacketLayout,
+    PacketRules, PacketState, PayloadLimits, Pcm, PcmFormat, PeerParams, RateSteps, Refusal, Retry, StreamAsk, abr,
+    packet,
 };
 
 /// The descriptor of `kind`: how it negotiates and builds its encoder. None

@@ -23,6 +23,51 @@ pub struct Listed {
     pub max_bitrate: u32,
 }
 
+/// What a profile asks of a stream, as each codec's own policy reads it
+/// ([`Negotiate::asks`], the encoder's ABR and inputs). Flat for now, with
+/// the fields of the codecs that have a setting of their own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamAsk {
+    /// The profile names this codec (not Auto, not a fallback)
+    pub named: bool,
+    /// The profile's adaptive bit rate switch
+    pub abr: bool,
+    /// The optional features its codec cards ask for, before any codec or
+    /// sink has a say: `vbr` is the ABR switch (AAC's variable bit rate),
+    /// the others are the cards' settings
+    pub wanted: Asks,
+    /// SBC, SBC XQ: the frame setup the profile asks for this codec
+    pub sbc: SbcParams,
+    /// SBC, SBC XQ: the bitpool the profile asks for each (0 = by quality)
+    pub sbc_bitpool: u8,
+    pub sbcxq_bitpool: u8,
+}
+
+/// How the device refused a SET_CONFIGURATION
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// BTstack or the device refused it
+    Refused,
+    /// No answer in time, or cancelled
+    NoAnswer,
+}
+
+/// What a refused SET_CONFIGURATION is worth trying next
+/// ([`Negotiate::on_refusal`]). The refusal ends BTstack's A2DP setup of
+/// the connection: either retry connects again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// Nothing: the stream fails
+    No,
+    /// Another codec with the same rates, channels and bits (SBC XQ, a
+    /// dual-channel SBC: plain SBC), when the codec was Auto's or codec
+    /// fallback is on
+    FallBackTo(CodecKind),
+    /// The same configuration on a new connection; `what` was refused
+    /// (English, for the log)
+    SameAgain { what: &'static str },
+}
+
 /// How one codec negotiates a stream with a sink
 pub trait Negotiate: Sync {
     fn kind(&self) -> CodecKind;
@@ -55,6 +100,19 @@ pub trait Negotiate: Sync {
     /// The encoder has an adaptive bit rate that follows the send queue
     fn abr_capable(&self) -> bool {
         false
+    }
+
+    /// What the profile asks of the configuration of this codec's stream:
+    /// the optional features of [`Asks`] it has, each where it applies
+    /// (none by default)
+    fn asks(&self, _ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+        Asks::default()
+    }
+
+    /// What to try after the device refused this codec's
+    /// SET_CONFIGURATION, which asked for `asks`
+    fn on_refusal(&self, _refusal: Refusal, _asks: Asks) -> Retry {
+        Retry::No
     }
 
     /// What `remote` lists for the codec

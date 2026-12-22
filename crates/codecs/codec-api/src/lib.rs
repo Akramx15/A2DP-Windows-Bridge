@@ -24,9 +24,10 @@
 pub mod abr;
 pub mod packet;
 
+pub use a2dp_caps::caps::Asks;
 pub use a2dp_caps::caps::RemoteCaps;
 use a2dp_caps::sbc;
-pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality};
+pub use a2dp_caps::{CodecKind, Listed, Negotiate, Quality, Refusal, Retry, StreamAsk};
 pub use packet::{PacketLayout, PacketRules, PacketState, PayloadLimits};
 
 /// Sample format an encoder takes (interleaved)
@@ -250,11 +251,87 @@ pub trait Encoder: Send {
     }
 }
 
-/// A codec's descriptor: how it negotiates ([`Negotiate`]) and builds its
-/// encoder. One static per codec in its family's crate; crate codec's
-/// registry hands it out by kind. Called when a stream is set up, never per
-/// packet.
+/// How tight a further headphone's share of the radio is (more
+/// headphones): each codec takes its own bit rate for it
+/// ([`Codec::apply_budget`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetLevel {
+    Modest,
+    /// After sustained drops
+    Low,
+}
+
+/// What a bit rate test can step for a stream ([`Codec::rate_steps`])
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RateSteps {
+    /// A set bit rate in kbps within `range` (codec::dev's rate of the
+    /// codec); `marks` are the rates a plan offers besides the packet-size
+    /// boundaries
+    Kbps { range: std::ops::RangeInclusive<u32>, marks: &'static [u32] },
+    /// The codec's fixed quality modes: (kbps, quality), lowest first
+    Qualities(&'static [(u32, Quality)]),
+    /// The bitpool within the range (the packet-size boundaries come from
+    /// the packetizer)
+    Bitpool(std::ops::RangeInclusive<u8>),
+}
+
+/// A codec's descriptor: how it negotiates ([`Negotiate`]), sets up and
+/// builds its encoder. One static per codec in its family's crate; crate
+/// codec's registry hands it out by kind. Called when a stream is set up,
+/// never per packet.
 pub trait Codec: Negotiate {
     /// The encoder for a stream set up as `config`
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError>;
+
+    /// Fills the codec's own fields of `peer` (the others are set) from
+    /// `remote`, for a stream of `channels` input channels configured with
+    /// `asks`, as the SET_CONFIGURATION took them. Returns notes on a
+    /// setting the sink does not list (English, for the log).
+    fn peer(
+        &self,
+        _remote: &RemoteCaps,
+        _ask: &StreamAsk,
+        _channels: u32,
+        _asks: Asks,
+        _peer: &mut PeerParams,
+    ) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// The stream's adaptive bit rate, by the profile (`ask`) and the
+    /// configuration's `asks`: by default the profile's switch where the
+    /// encoder has one ([`Negotiate::abr_capable`])
+    fn stream_abr(&self, ask: &StreamAsk, _asks: Asks) -> bool {
+        ask.abr && self.abr_capable()
+    }
+
+    /// `peer` has a largest bit rate (or bitpool) the sink lists, which
+    /// developer mode may ignore
+    fn sink_max_listed(&self, _peer: &PeerParams) -> bool {
+        false
+    }
+
+    /// The bit rate of a further headphone's stream within `level`
+    /// (more headphones): nothing by default
+    fn apply_budget(&self, _level: BudgetLevel, _config: &mut EncoderConfig) {}
+
+    /// What the encoder's low latency mode is called when it runs in one
+    /// that wants packets to wait less in the send queue (English, for the
+    /// log); None when it does not
+    fn low_latency(&self, _peer: &PeerParams) -> Option<&'static str> {
+        None
+    }
+
+    /// What a bit rate test can step for a stream set up as `config`; None
+    /// when nothing
+    fn rate_steps(&self, _config: &EncoderConfig) -> Option<RateSteps> {
+        None
+    }
+
+    /// Codec frames in one packet at a set bit rate of `kbps`, when that
+    /// varies with the rate and the encoder's details do not say it (LHDC
+    /// V5's frames vary in length)
+    fn frames_per_packet_at(&self, _config: &EncoderConfig, _kbps: u32) -> Option<u32> {
+        None
+    }
 }

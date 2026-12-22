@@ -1,7 +1,9 @@
 //! SSC's descriptor: its negotiation and its encoder, for crate codec's
 //! registry
 
-use codec_api::{Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, Quality, RemoteCaps};
+use codec_api::{
+    Asks, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, RemoteCaps, StreamAsk,
+};
 
 use crate::SscEncoder;
 
@@ -34,5 +36,18 @@ impl Negotiate for SscCodec {
 impl Codec for SscCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(SscEncoder::new(config)?))
+    }
+
+    /// The unlimited-bit-rate flag, as the configuration has it
+    fn peer(
+        &self,
+        remote: &RemoteCaps,
+        _ask: &StreamAsk,
+        _channels: u32,
+        _asks: Asks,
+        peer: &mut PeerParams,
+    ) -> Vec<String> {
+        peer.ssc_unlimited = remote.ssc_unlimited();
+        Vec::new()
     }
 }

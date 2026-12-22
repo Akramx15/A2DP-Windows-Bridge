@@ -1,7 +1,10 @@
 //! aptX Adaptive's descriptor: its negotiation and its encoder, for crate
 //! codec's registry
 
-use codec_api::{Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, Quality, RemoteCaps};
+use codec_api::{
+    Asks, BudgetLevel, Codec, CodecKind, Encoder, EncoderConfig, EncoderError, Negotiate, PeerParams, Quality, Refusal,
+    RemoteCaps, Retry, StreamAsk,
+};
 
 use crate::AptxAdaptiveEncoder;
 
@@ -29,10 +32,47 @@ impl Negotiate for AptxAdaptiveCodec {
     fn abr_capable(&self) -> bool {
         true
     }
+
+    /// Source-timed, the card's setting (the Bose QC Ultra, Sennheiser's
+    /// MOMENTUM True Wireless 5); everyone's since issue #671
+    fn asks(&self, ask: &StreamAsk, _remote: &RemoteCaps) -> Asks {
+        Asks { aptxad_source_timed: ask.wanted.aptxad_source_timed, ..Asks::default() }
+    }
+
+    /// Source-timed and refused: the Bose QC Ultra refuses it now and then
+    /// (AVDTP error 0x81) and takes the same configuration on the next
+    /// connection
+    fn on_refusal(&self, refusal: Refusal, asks: Asks) -> Retry {
+        if refusal == Refusal::Refused && asks.aptxad_source_timed {
+            Retry::SameAgain { what: "the source-timed configuration" }
+        } else {
+            Retry::No
+        }
+    }
 }
 
 impl Codec for AptxAdaptiveCodec {
     fn create(&self, config: &EncoderConfig) -> Result<Box<dyn Encoder>, EncoderError> {
         Ok(Box::new(AptxAdaptiveEncoder::new(config)?))
+    }
+
+    /// R2 or R1, and source-timed as the SET_CONFIGURATION asked for it
+    /// (the link clock reading is the stream's)
+    fn peer(
+        &self,
+        remote: &RemoteCaps,
+        _ask: &StreamAsk,
+        _channels: u32,
+        asks: Asks,
+        peer: &mut PeerParams,
+    ) -> Vec<String> {
+        peer.aptxad_source_timed = asks.aptxad_source_timed;
+        peer.aptxad_r2 = remote.aptxad_r2();
+        Vec::new()
+    }
+
+    /// Starts at its middle level and steps down from there under ABR
+    fn apply_budget(&self, _level: BudgetLevel, config: &mut EncoderConfig) {
+        config.quality = Quality::Standard;
     }
 }

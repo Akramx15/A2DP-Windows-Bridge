@@ -102,19 +102,11 @@ impl Budget {
         }
     }
 
-    /// AAC's bit rate at most (bps)
-    pub(crate) fn aac_bitrate(self) -> u32 {
+    /// The level each codec takes its bit rate by ([`codec::Codec::apply_budget`])
+    pub(crate) fn level(self) -> codec::BudgetLevel {
         match self {
-            Budget::Modest => 192_000,
-            Budget::Low => 128_000,
-        }
-    }
-
-    /// SBC's bitpool (joint stereo; the sink's range still applies)
-    pub(crate) fn sbc_bitpool(self) -> u8 {
-        match self {
-            Budget::Modest => 35,
-            Budget::Low => 29,
+            Budget::Modest => codec::BudgetLevel::Modest,
+            Budget::Low => codec::BudgetLevel::Low,
         }
     }
 }
@@ -825,7 +817,7 @@ fn play(
     }
     let abr = encoder.abr_active() || encoder.queue_guard_active();
     // Stale audio dropped from its queue as from the stream's
-    crate::stream::set_queue_max_wait(&out.stats, &enc.peer);
+    crate::stream::set_queue_max_wait(&out.stats, kind, &enc.peer);
     let rate = enc.sample_rate;
     let channels = enc.channels;
     let picked = PickHandle::default();
