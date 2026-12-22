@@ -49,7 +49,8 @@ pub mod sink;
 pub mod sink_child;
 pub mod stream;
 pub mod surround_rear;
-pub mod vendor;
+/// The headphone makers' own control protocols, a crate of their own
+pub use vendor_control as vendor;
 mod voice;
 
 pub use hid::{HidCounts, HidDevice};

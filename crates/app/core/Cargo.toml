@@ -50,6 +50,8 @@ if-addrs = "0.15"
 sha2 = "0.10"
 # pc_link.rs: the PC audio link's sender and receiver
 lan-audio.workspace = true
+# vendor (re-exported): the headphone makers' own control protocols
+vendor-control.workspace = true
 # pc_link_keys.rs: the keys' plain text wiped after use
 zeroize = "1"
 

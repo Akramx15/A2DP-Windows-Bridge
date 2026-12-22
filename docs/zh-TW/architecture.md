@@ -165,6 +165,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將單聲道 PCM 播放到所選的輸出裝置（WASAPI）、將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器 |
 | `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
 | `crates/profiles` | `hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows |
+| `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
 | `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、連結金鑰、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、HCI 擷取（`.pklg`）、LE Audio（`le/`） |
 | `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑 |
@@ -175,7 +176,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/platform` | `ipc` | 核心與視窗共用的通訊協定型別（serde；TypeScript 型別以 `ts-rs` 產生）與管道的訊框處理 |
 | `crates/platform` | `session-host` | 透過單一介面 `SessionHost` 執行與工作階段綁定的工作（裝置清單、擷取、播放），可在核心的處理程序內執行，或透過具名管道在工作階段代理程式（`--session-agent`）中執行 |
 | `crates/platform` | `extern-version` | 建置時檢查 `extern/` 中的每個程式庫是否位於 `extern/versions.txt` 列出的提交 |
-| `crates/app` | `bluecaster-core`（目錄 `core`） | 狀態機、重新連線、睡眠 / 恢復、設定檔、設定與 v1 移轉、音量同步、輸出靜音、更新檢查、Realtek 韌體下載、接收器測試用戶端、統計資料、廠商協定（`vendor/`） |
+| `crates/app` | `bluecaster-core`（目錄 `core`） | 狀態機、重新連線、睡眠 / 恢復、設定檔、設定與 v1 移轉、音量同步、輸出靜音、更新檢查、Realtek 韌體下載、接收器測試用戶端、統計資料 |
 | `crates/app` | `ui-model` | 不含視窗本身的視窗邏輯：視窗所見的核心狀態、翻譯、格式化與各畫面的規則；全部都能以一般的 `cargo test` 測試 |
 | `crates/app` | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄 |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 經 BlueCaster 修改的第三方 crate，用來取代其 crates.io 版本 |

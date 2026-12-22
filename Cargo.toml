@@ -34,6 +34,7 @@ members = [
     "crates/profiles/input-helper",
     "crates/audio/pcm-link",
     "crates/profiles/lan-audio",
+    "crates/profiles/vendor-control",
     "crates/processing/speaker-layout",
     "crates/platform/session-host",
     "app/src/core",
@@ -80,6 +81,7 @@ win-sys = { path = "crates/platform/win-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
 audio-capture = { path = "crates/audio/audio-capture" }
 ipc = { path = "crates/platform/ipc" }
+vendor-control = { path = "crates/profiles/vendor-control" }
 le-audio = { path = "crates/profiles/le-audio" }
 lc3-sys = { path = "crates/codecs/lc3-sys" }
 sbc-voice-sys = { path = "crates/codecs/sbc-voice-sys" }

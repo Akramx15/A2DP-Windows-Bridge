@@ -2902,9 +2902,15 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // Without keys only their adverts: game mode stays on when they show
         // LE Audio, which then lists them as any LE Audio device (a failed
         // try all the same; keys from a later pairing start anew)
-        let looked = vendor::vivo::look_for_le_audio(&host, req.device, keys.as_ref(), &stopped);
-        // Earbuds that did not answer: a failed try
-        let outcome = looked.and_then(|l| l.checked).unwrap_or(Outcome::Failed);
+        let checked = std::cell::Cell::new(None);
+        let services = |keys: &bt_host::LeKeys, at| {
+            let outcome = crate::le_gatt_check::look(&host, keys, at, &stopped);
+            checked.set(Some(outcome));
+            outcome == Outcome::LeAudio
+        };
+        let looked = vendor::vivo::look_for_le_audio(&host, req.device, keys.as_ref(), &services);
+        // Earbuds that did not answer, or were not seen over LE: a failed try
+        let outcome = checked.get().unwrap_or(Outcome::Failed);
         le_gatt_checked(inner, &addr, &req.device_name, bond, outcome);
         if let Some(looked) = looked {
             // Game mode set back off on the new connection, when the earbuds
