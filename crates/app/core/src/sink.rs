@@ -29,8 +29,7 @@ use std::time::{Duration, Instant};
 
 use a2dp_sink::{Decoder, StreamFormat};
 use audio_capture::{Format, SampleFormat};
-use bt_api::Host;
-use bt_api::{SinkPacket, SinkSetup, SinkShared};
+use bt_api::{Host, SinkPacket, SinkSetup, SinkShared};
 use codec::CodecKind;
 use session_host::host::render::{RenderChannel, RenderTarget};
 

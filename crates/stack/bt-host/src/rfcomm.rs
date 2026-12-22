@@ -13,21 +13,17 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, Stack};
+
+pub use bt_api::rfcomm::{MAX_SEND_BYTES, OPEN_DEADLINE, is_voice_service};
 
 use crate::events::{addr_str, event_type, le16, u8_at};
 
 /// Channels open or opening at a time (all clients together)
 const MAX_CHANNELS: usize = 8;
-/// Bytes a channel queues for sending before a send is refused; also the
-/// largest single send
-pub const MAX_SEND_BYTES: usize = 64 * 1024;
-/// An open is answered within this time from its request, also while it
-/// waits behind other opens
-pub const OPEN_DEADLINE: Duration = Duration::from_secs(20);
 /// The deadline of the first open to end
 pub(crate) const TIMER_RFCOMM: u32 = 6;
 
@@ -414,47 +410,6 @@ impl Channel {
         }
         if !self.queue.is_empty() {
             self.can_send_asked = stack.rfcomm_request_can_send_now(self.cid) == ERROR_CODE_SUCCESS;
-        }
-    }
-}
-
-/// Headset (0x1108), Headset AG (0x1112), Hands-Free (0x111E) and
-/// Hands-Free AG (0x111F): the services of BlueCaster's own headset
-/// microphone link
-const VOICE_SERVICES: [u16; 4] = [0x1108, 0x1112, 0x111E, 0x111F];
-
-/// The UUID is one of the headset / hands-free services on the Bluetooth
-/// base UUID, which BlueCaster's headset microphone uses itself
-pub fn is_voice_service(uuid: &[u8; 16]) -> bool {
-    const BASE_TAIL: [u8; 12] = [0, 0, 0x10, 0, 0x80, 0, 0, 0x80, 0x5F, 0x9B, 0x34, 0xFB];
-    uuid[..2] == [0, 0] && uuid[4..] == BASE_TAIL && VOICE_SERVICES.contains(&u16::from_be_bytes([uuid[2], uuid[3]]))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn voice_services() {
-        let voice = |s: &str| is_voice_service(&parse_uuid(s).unwrap());
-        for s in ["1108", "1112", "111E", "111f", "0x111E", "0000111F"] {
-            assert!(voice(s), "{s}");
-        }
-        assert!(voice("0000111e-0000-1000-8000-00805f9b34fb"));
-        assert!(voice("{00001108-0000-1000-8000-00805F9B34FB}"));
-        assert!(voice("0000111200001000800000805F9B34FB"));
-        // Other services, and the same short value on another base
-        for s in [
-            "1101",
-            "110B",
-            "111D",
-            "1120",
-            "0001111E",
-            "0000111E-0000-1000-8000-00805F9B34FC",
-            "0000111E-d102-11e1-9b23-00025b00a5a5",
-            "0000079a-d102-11e1-9b23-00025b00a5a5",
-        ] {
-            assert!(!voice(s), "{s}");
         }
     }
 }

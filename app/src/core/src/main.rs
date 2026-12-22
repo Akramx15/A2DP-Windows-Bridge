@@ -125,8 +125,8 @@ fn main() {
     // read after Windows started takes a while; the kept list of the
     // store's USB INFs shortens it while the store is unchanged)
     if !cli_mode {
-        bt_host::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
-        bt_host::driver_package::start_reading();
+        bt_chips::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
+        bt_chips::driver_package::start_reading();
     }
     let code = if cli_mode {
         cli::run(&args)
@@ -283,7 +283,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
     let log: Vec<_> = lines.iter().map(logging::entry).collect();
     // The driver packages: a read that has not finished in a few seconds
     // (the first after Windows started) leaves them out
-    let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(5));
+    let packages = bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(5));
     // One block per adapter: its driver facts, state and firmware, with
     // what the adapter list and the environment read of it
     let adapters: Vec<String> = bluecaster_core::adapter::adapters(false, state.service.settings().adapter_filter_on())
@@ -319,7 +319,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
         source: core_source(i.source.as_ref()),
         details: i.details.clone().map(|d| Box::new(core_codec_details(*d))),
     });
-    let firmware = bt_host::loaded_firmware().summary();
+    let firmware = bt_chips::driver_files::loaded_firmware().summary();
     // LE Audio (experimental) of the running stack: stream, ISO counters,
     // devices with their TMAP / GMAP roles
     let le_audio = state.service.host().filter(|_| state.service.le_audio_active()).map(|h| {

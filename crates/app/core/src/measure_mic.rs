@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use bt_host::HeadsetMic;
+use bt_api::HeadsetMic;
 use serde::{Deserialize, Serialize};
 
 use crate::profiles::{self, Profile};

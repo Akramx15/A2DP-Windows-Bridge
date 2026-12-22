@@ -4,7 +4,7 @@
 //! The stream's session runs as before. While it streams, each further
 //! headphone the user added ([`MultiOut::add`]) gets a thread of its own
 //! here: it connects the headphone beside the stream
-//! ([`bt_host::BtHost::output_connect`]), lets it negotiate its own codec
+//! ([`bt_api::Outputs::output_connect`]), lets it negotiate its own codec
 //! ([`crate::stream::extra_codec`]: Auto from what it lists), and runs an
 //! encode thread ([`Pipeline`]) with its own send queue, ABR and stale-audio
 //! drops. All of them are fed from the stream's capture ([`tap_audio`]),
@@ -54,16 +54,16 @@ use std::time::{Duration, Instant};
 
 use audio_capture::{Format, SampleFormat};
 use bt_api::Host;
-use bt_host::stats::LinkStats;
 use codec::CodecKind;
 use codec::caps::RemoteCaps;
+use media_queue::stats::LinkStats;
 use pipeline::channels::{Pick, PickHandle};
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 use crate::stream::StreamRequest;
 
 /// Further headphones beside the stream's at most
-pub const MAX_OUTPUTS: usize = bt_host::outputs::MAX_OUTPUTS;
+pub const MAX_OUTPUTS: usize = bt_api::outputs::MAX_OUTPUTS;
 /// The developer offset of a headphone: -500 to 500 ms
 pub const MAX_OFFSET_MS: i32 = 500;
 /// The pause before a headphone that went away is looked for again
@@ -738,7 +738,7 @@ fn follow_volumes(
     a: &Attached,
     slot: usize,
     status: &Mutex<OutputStatus>,
-    link: &bt_host::outputs::OutputLink,
+    link: &bt_api::outputs::OutputLink,
     seen: &mut Seen,
 ) {
     let added = link.volume.filter(|_| link.avrcp);
@@ -779,7 +779,7 @@ enum End {
 /// its codec is to change (another one chosen, or Auto stepping down)
 fn play(
     a: &Attached,
-    out: bt_host::outputs::OutputStream,
+    out: bt_api::outputs::OutputStream,
     status: &Mutex<OutputStatus>,
     offset: &Arc<AtomicI32>,
     stop: &AtomicBool,

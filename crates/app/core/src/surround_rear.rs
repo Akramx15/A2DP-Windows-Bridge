@@ -267,7 +267,7 @@ impl WireSound {
 pub(crate) struct RearRun {
     audio: LeAudioPath,
     rear: WireRear,
-    started: bt_host::LeStreamStarted,
+    started: bt_api::LeStreamStarted,
     /// The end was told
     ended: bool,
 }
@@ -290,7 +290,7 @@ impl RearRun {
         Ok(RearRun { audio, rear: rear.clone(), started, ended: false })
     }
 
-    fn capture(host: &dyn Adapter, rear: &WireRear, started: &bt_host::LeStreamStarted) -> Result<LeAudioPath, String> {
+    fn capture(host: &dyn Adapter, rear: &WireRear, started: &bt_api::LeStreamStarted) -> Result<LeAudioPath, String> {
         LeAudioPath::start(
             &rear.source.request(),
             started,
@@ -316,10 +316,10 @@ impl RearRun {
         self.audio.stop_now();
         match host.le_reconfigure_broadcast(config, &le_silence_set) {
             Ok(s) => self.started = s,
-            Err(bt_host::LeReconfigureError::Refused(e)) => {
+            Err(bt_api::LeReconfigureError::Refused(e)) => {
                 tracing::warn!("Auracast: the rear keeps its configuration: {e}");
             }
-            Err(bt_host::LeReconfigureError::Failed(e)) => {
+            Err(bt_api::LeReconfigureError::Failed(e)) => {
                 self.ended = true;
                 return Err(e);
             }
@@ -374,9 +374,9 @@ mod tests {
 
     #[test]
     fn the_rear_crosses_the_pipe_whole() {
-        let le = bt_host::LeRequest {
+        let le = crate::le_request::LeRequest {
             preset: Some("32_2_2".into()),
-            broadcast: Some(bt_host::LeBroadcast {
+            broadcast: Some(crate::le_request::LeBroadcast {
                 name: "Room".into(),
                 layout: BroadcastLayout::Single(SingleMode::SurroundPair),
                 latency: broadcast::BroadcastLatency::Low,
@@ -394,8 +394,8 @@ mod tests {
 
     #[test]
     fn the_core_waits_for_the_rear_and_sends_the_front() {
-        let le = bt_host::LeRequest {
-            broadcast: Some(bt_host::LeBroadcast {
+        let le = crate::le_request::LeRequest {
+            broadcast: Some(crate::le_request::LeBroadcast {
                 name: "Room".into(),
                 layout: BroadcastLayout::Single(SingleMode::SurroundPair),
                 ..Default::default()

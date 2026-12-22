@@ -422,7 +422,7 @@ fn drop_forgotten(dir: &Path, settings: &mut Settings) {
         }
         if !p.le_audio {
             codecs.remove(&key);
-            if let Some(addr) = bt_host::parse_addr(&p.device_address) {
+            if let Some(addr) = bt_api::parse_addr(&p.device_address) {
                 bt_host::link_keys::forget(&paths::link_keys_file(dir), &addr);
             }
         }

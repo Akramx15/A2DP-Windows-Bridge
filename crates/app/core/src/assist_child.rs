@@ -224,11 +224,11 @@ fn broadcast_of(host: Option<&dyn Host>) -> WireBroadcast {
     let Some(h) = host else { return WireBroadcast::default() };
     WireBroadcast {
         groups: h.le_broadcast_groups().iter().map(WireGroup::new).collect(),
-        public: h.local_address().and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6]),
-        set_up_ms_ago: bt_host::big_disturbed_ago().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+        public: h.local_address().and_then(|a| bt_api::parse_addr(&a)).unwrap_or([0; 6]),
+        set_up_ms_ago: bt_api::on_air::big_disturbed_ago().map(|d| d.as_millis().min(u64::MAX as u128) as u64),
         sound: None,
         rear_config: None,
-        silenced: Some(bt_host::silenced_receivers()),
+        silenced: Some(bt_api::on_air::silenced_receivers()),
         sync_volume: crate::auracast_assist::sync_master_volume(),
     }
 }
@@ -634,7 +634,7 @@ fn run_core_side(
 /// the core's player, unless that receiver may not control it
 fn player_command(host: Option<&dyn Host>, from: [u8; 6], op: u8) {
     let name = le_audio::mcp_model::opcode_name(op);
-    if bt_host::receiver_silenced(&from) {
+    if bt_api::on_air::receiver_silenced(&from) {
         tracing::info!(
             "Auracast assistant: {name} from a receiver on the second adapter ignored (not let to control the player)"
         );
@@ -811,7 +811,7 @@ pub fn run_child(args: &[String]) -> i32 {
     // has only a simulated one)
     {
         let core = core.clone();
-        bt_host::set_player_forward(Some(Arc::new(move |from, op| {
+        bt_api::on_air::set_player_forward(Some(Arc::new(move |from, op| {
             core.send(&FromChild::Player { from, op });
         })));
     }
@@ -943,7 +943,7 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
         bond_dir: Some(crate::paths::pairing_dir(&own)),
         ..bt_host::LeConfig::default()
     });
-    match crate::stack::start(c, Arc::new(bt_host::stats::LinkStats::default())) {
+    match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("assist host: the stack did not start ({f:?})");

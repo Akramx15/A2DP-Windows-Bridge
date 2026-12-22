@@ -5,13 +5,13 @@
 //! what Windows will put the adapter on after "Restore original driver".
 //! Then what a restore's result means against that prediction.
 //!
-//! Rules on plain values (bt_host::driver_package's index, win-sys's
+//! Rules on plain values (bt_chips::driver_package's index, win-sys's
 //! DriverInfo, the assignment record as read), tested without a device.
-//! The index is read by bt_host::driver_package, once; nothing here scans
+//! The index is read by bt_chips::driver_package, once; nothing here scans
 //! the driver store again.
 
-use bt_host::driver_facts::{self, FilterKind, VendorDriver};
-use bt_host::driver_package::Index;
+use bt_chips::driver_facts::{self, FilterKind, VendorDriver};
+use bt_chips::driver_package::Index;
 use ipc::{AdapterDriverPackages, FilterDriver, GeneratedPackage, Msg, RestoreOutlook};
 use win_sys::driver::DriverInfo;
 use win_sys::generated_package::{InfUser, Refusal};

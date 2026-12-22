@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use bt_host::media::{MEDIA_PAYLOAD_LIMIT_DEFAULT, clamp_media_payload_limit};
+use media_queue::media::{MEDIA_PAYLOAD_LIMIT_DEFAULT, clamp_media_payload_limit};
 
 /// settings.json's format: 1 is v1's (which wrote no schema_version), 2 is
 /// v2's, 3 has LE Audio on by default, 4 remembers each device's volume by
@@ -514,7 +514,7 @@ pub struct DevDebug {
     /// Restore original driver writes BlueCaster's LE keys to Windows too
     /// (core driver.rs; only where Windows keeps LE keys of the device)
     pub le_keys_to_windows: bool,
-    /// LE Audio CIG (bt_host::CigOverrides): max transport latency C->P
+    /// LE Audio CIG (bt_api::tuning::CigOverrides): max transport latency C->P
     /// and P->C in ms, 0: as planned
     pub le_latency_c_to_p_ms: u16,
     pub le_latency_p_to_c_ms: u16,
@@ -580,7 +580,7 @@ pub struct DevDebug {
     /// feature (the setting does nothing otherwise)
     pub le_game_mode: bool,
     /// Game Mode's flush timeout C->P: the ISO intervals an SDU may be sent
-    /// in (1..=8); 0: the default (bt_host::GAME_FLUSH_TIMEOUT_DEFAULT)
+    /// in (1..=8); 0: the default (bt_api::tuning::GAME_FLUSH_TIMEOUT_DEFAULT)
     pub le_game_flush_timeout: u8,
     /// Game Mode's presentation delay in ms, the time the headphones have
     /// to decode a frame (kept within what they take); 0: the preset's

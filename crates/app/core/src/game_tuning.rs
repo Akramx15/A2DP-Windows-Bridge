@@ -150,7 +150,7 @@ fn apply(path: &Path, exists: bool) {
     );
     let mic = tuning.microphone != Some(false);
     let dump = mic && (tuning.mic_dump || tuning.microphone == Some(true));
-    bt_host::set_game_mic(mic, tuning.mic_octets);
+    bt_api::tuning::set_game_mic(mic, tuning.mic_octets);
     pipeline::le_rx::set_game_mic_dump(dump.then(|| crate::paths::log_dir(&crate::paths::config_dir())));
     tracing::info!(
         "Game Mode microphone: {}, {} octets{} (game_codec.json)",

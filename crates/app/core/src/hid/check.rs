@@ -177,7 +177,7 @@ pub fn load_unconfirmed(config: &Path) -> Vec<String> {
     let Ok(text) = std::fs::read_to_string(unconfirmed_file(config)) else { return Vec::new() };
     text.lines()
         .map(str::trim)
-        .filter(|l| bt_host::parse_addr(l).is_some())
+        .filter(|l| bt_api::parse_addr(l).is_some())
         .map(str::to_uppercase)
         .take(UNCONFIRMED_MAX)
         .collect()

@@ -5,7 +5,7 @@
 //! Same lifecycle as the LE Audio session ([`crate::le_stream`]), much
 //! shorter: refuse while Bluetooth LE is off for the stack
 //! (error.hearing_aid_needs_le); BTstack up with LE (wait for
-//! `BtHost::asha_ready`, else error.hearing_aid_unavailable); connect the
+//! `bt_api::Asha::asha_ready`, else error.hearing_aid_unavailable); connect the
 //! hearing aid and, when it is one of a pair, look for the other side by
 //! what both advertise and connect it too (not found: the stream plays to
 //! the one, status.hearing_aid_one); start them ([`AshaStream::start`]);
@@ -199,7 +199,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
     if let Some(p) = &playing {
         report(p);
     }
-    inner.save_le_device(&bt_host::addr_str(&req.device), &req.device_name);
+    inner.save_le_device(&bt_api::addr_str(&req.device), &req.device_name);
 
     let sync_volume = req.source != SourceRequest::TestTone && req.volume_sync != VolumeSync::Off;
     let mut volume = crate::volume_sync::EndpointChoice::for_stream(&req.volume_sync, &req.source)
@@ -222,7 +222,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
         }
         if let Some(level) = host.le_remote_volume().filter(|&l| Some(l) != shown_volume) {
             shown_volume = Some(level);
-            crate::asha::remember_volume(req.device, bt_host::asha_volume_of_level(level));
+            crate::asha::remember_volume(req.device, bt_api::asha::volume_of_level(level));
             inner.send_event(crate::service::ServiceEvent::Volume(level));
         }
         output_mute.tick(mutes_output);

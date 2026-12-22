@@ -28,8 +28,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use bt_host::LinkStats;
-use bt_host::stats::MEDIA_QUEUE_PACKETS;
+use media_queue::LinkStats;
+use media_queue::stats::MEDIA_QUEUE_PACKETS;
 
 /// One interval
 const INTERVAL: Duration = Duration::from_secs(10);

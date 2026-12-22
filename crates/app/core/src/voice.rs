@@ -36,9 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Running, Source};
-use bt_api::Host;
-use bt_api::{HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};
-use bt_host::LinkStats;
+use bt_api::{Host, HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};
+use media_queue::LinkStats;
 use voice_link::{
     MicDsp, MicTap, PcmConsumer, PcmProducer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
     VoiceEncoder,
@@ -50,7 +49,7 @@ use crate::messages::Msg;
 use crate::service::{Inner, VoiceChange};
 use crate::stream::{SourceRequest, StreamState};
 
-pub use bt_host::HeadsetMic;
+pub use bt_api::HeadsetMic;
 
 /// The microphone render's prefill (HFP and LE Audio alike: the renderer's
 /// drift control absorbs the headset's clock around it)
@@ -419,7 +418,7 @@ impl std::fmt::Display for MicTarget {
 }
 
 /// The microphone output of a request ([`crate::StreamRequest::mic_output`],
-/// `bt_host::LeRequest::mic_output`): a path ending in ".wav"; a render
+/// `crate::le_request::LeRequest::mic_output`): a path ending in ".wav"; a render
 /// endpoint by id, or (command line) by a part of its friendly name; none
 /// or empty: the default output. None when there is no output device at all.
 pub fn resolve_mic_output(spec: Option<&str>) -> Option<MicTarget> {

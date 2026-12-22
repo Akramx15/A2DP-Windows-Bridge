@@ -110,7 +110,7 @@ fn le_keys_for_windows(bonds: &[bt_host::le_bond_file::StoredLeBond]) -> Vec<Val
                 hex(&key)
             };
             serde_json::json!({
-                "address": bt_host::addr_str(&b.addr),
+                "address": bt_api::addr_str(&b.addr),
                 "address_type": b.addr_type,
                 "ltk": wire(b.ltk),
                 "key_length": b.key_size,
@@ -133,7 +133,7 @@ fn le_keys_to_windows(state: &CoreState) -> bool {
 /// None when it cannot be read
 fn stored_le_bonds(config: &Path, radio: &str) -> Option<Vec<bt_host::le_bond_file::StoredLeBond>> {
     let shared = bluecaster_core::paths::le_bonds_file(config);
-    match bt_host::le_bond_file::read_for_adapter(&shared, bt_host::parse_addr(radio).as_ref()) {
+    match bt_host::le_bond_file::read_for_adapter(&shared, bt_api::parse_addr(radio).as_ref()) {
         Ok(bonds) => Some(bonds),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
         Err(e) => {
@@ -155,11 +155,11 @@ fn keys_for_windows(state: &CoreState, instance_id: &str) -> Option<PathBuf> {
     // That adapter's own keys (bt_host::link_keys)
     let entries = bt_host::link_keys::entries_for_adapter(
         &bluecaster_core::paths::link_keys_file(&config),
-        bt_host::parse_addr(&radio).as_ref(),
+        bt_api::parse_addr(&radio).as_ref(),
     );
     let keys: Vec<Value> = entries
         .iter()
-        .map(|e| serde_json::json!({ "address": bt_host::addr_str(&e.addr), "key": hex(&e.key) }))
+        .map(|e| serde_json::json!({ "address": bt_api::addr_str(&e.addr), "key": hex(&e.key) }))
         .collect();
     let le = if le_keys_to_windows(state) {
         let bonds = stored_le_bonds(&config, &radio).unwrap_or_default();
@@ -309,10 +309,10 @@ fn record_facts(config: &Path, instance_id: &str) -> Option<bluecaster_core::dri
 }
 
 /// AdapterInfo::driver_packages of a listed device: None until the driver
-/// packages are read (bt_host::driver_package::this_pc_if_ready, which
+/// packages are read (bt_chips::driver_package::this_pc_if_ready, which
 /// never waits)
 pub fn driver_packages(config: &Path, d: &win_sys::usb_adapters::UsbDevice) -> Option<ipc::AdapterDriverPackages> {
-    let index = bt_host::driver_package::this_pc_if_ready()?;
+    let index = bt_chips::driver_package::this_pc_if_ready()?;
     let on_winusb = d.driver_kind.is_bluecaster();
     let record = on_winusb.then(|| record_facts(config, &d.instance_id)).flatten();
     // Who runs on the generated packages: one pass over the present
@@ -333,9 +333,9 @@ pub fn driver_packages(config: &Path, d: &win_sys::usb_adapters::UsbDevice) -> O
 /// The generated packages of `vid`:`pid` still installed, read anew after a
 /// change to the driver store (waits a moment for the read)
 fn generated_left(vid: u16, pid: u16) -> Vec<String> {
-    bt_host::driver_package::recheck_soon();
-    let _ = bt_host::driver_package::this_pc_if_ready();
-    bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(10))
+    bt_chips::driver_package::recheck_soon();
+    let _ = bt_chips::driver_package::this_pc_if_ready();
+    bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(10))
         .map(|index| index.generated(vid, pid).into_iter().map(|g| g.published).collect())
         .unwrap_or_default()
 }
@@ -504,7 +504,7 @@ pub fn repair(
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
             let (code, result) = run(&config, &args)?;
             if !packages.is_empty() {
-                bt_host::driver_package::recheck_soon();
+                bt_chips::driver_package::recheck_soon();
             }
             tracing::info!(
                 "driver: move: exit {code}, function back on Windows' driver {:?}",
@@ -710,8 +710,8 @@ pub fn compare_windows_keys(state: &Arc<CoreState>, adapter: &str) -> Result<Val
     if !state.service.settings().debug_mode {
         return Err(err("developer.off", "ipc.error.developer_only"));
     }
-    let radio = bt_host::parse_addr(adapter)
-        .map(|a| bt_host::addr_str(&a))
+    let radio = bt_api::parse_addr(adapter)
+        .map(|a| bt_api::addr_str(&a))
         .ok_or_else(|| err("device.invalid_address", "error.invalid_address_format"))?;
     let (code, result) = run(&state.config_dir(), &["windows-keys", &radio])?;
     if code != 0 || result.get("ok").and_then(Value::as_bool) != Some(true) {
@@ -727,10 +727,10 @@ pub fn compare_windows_keys(state: &Arc<CoreState>, adapter: &str) -> Result<Val
     let config = state.config_dir();
     let entries = bt_host::link_keys::entries_for_adapter(
         &bluecaster_core::paths::link_keys_file(&config),
-        bt_host::parse_addr(&radio).as_ref(),
+        bt_api::parse_addr(&radio).as_ref(),
     );
     let ours_classic: KeyList =
-        entries.iter().map(|e| (bt_host::addr_str(&e.addr).to_uppercase(), hex(&e.key))).collect();
+        entries.iter().map(|e| (bt_api::addr_str(&e.addr).to_uppercase(), hex(&e.key))).collect();
     let le = stored_le_bonds(&config, &radio).map(|bonds| {
         let ours: KeyList = le_keys_for_windows(&bonds).iter().filter_map(le_entry).collect();
         count_keys(&ours, &windows_le)
@@ -811,7 +811,7 @@ pub fn restore(state: &Arc<CoreState>, instance_id: &str, remove_packages: &[Str
     }
     set_restore_left(instance_id, problem.as_ref().is_some_and(|p| p.code == "adapter.restore_generated"));
     if !packages.is_empty() {
-        bt_host::driver_package::recheck_soon();
+        bt_chips::driver_package::recheck_soon();
     }
     state.refresh_adapters();
     match code {

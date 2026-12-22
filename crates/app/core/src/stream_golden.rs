@@ -9,7 +9,7 @@
 
 use std::fmt::Write as _;
 
-use bt_host::ConfigureError;
+use bt_api::ConfigureError;
 use codec::caps::{AacCapabilities, ConfigError, RemoteCaps, SbcCapabilities};
 use codec::{CodecKind, Quality};
 

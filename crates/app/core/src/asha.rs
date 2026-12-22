@@ -16,9 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Format, Running, Sink};
-use bt_api::Host;
-use bt_api::{AshaLink, GattClient, HearingAidHost};
-use bt_host::{HearingAidAdvert, LeAddr, LeDeviceId, LeLinkParams, LeScanResult, LinkStats};
+use bt_api::{
+    AshaLink, GattClient, HearingAidAdvert, HearingAidHost, Host, LeAddr, LeDeviceId, LeLinkParams, LeScanResult,
+};
+use media_queue::LinkStats;
 use pipeline::CaptureInput;
 pub use pipeline::asha::MAX_DELAY_MS;
 use pipeline::asha::{ASHA_RATE, AshaChannel, AshaPipeline, AshaPipelineConfig};
@@ -39,9 +40,9 @@ const CONNECTION_FAILED_TO_BE_ESTABLISHED: u8 = 0x3E;
 /// ms, latency 10, supervision timeout 1 s), as Android asks for once
 /// connected and as BlueZ connects hearing aids
 const HEARING_AID_LINK: LeLinkParams = LeLinkParams {
-    interval: bt_host::ASHA_INTERVAL_20_MS,
-    latency: bt_host::ASHA_LATENCY,
-    supervision_timeout: bt_host::ASHA_SUPERVISION_TIMEOUT,
+    interval: bt_api::asha::INTERVAL_20_MS,
+    latency: bt_api::asha::LATENCY,
+    supervision_timeout: bt_api::asha::SUPERVISION_TIMEOUT,
 };
 const CHANNEL_TIMEOUT: Duration = Duration::from_secs(10);
 /// AudioStatus after a start
@@ -147,7 +148,7 @@ pub const VOLUMES_FILE: &str = "hearing_aid_volumes.txt";
 
 fn parse_volume(line: &str) -> Option<([u8; 6], i8)> {
     let mut f = line.split_whitespace();
-    let addr = bt_host::parse_addr(f.next()?)?;
+    let addr = bt_api::parse_addr(f.next()?)?;
     let volume: i8 = f.next()?.parse().ok()?;
     (volume > -128 && volume <= 0).then_some((addr, volume))
 }
@@ -178,7 +179,7 @@ pub fn save_volumes() {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .map(|(a, v)| format!("{} {v}\n", bt_host::addr_str(a)))
+        .map(|(a, v)| format!("{} {v}\n", bt_api::addr_str(a)))
         .collect();
     let Some(path) =
         KNOWN_PATH.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|p| p.with_file_name(VOLUMES_FILE))
@@ -198,7 +199,7 @@ fn known_line((addr, advert): &(LeAddr, HearingAidAdvert)) -> String {
     let set: String = advert.set.iter().map(|b| format!("{b:02x}")).collect();
     format!(
         "{} {} {} {} {set}",
-        bt_host::addr_str(&addr.addr),
+        bt_api::addr_str(&addr.addr),
         addr.addr_type,
         if advert.right { 'R' } else { 'L' },
         u8::from(advert.binaural)
@@ -207,7 +208,7 @@ fn known_line((addr, advert): &(LeAddr, HearingAidAdvert)) -> String {
 
 fn parse_known(line: &str) -> Option<(LeAddr, HearingAidAdvert)> {
     let mut f = line.split_whitespace();
-    let addr = bt_host::parse_addr(f.next()?)?;
+    let addr = bt_api::parse_addr(f.next()?)?;
     let addr_type = f.next()?.parse().ok()?;
     let right = match f.next()? {
         "R" => true,
@@ -321,15 +322,15 @@ pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid
     // as Android sends it, the 2M PHY and long link layer PDUs
     host.asha_prepare_link(device);
     let services = host.le_services(device);
-    let Some(service) = services.iter().find(|s| s.uuid16 == bt_host::ASHA_SERVICE) else {
+    let Some(service) = services.iter().find(|s| s.uuid16 == bt_api::asha::UUID_SERVICE_ASHA) else {
         host.le_disconnect(device);
         return Err("not a hearing aid (no ASHA service)".into());
     };
     let handle = |uuid: [u8; 16]| service.chars.iter().find(|c| c.uuid128 == uuid).map(|c| c.value_handle);
     let (Some(properties), Some(psm), Some(control)) = (
-        handle(bt_host::ASHA_READ_ONLY_PROPERTIES),
-        handle(bt_host::ASHA_LE_PSM_OUT),
-        handle(bt_host::ASHA_AUDIO_CONTROL_POINT),
+        handle(bt_api::asha::UUID_READ_ONLY_PROPERTIES),
+        handle(bt_api::asha::UUID_LE_PSM_OUT),
+        handle(bt_api::asha::UUID_AUDIO_CONTROL_POINT),
     ) else {
         host.le_disconnect(device);
         return Err("its ASHA service is incomplete".into());
@@ -354,7 +355,7 @@ pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid
             return Err("its audio channel number is too short".into());
         }
     };
-    let status = handle(bt_host::ASHA_AUDIO_STATUS).and_then(|h| match host.le_watch(device, h) {
+    let status = handle(bt_api::asha::UUID_AUDIO_STATUS).and_then(|h| match host.le_watch(device, h) {
         Ok(rx) => Some(rx),
         Err(e) => {
             tracing::debug!("ASHA: device {device}: no AudioStatus notifications (0x{e:02x})");
@@ -383,7 +384,7 @@ pub fn connect(host: &dyn HearingAidHost, address: [u8; 6]) -> Result<HearingAid
         render_delay_ms,
         psm,
         control,
-        volume: handle(bt_host::ASHA_VOLUME),
+        volume: handle(bt_api::asha::UUID_VOLUME),
         status,
     })
 }
@@ -440,13 +441,13 @@ impl AshaStream {
         let until = Instant::now() + INTERVAL_TIMEOUT;
         for (aid, _) in &stream.aids {
             let mut interval = host.asha_link_interval(aid.device);
-            while interval != Some(bt_host::ASHA_INTERVAL_20_MS) && Instant::now() < until {
+            while interval != Some(bt_api::asha::INTERVAL_20_MS) && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(50));
                 interval = host.asha_link_interval(aid.device);
             }
             match interval {
-                Some(bt_host::ASHA_INTERVAL_20_MS) => {
-                    let update = vec![OP_STATUS, STATUS_CONNECTION_UPDATE, bt_host::ASHA_INTERVAL_20_MS as u8];
+                Some(bt_api::asha::INTERVAL_20_MS) => {
+                    let update = vec![OP_STATUS, STATUS_CONNECTION_UPDATE, bt_api::asha::INTERVAL_20_MS as u8];
                     for (each, _) in &stream.aids {
                         let _ = host.le_write_command(each.device, each.control, update.clone());
                     }
@@ -496,7 +497,7 @@ impl AshaStream {
     }
 
     /// Each hearing aid with the handle of its Volume characteristic (those
-    /// that have one), for `BtHost::asha_volume_targets`
+    /// that have one), for `bt_api::Asha::asha_volume_targets`
     pub fn volume_targets(&self) -> Vec<(LeDeviceId, u16)> {
         self.aids().filter_map(|a| Some((a.device, a.volume?))).collect()
     }

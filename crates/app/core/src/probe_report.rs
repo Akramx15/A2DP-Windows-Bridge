@@ -1,11 +1,11 @@
-//! Chip probe reports (bt_host::probe) as JSON files in `logs\probe\`, for
+//! Chip probe reports (bt_chips::probe) as JSON files in `logs\probe\`, for
 //! whoever adds a loader for the chip (docs/chip-support.md). They hold the
 //! adapter's address and name, so the diagnostic bundle takes them only
 //! with the HCI captures.
 
 use std::path::{Path, PathBuf};
 
-use bt_host::probe::{ProbeReport, ProbeSummary, StepKind};
+use bt_chips::probe::{ProbeReport, ProbeSummary, StepKind};
 use serde_json::{Value, json};
 
 use crate::adapter::bt_core_version;
@@ -142,8 +142,8 @@ fn prune(dir: &Path, prefix: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_host::bringup::UsbDescriptors;
-    use bt_host::probe::ProbeStep;
+    use bt_chips::bringup::UsbDescriptors;
+    use bt_chips::probe::ProbeStep;
 
     fn report() -> ProbeReport {
         ProbeReport {

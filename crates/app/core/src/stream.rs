@@ -8,10 +8,12 @@ use std::time::{Duration, Instant};
 
 use audio_capture::supervise::{AppHost, AppSource, DeviceSource, open_or_recording_side};
 use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
-use bt_api::{A2dpSource, Adapter, Host, Links, Sdp};
-use bt_host::{ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError, SdpRecord};
+use bt_api::{
+    A2dpSource, Adapter, ConfigureError, ConnectFailure, HeadsetMic, Host, Links, ReconnectError, Sdp, SdpRecord,
+};
 use codec::caps::{self, ConfigError, Configuration, RemoteCaps, Unavailable};
 use codec::{CodecKind, Encoder, EncoderConfig, PeerParams, Quality};
+use media_queue::MediaSink;
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 use crate::health::{CaptureReading, StreamHealth};
@@ -70,7 +72,7 @@ pub struct StreamRequest {
     pub max_media_payload: u16,
     /// LE Audio (experimental) instead of A2DP: the le_stream session
     /// streams to `device` and these extra devices. None: A2DP.
-    pub le: Option<bt_host::LeRequest>,
+    pub le: Option<crate::le_request::LeRequest>,
     /// Hearing aids (ASHA, a proof of concept): `device` is one (the
     /// asha_stream session), or one plays beside the A2DP stream to
     /// `device`. None: no hearing aid.
@@ -1158,7 +1160,7 @@ fn resync_stream(host: &dyn Host, why: &str) {
 /// the codec's low latency mode (LHDC V5's, [`codec::Codec::low_latency`]),
 /// else FLUSH_QUEUE_MAX_WAIT_MS with media flush on, else the queue's
 /// default (0)
-pub(crate) fn set_queue_max_wait(stats: &bt_host::LinkStats, kind: CodecKind, peer: &PeerParams) {
+pub(crate) fn set_queue_max_wait(stats: &media_queue::LinkStats, kind: CodecKind, peer: &PeerParams) {
     let dev = codec::dev::overrides().queue_max_wait_ms;
     let flush = bt_host::media_flush_ms() > 0;
     let low_latency = low_latency(kind, peer);
@@ -1406,10 +1408,10 @@ fn wait_for_device(
         match host.link_came_up() {
             Some(a) if a == device => break true,
             Some(a) if is_saved(inner, a) => {
-                tracing::info!("device off: {} connected to the PC instead", bt_host::addr_str(&a));
+                tracing::info!("device off: {} connected to the PC instead", bt_api::addr_str(&a));
                 inner.other_device_back(a);
             }
-            Some(a) => tracing::debug!("device off: {} connected, not a saved device", bt_host::addr_str(&a)),
+            Some(a) => tracing::debug!("device off: {} connected, not a saved device", bt_api::addr_str(&a)),
             None => {}
         }
     };
@@ -1420,7 +1422,7 @@ fn wait_for_device(
 
 /// A device saved on Audio Devices (classic)
 fn is_saved(inner: &Inner, addr: [u8; 6]) -> bool {
-    let a = bt_host::addr_str(&addr);
+    let a = bt_api::addr_str(&addr);
     crate::devices::load(inner.config_dir()).iter().any(|d| d.address.eq_ignore_ascii_case(&a))
 }
 
@@ -1501,7 +1503,7 @@ fn ask_records(host: &dyn Sdp, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
     for _ in 0..5 {
         match host.device_services(device) {
             Ok(r) => return Some(r),
-            Err(bt_host::ServicesError::Busy) => std::thread::sleep(Duration::from_millis(500)),
+            Err(bt_api::ServicesError::Busy) => std::thread::sleep(Duration::from_millis(500)),
             Err(e) => {
                 tracing::info!("SDP records not known ({e:?})");
                 return None;
@@ -1513,7 +1515,7 @@ fn ask_records(host: &dyn Sdp, device: [u8; 6]) -> Option<Vec<SdpRecord>> {
 }
 
 /// The device's LE keys (None: its pairing gave none) and their bond's
-/// generation ([`bt_host::LeKeys::generation`], else
+/// generation ([`bt_api::LeKeys::generation`], else
 /// [`crate::le_gatt_check::NO_KEYS`]) when its LE side is due a look for LE
 /// Audio; None, with why at debug,
 /// when not. `again`: whatever its record says (developer mode).
@@ -1524,9 +1526,9 @@ fn le_check_due(
     remote: &RemoteCaps,
     again: bool,
     stopped: &dyn Fn() -> bool,
-) -> Option<(Option<bt_host::LeKeys>, u32)> {
+) -> Option<(Option<bt_api::LeKeys>, u32)> {
     use crate::le_gatt_check::{Gates, NO_KEYS, due};
-    let addr = bt_host::addr_str(&req.device);
+    let addr = bt_api::addr_str(&req.device);
     let mut gates = Gates {
         le_ready: host.le_ready(),
         iso: host.le_iso_buffers().1 > 0,
@@ -1592,7 +1594,7 @@ fn le_gatt_checked(inner: &Inner, addr: &str, name: &str, bond: u32, outcome: cr
 pub(crate) fn look_from_scan(
     inner: &Arc<Inner>,
     host: &Arc<dyn Host>,
-    seen: &bt_host::LeScanResult,
+    seen: &bt_api::LeScanResult,
     saved: &[crate::devices::SavedDevice],
 ) {
     use crate::le_gatt_check::{due_for_bass, look};
@@ -1600,7 +1602,7 @@ pub(crate) fn look_from_scan(
         return;
     }
     let id = seen.identity.unwrap_or(seen.addr).addr;
-    let Some(d) = saved.iter().find(|d| bt_host::parse_addr(&d.address) == Some(id)) else { return };
+    let Some(d) = saved.iter().find(|d| bt_api::parse_addr(&d.address) == Some(id)) else { return };
     let addr = d.address.to_uppercase();
     if inner.le_side_saved(&addr) {
         return;
@@ -1665,7 +1667,7 @@ fn vendor_told(
         vendor::Mode::Auto => {}
     }
     let listed = records.get(host, req.device);
-    let d = listed.and_then(bt_host::device_id);
+    let d = listed.and_then(bt_api::device_id);
     // Earbuds whose Device ID names their chip's maker (vivo TWS 5 Pro:
     // Bestechnic, issue #814) are theirs by their own service, for the
     // vendors that say so (Vendor::service_over_device_id)
@@ -1714,7 +1716,7 @@ fn control_pick(
         return vendor::control::Pick::Claimed;
     }
     let listed = records.get(host, req.device);
-    let d = listed.and_then(bt_host::device_id);
+    let d = listed.and_then(bt_api::device_id);
     if v.claim_with(req.device, d, listed.is_some_and(|r| v.lists_own_service(r)), kept, vendor_codec_ids).theirs() {
         vendor::control::Pick::Claimed
     } else {
@@ -1742,7 +1744,7 @@ fn probe_makers(
         return 0;
     }
     let Some(records) = records.get(host, req.device) else { return 0 };
-    let found_before = inner.kept_probed(&bt_host::addr_str(&req.device));
+    let found_before = inner.kept_probed(&bt_api::addr_str(&req.device));
     let mut added = 0;
     for id in vendor::probe::candidates(req.device, records, kept, vendor_codec_ids) {
         let Some(v) = vendor::vendor(id) else { continue };
@@ -2563,7 +2565,7 @@ fn app_hint_text(listed: Option<&[SdpRecord]>, wanted: CodecKind) -> Option<Msg>
 fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>) {
     // The bit rate test's rate and setup go with the session, however it ends
     let rate_test = crate::rate_test::SessionGuard::new(inner);
-    let addr = bt_host::addr_str(&req.device);
+    let addr = bt_api::addr_str(&req.device);
     tracing::info!(
         "stream: device {addr} codec {} quality {:?} bit depth {} rate {} source {}",
         req.codec.map_or("auto", |c| c.name()),
@@ -2655,7 +2657,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut records = Records::NotAsked;
     // The vendor an earlier connection's Device ID (or vendor codec) gave:
     // earbuds that leave the record out now and then stay theirs (issue #842)
-    let kept = inner.kept_vendor(&bt_host::addr_str(&req.device));
+    let kept = inner.kept_vendor(&bt_api::addr_str(&req.device));
     // Earbuds another vendor's protocol took are not AirPods
     let mut other_vendor = false;
     // Huawei earbuds that do not list LDAC: asked for, not for Auto, as the
@@ -2815,7 +2817,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         // LE Audio, which then lists them as any LE Audio device (a failed
         // try all the same; keys from a later pairing start anew)
         let checked = std::cell::Cell::new(None);
-        let services = |keys: &bt_host::LeKeys, at| {
+        let services = |keys: &bt_api::LeKeys, at| {
             let outcome = crate::le_gatt_check::look(&*host, keys, at, &stopped);
             checked.set(Some(outcome));
             outcome == Outcome::LeAudio
@@ -3392,8 +3394,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let apple_product = if airpods {
         records
             .get(&*host, req.device)
-            .and_then(bt_host::device_id)
-            .filter(|d| (d.source, d.vendor) == (bt_host::ID_SOURCE_BLUETOOTH, vendor::apple::COMPANY))
+            .and_then(bt_api::device_id)
+            .filter(|d| (d.source, d.vendor) == (bt_api::ID_SOURCE_BLUETOOTH, vendor::apple::COMPANY))
             .map(|d| d.product)
     } else {
         None

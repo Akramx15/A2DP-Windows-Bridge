@@ -6,9 +6,10 @@
 use std::sync::Arc;
 
 use bt_api::{Host, InitFailure};
-use bt_host::probe::ProbeReport;
-use bt_host::script::Script;
-use bt_host::{BtHost, HostConfig, LinkStats};
+use bt_chips::probe::ProbeReport;
+use bt_chips::script::Script;
+use bt_host::{BtHost, HostConfig};
+use media_queue::LinkStats;
 
 /// Starts the stack and waits until HCI works
 pub fn start(config: HostConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>, InitFailure> {

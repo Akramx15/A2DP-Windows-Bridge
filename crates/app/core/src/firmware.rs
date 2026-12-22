@@ -18,7 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use bt_host::chips;
+use bt_chips::chips;
 use sha2::{Digest, Sha256};
 
 /// The linux-firmware commit the files and hashes are from
@@ -38,7 +38,7 @@ struct Source {
 /// Where a chip's files come from
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct ChipSource {
-    /// Its PID in the chip table (bt_host::chips::REALTEK_CHIPS)
+    /// Its PID in the chip table (bt_chips::chips::REALTEK_CHIPS)
     pid: u16,
     firmware: Source,
     /// None: linux-firmware has none, an empty file is saved

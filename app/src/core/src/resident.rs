@@ -132,7 +132,7 @@ const RATE_TICKS: u64 = 4;
 const CAPTURE_TICKS: u64 = 8;
 
 /// The ISO counters of an LE Audio (experimental) stream on `cis` CIS
-fn iso_counters(cis: u32, s: &bt_host::LeStreamStats) -> IsoCounters {
+fn iso_counters(cis: u32, s: &bt_api::LeStreamStats) -> IsoCounters {
     IsoCounters {
         cis,
         sdu_sets: s.sets_sent,
@@ -151,16 +151,20 @@ struct SampleCounters {
     totals: LinkTotals,
     /// LinkStats::acl_packets_sent
     acl_packets: u64,
-    encode: bt_host::EncodeTotals,
+    encode: media_queue::EncodeTotals,
     /// An LE Audio stream's bytes and SDUs sent
     le_sent: Option<(u64, u64)>,
 }
 
 /// An LE Audio stream on `cis` CIS and its sender's counters
-type LeSending = (u32, bt_host::LeStreamStats);
+type LeSending = (u32, bt_api::LeStreamStats);
 
 /// The encoder's time between two samples; None when nothing was encoded
-fn encode_load(prev: &bt_host::EncodeTotals, now: &bt_host::EncodeTotals, peak_ns: u64) -> Option<Box<EncodeLoad>> {
+fn encode_load(
+    prev: &media_queue::EncodeTotals,
+    now: &media_queue::EncodeTotals,
+    peak_ns: u64,
+) -> Option<Box<EncodeLoad>> {
     let calls = now.calls.saturating_sub(prev.calls);
     let busy = now.busy_ns.saturating_sub(prev.busy_ns) as f64;
     let audio = now.audio_ns.saturating_sub(prev.audio_ns);
@@ -174,7 +178,7 @@ fn encode_load(prev: &bt_host::EncodeTotals, now: &bt_host::EncodeTotals, peak_n
 }
 
 impl SampleCounters {
-    fn now(stats: &bt_host::LinkStats, le: Option<&LeSending>, at: Instant) -> SampleCounters {
+    fn now(stats: &media_queue::LinkStats, le: Option<&LeSending>, at: Instant) -> SampleCounters {
         SampleCounters {
             at,
             totals: crate::state::link_totals(stats).0,
@@ -194,7 +198,7 @@ impl SampleCounters {
 /// delay) is None
 fn link_sample(
     time_ms: u64,
-    stats: &bt_host::LinkStats,
+    stats: &media_queue::LinkStats,
     last: Option<SampleCounters>,
     now: Instant,
     source_rate: u32,
@@ -260,7 +264,7 @@ fn link_sample(
             from_features: Some(a.from_features),
         }),
         bandwidth_share: air.map(|a| a.bandwidth_share),
-        queue_capacity: (iso.is_none() && !voice).then_some(bt_host::stats::MEDIA_QUEUE_PACKETS as u32),
+        queue_capacity: (iso.is_none() && !voice).then_some(media_queue::stats::MEDIA_QUEUE_PACKETS as u32),
         // With the audio held back unencoded (developer mode), which waits
         // for the radio as well
         queue_ms: (iso.is_none() && !voice)
@@ -890,7 +894,7 @@ mod tests {
 
     #[test]
     fn link_samples_from_the_counters() {
-        let stats = bt_host::LinkStats::default();
+        let stats = media_queue::LinkStats::default();
         let r = Ordering::Relaxed;
         let t0 = Instant::now();
         let (first, total) = link_sample(0, &stats, None, t0, 48000, None, false);
@@ -974,17 +978,17 @@ mod tests {
         assert!((s.airtime.unwrap() - 90.0 * 4.0 * 625e-6).abs() < 1e-9);
         // A source with EDR 2 Mbps only (5-slot packets): 2-DH5, as its
         // features allow
-        r.radio.features = Some(bt_host::stats::RemoteFeatures([0x03, 0, 0, 0x02, 0, 0x01, 0, 0]));
+        r.radio.features = Some(media_queue::stats::RemoteFeatures([0x03, 0, 0, 0x02, 0, 0x01, 0, 0]));
         let (s, _) = sink_sample(&r, Some(c), t0 + Duration::from_secs(1));
         assert_eq!(s.acl_packet, Some(AclPacket { name: "2-DH5".into(), slots: 6, from_features: Some(true) }));
     }
 
     #[test]
     fn le_audio_samples_carry_the_iso_counters() {
-        let stats = bt_host::LinkStats::default();
+        let stats = media_queue::LinkStats::default();
         let r = Ordering::Relaxed;
         let t0 = Instant::now();
-        let le = bt_host::LeStreamStats {
+        let le = bt_api::LeStreamStats {
             sets_encoded: 990,
             sets_sent: 1000,
             sdus_sent: 2000,
@@ -997,7 +1001,7 @@ mod tests {
             transport_latency_us: 4200,
             ..Default::default()
         };
-        let earlier = bt_host::LeStreamStats { sdus_sent: 1800, bytes_sent: 279000, ..le };
+        let earlier = bt_api::LeStreamStats { sdus_sent: 1800, bytes_sent: 279000, ..le };
         let (_, total) = link_sample(0, &stats, None, t0, 48000, Some((2, earlier)), false);
         stats.packets_sent.store(120, r);
         stats.bytes_sent.store(120 * 1005, r);

@@ -16,8 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_api::Host;
-use bt_host::{LeDeviceId, RfcommEvent};
+use bt_api::{Host, LeDeviceId, RfcommEvent};
 use ipc::{ErrorInfo, Event, GaiaBand, GaiaPreset, GaiaState};
 
 use crate::state::{CoreState, bad_request, err};
@@ -423,7 +422,7 @@ fn target(state: &CoreState) -> Option<Target> {
     }
     let name = snap.stream.profile.as_deref()?;
     let p = snap.profiles.iter().find(|p| p.name == name)?;
-    let addr = bt_host::parse_addr(&p.device_address)?;
+    let addr = bt_api::parse_addr(&p.device_address)?;
     let le = p.le_audio || snap.stream.info.as_ref().is_some_and(|i| i.le.is_some());
     Some(Target {
         addr,
@@ -473,7 +472,7 @@ fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target, claim: 
     }
     let mut taken = false;
     for service in RFCOMM_SERVICES {
-        let Some(uuid) = bt_host::parse_uuid(service) else { continue };
+        let Some(uuid) = bt_api::parse_uuid(service) else { continue };
         let (tx, rx) = mpsc::channel();
         let sink = Box::new(move |_: u32, ev: RfcommEvent| -> bool {
             match ev {
@@ -486,7 +485,7 @@ fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target, claim: 
         });
         let opened = match host.rfcomm_open(t.addr, uuid, sink) {
             Ok(o) => o,
-            Err(bt_host::RfcommError::ServiceNotFound) => continue,
+            Err(bt_api::RfcommError::ServiceNotFound) => continue,
             Err(e) => {
                 tracing::info!("GAIA: RFCOMM {service} not opened: {e:?}");
                 taken = true;
@@ -518,8 +517,8 @@ fn open_rfcomm(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target, claim: 
 }
 
 fn open_gatt(state: &Arc<CoreState>, host: &Arc<dyn Host>, t: &Target) -> Result<Session, &'static str> {
-    let service = bt_host::parse_uuid(GATT_SERVICE).ok_or("unsupported")?;
-    let (command, response) = (bt_host::parse_uuid(GATT_COMMAND), bt_host::parse_uuid(GATT_RESPONSE));
+    let service = bt_api::parse_uuid(GATT_SERVICE).ok_or("unsupported")?;
+    let (command, response) = (bt_api::parse_uuid(GATT_COMMAND), bt_api::parse_uuid(GATT_RESPONSE));
     // Earbuds over LE Audio are two devices: the streamed address and the
     // other members of its coordinated set, never another device
     let set: Vec<[u8; 6]> = host

@@ -25,8 +25,7 @@ use std::sync::{Arc, Barrier, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use bt_api::{GattClient, Host};
-use bt_host::LeDeviceId;
+use bt_api::{GattClient, Host, LeDeviceId};
 use le_audio::bass;
 use le_audio::broadcast::{BroadcastGroup, BroadcastLayout};
 use le_audio::plan::ChannelSource;
@@ -393,7 +392,7 @@ pub fn begin_elsewhere(jobs: &[Job], ask: AskElsewhere) -> u64 {
     list.0 += 1;
     list.1 = jobs.iter().map(waiting).collect();
     *ELSEWHERE.lock().unwrap_or_else(|e| e.into_inner()) = Some((list.0, ask));
-    bt_host::set_silenced_receivers(silenced(jobs));
+    bt_api::on_air::set_silenced_receivers(silenced(jobs));
     list.0
 }
 
@@ -414,7 +413,7 @@ pub fn end_elsewhere(run: u64) {
     if slot.as_ref().is_some_and(|(r, _)| *r == run) {
         *slot = None;
         if !superseded(run) {
-            bt_host::set_silenced_receivers(Vec::new());
+            bt_api::on_air::set_silenced_receivers(Vec::new());
         }
     }
 }
@@ -780,7 +779,7 @@ impl Assistants {
                 (list.0, jobs.iter().map(|j| (j.volume, false)).collect());
             list.0
         };
-        bt_host::set_silenced_receivers(silenced(&jobs));
+        bt_api::on_air::set_silenced_receivers(silenced(&jobs));
         if jobs.is_empty() {
             return Assistants { stop, threads: Vec::new(), run, remote: None, apart: None };
         }
@@ -861,7 +860,7 @@ impl Assistants {
         }
         self.stop.store(true, Ordering::Release);
         if !superseded(self.run) {
-            bt_host::set_silenced_receivers(Vec::new());
+            bt_api::on_air::set_silenced_receivers(Vec::new());
         }
     }
 
@@ -920,7 +919,7 @@ pub trait BroadcastSide: Send + Sync {
     /// which the advertisers' addresses are made
     fn public(&self) -> [u8; 6];
     /// Its BIGs were set up, or their rounds dipped, within `within`
-    /// ([`bt_host::big_disturbed_within`])
+    /// ([`bt_api::on_air::big_disturbed_within`])
     fn set_up_within(&self, within: Duration) -> bool;
     /// The public address of the adapter that runs broadcast `broadcast`
     /// of [`BroadcastSide::groups`]
@@ -973,11 +972,11 @@ impl BroadcastSide for OnHost {
     }
 
     fn public(&self) -> [u8; 6] {
-        (self.0)().and_then(|h| h.local_address()).and_then(|a| bt_host::parse_addr(&a)).unwrap_or([0; 6])
+        (self.0)().and_then(|h| h.local_address()).and_then(|a| bt_api::parse_addr(&a)).unwrap_or([0; 6])
     }
 
     fn set_up_within(&self, within: Duration) -> bool {
-        bt_host::big_disturbed_within(within)
+        bt_api::on_air::big_disturbed_within(within)
     }
 }
 
@@ -1001,7 +1000,7 @@ struct Link {
 }
 
 /// The receiver's own volume read through `vcs` (shown with its state)
-/// Err: the ATT error, [`bt_host::LE_NO_ANSWER`] for none, 0 for a value
+/// Err: the ATT error, [`bt_api::LE_NO_ANSWER`] for none, 0 for a value
 /// that is no Volume State
 fn read_volume(host: &dyn GattClient, i: At, id: LeDeviceId, vcs: (u16, u16)) -> Result<VolumeState, u8> {
     let s = VolumeState::parse(&host.le_read(id, vcs.0)?).ok_or(0)?;
@@ -1082,7 +1081,7 @@ fn settle_volume(host: &dyn GattClient, i: At, link: &Link, who: &str, out: &dyn
 /// it: no answer while its link stays up (a link that went down tells
 /// nothing of that)
 fn hangs(host: &dyn GattClient, link: &Link, e: u8) -> bool {
-    e == bt_host::LE_NO_ANSWER && host.le_connected(link.id)
+    e == bt_api::LE_NO_ANSWER && host.le_connected(link.id)
 }
 
 /// A Broadcast Receive State told; the state when it has a source
@@ -1098,10 +1097,10 @@ const OWN_PAUSE_AFTER: Duration = Duration::from_secs(1);
 /// It may control the player (Developer > Debug's
 /// auracast_control_receivers)
 fn controls(address: &str) -> bool {
-    let Some(a) = bt_host::parse_addr(address) else { return false };
+    let Some(a) = bt_api::parse_addr(address) else { return false };
     match &*FED_SILENCED.lock().unwrap_or_else(|e| e.into_inner()) {
         Some(list) => !list.contains(&a),
-        None => !bt_host::receiver_silenced(&a),
+        None => !bt_api::on_air::receiver_silenced(&a),
     }
 }
 
@@ -1181,7 +1180,7 @@ fn set_paused_by_command(i: At, address: &str) {
     // The player's last Play / Pause came from it or another earbud of
     // its set, and was Pause
     let set = set_addresses(i, address);
-    let paused = bt_host::last_player_command()
+    let paused = bt_api::on_air::last_player_command()
         .is_some_and(|(from, op)| op == le_audio::mcp_model::OP_PAUSE && set.contains(&from));
     update(i, |r| {
         if r.phase != Phase::Playing {
@@ -1199,7 +1198,7 @@ fn set_paused_by_command(i: At, address: &str) {
 /// ([`Job::set_of`]), as addresses
 fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
     let list = RECEIVERS.lock().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<[u8; 6]> = bt_host::parse_addr(address).into_iter().collect();
+    let mut out: Vec<[u8; 6]> = bt_api::parse_addr(address).into_iter().collect();
     if list.0 != i.run {
         return out;
     }
@@ -1208,7 +1207,7 @@ fn set_addresses(i: At, address: &str) -> Vec<[u8; 6]> {
         let member =
             r.address.eq_ignore_ascii_case(&head) || r.set_of.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(&head));
         if member
-            && let Some(a) = bt_host::parse_addr(&r.address)
+            && let Some(a) = bt_api::parse_addr(&r.address)
             && !out.contains(&a)
         {
             out.push(a);
@@ -1283,7 +1282,7 @@ fn connect_as(
     const UUID_SERVICE_BATTERY: u16 = 0x180F;
     const UUID_CHR_BATTERY_LEVEL: u16 = 0x2A19;
 
-    let Some(parsed) = bt_host::parse_addr(who) else {
+    let Some(parsed) = bt_api::parse_addr(who) else {
         out(&format!("Assistant {who}: invalid address"));
         set_phase(i, Phase::Failed, "invalid address");
         return None;
@@ -1310,7 +1309,7 @@ fn connect_as(
         Ok(id) => id,
         Err(e) => {
             out(&format!("Assistant {who}: cannot connect: {e}"));
-            match e.strip_prefix(bt_host::LE_PAIRING_REFUSED) {
+            match e.strip_prefix(bt_api::LE_PAIRING_REFUSED) {
                 // Its phase says it: "reason 0x05" beside it
                 Some(rest) => set_phase(i, Phase::Refused, rest.trim().trim_matches(['(', ')'])),
                 None => set_phase(i, Phase::Failed, &e),
@@ -1535,7 +1534,7 @@ fn plays_all_asked(asked: &[u8], synced: &[u8]) -> bool {
 /// The receivers whose media commands are ignored while the broadcast runs:
 /// those not let to control it ([`Job::control`])
 fn silenced(jobs: &[Job]) -> Vec<[u8; 6]> {
-    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_host::parse_addr(&j.address)).collect()
+    jobs.iter().filter(|j| !j.control).filter_map(|j| bt_api::parse_addr(&j.address)).collect()
 }
 
 /// The setting of the receivers let to control the player changed: those
@@ -1547,9 +1546,9 @@ pub fn apply_control(allowed: &[String]) {
         .1
         .iter()
         .filter(|r| !allowed.iter().any(|a| a.eq_ignore_ascii_case(&r.address)))
-        .filter_map(|r| bt_host::parse_addr(&r.address))
+        .filter_map(|r| bt_api::parse_addr(&r.address))
         .collect();
-    bt_host::set_silenced_receivers(silenced);
+    bt_api::on_air::set_silenced_receivers(silenced);
 }
 
 /// The Audio Location bit of an output named as the API names it (FL,
@@ -1839,7 +1838,7 @@ fn assist(
                     // Shown its own pause (Xiaomi Buds 5 without control):
                     // shown playing, it comes back to its BIS only on that
                     if !m
-                        && let Some(a) = bt_host::parse_addr(&job.address)
+                        && let Some(a) = bt_api::parse_addr(&job.address)
                         && host.le_resume_receiver(a)
                     {
                         out(&format!("Assistant {who}: shown playing again (its own pause was kept to it)"));
@@ -1984,8 +1983,8 @@ fn assist(
                     // Back from its own pause: the player goes on
                     // Not when its control was taken away meanwhile
                     if paused
-                        && let Some(a) = bt_host::parse_addr(&job.address)
-                        && !bt_host::receiver_silenced(&a)
+                        && let Some(a) = bt_api::parse_addr(&job.address)
+                        && !bt_api::on_air::receiver_silenced(&a)
                     {
                         host.le_player_command(a, le_audio::mcp_model::OP_PLAY);
                     }
@@ -2005,7 +2004,7 @@ fn assist(
                                 "Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"
                             ));
                             // It sends no command (Xiaomi Buds 5): the player pauses
-                            if let Some(a) = bt_host::parse_addr(&job.address) {
+                            if let Some(a) = bt_api::parse_addr(&job.address) {
                                 host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
                             }
                             paused = true;
@@ -2063,7 +2062,7 @@ fn assist(
                 if controls(&job.address) {
                     out(&format!("Assistant {who}: it left the BIS with the PA kept (its pause): left as it is"));
                     // It sends no command (Xiaomi Buds 5): the player pauses
-                    if let Some(a) = bt_host::parse_addr(&job.address) {
+                    if let Some(a) = bt_api::parse_addr(&job.address) {
                         host.le_player_command(a, le_audio::mcp_model::OP_PAUSE);
                     }
                     paused = true;

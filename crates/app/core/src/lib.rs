@@ -27,6 +27,7 @@ pub mod hid;
 mod idle_suspend;
 pub mod le_channels;
 pub mod le_gatt_check;
+pub mod le_request;
 pub mod le_sets;
 mod le_stream;
 pub mod link;

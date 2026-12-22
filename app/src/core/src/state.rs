@@ -20,8 +20,8 @@ use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
     StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
 };
-use bt_host::chips::{self, ChipVendor};
-use bt_host::{HeadsetMic, LinkStats};
+use bt_api::HeadsetMic;
+use bt_chips::chips::{self, ChipVendor};
 use ipc::{
     AdapterInfo, AdapterState, AdapterStatus, AudioApp, AudioDevice, CaptureState, DevLog, DevOverrides, Device,
     DriverKind, ErrorInfo, Event, FirmwareFile, HotkeyAction, LeStreamInfo, LinkTotals, LoaderStatus, Method, MixerApp,
@@ -29,6 +29,7 @@ use ipc::{
     ScriptResult, Settings, SettingsApplied, SharedRadioLink, SharedRadioPeer, SharedRadioStatus, SharedRadioTransit,
     Snapshot, SourceInfo, StreamState, StreamStatus, UpdateState, WifiAccessPoint, WindowsPairedDevice,
 };
+use media_queue::LinkStats;
 use serde_json::Value;
 use tokio::sync::broadcast;
 
@@ -505,7 +506,7 @@ fn to_ipc_outputs(service: &Service) -> Vec<ipc::OutputState> {
         .outputs_status()
         .into_iter()
         .map(|o| ipc::OutputState {
-            address: bt_host::addr_str(&o.addr).to_uppercase(),
+            address: bt_api::addr_str(&o.addr).to_uppercase(),
             state: o.phase.key().into(),
             codec: o.codec,
             bitrate_kbps: o.bitrate_kbps,
@@ -769,12 +770,12 @@ fn merge_profile(base: Option<&CoreProfile>, p: &Profile) -> CoreProfile {
     c.volume_sync = p.volume_sync.clone();
     c.volume_device_id = p.volume_device_id.clone();
     c.volume_device_name = p.volume_device_name.clone();
-    c.max_media_payload = Some(bt_host::media::clamp_media_payload_limit(p.max_media_payload as u32));
+    c.max_media_payload = Some(media_queue::media::clamp_media_payload_limit(p.max_media_payload as u32));
     c.le_audio = p.le_audio;
     c.hearing_aid = p.hearing_aid && p.le_audio;
     // Beside a classic device only, a known address, a delay within range
-    let beside = (!p.le_audio).then(|| bt_host::parse_addr(&p.hearing_aid_beside)).flatten();
-    c.hearing_aid_beside = beside.map(|a| bt_host::addr_str(&a)).unwrap_or_default();
+    let beside = (!p.le_audio).then(|| bt_api::parse_addr(&p.hearing_aid_beside)).flatten();
+    c.hearing_aid_beside = beside.map(|a| bt_api::addr_str(&a)).unwrap_or_default();
     c.hearing_aid_delay_ms =
         if beside.is_some() { p.hearing_aid_delay_ms.min(bluecaster_core::asha::MAX_DELAY_MS) } else { 0 };
     c.hearing_aid_volume =
@@ -1108,8 +1109,8 @@ pub(crate) fn test_ipc_profile() -> Profile {
 fn shared_radio_peers(list: &[SharedRadioPeer]) -> Vec<bluecaster_core::settings::SharedPeer> {
     let mut peers: Vec<bluecaster_core::settings::SharedPeer> = Vec::new();
     for p in list {
-        let Some(addr) = bt_host::parse_addr(p.address.trim()) else { continue };
-        let address = bt_host::addr_str(&addr).to_uppercase();
+        let Some(addr) = bt_api::parse_addr(p.address.trim()) else { continue };
+        let address = bt_api::addr_str(&addr).to_uppercase();
         if peers.iter().any(|q| q.address == address) {
             continue;
         }
@@ -1277,7 +1278,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         auracast_sync_master_volume: s.dev_debug.auracast_sync_master_volume,
         le_buffer_margin: s.dev_debug.le_buffer_margin.map(|m| m.min(7)),
         le_buffer_trim: s.dev_debug.le_buffer_trim,
-        le_send_lead: s.dev_debug.le_send_lead.min(bt_host::SEND_LEAD_MAX),
+        le_send_lead: s.dev_debug.le_send_lead.min(bt_api::tuning::SEND_LEAD_MAX),
         le_realign_off: s.dev_debug.le_realign_off,
         le_mic_preset: s.dev_debug.le_mic_preset.trim().to_string(),
         le_media_preset: s.dev_debug.le_media_preset.trim().to_string(),
@@ -1387,7 +1388,7 @@ fn hid_err(m: &bluecaster_core::Msg) -> ErrorInfo {
 
 /// What the UI tells about an adapter's firmware besides Realtek's files.
 /// Per chip: a vendor's chips without a loader stay unsupported when others
-/// have one (bt_host::chips::LOADER_CHIPS)
+/// have one (bt_chips::chips::LOADER_CHIPS)
 fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
     if !chips::chip_supported(vendor, vid, pid) {
         return Some(Msg::new("firmware.vendor_unsupported"));
@@ -1480,7 +1481,7 @@ fn adapter_chip(vendor: ChipVendor, realtek_pid: Option<u16>, settings: &CoreSet
 fn windows_paired() -> Vec<String> {
     match win_sys::bt_paired::paired_devices() {
         Ok(list) => {
-            list.iter().filter(|d| d.remembered || d.authenticated).map(|d| bt_host::addr_str(&d.address)).collect()
+            list.iter().filter(|d| d.remembered || d.authenticated).map(|d| bt_api::addr_str(&d.address)).collect()
         }
         Err(e) => {
             tracing::debug!("Windows' paired devices: {e}");
@@ -1727,8 +1728,8 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
             let driver_firmware = match (&driver_fw, &driver_path) {
                 (Some(name), Some(path)) if from_driver => Some(ipc::DriverFirmware {
                     files: vec![name.clone()],
-                    version: bt_host::driver_package_version(path),
-                    package: bt_host::driver_package_inf(path),
+                    version: bt_chips::driver_files::package_version(path),
+                    package: bt_chips::driver_files::package_inf(path),
                 }),
                 _ if driver_fw.is_some() => None,
                 _ => match &firmware_source {
@@ -2051,7 +2052,7 @@ fn split_scan(found: &[ScannedDevice]) -> (Vec<Device>, Vec<Device>) {
 const LE_CODEC: &str = "LC3";
 
 // The window names Game Mode's default flush timeout from the protocol's copy
-const _: () = assert!(ipc::LE_GAME_FLUSH_TIMEOUT_DEFAULT == bt_host::GAME_FLUSH_TIMEOUT_DEFAULT);
+const _: () = assert!(ipc::LE_GAME_FLUSH_TIMEOUT_DEFAULT == bt_api::tuning::GAME_FLUSH_TIMEOUT_DEFAULT);
 
 /// The codec the UI shows for the core's LE Audio codec name: "LC3" for
 /// "LC3 (LE Audio)", a vendor codec's own name ("Game Mode")
@@ -2145,7 +2146,7 @@ fn to_ipc_le_stream(d: &LeStreamDetails) -> LeStreamInfo {
 /// frame length and frames per packet. None when nothing changed, or the
 /// stream is not an A2DP one under ABR (the values may be a stream's that
 /// ended).
-pub fn live_info(info: &ipc::StreamInfo, live: bt_host::LiveCodec) -> Option<ipc::StreamInfo> {
+pub fn live_info(info: &ipc::StreamInfo, live: media_queue::LiveCodec) -> Option<ipc::StreamInfo> {
     if !info.abr || info.le.is_some() {
         return None;
     }
@@ -2196,7 +2197,7 @@ pub fn link_totals(s: &LinkStats) -> (LinkTotals, LinkTotals, u32) {
 
 /// The remote device's chip of the A2DP link (None before its controller
 /// answered)
-pub fn remote_chip(d: &bt_host::LinkDetails) -> Option<ipc::RemoteChip> {
+pub fn remote_chip(d: &media_queue::LinkDetails) -> Option<ipc::RemoteChip> {
     if d.remote_version.is_none() && d.remote_features.is_none() && d.device_id.is_none() {
         return None;
     }
@@ -2216,14 +2217,14 @@ pub fn remote_chip(d: &bt_host::LinkDetails) -> Option<ipc::RemoteChip> {
             five_slot: f.five_slot(),
             edr_three_slot: f.edr_three_slot(),
             edr_five_slot: f.edr_five_slot(),
-            largest_packet: bt_host::link_details::best_packet(&f).to_owned(),
+            largest_packet: media_queue::stats::best_packet(&f).to_owned(),
         }),
         device_id: d.device_id.map(bluecaster_core::vendor::device_id_text),
     })
 }
 
 /// The A2DP link's state and readings (None without the link)
-pub fn link_details(d: &bt_host::LinkDetails) -> Option<ipc::LinkDetails> {
+pub fn link_details(d: &media_queue::LinkDetails) -> Option<ipc::LinkDetails> {
     use bluecaster_core::link::slots_ms;
     if d.central.is_none() && d.mode.is_none() {
         return None;
@@ -2232,10 +2233,10 @@ pub fn link_details(d: &bt_host::LinkDetails) -> Option<ipc::LinkDetails> {
         role: d.central.map(|c| if c { ipc::LinkRole::Central } else { ipc::LinkRole::Peripheral }),
         role_changes: d.role_changes,
         mode: d.mode.map(|m| match m {
-            bt_host::LinkMode::Active => ipc::LinkMode::Active,
-            bt_host::LinkMode::Hold => ipc::LinkMode::Hold,
-            bt_host::LinkMode::Sniff => ipc::LinkMode::Sniff,
-            bt_host::LinkMode::Park => ipc::LinkMode::Park,
+            media_queue::LinkMode::Active => ipc::LinkMode::Active,
+            media_queue::LinkMode::Hold => ipc::LinkMode::Hold,
+            media_queue::LinkMode::Sniff => ipc::LinkMode::Sniff,
+            media_queue::LinkMode::Park => ipc::LinkMode::Park,
         }),
         sniff_interval_ms: d.sniff_interval_slots.map(slots_ms),
         sniff_entries: d.sniff_entries,
@@ -2358,7 +2359,7 @@ pub fn broadcast_quality(
     rear_quality: Option<&str>,
     latency: Option<&str>,
     method: &str,
-) -> Result<(&'static str, Option<&'static str>, bt_host::BroadcastLatency), ErrorInfo> {
+) -> Result<(&'static str, Option<&'static str>, le_audio::broadcast::BroadcastLatency), ErrorInfo> {
     let preset_of = |q: &str| match q.trim().to_ascii_lowercase().as_str() {
         "" | "hq" => Ok(bluecaster_core::BROADCAST_PRESET_HQ),
         "mq" => Ok(bluecaster_core::BROADCAST_PRESET_MQ),
@@ -2376,12 +2377,12 @@ pub fn broadcast_quality(
     // both takes the front's, 5.1 on two adapters each its own
     let rear_preset = rear_quality.map(preset_of).transpose()?;
     let latency = match latency {
-        None => bt_host::BroadcastLatency::Normal,
-        Some(l) => bt_host::BroadcastLatency::parse(l).ok_or_else(|| {
+        None => le_audio::broadcast::BroadcastLatency::Normal,
+        Some(l) => le_audio::broadcast::BroadcastLatency::parse(l).ok_or_else(|| {
             bad_request(
                 "stream.bad_latency",
                 method,
-                format!("unknown latency \"{l}\" (one of {})", bt_host::BroadcastLatency::NAMES),
+                format!("unknown latency \"{l}\" (one of {})", le_audio::broadcast::BroadcastLatency::NAMES),
             )
         })?,
     };
@@ -2395,19 +2396,20 @@ pub fn broadcast_request(b: &BroadcastStream, legacy_max_media_payload: u16) -> 
     let (preset, rear_preset, latency) =
         broadcast_quality(&b.quality, b.rear_quality.as_deref(), b.latency.as_deref(), METHOD)?;
     let layout = match b.layout.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
-        None if b.split == Some(true) => bt_host::BroadcastLayout::Split,
-        None => bt_host::BroadcastLayout::Stereo,
-        Some(l) => bt_host::BroadcastLayout::parse(l).ok_or_else(|| {
+        None if b.split == Some(true) => le_audio::broadcast::BroadcastLayout::Split,
+        None => le_audio::broadcast::BroadcastLayout::Stereo,
+        Some(l) => le_audio::broadcast::BroadcastLayout::parse(l).ok_or_else(|| {
             bad_request(
                 "stream.bad_layout",
                 METHOD,
-                format!("unknown layout \"{l}\" (one of {})", bt_host::BroadcastLayout::NAMES),
+                format!("unknown layout \"{l}\" (one of {})", le_audio::broadcast::BroadcastLayout::NAMES),
             )
         })?,
     };
     // One mono channel, or left and right as broadcasts of their own (or
     // any layout of more than one channel): not both
-    let one_channel = matches!(layout, bt_host::BroadcastLayout::Stereo | bt_host::BroadcastLayout::Mono);
+    let one_channel =
+        matches!(layout, le_audio::broadcast::BroadcastLayout::Stereo | le_audio::broadcast::BroadcastLayout::Mono);
     if b.mono == Some(true) && !one_channel {
         return Err(bad_request("stream.bad_channels", METHOD, "mono and split cannot be used together".into()));
     }
@@ -2427,9 +2429,9 @@ pub fn broadcast_request(b: &BroadcastStream, legacy_max_media_payload: u16) -> 
     if let Some(source) = source {
         req.source = source;
     }
-    req.le = Some(bt_host::LeRequest {
+    req.le = Some(bluecaster_core::le_request::LeRequest {
         preset: Some(preset.into()),
-        broadcast: Some(bt_host::LeBroadcast {
+        broadcast: Some(bluecaster_core::le_request::LeBroadcast {
             name: b.name.clone(),
             code: b.code.clone(),
             mono: b.mono.unwrap_or(false),
@@ -2437,7 +2439,7 @@ pub fn broadcast_request(b: &BroadcastStream, legacy_max_media_payload: u16) -> 
             rear_preset: rear_preset.map(Into::into),
             latency,
         }),
-        ..bt_host::LeRequest::default()
+        ..bluecaster_core::le_request::LeRequest::default()
     });
     Ok(req)
 }
@@ -2465,7 +2467,7 @@ fn assistant_jobs(
     };
     let mut jobs: Vec<bluecaster_core::auracast_assist::Job> = Vec::with_capacity(b.receivers.len());
     for r in &b.receivers {
-        if bt_host::parse_addr(r.address.trim()).is_none() {
+        if bt_api::parse_addr(r.address.trim()).is_none() {
             return Err(bad(r, "not an address"));
         }
         let job = bluecaster_core::auracast_assist::job_for(layout, &r.address, &r.name, &r.channels, b.code.clone())
@@ -2592,7 +2594,7 @@ pub fn custom_request(c: &CustomStream, legacy_max_media_payload: u16) -> Result
         app_exe: if mode == "app" { id } else { String::new() },
         app_name: if mode == "app" { name } else { String::new() },
         volume_sync: c.volume_sync.clone().unwrap_or_else(|| "off".into()),
-        max_media_payload: c.max_media_payload.map(|v| bt_host::media::clamp_media_payload_limit(v as u32)),
+        max_media_payload: c.max_media_payload.map(|v| media_queue::media::clamp_media_payload_limit(v as u32)),
         ..CoreProfile::default()
     };
     let mut req = p
@@ -3404,7 +3406,7 @@ fn streams_developer_codec(stream: &StreamStatus) -> bool {
 /// again without them when developer mode is turned off
 /// (CoreSettings::media_payload_limit, CoreSettings::sbc_frame)
 fn streams_developer_setup(stream: &StreamStatus, p: &CoreProfile, default_limit: u16) -> bool {
-    let limit = bt_host::media::clamp_media_payload_limit(p.max_media_payload.unwrap_or(default_limit) as u32);
+    let limit = media_queue::media::clamp_media_payload_limit(p.max_media_payload.unwrap_or(default_limit) as u32);
     let frame = stream.info.as_ref().is_some_and(|i| {
         let xq = i.codec == codec::CodecKind::SbcXq.name();
         let mode = match (i.channels, xq) {
@@ -3612,19 +3614,19 @@ impl CoreState {
         // Windows started takes a while) can name unlisted adapters' chips:
         // the list anew then, through the state's own events
         let weak = Arc::downgrade(&state);
-        bt_host::driver_package::on_read(move || {
+        bt_chips::driver_package::on_read(move || {
             if let Some(state) = weak.upgrade() {
                 state.driver_packages_read();
             }
         });
         // ... also one that ended before the listener was there
-        if bt_host::driver_package::this_pc_if_ready().is_some() {
+        if bt_chips::driver_package::this_pc_if_ready().is_some() {
             state.driver_packages_read();
         }
         state
     }
 
-    /// The driver packages were read (bt_host::driver_package::on_read):
+    /// The driver packages were read (bt_chips::driver_package::on_read):
     /// the adapters anew when that changed what the list tells (a chip
     /// named by its package, the driver facts, the firmware's source).
     /// Compared without opening an adapter; published as any refresh.
@@ -3759,7 +3761,7 @@ impl CoreState {
     /// What an ABR encoder runs at now into the stream info (the sampler, a
     /// few times a second): published when it changed. Checked and applied
     /// under one lock, so that a state change meanwhile is never undone.
-    pub fn apply_live_codec(&self, live: Option<bt_host::LiveCodec>) {
+    pub fn apply_live_codec(&self, live: Option<media_queue::LiveCodec>) {
         let Some(live) = live else { return };
         {
             let mut g = self.snapshot.lock().unwrap_or_else(|e| e.into_inner());
@@ -4504,17 +4506,17 @@ impl CoreState {
     /// with it ends first (its keys are in use) -> how many of its
     /// addresses had keys on the adapter in use
     fn repair_device(&self, address: &str, le_audio: bool) -> Result<Value, ErrorInfo> {
-        let Some(addr) = bt_host::parse_addr(address) else {
+        let Some(addr) = bt_api::parse_addr(address) else {
             return Err(err("device.invalid_address", "error.invalid_address_format"));
         };
         let mut members = vec![addr];
         if le_audio && let Some(group) = self.service.known_le_sets().group_of(address) {
-            members.extend(group.iter().filter_map(|m| bt_host::parse_addr(m)).filter(|m| *m != addr));
+            members.extend(group.iter().filter_map(|m| bt_api::parse_addr(m)).filter(|m| *m != addr));
         }
         let (_, s) = self.snapshot();
         let list = profiles::load(&self.config_dir());
         let of_it = |p: &CoreProfile| {
-            p.le_audio == le_audio && bt_host::parse_addr(&p.device_address).is_some_and(|a| members.contains(&a))
+            p.le_audio == le_audio && bt_api::parse_addr(&p.device_address).is_some_and(|a| members.contains(&a))
         };
         let streaming = s.stream.profile.as_ref().is_some_and(|n| list.iter().any(|p| p.name == *n && of_it(p)));
         if streaming && s.stream.state != StreamState::Idle {
@@ -4528,7 +4530,7 @@ impl CoreState {
             .map_err(|m| ErrorInfo { code: "device.repair_failed".into(), message: msg(&m) })?;
         tracing::info!(
             "device {}: pairing taken out ({had} of {} address(es) had keys); the next connection pairs anew",
-            bt_host::addr_str(&addr),
+            bt_api::addr_str(&addr),
             members.len()
         );
         Ok(Value::from(had))
@@ -4951,7 +4953,7 @@ impl CoreState {
         let addr = |v: &[String], i: usize| -> Result<String, ErrorInfo> {
             v.get(i)
                 .map(|a| a.trim().to_uppercase())
-                .filter(|a| bt_host::parse_addr(a).is_some())
+                .filter(|a| bt_api::parse_addr(a).is_some())
                 .ok_or_else(|| bad_request("classic.devices", METHOD, "a speaker is not chosen".into()))
         };
         // A stereo side has one device (its left one's)
@@ -4990,7 +4992,7 @@ impl CoreState {
             if rr.is_some() { "two speakers" } else { "one stereo device" },
             if here { " on this adapter" } else { " on the second adapter, first" }
         );
-        let rl_addr = bt_host::parse_addr(&rl).expect("checked");
+        let rl_addr = bt_api::parse_addr(&rl).expect("checked");
         bluecaster_core::multi_out::set_classic_rear(here.then_some(rl_addr));
         if !here {
             let adapter = self.classic_adapter()?;
@@ -5001,7 +5003,7 @@ impl CoreState {
         // pair's second)
         self.classic_front_stop().await;
         matrix_mix::set_classic_part(pipeline::mix::StereoPart::PairFront);
-        let fr_addr = fr.as_deref().and_then(bt_host::parse_addr);
+        let fr_addr = fr.as_deref().and_then(bt_api::parse_addr);
         let keep = |a: [u8; 6]| Some(a) == fr_addr || (here && a == rl_addr);
         for o in self.service.outputs_status() {
             if !keep(o.addr) {
@@ -5143,7 +5145,7 @@ impl CoreState {
         let addr = |v: &[String], i: usize| v.get(i).map(|a| a.trim().to_string()).unwrap_or_default();
         let fl = self.service.host().and_then(|h| h.remote_volume());
         let output = |a: &str| {
-            let a = bt_host::parse_addr(a)?;
+            let a = bt_api::parse_addr(a)?;
             self.service.outputs_status().into_iter().find(|o| o.addr == a).and_then(|o| o.volume)
         };
         let fr = if config.front_stereo { None } else { output(&addr(&config.front, 1)) };
@@ -5264,13 +5266,13 @@ impl CoreState {
             // A stereo side's right speaker is its left one
             1 | 3 if !config.has_speaker(i) => Ok(Value::Null),
             1 => {
-                if let Some(a) = bt_host::parse_addr(&addr(&config.front, 1)) {
+                if let Some(a) = bt_api::parse_addr(&addr(&config.front, 1)) {
                     self.service.outputs_volume(a, volume);
                 }
                 Ok(Value::Null)
             }
             2 if config.rear_here() => {
-                if let Some(a) = bt_host::parse_addr(&addr(&config.rear, 0)) {
+                if let Some(a) = bt_api::parse_addr(&addr(&config.rear, 0)) {
                     self.service.outputs_volume(a, volume);
                 }
                 Ok(Value::Null)
@@ -5438,7 +5440,7 @@ impl CoreState {
         tracing::info!("classic surround: the {} pair starts again", if rear { "rear" } else { "front" });
         if rear && config.rear_here() {
             // The rear's stereo device: its output here again
-            let addr = bt_host::parse_addr(&left(&config.rear))
+            let addr = bt_api::parse_addr(&left(&config.rear))
                 .ok_or_else(|| bad_request("classic.devices", METHOD, "no RL".into()))?;
             let kind = codec::CodecKind::from_key(config.rear_codec());
             self.service.outputs_remove(addr);
@@ -5478,7 +5480,7 @@ impl CoreState {
             1 => {
                 let fr = right(&config.front);
                 let addr =
-                    bt_host::parse_addr(&fr).ok_or_else(|| bad_request("classic.devices", METHOD, "no FR".into()))?;
+                    bt_api::parse_addr(&fr).ok_or_else(|| bad_request("classic.devices", METHOD, "no FR".into()))?;
                 self.service.outputs_remove(addr);
                 self.service
                     .outputs_add(addr, String::new(), true)
@@ -5708,14 +5710,14 @@ impl CoreState {
         self.stop();
         let config = crate::classic::load_config(&self.config_dir());
         if config.rear_here() {
-            if let Some(rl) = config.rear.first().and_then(|a| bt_host::parse_addr(a)) {
+            if let Some(rl) = config.rear.first().and_then(|a| bt_api::parse_addr(a)) {
                 self.service.outputs_remove(rl);
             }
         } else if let Err(e) = self.classic.call(Method::StreamStop).await {
             tracing::warn!("classic surround: the rear not stopped: {e}");
         }
         bluecaster_core::multi_out::set_classic_rear(None);
-        let fr = config.front.get(1).and_then(|a| bt_host::parse_addr(a)).filter(|_| !config.front_stereo);
+        let fr = config.front.get(1).and_then(|a| bt_api::parse_addr(a)).filter(|_| !config.front_stereo);
         if let Some(fr) = fr {
             self.service.outputs_remove(fr);
         }
@@ -6053,7 +6055,7 @@ impl CoreState {
     /// profile.save: adds or replaces a profile; the stream of the profile
     /// in use takes the change in place or starts again
     fn save_profile(self: &Arc<Self>, profile: &Profile, original_name: Option<String>) -> Result<Value, ErrorInfo> {
-        if profile.name.trim().is_empty() || bt_host::parse_addr(&profile.device_address).is_none() {
+        if profile.name.trim().is_empty() || bt_api::parse_addr(&profile.device_address).is_none() {
             return Err(err("profile.invalid", "error.invalid_address_format"));
         }
         let dir = self.config_dir();
@@ -6397,7 +6399,7 @@ impl CoreState {
         }
         let settings = self.service.settings();
         let list = profiles::load(&self.config_dir());
-        let profile = find_classic_profile(&list, &settings.last_profile, &bt_host::addr_str(&addr));
+        let profile = find_classic_profile(&list, &settings.last_profile, &bt_api::addr_str(&addr));
         match profile {
             Some(name) => {
                 tracing::info!("a saved device connected: starting {}", bluecaster_core::diag::quoted(&name));
@@ -6478,7 +6480,7 @@ impl CoreState {
         let sets = le_sets::KnownSets::of(le_sets::load(&dir));
         let list = profiles::load(&dir);
         let addrs: Vec<[u8; 6]> =
-            le_watch_addresses(&list, &sets).iter().filter_map(|a| bt_host::parse_addr(a)).collect();
+            le_watch_addresses(&list, &sets).iter().filter_map(|a| bt_api::parse_addr(a)).collect();
         if addrs.is_empty() {
             return false;
         }
@@ -6493,7 +6495,7 @@ impl CoreState {
             return true;
         }
         let settings = self.service.settings();
-        match find_le_profile(&list, &settings.last_profile, &bt_host::addr_str(&addr), &sets) {
+        match find_le_profile(&list, &settings.last_profile, &bt_api::addr_str(&addr), &sets) {
             Some(name) if !self.service.is_running() && !self.service.is_scanning() => {
                 tracing::info!(
                     "a saved LE Audio device asks to connect: starting {}",
@@ -6929,8 +6931,8 @@ impl CoreState {
         &self,
         instance_id: &str,
         text: &str,
-    ) -> (Result<bt_host::script::Script, Vec<String>>, ScriptCheck) {
-        let parsed = bt_host::script::parse(text);
+    ) -> (Result<bt_chips::script::Script, Vec<String>>, ScriptCheck) {
+        let parsed = bt_chips::script::parse(text);
         let (_, s) = self.snapshot();
         let vendor = s
             .adapter
@@ -6938,7 +6940,7 @@ impl CoreState {
             .iter()
             .find(|a| a.instance_id == instance_id)
             .map_or(ChipVendor::Unknown, |a| chips::vendor_for_usb(a.vid, a.pid, None));
-        let line = |l: &bt_host::script::ScriptLine| format!("line {}: {}", l.line, l.text);
+        let line = |l: &bt_chips::script::ScriptLine| format!("line {}: {}", l.line, l.text);
         let check = match &parsed {
             Ok(script) => ScriptCheck {
                 errors: Vec::new(),
@@ -7315,7 +7317,7 @@ impl CoreState {
                     let list: Vec<NearbyLeDevice> = found
                         .iter()
                         .map(|d| NearbyLeDevice {
-                            address: bt_host::addr_str(&d.addr).to_uppercase(),
+                            address: bt_api::addr_str(&d.addr).to_uppercase(),
                             name: d.name.clone(),
                             rssi: d.rssi.into(),
                             appearance: d.appearance.into(),
@@ -7338,7 +7340,7 @@ impl CoreState {
                         .iter()
                         .filter(|d| d.is_a2dp_sink())
                         .map(|d| WindowsPairedDevice {
-                            address: bt_host::addr_str(&d.address),
+                            address: bt_api::addr_str(&d.address),
                             name: d.name.clone(),
                             audio: d.is_a2dp_sink(),
                         })
@@ -7364,7 +7366,7 @@ impl CoreState {
                 blocking(Box::new(move |me| me.repair_device(&address, le_audio == Some(true)))).await
             }
             Method::DeviceForgetCodecs { address } => {
-                if bt_host::parse_addr(&address).is_none() {
+                if bt_api::parse_addr(&address).is_none() {
                     return Err(err("device.invalid_address", "error.invalid_address_format"));
                 }
                 if self.service.forget_device_codecs(&address) {
@@ -7373,7 +7375,7 @@ impl CoreState {
                 Ok(Value::Null)
             }
             Method::DeviceCodecAssumed { address, codec, on } => {
-                if bt_host::parse_addr(&address).is_none() {
+                if bt_api::parse_addr(&address).is_none() {
                     return Err(err("device.invalid_address", "error.invalid_address_format"));
                 }
                 let Some(kind) = codec::CodecKind::from_key(&codec) else {
@@ -7393,13 +7395,13 @@ impl CoreState {
             }
             Method::DeviceRename { address, name, le_audio } => {
                 let name = name.trim();
-                let Some(addr) = bt_host::parse_addr(&address) else {
+                let Some(addr) = bt_api::parse_addr(&address) else {
                     return Err(err("device.invalid_address", "error.invalid_address_format"));
                 };
                 if name.is_empty() || name.contains(['\n', '\r', '|']) {
                     return Err(bad_request("device.invalid_name", "device.rename", format!("name \"{name}\"")));
                 }
-                let (dir, address) = (self.config_dir(), bt_host::addr_str(&addr));
+                let (dir, address) = (self.config_dir(), bt_api::addr_str(&addr));
                 let r = if le_audio == Some(true) {
                     devices::save_le(&dir, &address, name)
                 } else {
@@ -7698,7 +7700,7 @@ impl CoreState {
                             stream.info.as_ref().map(|i| i.codec.clone()),
                         )
                     };
-                    let fr_addr = st.config.front.get(1).and_then(|a| bt_host::parse_addr(a.trim()));
+                    let fr_addr = st.config.front.get(1).and_then(|a| bt_api::parse_addr(a.trim()));
                     let fr = self
                         .service
                         .outputs_status()
@@ -7716,7 +7718,7 @@ impl CoreState {
                     st.speakers[1] = fr;
                     // The rear's stereo device as an output here
                     if st.config.rear_here() {
-                        let rl_addr = st.config.rear.first().and_then(|a| bt_host::parse_addr(a.trim()));
+                        let rl_addr = st.config.rear.first().and_then(|a| bt_api::parse_addr(a.trim()));
                         st.speakers[2] = self
                             .service
                             .outputs_status()
@@ -8350,7 +8352,7 @@ impl CoreState {
                     let list: Vec<WindowsPairedDevice> = win_sys::bt_paired::devices_through(&instance_id)
                         .iter()
                         .map(|d| WindowsPairedDevice {
-                            address: bt_host::addr_str(&d.address),
+                            address: bt_api::addr_str(&d.address),
                             name: d.name.clone(),
                             audio: d.is_a2dp_sink(),
                         })
@@ -8477,7 +8479,7 @@ impl CoreState {
                     Ok(json(&ScriptResult {
                         path,
                         summary,
-                        lines: bt_host::script::report_text(&report),
+                        lines: bt_chips::script::report_text(&report),
                         other_events: report.other_events.iter().map(|e| hex(e)).collect(),
                     }))
                 }))
@@ -8772,7 +8774,7 @@ impl CoreState {
                 if !self.service.settings().multi_output() {
                     return Err(err("developer.off", "ipc.error.developer_only"));
                 }
-                let addr = bt_host::parse_addr(address.trim())
+                let addr = bt_api::parse_addr(address.trim())
                     .ok_or_else(|| bad_request("outputs.address", "outputs.add", format!("\"{address}\"")))?;
                 self.service.outputs_add(addr, String::new(), tws).map_err(|e| {
                     if e == bluecaster_core::OUTPUT_IS_STREAM {
@@ -8786,7 +8788,7 @@ impl CoreState {
                 Ok(json(&to_ipc_outputs(&self.service)))
             }
             Method::OutputsRemove { address } => {
-                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                if let Some(addr) = bt_api::parse_addr(address.trim()) {
                     blocking(Box::new(move |me| {
                         me.service.outputs_remove(addr);
                         Ok(json(&to_ipc_outputs(&me.service)))
@@ -8797,7 +8799,7 @@ impl CoreState {
                 }
             }
             Method::OutputsOffset { address, ms } => {
-                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                if let Some(addr) = bt_api::parse_addr(address.trim()) {
                     self.service.outputs_offset(addr, ms);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
@@ -8811,7 +8813,7 @@ impl CoreState {
                     ),
                     None => None,
                 };
-                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                if let Some(addr) = bt_api::parse_addr(address.trim()) {
                     self.service.outputs_codec(addr, choice);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
@@ -8821,7 +8823,7 @@ impl CoreState {
                 Ok(json(&to_ipc_outputs(&self.service)))
             }
             Method::OutputsVolume { address, volume } => {
-                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                if let Some(addr) = bt_api::parse_addr(address.trim()) {
                     self.service.outputs_volume(addr, volume);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
@@ -8829,7 +8831,7 @@ impl CoreState {
             Method::OutputsChannel { address, channel } => {
                 let pick = pipeline::channels::Pick::from_key(channel.trim())
                     .ok_or_else(|| bad_request("outputs.channel", "outputs.channel", format!("\"{channel}\"")))?;
-                if let Some(addr) = bt_host::parse_addr(address.trim()) {
+                if let Some(addr) = bt_api::parse_addr(address.trim()) {
                     self.service.outputs_pick(addr, pick);
                 }
                 Ok(json(&to_ipc_outputs(&self.service)))
@@ -9280,18 +9282,18 @@ mod tests {
                 .map(|r| r.le.and_then(|l| l.broadcast).map(|b| b.latency).unwrap_or_default())
                 .map_err(|e| e.code)
         };
-        assert_eq!(latency(None), Ok(bt_host::BroadcastLatency::Normal));
-        assert_eq!(latency(Some("low")), Ok(bt_host::BroadcastLatency::Low));
-        assert_eq!(latency(Some("lowest")), Ok(bt_host::BroadcastLatency::Lowest));
+        assert_eq!(latency(None), Ok(le_audio::broadcast::BroadcastLatency::Normal));
+        assert_eq!(latency(Some("low")), Ok(le_audio::broadcast::BroadcastLatency::Low));
+        assert_eq!(latency(Some("lowest")), Ok(le_audio::broadcast::BroadcastLatency::Lowest));
         assert_eq!(latency(Some("fast")), Err("stream.bad_latency".to_string()));
     }
 
     #[test]
     fn auracast_set_quality_reads_the_quality_as_a_start_does() {
         let q = broadcast_quality("48_6", Some("48_2"), Some("low"), "auracast.set_quality").unwrap();
-        assert_eq!(q, ("48_6_2", Some("48_2_2"), bt_host::BroadcastLatency::Low));
+        assert_eq!(q, ("48_6_2", Some("48_2_2"), le_audio::broadcast::BroadcastLatency::Low));
         let q = broadcast_quality("hq", None, None, "auracast.set_quality").unwrap();
-        assert_eq!(q, (bluecaster_core::BROADCAST_PRESET_HQ, None, bt_host::BroadcastLatency::Normal));
+        assert_eq!(q, (bluecaster_core::BROADCAST_PRESET_HQ, None, le_audio::broadcast::BroadcastLatency::Normal));
         let code = |q, r, l| broadcast_quality(q, r, l, "auracast.set_quality").map_err(|e| e.code).err();
         assert_eq!(code("best", None, None).as_deref(), Some("stream.bad_quality"));
         assert_eq!(code("hq", Some("best"), None).as_deref(), Some("stream.bad_quality"));
@@ -9315,8 +9317,11 @@ mod tests {
         for (mono, split) in [(Some(true), Some(false)), (Some(false), Some(true)), (None, None), (Some(true), None)] {
             let req = broadcast_request(&b(mono, split), 0).expect("accepted");
             let le = req.le.and_then(|l| l.broadcast).expect("a broadcast");
-            let layout =
-                if split == Some(true) { bt_host::BroadcastLayout::Split } else { bt_host::BroadcastLayout::Stereo };
+            let layout = if split == Some(true) {
+                le_audio::broadcast::BroadcastLayout::Split
+            } else {
+                le_audio::broadcast::BroadcastLayout::Stereo
+            };
             assert_eq!((le.mono, le.layout), (mono.unwrap_or(false), layout));
         }
     }
@@ -9441,7 +9446,7 @@ mod tests {
     fn this_pcs_diagnostics() {
         let dir = std::env::temp_dir().join(format!("bluecaster-diagnostics-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(60));
+        let packages = bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(60));
         let (list, _) = adapter_infos(&dir, &CoreSettings::default(), None);
         let adapters = bluecaster_core::adapter::adapters(false, true);
         let in_use = list.iter().find(|a| a.driver.usable()).map(|a| a.instance_id.clone());
@@ -10833,7 +10838,7 @@ mod tests {
     #[test]
     fn live_codec_values_go_into_the_stream_info() {
         let info = sbc_abr_info();
-        let live = bt_host::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
+        let live = media_queue::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
         let next = live_info(&info, live).unwrap();
         assert_eq!(next.bitrate_kbps, 249);
         let d = next.details.as_deref().unwrap();
@@ -10843,7 +10848,7 @@ mod tests {
         // Nothing changed: nothing to send
         assert_eq!(live_info(&next, live), None);
         // At most 15 frames (the 4-bit count)
-        let small = bt_host::LiveCodec { bitrate_kbps: 100, bitpool: 12, frame_bytes: 40 };
+        let small = media_queue::LiveCodec { bitrate_kbps: 100, bitpool: 12, frame_bytes: 40 };
         assert_eq!(live_info(&info, small).unwrap().details.unwrap().frames_per_packet, Some(15));
         // Not under ABR, or LE Audio: left alone
         let fixed = ipc::StreamInfo { abr: false, ..info.clone() };
@@ -10866,7 +10871,7 @@ mod tests {
         };
         let state =
             CoreState::new(Arc::new(Service::new(options, tx)), Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
-        let live = bt_host::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
+        let live = media_queue::LiveCodec { bitrate_kbps: 249, bitpool: 35, frame_bytes: 83 };
         let mut events = state.subscribe();
         let set = |st: StreamState| {
             state.publish(Event::Stream(StreamStatus { state: st, info: Some(sbc_abr_info()), ..Default::default() }))
@@ -10984,23 +10989,23 @@ mod tests {
 
     #[test]
     fn link_details_to_the_protocol() {
-        let mut d = bt_host::LinkDetails::default();
+        let mut d = media_queue::LinkDetails::default();
         assert_eq!((remote_chip(&d), link_details(&d)), (None, None));
-        d.remote_version = Some(bt_host::RemoteVersion { lmp_version: 12, company_id: 0x7777, lmp_subversion: 3 });
+        d.remote_version = Some(media_queue::RemoteVersion { lmp_version: 12, company_id: 0x7777, lmp_subversion: 3 });
         let chip = remote_chip(&d).unwrap();
         // An unlisted maker shows as its ID
         assert_eq!((chip.company.as_deref(), chip.version.as_deref()), (Some("0x7777"), Some("5.3")));
         assert!(chip.features.is_none());
-        d.remote_features = Some(bt_host::RemoteFeatures([0x03, 0, 0, 0x02, 0x80, 0x01, 0, 0]));
+        d.remote_features = Some(media_queue::RemoteFeatures([0x03, 0, 0, 0x02, 0x80, 0x01, 0, 0]));
         assert_eq!(remote_chip(&d).unwrap().features.unwrap().largest_packet, "2-DH5");
         // The maker its Device ID record gives, once read
         assert_eq!(remote_chip(&d).unwrap().device_id, None);
-        d.device_id = Some(bt_host::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
+        d.device_id = Some(bt_api::DeviceId { source: 1, vendor: 0x0094, product: 0x0107 });
         assert_eq!(remote_chip(&d).unwrap().device_id.as_deref(), Some("Airoha (0x0094), product 0x0107, chip maker"));
-        let only_id = bt_host::LinkDetails { device_id: d.device_id, ..Default::default() };
+        let only_id = media_queue::LinkDetails { device_id: d.device_id, ..Default::default() };
         assert!(remote_chip(&only_id).is_some_and(|c| c.company.is_none() && c.device_id.is_some()));
         d.central = Some(true);
-        d.mode = Some(bt_host::LinkMode::Sniff);
+        d.mode = Some(media_queue::LinkMode::Sniff);
         d.sniff_interval_slots = Some(80);
         d.supervision_timeout_slots = Some(8000);
         let l = link_details(&d).unwrap();

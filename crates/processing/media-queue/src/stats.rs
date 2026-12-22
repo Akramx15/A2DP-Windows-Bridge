@@ -449,6 +449,34 @@ impl LinkMode {
     }
 }
 
+/// The largest ACL packet type the features allow ("3-DH5", "2-DH3", "DH1")
+pub fn best_packet(f: &RemoteFeatures) -> &'static str {
+    if f.edr_3m() || f.edr_2m() {
+        let slots = if f.edr_five_slot() {
+            5
+        } else if f.edr_three_slot() {
+            3
+        } else {
+            1
+        };
+        return match (f.edr_3m(), slots) {
+            (true, 5) => "3-DH5",
+            (true, 3) => "3-DH3",
+            (true, _) => "3-DH1",
+            (false, 5) => "2-DH5",
+            (false, 3) => "2-DH3",
+            (false, _) => "2-DH1",
+        };
+    }
+    if f.five_slot() {
+        "DH5"
+    } else if f.three_slot() {
+        "DH3"
+    } else {
+        "DH1"
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
