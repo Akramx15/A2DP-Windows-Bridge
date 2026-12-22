@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use audio_capture::supervise::{AppHost, AppSource, DeviceSource, open_or_recording_side};
 use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
 use bt_host::{BtHost, ConfigureError, ConnectFailure, HeadsetMic, MediaSink, ReconnectError, SdpRecord};
 use codec::caps::{self, ConfigError, Configuration, RemoteCaps, Unavailable};
@@ -701,6 +702,35 @@ impl Sink for SharedInput {
     }
 }
 
+/// What an application capture asks the session: the processes as the
+/// session host sees them, the names the log may show, and the capture
+/// options with the developer overrides in force at each attach
+struct SessionApps;
+
+impl AppHost for SessionApps {
+    fn find_process(&self, exe: &str) -> Option<u32> {
+        session_host::activity::find_process(exe)
+    }
+
+    fn process_exited(&self, process_id: u32) -> bool {
+        session_host::activity::process_exited(process_id)
+    }
+
+    fn log_name<'a>(&self, name: &'a str) -> &'a str {
+        crate::diag::log_name(name)
+    }
+
+    fn options(&self, rate: u32) -> CaptureOptions {
+        CaptureOptions {
+            preferred_rate: Some(rate),
+            fill_silence: true,
+            raw: false,
+            silence_behind: codec::dev::overrides().silence_behind,
+            low_latency: codec::dev::overrides().low_latency_capture,
+        }
+    }
+}
+
 pub(crate) fn input_format(f: Format) -> InputFormat {
     InputFormat {
         sample_rate: f.sample_rate,
@@ -710,155 +740,6 @@ pub(crate) fn input_format(f: Format) -> InputFormat {
             SampleFormat::I16 => SampleType::I16,
             SampleFormat::I32 => SampleType::I32,
         },
-    }
-}
-
-/// Application capture that follows the app: attaches by executable name and
-/// notices when the process exits, so it can attach again when it is
-/// started anew
-struct AppSource {
-    exe: String,
-    sample_rate: u32,
-    running: Option<Running>,
-    process_id: u32,
-    failed_pid: u32,
-}
-
-impl AppSource {
-    fn attach(&mut self, input: &SharedInput) -> bool {
-        let Some(pid) = session_host::activity::find_process(&self.exe) else {
-            tracing::trace!("app capture: {} not found", crate::diag::log_name(&self.exe));
-            return false;
-        };
-        let exe = crate::diag::log_name(&self.exe);
-        tracing::debug!("app capture: attaching to {exe} (PID {pid}) at {} Hz", self.sample_rate);
-        let options = CaptureOptions {
-            preferred_rate: Some(self.sample_rate),
-            fill_silence: true,
-            raw: false,
-            silence_behind: codec::dev::overrides().silence_behind,
-            low_latency: codec::dev::overrides().low_latency_capture,
-        };
-        let started = Capture::open(&Source::Application { process_id: pid }, &options)
-            .and_then(|c| c.start(Box::new(input.clone())));
-        match started {
-            Ok(r) => {
-                tracing::info!("capturing app {exe} (PID {pid})");
-                self.running = Some(r);
-                self.process_id = pid;
-                true
-            }
-            Err(e) => {
-                if self.failed_pid != pid {
-                    tracing::warn!("cannot capture {exe} (PID {pid}): {e}");
-                }
-                self.failed_pid = pid;
-                false
-            }
-        }
-    }
-
-    fn exited(&self) -> bool {
-        self.running.is_some()
-            && (session_host::activity::process_exited(self.process_id)
-                || self.running.as_ref().is_some_and(|r| r.ended()))
-    }
-
-    fn detach(&mut self) {
-        if let Some(r) = self.running.take() {
-            r.stop();
-        }
-    }
-}
-
-/// Device capture (loopback of a device, or the test tone). Windows ends a
-/// loopback capture when the device is removed, disabled or its format
-/// changes, and when an app takes the device in exclusive mode
-/// (AUDCLNT_E_DEVICE_INVALIDATED): it is opened again, until the device is
-/// back. While an app holds a virtual cable exclusively, the cable's
-/// recording side ("CABLE Output") stands in: the cable passes what that app
-/// plays through to it (issue #625).
-struct DeviceSource {
-    source: Source,
-    options: CaptureOptions,
-    running: Option<Running>,
-    /// Logged once per outage
-    failed: bool,
-    /// `running` records the device's recording side, not `source`
-    on_recording_side: bool,
-    /// Another app holds the device exclusively and nothing stands in
-    held: bool,
-}
-
-impl DeviceSource {
-    fn new(source: Source, options: CaptureOptions, on_recording_side: bool) -> DeviceSource {
-        DeviceSource { source, options, running: None, failed: false, on_recording_side, held: false }
-    }
-
-    fn ended(&self) -> bool {
-        self.running.as_ref().is_some_and(Running::ended)
-    }
-
-    fn detach(&mut self) {
-        if let Some(r) = self.running.take() {
-            r.stop();
-        }
-    }
-
-    /// Opens the source again; the caller starts it (its format may differ).
-    /// A device another app holds exclusively: its recording side instead,
-    /// if it has one.
-    fn reopen(&mut self) -> Option<Capture> {
-        match open_or_recording_side(&self.source, &self.options) {
-            Ok((c, side)) => {
-                self.on_recording_side = side;
-                self.held = false;
-                Some(c)
-            }
-            Err(e) => {
-                self.held = e.in_exclusive_use();
-                if !self.failed {
-                    tracing::warn!("audio capture: cannot open the device again yet: {e}");
-                }
-                self.failed = true;
-                None
-            }
-        }
-    }
-
-    /// While the recording side stands in: the device itself, once the app
-    /// that held it lets go (the loopback opens again)
-    fn device_free(&mut self) -> Option<Capture> {
-        if !self.on_recording_side {
-            return None;
-        }
-        let capture = Capture::open(&self.source, &self.options).ok()?;
-        tracing::info!("audio capture: the device is free again, capturing it instead of its recording side");
-        self.on_recording_side = false;
-        Some(capture)
-    }
-
-    /// Nothing to capture: another app holds the device exclusively
-    fn waiting(&self) -> bool {
-        self.held && self.running.is_none()
-    }
-
-    fn start(&mut self, capture: Capture, input: &SharedInput) -> bool {
-        match capture.start(Box::new(input.clone())) {
-            Ok(r) => {
-                tracing::info!("audio capture: device opened again, capturing");
-                self.running = Some(r);
-                self.failed = false;
-                true
-            }
-            Err(e) => {
-                if !self.failed {
-                    tracing::warn!("audio capture: cannot start the device again yet: {e}");
-                }
-                self.failed = true;
-                false
-            }
-        }
     }
 }
 
@@ -873,14 +754,14 @@ impl ActiveSource {
     fn waiting(&self) -> bool {
         match self {
             ActiveSource::Capture(d) => d.waiting(),
-            ActiveSource::App(a) => a.running.is_none(),
+            ActiveSource::App(a) => a.running().is_none(),
         }
     }
 
     fn running(&self) -> Option<&Running> {
         match self {
-            ActiveSource::Capture(d) => d.running.as_ref(),
-            ActiveSource::App(a) => a.running.as_ref(),
+            ActiveSource::Capture(d) => d.running(),
+            ActiveSource::App(a) => a.running(),
         }
     }
 
@@ -957,36 +838,6 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
     }
 }
 
-/// Opens `source`. A render device another app holds exclusively: its paired
-/// recording side instead (true), if it has one. A virtual cable passes the
-/// exclusive app's audio through to that side; a loopback gets nothing.
-fn open_or_recording_side(source: &Source, options: &CaptureOptions) -> Result<(Capture, bool), CaptureError> {
-    let held = match Capture::open(source, options) {
-        Ok(c) => return Ok((c, false)),
-        Err(e) if e.in_exclusive_use() => e,
-        Err(e) => return Err(e),
-    };
-    let render = match source {
-        Source::RenderDevice { id } => Some(id.clone()),
-        Source::SystemLoopback => audio_capture::default_render_device(),
-        _ => None,
-    };
-    let Some(side) = render.as_deref().and_then(audio_capture::paired_capture_device) else {
-        tracing::info!("audio capture: another app holds the device exclusively; it has no recording side");
-        return Err(held);
-    };
-    match Capture::open(&Source::CaptureDevice { id: side }, options) {
-        Ok(c) => {
-            tracing::info!("audio capture: another app holds the device exclusively, capturing its recording side");
-            Ok((c, true))
-        }
-        Err(e) => {
-            tracing::warn!("audio capture: another app holds the device exclusively; its recording side: {e}");
-            Err(held)
-        }
-    }
-}
-
 /// System Loopback may stand in when `source` cannot be opened: a chosen
 /// virtual or output device only (removed, disabled, held by another app),
 /// an empty choice stays the error it is
@@ -1025,7 +876,7 @@ fn start_source(
     match (opened, request) {
         (Some((mut device, capture)), _) => match capture.start(Box::new(input.clone())) {
             Ok(r) => {
-                device.running = Some(r);
+                device.set_running(r);
                 Some(ActiveSource::Capture(device))
             }
             Err(e) => {
@@ -1034,8 +885,7 @@ fn start_source(
             }
         },
         (None, SourceRequest::Application { exe }) => {
-            let mut app =
-                AppSource { exe: exe.clone(), sample_rate: rate, running: None, process_id: 0, failed_pid: 0 };
+            let mut app = AppSource::new(exe.clone(), rate, Box::new(SessionApps));
             if !app.attach(input) {
                 // Not running yet is fine: the capture attaches once it is up
                 tracing::info!("{exe} is not running yet, waiting for it");
@@ -3793,11 +3643,11 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             && !headset.active()
         {
             if app.exited() {
-                tracing::info!("{} exited, waiting for it to start again", app.exe);
+                tracing::info!("{} exited, waiting for it to start again", app.exe());
                 app.detach();
             }
             app_ticks += 1;
-            if app.running.is_none() && app_ticks.is_multiple_of(5) {
+            if app.running().is_none() && app_ticks.is_multiple_of(5) {
                 app.attach(&input);
             }
         }
@@ -3811,20 +3661,20 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             && !headset.active()
         {
             if dev.ended() {
-                let why = dev.running.as_ref().and_then(Running::end_reason);
+                let why = dev.running().and_then(Running::end_reason);
                 tracing::warn!("audio capture ended ({why:?}), opening the device again");
                 dev.detach();
                 reopen_ticks = 0;
             }
             let mut next = None;
-            if dev.running.is_none() {
+            if dev.running().is_none() {
                 reopen_ticks += 1;
                 // Held exclusively: back within a second of the app letting go
-                let every = if reopen_ticks <= 50 || dev.held { 5 } else { 50 };
+                let every = if reopen_ticks <= 50 || dev.held() { 5 } else { 50 };
                 if reopen_ticks % every == 1 {
                     next = dev.reopen();
                 }
-            } else if dev.on_recording_side {
+            } else if dev.on_recording_side() {
                 side_ticks += 1;
                 if side_ticks.is_multiple_of(5) {
                     next = dev.device_free();

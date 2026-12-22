@@ -19,6 +19,7 @@ mod loopback;
 pub mod received;
 mod remote;
 mod silence;
+pub mod supervise;
 mod tone;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
