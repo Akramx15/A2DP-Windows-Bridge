@@ -135,7 +135,7 @@ Le code forme un seul workspace Cargo (`Cargo.toml` à la racine du dépôt).
 
 - **Bibliothèques** : `crates/<layer>/<crate>`, un dossier par couche.
 - **Programmes** : `app/src/core`, `app/src/ui` et `app/src/driver`.
-- La crate `aptx-adaptive`, intégrée au dépôt, est une dépendance par chemin de `codec` et reste hors du workspace.
+- La crate `aptx-adaptive`, intégrée au dépôt, est une dépendance par chemin de `codec-aptx-adaptive` et reste hors du workspace.
 - Seules les crates `*-sys` et `win-sys` peuvent contenir du code `unsafe`. Toutes les autres crates ont `#![forbid(unsafe_code)]`.
 
 Le son traverse les couches dans cet ordre : audio → codecs → processing → profiles → stack → transport. Aujourd'hui, `cargo tree` confirme ces règles :
@@ -155,7 +155,9 @@ D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` e
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilent les encodeurs C et les exposent ; une crate par bibliothèque, pour que chaque licence reste séparée |
 | `crates/codecs` | `sbc-voice-sys` | Compile les codecs fournis avec BTstack, à part de la pile : le décodeur SBC, l'encodeur et le décodeur mSBC, le masquage des paquets CVSD perdus |
 | `crates/codecs` | `a2dp-caps` | Les codecs A2DP et leur négociation, sans encodeur : l'analyse des Codec Information, le choix du codec, les réglages du mode développeur |
-| `crates/codecs` | `codec` | Le trait `Encoder`, l'encodeur SBC (portage en Rust de celui de Bluedroid) et les enveloppes sûres des encodeurs C |
+| `crates/codecs` | `codec-api` | Le contrat des encodeurs : le trait `Encoder` avec ses types de configuration et d'erreur, rien de propre à un seul codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Une crate d'encodeur par famille de codecs : l'encodeur SBC (portage en Rust de celui de Bluedroid, aussi pour SBC XQ et FastStream), G.722 en Rust et les enveloppes sûres des autres encodeurs |
+| `crates/codecs` | `codec` | Le registre : crée l'encodeur d'un codec, avec une feature par famille de codecs ; désactiver une feature retire ce codec de la compilation |
 | `crates/codecs` | `aptx-adaptive` | L'encodeur aptX Adaptive en Rust (intégré au dépôt depuis AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Mode jeu : le codec de jeu des dongles LE Audio pour le jeu, avec un encodeur et un décodeur |
 | `crates/codecs` | `a2dp-sink` | La partie réception de l'outil récepteur A2DP : dépaquette et décode ce qu'envoie une source |

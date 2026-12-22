@@ -135,7 +135,7 @@ Der Code ist ein Cargo-Workspace (`Cargo.toml` im Wurzelverzeichnis des Reposito
 
 - **Bibliotheken**: `crates/<layer>/<crate>`, ein Ordner pro Schicht.
 - **Programme**: `app/src/core`, `app/src/ui` und `app/src/driver`.
-- Das übernommene Crate `aptx-adaptive` ist eine Pfadabhängigkeit von `codec` und gehört nicht zum Workspace.
+- Das übernommene Crate `aptx-adaptive` ist eine Pfadabhängigkeit von `codec-aptx-adaptive` und gehört nicht zum Workspace.
 - Nur die `*-sys`-Crates und `win-sys` dürfen `unsafe`-Code enthalten. Alle anderen Crates haben `#![forbid(unsafe_code)]`.
 
 Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → processing → profiles → stack → transport. `cargo tree` bestätigt heute diese Regeln:
@@ -155,7 +155,9 @@ Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` u
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Bauen die C-Encoder und stellen sie bereit. Ein Crate pro Bibliothek, damit die Lizenzen getrennt bleiben |
 | `crates/codecs` | `sbc-voice-sys` | Baut die Codecs, die BTstack mitbringt, getrennt vom Stack: den SBC-Decoder, den mSBC-Encoder und -Decoder, die Verschleierung verlorener CVSD-Pakete |
 | `crates/codecs` | `a2dp-caps` | Die A2DP-Codecs und ihre Aushandlung ohne Encoder: Auswertung der Codec Information, die Codec-Wahl, die Einstellungen des Entwicklermodus |
-| `crates/codecs` | `codec` | Der Trait `Encoder`, der SBC-Encoder (Rust-Portierung des Encoders aus Bluedroid) und sichere Wrapper der C-Encoder |
+| `crates/codecs` | `codec-api` | Der Vertrag der Encoder: der Trait `Encoder` mit seinen Konfigurations- und Fehlertypen, nichts Codec-Spezifisches |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Ein Encoder-Crate je Codec-Familie: der SBC-Encoder (Rust-Portierung des Encoders aus Bluedroid, auch für SBC XQ und FastStream), G.722 in Rust und sichere Wrapper der übrigen Encoder |
+| `crates/codecs` | `codec` | Die Registry: erstellt den Encoder für einen Codec, mit einem Feature je Codec-Familie; ist ein Feature aus, fehlt dieser Codec im Build |
 | `crates/codecs` | `aptx-adaptive` | Der aptX-Adaptive-Encoder in Rust (übernommen aus AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Spielmodus: der Spiele-Codec der LE-Audio-Gaming-Dongles, ein Encoder und ein Decoder |
 | `crates/codecs` | `a2dp-sink` | Die Empfangsseite des A2DP-Sink-Werkzeugs: entpackt und dekodiert, was eine Quelle sendet |

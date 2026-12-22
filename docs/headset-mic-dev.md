@@ -956,7 +956,7 @@ negotiation, and a busy controller once blocked it permanently (issue #944).
 - `emu_le_audio_sink.py --mic [SINKS]` (1-based sink numbers, default all)
   and `--mic-rates` add a Source PAC, source contexts and a source ASE.
 - The source ASE sends a 1 kHz tone (frames from the ignored test
-  `mic_frames` in `crates/codecs/codec/src/lc3.rs`).
+  `mic_frames` in `crates/codecs/codec-lc3/src/lib.rs`).
 - `run_test.py --le-audio` cases `mic-stereo`, `mic-earbuds`, `mic-mono-16k`
   run `--headset-mic --mic-output <out>/mic.wav`. They check:
   - the planned microphone preset;

@@ -134,7 +134,7 @@ The code is one Cargo workspace (`Cargo.toml` at the repository root).
 
 - **Libraries**: `crates/<layer>/<crate>`, one folder per layer.
 - **Programs**: `app/src/core`, `app/src/ui` and `app/src/driver`.
-- The vendored `aptx-adaptive` crate is a path dependency of `codec` and stays out of the workspace.
+- The vendored `aptx-adaptive` crate is a path dependency of `codec-aptx-adaptive` and stays out of the workspace.
 - Only the `*-sys` crates and `win-sys` may contain `unsafe` code. All other crates have `#![forbid(unsafe_code)]`.
 
 Audio passes through the layers in this order: audio → codecs → processing → profiles → stack → transport. `cargo tree` confirms these rules today:
@@ -154,7 +154,9 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
 | `crates/codecs` | `sbc-voice-sys` | Builds BTstack's codecs separately from the stack: the SBC decoder, the mSBC encoder and decoder, CVSD packet loss concealment |
 | `crates/codecs` | `a2dp-caps` | A2DP codec identities and negotiation without encoders: Codec Information parsing, the codec choice, the developer overrides |
-| `crates/codecs` | `codec` | The `Encoder` trait, the SBC encoder (Rust port of Bluedroid's) and safe wrappers of the C encoders |
+| `crates/codecs` | `codec-api` | The encoder contract: the `Encoder` trait with its configuration and error types, nothing specific to one codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | One encoder crate per codec family: the SBC encoder (Rust port of Bluedroid's, also for SBC XQ and FastStream), G.722 in Rust, and safe wrappers of the other encoders |
+| `crates/codecs` | `codec` | The registry: builds the encoder for a codec and has one feature per codec family; turning a feature off removes that codec from the build |
 | `crates/codecs` | `aptx-adaptive` | The aptX Adaptive encoder in Rust (vendored from AKS-Logic/aptx-adaptive-linux, MIT) |
 | `crates/codecs` | `le-game-codec` | Game Mode: the game codec of LE Audio gaming dongles, an encoder and a decoder |
 | `crates/codecs` | `a2dp-sink` | The A2DP sink tool's receive side: depacketizes and decodes what a source sends |

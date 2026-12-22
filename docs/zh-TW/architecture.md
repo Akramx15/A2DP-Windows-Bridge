@@ -135,7 +135,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 
 - **程式庫**：`crates/<layer>/<crate>`，每一層一個資料夾。
 - **程式**：`app/src/core`、`app/src/ui` 與 `app/src/driver`。
-- 內含於專案的 `aptx-adaptive` crate 是 `codec` 的路徑相依項目，不屬於工作區。
+- 內含於專案的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路徑相依項目，不屬於工作區。
 - 只有 `*-sys` crate 與 `win-sys` 可以包含 `unsafe` 程式碼。其他所有 crate 都標有 `#![forbid(unsafe_code)]`。
 
 音訊依下列順序經過各層：audio → codecs → processing → profiles → stack → transport。目前 `cargo tree` 可以確認下列規則：
@@ -155,7 +155,9 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |
 | `crates/codecs` | `sbc-voice-sys` | 獨立於協定堆疊建置 BTstack 隨附的編解碼器：SBC 解碼器、mSBC 編碼器與解碼器、CVSD 封包遺失補償 |
 | `crates/codecs` | `a2dp-caps` | A2DP 編解碼器及其協商（不含編碼器）：Codec Information 解析、編解碼器選擇、開發人員模式設定 |
-| `crates/codecs` | `codec` | `Encoder` trait、SBC 編碼器（Bluedroid 編碼器的 Rust 移植版）以及 C 編碼器的安全包裝函式 |
+| `crates/codecs` | `codec-api` | 編碼器的共用介面：`Encoder` trait 及其設定與錯誤型別，不含任何編解碼器專用內容 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每個編解碼器系列一個編碼器 crate：SBC 編碼器（Bluedroid 編碼器的 Rust 移植版，也用於 SBC XQ 和 FastStream）、以 Rust 撰寫的 G.722，以及其他編碼器的安全包裝函式 |
+| `crates/codecs` | `codec` | 註冊中心：為編解碼器建立編碼器；每個編解碼器系列對應一個 feature，關閉後該編解碼器就不會編入程式 |
 | `crates/codecs` | `aptx-adaptive` | 以 Rust 撰寫的 aptX Adaptive 編碼器（內含自 AKS-Logic/aptx-adaptive-linux，MIT） |
 | `crates/codecs` | `le-game-codec` | 遊戲模式：LE Audio 遊戲接收器的遊戲編解碼器，包含編碼器與解碼器 |
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：將音源傳送的資料拆封並解碼 |

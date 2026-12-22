@@ -135,7 +135,7 @@ Kod, tek bir Cargo çalışma alanıdır (`Cargo.toml` deponun kökünde).
 
 - **Kitaplıklar**: `crates/<layer>/<crate>`, her katman için bir klasör.
 - **Programlar**: `app/src/core`, `app/src/ui` ve `app/src/driver`.
-- Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
+- Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec-aptx-adaptive`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
 - Yalnızca `*-sys` crate'leri ve `win-sys`, `unsafe` kod içerebilir. Diğer tüm crate'lerde `#![forbid(unsafe_code)]` bulunur.
 
 Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profiles → stack → transport. `cargo tree` bugün şu kuralları doğrular:
@@ -155,7 +155,9 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C kodlayıcılarını derler ve kullanıma sunar. Her kitaplık için ayrı bir crate vardır, böylece her lisans ayrı kalır |
 | `crates/codecs` | `sbc-voice-sys` | BTstack ile gelen codec'leri yığından ayrı derler: SBC kod çözücüsü, mSBC kodlayıcısı ve kod çözücüsü, CVSD paket kaybı gizleme |
 | `crates/codecs` | `a2dp-caps` | Kodlayıcılar olmadan A2DP codec'leri ve anlaşma: Codec Information ayrıştırma, codec seçimi, geliştirici modu ayarları |
-| `crates/codecs` | `codec` | `Encoder` trait'i, SBC kodlayıcısı (Bluedroid kodlayıcısının Rust'a aktarımı) ve C kodlayıcılarının güvenli sarmalayıcıları |
+| `crates/codecs` | `codec-api` | Kodlayıcı sözleşmesi: `Encoder` trait'i ile yapılandırma ve hata türleri; tek bir codec'e özgü hiçbir şey içermez |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Her codec ailesi için bir kodlayıcı crate'i: SBC kodlayıcısı (Bluedroid kodlayıcısının Rust'a aktarımı, SBC XQ ve FastStream için de), Rust ile yazılmış G.722 ve diğer kodlayıcıların güvenli sarmalayıcıları |
+| `crates/codecs` | `codec` | Kayıt merkezi: bir codec için kodlayıcıyı oluşturur; her codec ailesinin bir feature'ı vardır, feature kapatılınca o codec derlemeye girmez |
 | `crates/codecs` | `aptx-adaptive` | Rust ile yazılmış aptX Adaptive kodlayıcısı (AKS-Logic/aptx-adaptive-linux'tan alınmıştır, MIT) |
 | `crates/codecs` | `le-game-codec` | Oyun Modu: LE Audio oyun donanım kilitlerinin oyun codec'i, bir kodlayıcı ve bir kod çözücü |
 | `crates/codecs` | `a2dp-sink` | A2DP alıcı aracının alma tarafı: bir kaynağın gönderdiklerini paketlerden çıkarır ve çözer |
