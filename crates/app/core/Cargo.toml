@@ -15,6 +15,8 @@ default = ["le-game-codec"]
 le-game-codec = ["pipeline/le-game-codec"]
 
 [dependencies]
+# The stack's API (roles, data types); bt-host is the stack behind it
+bt-api.workspace = true
 bt-host.workspace = true
 # sink.rs: the A2DP sink tool's decoders (developer mode)
 a2dp-sink.workspace = true

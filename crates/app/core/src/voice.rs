@@ -36,8 +36,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use audio_capture::{Capture, CaptureOptions, Running, Source};
-use bt_host::voice::NO_SCO_PATH;
-use bt_host::{BtHost, HostError, LinkStats, VoiceEvent, VoiceRx, VoiceTx};
+use bt_api::{HostError, NO_SCO_PATH, Voice, VoiceEvent, VoiceRx, VoiceTx};
+use bt_host::{BtHost, LinkStats};
 use voice_link::{
     MicDsp, MicTap, PcmConsumer, PcmProducer, UplinkConsumer, UplinkSink, UplinkStats, VoiceCodec, VoiceDecoder,
     VoiceEncoder,
@@ -1110,7 +1110,7 @@ impl HeadsetMode {
 
     /// Tells the stack which call codecs to offer (at the session's start
     /// and when the choice changes): it keeps the last one it was told
-    pub fn offer_codecs(&self, host: &BtHost) {
+    pub fn offer_codecs(&self, host: &dyn Voice) {
         host.voice_codec(self.voice_codec.map(VoiceCodec::hfp_id));
     }
 
@@ -1547,7 +1547,7 @@ impl HeadsetMode {
         &mut self,
         stop: bool,
         inner: &Inner,
-        host: &BtHost,
+        host: &dyn Voice,
         a2dp: &mut dyn A2dp,
         msg: Option<Msg>,
     ) -> Result<(), Msg> {
@@ -1593,7 +1593,7 @@ impl HeadsetMode {
     }
 
     /// The session ends: the audio connection closed, A2DP is not resumed
-    pub fn end(&mut self, inner: &Inner, host: &BtHost) {
+    pub fn end(&mut self, inner: &Inner, host: &dyn Voice) {
         let Some(mut link) = self.link.take() else { return };
         tracing::info!("voice: the session ends, closing the audio connection");
         let _ = host.voice_stop();

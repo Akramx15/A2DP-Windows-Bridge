@@ -3508,7 +3508,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                 }
             })
         });
-    headset.offer_codecs(&host);
+    headset.offer_codecs(&*host);
     // A hearing aid for the other ear (bimodal, a proof of concept): it
     // joins on its own thread and hears this stream's capture
     let beside = match req.asha {
@@ -4316,7 +4316,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     if let Some(b) = beside {
         b.stop();
     }
-    headset.end(inner, &host);
+    headset.end(inner, &*host);
     health.finish(active.health());
     active.stop();
     host.stats().capture_period_us.store(0, std::sync::atomic::Ordering::Relaxed);

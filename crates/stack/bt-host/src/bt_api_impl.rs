@@ -4,11 +4,12 @@
 use std::sync::mpsc;
 use std::time::Duration;
 
-use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp};
+use bt_api::{GattClient, HostInfo, L2cap, Rfcomm, Sdp, Voice};
 
 use crate::{
-    BtHost, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId, LeDeviceInfo,
-    LeGattService, LeScanResult, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError,
+    BtHost, HostError, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId, LeDeviceInfo,
+    LeGattService, LeScanResult, RfcommError, RfcommOpened, RfcommReply, RfcommSink, SdpRecord, ServicesError, VoiceRx,
+    VoiceTx,
 };
 
 impl Rfcomm for BtHost {
@@ -126,5 +127,31 @@ impl HostInfo for BtHost {
 
     fn le_broadcast_streaming(&self) -> bool {
         BtHost::le_broadcast_streaming(self)
+    }
+}
+
+impl Voice for BtHost {
+    fn voice_start(&self, tx: Box<dyn VoiceTx>, rx: Box<dyn VoiceRx>) -> Result<(), HostError> {
+        BtHost::voice_start(self, tx, rx)
+    }
+
+    fn voice_codec(&self, max: Option<u8>) {
+        BtHost::voice_codec(self, max)
+    }
+
+    fn voice_enabled(&self) -> bool {
+        BtHost::voice_enabled(self)
+    }
+
+    fn voice_check(&self) -> Result<(), HostError> {
+        BtHost::voice_check(self)
+    }
+
+    fn voice_attach(&self, tx: Box<dyn VoiceTx>, rx: Box<dyn VoiceRx>) -> Result<(), HostError> {
+        BtHost::voice_attach(self, tx, rx)
+    }
+
+    fn voice_stop(&self) -> Result<(), HostError> {
+        BtHost::voice_stop(self)
     }
 }
