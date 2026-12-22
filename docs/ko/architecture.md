@@ -131,36 +131,57 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 
 ## 크레이트 구조
 
-코드는 Cargo 워크스페이스 하나(저장소 루트의 `Cargo.toml`)로, 다섯 계층으로 나뉩니다.
+코드는 Cargo 워크스페이스 하나(저장소 루트의 `Cargo.toml`)입니다.
 
-- 각 계층은 그 아래 계층에만 의존합니다.
-- **라이브러리**: `crates/`.
+- **라이브러리**: `crates/<layer>/<crate>`. 계층마다 폴더가 하나씩 있습니다.
 - **프로그램**: `app/src/core`, `app/src/ui`, `app/src/driver`.
 - 외부에서 가져온 `aptx-adaptive` 크레이트는 `codec`의 경로 종속성이며 워크스페이스에는 포함되지 않습니다.
 - `unsafe` 코드는 `*-sys` 크레이트와 `win-sys`에만 허용됩니다. 그 밖의 모든 크레이트에는 `#![forbid(unsafe_code)]`가 지정되어 있습니다.
 
-| 계층 | 크레이트 | 역할 |
-|:-----|:---------|:-----|
-| 1. FFI | `btstack-sys` | `cc`(MSVC)로 BTstack 빌드, 직접 작성한 FFI 선언과 안전한 래퍼, `btstack_config.h`. BTstack은 자체 run loop 스레드에서만 호출할 수 있으며, `!Send`인 `Stack` 토큰이 이를 강제함 |
-| 1. FFI | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `lc3-sys` | C 인코더를 빌드하여 제공. 라이브러리마다 크레이트 하나씩이므로 각 라이선스가 분리됨 |
-| 1. FFI | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
-| 2. 부품 | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
-| 2. 부품 | `aptx-adaptive` | Rust로 작성된 aptX Adaptive 인코더 (AKS-Logic/aptx-adaptive-linux에서 가져옴, MIT) |
-| 2. 부품 | `codec` | `Encoder` 트레이트, SBC 인코더(Bluedroid 인코더의 Rust 포팅), C 인코더의 안전한 래퍼, Codec Information 구문 분석과 코덱 선택 |
-| 2. 부품 | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백), 장치 및 앱 목록, 테스트 톤, 앱별 볼륨(볼륨 믹서) |
-| 2. 부품 | `pcm-link` | 두 프로세스 사이의 PCM: 공유 메모리의 lock-free 링 버퍼와 깨우기 이벤트 |
-| 2. 부품 | `voice-link` | 헤드셋 마이크의 오디오(개발자 모드): 선택한 출력 장치로 모노 PCM 재생(WASAPI), 업링크용 캡처 다운믹스, SCO 페이로드로 전송하는 음성 코덱 CVSD / mSBC / LC3-SWB |
-| 2. 부품 | `le-audio` | LE Audio: BTstack이나 Windows에 의존하지 않는 로직(할당 번호, LTV, PACS / ASCS PDU, 프리셋, CSIP / VCP / MCP / CCP 모델) |
-| 3. 엔진 | `session-host` | 세션에 묶인 작업(장치 목록, 캡처, 재생)을 하나의 파사드 `SessionHost` 뒤에서 실행. 코어 프로세스 안에서 실행하거나, named pipe를 통해 세션 에이전트(`--session-agent`)에서 실행 |
-| 3. 엔진 | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 링크 키, 장치의 SDP 서비스, AFH, 펌웨어 로딩과 칩 로더(`bringup`), 칩 프로브와 칩 스크립트, HCI 캡처(`.pklg`), LE Audio(`le/`) |
-| 3. 엔진 | `pipeline` | PCM 링 버퍼, 형식 변환, 다운믹스, 인코딩, 미디어 페이로드, 전송 속도 조절, ABR |
-| 4. 코어 | `bluecaster-core` (디렉터리 `core`) | 상태 머신, 다시 연결, 절전 / 복귀, 프로필, 설정과 v1 마이그레이션, 볼륨 동기화, 출력 음소거, 업데이트 확인, Realtek 펌웨어 다운로드, 수신기 테스트 클라이언트, 통계, 제조사 프로토콜(`vendor/`) |
-| 4. 코어 | `ipc` | 코어와 창이 공유하는 프로토콜 타입(serde, `ts-rs`로 TypeScript 타입 생성)과 파이프 프레이밍 |
-| 4. 코어 | `ui-model` | 창 없이 동작하는 창의 로직: 창이 보는 코어 상태, 번역, 서식, 각 화면의 규칙. 모두 일반 `cargo test`로 테스트됨 |
-| 4. 코어 | `ui-host` | 창 프로세스의 UI 외 작업: 코어 연결, 앱 내 업데이트(`minisign-verify`로 서명 확인), 서비스 추가 기능, 단일 인스턴스 처리, 로그 |
-| 5. 프로그램 | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: 코어, 트레이(`tao` 이벤트 루프 위의 `tray-icon`), IPC 서버, `--cli` |
-| 5. 프로그램 | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI(`gpui-kit`)로 만든 화면, 컨트롤, 테마와 트레이 플라이아웃 창 |
-| 5. 프로그램 | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: 관리자 권한으로 실행되는 도우미 |
+오디오는 audio → codecs → processing → profiles → stack → transport 순서로 계층을 지납니다. 현재 `cargo tree`로 다음 규칙을 확인할 수 있습니다.
+
+- transport의 크레이트는 스택(`btstack-sys`, `bt-host`)에 의존하지 않습니다.
+- processing의 크레이트도 스택에 의존하지 않습니다.
+- 스택은 인코더에 의존하지 않습니다. `bt-host`는 `a2dp-caps`로 코덱을 협상하고, 인코딩된 패킷을 `media-queue`에서 받습니다.
+
+다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `pipeline`과 `media-queue`는 `profiles`의 `le-audio`를 사용합니다.
+
+| 폴더 | 크레이트 | 역할 |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백), 장치 및 앱 목록, 테스트 톤, 앱별 볼륨(볼륨 믹서) |
+| `crates/audio` | `pcm-link` | 두 프로세스 사이의 PCM: 공유 메모리의 lock-free 링 버퍼와 깨우기 이벤트 |
+| `crates/audio` | `test-signal` | 측정용 테스트 신호(톤, 스윕, 노이즈, 클릭)와 그 WAV 파일 |
+| `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C 인코더를 빌드하여 제공. 라이브러리마다 크레이트 하나씩이므로 각 라이선스가 분리됨 |
+| `crates/codecs` | `sbc-voice-sys` | BTstack에 포함된 코덱을 스택과 따로 빌드: SBC 디코더, mSBC 인코더와 디코더, CVSD 패킷 손실 은닉 |
+| `crates/codecs` | `a2dp-caps` | A2DP 코덱과 그 협상(인코더 제외): Codec Information 구문 분석, 코덱 선택, 개발자 모드 설정 |
+| `crates/codecs` | `codec` | `Encoder` 트레이트, SBC 인코더(Bluedroid 인코더의 Rust 포팅), C 인코더의 안전한 래퍼 |
+| `crates/codecs` | `aptx-adaptive` | Rust로 작성된 aptX Adaptive 인코더 (AKS-Logic/aptx-adaptive-linux에서 가져옴, MIT) |
+| `crates/codecs` | `le-game-codec` | 게임 모드: LE Audio 게이밍 동글의 게임용 코덱. 인코더와 디코더 |
+| `crates/codecs` | `a2dp-sink` | A2DP 싱크 도구의 수신 쪽: 소스가 보낸 데이터의 패킷을 풀고 디코딩 |
+| `crates/processing` | `pipeline` | PCM 링 버퍼, 형식 변환, 다운믹스, 인코딩, 미디어 페이로드, 전송 속도 조절, ABR |
+| `crates/processing` | `media-queue` | 인코딩된 오디오를 인코딩 스레드에서 스택으로 전달: 미디어 패킷 링 버퍼, LE Audio SDU 큐, 링크 통계 |
+| `crates/processing` | `dsp`, `speaker-layout` | 이퀄라이저, 노이즈 게이트, 리미터. 채널별 스피커 배치와 스테레오 다운믹스 |
+| `crates/profiles` | `le-audio` | LE Audio: BTstack이나 Windows에 의존하지 않는 로직(할당 번호, LTV, PACS / ASCS PDU, 프리셋, CSIP / VCP / MCP / CCP 모델) |
+| `crates/profiles` | `voice-link` | 헤드셋 마이크의 오디오(개발자 모드): 선택한 출력 장치로 모노 PCM 재생(WASAPI), 업링크용 캡처 다운믹스, SCO 페이로드로 전송하는 음성 코덱 CVSD / mSBC / LC3-SWB |
+| `crates/profiles` | `lan-audio` | PC 오디오 링크: 로컬 네트워크를 통해 한 PC에서 다른 PC로 PCM 전송. 페어링과 암호화 포함 |
+| `crates/profiles` | `hid-input`, `input-helper` | 키보드와 마우스: HID 보고서를 키와 마우스 이벤트로 디코딩. 사용자 세션의 도우미 프로세스가 이를 Windows에 전달 |
+| `crates/stack` | `btstack-sys` | `cc`(MSVC)로 BTstack 빌드, 직접 작성한 FFI 선언과 안전한 래퍼, `btstack_config.h`. BTstack은 자체 run loop 스레드에서만 호출할 수 있으며, `!Send`인 `Stack` 토큰이 이를 강제함 |
+| `crates/stack` | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 링크 키, 장치의 SDP 서비스, AFH, `bt-chips`의 칩 로더, 칩 프로브, 칩 스크립트 실행, HCI 캡처(`.pklg`), LE Audio(`le/`) |
+| `crates/transport` | `bt-hci` | 스택과 HCI 전송 계층 사이의 약속: 패킷, USB 제어 요청, 스택으로 돌아가는 경로 |
+| `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
+| `crates/transport` | `bt-chips` | HCI 초기화 전 컨트롤러 준비: 칩 로더(`bringup`), 펌웨어 찾기, 칩 프로브와 칩 스크립트, 칩 감지 |
+| `crates/transport` | `driver-proto` | 앱과 BlueCaster 자체 USB 드라이버가 주고받는 메시지 |
+| `crates/platform` | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
+| `crates/platform` | `ipc` | 코어와 창이 공유하는 프로토콜 타입(serde, `ts-rs`로 TypeScript 타입 생성)과 파이프 프레이밍 |
+| `crates/platform` | `session-host` | 세션에 묶인 작업(장치 목록, 캡처, 재생)을 하나의 파사드 `SessionHost` 뒤에서 실행. 코어 프로세스 안에서 실행하거나, named pipe를 통해 세션 에이전트(`--session-agent`)에서 실행 |
+| `crates/platform` | `extern-version` | `extern/`의 각 라이브러리가 `extern/versions.txt`에 적힌 커밋인지 빌드할 때 확인 |
+| `crates/app` | `bluecaster-core` (디렉터리 `core`) | 상태 머신, 다시 연결, 절전 / 복귀, 프로필, 설정과 v1 마이그레이션, 볼륨 동기화, 출력 음소거, 업데이트 확인, Realtek 펌웨어 다운로드, 수신기 테스트 클라이언트, 통계, 제조사 프로토콜(`vendor/`) |
+| `crates/app` | `ui-model` | 창 없이 동작하는 창의 로직: 창이 보는 코어 상태, 번역, 서식, 각 화면의 규칙. 모두 일반 `cargo test`로 테스트됨 |
+| `crates/app` | `ui-host` | 창 프로세스의 UI 외 작업: 코어 연결, 앱 내 업데이트(`minisign-verify`로 서명 확인), 서비스 추가 기능, 단일 인스턴스 처리, 로그 |
+| `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | BlueCaster가 변경한 서드파티 크레이트. crates.io 버전 대신 사용 |
+| `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: 코어, 트레이(`tao` 이벤트 루프 위의 `tray-icon`), IPC 서버, `--cli` |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI(`gpui-kit`)로 만든 화면, 컨트롤, 테마와 트레이 플라이아웃 창 |
+| `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: 관리자 권한으로 실행되는 도우미 |
 
 ## 오디오 경로와 스레드
 
@@ -332,6 +353,7 @@ sequenceDiagram
 - **펌웨어 로딩**
   - Realtek과 Broadcom은 BTstack의 칩셋 드라이버로 처리
   - Intel(레거시 및 TLV 부트로더)은 공통 칩 로더 인터페이스(`bringup`) 위의 Rust 코드로 처리
+  - 로더, 칩 프로브, 칩 스크립트는 `bt-chips` 크레이트에 있음. `bt-host`가 자체 스레드에서 이를 실행
   - 어댑터가 시작되는 동안 어댑터 화면에 진행 상황이 표시됨
 - **개발자 모드**
   - 칩 프로브: 어댑터가 표준 읽기 명령에 어떻게 응답하는지 `logs\probe\`에 JSON 보고서로 남김

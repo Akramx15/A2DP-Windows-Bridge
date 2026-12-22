@@ -369,7 +369,7 @@ classic devices, the media configuration on LE Audio devices.
 
 - `#![forbid(unsafe_code)]`.
 - Dependencies: `wasapi`, `audio-capture` (for `Format`, `Sink`,
-  `render_devices`), `rtrb`, `tracing`, `btstack-sys` / `lc3-sys` (codecs),
+  `render_devices`), `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys` (codecs),
   `win-sys` (COM apartment, MMCSS), `thiserror`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
 

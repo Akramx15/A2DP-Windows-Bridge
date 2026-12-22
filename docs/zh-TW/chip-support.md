@@ -184,11 +184,12 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 
 ## 步驟 4：撰寫載入程式
 
-從這裡開始，路徑都是相對於儲存庫根目錄。相關的 crate 有三個：
+從這裡開始，路徑都是相對於儲存庫根目錄。相關的 crate 有四個：
 
 | Crate（套件） | 資料夾 | 內容 |
 |:--|:--|:--|
-| `bt-host` | `crates/stack/bt-host` | 藍牙主機：載入程式、探測、晶片偵測 |
+| `bt-chips` | `crates/transport/bt-chips` | 晶片準備：載入程式、探測、晶片偵測 |
+| `bt-host` | `crates/stack/bt-host` | 藍牙主機：在協定堆疊的執行緒上執行載入程式 |
 | `bluecaster-core`（程式庫） | `crates/app/core` | 設定與介面卡：決定執行哪個載入程式 |
 | `bluecaster-core-exe` | `app/src/core` | 服務執行檔（`bluecaster-core.exe`）：處理視窗的請求、介面卡說明 |
 
@@ -201,8 +202,8 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 - 因此不需要晶片也能測試載入程式，USB 與執行緒的細節也不會混入其中。
 
 1. 將 `crates/transport/bt-chips/src/bringup/sample.rs` 複製為 `crates/transport/bt-chips/src/<vendor>.rs`（例如 `mediatek.rs`）。這個範例是一個虛構晶片的完整載入程式，附有測試。
-2. 在 `crates/transport/bt-chips/src/lib.rs` 中加入 `pub mod <vendor>;`，並與其他模組依字母順序排列。
-3. 保留名稱：型別為 `Loader`（以 `<vendor>::Loader` 使用），`vendor()` 傳回廠商名稱。比照範例，將測試保留在同一個檔案中。
+2. 在 `crates/transport/bt-chips/src/lib.rs` 中加入 `pub mod <vendor>;`，並與其他模組依字母順序排列。接著在 `crates/stack/bt-host/src/lib.rs` 的 `pub use bt_chips::{...}` 清單中加入 `<vendor>`。其餘程式碼透過這份清單以 `bt_host::<vendor>` 使用該模組。
+3. 保留名稱：型別為 `Loader`（以 `<vendor>::Loader` 使用），`vendor()` 傳回廠商名稱。比照範例，將測試保留在同一個檔案中。記錄目標維持範例的格式：`LOG_TARGET` 為 `"bt_host::<vendor>"`。核心的診斷功能依據這個名稱判斷。
 4. 將範例中標示為「made up」的所有內容，換成步驟 2 與 3 得到的資訊：版本檢查、USB 請求、檔案名稱、下載命令及其確認方式，以及韌體的啟動方式。
 5. 改寫最上方的模組註解：晶片需要什麼、各步驟的順序，以及每項資訊的來源（您擷取的 Windows 驅動程式動作、廠商文件、探測報告）。請勿把其他驅動程式的原始碼列為任何步驟的來源。
 
@@ -356,7 +357,7 @@ cargo test -p bt-chips
    - 加入一個類似 `intel_loader` 的 `HostConfig` 欄位，包括它在 `HostConfig::new` 中的預設值、`BtHost::launch` 中的解構，以及除錯記錄行。
    - 在 `BtHost::launch` 中加入分支：安裝傳輸層並呼叫應用程式的啟動函式，以取代 `setup_hci_and_power_on`。只在非 H4 時進入這個分支（`&& !tcp`，與 Intel 相同）：模擬器的控制器並非真正的晶片。
    - 每次啟動只會執行一個載入程式。如果兩個廠商的旗標都已設定（兩張介面卡都使用 WinUSB），會由前面的分支優先，因此測試時請只讓您的介面卡使用 WinUSB。
-7. `crates/stack/bt-host/src/app.rs`：一個類似 `start_intel_loader` 的 `start_<vendor>_loader`（加上 `use bt_chips::<vendor>;`）。這個函式會把 `read_firmware_file(&dir, "<vendor>", name)`（子資料夾名稱與 linux-firmware 相同）交給載入程式，並呼叫 `start_loader`。
+7. `crates/stack/bt-host/src/app.rs`：一個類似 `start_intel_loader` 的 `start_<vendor>_loader`（在列出載入程式的 `use crate::{...}` 這一行加入 `<vendor>`）。這個函式會把 `read_firmware_file(&dir, "<vendor>", name)`（子資料夾名稱與 linux-firmware 相同）交給載入程式，並呼叫 `start_loader`。
 8. `crates/app/core/src/adapter.rs` 的 `configure()`：
    - 當該廠商的介面卡符合 `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)`、使用 WinUSB 且未被占用時，設定這個欄位（比照 `config.intel_loader`；其他介面卡則使用 Intel 的「in use by another program」記錄）。
    - 把欄位加入該處的 `adapter:` 除錯記錄行。

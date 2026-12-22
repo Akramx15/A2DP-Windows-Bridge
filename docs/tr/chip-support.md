@@ -184,11 +184,12 @@ upload-bulk patch.bin fc09 01      # aynısı, bulk OUT kanalında
 
 ## Adım 4: Yükleyiciyi yazın
 
-Buradan sonra yollar depo köküne göredir. Üç crate önemlidir:
+Buradan sonra yollar depo köküne göredir. Dört crate önemlidir:
 
 | Crate (paket) | Klasör | İçeriği |
 |:--|:--|:--|
-| `bt-host` | `crates/stack/bt-host` | Bluetooth ana bilgisayarı: yükleyiciler, yoklama, yonga algılama |
+| `bt-chips` | `crates/transport/bt-chips` | Yonga hazırlama: yükleyiciler, yoklama, yonga algılama |
+| `bt-host` | `crates/stack/bt-host` | Bluetooth ana bilgisayarı: yükleyiciyi yığının iş parçacığında çalıştırır |
 | `bluecaster-core` (kitaplık) | `crates/app/core` | Ayarlar ve bağdaştırıcılar: hangi yükleyicinin çalışacağı |
 | `bluecaster-core-exe` | `app/src/core` | Hizmetin yürütülebilir dosyası (`bluecaster-core.exe`): pencerenin istekleri, bağdaştırıcı notları |
 
@@ -201,8 +202,8 @@ Yükleyici, kendi G/Ç işlemi olmayan bir durum makinesidir:
 - Böylece yükleyici yonga olmadan test edilebilir ve USB ile iş parçacığı ayrıntıları yükleyicinin dışında kalır.
 
 1. `crates/transport/bt-chips/src/bringup/sample.rs` dosyasını `crates/transport/bt-chips/src/<vendor>.rs` olarak kopyalayın (örneğin `mediatek.rs`). Örnek dosya, uydurma bir yonga için testleriyle birlikte eksiksiz bir yükleyicidir.
-2. `crates/transport/bt-chips/src/lib.rs` dosyasına, diğer modüllerle alfabetik sırada `pub mod <vendor>;` ekleyin.
-3. Adları değiştirmeyin: tür `Loader` (`<vendor>::Loader` olarak kullanılır), `vendor()` ise üreticinin adını döndürür. Testleri, örnekte olduğu gibi aynı dosyada tutun.
+2. `crates/transport/bt-chips/src/lib.rs` dosyasına, diğer modüllerle alfabetik sırada `pub mod <vendor>;` ekleyin. Ardından `crates/stack/bt-host/src/lib.rs` dosyasındaki `pub use bt_chips::{...}` listesine `<vendor>` ekleyin. Kodun geri kalanı modüle bu liste üzerinden `bt_host::<vendor>` olarak erişir.
+3. Adları değiştirmeyin: tür `Loader` (`<vendor>::Loader` olarak kullanılır), `vendor()` ise üreticinin adını döndürür. Testleri, örnekte olduğu gibi aynı dosyada tutun. Günlük hedefini örnekteki biçimde tutun: `LOG_TARGET`, `"bt_host::<vendor>"` olur. Çekirdeğin tanılama özelliği bu adı kullanır.
 4. Örnekte "made up" olarak işaretlenen her şeyi 2. ve 3. adımlarda gördüklerinizle değiştirin: sürüm denetimi, USB isteği, dosya adı, indirme komutu ve bu komutun nasıl onaylandığı, üretici yazılımının nasıl başlatıldığı.
 5. Baştaki modül açıklamasını yeniden yazın: yonganın neye ihtiyaç duyduğu, sırasıyla adımlar ve her bilginin kaynağı (Windows sürücüsünden aldığınız kayıt, üretici belgeleri, yoklama raporları). Bir adımın kaynağı olarak başka sürücülerin kaynak kodunu göstermeyin.
 
@@ -356,7 +357,7 @@ Bunu Intel'in yaptığı gibi yapın (kodda `intel_loader` arayın):
    - `intel_loader` gibi bir `HostConfig` alanı ekleyin: varsayılan değeri `HostConfig::new` içinde, ayrıştırması `BtHost::launch` içinde ve hata ayıklama satırıyla birlikte.
    - `BtHost::launch` içine, aktarımı kuran ve `setup_hci_and_power_on` yerine uygulamanın başlatma işlevini çağıran dalı ekleyin. Dala yalnızca H4 üzerinde değilken girin (Intel'deki gibi `&& !tcp`): öykünücünün denetleyicisi gerçek bir yonga değildir.
    - Her başlangıçta yalnızca bir yükleyici çalışır. İki üreticinin bayrakları ayarlıysa (iki bağdaştırıcı da WinUSB kullanıyorsa) ilk dal kazanır. Bu nedenle test sırasında yalnızca sizin bağdaştırıcınız WinUSB kullanmalıdır.
-7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` gibi bir `start_<vendor>_loader` (`use bt_chips::<vendor>;` ile). Bu işlev yükleyiciye `read_firmware_file(&dir, "<vendor>", name)` verir (alt klasör adı linux-firmware'deki gibidir) ve `start_loader` işlevini çağırır.
+7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` gibi bir `start_<vendor>_loader` (yükleyicileri listeleyen `use crate::{...}` satırına `<vendor>` ekleyin). Bu işlev yükleyiciye `read_firmware_file(&dir, "<vendor>", name)` verir (alt klasör adı linux-firmware'deki gibidir) ve `start_loader` işlevini çağırır.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Üreticinin `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` koşulunu sağlayan bir bağdaştırıcısı WinUSB kullanıyor ve kullanımda değilse alanı ayarlayın (`config.intel_loader` gibi; diğerleri için Intel'in "in use by another program" günlük satırıyla).
    - Alanı oradaki `adapter:` hata ayıklama satırına ekleyin.

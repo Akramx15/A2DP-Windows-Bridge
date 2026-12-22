@@ -184,11 +184,12 @@ upload-bulk patch.bin fc09 01      # dasselbe über die Bulk-OUT-Pipe
 
 ## Schritt 4: Den Loader schreiben
 
-Ab hier sind Pfade relativ zum Wurzelverzeichnis des Repositorys. Drei Crates sind wichtig:
+Ab hier sind Pfade relativ zum Wurzelverzeichnis des Repositorys. Vier Crates sind wichtig:
 
 | Crate (Paket) | Ordner | Inhalt |
 |:--|:--|:--|
-| `bt-host` | `crates/stack/bt-host` | Der Bluetooth-Host: Loader, die Abfrage, Chip-Erkennung |
+| `bt-chips` | `crates/transport/bt-chips` | Inbetriebnahme der Chips: Loader, die Abfrage, Chip-Erkennung |
+| `bt-host` | `crates/stack/bt-host` | Der Bluetooth-Host: führt einen Loader auf dem Thread des Stacks aus |
 | `bluecaster-core` (Bibliothek) | `crates/app/core` | Einstellungen und Adapter: welcher Loader läuft |
 | `bluecaster-core-exe` | `app/src/core` | Das Dienstprogramm (`bluecaster-core.exe`): die Anfragen des Fensters, Hinweise zu Adaptern |
 
@@ -201,8 +202,8 @@ Ein Loader ist ein Zustandsautomat ohne eigene I/O:
 - So lässt sich der Loader ohne den Chip testen, und Details zu USB und Threading bleiben außen vor.
 
 1. Kopieren Sie `crates/transport/bt-chips/src/bringup/sample.rs` nach `crates/transport/bt-chips/src/<vendor>.rs` (zum Beispiel `mediatek.rs`). Das Beispiel ist ein vollständiger Loader für einen erfundenen Chip, samt Tests.
-2. Fügen Sie `pub mod <vendor>;` in `crates/transport/bt-chips/src/lib.rs` ein, alphabetisch bei den anderen Modulen.
-3. Behalten Sie die Namen bei: Der Typ heißt `Loader` (verwendet als `<vendor>::Loader`), und `vendor()` gibt den Namen des Herstellers zurück. Lassen Sie die Tests wie im Beispiel in der Datei.
+2. Fügen Sie `pub mod <vendor>;` in `crates/transport/bt-chips/src/lib.rs` ein, alphabetisch bei den anderen Modulen. Fügen Sie danach `<vendor>` in die Liste `pub use bt_chips::{...}` in `crates/stack/bt-host/src/lib.rs` ein. Der übrige Code erreicht das Modul über diese Liste als `bt_host::<vendor>`.
+3. Behalten Sie die Namen bei: Der Typ heißt `Loader` (verwendet als `<vendor>::Loader`), und `vendor()` gibt den Namen des Herstellers zurück. Lassen Sie die Tests wie im Beispiel in der Datei. Behalten Sie das Log-Ziel in der Form des Beispiels bei: `LOG_TARGET` ist `"bt_host::<vendor>"`. Die Diagnose des Kerns wertet diesen Namen aus.
 4. Ersetzen Sie alles, was das Beispiel als „made up“ markiert, durch das, was die Schritte 2 und 3 gezeigt haben: die Versionsprüfung, die USB-Anfrage, den Dateinamen, den Download-Befehl und wie er bestätigt wird, und wie die Firmware gestartet wird.
 5. Schreiben Sie den Modulkommentar am Anfang neu: was der Chip braucht, die Schritte in ihrer Reihenfolge und woher jede Angabe stammt (Ihre Aufzeichnung des Windows-Treibers, Herstellerdokumentation, Abfrageberichte). Nennen Sie nicht den Quellcode anderer Treiber als Quelle eines Schritts.
 
@@ -356,7 +357,7 @@ Gehen Sie wie bei Intel vor (suchen Sie nach `intel_loader`):
    - Fügen Sie ein `HostConfig`-Feld wie `intel_loader` hinzu, mit Standardwert in `HostConfig::new`, der Destrukturierung in `BtHost::launch` und der Debug-Zeile.
    - Fügen Sie in `BtHost::launch` den Zweig hinzu, der den Transport einrichtet und statt `setup_hci_and_power_on` die Startfunktion der App aufruft. Nehmen Sie den Zweig nur, wenn nicht über H4 verbunden ist (`&& !tcp`, wie bei Intel): Der Controller des Emulators ist kein echter Chip.
    - Pro Start läuft nur ein Loader. Sind die Flags zweier Hersteller gesetzt (beide Adapter auf WinUSB), gewinnt der erste Zweig. Testen Sie daher nur mit Ihrem Adapter auf WinUSB.
-7. `crates/stack/bt-host/src/app.rs`: ein `start_<vendor>_loader` wie `start_intel_loader` (mit `use bt_chips::<vendor>;`). Es übergibt dem Loader `read_firmware_file(&dir, "<vendor>", name)` (der Name des Unterordners wie in linux-firmware) und ruft `start_loader` auf.
+7. `crates/stack/bt-host/src/app.rs`: ein `start_<vendor>_loader` wie `start_intel_loader` (tragen Sie `<vendor>` in die Zeile `use crate::{...}` mit den Loadern ein). Es übergibt dem Loader `read_firmware_file(&dir, "<vendor>", name)` (der Name des Unterordners wie in linux-firmware) und ruft `start_loader` auf.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Setzen Sie das Feld, wenn ein Adapter des Herstellers mit `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` auf WinUSB und nicht in Gebrauch ist (wie `config.intel_loader`, mit Intels Protokollmeldung „in use by another program“ für die anderen).
    - Nehmen Sie das Feld dort in die Debug-Zeile `adapter:` auf.

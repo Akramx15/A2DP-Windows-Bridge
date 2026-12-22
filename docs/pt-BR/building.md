@@ -84,9 +84,17 @@ BlueCaster/
 │   │   └── driver/         bluecaster-driver.exe: atribuir / restaurar o WinUSB (privilégios elevados)
 │   ├── lang/               Localização (en.json é o original; tools/check_lang.py verifica os demais)
 │   └── resources/          Ícone e manifesto
-├── crates/                 Bibliotecas: btstack-sys, hci-transport, bt-host, codec, os crates -sys dos codecs,
-│                           pipeline, audio-capture, win-sys, core (bluecaster-core), ipc, le-audio, lc3-sys,
-│                           aptx-adaptive (codificador aptX Adaptive), ui-model e ui-host (a lógica da janela)
+├── crates/                 Bibliotecas, uma pasta por camada
+│   ├── audio/              audio-capture, pcm-link, test-signal
+│   ├── codecs/             codec, a2dp-caps, a2dp-sink, aptx-adaptive (codificador aptX Adaptive), le-game-codec,
+│   │                       sbc-voice-sys e os crates -sys dos codificadores
+│   ├── processing/         pipeline, media-queue, dsp, speaker-layout
+│   ├── profiles/           le-audio, voice-link, lan-audio, hid-input, input-helper
+│   ├── stack/              bt-host, btstack-sys
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto
+│   ├── platform/           win-sys, ipc, session-host, extern-version
+│   ├── app/                core (bluecaster-core), ui-model e ui-host (a lógica da janela)
+│   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceiros com alterações)
 ├── Cargo.toml              Workspace do Cargo
 ├── installer/              Script de lançamento, script do Inno Setup, notas do atualizador (installer/README.md)
 ├── compat/                 Cabeçalhos de compatibilidade MSVC para o código do AOSP

@@ -183,11 +183,12 @@ upload-bulk patch.bin fc09 01      # the same on the bulk OUT pipe
 
 ## Step 4: Write the loader
 
-From here on, paths are relative to the repository root. Three crates matter:
+From here on, paths are relative to the repository root. Four crates matter:
 
 | Crate (package) | Folder | What is there |
 |:--|:--|:--|
-| `bt-host` | `crates/stack/bt-host` | The Bluetooth host: loaders, the probe, chip detection |
+| `bt-chips` | `crates/transport/bt-chips` | Chip bring-up: loaders, the probe, chip detection |
+| `bt-host` | `crates/stack/bt-host` | The Bluetooth host: runs a loader on the stack's thread |
 | `bluecaster-core` (library) | `crates/app/core` | Settings and adapters: which loader runs |
 | `bluecaster-core-exe` | `app/src/core` | The service executable (`bluecaster-core.exe`): the window's requests, adapter notes |
 
@@ -200,8 +201,8 @@ A loader is a state machine with no I/O of its own:
 - So the loader can be tested without the chip, and USB and threading details stay out of it.
 
 1. Copy `crates/transport/bt-chips/src/bringup/sample.rs` to `crates/transport/bt-chips/src/<vendor>.rs` (for example `mediatek.rs`). The sample is a complete loader for a made-up chip, with its tests.
-2. Add `pub mod <vendor>;` to `crates/transport/bt-chips/src/lib.rs`, in alphabetical order with the other modules.
-3. Keep the names: the type is `Loader` (used as `<vendor>::Loader`), and `vendor()` returns the vendor's name. Keep the tests in the file, as the sample does.
+2. Add `pub mod <vendor>;` to `crates/transport/bt-chips/src/lib.rs`, in alphabetical order with the other modules. Then add `<vendor>` to the `pub use bt_chips::{...}` list in `crates/stack/bt-host/src/lib.rs`. Other code uses the module through that list, as `bt_host::<vendor>`.
+3. Keep the names: the type is `Loader` (used as `<vendor>::Loader`), and `vendor()` returns the vendor's name. Keep the tests in the file, as the sample does. Keep the log target in the form the sample uses: `LOG_TARGET` is `"bt_host::<vendor>"`. The core's diagnostics match on that name.
 4. Replace everything the sample marks "made up" with what steps 2 and 3 showed: the version check, the USB request, the file name, the download command and how it is acknowledged, and how the firmware is started.
 5. Rewrite the module comment at the top: what the chip needs, the steps in order, and where each fact comes from (your capture of Windows' driver, vendor documentation, probe reports). Do not cite other drivers' source code as the source of a step.
 
@@ -355,7 +356,7 @@ Do this as Intel does (search for `intel_loader`):
    - Add a `HostConfig` field like `intel_loader`, with its default in `HostConfig::new`, the destructuring in `BtHost::launch`, and the debug line.
    - Add the branch in `BtHost::launch` that installs the transport and calls the app's start function instead of `setup_hci_and_power_on`. Take the branch only when not on H4 (`&& !tcp`, as Intel's does): the emulator's controller is not a real chip.
    - Only one loader runs per start. When two vendors' flags are set (both adapters on WinUSB), the first branch wins, so test with only your adapter on WinUSB.
-7. `crates/stack/bt-host/src/app.rs`: a `start_<vendor>_loader` like `start_intel_loader` (with `use bt_chips::<vendor>;`). It gives the loader `read_firmware_file(&dir, "<vendor>", name)` (the subfolder name as in linux-firmware) and calls `start_loader`.
+7. `crates/stack/bt-host/src/app.rs`: a `start_<vendor>_loader` like `start_intel_loader` (add `<vendor>` to the `use crate::{...}` line that lists the loaders). It gives the loader `read_firmware_file(&dir, "<vendor>", name)` (the subfolder name as in linux-firmware) and calls `start_loader`.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Set the field when an adapter of the vendor with `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` is on WinUSB and not in use (as `config.intel_loader`, with Intel's "in use by another program" log for the others).
    - Add the field to the `adapter:` debug line there.

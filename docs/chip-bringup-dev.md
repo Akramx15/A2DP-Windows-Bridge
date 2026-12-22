@@ -45,11 +45,12 @@ tools, not the vendor code:
 ## 1. Common loader interface
 
 A new loader implements one trait; the runner does all I/O.
+The trait and the loaders are in `bt-chips`, which has no Bluetooth stack in it. The runner is in `bt-host`.
 
 | Piece | Where | What it does |
 |:--|:--|:--|
 | `Action`, `Outcome`, `LoadError`, `ChipLoader` trait (`vendor`, `start`, `on_event`, `on_control`, `on_timeout`, `missing_file_hint`) | `bt-chips/src/bringup.rs` | the interface |
-| `HostApp::start_loader` / `run_loader` | `app.rs` | carry out the actions for any loader |
+| `HostApp::start_loader` / `run_loader` | `bt-host/src/app.rs` | carry out the actions for any loader |
 | `intel::Loader` | | implements the trait |
 | `hci_command` / `parse_event` | `bringup.rs` | helpers |
 | simulated controller | `bringup/sim.rs` | runs a loader with the runner's rules (the timer, `UsbControl` before the next action), so loader tests need no driver of their own |

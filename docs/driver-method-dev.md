@@ -289,6 +289,8 @@ proven itself. This is a direction, not a plan with dates.
 2. **The bundled virtual audio cables to BlueCaster's own virtual audio
    device.** A second driver on the same install and signing base, once
    signing exists.
-3. **BTstack to BlueCaster's own Rust stack.** The first step is moving
-   `HciBackend` and `ControlRequest` out of `btstack-sys` into a neutral
-   crate, so transports stop depending on BTstack.
+3. **BTstack to BlueCaster's own Rust stack.** The first steps are done.
+   `HciBackend` and `ControlRequest` are in the stack-neutral `bt-hci`
+   crate, so transports no longer depend on BTstack. Controller bring-up
+   (`bt-chips`) and the handover from the encoders to the stack
+   (`media-queue`) contain no BTstack code either.

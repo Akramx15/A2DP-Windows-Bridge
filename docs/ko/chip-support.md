@@ -184,11 +184,12 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 
 ## 4단계: 로더 작성
 
-이후 경로는 모두 저장소 루트 기준입니다. 관련된 크레이트는 세 개입니다.
+이후 경로는 모두 저장소 루트 기준입니다. 관련된 크레이트는 네 개입니다.
 
 | 크레이트(패키지) | 폴더 | 내용 |
 |:--|:--|:--|
-| `bt-host` | `crates/stack/bt-host` | Bluetooth 호스트: 로더, 프로브, 칩 감지 |
+| `bt-chips` | `crates/transport/bt-chips` | 칩 준비: 로더, 프로브, 칩 감지 |
+| `bt-host` | `crates/stack/bt-host` | Bluetooth 호스트: 스택의 스레드에서 로더를 실행 |
 | `bluecaster-core`(라이브러리) | `crates/app/core` | 설정과 어댑터: 어떤 로더를 실행할지 |
 | `bluecaster-core-exe` | `app/src/core` | 서비스 실행 파일(`bluecaster-core.exe`): 창의 요청, 어댑터 안내 문구 |
 
@@ -201,8 +202,8 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 - 그래서 칩 없이도 로더를 테스트할 수 있고, USB와 스레드 처리는 로더 밖에 둘 수 있습니다.
 
 1. `crates/transport/bt-chips/src/bringup/sample.rs`를 `crates/transport/bt-chips/src/<vendor>.rs`(예: `mediatek.rs`)로 복사합니다. 샘플은 가상의 칩용 완전한 로더이며 테스트도 들어 있습니다.
-2. `crates/transport/bt-chips/src/lib.rs`에 `pub mod <vendor>;`를 다른 모듈과 알파벳 순서에 맞춰 추가합니다.
-3. 이름은 그대로 둡니다. 타입은 `Loader`(`<vendor>::Loader`로 사용)이고, `vendor()`는 벤더 이름을 돌려줍니다. 샘플처럼 테스트도 같은 파일에 둡니다.
+2. `crates/transport/bt-chips/src/lib.rs`에 `pub mod <vendor>;`를 다른 모듈과 알파벳 순서에 맞춰 추가합니다. 이어서 `crates/stack/bt-host/src/lib.rs`의 `pub use bt_chips::{...}` 목록에 `<vendor>`를 추가합니다. 나머지 코드는 이 목록을 통해 `bt_host::<vendor>`로 모듈을 사용합니다.
+3. 이름은 그대로 둡니다. 타입은 `Loader`(`<vendor>::Loader`로 사용)이고, `vendor()`는 벤더 이름을 돌려줍니다. 샘플처럼 테스트도 같은 파일에 둡니다. 로그 대상은 샘플과 같은 형식으로 둡니다. `LOG_TARGET`은 `"bt_host::<vendor>"`입니다. 코어의 진단 기능은 이 이름을 기준으로 판단합니다.
 4. 샘플에서 "made up"으로 표시된 부분을 모두 2, 3단계에서 확인한 내용으로 바꿉니다: 버전 확인, USB 요청, 파일 이름, 다운로드 명령과 그 확인 방식, 펌웨어 시작 방법.
 5. 맨 위의 모듈 주석을 다시 씁니다: 칩에 필요한 것, 단계별 순서, 각 사실의 출처(직접 캡처한 Windows 드라이버의 동작, 제조사 문서, 프로브 보고서). 다른 드라이버의 소스 코드를 단계의 출처로 인용하지 마세요.
 
@@ -356,7 +357,7 @@ Intel과 같은 방식으로 합니다(`intel_loader`로 검색).
    - `intel_loader` 같은 `HostConfig` 필드를 추가합니다. `HostConfig::new`의 기본값, `BtHost::launch`의 구조 분해, 디버그 줄도 함께 추가합니다.
    - `BtHost::launch`에 트랜스포트를 설치하고 `setup_hci_and_power_on` 대신 앱의 시작 함수를 호출하는 분기를 추가합니다. 이 분기는 H4가 아닐 때만 실행합니다(Intel처럼 `&& !tcp`). 에뮬레이터의 컨트롤러는 실제 칩이 아니기 때문입니다.
    - 시작할 때마다 로더는 하나만 실행됩니다. 두 벤더의 플래그가 모두 설정되면(두 어댑터 모두 WinUSB) 첫 번째 분기가 우선합니다. 그러니 테스트할 때는 자신의 어댑터에만 WinUSB를 할당하세요.
-7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` 같은 `start_<vendor>_loader`(`use bt_chips::<vendor>;` 포함). 로더에 `read_firmware_file(&dir, "<vendor>", name)`(하위 폴더 이름은 linux-firmware와 같게)을 넘기고 `start_loader`를 호출합니다.
+7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` 같은 `start_<vendor>_loader`(로더를 나열한 `use crate::{...}` 줄에 `<vendor>` 추가). 로더에 `read_firmware_file(&dir, "<vendor>", name)`(하위 폴더 이름은 linux-firmware와 같게)을 넘기고 `start_loader`를 호출합니다.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)`인 해당 벤더의 어댑터가 WinUSB이고 사용 중이 아닐 때 필드를 설정합니다(`config.intel_loader`처럼, 나머지에는 Intel의 "in use by another program" 로그).
    - 그곳의 `adapter:` 디버그 줄에 필드를 추가합니다.
