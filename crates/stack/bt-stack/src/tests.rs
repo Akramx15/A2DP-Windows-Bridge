@@ -4,7 +4,8 @@
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
-use bt_hci::{HciBackend, TransportKind, Upstream, UsbNeeds};
+use bt_chips::bringup::{Action, ChipLoader, LoadError, LoaderProgress, Outcome};
+use bt_hci::{ControlRequest, HciBackend, TransportKind, Upstream, UsbDescriptors, UsbNeeds};
 
 use super::*;
 
@@ -19,6 +20,10 @@ struct Fake {
     breaks: bool,
     /// Nobody answers the page for as long as the test runs
     silent_page: bool,
+    /// Its VID:PID
+    usb: Option<(u16, u16)>,
+    /// What the loader had done to it, in order
+    log: Arc<Mutex<Vec<String>>>,
     /// Packets sent, and those sent without room
     sent: Arc<AtomicU32>,
     overrun: Arc<AtomicU32>,
@@ -59,8 +64,28 @@ impl HciBackend for FakeBackend {
         !self.busy.load(Ordering::Acquire)
     }
 
+    fn set_bootloader(&mut self, on: bool) {
+        lock(&self.fake.log).push(format!("bootloader {on}"));
+    }
+
+    fn control(&mut self, request: &ControlRequest) -> Result<Vec<u8>, String> {
+        assert!(!self.busy.load(Ordering::Acquire), "a command is still on its way");
+        lock(&self.fake.log).push(format!("control {:02X}", request.request));
+        Ok(vec![7])
+    }
+
+    fn usb_descriptors(&mut self) -> Option<UsbDescriptors> {
+        let (vid, pid) = self.fake.usb?;
+        let device = [&[18, 1, 0, 2, 0xE0, 1, 1, 64][..], &vid.to_le_bytes(), &pid.to_le_bytes(), &[0; 6]].concat();
+        Some(UsbDescriptors { device, ..UsbDescriptors::default() })
+    }
+
     fn send(&mut self, packet_type: u8, packet: &[u8]) -> bool {
-        assert_eq!(packet_type, 1);
+        // Only a loader's commands go by the data pipe
+        assert!(packet_type == 1 || packet[1] == 0xFC);
+        if packet[1] == 0xFC {
+            lock(&self.fake.log).push(format!("{packet_type}: {:02X}", packet[0]));
+        }
         self.fake.sent.fetch_add(1, Ordering::Relaxed);
         if self.busy.swap(true, Ordering::AcqRel) && self.fake.is_async {
             self.fake.overrun.fetch_add(1, Ordering::Relaxed);
@@ -68,6 +93,10 @@ impl HciBackend for FakeBackend {
         let up = self.up.clone().unwrap();
         let [a, b] = [packet[0], packet[1]];
         let answers: Vec<Vec<u8>> = match u16::from_le_bytes([a, b]) {
+            // Everything listed
+            0x1002 => vec![[&[0x0E, 68, 1, a, b, 0][..], &[0xFF; 64]].concat()],
+            // The loader is not answered
+            0xFC0F => vec![],
             0x1009 => vec![vec![0x0E, 10, 1, a, b, 0, 1, 2, 3, 4, 5, 6]],
             0x1005 => vec![vec![0x0E, 11, 1, a, b, 0, 0xFD, 3, 0, 8, 0, 0, 0]],
             // The page: nobody there
@@ -127,6 +156,14 @@ impl Observer for Told {
 }
 
 fn start_with(fake: &Fake, capture: HciCapture) -> (Result<Stack, StartError>, Receiver<String>) {
+    start_loading(fake, capture, None)
+}
+
+fn start_loading(
+    fake: &Fake,
+    capture: HciCapture,
+    loader: Option<LoaderSetup>,
+) -> (Result<Stack, StartError>, Receiver<String>) {
     let config = Config {
         local_name: "PC".into(),
         class_of_device: 0x200428,
@@ -139,6 +176,8 @@ fn start_with(fake: &Fake, capture: HciCapture) -> (Result<Stack, StartError>, R
     let setup = Setup {
         config,
         transport: Box::new(fake.clone()),
+        usb: UsbNeeds::default(),
+        loader,
         capture,
         keys: Box::new(NoKeys),
         stats: Arc::default(),
@@ -174,6 +213,101 @@ fn comes_up_and_goes_down_with_either_kind_of_transport() {
         assert_eq!(events.try_iter().last().as_deref(), Some("stopped true"));
         assert!(!stack.probe(Duration::from_secs(5)));
         assert!(matches!(stack.connect(A), Err(Error::Stopped(_))));
+    }
+}
+
+/// A loader that goes through every kind of step. `last`: the opcode of its
+/// last command, FC0F of one that is not answered.
+struct Steps {
+    last: u8,
+    answers: u32,
+}
+
+impl ChipLoader for Steps {
+    fn vendor(&self) -> &'static str {
+        "Test"
+    }
+    fn start(&mut self) -> Vec<Action> {
+        let request = ControlRequest::device_descriptor();
+        vec![Action::Bootloader(true), Action::Command(vec![1, 0xFC, 0]), Action::UsbControl(request)]
+    }
+    fn on_control(&mut self, result: Result<Vec<u8>, String>) -> Vec<Action> {
+        assert_eq!(result, Ok(vec![7]));
+        vec![
+            Action::BulkCommand(vec![2, 0xFC, 0]),
+            Action::BulkCommand(vec![3, 0xFC, 0]),
+            Action::Command(vec![self.last, 0xFC, 0]),
+            Action::Timer(30),
+        ]
+    }
+    fn on_event(&mut self, event: &[u8]) -> Vec<Action> {
+        assert_eq!(event[..3], [0x0E, 4, 1]);
+        self.answers += 1;
+        let firmware = "x.bin".to_owned();
+        let loaded = Action::Done(Ok(Outcome::Loaded { firmware, detail: None }));
+        if self.answers == 4 { vec![Action::Bootloader(false), loaded] } else { vec![] }
+    }
+    fn on_timeout(&mut self) -> Vec<Action> {
+        vec![Action::Done(Err(LoadError::Timeout("download")))]
+    }
+    fn step(&self) -> &'static str {
+        "download"
+    }
+    fn progress(&self) -> Option<(usize, usize)> {
+        Some((self.answers as usize, 4))
+    }
+}
+
+fn loader(last: u8) -> (LoaderSetup, Arc<Mutex<Vec<LoaderProgress>>>) {
+    let shown = Arc::new(Mutex::new(Vec::new()));
+    let hook = shown.clone();
+    let setup = LoaderSetup {
+        make: Box::new(move || Box::new(Steps { last, answers: 0 })),
+        progress: Some(Arc::new(move |p| lock(&hook).push(p.clone()))),
+    };
+    (setup, shown)
+}
+
+#[test]
+fn a_loader_runs_before_the_controller_is_set_up() {
+    for is_async in [false, true] {
+        let fake = Fake { is_async, ..Fake::default() };
+        let (setup, shown) = loader(4);
+        let (stack, events) = start_loading(&fake, HciCapture::new(), Some(setup));
+        let stack = stack.unwrap();
+        assert!(stack.probe(Duration::from_secs(5)));
+        let steps = ["bootloader true", "1: 01", "control 06", "2: 02", "2: 03", "1: 04", "bootloader false"];
+        assert_eq!(*lock(&fake.log), steps);
+        assert_eq!(fake.overrun.load(Ordering::Relaxed), 0);
+        let shown = lock(&shown);
+        assert_eq!((shown[0].percent, shown[0].step.as_str()), (Some(0), "download"));
+        assert_eq!(shown.last().map(|p| (p.done, p.step.as_str())), Some((Some(true), "firmware x.bin loaded")));
+        // Its answers were not the stack's
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), ["Ready", "Probed"]);
+    }
+}
+
+#[test]
+fn a_loader_that_fails_ends_the_start() {
+    let fake = Fake { is_async: true, ..Fake::default() };
+    let (setup, shown) = loader(0x0F);
+    let (stack, events) = start_loading(&fake, HciCapture::new(), Some(setup));
+    let failure =
+        LoadFailure { vendor: "Test", error: LoadError::Timeout("download"), missing: vec![], step: "download" };
+    assert_eq!(stack.unwrap_err(), StartError::Firmware(failure));
+    // Still in its bootloader: closed without a reset
+    assert_eq!(lock(&fake.log).last().map(String::as_str), Some("1: 0F"));
+    assert_eq!(fake.sent.load(Ordering::Relaxed), 4);
+    assert!(fake.closed.load(Ordering::Acquire));
+    assert_eq!(lock(&shown).last().and_then(|p| p.done), Some(false));
+    assert_eq!(events.try_iter().count(), 1);
+}
+
+#[test]
+fn a_command_the_adapter_lists_wrongly_is_not_used() {
+    for (usb, has) in [(None, true), (Some((0x0BDA, 0x8771)), true), (Some((0x10D7, 0xB012)), false)] {
+        let (stack, _events) = start(&Fake { usb, ..Fake::default() });
+        assert_eq!(stack.unwrap().controller().commands.read_encryption_key_size(), has);
     }
 }
 

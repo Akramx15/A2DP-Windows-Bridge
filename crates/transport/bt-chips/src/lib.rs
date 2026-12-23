@@ -13,6 +13,7 @@
 //!   tester's steps on it.
 //! - [`chips`]: the chip tables (vendor of a USB ID, chip names, firmware
 //!   file names and checks).
+//! - [`quirks`]: controllers that list commands they cannot do.
 //! - [`firmware_pick`], [`driver_files`], [`driver_package`],
 //!   [`driver_facts`]: where firmware comes from (the firmware folder, the
 //!   vendors' Windows drivers in the driver store) and what the installed
@@ -47,6 +48,7 @@ pub mod mediatek;
 pub mod mtk_debug_steps;
 pub mod probe;
 pub mod qualcomm;
+pub mod quirks;
 pub mod realtek_btnic;
 pub mod script;
 

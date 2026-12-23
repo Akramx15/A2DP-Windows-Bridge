@@ -1961,6 +1961,7 @@
   "error.adapter_start_failed": "Windows 无法启动蓝牙适配器（代码 %s）。请重启设备后重试。",
   "error.adapter_faulty": "Windows 仍无法启动蓝牙适配器（代码 %s）。请将适配器插入其他 USB 端口，或拔下 10 秒后再重新插入。如果所有端口都无法使用，适配器可能已损坏。",
   "error.adapter_problem": "Windows 报告蓝牙适配器有问题（代码 %s）。请重启设备后重试。",
+  "error.adapter_no_access": "蓝牙适配器无法启动。请检查你的用户帐户是否有权访问该适配器。",
   "error.adapter_none": "未找到蓝牙适配器。请插入 USB 蓝牙适配器。",
   "error.adapter_not_winusb": "要使用此蓝牙适配器，请将其驱动程序替换为 WinUSB。",
   "error.adapter_in_use": "其他程序正在使用蓝牙适配器。请关闭该程序，然后重试。",

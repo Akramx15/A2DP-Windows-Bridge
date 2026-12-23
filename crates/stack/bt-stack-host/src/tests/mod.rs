@@ -154,6 +154,63 @@ fn a_session_from_start_to_shutdown() {
     assert_eq!(events.try_iter().collect::<Vec<_>>(), []);
 }
 
+/// Plays 60 packets, then as many as the controller has buffers for and
+/// more while it completes none
+#[test]
+fn a_session_over_a_transport_with_room_for_one_packet() {
+    for late_events in [false, true] {
+        let (fake, host) = start(Behaviour { is_async: true, late_events, ..paired() });
+        play(&*host);
+        let mut media = host.take_media_sink().unwrap();
+        for n in 1..=60 {
+            assert!(media.send(&packet(true)));
+            until("the packet", || fake.world().media == n);
+        }
+        fake.world().how.holds_credits = true;
+        for _ in 0..12 {
+            assert!(media.send(&packet(true)));
+        }
+        until("eight buffers full", || fake.world().media == 68);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(fake.world().media, 68);
+        fake.world().gives_credits();
+        until("the rest", || fake.world().media == 72);
+        assert!(host.suspend_idle_stream() && host.start_stream());
+        host.return_media_sink(media);
+        host.stop_stream();
+        host.disconnect();
+        host.shutdown();
+        assert_eq!((fake.world().overruns, host.stats().dropped()), (0, 0));
+    }
+}
+
+#[test]
+fn audio_waits_for_a_transport_without_room_for_data() {
+    let (fake, host) = start(Behaviour { is_async: true, ..paired() });
+    play(&*host);
+    let mut media = host.take_media_sink().unwrap();
+    fake.world().how.no_data_room = true;
+    assert!(media.send(&packet(true)));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.world().media, 0);
+    // Commands go on
+    assert!(host.controller_responds(Duration::from_secs(2)));
+    fake.world().how.no_data_room = false;
+    until("the packet", || fake.world().media == 1);
+}
+
+#[test]
+fn a_transport_that_sends_no_more_is_a_lost_connection() {
+    let (fake, host) = start(Behaviour { is_async: true, ..paired() });
+    let events = host.take_events().unwrap();
+    play(&*host);
+    let mut media = host.take_media_sink().unwrap();
+    fake.world().how.sent_is_lost = true;
+    assert!(media.send(&packet(true)));
+    assert_eq!(events.recv_timeout(Duration::from_secs(10)), Ok(HostEvent::TransportFailed));
+    assert!(host.stalled());
+}
+
 #[test]
 fn a_start_that_fails_says_how() {
     let closed = Fake::new(Behaviour { closed: true, ..Behaviour::default() });

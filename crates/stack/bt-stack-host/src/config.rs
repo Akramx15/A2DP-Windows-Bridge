@@ -3,10 +3,11 @@
 use std::path::PathBuf;
 
 use bt_api::A2dpSetup;
+use bt_hci::UsbNeeds;
 use bt_hci::capture::HciCapture;
 use bt_stack::ThreadPriority;
 
-use crate::ChannelChooser;
+use crate::{ChannelChooser, Firmware};
 
 /// What [`crate::StackHost::start`] takes beside the transport. Names no
 /// other stack; where each field of `bt_config::HostConfig` goes (the core's
@@ -17,7 +18,8 @@ use crate::ChannelChooser;
 /// | `local_name`, `link_key_file`, `media_payload_limit`, `capture`, `a2dp` | the same |
 /// | `afh` (`AfhSource`) | `channels`: a closure over its `classify`, with an empty controller history (this stack does not read the controller's map) |
 /// | `battery`, `voice`, `le_audio`, `le_keys`, `asha`, `hid` | none: these roles answer "not available" |
-/// | `realtek_*`, `intel_loader`, `mediatek_loader`, `qualcomm_loader`, `atheros_loader`, `broadcom_*`, `firmware_dir`, `firmware_adapter`, `on_loader` | none: this stack downloads no firmware. An adapter one of these is set for must stay with bt-host. |
+/// | `intel_loader`, `mediatek_loader`, `qualcomm_loader`, `atheros_loader`, `realtek_driver_chip`, `broadcom_*`, `firmware_dir`, `firmware_adapter`, `on_loader` | `firmware` |
+/// | `realtek_pid`, `realtek_files`, `realtek_firmware_file`, `realtek_config_file` | none: the loader of these chips is BTstack's. Such an adapter must stay with bt-host. |
 pub struct HostConfig {
     /// The adapter's Bluetooth name, as headphones show it
     pub local_name: String,
@@ -34,6 +36,10 @@ pub struct HostConfig {
     pub channels: Option<Box<dyn ChannelChooser>>,
     /// Raises the priority of the stack's thread
     pub thread_priority: Option<ThreadPriority>,
+    /// Firmware the adapter needs first
+    pub firmware: Option<Firmware>,
+    /// What a USB transport is told
+    pub usb: UsbNeeds,
 }
 
 impl HostConfig {
@@ -46,6 +52,8 @@ impl HostConfig {
             a2dp,
             channels: None,
             thread_priority: None,
+            firmware: None,
+            usb: UsbNeeds::default(),
         }
     }
 }

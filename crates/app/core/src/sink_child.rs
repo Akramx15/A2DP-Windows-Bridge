@@ -207,6 +207,7 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
 pub(crate) fn known_key(key: &str) -> &'static str {
     match key {
         "error.btstack_init" => "error.btstack_init",
+        "error.adapter_no_access" => "error.adapter_no_access",
         "error.btstack_no_answer" => "error.btstack_no_answer",
         "error.btstack_not_supported" => "error.btstack_not_supported",
         "error.firmware_missing" => "error.firmware_missing",

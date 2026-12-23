@@ -1961,6 +1961,7 @@
   "error.adapter_start_failed": "Windows が Bluetooth アダプターを起動できませんでした (コード %s)。デバイスを再起動してもう一度お試しください。",
   "error.adapter_faulty": "Windows が Bluetooth アダプターを起動できない状態が続いています (コード %s)。アダプターを別の USB ポートに挿すか、10 秒ほど抜いてから挿し直してください。どのポートでも動かない場合は、アダプターが故障している可能性があります。",
   "error.adapter_problem": "Windows が Bluetooth アダプターの問題を報告しています (コード %s)。デバイスを再起動してもう一度お試しください。",
+  "error.adapter_no_access": "Bluetooth アダプターを起動できませんでした。お使いのユーザー アカウントにアダプターへのアクセス権があるか確認してください。",
   "error.adapter_none": "Bluetooth アダプターが見つかりません。USB Bluetooth アダプターを接続してください。",
   "error.adapter_not_winusb": "Bluetooth アダプターを使うには、ドライバーを WinUSB に置き換えてください。",
   "error.adapter_in_use": "別のプログラムが Bluetooth アダプターを使っています。そのプログラムを閉じてから、もう一度お試しください。",

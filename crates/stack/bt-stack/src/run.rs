@@ -7,15 +7,17 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
+use bt_chips::quirks;
 use bt_engine::avdtp::{Failure, SessionEvent, Step};
 use bt_engine::hci::{ControllerInfo, Fault};
 use bt_engine::{Engine, Event, Time};
-use bt_hci::capture::HciCapture;
+use bt_hci::capture::{HciCapture, LOG_MESSAGE_PACKET};
 use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
-use bt_hci::{HciBackend, Upstream, UsbNeeds};
+use bt_hci::{ControlRequest, HciBackend, Upstream};
 use bt_proto::BdAddr;
 use media_queue::media::RTP_HEADER_SIZE;
 
+use crate::loader::{LoadFailure, LoaderSetup, Loading, Need, Next};
 use crate::media::Media;
 use crate::{Answer, Error, Inbox, KeyStore, Message, Observer, Reply, Request, Setup, StartError, Tuning};
 
@@ -38,6 +40,13 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(5);
 const IDLE_WAIT: Duration = Duration::from_secs(60);
 /// Packets in a row the transport did not take: it is gone
 const MAX_SEND_FAILURES: u32 = 3;
+/// An asynchronous transport says when a packet is out, and has room for the
+/// next. Longer than any transfer of theirs takes to give up (USB: 2 s): it
+/// is gone.
+const SENT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A transport without room for one kind of packet does not say when it has
+/// room again
+const ROOM_RETRY: Duration = Duration::from_millis(5);
 
 struct Waiter {
     addr: BdAddr,
@@ -52,6 +61,7 @@ enum End {
     /// [`crate::Stack::stop`]
     Asked,
     Open(String),
+    Firmware(LoadFailure),
     Controller(Fault),
     Transport(String),
 }
@@ -61,12 +71,36 @@ impl fmt::Display for End {
         match self {
             End::Asked => f.write_str("stopped"),
             End::Open(why) | End::Transport(why) => f.write_str(why),
+            End::Firmware(why) => why.error.fmt(f),
             End::Controller(fault) => fault.fmt(f),
         }
     }
 }
 
 type Ready = Sender<Result<ControllerInfo, StartError>>;
+
+/// What an asynchronous transport is waited for. It has one packet at a
+/// time, of whatever kind.
+#[derive(Default)]
+struct Outgoing {
+    /// It has a packet and has not said that it is out: until when it may
+    /// take
+    busy: Option<Time>,
+    /// Until when it may have no room for a command, and for data, that
+    /// waits
+    no_room: [Option<Time>; 2],
+}
+
+impl Outgoing {
+    fn next_timeout(&self, now: Time) -> Option<Time> {
+        let retry = self.no_room.iter().any(Option::is_some).then_some(now + ROOM_RETRY);
+        self.busy.or(retry)
+    }
+
+    fn overdue(&self, now: Time) -> bool {
+        self.no_room.iter().chain([&self.busy]).flatten().any(|t| *t <= now)
+    }
+}
 
 pub struct Runner {
     engine: Engine,
@@ -85,7 +119,13 @@ pub struct Runner {
     /// Devices with a link
     links: BTreeSet<[u8; 6]>,
     start: Instant,
+    loader: Option<LoaderSetup>,
+    /// The loader at work; the engine starts after it
+    loading: Option<Loading>,
+    outgoing: Outgoing,
     send_failures: u32,
+    /// [`Engine::unclaimed`] as last logged
+    unclaimed: u64,
     /// Stop was asked for: until when the links may take to close
     stopping: Option<Time>,
     ended: Option<End>,
@@ -96,7 +136,7 @@ impl Runner {
         Runner {
             media_flush: setup.config.media_flush,
             engine: Engine::new(setup.config),
-            backend: setup.transport.backend(UsbNeeds::default()),
+            backend: setup.transport.backend(setup.usb),
             capture: setup.capture,
             keys: setup.keys,
             media,
@@ -107,7 +147,11 @@ impl Runner {
             probes: Vec::new(),
             links: BTreeSet::new(),
             start: Instant::now(),
+            loader: setup.loader,
+            loading: None,
+            outgoing: Outgoing::default(),
             send_failures: 0,
+            unclaimed: 0,
             stopping: None,
             ended: None,
         }
@@ -121,7 +165,10 @@ impl Runner {
         self.capture.reset_tracking();
         match self.backend.open(Upstream::new(host.clone())) {
             Ok(()) => {
-                self.engine.start();
+                match self.loader.take() {
+                    Some(setup) => self.loading = Some(Loading::start(self.now(), setup)),
+                    None => self.start_engine(),
+                }
                 self.serve(inbox);
             }
             Err(e) => self.ended = Some(End::Open(e)),
@@ -140,6 +187,7 @@ impl Runner {
         if let Some(ready) = self.ready.take() {
             let _ = ready.send(Err(match end {
                 End::Open(why) => StartError::Open(why),
+                End::Firmware(why) => StartError::Firmware(why),
                 End::Controller(fault) => StartError::Controller(fault),
                 End::Transport(_) | End::Asked => StartError::Failed(why.clone()),
             }));
@@ -147,6 +195,19 @@ impl Runner {
         for w in self.waiters.drain(..) {
             let _ = w.reply.send(Err(Error::Stopped(why.clone())));
         }
+    }
+
+    fn start_engine(&mut self) {
+        // The device descriptor: idVendor and idProduct at 8 and 10
+        let device = self.backend.usb_descriptors().map(|d| d.device).unwrap_or_default();
+        if let Some(&[v0, v1, p0, p1]) = device.get(8..12) {
+            let broken = quirks::broken_command_bits(u16::from_le_bytes([v0, v1]), u16::from_le_bytes([p0, p1]));
+            if !broken.is_empty() {
+                tracing::debug!("{} command(s) this adapter lists are not used", broken.len());
+            }
+            self.engine.set_broken_commands(broken);
+        }
+        self.engine.start();
     }
 
     fn serve(&mut self, inbox: &Receiver<Message>) {
@@ -161,7 +222,13 @@ impl Runner {
                 return;
             }
             let waiters = self.waiters.iter().map(|w| w.deadline);
-            let others = [self.engine.next_timeout(), self.stopping, self.media.next_tick()];
+            let others = [
+                self.engine.next_timeout(),
+                self.stopping,
+                self.media.next_tick(),
+                self.outgoing.next_timeout(now),
+                self.loading.as_ref().map(Loading::next_timeout),
+            ];
             let next = waiters.chain(others.into_iter().flatten()).min();
             let wait = next.map_or(IDLE_WAIT, |t| t.saturating_sub(now));
             match inbox.recv_timeout(wait) {
@@ -173,6 +240,13 @@ impl Runner {
             if self.engine.next_timeout().is_some_and(|t| t <= now) {
                 self.engine.handle_timeout(now);
             }
+            if let Some(l) = self.loading.as_mut().filter(|l| l.next_timeout() <= now) {
+                l.on_timeout(now);
+            }
+            if self.outgoing.overdue(now) {
+                self.fail(End::Transport("the adapter does not send packets any more".into()));
+            }
+            self.log_unclaimed();
             self.expire_waiters(now);
             self.watch_stream(now);
         }
@@ -183,6 +257,12 @@ impl Runner {
         match message {
             Message::Packet(packet_type, packet) => {
                 self.capture.log_packet(packet_type, true, &packet);
+                if let Some(l) = &mut self.loading {
+                    if packet_type == HCI_EVENT_PACKET {
+                        l.on_event(&packet);
+                    }
+                    return;
+                }
                 match packet_type {
                     HCI_EVENT_PACKET => {
                         self.update_flush();
@@ -194,7 +274,7 @@ impl Runner {
                     _ => {}
                 }
             }
-            Message::Sent => {}
+            Message::Sent => self.outgoing.busy = None,
             Message::TransportFailed(why) => self.fail(End::Transport(why)),
             Message::Media => self.media.on_queued(),
             Message::Request(addr, request, reply) => {
@@ -283,8 +363,78 @@ impl Runner {
         }
     }
 
+    fn log_unclaimed(&mut self) {
+        let n = self.engine.unclaimed();
+        if n != self.unclaimed {
+            tracing::debug!("dropped {} data packet(s) of links that are not there", n - self.unclaimed);
+            self.unclaimed = n;
+        }
+    }
+
+    /// The loader's steps, as far as the transport has room for them
+    fn load(&mut self) {
+        while self.ended.is_none()
+            && let Some(l) = &self.loading
+        {
+            let room = match l.needs() {
+                None => true,
+                Some(Need::Command) => self.room(HCI_COMMAND_DATA_PACKET, true),
+                Some(Need::Data) => self.room(HCI_ACL_DATA_PACKET, true),
+                Some(Need::Quiet) => self.outgoing.busy.is_none(),
+            };
+            let now = self.now();
+            let Some(next) = self.loading.as_mut().filter(|_| room).and_then(|l| l.next(now)) else { return };
+            let taken = match next {
+                Next::Command(c) => self.send_as(HCI_COMMAND_DATA_PACKET, &c),
+                Next::BulkCommand(c) => self.send_as(HCI_ACL_DATA_PACKET, &c),
+                Next::Control(request) => {
+                    let result = self.control(&request);
+                    if let Some(l) = &mut self.loading {
+                        l.on_control(result);
+                    }
+                    true
+                }
+                Next::Bootloader(on) => {
+                    self.backend.set_bootloader(on);
+                    true
+                }
+                Next::Done(result) => {
+                    self.loading = None;
+                    match result {
+                        Ok(()) => self.start_engine(),
+                        // Its bootloader still runs, if it has one: the
+                        // transport closes without a reset
+                        Err(why) => self.fail(End::Firmware(why)),
+                    }
+                    true
+                }
+            };
+            if let Some(l) = self.loading.as_mut().filter(|_| !taken) {
+                l.give_up("the adapter does not take commands");
+            }
+        }
+    }
+
+    /// A control transfer, shown in the capture as a line of text
+    fn control(&mut self, request: &ControlRequest) -> Result<Vec<u8>, String> {
+        let result = self.backend.control(request);
+        let outcome = match &result {
+            Ok(data) if data.is_empty() => "ok".to_owned(),
+            Ok(data) => data.iter().map(|b| format!("{b:02x}")).collect(),
+            Err(e) => format!("failed: {e}"),
+        };
+        let line = format!("USB control {} -> {outcome}", request.describe());
+        tracing::debug!(target: "hci", "{line}");
+        self.capture.log_packet(LOG_MESSAGE_PACKET, false, line.as_bytes());
+        result
+    }
+
     /// Everything that can be done now: events, audio, packets
     fn advance(&mut self) {
+        self.load();
+        if self.loading.is_some() {
+            return;
+        }
         loop {
             while let Some(e) = self.engine.next_event() {
                 self.on_event(&e);
@@ -304,7 +454,10 @@ impl Runner {
         let Some(addr) = self.media.playing() else { return };
         let tuning = (self.tuning)();
         let max = u16::from(tuning.controller_media_max);
-        let room = self.engine.media_ready(addr) && (max == 0 || self.engine.controller_packets(addr).0 < max);
+        let room = self.engine.media_ready(addr)
+            && (max == 0 || self.engine.controller_packets(addr).0 < max)
+            // With nothing of the stream's own in front of it
+            && self.can_send(HCI_ACL_DATA_PACKET);
         let Some(p) = self.media.next(room) else { return };
         if tuning.packet_dump {
             self.media.dump(&p);
@@ -336,18 +489,36 @@ impl Runner {
     }
 
     fn can_send(&mut self, packet_type: u8) -> bool {
-        !self.backend.is_async() || self.backend.can_send(packet_type)
+        !self.backend.is_async() || (self.outgoing.busy.is_none() && self.backend.can_send(packet_type))
+    }
+
+    /// [`Runner::can_send`], for a packet that `waits`: how long it has to is
+    /// watched
+    fn room(&mut self, packet_type: u8, waits: bool) -> bool {
+        let can = self.can_send(packet_type);
+        if self.outgoing.busy.is_none() {
+            let limit = self.now() + SENT_TIMEOUT;
+            let slot = &mut self.outgoing.no_room[usize::from(packet_type != HCI_COMMAND_DATA_PACKET)];
+            if can || !waits {
+                *slot = None;
+            } else {
+                slot.get_or_insert(limit);
+            }
+        }
+        can
     }
 
     fn send_one(&mut self) -> bool {
         let now = self.now();
-        if self.can_send(HCI_COMMAND_DATA_PACKET)
+        let waits = self.engine.has_command();
+        if self.room(HCI_COMMAND_DATA_PACKET, waits)
             && let Some(p) = self.engine.next_command(now)
         {
             self.send(HCI_COMMAND_DATA_PACKET, &p);
             return true;
         }
-        if self.can_send(HCI_ACL_DATA_PACKET)
+        let waits = self.engine.has_acl() || self.media.waits();
+        if self.room(HCI_ACL_DATA_PACKET, waits)
             && let Some(p) = self.engine.next_acl()
         {
             self.send(HCI_ACL_DATA_PACKET, &p);
@@ -356,9 +527,23 @@ impl Runner {
         false
     }
 
+    /// Sends a command by the transport's slot for `slot` packets
+    fn send_as(&mut self, slot: u8, command: &[u8]) -> bool {
+        self.capture.log_packet(HCI_COMMAND_DATA_PACKET, false, command);
+        self.hand_over(slot, command)
+    }
+
+    fn hand_over(&mut self, packet_type: u8, packet: &[u8]) -> bool {
+        let taken = self.backend.send(packet_type, packet);
+        if taken && self.backend.is_async() {
+            self.outgoing.busy = Some(self.now() + SENT_TIMEOUT);
+        }
+        taken
+    }
+
     fn send(&mut self, packet_type: u8, packet: &[u8]) {
         self.capture.log_packet(packet_type, false, packet);
-        if self.backend.send(packet_type, packet) {
+        if self.hand_over(packet_type, packet) {
             self.send_failures = 0;
         } else {
             self.send_failures += 1;

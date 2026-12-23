@@ -687,6 +687,79 @@ fn data_before_its_link_is_kept() {
     assert_eq!(answer[8..], Signal::EchoResponse { data: vec![] }.encode(9));
 }
 
+impl Sim {
+    /// An echo request on a link the headphones have; over USB it may come
+    /// at any time
+    fn echo(&mut self, id: u8) {
+        self.send(CID_SIGNALING, &Signal::EchoRequest { data: vec![] }.encode(id));
+    }
+}
+
+#[test]
+fn data_no_link_is_announced_for_is_dropped_in_time() {
+    let mut s = Sim::new(Traits::default());
+    s.echo(9);
+    // Two packets: the time runs from the first
+    assert_eq!(s.e.next_timeout(), Some(200 * MS));
+    s.now = 200 * MS;
+    s.e.handle_timeout(s.now);
+    assert_eq!((s.e.unclaimed(), s.e.next_timeout()), (2, None));
+    s.link_up(0x03);
+    assert_eq!(s.e.next_acl(), None);
+    // And no more than so much of it
+    let mut s = Sim::new(Traits::default());
+    for n in 0..20 {
+        s.echo(n);
+    }
+    assert_eq!(s.e.unclaimed(), 8);
+}
+
+#[test]
+fn data_after_the_end_of_its_link_is_not_the_next_links() {
+    let mut s = Sim::connected(Traits::default());
+    s.link_down(status::REMOTE_USER_TERMINATED);
+    s.run();
+    s.take();
+    s.echo(9);
+    assert_eq!((s.e.unclaimed(), s.e.next_timeout()), (2, None));
+    // The same handle again, whose first data comes early
+    s.now += 60 * MS;
+    s.echo(10);
+    s.link_up(0x03);
+    let answer = s.e.next_acl().unwrap();
+    assert_eq!(answer[8..], Signal::EchoResponse { data: vec![] }.encode(10));
+    assert_eq!((s.e.next_acl(), s.e.unclaimed()), (None, 2));
+}
+
+#[test]
+fn a_channel_asked_for_before_the_encryption_is_told_waits_for_it() {
+    let mut s = Sim::new(Traits::default());
+    s.link_up(0x03);
+    s.run();
+    let results = |s: &mut Sim| -> Vec<u16> {
+        let packets: Vec<_> = std::iter::from_fn(|| s.e.next_acl()).collect();
+        let signals = packets.iter().flat_map(|p| parse_signals(&p[8..]));
+        let result = |p| match p {
+            Parsed::Signal { signal: Signal::ConnectionResponse { result, .. }, .. } => Some(result),
+            _ => None,
+        };
+        signals.filter_map(result).collect()
+    };
+    // This side authenticates; the device's request overtakes the event
+    s.e.connect(s.now, A);
+    assert!(s.e.next_command(s.now).is_some());
+    s.signal(0x55, Signal::ConnectionRequest { psm: 0x19, scid: 0x80 });
+    assert_eq!(results(&mut s), [1], "pending");
+    // Encrypted, with a key of a size not known yet
+    s.event(0x08, &[0, H as u8, 0, 1]);
+    assert_eq!(results(&mut s), []);
+    s.event(0x0E, &[1, 0x08, 0x14, 0, H as u8, 0, 16]);
+    // Read Encryption Key Size goes out only now
+    assert_eq!(s.e.next_command(s.now).map(|c| c[..2].to_vec()), Some(vec![0x08, 0x14]));
+    s.event(0x0E, &[1, 0x08, 0x14, 0, H as u8, 0, 16]);
+    assert_eq!(results(&mut s), [0], "accepted");
+}
+
 #[test]
 fn a_connect_can_be_taken_back_and_asked_for_twice() {
     let mut s = Sim::new(Traits::default());

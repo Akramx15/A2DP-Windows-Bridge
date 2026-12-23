@@ -1,8 +1,8 @@
 //! HCI transports for BTstack ([`bt_hci::HciBackend`]):
 //!
 //! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
-//!   "H2") through a [`usb_link::UsbLink`]: WinUSB (macOS: IOKit) through
-//!   `nusb`, or on Windows BlueCaster's own driver
+//!   "H2") through a [`usb_link::UsbLink`]: WinUSB (macOS: IOKit, Linux:
+//!   usbfs) through `nusb`, or on Windows BlueCaster's own driver
 //! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
 //! - [`shared::SharedRadio`]: a USB controller shared with Windows' BLE
 //!   peripherals (experimental), wrapping [`usb::UsbTransport`] on the
