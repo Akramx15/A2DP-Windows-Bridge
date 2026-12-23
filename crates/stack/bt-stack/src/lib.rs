@@ -80,7 +80,14 @@ pub struct Setup {
     pub stats: Arc<LinkStats>,
     pub observer: Box<dyn Observer>,
     pub tuning: fn() -> Tuning,
+    /// Called on the stack's thread as it starts, to raise its priority:
+    /// every media packet passes through it. What it returns is dropped when
+    /// the thread ends.
+    pub thread_priority: Option<ThreadPriority>,
 }
+
+/// See [`Setup::thread_priority`]
+pub type ThreadPriority = fn() -> Box<dyn std::any::Any>;
 
 /// Why the stack did not start
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -273,6 +280,7 @@ impl Stack {
             .name("bt-stack".into())
             .spawn(move || {
                 let _ending = ending;
+                let _priority = setup.thread_priority.map(|raise| raise());
                 let media = media::Media::new(queue, streaming, woken, setup.stats.clone());
                 run::Runner::new(setup, media, ready).run(&host, &inbox);
             })

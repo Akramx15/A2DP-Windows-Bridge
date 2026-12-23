@@ -98,6 +98,7 @@
   "error.firmware_invalid": "Elimine o reemplace %s en la carpeta de firmware y vuelva a conectar. El archivo no es un firmware válido.",
   "error.firmware_load_failed": "No se pudo cargar el firmware del adaptador. Desconecte el adaptador y vuelva a conectarlo (adaptador integrado: mantenga pulsada Mayús al elegir Apagar). Después, inténtelo de nuevo.",
   "error.btstack_no_answer": "El adaptador Bluetooth no responde. Desconéctelo y vuelva a conectarlo (adaptador integrado: mantenga pulsada Mayús al elegir Apagar) y vuelva a intentarlo.",
+  "error.btstack_not_supported": "Este adaptador Bluetooth aún no es compatible con este sistema.",
   "error.btstack_crash_stream": "Bluetooth se detuvo inesperadamente. Reinicie BlueCaster.",
   "status.connecting_retry": "Error de conexión, reintentando (%d/%d)...",
   "status.asking_codec": "Pidiendo a los auriculares que ofrezcan %s...",

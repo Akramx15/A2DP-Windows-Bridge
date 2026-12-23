@@ -11,6 +11,9 @@ use bt_api::pairing::ImportedLeBond;
 use bt_api::store::{LinkKeyStore, TlvStore};
 use bt_store::{hid_files, le_bond_file, le_gatt_cache, le_import, le_sets, link_keys};
 
+#[path = "../src/secret_files/for_tests.rs"]
+mod for_tests;
+
 /// The adapter of link_keys_00A2D0000001.txt
 const ADAPTER: [u8; 6] = [0x00, 0xA2, 0xD0, 0, 0, 0x01];
 
@@ -31,8 +34,8 @@ impl Dir {
     fn new(name: &str) -> Dir {
         // As the program does at start
         bt_store::secret_files::set(bt_store::secret_files::SecretFiles {
-            read: win_sys::dpapi::read_secret,
-            write: win_sys::dpapi::write_secret,
+            read: for_tests::read_secret,
+            write: for_tests::write_secret,
         });
         let dir = std::env::temp_dir().join(format!("bluecaster-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -55,8 +58,8 @@ impl Drop for Dir {
 
 /// An encrypted file's content
 fn decrypted(file: &Path) -> Vec<u8> {
-    assert!(win_sys::dpapi::is_encrypted(&std::fs::read(file).unwrap()));
-    win_sys::dpapi::read_secret(file).unwrap()
+    assert!(for_tests::is_encrypted(&std::fs::read(file).unwrap()));
+    for_tests::read_secret(file).unwrap()
 }
 
 fn dev(last: u8) -> [u8; 6] {

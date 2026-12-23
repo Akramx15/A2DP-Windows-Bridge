@@ -8,6 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 use bt_api::{CapsObserver, ConnectFailure, HostEvent, addr_str};
+use bt_config::media_flush;
 use bt_stack::{ConnectFailure as Failed, ControllerInfo, Event, Failure, RemoteEndpoint, SessionEvent, Step, status};
 use media_queue::media::RTP_HEADER_SIZE;
 
@@ -43,8 +44,16 @@ impl Watcher {
         self.shared.update(|s| s.controller = info.clone());
     }
 
+    /// A link takes the flush time as it comes up, on a controller that has
+    /// it: the core's send queue goes by it
+    fn note_media_flush(&self) {
+        let has = self.shared.update(|s| s.controller.non_flushable_packets());
+        media_flush::set_media_flush_applied(if has { media_flush::configured_media_flush_ms() } else { 0 });
+    }
+
     fn on_link_up(&self, addr: Addr, by_device: bool) {
         tracing::info!("HCI ACL connection established to {}", addr_str(&addr));
+        self.note_media_flush();
         let link = Link {
             addr,
             since: Instant::now(),

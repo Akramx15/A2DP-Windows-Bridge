@@ -32,6 +32,10 @@
 
 use std::collections::VecDeque;
 
+/// Log target: this module's path in bt-host, where it was before (verbose
+/// logging and the diagnostics match on bt_host targets)
+const LOG_TARGET: &str = "bt_host::afh";
+
 /// Bluetooth BR/EDR channels
 pub const CHANNELS: usize = 79;
 /// The fewest channels the specification allows AFH to keep (Nmin = 20)
@@ -107,7 +111,7 @@ pub fn classify(policy: &str, connected: impl FnOnce() -> Vec<u8>) -> Classifica
         Policy::Off => Classification::all_usable(),
         Policy::Auto | Policy::Blend(_) => {
             let connected = connected();
-            tracing::debug!("AFH auto: PC Wi-Fi connected on 2.4 GHz channels {connected:?}");
+            tracing::debug!(target: LOG_TARGET, "AFH auto: PC Wi-Fi connected on 2.4 GHz channels {connected:?}");
             avoid_wifi(&auto_channels(&connected))
         }
         Policy::Manual(channels) => avoid_wifi(&channels),
@@ -128,17 +132,21 @@ pub fn avoid_wifi(wifi_channels: &[i64]) -> Classification {
     let mut c = Classification::all_usable();
     for &ch in wifi_channels {
         let Ok(ch) = u8::try_from(ch) else {
-            tracing::debug!("AFH: Wi-Fi channel {ch} out of range, skipped");
+            tracing::debug!(target: LOG_TARGET, "AFH: Wi-Fi channel {ch} out of range, skipped");
             continue;
         };
         if !(1..=14).contains(&ch) || c.avoided_wifi.contains(&ch) {
-            tracing::debug!("AFH: Wi-Fi channel {ch} out of range or repeated, skipped");
+            tracing::debug!(target: LOG_TARGET, "AFH: Wi-Fi channel {ch} out of range or repeated, skipped");
             continue;
         }
         let mut trial = c.map;
         mark_bad(&mut trial, ch);
         if count(&trial) < MIN_CHANNELS {
-            tracing::debug!("AFH: avoiding Wi-Fi channel {ch} would leave {} channels, skipped", count(&trial));
+            tracing::debug!(
+                target: LOG_TARGET,
+                "AFH: avoiding Wi-Fi channel {ch} would leave {} channels, skipped",
+                count(&trial)
+            );
             continue; // would leave too few
         }
         c.map = trial;
@@ -502,6 +510,7 @@ pub fn blend(input: &BlendInput) -> Classification {
     c.usable = count(&c.map);
     c.passed = c.usable < CHANNELS;
     tracing::debug!(
+        target: LOG_TARGET,
         "AFH blend {}: {} of 79 usable, left out {}; scan {}, controller readings {}",
         input.strictness.name(),
         c.usable,

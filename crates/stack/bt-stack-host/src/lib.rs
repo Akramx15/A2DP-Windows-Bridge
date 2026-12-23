@@ -85,11 +85,12 @@ fn tuning() -> Tuning {
     }
 }
 
-/// How long the controller keeps audio it could not send: 100 ms, or the
-/// environment variable BLUECASTER_MEDIA_FLUSH_MS (up to 1279; 0: for ever)
+/// How long the controller keeps audio it could not send. Developer mode's
+/// switch is not in it: [`tuning`] has that one.
 fn media_flush() -> Option<Duration> {
-    let set = std::env::var("BLUECASTER_MEDIA_FLUSH_MS").ok().and_then(|v| v.trim().parse::<u16>().ok());
-    Some(set.map_or(100, |ms| ms.min(1279))).filter(|&ms| ms > 0).map(|ms| Duration::from_millis(ms.into()))
+    Some(bt_config::media_flush::chosen_media_flush_ms())
+        .filter(|&ms| ms > 0)
+        .map(|ms| Duration::from_millis(ms.into()))
 }
 
 fn init_failure(e: &StartError) -> InitFailure {
@@ -123,7 +124,8 @@ impl StackHost {
     ) -> Result<StackHost, InitFailure> {
         let started = Instant::now();
         tracing::info!("hci_init done, powering on");
-        let HostConfig { local_name, link_key_file, media_payload_limit, capture, a2dp, channels } = config;
+        let HostConfig { local_name, link_key_file, media_payload_limit, capture, a2dp, channels, thread_priority } =
+            config;
         let (events, events_out) = mpsc::channel();
         let shared = Arc::new(Shared::new(events, stats.clone()));
         let keys = Keys::new(link_key_file);
@@ -146,6 +148,7 @@ impl StackHost {
             stats: stats.clone(),
             observer: Box::new(Watcher::new(shared.clone(), keys.clone(), a2dp.observer.clone())),
             tuning,
+            thread_priority,
         };
         let stack = Arc::new(Stack::start(setup).map_err(|e| init_failure(&e))?);
         shared.update(|s| s.ready = true);

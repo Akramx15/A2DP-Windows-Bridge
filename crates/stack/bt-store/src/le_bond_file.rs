@@ -300,6 +300,7 @@ fn entry(v: &[u8]) -> Option<StoredLeBond> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_files::for_tests;
 
     fn bond_value(addr: [u8; 6], ltk: u8, signed: bool) -> Vec<u8> {
         let mut v = vec![0u8; if signed { ENTRY_LEN_SIGNED } else { ENTRY_LEN }];
@@ -382,7 +383,7 @@ mod tests {
 
         let mut store = TlvFile::open(&file);
         let on_disk = std::fs::read(&file).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&on_disk));
+        assert!(for_tests::is_encrypted(&on_disk));
         assert!(!on_disk.windows(16).any(|w| w == [0x44; 16]));
         assert_eq!(store.get(BTD0).unwrap(), bond_value(a, 0x44, false).as_slice());
         assert_eq!(store.get(gatt).unwrap(), [1]);
@@ -413,7 +414,7 @@ mod tests {
         // The Database Hash, whose tag looks like that of bond 66
         held.push((u32::from_be_bytes(*b"BTDB"), vec![0xAB; 16]));
         held.push((tag(b"AWS", 2), vec![1]));
-        win_sys::dpapi::write_secret(&file, &tlv(&held)).unwrap();
+        for_tests::write_secret(&file, &tlv(&held)).unwrap();
 
         assert_eq!(read(&file).unwrap().len(), 16);
         assert_eq!(held.iter().filter(|(t, _)| is_bond_tag(*t)).count(), 16);
@@ -439,7 +440,7 @@ mod tests {
         let b = [0xD0, 1, 2, 3, 4, 5];
         let gatt = u32::from_be_bytes(*b"GATT");
         let data = tlv(&[(BTD0, bond_value(a, 0x22, false)), (gatt, vec![1]), (BTD1, bond_value(b, 0x33, false))]);
-        win_sys::dpapi::write_secret(&file, &data).unwrap();
+        for_tests::write_secret(&file, &data).unwrap();
         assert_eq!(forget(&file, &a).unwrap(), 1);
         assert_eq!(forget(&file, &a).unwrap(), 0);
         let bonds = read(&file).unwrap();
@@ -485,7 +486,7 @@ mod tests {
         let shared = dir.join("le_audio_bonds.tlv");
         let (a, b, c) = ([0xC0, 1, 2, 3, 4, 5], [0xD0, 1, 2, 3, 4, 5], [0xE0, 1, 2, 3, 4, 5]);
         let (intel, realtek) = ([0x11; 6], [0x22; 6]);
-        win_sys::dpapi::write_secret(&shared, &tlv(&[(BTD0, bond_value(a, 0x22, false))])).unwrap();
+        for_tests::write_secret(&shared, &tlv(&[(BTD0, bond_value(a, 0x22, false))])).unwrap();
         let shared_before = std::fs::read(&shared).unwrap();
 
         // The first start on an adapter: a copy of the shared file, written

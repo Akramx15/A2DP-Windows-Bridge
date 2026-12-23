@@ -4,13 +4,15 @@ use std::path::PathBuf;
 
 use bt_api::A2dpSetup;
 use bt_hci::capture::HciCapture;
+use bt_stack::ThreadPriority;
 
 use crate::ChannelChooser;
 
 /// What [`crate::StackHost::start`] takes beside the transport. Names no
-/// other stack; where each field of `bt_host::HostConfig` goes:
+/// other stack; where each field of `bt_config::HostConfig` goes (the core's
+/// stack.rs does it):
 ///
-/// | bt-host | here |
+/// | bt-config | here |
 /// |:--|:--|
 /// | `local_name`, `link_key_file`, `media_payload_limit`, `capture`, `a2dp` | the same |
 /// | `afh` (`AfhSource`) | `channels`: a closure over its `classify`, with an empty controller history (this stack does not read the controller's map) |
@@ -30,6 +32,8 @@ pub struct HostConfig {
     /// Which channels Bluetooth leaves to Wi-Fi. None: the controller
     /// decides alone.
     pub channels: Option<Box<dyn ChannelChooser>>,
+    /// Raises the priority of the stack's thread
+    pub thread_priority: Option<ThreadPriority>,
 }
 
 impl HostConfig {
@@ -41,6 +45,7 @@ impl HostConfig {
             capture: HciCapture::new(),
             a2dp,
             channels: None,
+            thread_priority: None,
         }
     }
 }

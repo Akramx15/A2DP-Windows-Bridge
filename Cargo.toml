@@ -40,6 +40,7 @@ members = [
     "crates/profiles/le-audio",
     "crates/profiles/auracast",
     "crates/stack/bt-store",
+    "crates/stack/bt-config",
     "crates/stack/bt-host",
     "crates/stack/bt-proto",
     "crates/stack/bt-engine",
@@ -117,10 +118,12 @@ codec-g722 = { path = "crates/codecs/codec-g722" }
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
 bt-store = { path = "crates/stack/bt-store" }
+bt-config = { path = "crates/stack/bt-config" }
 bt-host = { path = "crates/stack/bt-host" }
 bt-proto = { path = "crates/stack/bt-proto" }
 bt-engine = { path = "crates/stack/bt-engine" }
 bt-stack = { path = "crates/stack/bt-stack" }
+bt-stack-host = { path = "crates/stack/bt-stack-host" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }

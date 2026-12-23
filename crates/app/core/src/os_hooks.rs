@@ -36,7 +36,7 @@ pub fn install(os: Arc<dyn Os>) {
             write: |path, data| self::os().write_secret(path, data),
         });
         // A crash report that names the failed BTstack check
-        bt_host::set_check_failed_hook(|reason| self::os().before_fatal_end(reason));
+        crate::stack::set_check_failed_hook(|reason| self::os().before_fatal_end(reason));
         os
     });
 }
@@ -88,12 +88,12 @@ pub(crate) fn install_this_pc() {
 }
 
 /// The threads that every media packet passes through raise their own
-/// priority as they start: the encode threads, the USB writer, BTstack's
-/// run loop
+/// priority as they start: the encode threads, the USB writer, the
+/// Bluetooth stack's thread
 pub(crate) fn install_thread_priorities() {
     pipeline::set_thread_priority_hook(|| pro_audio("encode thread"));
     hci_transport::set_thread_priority_hook(pro_audio);
-    bt_host::set_runloop_priority_hook(|| pro_audio("BTstack thread"));
+    crate::stack::set_thread_priority_hook(pro_audio);
 }
 
 /// MMCSS "Pro Audio" for the calling thread (the priority hooks). Said in

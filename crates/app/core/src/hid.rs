@@ -107,7 +107,7 @@ pub(crate) struct HidState {
     hold: AtomicBool,
     /// The command line's --hid-device / --hid-dry-run, instead of the
     /// setting and the saved list
-    cli: Mutex<Option<bt_host::HidConfig>>,
+    cli: Mutex<Option<bt_config::HidConfig>>,
     /// The number the user types on the device being added, while its
     /// pairing shows one (never logged)
     passkey: Mutex<Option<([u8; 6], bt_api::Passkey)>>,
@@ -342,7 +342,7 @@ fn addresses(list: &[Entry]) -> (Vec<[u8; 6]>, Vec<bt_api::LeAddr>) {
 }
 
 /// The command line's devices as list entries (no names)
-fn cli_entries(cli: &bt_host::HidConfig) -> Vec<Entry> {
+fn cli_entries(cli: &bt_config::HidConfig) -> Vec<Entry> {
     let classic = cli.devices.iter().map(|a| Entry { address: bt_api::addr_str(a), name: String::new(), le: None });
     let le = cli.le_devices.iter().map(|a| Entry {
         address: bt_api::addr_str(&a.addr),
@@ -400,7 +400,7 @@ fn virtual_keyboard_serves(_source: u16, _vendor: u16, _product: u16) -> bool {
 
 impl Inner {
     /// What the next stack runs HID with: None, no HID at all
-    pub(crate) fn hid_config(&self) -> Option<bt_host::HidConfig> {
+    pub(crate) fn hid_config(&self) -> Option<bt_config::HidConfig> {
         let mut config = self.hid_config_base();
         #[cfg(windows)]
         if let Some(c) = &mut config {
@@ -432,15 +432,15 @@ impl Inner {
         config
     }
 
-    fn hid_config_base(&self) -> Option<bt_host::HidConfig> {
+    fn hid_config_base(&self) -> Option<bt_config::HidConfig> {
         let descriptor_dir = Some(descriptors_dir(self.config_dir()));
         if let Some(cli) = self.hid.cli.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Some(bt_host::HidConfig { descriptor_dir, ..cli });
+            return Some(bt_config::HidConfig { descriptor_dir, ..cli });
         }
         let on = self.settings.lock().unwrap_or_else(|e| e.into_inner()).hid_host();
         on.then(|| {
             let (devices, le_devices) = addresses(&load(self.config_dir()));
-            bt_host::HidConfig { devices, le_devices, dry_run: false, descriptor_dir, ..Default::default() }
+            bt_config::HidConfig { devices, le_devices, dry_run: false, descriptor_dir, ..Default::default() }
         })
     }
 
@@ -936,7 +936,7 @@ impl Service {
     /// the setting and the saved list (before the first stack starts)
     pub fn set_hid_cli(&self, devices: Vec<[u8; 6]>, le_devices: Vec<bt_api::LeAddr>, dry_run: bool) {
         *self.inner.hid.cli.lock().unwrap_or_else(|e| e.into_inner()) =
-            Some(bt_host::HidConfig { devices, le_devices, dry_run, ..Default::default() });
+            Some(bt_config::HidConfig { devices, le_devices, dry_run, ..Default::default() });
     }
 
     /// The command line's keyboard lights (--hid-leds), used instead of

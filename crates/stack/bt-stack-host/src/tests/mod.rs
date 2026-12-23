@@ -218,7 +218,8 @@ fn a_collision_keeps_the_key() {
 fn a_key_too_short_is_refused() {
     let (fake, host) = start(Behaviour { key_size: 5, ..paired() });
     assert_eq!(connect(&*host), (Err(ConnectFailure::AuthFailed), 0));
-    assert!(!fake.world().has_link());
+    // The answer can come just before the link goes
+    until("the link is gone", || !fake.world().has_link());
 }
 
 #[test]

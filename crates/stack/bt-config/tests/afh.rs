@@ -1,6 +1,6 @@
 //! Tests of the AFH classification (src/afh.rs)
 
-use bt_host::afh;
+use bt_config::afh;
 
 use afh::*;
 

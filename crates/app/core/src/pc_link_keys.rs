@@ -49,7 +49,8 @@ impl std::fmt::Debug for KeyStore {
 fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        // NotADirectory: a file in the folder's place, off Windows
+        Err(e) if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => return Ok(None),
         Err(e) => return Err(e),
     };
     let Some(blob) = bytes.strip_prefix(os_api::secrets::MAGIC.as_slice()) else {

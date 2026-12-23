@@ -15,11 +15,13 @@ default = ["le-game-codec"]
 le-game-codec = ["pipeline/le-game-codec"]
 
 [dependencies]
-# The stack's API (roles, data types); bt-host is the stack behind it
+# The stack's API (roles, data types), and what a stack is started with
 bt-api.workspace = true
+bt-config.workspace = true
 # The HCI capture
 bt-hci.workspace = true
-bt-host.workspace = true
+# stack.rs: BlueCaster's own stack (bt-host below: BTstack, on Windows only)
+bt-stack-host.workspace = true
 # The key files, read and changed while no stack runs
 bt-store.workspace = true
 # Chip loaders, tables, probe and scripts; the driver store
@@ -72,6 +74,10 @@ lan-audio.workspace = true
 vendor-control.workspace = true
 # pc_link_keys.rs: the keys' plain text wiped after use
 zeroize = "1"
+
+[target.'cfg(windows)'.dependencies]
+# stack.rs: BTstack, the stack that runs unless BLUECASTER_STACK says otherwise
+bt-host.workspace = true
 
 [dev-dependencies]
 # The tests run on the stand-in

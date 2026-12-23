@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use bt_chips::chips::{self, ChipVendor};
 use bt_chips::driver_package;
-use bt_host::afh;
-use bt_host::{AfhClassification, AfhSource, HostConfig};
+use bt_config::afh;
+use bt_config::{AfhClassification, AfhSource, HostConfig};
 use driver_info::DriverKind;
 use driver_info::usb::UsbDevice;
 use hci_transport::{LinkMethod, TransportConfig};
@@ -89,7 +89,7 @@ pub fn adapters(probe_winusb: bool, filter: bool) -> Vec<Adapter> {
 /// `adapters`, and how many USB devices Windows could not read at all
 /// (`UsbDevice::unreadable`): one may be an adapter whose chip hung
 pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
-    let ids = bt_host::realtek_usb_firmware();
+    let ids = crate::stack::realtek_usb_firmware();
     let devices = match crate::os_hooks::os().usb_devices(probe_winusb) {
         Ok(d) => d,
         Err(e) => {
@@ -1351,7 +1351,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&windows);
 
         let adapter = |vid, pid| {
-            let realtek_pid = chips::resolve_realtek_pid(vid, pid, bt_host::realtek_usb_firmware());
+            let realtek_pid = chips::resolve_realtek_pid(vid, pid, crate::stack::realtek_usb_firmware());
             let vendor = chips::vendor_for_usb(vid, pid, realtek_pid);
             let mut a = Adapter {
                 device: device(vid, pid, None),

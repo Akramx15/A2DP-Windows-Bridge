@@ -30,6 +30,9 @@ pub enum InitFailure {
     /// A firmware download started and stopped part way
     /// ([`FirmwareFailure::Download`] tells the step)
     FirmwareFailed,
+    /// This stack cannot use the adapter yet: it needs a firmware loader or
+    /// a transport the stack does not have
+    NotSupported,
 }
 
 /// Why a firmware loader stopped the adapter's start

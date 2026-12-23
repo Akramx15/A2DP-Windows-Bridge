@@ -408,10 +408,11 @@ impl LinkKeyStore for FileLinkKeyStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::secret_files::for_tests;
 
     /// The lines of a link key file, decrypted
     fn lines_of(file: &Path) -> Vec<String> {
-        let bytes = win_sys::dpapi::read_secret(file).unwrap();
+        let bytes = for_tests::read_secret(file).unwrap();
         String::from_utf8_lossy(&bytes).lines().filter(|l| !l.starts_with('#')).map(str::to_string).collect()
     }
 
@@ -506,7 +507,7 @@ mod tests {
         store.keep_replaced(&addr, &[2; 16], 4);
         // Encrypted beside the link keys, not among them
         let kept = std::fs::read(dir.join(REPLACED_FILE)).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&kept));
+        assert!(for_tests::is_encrypted(&kept));
         assert_eq!(store.get(&addr), Some(([1; 16], 7)));
         // Taken once
         assert_eq!(store.take_replaced(&addr), Some(([2; 16], 4)));
@@ -533,7 +534,7 @@ mod tests {
         let mut store = FileLinkKeyStore::open(&file);
         // The plain-text file was rewritten encrypted
         let on_disk = std::fs::read(&file).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&on_disk));
+        assert!(for_tests::is_encrypted(&on_disk));
         assert!(!String::from_utf8_lossy(&on_disk).contains("00112233"));
         let addr = [0x00, 0xA2, 0xD0, 0x00, 0x00, 0x02];
         let (key, t) = store.get(&addr).unwrap();

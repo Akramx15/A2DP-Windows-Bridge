@@ -144,6 +144,7 @@ fn start_with(fake: &Fake, capture: HciCapture) -> (Result<Stack, StartError>, R
         stats: Arc::default(),
         observer: Box::new(Told(told)),
         tuning: Tuning::default,
+        thread_priority: None,
     };
     (Stack::start(setup), events)
 }

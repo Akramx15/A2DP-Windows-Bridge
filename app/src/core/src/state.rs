@@ -18,7 +18,7 @@ use bluecaster_core::settings::Settings as CoreSettings;
 use bluecaster_core::vendor;
 use bluecaster_core::{
     CodecStopKind, IdleListen, LeStreamDetails, ScannedDevice, Service, ServiceEvent, SourceRequest, StreamRequest,
-    StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic,
+    StreamState as CoreStreamState, VolumeSync, devices, le_sets, measure_mic, realtek_usb_firmware,
 };
 use bt_api::HeadsetMic;
 use bt_chips::chips::{self, ChipVendor};
@@ -1404,7 +1404,7 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
         ChipVendor::Qualcomm => "firmware.vendor_qualcomm",
         // Chips whose firmware comes from Realtek's Windows driver: the
         // RTL8852BD's note names it, the others' (RTL8922A, RTL8852BT) not
-        ChipVendor::Realtek => match bt_chips::realtek_btnic::adapter_chip(vid, pid, bt_host::realtek_usb_firmware()) {
+        ChipVendor::Realtek => match bt_chips::realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()) {
             Some(("RTL8852BD", _)) => "firmware.vendor_realtek_driver",
             Some(_) => "firmware.vendor_realtek_driver_other",
             // A chip with its firmware in flash (RTL8761C)
@@ -1436,10 +1436,8 @@ fn active_adapter(vid: u16, pid: u16, instance: Option<&str>, adapters: &[Adapte
         .find(|a| instance.is_some_and(|i| a.instance_id.eq_ignore_ascii_case(i)))
         .or_else(|| adapters.iter().filter(same).find(|a| a.driver.usable()))
         .or_else(|| adapters.iter().find(same));
-    let realtek_driver_chip = || {
-        bt_chips::realtek_btnic::adapter_chip(vid, pid, bt_host::realtek_usb_firmware())
-            .map(|(chip, _)| chip.to_owned())
-    };
+    let realtek_driver_chip =
+        || bt_chips::realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()).map(|(chip, _)| chip.to_owned());
     match listed {
         Some(a) => ipc::ActiveAdapter {
             display_name: a.display_name.clone(),
@@ -1728,7 +1726,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 vid,
                 pid,
                 &paths::firmware_dir(config_dir),
-                bt_host::realtek_usb_firmware(),
+                realtek_usb_firmware(),
             )
             .map(|p| firmware_source(&p, vendor, driver_installed));
             // The driver's firmware and its version (issue #86): Realtek's

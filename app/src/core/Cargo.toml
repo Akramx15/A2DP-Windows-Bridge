@@ -19,11 +19,10 @@ le-game-codec = ["bluecaster-core/le-game-codec", "pipeline/le-game-codec"]
 
 [dependencies]
 bluecaster-core.workspace = true
-# The stack's API (roles, data types); bt-host is the stack behind it
+# The stack's API (roles, data types)
 bt-api.workspace = true
 # The HCI capture
 bt-hci.workspace = true
-bt-host.workspace = true
 # pairing.rs, driver.rs: the key files
 bt-store.workspace = true
 # Chip loaders, tables, probe and scripts; the driver store

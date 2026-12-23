@@ -37,7 +37,7 @@ use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use bt_api::Host;
-use bt_host::HostConfig;
+use bt_config::HostConfig;
 use hci_transport::{Transport, TransportConfig};
 use le_audio::broadcast::BroadcastGroup;
 use serde::{Deserialize, Serialize};
@@ -937,21 +937,21 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &mut transport, &settings, &own);
-    c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
+    c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
     // LE for the receivers; the PC's player is the core's (a dry run here:
     // a receiver's media buttons are only logged)
-    c.le_audio = Some(bt_host::LeConfig {
+    c.le_audio = Some(bt_config::LeConfig {
         // The core's: each adapter has its own file beside it
         bonds_file: Some(crate::paths::le_bonds_file(&opts.config)),
         bond_dir: Some(crate::paths::pairing_dir(&own)),
-        ..bt_host::LeConfig::default()
+        ..bt_config::LeConfig::default()
     });
     let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
     match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("assist host: the stack did not start ({f:?})");
-            Err(crate::service::start_failure_message(f, bt_host::firmware_failure()))
+            Err(crate::service::start_failure_message(f, crate::stack::firmware_failure()))
         }
     }
 }

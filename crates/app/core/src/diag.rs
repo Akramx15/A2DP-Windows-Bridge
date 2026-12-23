@@ -264,7 +264,10 @@ const fn rule(
     Rule { target, how, needle, step, action, detail }
 }
 
+/// The stack: bt-host, and [`OWN_STACK`] too
 const BT: &str = "bt_host";
+/// BlueCaster's own stack, in place of bt-host
+const OWN_STACK: [&str; 2] = ["bt_stack_host", "bt_stack"];
 const STREAM: &str = "bluecaster_core::stream";
 const CAPTURE: &str = "audio_capture";
 const LE_STREAM: &str = "bluecaster_core::le_stream";
@@ -379,7 +382,9 @@ const ADAPTER_LINES: &[(&str, &str)] = &[
 ];
 
 fn target_matches(target: &str, prefix: &str) -> bool {
-    target.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"))
+    let is = |prefix: &str| target.strip_prefix(prefix).is_some_and(|rest| rest.is_empty() || rest.starts_with("::"));
+    // BlueCaster's own stack words its lines as bt-host does
+    is(prefix) || (prefix == BT && OWN_STACK.into_iter().any(is))
 }
 
 /// The text after `needle`, without a trailing "..." or surrounding
@@ -2025,7 +2030,7 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
             parts.push(format!("RSSI {rssi:+} dB vs. golden range"));
         }
         if let Some(n) = radio.afh_in_use {
-            let unused = radio.afh_map.as_ref().map(bt_host::afh::unused_ranges).unwrap_or_default();
+            let unused = radio.afh_map.as_ref().map(bt_config::afh::unused_ranges).unwrap_or_default();
             if unused.is_empty() {
                 parts.push(format!("AFH {n} channels in use"));
             } else {
@@ -2521,8 +2526,12 @@ mod tests {
         f.feed(0, STREAM, Level::INFO, "stream: device AA:BB:CC:DD:EE:FF codec None");
         f.feed(1, "bt_hostile", Level::INFO, "streaming started");
         f.feed(2, "bluecaster_core::streamer", Level::INFO, "codec selected: SBC");
+        f.feed(3, "bt_stacker", Level::INFO, "streaming started");
         assert_eq!(status(&f, Step::Stream), StepStatus::Pending);
         assert_eq!(status(&f, Step::Codec), StepStatus::Pending);
+        // BlueCaster's own stack
+        f.feed(4, "bt_stack_host::watcher", Level::INFO, "streaming started");
+        assert_eq!(status(&f, Step::Stream), StepStatus::Done);
     }
 
     #[test]

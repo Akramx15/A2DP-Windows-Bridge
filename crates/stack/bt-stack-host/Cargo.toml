@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # The traits implemented here
 bt-api.workspace = true
+# The media flush time, chosen and applied
+bt-config.workspace = true
 bt-stack.workspace = true
 # The link key files
 bt-store.workspace = true
