@@ -10,7 +10,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LocalHost, RemoteHost};
+#[cfg(windows)]
+use crate::RemoteHost;
+use crate::{LocalHost, system};
 
 pub const GROUP: &str = "autostart";
 
@@ -28,11 +30,13 @@ pub enum Request {
 }
 
 /// The Run values the agent writes for a core
+#[cfg(windows)]
 pub fn known_name(name: &str) -> bool {
     name == win_sys::autostart::VALUE_NAME || name == win_sys::autostart::OLD_VALUE_NAME
 }
 
 /// A command line the agent writes for a core: one starting the core
+#[cfg(windows)]
 pub fn core_command(command: &str) -> bool {
     win_sys::autostart::program_of(command)
         .and_then(|p| p.file_name().map(|n| n.eq_ignore_ascii_case("bluecaster-core.exe")))
@@ -53,24 +57,25 @@ pub trait AutostartHost {
 
 impl AutostartHost for LocalHost {
     fn autostart_get(&self, name: &str) -> Result<Option<String>, String> {
-        win_sys::autostart::get(name).map_err(|e| e.to_string())
+        system::autostart_get(name)
     }
 
     fn autostart_set(&self, name: &str, command: &str) -> Result<(), String> {
-        win_sys::autostart::set(name, command).map_err(|e| e.to_string())
+        system::autostart_set(name, command)
     }
 
     fn autostart_remove(&self, name: &str) -> Result<bool, String> {
-        win_sys::autostart::remove(name).map_err(|e| e.to_string())
+        system::autostart_remove(name)
     }
 
     fn autostart_carry_startup_approved(&self, from: &str, to: &str) -> Result<bool, String> {
-        win_sys::autostart::carry_startup_approved(from, to).map_err(|e| e.to_string())
+        system::autostart_carry_startup_approved(from, to)
     }
 }
 
 /// A failed request as text: the agent's (Windows') error when it sent
 /// one, else what went wrong with the agent
+#[cfg(windows)]
 fn text(e: crate::HostError) -> String {
     match &e {
         crate::HostError::Remote(w) => w.detail_as::<String>().unwrap_or_else(|| e.to_string()),
@@ -78,6 +83,7 @@ fn text(e: crate::HostError) -> String {
     }
 }
 
+#[cfg(windows)]
 impl AutostartHost for RemoteHost {
     fn autostart_get(&self, name: &str) -> Result<Option<String>, String> {
         self.call(GROUP, &Request::Get { name: name.into() }).map_err(text)
@@ -116,7 +122,8 @@ pub fn carry_startup_approved(from: &str, to: &str) -> Result<bool, String> {
     crate::host().autostart_carry_startup_approved(from, to)
 }
 
-#[cfg(test)]
+// The names and commands the agent takes
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 
