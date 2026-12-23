@@ -514,6 +514,8 @@ pub struct DevDebug {
     /// Restore original driver writes BlueCaster's LE keys to Windows too
     /// (core driver.rs; only where Windows keeps LE keys of the device)
     pub le_keys_to_windows: bool,
+    /// Request real-time process priority for the core in developer mode.
+    pub realtime_priority: bool,
     /// LE Audio CIG (bt_api::tuning::CigOverrides): max transport latency C->P
     /// and P->C in ms, 0: as planned
     pub le_latency_c_to_p_ms: u16,

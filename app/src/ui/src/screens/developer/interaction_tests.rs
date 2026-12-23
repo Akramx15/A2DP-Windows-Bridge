@@ -283,6 +283,46 @@ fn showing_unsupported_features_is_on_debug(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn realtime_priority_can_be_turned_on_and_off_in_debug(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    assert!(!cx.read(|cx| d.read(cx).settings(cx).unwrap().dev_debug.realtime_priority));
+    assert!(shows(&mut h, cx, w, "dev-realtime-priority"));
+
+    h.on(cx, w, |window, cx| window.click("dev-realtime-priority", cx));
+    h.settle(cx);
+    assert_eq!(settings(&h)["dev_debug"]["realtime_priority"], true);
+
+    h.on(cx, w, |window, cx| window.click("dev-realtime-priority", cx));
+    h.settle(cx);
+    assert_eq!(settings(&h)["dev_debug"]["realtime_priority"], false);
+}
+
+#[test]
+fn realtime_priority_hint_reflects_the_core_priority() {
+    let mut settings: CoreSettings = serde_json::from_value(snapshot()["settings"].clone()).unwrap();
+    settings.developer_mode = true;
+    let hint = |settings: &CoreSettings| {
+        debug_sections(settings).into_iter().flat_map(|section| section.rows).find_map(|row| match row {
+            Row::Switch(switch, _) if switch.id == "dev-realtime-priority" => switch.hint,
+            _ => None,
+        })
+    };
+    for (priority, expected) in [
+        ("RealTime", "ui.dev.priority_realtime"),
+        ("High", "ui.dev.priority_high"),
+        ("AboveNormal", "ui.dev.priority_above_normal"),
+        ("Normal", "ui.dev.priority_unchanged"),
+    ] {
+        settings.core_priority = priority.into();
+        settings.dev_debug.realtime_priority = true;
+        assert_eq!(hint(&settings), Some(expected));
+        settings.dev_debug.realtime_priority = false;
+        assert_eq!(hint(&settings), Some("ui.dev.realtime_priority_hint"));
+    }
+}
+
+#[gpui_kit::test]
 fn showing_unsupported_features_rewrites_the_state_and_off_reads_the_cores_again(cx: &mut TestAppContext) {
     let (mut h, _, _) = open(cx);
     let le_audio = |cx: &TestAppContext| cx.read(|cx| app::core(cx).read(cx).snap().unwrap().adapter.le_audio);

@@ -328,7 +328,7 @@ pub fn adapter_debug_changed(d: &DevDebug) -> bool {
 }
 
 /// Developer > Stream > LE Audio's experiments changed: Debug's but the
-/// MediaTek ones and the keys copied to Windows
+/// adapter and process settings and the keys copied to Windows
 pub fn le_debug_changed(d: &DevDebug) -> bool {
     let none = no_debug();
     let le = DevDebug {
@@ -339,6 +339,7 @@ pub fn le_debug_changed(d: &DevDebug) -> bool {
         mtk_command_before_reset: none.mtk_command_before_reset,
         mtk_register: none.mtk_register.clone(),
         le_keys_to_windows: none.le_keys_to_windows,
+        realtime_priority: none.realtime_priority,
         usb_priority_completions_off: none.usb_priority_completions_off,
         ..d.clone()
     };
@@ -848,6 +849,9 @@ mod tests {
         d = no_debug();
         d.usb_priority_completions_off = true;
         assert!(adapter_debug_changed(&d) && !le_debug_changed(&d));
+        d = no_debug();
+        d.realtime_priority = true;
+        assert!(!adapter_debug_changed(&d) && !le_debug_changed(&d));
         let mut s = settings();
         assert!(!overrides_changed(&s.dev_overrides) && !log_changed(&s));
         s.dev_overrides.packet_dump = true;

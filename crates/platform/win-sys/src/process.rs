@@ -14,10 +14,75 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, HIGH_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, REALTIME_PRIORITY_CLASS,
+    SetPriorityClass, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, s, w};
+
+fn current_class() -> PROCESS_CREATION_FLAGS {
+    // SAFETY: the current process pseudo-handle is always valid.
+    PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(GetCurrentProcess()) })
+}
+
+/// The actual Windows class, including any limit imposed by the OS.
+pub fn priority_class() -> &'static str {
+    match current_class() {
+        REALTIME_PRIORITY_CLASS => "RealTime",
+        HIGH_PRIORITY_CLASS => "High",
+        ABOVE_NORMAL_PRIORITY_CLASS => "AboveNormal",
+        NORMAL_PRIORITY_CLASS => "Normal",
+        BELOW_NORMAL_PRIORITY_CLASS => "BelowNormal",
+        IDLE_PRIORITY_CLASS => "Idle",
+        _ => "Unknown",
+    }
+}
+
+/// Remember the original class across settings changes. Windows may
+/// accept a request for RealTime but only grant High.
+#[derive(Default)]
+pub struct RealtimePriority(Option<PROCESS_CREATION_FLAGS>);
+
+impl RealtimePriority {
+    pub fn enabled(&self) -> bool {
+        self.0.is_some()
+    }
+
+    pub fn set(&mut self, enabled: bool) -> std::io::Result<()> {
+        if enabled == self.enabled() {
+            return Ok(());
+        }
+        // SAFETY: this pseudo-handle needs no cleanup.
+        let process = unsafe { GetCurrentProcess() };
+        if let Some(previous) = self.0 {
+            // SAFETY: previous was obtained from this process.
+            unsafe { SetPriorityClass(process, previous) }.map_err(std::io::Error::other)?;
+            if current_class() != previous {
+                return Err(std::io::Error::other("could not restore the original priority class"));
+            }
+            self.0 = None;
+        } else {
+            let previous = current_class();
+            if previous.0 == 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            self.0 = Some(previous);
+            for class in [REALTIME_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS] {
+                if class == previous {
+                    break;
+                }
+                // SAFETY: a valid priority class and the current process.
+                let _ = unsafe { SetPriorityClass(process, class) };
+                if matches!(current_class(), REALTIME_PRIORITY_CLASS | HIGH_PRIORITY_CLASS) {
+                    break;
+                }
+            }
+        }
+        tracing::info!("core: scheduling boost {enabled}, process priority {}", priority_class());
+        Ok(())
+    }
+}
 
 /// One running process, from a Toolhelp snapshot
 #[derive(Clone, Debug, PartialEq, Eq)]

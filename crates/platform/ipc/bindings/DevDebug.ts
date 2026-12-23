@@ -141,4 +141,4 @@ le_game_flush_timeout: number,
  * Game Mode's presentation delay in ms, kept within what the
  * headphones take; 0: the preset's (10 ms, 13 for true wireless)
  */
-le_game_presentation_ms: number, };
+le_game_presentation_ms: number, realtime_priority: boolean, };

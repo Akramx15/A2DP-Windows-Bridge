@@ -591,7 +591,7 @@ impl Developer {
         all.extend(vendor_sections(snap));
         all.extend(adapter_sections());
         all.extend(logging_sections());
-        all.extend(debug_sections());
+        all.extend(debug_sections(&snap.settings));
         all.push(tool_section());
         all
     }
@@ -1589,7 +1589,17 @@ fn adapter_sections() -> Vec<Section> {
 
 /// Debug: services, the pairing keys, then the screens as if everything
 /// were supported
-fn debug_sections() -> Vec<Section> {
+fn debug_sections(settings: &CoreSettings) -> Vec<Section> {
+    let priority_hint = if settings.developer_mode && settings.dev_debug.realtime_priority {
+        match settings.core_priority.as_str() {
+            "RealTime" => "ui.dev.priority_realtime",
+            "High" => "ui.dev.priority_high",
+            "AboveNormal" => "ui.dev.priority_above_normal",
+            _ => "ui.dev.priority_unchanged",
+        }
+    } else {
+        "ui.dev.realtime_priority_hint"
+    };
     vec![
         Section {
             id: "debug",
@@ -1597,7 +1607,16 @@ fn debug_sections() -> Vec<Section> {
             title: None,
             title_texts: Vec::new(),
             hint: None,
-            rows: vec![Row::Switch(services_switch(), enabled)],
+            rows: vec![
+                Row::Switch(services_switch(), enabled),
+                switch(
+                    "dev-realtime-priority",
+                    "ui.dev.realtime_priority",
+                    Some(priority_hint),
+                    |s| s.dev_debug.realtime_priority,
+                    |s, v| s.dev_debug.realtime_priority = v,
+                ),
+            ],
         },
         Section::keyed(
             "keys",

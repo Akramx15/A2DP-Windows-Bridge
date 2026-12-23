@@ -2507,6 +2507,7 @@ pub struct DevDebug {
     /// headphones take; 0: the preset's (10 ms, 13 for true wireless)
     #[serde(default)]
     pub le_game_presentation_ms: u8,
+    pub realtime_priority: bool,
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -2952,6 +2953,8 @@ pub struct Settings {
     /// developer mode off turns it off for good.
     #[serde(default)]
     pub own_driver: bool,
+    #[serde(default)]
+    pub core_priority: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

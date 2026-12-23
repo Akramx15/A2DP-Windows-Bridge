@@ -271,4 +271,4 @@ hid_host: boolean,
  * can only turn it off; adapter.own_driver_enable turns it on, and
  * developer mode off turns it off for good.
  */
-own_driver: boolean, };
+own_driver: boolean, core_priority: string, };
