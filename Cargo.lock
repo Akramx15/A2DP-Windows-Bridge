@@ -1266,6 +1266,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chain-api"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "speaker-layout",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5516,10 +5523,12 @@ dependencies = [
 name = "multi-output"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "chain-api",
  "codec",
  "dsp",
  "media-queue",
  "pipeline",
+ "speaker-layout",
  "tracing",
 ]
 
@@ -6693,6 +6702,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 name = "pipeline"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "chain-api",
  "codec",
  "dsp",
  "le-audio",
@@ -6700,6 +6710,7 @@ dependencies = [
  "media-queue",
  "proptest",
  "rtrb",
+ "spatial-matrix",
  "speaker-layout",
  "tracing",
 ]
@@ -8357,6 +8368,16 @@ dependencies = [
  "hkdf",
  "rand_core 0.6.4",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "spatial-matrix"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "chain-api",
+ "dsp",
+ "speaker-layout",
+ "tracing",
 ]
 
 [[package]]

@@ -53,6 +53,9 @@ Development happens on the latest `develop-v*` branch (currently `develop-v3.x`)
 4. Push to the branch (`git push origin feature/my-feature`)
 5. Open a [Pull Request](https://github.com/SeiyaFunaokaJP/BlueCaster/pulls) against that same `develop-v*` branch
 
+Before a larger change, read the [design principles](docs/design-principles.md): where new
+code goes, what a crate may depend on, and what the audio path may do.
+
 Learning from GPL-licensed sources follows the
 [clean-room policy](docs/clean-room.md).
 

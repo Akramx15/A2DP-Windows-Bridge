@@ -12,11 +12,12 @@
 #![forbid(unsafe_code)]
 
 pub mod asha;
+#[cfg(test)]
+mod chain_tests;
 pub mod channels;
 pub mod clicks;
 pub mod convert;
 pub mod crossfeed;
-pub mod eq;
 pub mod gain;
 mod game;
 pub mod idle_suspend;
@@ -29,6 +30,7 @@ pub mod mic_monitor;
 pub mod mix;
 pub mod packetizer;
 pub mod say;
+mod spatial;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -39,6 +41,8 @@ use codec::{CodecKind, Encoder, Pcm, PcmFormat};
 use media_queue::{LinkStats, LiveCodec, MediaSink};
 
 pub use convert::SampleType;
+/// The playback EQ, which the matrix mixer's outputs use too
+pub use dsp::eq;
 pub use game::set_tuning as set_game_tuning;
 use packetizer::Packetizer;
 
@@ -106,7 +110,7 @@ pub struct PipelineConfig {
     pub swap: Option<channels::ChannelsHandle>,
     /// What a stereo output plays of the sound (More headphones), after
     /// the swap
-    pub pick: Option<channels::PickHandle>,
+    pub map: Option<channels::MapHandle>,
     /// The matrix mixer (Developer > TWS) instead of keeping the front
     /// left and right, with two outputs: the matrix first, then the
     /// crossfeed and the EQ, then its stereo width, delays and polarity;
@@ -284,6 +288,7 @@ impl Pipeline {
         // Before the stream info goes out: core never shows the last
         // stream's values for this one
         stats.set_live_codec(config.abr.then(|| live_codec(config.encoder.as_ref())));
+        stats.stages_delay_us.store(0, Ordering::Relaxed);
         tracing::debug!(
             "pipeline: start {kind} at {bitrate_kbps} kbps, input {:?}, sending {} ch, mtu {}, abr {}, buffer {:?}, \
              hold {}: capture ring {ring} bytes ({} ms)",
@@ -496,7 +501,7 @@ fn encode_thread(
         media_eq,
         crossfeed,
         swap,
-        pick,
+        map,
         mix,
         channel_mask,
         ..
@@ -506,7 +511,7 @@ fn encode_thread(
     let fmt = encoder.pcm_format();
     let out_ch = channels.clamp(1, 2) as usize;
     let swap = swap.filter(|_| out_ch == 2);
-    let pick = pick.filter(|_| out_ch == 2);
+    let mut map = map.filter(|_| out_ch == 2).map(channels::Mapped::new);
     let in_ch = input.channels as usize;
     let frame_bytes = input.frame_bytes();
     let per_encode = encoder.pcm_frames_per_encode();
@@ -534,10 +539,12 @@ fn encode_thread(
         mix::Mixer::new(h, in_ch, channel_mask, part.outputs(), input.sample_rate)
     });
     let first = part.first_lane();
+    let mut slot = mixer.is_some().then(|| spatial::SpatialSlot::new(in_ch, round_frames));
     let mut eq_buf =
         if eq.is_some() || xf.is_some() || mixer.is_some() { vec![0f32; round_frames * out_ch] } else { Vec::new() };
     let mut eq_was_on = false;
     let mut xf_was_on = false;
+    let mut stages_delay = StagesDelay::default();
     let mut packetizer = Packetizer::new(encoder.packet_rules(), mtu, input.sample_rate);
     // How often ABR looks at the queue: every 100 ms (LDAC, v1), or once per
     // packet sent with the queue depth seen before the round (LHDC V5,
@@ -740,11 +747,16 @@ fn encode_thread(
         let xf_now = if xf_on { xf.as_mut() } else { None };
         // A mixer that changes nothing of a stereo stream is left out: the
         // samples are then converted as without it, whatever their format
+        let mut delay_us = 0;
         let mixer_now = mixer.as_mut().and_then(|m| {
             m.refresh();
-            (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then_some(m)
+            (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then(|| {
+                delay_us = m.delay_us();
+                m
+            })
         });
-        let stages = Stages { mixer: mixer_now, first, xf: xf_now, eq: eq_now };
+        stages_delay.publish(delay_us, sink.stats());
+        let stages = Stages { mixer: mixer_now.zip(slot.as_mut()), first, xf: xf_now, eq: eq_now };
         let (from16, from32) = (pcm16.len(), pcm32.len());
         convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
         // Classic surround: a speaker says its channel, in place of its audio
@@ -790,10 +802,12 @@ fn encode_thread(
             pcm16[from16..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
             pcm32[from32..].as_chunks_mut::<2>().0.iter_mut().for_each(|f| f.swap(0, 1));
         }
-        // One side, or the mix, on both (More headphones)
-        if let Some(p) = pick.as_ref().map(channels::PickHandle::get).filter(|&p| p != channels::Pick::Stereo) {
-            p.apply(&mut pcm16[from16..]);
-            p.apply(&mut pcm32[from32..]);
+        // What this output plays of the sound (More headphones): one side, or
+        // the mix, on both
+        if let Some(m) = map.as_mut() {
+            m.refresh();
+            m.apply(&mut pcm16[from16..]);
+            m.apply(&mut pcm32[from32..]);
         }
 
         let queue_before = sink.depth() + held_packets;
@@ -869,10 +883,27 @@ fn encode_thread(
     sink
 }
 
+/// The delay of an encode thread's active modules, published when it changes
+/// ([`LinkStats::stages_delay_us`]; 0 when the thread starts), so that
+/// whoever keeps several outputs in step counts it in
+#[derive(Default)]
+pub(crate) struct StagesDelay(u32);
+
+impl StagesDelay {
+    #[inline]
+    pub(crate) fn publish(&mut self, us: u32, stats: &LinkStats) {
+        if us != self.0 {
+            self.0 = us;
+            stats.stages_delay_us.store(us, Ordering::Relaxed);
+        }
+    }
+}
+
 /// What a round goes through between the capture and the encoder (each
 /// optional)
 struct Stages<'a> {
-    mixer: Option<&'a mut mix::Mixer>,
+    /// The matrix mixer, and the slot its module runs in
+    mixer: Option<(&'a mut mix::Mixer, &'a mut spatial::SpatialSlot)>,
     /// The first of the mixer's two lanes the stream takes
     first: usize,
     xf: Option<&'a mut crossfeed::CrossfeedProcessor>,
@@ -907,14 +938,10 @@ fn convert_round(
     let buf = &mut eq_buf[..n];
     match mixer.as_mut() {
         // The matrix's two outputs (one: their mean)
-        Some(m) => {
-            let used = in_ch.min(le::MAX_INPUT);
-            let mut ch = [0.0f32; le::MAX_INPUT];
-            for (f, out) in buf.chunks_exact_mut(out_ch).enumerate() {
-                for (c, v) in ch[..used].iter_mut().enumerate() {
-                    *v = le::input_sample(raw, f * in_ch + c, sample);
-                }
-                let s = m.apply(&ch[..used]);
+        Some((m, slot)) => {
+            let lanes = slot.run(m.spatial(), raw, sample, 0, n / out_ch);
+            for (out, s) in buf.chunks_exact_mut(out_ch).zip(lanes) {
+                m.map_outputs(s);
                 if out_ch == 2 {
                     out.copy_from_slice(&s[first..first + 2]);
                 } else {
@@ -932,7 +959,7 @@ fn convert_round(
     }
     // The outputs' own equalizers (the rear's of 4.0), then the mixer's
     // stereo width, delays and polarity, after the EQ as on LE
-    if let Some(m) = mixer {
+    if let Some((m, _)) = mixer {
         if m.eq_active() {
             m.eq_lanes(buf, out_ch, first);
         }
@@ -1192,7 +1219,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: None,
+            map: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1258,7 +1285,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: None,
+            map: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1284,7 +1311,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: None,
+            map: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1360,7 +1387,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: None,
+            map: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1447,7 +1474,7 @@ mod tests {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: None,
+            map: None,
             mix: None,
             channel_mask: 0,
         };
@@ -1556,7 +1583,7 @@ mod tests {
             media_eq,
             crossfeed,
             swap,
-            pick: None,
+            map: None,
             mix,
             channel_mask: 0,
         };

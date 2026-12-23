@@ -6,9 +6,14 @@
 //! Its answers are those of the Python worker it replaced (Bumble 0.0.236's
 //! controller with winvhci's Windows shims, which Windows was seen to bring
 //! up), byte for byte: the tests below hold them, recorded from it. Bumble
-//! leaves some commands unanswered; so does this, and logs them.
+//! leaves some commands unanswered; so does this, and logs them. The one
+//! exception is Inquiry, which Windows sends about once a minute. Left
+//! unanswered, it timed out in BthUsb, and Windows then took the radio as
+//! not working (#983). It now finds nothing at once.
 
-use super::broker::{complete_with, u16_at};
+use std::collections::HashSet;
+
+use super::broker::{complete_with, status_event, u16_at};
 
 /// HCI 5.0, revision 0, LMP 5.0, company 0xFFFF, subversion 0
 const LOCAL_VERSION: [u8; 8] = [0x09, 0x00, 0x00, 0x09, 0xFF, 0xFF, 0x00, 0x00];
@@ -49,6 +54,7 @@ const SETTERS: &[u16] = &[
 /// Command, no other parameters
 const UNKNOWN: &[u16] = &[0x0402, 0x080F, 0x0C05, 0x0C0D, 0x0C12, 0x0C1B, 0x0C25, 0x0C38, 0x0C39, 0x0C46, 0x100B];
 
+const OP_INQUIRY: u16 = 0x0401;
 const OP_SCAN_ENABLE: u16 = 0x200C;
 const OP_EXT_SCAN_ENABLE: u16 = 0x2042;
 
@@ -67,6 +73,8 @@ pub(crate) struct VirtualController {
     /// The adapter's public address (Read BD_ADDR), once known
     pub bd_addr: Option<[u8; 6]>,
     rand: u64,
+    /// Opcodes left unanswered so far: each is logged at info once
+    unanswered: HashSet<u16>,
 }
 
 impl Default for VirtualController {
@@ -82,20 +90,24 @@ impl Default for VirtualController {
             extended_scan: false,
             bd_addr: None,
             rand: seed | 1,
+            unanswered: HashSet::new(),
         }
     }
 }
 
 impl VirtualController {
     /// Windows' command (H4, the broker left it): the events that answer
-    /// it, none for the ones Bumble leaves unanswered
-    pub(crate) fn command(&mut self, packet: &[u8]) -> Option<Vec<u8>> {
+    /// it, in order; none for the ones Bumble leaves unanswered
+    pub(crate) fn command(&mut self, packet: &[u8]) -> Vec<Vec<u8>> {
         if packet.len() < 4 {
-            return None;
+            return Vec::new();
         }
         let op = u16_at(packet, 1);
         let p = &packet[4..];
         let ret: Vec<u8> = match op {
+            // Inquiry: started, and complete with no device found (shared
+            // peripherals are LE only)
+            OP_INQUIRY => return vec![status_event(op, 0), vec![4, 0x01, 1, 0]],
             _ if SETTERS.contains(&op) => vec![0],
             OP_SCAN_ENABLE | OP_EXT_SCAN_ENABLE => {
                 self.scanning = p.first().is_some_and(|&e| e != 0);
@@ -204,11 +216,15 @@ impl VirtualController {
             // LE Read Transmit Power
             0x204B => vec![0, 0, 0],
             _ => {
-                tracing::debug!(target: "shared_radio", "Windows command {op:04x} left unanswered");
-                return None;
+                if self.unanswered.insert(op) {
+                    tracing::info!(target: "shared_radio", "Windows command {op:04x} left unanswered");
+                } else {
+                    tracing::debug!(target: "shared_radio", "Windows command {op:04x} left unanswered");
+                }
+                return Vec::new();
             }
         };
-        Some(complete_with(op, &ret))
+        vec![complete_with(op, &ret)]
     }
 
     fn host_bit(&mut self, bit: u8, on: bool) {
@@ -452,7 +468,6 @@ mod tests {
         (0x202C, ""),
         (0x204A, ""),
         (0xFC01, ""),
-        (0x0401, "338b9e0800"),
     ];
 
     #[test]
@@ -464,7 +479,7 @@ mod tests {
             if op == 0x0C14 {
                 want.resize(249, 0);
             }
-            assert_eq!(c.command(&cmd(op, params)), Some(complete_with(op, &want)), "{op:04x} {params}");
+            assert_eq!(c.command(&cmd(op, params)), vec![complete_with(op, &want)], "{op:04x} {params}");
         }
     }
 
@@ -472,7 +487,7 @@ mod tests {
     fn leaves_what_bumble_left() {
         let mut c = VirtualController::default();
         for &(op, params) in UNANSWERED {
-            assert_eq!(c.command(&cmd(op, params)), None, "{op:04x}");
+            assert!(c.command(&cmd(op, params)).is_empty(), "{op:04x}");
         }
     }
 
@@ -484,11 +499,19 @@ mod tests {
         c.command(&cmd(0x200C, "0000"));
         assert!(!c.scanning && !c.extended_scan);
         c.bd_addr = Some([1, 2, 3, 4, 5, 6]);
-        assert_eq!(c.command(&cmd(0x1009, "")), Some(complete_with(0x1009, &[0, 1, 2, 3, 4, 5, 6])));
-        let a = c.command(&cmd(0x2018, "")).unwrap();
-        let b = c.command(&cmd(0x2018, "")).unwrap();
+        assert_eq!(c.command(&cmd(0x1009, "")), vec![complete_with(0x1009, &[0, 1, 2, 3, 4, 5, 6])]);
+        let a = c.command(&cmd(0x2018, "")).remove(0);
+        let b = c.command(&cmd(0x2018, "")).remove(0);
         assert_eq!(a.len(), 15);
         assert_ne!(a, b);
+    }
+
+    /// Windows' periodic discovery (BthUsb event 3 payload in #983): GIAC,
+    /// 10 x 1.28 s, unlimited responses
+    #[test]
+    fn inquiry_finds_nothing_at_once() {
+        let mut c = VirtualController::default();
+        assert_eq!(c.command(&cmd(0x0401, "338b9e0a00")), vec![hex("04 0f 04 00 01 01 04"), hex("04 01 01 00")]);
     }
 
     #[test]

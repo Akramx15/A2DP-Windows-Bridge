@@ -58,7 +58,7 @@ use bt_api::Host;
 use codec::CodecKind;
 use media_queue::stats::LinkStats;
 use multi_output::{DropWatch, FanOut, Output};
-use pipeline::channels::{Pick, PickHandle};
+use pipeline::channels::{MapHandle, Pick};
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 use crate::stream::StreamRequest;
@@ -144,7 +144,7 @@ pub struct OutputStatus {
 
 /// What the stream's own headphones play of the sound, read by their
 /// encode thread
-static PRIMARY_PICK: std::sync::LazyLock<PickHandle> = std::sync::LazyLock::new(PickHandle::default);
+static PRIMARY_MAP: std::sync::LazyLock<MapHandle> = std::sync::LazyLock::new(MapHandle::default);
 
 /// Classic surround's rear as one stereo device on this adapter: the
 /// output it plays from (the whole capture through the mixer's rear)
@@ -159,9 +159,9 @@ fn classic_rear(addr: [u8; 6]) -> bool {
     *CLASSIC_REAR.lock().unwrap_or_else(|e| e.into_inner()) == Some(addr)
 }
 
-/// The stream's own headphones' [`Pick`] for their encode thread
-pub(crate) fn primary_pick() -> PickHandle {
-    PRIMARY_PICK.clone()
+/// What the stream's own headphones play, for their encode thread
+pub(crate) fn primary_map() -> MapHandle {
+    PRIMARY_MAP.clone()
 }
 
 struct Worker {
@@ -260,9 +260,9 @@ impl MultiOut {
             s.wanted.retain(|(st, _)| st.lock().map_or(true, |st| st.addr != addr));
             // None left, or the pair gone: the stream's headphones play in
             // stereo again
-            if (s.wanted.is_empty() || pair_gone) && PRIMARY_PICK.get() != Pick::Stereo {
+            if (s.wanted.is_empty() || pair_gone) && self.primary_pick() != Pick::Stereo {
                 tracing::info!("more headphones: the stream's headphones play stereo again");
-                PRIMARY_PICK.set(Pick::Stereo);
+                PRIMARY_MAP.set(Pick::Stereo);
             }
             s.workers.iter().position(|w| w.addr == addr).map(|i| s.workers.remove(i))
         };
@@ -334,10 +334,10 @@ impl MultiOut {
         if paired || s.wanted.is_empty() {
             return;
         }
-        if PRIMARY_PICK.get() != pick {
+        if self.primary_pick() != pick {
             tracing::info!("more headphones: the stream's headphones play {}", pick.key());
         }
-        PRIMARY_PICK.set(pick);
+        PRIMARY_MAP.set(pick);
     }
 
     /// The TWS pair's settings (each one left as it is where None); false
@@ -395,7 +395,8 @@ impl MultiOut {
 
     /// What the stream's own headphones play of the sound
     pub fn primary_pick(&self) -> Pick {
-        PRIMARY_PICK.get()
+        // Made of picks, so it is one
+        Pick::of(&PRIMARY_MAP.get()).unwrap_or_default()
     }
 
     /// The headphones added, in order
@@ -503,7 +504,7 @@ fn apply_pair(status: &Mutex<OutputStatus>, offset: &AtomicI32) {
     let Some(pair) = st.tws else { return };
     let (primary, added) = pair.picks();
     st.pick = added;
-    PRIMARY_PICK.set(primary);
+    PRIMARY_MAP.set(pair.outputs()[0]);
     offset.store(pair.offset_us(), Ordering::Release);
     st.offset_ms = pair.offset_us() / 1000;
     tracing::info!(
@@ -703,7 +704,7 @@ fn play(
     crate::stream::set_queue_max_wait(&out.stats, kind, &enc.peer);
     let rate = enc.sample_rate;
     let channels = enc.channels;
-    let picked = PickHandle::default();
+    let picked = MapHandle::default();
     let mut pick_now = status.lock().map_or(Pick::Stereo, |s| s.pick);
     // A TWS pair plays as one device: the stream's EQ, crossfeed, Swap L/R
     // and mute for both (followed while it plays)
@@ -747,7 +748,7 @@ fn play(
             media_eq: paired.then(crate::media_eq::handle),
             crossfeed: paired.then(crate::crossfeed::handle),
             swap: paired.then(crate::le_channels::handle),
-            pick: Some(picked.clone()),
+            map: Some(picked.clone()),
             mix,
             channel_mask: if paired { a.mask } else { 0 },
         },

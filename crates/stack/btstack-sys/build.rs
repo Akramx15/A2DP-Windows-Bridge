@@ -146,6 +146,7 @@ fn main() {
         "avrcp_target.c" => patched_avrcp_target(&btstack),
         "hfp.c" => patched_hfp(&btstack),
         "hfp_ag.c" => patched_hfp_ag(&btstack),
+        "sdp_client.c" => patched_sdp_client(&btstack),
         f => btstack.join("src/classic").join(f),
     }));
     build.file(patched_run_loop_windows(&btstack));
@@ -1044,6 +1045,24 @@ fn patched_avrcp_target(btstack: &Path) -> PathBuf {
             &format!("{ctype}, {echoed}, operation_data_field_length, operand);"),
         );
     }
+    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
+    std::fs::write(&path, source).unwrap();
+    path
+}
+
+/// src/classic/sdp_client.c forgetting the requests that wait for the client
+/// when it is deinitialized, written to OUT_DIR (issue #1039).
+///
+/// BTstack 1.8.3 keeps that list across sdp_client_deinit, but avrcp_deinit
+/// and hfp_deinit zero their request in it. A stack that stopped with one of
+/// them waiting called its NULL callback at the first query of the next start
+/// in the same process.
+fn patched_sdp_client(btstack: &Path) -> PathBuf {
+    const FILE: &str = "sdp_client.c";
+    // LF patterns: a checkout with core.autocrlf (CI) has CRLF
+    let mut source = std::fs::read_to_string(btstack.join("src/classic").join(FILE)).unwrap().replace("\r\n", "\n");
+    let deinit = "void sdp_client_deinit(void){\n    sdp_parser_deinit();\n";
+    replace_once(&mut source, FILE, deinit, &format!("{deinit}    sdp_client_query_requests = NULL;\n"));
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();
     path

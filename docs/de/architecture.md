@@ -181,6 +181,8 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/processing` | `pipeline` | PCM-Ringpuffer, Formatumwandlung, Downmix, Kodierung, Mediennutzdaten, Taktung, ABR |
 | `crates/processing` | `media-queue` | Bringt den kodierten Ton von den Encoder-Threads zum Stack: der Ringpuffer der Medienpakete, die SDU-Warteschlangen von LE Audio, die Verbindungsstatistik |
 | `crates/processing` | `multi-output` | Verteilt eine Aufnahme auf mehrere Ausgaben: die Verzögerungen, die alle Ausgaben synchron halten, ein Paar mit je einer Ausgabe pro Ohr, die Aufteilung der Bitrate |
+| `crates/processing` | `chain-api` | Der Vertrag der Module zur Audioverarbeitung: ein Trait für die räumliche Verarbeitung vor der Aufteilung auf die Ausgaben, einer für die Verarbeitung einer einzelnen Ausgabe und ein Weg, Einstellungen während der Wiedergabe zu ändern |
+| `crates/processing` | `spatial-matrix` | Der Matrix-Mixer (Entwicklermodus), das erste räumliche Modul: mischt die Kanäle der Quelle für jede Ausgabe und wendet deren Verzögerung, Polarität, EQ und Frequenzweiche an |
 | `crates/processing` | `dsp`, `speaker-layout` | EQ, Noise Gate und Limiter; der Lautsprecher jedes Kanals und der Stereo-Downmix |
 | `crates/profiles` | `le-audio` | LE Audio: die Logik ohne BTstack oder Windows (Assigned Numbers, LTV, PDUs von PACS / ASCS, Presets, die Modelle für CSIP / VCP / MCP / CCP) |
 | `crates/profiles` | `auracast` | Auracast-Übertragungen: Konfiguration und Lautstärke einer Übertragung, 5.1 über zwei Adapter, der Assistent, der Empfänger zur Wiedergabe der Übertragung auffordert |

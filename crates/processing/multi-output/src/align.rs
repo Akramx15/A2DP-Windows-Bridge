@@ -14,8 +14,9 @@ pub(crate) fn ms_text(us: u32) -> String {
 }
 
 /// How much later each headphone gets the audio (us): the stream's
-/// (`primary`, the delay it reports) and the further ones (`outs`: reported
-/// delay, developer offset). One that reports nothing counts as 0. The
+/// (`primary`, its delay) and the further ones (`outs`: delay, developer
+/// offset). A delay is what the headphone reports plus what the modules of
+/// its encode thread take; one that reports nothing counts as 0. The
 /// offset makes a headphone play that much later than the reports say;
 /// the smallest addition is 0.
 pub fn added_delays(primary: u32, outs: &[(u32, i32)]) -> (u32, Vec<u32>) {
