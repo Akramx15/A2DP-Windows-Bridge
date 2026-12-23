@@ -166,8 +166,10 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：对音源发送的数据解包并解码 |
 | `crates/processing` | `pipeline` | PCM 环形缓冲区、格式转换、缩混、编码、媒体负载、发送节奏控制、ABR |
 | `crates/processing` | `media-queue` | 把编码后的音频从编码线程交给协议栈：媒体数据包环形缓冲区、LE Audio SDU 队列、链路统计 |
+| `crates/processing` | `multi-output` | 将一路捕获发送到多个输出：使各输出保持同步的延迟、左右耳各用一个输出的配对、各输出之间的比特率分配 |
 | `crates/processing` | `dsp`、`speaker-layout` | 均衡器、噪声门和限幅器；各声道对应的扬声器以及立体声缩混 |
 | `crates/profiles` | `le-audio` | LE Audio：不依赖 BTstack 和 Windows 的逻辑（assigned numbers、LTV、PACS / ASCS PDU、预设、CSIP / VCP / MCP / CCP 模型） |
+| `crates/profiles` | `auracast` | Auracast 广播：广播的配置和音量、通过两个适配器发送 5.1、指示接收器播放广播的助手 |
 | `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB。麦克风的播放由 `audio-render` 负责 |
 | `crates/profiles` | `lan-audio` | PC 音频链路：通过局域网把 PCM 从一台 PC 发送到另一台 PC，经过配对和加密 |
 | `crates/profiles` | `hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows |

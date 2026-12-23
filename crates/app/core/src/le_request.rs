@@ -3,7 +3,8 @@
 //! it: the session makes the stream's plan request of it.
 
 use bt_api::HeadsetMic;
-use le_audio::broadcast::{BroadcastLatency, BroadcastLayout};
+
+pub use auracast::LeBroadcast;
 
 /// What a session wants of an LE Audio stream
 /// ([`crate::stream::StreamRequest`]'s `le`; its `device` is the first
@@ -46,22 +47,4 @@ pub struct LeRequest {
     pub mic_rate: Option<u32>,
     /// The earbud whose microphone is used (the profile's `le_mic_side`)
     pub mic_side: le_audio::plan::MicSide,
-}
-
-/// What a broadcast was asked for (`stream.start_broadcast`, `--auracast`)
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct LeBroadcast {
-    /// Broadcast Name
-    pub name: String,
-    /// Broadcast Code as typed; None or empty: open
-    pub code: Option<String>,
-    /// One mono BIS instead of left and right
-    pub mono: bool,
-    /// The channels and broadcasts (Mono when `mono`)
-    pub layout: BroadcastLayout,
-    /// A matrix layout's rear at another preset (same frame duration);
-    /// None: the request's
-    pub rear_preset: Option<String>,
-    /// Presentation delay, transport latency and retransmissions
-    pub latency: BroadcastLatency,
 }

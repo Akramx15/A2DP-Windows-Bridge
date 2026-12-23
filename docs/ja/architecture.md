@@ -166,8 +166,10 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 | `crates/codecs` | `a2dp-sink` | A2DP シンクツールの受信側: ソースから届いたデータのパケットを解き、デコードする |
 | `crates/processing` | `pipeline` | PCM のリング、形式変換、ダウンミックス、エンコード、メディアペイロード、送信ペース、ABR |
 | `crates/processing` | `media-queue` | エンコードされた音声を、エンコードのスレッドからスタックへ渡す: メディアパケットのリングバッファー、LE Audio の SDU キュー、リンクの統計 |
+| `crates/processing` | `multi-output` | 1 つのキャプチャを複数の出力へ送る: 出力どうしの同期を保つ遅延、左右の耳に 1 台ずつ使うペア、出力間でのビットレートの配分 |
 | `crates/processing` | `dsp`、`speaker-layout` | イコライザー、ノイズゲート、リミッター。各チャンネルのスピーカー配置とステレオへのダウンミックス |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
+| `crates/profiles` | `auracast` | Auracast のブロードキャスト: 構成と音量、2 台のアダプターを使った 5.1 の送信、受信機にブロードキャストの再生を指示するアシスタント |
 | `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
 | `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
 | `crates/profiles` | `hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す |

@@ -166,8 +166,10 @@ D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` e
 | `crates/codecs` | `a2dp-sink` | La partie réception de l'outil récepteur A2DP : dépaquette et décode ce qu'envoie une source |
 | `crates/processing` | `pipeline` | Anneaux PCM, conversion de format, downmix, encodage, charges utiles média, cadencement, ABR |
 | `crates/processing` | `media-queue` | Transmet le son encodé des threads d'encodage à la pile : l'anneau des paquets média, les files de SDU LE Audio, les statistiques de la liaison |
+| `crates/processing` | `multi-output` | Envoie une capture vers plusieurs sorties : les délais qui gardent les sorties synchronisées, une paire avec une sortie par oreille, le partage du débit |
 | `crates/processing` | `dsp`, `speaker-layout` | Égaliseur, noise gate et limiteur ; le haut-parleur de chaque canal et le mixage en stéréo |
 | `crates/profiles` | `le-audio` | LE Audio : la logique sans BTstack ni Windows (assigned numbers, LTV, PDU PACS / ASCS, préréglages, modèles CSIP / VCP / MCP / CCP) |
+| `crates/profiles` | `auracast` | Diffusions Auracast : la configuration et le volume d'une diffusion, le 5.1 envoyé par deux adaptateurs, l'assistant qui demande aux récepteurs de lire la diffusion |
 | `crates/profiles` | `voice-link` | Le son du micro du casque (mode développeur) : la capture mixée en mono pour le sens montant et les codecs vocaux CVSD / mSBC / LC3-SWB sur les charges SCO. `audio-render` joue le micro sur le périphérique de sortie choisi |
 | `crates/profiles` | `lan-audio` | Liaison audio entre PC : du PCM d'un PC à un autre sur le réseau local, appairé et chiffré |
 | `crates/profiles` | `hid-input`, `input-helper` | Claviers et souris : les rapports HID sont décodés en événements de touche et de souris. Un processus d'aide dans la session de l'utilisateur les transmet à Windows |

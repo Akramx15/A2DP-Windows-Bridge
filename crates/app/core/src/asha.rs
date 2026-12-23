@@ -15,7 +15,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use audio_capture::{Capture, CaptureOptions, Format, Running, Sink};
+use audio_capture::{Format, Running};
 use bt_api::{
     AshaLink, GattClient, HearingAidAdvert, HearingAidHost, Host, LeAddr, LeDeviceId, LeLinkParams, LeScanResult,
 };
@@ -24,6 +24,7 @@ use pipeline::CaptureInput;
 pub use pipeline::asha::MAX_DELAY_MS;
 use pipeline::asha::{ASHA_RATE, AshaChannel, AshaPipeline, AshaPipelineConfig};
 
+use crate::capture_path::CapturePath;
 use crate::stream::SourceRequest;
 
 const FIND_TIMEOUT: Duration = Duration::from_secs(8);
@@ -554,82 +555,28 @@ impl AshaStream {
     }
 }
 
-/// The capture's end of the ASHA encode thread's ring
-struct InputSink(CaptureInput);
-
-impl Sink for InputSink {
-    fn audio(&mut self, data: &[u8], _frames: usize, _format: Format) {
-        self.0.push(data);
-    }
-
-    fn silence(&mut self, frames: usize, _format: Format) {
-        self.0.push_silence(frames);
-    }
-
-    fn discontinuity(&mut self, lost_frames: Option<u64>) {
-        self.0.discontinuity(lost_frames);
-    }
-}
-
 /// Audio into an ASHA stream from a capture of its own (or the test tone),
 /// at 16 kHz when Windows converts to it
-pub struct AshaAudioPath {
-    capture: Option<Running>,
-    pipeline: Option<AshaPipeline>,
-    format: Format,
-}
+pub struct AshaAudioPath(CapturePath<AshaPipeline>);
 
 impl AshaAudioPath {
     pub fn start(source: &SourceRequest, stream: &AshaStream, stats: Arc<LinkStats>) -> Result<AshaAudioPath, String> {
-        let test_tone = matches!(source, SourceRequest::TestTone);
-        let options = CaptureOptions {
-            preferred_rate: Some(ASHA_RATE),
-            fill_silence: !test_tone,
-            raw: false,
-            silence_behind: codec::dev::overrides().silence_behind,
-            low_latency: codec::dev::overrides().low_latency_capture,
-        };
-        let capture = Capture::open(&crate::le_stream::LeAudioPath::capture_source(source)?, &options)
-            .map_err(|e| e.to_string())?;
-        let format = capture.format();
-        let (pipeline, input) = stream.pipeline(crate::stream::input_format(format), stats)?;
-        let running = match capture.start(Box::new(InputSink(input))) {
-            Ok(r) => r,
-            Err(e) => {
-                pipeline.stop();
-                return Err(e.to_string());
-            }
-        };
-        Ok(AshaAudioPath { capture: Some(running), pipeline: Some(pipeline), format })
+        CapturePath::start(source, ASHA_RATE, |format, _| stream.pipeline(crate::stream::input_format(format), stats))
+            .map(AshaAudioPath)
     }
 
     pub fn format(&self) -> Format {
-        self.format
+        self.0.format()
     }
 
     /// The capture ended on its own (its device went away)
     pub fn ended(&self) -> bool {
-        self.capture.as_ref().is_none_or(Running::ended)
+        self.0.running().is_none_or(Running::ended)
     }
 
     /// Producer first, then the encode thread
     pub fn stop(mut self) {
-        self.stop_now();
-    }
-
-    fn stop_now(&mut self) {
-        if let Some(c) = self.capture.take() {
-            c.stop();
-        }
-        if let Some(p) = self.pipeline.take() {
-            p.stop();
-        }
-    }
-}
-
-impl Drop for AshaAudioPath {
-    fn drop(&mut self) {
-        self.stop_now();
+        self.0.stop();
     }
 }
 

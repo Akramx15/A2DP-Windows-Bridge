@@ -165,8 +165,10 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/codecs` | `a2dp-sink` | The A2DP sink tool's receive side: depacketizes and decodes what a source sends |
 | `crates/processing` | `pipeline` | PCM rings, format conversion, downmix, encoding, media payloads, pacing, ABR |
 | `crates/processing` | `media-queue` | Carries encoded audio from the encode threads to the stack: the media packet ring, the LE Audio SDU queues, the link statistics |
+| `crates/processing` | `multi-output` | Sends one capture to several outputs: the delays that keep the outputs in sync, a pair with one output for each ear, the bit rate the outputs share |
 | `crates/processing` | `dsp`, `speaker-layout` | EQ, noise gate and limiter; the speaker of each channel and the stereo downmix |
 | `crates/profiles` | `le-audio` | LE Audio: the logic without BTstack or Windows (assigned numbers, LTV, PACS / ASCS PDUs, presets, the CSIP / VCP / MCP / CCP models) |
+| `crates/profiles` | `auracast` | Auracast broadcasts: a broadcast's configuration and volume, 5.1 sent from two adapters, the assistant that tells receivers to play the broadcast |
 | `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads. `audio-render` plays the microphone on the chosen output device |
 | `crates/profiles` | `lan-audio` | PC audio link: PCM from one PC to another over the local network, paired and encrypted |
 | `crates/profiles` | `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows |

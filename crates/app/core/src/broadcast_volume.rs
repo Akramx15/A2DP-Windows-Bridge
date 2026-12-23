@@ -17,46 +17,17 @@
 //! volume all along. Not for the test tone or a recording device (Windows'
 //! recording level is in that audio already).
 
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
-
-use pipeline::gain::GainHandle;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::stream::{SourceRequest, VolumeSync};
 use crate::volume_sync::{Endpoint, EndpointChoice, EndpointProvider, WindowsEndpoints, scalar_to_level};
 
-/// Full volume
-pub const MAX_LEVEL: u8 = 127;
+pub use auracast::volume::{MAX_LEVEL, gain, gain_of, level, set_level};
 
-static LEVEL: AtomicU8 = AtomicU8::new(MAX_LEVEL);
+use auracast::volume::apply;
+
 static FOLLOW: AtomicBool = AtomicBool::new(false);
 static LIVE: AtomicBool = AtomicBool::new(false);
-static GAIN: LazyLock<GainHandle> = LazyLock::new(GainHandle::default);
-
-/// The amplitude of `level`: its share squared, about the curve of the
-/// Windows slider (50 % is -12 dB, 10 % -40 dB), 0 silent
-pub fn gain_of(level: u8) -> f32 {
-    let share = f32::from(level.min(MAX_LEVEL)) / f32::from(MAX_LEVEL);
-    share * share
-}
-
-/// The gain the broadcast's encode thread reads
-pub fn gain() -> GainHandle {
-    GAIN.clone()
-}
-
-/// The broadcast's level (0..=127), kept between broadcasts
-pub fn level() -> u8 {
-    LEVEL.load(Ordering::Relaxed)
-}
-
-/// Sets the level (the running broadcast hears it at its next tick)
-pub fn set_level(level: u8) {
-    let level = level.min(MAX_LEVEL);
-    if LEVEL.swap(level, Ordering::Relaxed) != level {
-        tracing::debug!("broadcast volume: level {level} ({}%)", crate::volume_sync::percent(level));
-    }
-}
 
 /// Whether the level follows the Windows volume of the captured device
 pub fn follows() -> bool {
@@ -76,11 +47,6 @@ pub fn live() -> bool {
 
 pub(crate) fn set_live(on: bool) {
     LIVE.store(on, Ordering::Relaxed);
-}
-
-/// The gain the encode thread gets for `level`, silent while `silenced`
-pub(crate) fn apply(level: u8, silenced: bool) {
-    GAIN.set(if silenced { 0.0 } else { gain_of(level) });
 }
 
 /// The Windows device whose volume a broadcast of `source` follows; None:
@@ -322,15 +288,6 @@ mod tests {
 
     fn windows(d: &Devices, id: &str) -> u8 {
         scalar_to_level(d.volume.borrow()[id])
-    }
-
-    #[test]
-    fn the_gain_follows_the_level() {
-        assert_eq!(gain_of(MAX_LEVEL), 1.0);
-        assert_eq!(gain_of(0), 0.0);
-        assert_eq!(gain_of(200), 1.0);
-        let half = 20.0 * gain_of(64).log10();
-        assert!((-12.5..-11.5).contains(&half), "{half} dB");
     }
 
     #[test]

@@ -166,8 +166,10 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/codecs` | `a2dp-sink` | A2DP 싱크 도구의 수신 쪽: 소스가 보낸 데이터의 패킷을 풀고 디코딩 |
 | `crates/processing` | `pipeline` | PCM 링 버퍼, 형식 변환, 다운믹스, 인코딩, 미디어 페이로드, 전송 속도 조절, ABR |
 | `crates/processing` | `media-queue` | 인코딩된 오디오를 인코딩 스레드에서 스택으로 전달: 미디어 패킷 링 버퍼, LE Audio SDU 큐, 링크 통계 |
+| `crates/processing` | `multi-output` | 하나의 캡처를 여러 출력으로 전송: 출력 간 동기화를 유지하는 지연, 양쪽 귀에 출력을 하나씩 쓰는 페어, 출력 간 비트레이트 배분 |
 | `crates/processing` | `dsp`, `speaker-layout` | 이퀄라이저, 노이즈 게이트, 리미터. 채널별 스피커 배치와 스테레오 다운믹스 |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack이나 Windows에 의존하지 않는 로직(할당 번호, LTV, PACS / ASCS PDU, 프리셋, CSIP / VCP / MCP / CCP 모델) |
+| `crates/profiles` | `auracast` | Auracast 브로드캐스트: 브로드캐스트의 구성과 볼륨, 어댑터 두 개를 사용한 5.1 전송, 수신기에 브로드캐스트 재생을 지시하는 어시스턴트 |
 | `crates/profiles` | `voice-link` | 헤드셋 마이크의 오디오(개발자 모드): 업링크용 캡처 다운믹스, SCO 페이로드로 전송하는 음성 코덱 CVSD / mSBC / LC3-SWB. 마이크 재생은 `audio-render`가 담당 |
 | `crates/profiles` | `lan-audio` | PC 오디오 링크: 로컬 네트워크를 통해 한 PC에서 다른 PC로 PCM 전송. 페어링과 암호화 포함 |
 | `crates/profiles` | `hid-input`, `input-helper` | 키보드와 마우스: HID 보고서를 키와 마우스 이벤트로 디코딩. 사용자 세션의 도우미 프로세스가 이를 Windows에 전달 |

@@ -42,6 +42,7 @@ pub mod iso_recv;
 pub mod iso_send;
 pub mod module;
 pub mod modules;
+mod stream_roles;
 
 use std::path::PathBuf;
 

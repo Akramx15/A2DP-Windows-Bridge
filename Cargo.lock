@@ -580,6 +580,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "auracast"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-api",
+ "le-audio",
+ "pipeline",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "autocfg"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -792,6 +804,7 @@ version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "a2dp-sink",
  "audio-capture",
+ "auracast",
  "bt-api",
  "bt-chips",
  "bt-host",
@@ -806,6 +819,7 @@ dependencies = [
  "lan-audio",
  "le-audio",
  "media-queue",
+ "multi-output",
  "pipeline",
  "rtrb",
  "semver",
@@ -5416,6 +5430,17 @@ dependencies = [
  "png 0.18.1",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "multi-output"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "codec",
+ "dsp",
+ "media-queue",
+ "pipeline",
+ "tracing",
 ]
 
 [[package]]

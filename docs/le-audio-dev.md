@@ -47,6 +47,7 @@ The emulator's checks parse the log lines, so do not reword them.
 | Path | What |
 |------|------|
 | `crates/profiles/le-audio/` | Pure logic, no BTstack, `#![forbid(unsafe_code)]`. Modules: see [below](#the-le-audio-crate) |
+| `crates/profiles/auracast/` | Broadcasts above the stack: see [below](#where-the-broadcast-code-is) |
 | `crates/codecs/lc3-sys/` | liblc3 (`extern/btstack/3rd-party/lc3-google`, Apache-2.0) built with `cc`; `Lc3Encoder` |
 | `crates/codecs/codec-lc3/src/lib.rs` | LC3 (crate `codec-lc3`) behind the `codec` crate's `lc3` feature (not a `CodecKind`) |
 | `crates/stack/btstack-sys/` | The LE configuration and the Stack's LE API: see [below](#le-parts-of-btstack-sys) |
@@ -57,6 +58,7 @@ The emulator's checks parse the log lines, so do not reword them.
 | `crates/processing/media-queue/` | The handover between the encode threads and the stack: the encode end of the SDU jitter buffer (`LeSduSink`), the received microphone SDUs and the link statistics |
 | `crates/processing/pipeline/src/le_rx.rs` | The headset microphone: the "le-decode" thread (jitter buffer by sequence number, LC3 decoding with PLC, mono mix) and its output trait `PcmOut` |
 | `crates/app/core/src/le_stream.rs` | The session of an LE Audio profile (v1 `a2dp_service_le_audio.cpp`): connect, start, VolumeSync, re-setup after a loss (3 times), the `error.le_audio_*` messages. Also the headset microphone (`LeMicPath`) into the output that `voice.rs` resolves |
+| `crates/app/core/src/capture_path.rs` | The capture and its encode thread, started and stopped together: LE Audio streams, broadcasts and hearing aids |
 | `crates/platform/session-host/src/host/media/smtc.rs` | MCP's Windows backend (System Media Transport Controls, media keys). `host/media.rs` runs it in the session agent with `--session-agent` |
 | `crates/app/core/src/service.rs` | `HostConfig.le_audio` from the setting or the CLI; the deferred toggle; `scan_devices` (classic + LE entries; also the CLI's `--scan` with `--le-audio`); `le_stream()` |
 | `crates/app/core/src/devices.rs` | `le_audio_devices.txt` (`load_le` / `save_le` / `remove_le`) |
@@ -1084,6 +1086,12 @@ as an assistant.
   - Stop: the round going on finishes -> LE Terminate BIG ->
     GAP_SUBEVENT_BIG_TERMINATED -> advertising removed ("Auracast: stopped").
   - A BIG the controller ends counts as a lost stream (error.auracast).
+- **`auracast`** (crate, no BTstack and no settings):
+  - `config`: the configuration of a broadcast from what was asked for, with
+    its Broadcast_ID.
+  - `volume`: the broadcast's volume.
+  - `rear`: 5.1 as two broadcasts on two adapters.
+  - `assistant`: the receivers (see [Receivers](#receivers)).
 - **core `le_stream::run_broadcast`**: no device; capture as for unicast.
   - An adapter that stops working under the broadcast (reset, unplugged,
     sleep: `BtHost::stalled`, a stale stack) ends no BIG that the stack hears
@@ -1280,7 +1288,7 @@ choice back). Name, code and layout still need a new broadcast.
   broadcast again (a restart left the old PA for about 6 s without BIGInfo,
   then the receiver searched anew: about 10 s of silence).
 - The assistant's receivers that lose their BIS are told again
-  (`auracast_assist::Resync`).
+  (`auracast::assistant::Resync`).
 - A change asked for while the BIGs are set up again after slow sending
   waits until they send.
 - A change refused before anything was replaced (the SDUs do not fit the
@@ -1291,7 +1299,7 @@ choice back). Name, code and layout still need a new broadcast.
 
 The Auracast tab's **Receivers** (`stream.start_broadcast`'s `receivers`:
 address, name, the channels each plays) make BlueCaster an Auracast assistant
-(`core::auracast_assist`).
+(`auracast::assistant`).
 
 1. BlueCaster connects to each saved LE Audio device with BASS (0x184F).
 2. It waits until all are connected.
@@ -1479,7 +1487,7 @@ Settings:
 #### Broadcast volume
 
 The receivers of a broadcast have no volume of ours, so the broadcast has a
-level of its own (`core::broadcast_volume`, 0..127, kept between
+level of its own (`auracast::volume`, 0..127, kept between
 broadcasts).
 
 - The encode thread multiplies the audio by its gain (`pipeline::gain`, the
@@ -1489,7 +1497,7 @@ broadcasts).
 - **Follow Windows** (`auracast.set_follow_volume`, `stream.start_broadcast`'s
   `follow_volume`; `auracast.follow_volume` reads it): the level and the
   Windows volume of the device the audio comes from act as one
-  (`broadcast_volume::Follow`, ticked by the broadcast loop).
+  (`core::broadcast_volume::Follow`, ticked by the broadcast loop).
   - The broadcast takes the Windows volume first.
   - The volume keys then move the broadcast, and the slider moves Windows'.
   - A muted device silences the broadcast. With mute_output on, Windows' mute
