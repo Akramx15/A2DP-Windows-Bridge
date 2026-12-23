@@ -89,7 +89,7 @@ fn spread(samples: &mut [Duration]) -> String {
     )
 }
 
-fn main() {
+pub fn main() {
     let mut args = std::env::args().skip(1);
     let commands: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(500);
     let mode = args.next().unwrap_or_else(|| "priority".into());

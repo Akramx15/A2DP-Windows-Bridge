@@ -88,7 +88,7 @@
 //! packets as its length takes at the pipe's packet size (3 for the
 //! alternate setting BTstack's payload sizes are made for). High speed has
 //! one packet per service interval (bInterval) and WinUSB wants whole 1 ms
-//! frames of packets per read ([`win_sys::usb_isoch::packets_for`]); writes
+//! frames of packets per read (`win_sys::usb_isoch::packets_for`); writes
 //! are left as on full speed (not verified on a high-speed adapter).
 
 use std::collections::VecDeque;
@@ -107,14 +107,15 @@ use bt_hci::{ControlData, ControlKind, ControlRecipient, ControlRequest, HciBack
 use nusb::Speed;
 use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, ControlIn, ControlOut, ControlType, Recipient, TransferError};
-use win_sys::usb_isoch::{self, Event, Win32Error};
 
 use crate::reassembly::Reassembler;
+#[cfg(not(windows))]
+use crate::usb_link::absent::NoDriverLink;
+#[cfg(windows)]
 use crate::usb_link::driver::{DriverLink, SystemPort};
-use crate::usb_link::winusb::WinUsbLink;
 use crate::usb_link::{
-    FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe,
-    Unavailable, UsbLink, current_descriptor,
+    Event, FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe,
+    OsLink, Unavailable, UsbLink, Win32Error, current_descriptor, packets_for, wait_any,
 };
 
 /// The claimed interface type of link `L`
@@ -287,7 +288,8 @@ fn sco_device_gone(e: Win32Error) -> bool {
 
 /// VID and PID of the adapter opened last (what a stack runs on)
 static LAST_OPENED: Mutex<Option<(u16, u16)>> = Mutex::new(None);
-/// Its Windows device instance ID
+/// Its Windows device instance ID (macOS: the same form made from its USB
+/// port, usb_link/iokit_parts.rs)
 static LAST_OPENED_INSTANCE: Mutex<Option<String>> = Mutex::new(None);
 
 /// ACL / ISO OUT writes since [`take_acl_out_timing`] last ran: the
@@ -596,7 +598,7 @@ fn candidate<T>(info: &FoundDevice<T>, known: &[(u16, u16)]) -> UsbCandidate {
 
 /// Bluetooth controllers on USB (any driver), Bluetooth class or known VID:PID
 pub fn list_candidates(known: &[(u16, u16)]) -> Vec<UsbCandidate> {
-    let devices = match WinUsbLink.list() {
+    let devices = match OsLink.list() {
         Ok(d) => d,
         Err(e) => {
             tracing::debug!("USB: listing devices failed: {e}");
@@ -799,7 +801,7 @@ impl<I: LinkInterface> Sco<I> {
         self.select_alt(alt)?;
         self.alt = Some(alt);
         let (ep_in, ep_out) = self.endpoints(alt)?;
-        let packets = usb_isoch::packets_for(self.high_speed, ep_in.interval, SCO_TRANSFER_MS);
+        let packets = packets_for(self.high_speed, ep_in.interval, SCO_TRANSFER_MS);
         // Buffers are registered after the alternate setting is selected
         // (WinUSB registers them for the pipes of the current one)
         let input = self
@@ -1064,7 +1066,7 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
                 handles.push(output.wait_handle(out_oldest));
                 handles.len() - 1
             });
-            (usb_isoch::wait_any(&handles, POLL), in_index, out_index)
+            (wait_any(&handles, POLL), in_index, out_index)
         };
         let Some(woken) = woken else { continue };
         if Some(woken) == in_index {
@@ -1148,7 +1150,7 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
 }
 
 /// HCI over USB on the adapter a [`UsbLink`] reaches (WinUSB by default)
-pub struct UsbTransport<L: UsbLink = WinUsbLink> {
+pub struct UsbTransport<L: UsbLink = OsLink> {
     link: L,
     selector: UsbSelector,
     opened: Option<Opened<L>>,
@@ -1157,21 +1159,25 @@ pub struct UsbTransport<L: UsbLink = WinUsbLink> {
     sco: bool,
 }
 
-impl UsbTransport<WinUsbLink> {
-    /// The adapter on WinUSB (the selector's link method is not looked at;
-    /// [`usb_backend`] goes by it)
-    pub fn new(selector: UsbSelector) -> UsbTransport<WinUsbLink> {
-        UsbTransport::with_link(WinUsbLink, selector)
+impl UsbTransport<OsLink> {
+    /// The adapter on WinUSB, on macOS through IOKit (the selector's link
+    /// method is not looked at; [`usb_backend`] goes by it)
+    pub fn new(selector: UsbSelector) -> UsbTransport<OsLink> {
+        UsbTransport::with_link(OsLink, selector)
     }
 }
 
 /// The transport for the selector's link method
 pub fn usb_backend(selector: UsbSelector, sco: bool) -> Box<dyn HciBackend> {
     match selector.link {
-        LinkMethod::WinUsb => Box::new(UsbTransport::with_link(WinUsbLink, selector).with_sco(sco)),
+        LinkMethod::WinUsb => Box::new(UsbTransport::with_link(OsLink, selector).with_sco(sco)),
+        #[cfg(windows)]
         LinkMethod::Driver => {
             Box::new(UsbTransport::with_link(DriverLink::<SystemPort>::default(), selector).with_sco(sco))
         }
+        // Its open fails with Unavailable::NotSupported
+        #[cfg(not(windows))]
+        LinkMethod::Driver => Box::new(UsbTransport::with_link(NoDriverLink, selector)),
     }
 }
 
@@ -1464,7 +1470,6 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
             let failure = |make: fn(String, OpenRefusal, Option<u32>) -> OpenFailure, e: &LinkError| {
                 make(instance_id.clone(), e.refusal, e.code)
             };
-            let driver = self.link.driver_name();
             let attempt = self
                 .link
                 .open(&info)
@@ -1478,13 +1483,11 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
                 .and_then(|device| {
                     log_layout(&device);
                     let interface = device.claim_interface(0).map_err(|e| {
-                        // Seen right after WinUSB was assigned while
-                        // Windows still had the old driver loaded (issue
-                        // #81: "failed to initialize WinUSB (error 50)")
                         let f = failure(|i, r, c| OpenFailure::Claim { instance_id: i, refusal: r, code: c }, &e);
                         (
                             format!(
-                                "cannot claim interface 0 of {vid:04X}:{pid:04X}: {e} (if {driver} was just assigned: replug the adapter or restart Windows)"
+                                "cannot claim interface 0 of {vid:04X}:{pid:04X}: {e}{}",
+                                self.link.claim_hint(e.refusal)
                             ),
                             f,
                         )
@@ -1557,7 +1560,17 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
             }
         }
         // Interface 1 only when the stack offers voice
-        let sco = if self.sco { Sco::claim(&device) } else { None };
+        let sco = if self.sco && !self.link.isochronous() {
+            tracing::warn!(
+                target: "hci",
+                "USB: isochronous transfers are not supported on this system: no SCO audio (headset microphone)"
+            );
+            None
+        } else if self.sco {
+            Sco::claim(&device)
+        } else {
+            None
+        };
         let iso = crate::iso_intr::IsoInterface::open(&device, mediatek, &upstream);
         STATS.take();
         tracing::info!(
@@ -1723,7 +1736,14 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
                     .interface
                     .control_out_raw(request.setup_packet(), data, COMMAND_TIMEOUT)
                     .map(|_| Vec::new())
-                    .map_err(|e| format!("{} error {e}", self.link.driver_name()));
+                    .map_err(|e| {
+                        // The only error of a link without them (macOS)
+                        #[cfg(not(windows))]
+                        if e == crate::usb_link::NOT_SUPPORTED {
+                            return "reserved recipients are not supported on this system".to_owned();
+                        }
+                        format!("{} error {e}", self.link.driver_name())
+                    });
             }
         };
         let result = match &request.data {

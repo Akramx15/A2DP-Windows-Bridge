@@ -1,8 +1,8 @@
 //! HCI transports for BTstack ([`bt_hci::HciBackend`]):
 //!
 //! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
-//!   "H2") through a [`usb_link::UsbLink`]: WinUSB through `nusb`, or
-//!   BlueCaster's own driver
+//!   "H2") through a [`usb_link::UsbLink`]: WinUSB (macOS: IOKit) through
+//!   `nusb`, or on Windows BlueCaster's own driver
 //! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
 //! - [`shared::SharedRadio`]: a USB controller shared with Windows' BLE
 //!   peripherals (experimental), wrapping [`usb::UsbTransport`] on the
@@ -18,10 +18,24 @@
 
 pub mod iso_intr;
 pub mod reassembly;
+#[cfg(windows)]
 pub mod shared;
+/// The shared radio is Windows only: elsewhere its status types stay, and
+/// [`shared::SharedRadio`] refuses to open.
+#[cfg(not(windows))]
+pub mod shared {
+    mod status;
+    mod unsupported;
+
+    pub use status::{
+        SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit, VIRTUAL_CONTROLLER_USB_ID,
+    };
+    pub use unsupported::SharedRadio;
+}
 pub mod source;
 pub mod tcp;
 pub mod usb;
+#[cfg(windows)]
 pub mod usb_hid;
 pub mod usb_link;
 

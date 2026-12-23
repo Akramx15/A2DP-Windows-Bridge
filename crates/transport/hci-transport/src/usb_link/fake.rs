@@ -128,11 +128,13 @@ impl FakeSpec {
 pub(crate) struct FakeLink {
     pub(crate) state: Arc<FakeState>,
     specs: Vec<Arc<FakeSpec>>,
+    /// Off: a link without isochronous streams (macOS)
+    pub(crate) isochronous: bool,
 }
 
 impl FakeLink {
     pub(crate) fn new(specs: Vec<FakeSpec>) -> FakeLink {
-        FakeLink { state: Arc::default(), specs: specs.into_iter().map(Arc::new).collect() }
+        FakeLink { state: Arc::default(), specs: specs.into_iter().map(Arc::new).collect(), isochronous: true }
     }
 }
 
@@ -146,6 +148,10 @@ impl UsbLink for FakeLink {
 
     fn driver_name(&self) -> &'static str {
         "Fake"
+    }
+
+    fn isochronous(&self) -> bool {
+        self.isochronous
     }
 
     fn accepts(&self, candidate: &UsbCandidate) -> bool {
