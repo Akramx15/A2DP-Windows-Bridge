@@ -9,10 +9,10 @@ publish.workspace = true
 [dependencies]
 tracing.workspace = true
 thiserror.workspace = true
-# binding.rs: the own driver's service, interface GUID and INF name
-driver-proto.workspace = true
-# driver.rs: the driver of a device, INFs, generated packages (re-exported)
+# USB devices, their drivers, INFs, generated packages as data (re-exported)
 driver-info.workspace = true
+# The data types of what the core takes from Windows (re-exported)
+os-api.workspace = true
 # input_inject.rs: the inputs it sends
 hid-types.workspace = true
 tokio = { version = "1", features = ["net"] }
@@ -97,6 +97,8 @@ features = [
 ]
 
 [dev-dependencies]
+# examples/driver_bringup.rs: the own driver's requests
+driver-proto.workspace = true
 # pipe_peer.rs tests: a pipe served and opened in the test itself
 tokio = { version = "1", features = ["net", "rt", "io-util"] }
 

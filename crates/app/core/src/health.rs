@@ -216,8 +216,8 @@ impl StreamHealth {
         let c = counters(&stats, capture);
         let p = Process {
             cpu_percent: None,
-            threads: win_sys::perf::process_threads(),
-            timer: win_sys::perf::timer_resolution(),
+            threads: crate::os_hooks::os().process_threads(),
+            timer: crate::os_hooks::os().timer_resolution(),
         };
         tracing::info!(
             "stream health: stream {stream} of this process starts{}",
@@ -257,8 +257,8 @@ impl StreamHealth {
         tracing::trace!("health: counters {c:?}, peaks {peaks:?}, capture {capture:?}");
         let process = Process {
             cpu_percent: cpu_percent(self.prev.cpu, c.cpu, elapsed),
-            threads: win_sys::perf::process_threads(),
-            timer: win_sys::perf::timer_resolution(),
+            threads: crate::os_hooks::os().process_threads(),
+            timer: crate::os_hooks::os().timer_resolution(),
         };
         self.session.max(&peaks);
         self.worst_cpu = self.worst_cpu.max(process.cpu_percent.unwrap_or(0.0));
@@ -294,7 +294,7 @@ impl StreamHealth {
         let c = counters(&self.stats, capture);
         let elapsed = self.started.elapsed();
         let d = Delta::between(&self.first, &c);
-        let threads = win_sys::perf::process_threads();
+        let threads = crate::os_hooks::os().process_threads();
         let line = self.line(elapsed, &d, &self.session.clone(), None);
         let mut process = Vec::new();
         if let Some(c) = cpu_percent(self.first.cpu, c.cpu, elapsed) {
@@ -442,7 +442,7 @@ fn counters(s: &LinkStats, capture: CaptureReading) -> Counters {
         discontinuities: s.capture_discontinuities.load(r),
         lost_frames: s.capture_lost_frames.load(r),
         completed_events: s.timing.completed_events.load(r),
-        cpu: win_sys::perf::process_cpu_time(),
+        cpu: crate::os_hooks::os().process_cpu_time(),
     }
 }
 

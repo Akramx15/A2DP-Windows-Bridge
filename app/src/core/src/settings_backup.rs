@@ -531,6 +531,7 @@ mod tests {
 
     #[test]
     fn a_backup_round_trips_through_restore() {
+        crate::os::install();
         let t = TempDir::new("round");
         let c = t.0.join("cfg");
         folder(&c);
@@ -566,6 +567,7 @@ mod tests {
 
     #[test]
     fn a_restore_without_pairings_keeps_the_ones_there() {
+        crate::os::install();
         let t = TempDir::new("nopair");
         let c = t.0.join("cfg");
         folder(&c);
@@ -615,6 +617,7 @@ mod tests {
 
     #[test]
     fn a_broken_or_foreign_archive_is_refused() {
+        crate::os::install();
         let code = |d: &[u8]| read(d).unwrap_err().code;
         assert_eq!(code(b"not a zip"), "settings.backup_invalid");
         // A diagnostic bundle, or any other zip: no manifest
@@ -649,6 +652,7 @@ mod tests {
 
     #[test]
     fn a_backup_of_a_newer_version_is_refused() {
+        crate::os::install();
         let code = |d: &[u8]| read(d).unwrap_err().code;
         assert_eq!(code(&archive(&[(MANIFEST, &manifest(2, 10)), ("settings.json", b"{}")])), "settings.backup_newer");
         let newer = SCHEMA_VERSION + 1;
@@ -663,6 +667,7 @@ mod tests {
 
     #[test]
     fn entries_outside_the_layout_are_never_written() {
+        crate::os::install();
         let r = read(&archive(&[
             (MANIFEST, &manifest(1, 10)),
             ("settings.json", b"{}"),

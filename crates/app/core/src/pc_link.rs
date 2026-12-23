@@ -1253,7 +1253,7 @@ impl Finder {
 
 /// The name the other PC shows: this PC's
 fn computer_name() -> String {
-    win_sys::computer::computer_name().or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_default()
+    crate::os_hooks::os().computer_name().or_else(|| std::env::var("COMPUTERNAME").ok()).unwrap_or_default()
 }
 
 /// Hands the sender's sink to a capture and back when that capture ends

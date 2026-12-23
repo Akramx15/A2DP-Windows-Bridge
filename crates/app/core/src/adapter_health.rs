@@ -8,12 +8,12 @@
 //! both places: an `error.adapter_*` key of app/lang, and the repair the
 //! administrator helper can run for it (adapter.repair).
 
+use driver_info::DriverKind;
+use driver_info::node::{DevNodeStatus, problem};
+use driver_info::usb::UsbDevice;
 use hci_transport::usb::{OpenFailure, OpenRefusal};
 use hci_transport::usb_link::Unavailable;
 use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
-use win_sys::device_health::{DevNodeStatus, problem};
-use win_sys::driver::DriverKind;
-use win_sys::usb_adapters::UsbDevice;
 
 /// Win32 errors of an open that tell the device is gone
 /// (ERROR_FILE_NOT_FOUND, ERROR_DEVICE_NOT_CONNECTED, ERROR_NO_SUCH_DEVICE)
@@ -165,7 +165,7 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
         OpenFailure::WrongDriver { instance_id, driver } => Some(health_of(instance_id).unwrap_or_else(|| {
             // On the own driver while that is off: listed with it, or not
             // (the facts of another start)
-            if driver.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(win_sys::driver::OWN_DRIVER_SERVICE)) {
+            if driver.as_deref().is_some_and(|d| d.eq_ignore_ascii_case(driver_info::binding::OWN_DRIVER_SERVICE)) {
                 msg("error.own_driver_bound_off")
             } else {
                 msg("error.adapter_not_winusb")

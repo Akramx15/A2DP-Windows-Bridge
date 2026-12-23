@@ -268,7 +268,7 @@ impl SinkChild {
         };
         cmd.arg("--config").arg(&spec.config_dir);
         cmd.arg("--codecs").arg(codec_keys(&spec.codecs));
-        if win_sys::dpapi::scope() == win_sys::dpapi::Scope::Service {
+        if crate::os_hooks::os().secret_scope() == os_api::secrets::Scope::Service {
             cmd.arg("--service-scope");
         }
         cmd.env("BLUECASTER_INSTANCE", child_instance(&ipc::instance_suffix()))
@@ -567,11 +567,11 @@ pub fn run_child(args: &[String]) -> i32 {
         }
     };
     if opts.service_scope {
-        win_sys::dpapi::use_service_scope();
+        crate::os_hooks::os().use_service_scope();
     }
     // As the core (PR #761): Windows throttles a service's threads, which
     // delays the USB completions
-    if let Err(e) = win_sys::qos::run_at_full_speed() {
+    if let Err(e) = crate::os_hooks::os().run_at_full_speed() {
         tracing::warn!("power throttling could not be turned off: {e}");
     }
     let mut frames = Frames(io::stdout().lock());
@@ -705,7 +705,7 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &settings, &own);
-    c.local_name = bt_host::local_name(&win_sys::computer::computer_name().unwrap_or_default());
+    c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
     match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {

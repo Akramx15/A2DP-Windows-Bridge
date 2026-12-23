@@ -27,6 +27,7 @@ fn live() -> Option<(u16, [u8; 32])> {
         .step_by(2)
         .filter_map(|i| hex.get(i..i + 2).and_then(|b| u8::from_str_radix(b, 16).ok()))
         .collect();
+    bluecaster_core::os_hooks::install(std::sync::Arc::new(os_api::fake::FakeOs::default()));
     Some((port, bytes.try_into().ok()?))
 }
 

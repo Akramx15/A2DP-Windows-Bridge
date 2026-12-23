@@ -56,8 +56,8 @@ pub fn app_language_for(tag: &str) -> Option<&'static str> {
 /// English (v1's installer wrote the setup's language into settings.json;
 /// the display languages also cover the portable copy)
 fn default_language() -> String {
-    let mut tags: Vec<String> = win_sys::locale::setup_language().into_iter().collect();
-    tags.extend(win_sys::locale::preferred_ui_languages());
+    let mut tags: Vec<String> = crate::os_hooks::os().setup_language().into_iter().collect();
+    tags.extend(crate::os_hooks::os().preferred_ui_languages());
     pick_language(&tags).into()
 }
 
@@ -316,7 +316,7 @@ pub struct Settings {
     pub volume_sync: bool,
     /// A volume change made on the headphones shows Windows' volume
     /// indicator (issue #900; off by default): Volume Sync sends Windows a
-    /// volume key, see win_sys::volume_indicator
+    /// volume key, see os_api::input
     pub volume_indicator: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of

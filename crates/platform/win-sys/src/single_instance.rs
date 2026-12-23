@@ -13,9 +13,7 @@ use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATIO
 use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowTextW, PostMessageW, WM_COMMAND};
 use windows::core::{BOOL, HSTRING};
 
-/// The mutex v1 holds while its GUI runs (also listed in bluecaster_core::compat;
-/// keep while v1 users may still update: 6–12 months after 3.0.0)
-pub const V1_MUTEX_NAME: &str = "A2DPWB_SingleInstance";
+pub use os_api::old_names::V1_MUTEX_NAME;
 
 /// v1's main window title starts with this ("A2DPWB v1.1.1", wx_main_frame.cpp)
 const V1_TITLE_PREFIX: &str = "A2DPWB v1.";

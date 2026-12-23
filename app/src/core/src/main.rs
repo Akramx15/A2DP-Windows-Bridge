@@ -24,6 +24,7 @@ mod handover;
 mod headless;
 mod hotkeys;
 mod logging;
+mod os;
 mod pairing;
 mod quit;
 mod request;
@@ -41,9 +42,9 @@ mod vb_cable;
 mod zip;
 
 fn main() {
-    // What the crates below the core take from Windows, before anything
-    // uses them (every mode of this program)
-    bluecaster_core::os_hooks::install();
+    // What the core and the crates below it take from Windows, before
+    // anything uses them (every mode of this program)
+    os::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The keyboards and mice guard (win_sys::hid_guard), started by a core
     // that passes their input to Windows: no logs, no settings, no window

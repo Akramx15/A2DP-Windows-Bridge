@@ -232,6 +232,7 @@ fn check(label: &str, heard: &Heard, refused: u64, stats: Option<session_host::h
 
 fn pair() -> (lan_audio::Identity, Vec<lan_audio::Pairing>, lan_audio::Identity, lan_audio::Pairing) {
     let key = [0x3C; 32];
+    bluecaster_core::os_hooks::install(Arc::new(os_api::fake::FakeOs::default()));
     let (rme, rpairings) = bluecaster_core::pc_link::test_receive(key);
     let (sme, spairing) = bluecaster_core::pc_link::test_send(key);
     (rme, rpairings, sme, spairing)

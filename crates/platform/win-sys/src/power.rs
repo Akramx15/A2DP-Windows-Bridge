@@ -17,17 +17,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DEVICE_NOTIFY_CALLBACK, PBT_APMRESUMEAUTOMATIC, PBT_APMRESUMESUSPEND, PBT_APMSUSPEND,
 };
 
-/// A change of the PC's power state
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PowerEvent {
-    /// The PC is about to sleep or hibernate
-    Suspend,
-    /// The PC woke up. Windows sends two notifications for one resume
-    /// (PBT_APMRESUMEAUTOMATIC, and PBT_APMRESUMESUSPEND when a user is
-    /// present); both arrive as `Resume`, and the caller keeps only the
-    /// first, as v1 does.
-    Resume,
-}
+pub use os_api::power::PowerEvent;
 
 type Callback = Box<dyn Fn(PowerEvent) + Send + Sync + 'static>;
 

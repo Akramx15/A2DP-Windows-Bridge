@@ -24,6 +24,7 @@ static TURN: Mutex<()> = Mutex::new(());
 /// Also keeps every link on loopback: the PCs are this PC, and a test
 /// build that listens on the network gets a firewall prompt
 fn turn() -> std::sync::MutexGuard<'static, ()> {
+    bluecaster_core::os_hooks::install(Arc::new(os_api::fake::FakeOs::default()));
     lan_audio::set_loopback_only();
     TURN.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -335,7 +336,7 @@ fn two_pcs_pair_send_and_forget() {
         let settings = std::fs::read_to_string(bluecaster_core::paths::settings_file(dir)).unwrap();
         assert!(!settings.contains("\"key\""), "{settings}");
         let keys = std::fs::read(bluecaster_core::paths::pc_link_keys_file(dir)).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&keys));
+        assert!(os_api::secrets::is_encrypted(&keys));
     }
     assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
     assert_tone_arrives(&got);

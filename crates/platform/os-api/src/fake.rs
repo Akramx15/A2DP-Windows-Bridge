@@ -1,0 +1,245 @@
+//! A stand-in for the core's tests: a PC with nothing on it. No USB device,
+//! no radio, no Wi-Fi, no setting; it never sleeps and refuses nothing. Its
+//! secret files are really written, scrambled so that a test can tell them
+//! from plain text. That is no encryption: never use it outside tests.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use driver_info::usb::{UsbDevice, UsbNode};
+
+use crate::OsError;
+use crate::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
+use crate::process::ProAudio;
+use crate::radios::WindowsRadio;
+use crate::secrets::{MAGIC, Scope};
+use crate::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
+use crate::wifi::{AccessPoint, ScanError, WifiSurvey};
+
+/// The PC with nothing on it
+#[derive(Debug, Default)]
+pub struct FakeOs {
+    service_scope: AtomicBool,
+}
+
+impl FakeOs {
+    /// Starts each blob: one of the other scope, or garbage, does not decrypt
+    fn tag(&self) -> &'static [u8] {
+        match crate::Secrets::secret_scope(self) {
+            Scope::User => b"fake user",
+            Scope::Service => b"fake service",
+        }
+    }
+}
+
+fn scrambled(data: &[u8]) -> Vec<u8> {
+    data.iter().map(|b| b ^ 0xA5).collect()
+}
+
+fn beside(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
+}
+
+impl crate::Secrets for FakeOs {
+    fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let bytes = std::fs::read(path)?;
+        let Some(blob) = bytes.strip_prefix(MAGIC.as_slice()) else {
+            if !bytes.is_empty() {
+                self.write_secret(path, &bytes)?;
+            }
+            return Ok(bytes);
+        };
+        self.unprotect(blob).map_err(|_| {
+            let _ = std::fs::rename(path, beside(path, ".undecryptable"));
+            io::Error::new(io::ErrorKind::NotFound, "secret file not decryptable")
+        })
+    }
+
+    fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let tmp = beside(path, ".tmp");
+        std::fs::write(&tmp, [MAGIC.as_slice(), self.tag(), &scrambled(data)].concat())?;
+        std::fs::rename(&tmp, path)
+    }
+
+    fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>> {
+        let data = blob.strip_prefix(self.tag()).ok_or(io::ErrorKind::InvalidData)?;
+        Ok(scrambled(data))
+    }
+
+    fn use_service_scope(&self) {
+        self.service_scope.store(true, Ordering::SeqCst);
+    }
+
+    fn secret_scope(&self) -> Scope {
+        if self.service_scope.load(Ordering::SeqCst) { Scope::Service } else { Scope::User }
+    }
+}
+
+impl crate::Adapters for FakeOs {
+    fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
+        Ok(Vec::new())
+    }
+
+    fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
+        Err("open failed (error 2)".into())
+    }
+
+    fn usb_nodes(&self) -> Vec<UsbNode> {
+        Vec::new()
+    }
+
+    fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
+        Vec::new()
+    }
+}
+
+impl crate::Input for FakeOs {
+    fn volume_keys_in_flight(&self) -> bool {
+        false
+    }
+
+    fn software_sas_policy(&self) -> Option<u32> {
+        None
+    }
+
+    fn send_sas_as_service(&self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl crate::Names for FakeOs {
+    fn computer_name(&self) -> Option<String> {
+        Some("TEST-PC".into())
+    }
+
+    fn setup_language(&self) -> Option<String> {
+        None
+    }
+
+    fn preferred_ui_languages(&self) -> Vec<String> {
+        vec!["en-US".into()]
+    }
+}
+
+struct Awake;
+
+impl SleepWatch for Awake {}
+
+impl crate::Power for FakeOs {
+    fn watch_sleep(&self, _callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
+        Ok(Box::new(Awake))
+    }
+
+    fn power_source(&self) -> PowerSource {
+        PowerSource::default()
+    }
+
+    fn plan_usb(&self) -> PlanUsb {
+        PlanUsb::default()
+    }
+
+    fn sleep_setup(&self) -> SleepSetup {
+        SleepSetup::default()
+    }
+
+    fn uptime(&self) -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    fn since_last_wake(&self) -> Option<Duration> {
+        None
+    }
+}
+
+impl crate::Process for FakeOs {
+    fn steady_moment(&self) -> (Instant, u64) {
+        (Instant::now(), 3_600_000_000)
+    }
+
+    fn process_cpu_time(&self) -> Option<Duration> {
+        None
+    }
+
+    fn process_threads(&self) -> Option<u32> {
+        None
+    }
+
+    fn timer_resolution(&self) -> Option<Duration> {
+        None
+    }
+
+    fn run_at_full_speed(&self) -> Result<(), OsError> {
+        Ok(())
+    }
+
+    fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
+        Ok(ProAudio { task: 1, guard: Box::new(()) })
+    }
+
+    fn in_service_session(&self) -> bool {
+        false
+    }
+
+    fn before_fatal_end(&self, _reason: &str) {}
+}
+
+impl crate::Radios for FakeOs {
+    fn radios(&self) -> Vec<WindowsRadio> {
+        Vec::new()
+    }
+
+    fn radios_switched_on(&self) -> Option<bool> {
+        None
+    }
+}
+
+impl crate::System for FakeOs {
+    fn windows_version(&self) -> WindowsVersion {
+        WindowsVersion::default()
+    }
+
+    fn native_machine(&self) -> Option<u16> {
+        None
+    }
+
+    fn reg_key_exists(&self, _hive: Hive, _key: &str) -> bool {
+        false
+    }
+
+    fn reg_string(&self, _hive: Hive, _key: &str, _name: &str) -> RegValue<()> {
+        RegValue::Missing
+    }
+
+    fn running_programs(&self) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn security_products(&self) -> Result<Vec<SecurityProduct>, String> {
+        Ok(Vec::new())
+    }
+
+    fn controlled_folder_access(&self) -> RegValue<u32> {
+        RegValue::Missing
+    }
+
+    fn memory_integrity(&self) -> RegValue<u32> {
+        RegValue::Missing
+    }
+}
+
+impl crate::Wifi for FakeOs {
+    fn wifi_survey(&self) -> Result<WifiSurvey, OsError> {
+        Ok(WifiSurvey::default())
+    }
+
+    fn wifi_scan_24ghz(&self, _wait: Duration) -> Result<Vec<AccessPoint>, ScanError> {
+        Err(ScanError::NoWifi)
+    }
+}

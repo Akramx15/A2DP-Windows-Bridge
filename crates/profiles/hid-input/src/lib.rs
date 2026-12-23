@@ -8,6 +8,7 @@
 //!   events, as changes against the previous reports.
 //!   [`Decoder::release_all`] lifts everything still held.
 //! - [`keymap`]: HID usages to Windows scan codes and virtual keys.
+//! - [`guard`]: the process that releases held keys if this one dies.
 //! - [`inject`]: the events sent to Windows (`win_sys::input_inject`).
 //! - [`leds`]: Num Lock, Caps Lock and Scroll Lock as the keyboard's LED
 //!   output report.
@@ -20,6 +21,7 @@
 
 pub mod decode;
 pub mod descriptor;
+pub mod guard;
 pub mod inject;
 pub mod keymap;
 pub mod leds;

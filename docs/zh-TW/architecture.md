@@ -155,7 +155,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - 負責連接介面卡的 `hci-transport`
 - `app/src` 中的程式
 
-其他 crate 需要作業系統的功能時，透過掛鉤或 trait 取得，由負責該功能的 crate 提供實作。大多數掛鉤由 `bluecaster-core` 在啟動時設定（`os_hooks`）。
+其他 crate 需要作業系統的功能時，透過掛鉤或 trait 取得，由負責該功能的 crate 提供實作。啟動時，`bluecaster-core.exe` 會將 `os-api` 的實作傳給核心，核心再用它設定大多數掛鉤（`os_hooks`）。
 
 `python tools/check_layers.py` 會檢查這些規則，CI 也會執行該指令碼。指令碼中列出了所有例外及其原因。
 
@@ -193,8 +193,10 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |
 | `crates/transport` | `driver-proto` | 應用程式與 BlueCaster 自有 USB 驅動程式之間傳遞的訊息 |
-| `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關介面卡驅動程式的資訊：驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 使用 |
+| `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關 USB 介面卡及其驅動程式的資訊：裝置的 ID 和狀態、驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
+| `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每種角色一個 trait（加密檔案、USB 介面卡、Windows 內建的藍牙、Wi-Fi、電源、系統資訊、處理程序、輸入、名稱）及其資料類型 |
+| `crates/platform` | `os-host` | 以 `win-sys` 實作 `os-api` 的 trait |
 | `crates/platform` | `ipc` | 核心與視窗共用的通訊協定型別（serde；TypeScript 型別以 `ts-rs` 產生）與管道的訊框處理 |
 | `crates/platform` | `service-trust` | 向 Windows 查詢 BlueCaster 服務的狀態，並檢查管道是否確實屬於該服務 |
 | `crates/platform` | `session-host` | 透過單一介面 `SessionHost` 執行與工作階段綁定的工作（裝置清單、擷取、播放），可在核心的處理程序內執行，或透過具名管道在工作階段代理程式（`--session-agent`）中執行 |

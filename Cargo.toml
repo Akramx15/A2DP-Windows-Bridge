@@ -17,6 +17,8 @@ members = [
     "crates/transport/bt-hci",
     "crates/transport/bt-chips",
     "crates/platform/win-sys",
+    "crates/platform/os-api",
+    "crates/platform/os-host",
     "crates/transport/hci-transport",
     "crates/codecs/a2dp-caps",
     "crates/codecs/codec-api",
@@ -114,6 +116,8 @@ pipeline = { path = "crates/processing/pipeline", default-features = false }
 multi-output = { path = "crates/processing/multi-output" }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
+os-api = { path = "crates/platform/os-api" }
+os-host = { path = "crates/platform/os-host" }
 driver-proto = { path = "crates/transport/driver-proto" }
 driver-info = { path = "crates/transport/driver-info" }
 audio-capture = { path = "crates/audio/audio-capture" }

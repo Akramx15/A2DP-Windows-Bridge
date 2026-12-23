@@ -3,7 +3,7 @@
 //! safe to call.
 
 /// Data without a Win32 call (crate driver-info), at its old paths
-pub use driver_info::{generated_package, inf};
+pub use driver_info::{binding, generated_package, inf};
 
 pub mod accent;
 pub mod acl;
@@ -12,7 +12,6 @@ pub mod audio_notify;
 pub mod audio_policy;
 pub mod authenticode;
 pub mod autostart;
-pub mod binding;
 pub mod bt_keys;
 pub mod bt_paired;
 pub mod bt_radios;

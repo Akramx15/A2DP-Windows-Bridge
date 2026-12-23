@@ -12,9 +12,9 @@ use bt_chips::chips::{self, ChipVendor};
 use bt_chips::driver_package;
 use bt_host::afh;
 use bt_host::{AfhClassification, AfhSource, HostConfig, TransportConfig};
+use driver_info::DriverKind;
+use driver_info::usb::UsbDevice;
 use hci_transport::LinkMethod;
-use win_sys::driver::DriverKind;
-use win_sys::usb_adapters::{self, UsbDevice};
 
 use crate::settings::Settings;
 
@@ -90,7 +90,7 @@ pub fn adapters(probe_winusb: bool, filter: bool) -> Vec<Adapter> {
 /// (`UsbDevice::unreadable`): one may be an adapter whose chip hung
 pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
     let ids = bt_host::realtek_usb_firmware();
-    let devices = match usb_adapters::enumerate(probe_winusb) {
+    let devices = match crate::os_hooks::os().usb_devices(probe_winusb) {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!("cannot list USB devices: {e}");
@@ -114,7 +114,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
             // the USB ID does not (#616: Barrot's brbtusb)
             let vendor = bt_chips::driver_facts::vendor_with_filters(
                 chips::vendor_for_usb(d.vid, d.pid, realtek_pid),
-                d.driver_kind == win_sys::driver::DriverKind::Bluetooth,
+                d.driver_kind == DriverKind::Bluetooth,
                 &d.driver,
             );
             // A chip maker's VID alone (a vendor-class adapter without a
@@ -767,7 +767,7 @@ struct WifiAfh {
 }
 
 fn connected_24ghz() -> Vec<u8> {
-    match win_sys::wlan::survey() {
+    match crate::os_hooks::os().wifi_survey() {
         Ok(s) => s.connected_channels_24ghz(),
         Err(e) => {
             tracing::debug!("Wi-Fi survey failed: {e}");
@@ -794,7 +794,7 @@ struct BlendScans {
     asked: Option<Instant>,
     running: bool,
     /// The last scan failure logged (logged once per kind)
-    failed: Option<win_sys::wlan::ScanError>,
+    failed: Option<os_api::wifi::ScanError>,
 }
 
 /// The latest scan for "blend"; starts the scanning thread when it is not
@@ -818,7 +818,7 @@ fn blend_scan(scans: &Arc<Mutex<BlendScans>>) -> Option<Vec<afh::ApReading>> {
 fn blend_scan_loop(scans: &Mutex<BlendScans>) {
     tracing::debug!("AFH blend: Wi-Fi scans every {} s", BLEND_SCAN_EVERY.as_secs());
     loop {
-        let result = win_sys::wlan::scan_24ghz(BLEND_SCAN_WAIT);
+        let result = crate::os_hooks::os().wifi_scan_24ghz(BLEND_SCAN_WAIT);
         {
             let mut s = scans.lock().unwrap_or_else(|e| e.into_inner());
             match result {
@@ -1220,7 +1220,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String], own
         let read = if a.device.driver_kind == DriverKind::OwnDriver {
             hci_transport::usb_link::probe::read_bd_addr_own_driver(&a.device.instance_id, ADDRESS_ANSWER)
         } else {
-            win_sys::usb_adapters::read_bd_addr(&a.device.device_path, ADDRESS_ANSWER)
+            crate::os_hooks::os().read_bd_addr(&a.device.device_path, ADDRESS_ANSWER)
         };
         match read {
             Ok(address) => {
@@ -1268,7 +1268,7 @@ pub fn serial_address(vendor: ChipVendor, instance_id: &str) -> Option<String> {
     if addr == 0 || addr == 0xFFFF_FFFF_FFFF {
         return None;
     }
-    Some(win_sys::bt_radios::format_address(addr))
+    Some(os_api::radios::format_address(addr))
 }
 
 /// The Bluetooth core specification of an HCI version ("5.3" for 12);
@@ -1283,8 +1283,8 @@ pub fn bt_core_version(hci_version: u8) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use win_sys::driver::{DriverInfo, DriverKind};
-    use win_sys::usb_adapters::{InterfaceProbe, UsbClass};
+    use driver_info::DriverInfo;
+    use driver_info::usb::{InterfaceProbe, UsbClass};
 
     fn device(vid: u16, pid: u16, probe: Option<Result<InterfaceProbe, String>>) -> UsbDevice {
         UsbDevice {
@@ -1737,6 +1737,7 @@ mod tests {
     #[test]
     #[ignore]
     fn read_free_adapter_addresses() {
+        crate::os_hooks::install_this_pc();
         let dir = std::env::temp_dir().join(format!("bluecaster-caps-read-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let present = adapters(false, true);

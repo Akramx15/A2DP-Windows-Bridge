@@ -155,7 +155,7 @@ Le code qui appelle le système d'exploitation reste dans la couche dont il rel�
 - `hci-transport`, la connexion à l'adaptateur
 - les programmes de `app/src`
 
-Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation par un hook ou un trait. Une crate chargée de cette partie du système en fournit l'implémentation. `bluecaster-core` installe la plupart des hooks au démarrage (`os_hooks`).
+Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation par un hook ou un trait. Une crate chargée de cette partie du système en fournit l'implémentation. Au démarrage, `bluecaster-core.exe` transmet au cœur une implémentation de `os-api`, avec laquelle le cœur installe la plupart des hooks (`os_hooks`).
 
 `python tools/check_layers.py` vérifie ces règles, y compris dans la CI. Le script indique chaque exception et sa raison.
 
@@ -193,8 +193,10 @@ Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation
 | `crates/transport` | `hci-transport` | HCI sur USB (« H2 ») avec `nusb`, et H4 sur TCP vers un contrôleur virtuel (`tools/emu`) |
 | `crates/transport` | `bt-chips` | La mise en route du contrôleur avant l'initialisation HCI : les chargeurs de puce (`bringup`), la recherche du firmware, la sonde de puce et les scripts de puce, la détection des puces |
 | `crates/transport` | `driver-proto` | Les messages entre l'application et le pilote USB propre à BlueCaster |
-| `crates/transport` | `driver-info` | Ce que Windows sait du pilote d'un adaptateur, sous forme de simples données : les INF des paquets de pilotes, les paquets générés par un outil comme Zadig, le pilote installé. `win-sys` lit ces données et `bt-chips` les exploite |
+| `crates/transport` | `driver-info` | Ce que Windows sait d'un adaptateur USB et de son pilote, sous forme de simples données : le périphérique avec ses identifiants et son état, les INF des paquets de pilotes, les paquets générés par un outil comme Zadig, le pilote installé. `win-sys` lit ces données ; `bt-chips` et le cœur les exploitent |
 | `crates/platform` | `win-sys` | API Win32 sans bibliothèque Rust : MMCSS, le périphérique audio par défaut (IPolicyConfig), l'API WLAN (AFH), les notifications d'alimentation, la clé Run, les touches multimédias, la DACL du canal nommé, l'élévation, l'attribution du pilote WinUSB (SetupAPI) et le Bluetooth propre à Windows (ses radios, ses appareils associés et ses clés de liaison) |
+| `crates/platform` | `os-api` | Ce dont le cœur a besoin de la part de Windows, avec un trait par rôle (fichiers chiffrés, adaptateurs USB, Bluetooth de Windows, Wi-Fi, alimentation, informations système, processus, saisie, noms), et les types de données associés |
+| `crates/platform` | `os-host` | Implémente les traits de `os-api` avec `win-sys` |
 | `crates/platform` | `ipc` | Les types du protocole partagés par le cœur et la fenêtre (serde ; types TypeScript générés avec `ts-rs`) et le découpage en trames sur le canal nommé |
 | `crates/platform` | `service-trust` | Interroge Windows sur le service BlueCaster et vérifie qu'un canal appartient bien au service |
 | `crates/platform` | `session-host` | Exécute le travail lié à la session (listes de périphériques, capture, lecture) derrière une seule façade, `SessionHost`, soit dans le processus du cœur, soit dans l'agent de session (`--session-agent`) via un canal nommé |

@@ -92,7 +92,7 @@ BlueCaster/
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
 │   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
-│   ├── platform/           win-sys, ipc, service-trust, session-host, extern-version
+│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model y ui-host (la lógica de la ventana)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceros con cambios)
 ├── Cargo.toml              Workspace de Cargo

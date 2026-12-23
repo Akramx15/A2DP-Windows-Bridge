@@ -811,6 +811,7 @@ dependencies = [
  "bt-host",
  "bt-store",
  "codec",
+ "driver-info",
  "driver-proto",
  "dsp",
  "hci-transport",
@@ -822,6 +823,8 @@ dependencies = [
  "le-audio",
  "media-queue",
  "multi-output",
+ "os-api",
+ "os-host",
  "pipeline",
  "rtrb",
  "semver",
@@ -836,7 +839,6 @@ dependencies = [
  "ureq",
  "vendor-control",
  "voice-link",
- "win-sys",
  "zeroize",
 ]
 
@@ -864,6 +866,7 @@ dependencies = [
  "lan-audio",
  "le-audio",
  "media-queue",
+ "os-host",
  "pipeline",
  "serde",
  "serde_json",
@@ -2088,6 +2091,9 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 [[package]]
 name = "driver-info"
 version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "driver-proto",
+]
 
 [[package]]
 name = "driver-proto"
@@ -6352,6 +6358,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "os-api"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "driver-info",
+]
+
+[[package]]
+name = "os-host"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "driver-info",
+ "os-api",
+ "win-sys",
+ "windows-core 0.62.2",
+]
+
+[[package]]
 name = "page_size"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10074,6 +10097,7 @@ dependencies = [
  "driver-proto",
  "hid-types",
  "nusb",
+ "os-api",
  "thiserror 2.0.21",
  "tokio",
  "tracing",

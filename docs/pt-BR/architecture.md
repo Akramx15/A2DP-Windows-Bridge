@@ -155,7 +155,7 @@ O código que chama o sistema operacional fica na camada responsável por ele:
 - o `hci-transport`, a conexão com o adaptador
 - os programas em `app/src`
 
-Os outros crates obtêm o que precisam do sistema operacional por meio de um hook ou de um trait. Um crate responsável por essa parte do sistema fornece a implementação. O `bluecaster-core` configura a maioria dos hooks ao iniciar (`os_hooks`).
+Os outros crates obtêm o que precisam do sistema operacional por meio de um hook ou de um trait. Um crate responsável por essa parte do sistema fornece a implementação. Ao iniciar, o `bluecaster-core.exe` entrega ao núcleo uma implementação do `os-api`, com a qual o núcleo configura a maioria dos hooks (`os_hooks`).
 
 O comando `python tools/check_layers.py` verifica essas regras e também é executado na CI. O script lista cada exceção com o motivo.
 
@@ -193,8 +193,10 @@ O comando `python tools/check_layers.py` verifica essas regras e também é exec
 | `crates/transport` | `hci-transport` | HCI via USB ("H2") com `nusb`, e H4 via TCP para um controlador virtual (`tools/emu`) |
 | `crates/transport` | `bt-chips` | A inicialização do controlador antes do HCI: os carregadores de chip (`bringup`), a busca do firmware, a sondagem do chip e os scripts do chip, a detecção de chips |
 | `crates/transport` | `driver-proto` | As mensagens entre o aplicativo e o driver USB próprio do BlueCaster |
-| `crates/transport` | `driver-info` | O que o Windows sabe sobre o driver de um adaptador, como dados simples: os INFs dos pacotes de driver, os pacotes gerados por ferramentas como o Zadig e o driver instalado. O `win-sys` lê os dados e o `bt-chips` os utiliza |
+| `crates/transport` | `driver-info` | O que o Windows sabe sobre um adaptador USB e seu driver, como dados simples: o dispositivo com seus IDs e seu status, os INFs dos pacotes de driver, os pacotes gerados por ferramentas como o Zadig e o driver instalado. O `win-sys` lê os dados; o `bt-chips` e o núcleo os utilizam |
 | `crates/platform` | `win-sys` | APIs do Win32 sem biblioteca Rust: MMCSS, o dispositivo de áudio padrão (IPolicyConfig), a API de WLAN (AFH), notificações de energia, a chave Run, as teclas de mídia, a DACL do pipe, a elevação, a atribuição do driver WinUSB (SetupAPI) e o Bluetooth do próprio Windows (rádios, dispositivos pareados e chaves de conexão) |
+| `crates/platform` | `os-api` | O que o núcleo precisa do Windows, com um trait por função (arquivos criptografados, adaptadores USB, o Bluetooth do Windows, Wi-Fi, energia, informações do sistema, o processo, entrada e nomes), e seus tipos de dados |
+| `crates/platform` | `os-host` | Implementa os traits do `os-api` com o `win-sys` |
 | `crates/platform` | `ipc` | Os tipos do protocolo compartilhados pelo núcleo e pela janela (serde; tipos TypeScript gerados com `ts-rs`) e o enquadramento do pipe |
 | `crates/platform` | `service-trust` | Consulta o Windows sobre o serviço do BlueCaster e verifica se um pipe realmente pertence ao serviço |
 | `crates/platform` | `session-host` | Executa o trabalho vinculado à sessão (listas de dispositivos, captura, reprodução) por trás de uma única fachada, `SessionHost`, seja no processo do núcleo ou no agente de sessão (`--session-agent`) por meio de um pipe nomeado |

@@ -18,7 +18,7 @@
 use std::fmt::Write as _;
 use std::time::Duration;
 
-use win_sys::environment::{ProductKind, ProductState, RegValue, SecurityProduct};
+use os_api::system::{ProductKind, ProductState, RegValue, SecurityProduct};
 
 use crate::adapter::Adapter;
 
@@ -85,7 +85,7 @@ pub fn place(device: &UsbPlace, adapter: Option<&UsbPlace>) -> Place {
         _ => false,
     };
     if same(&device.hub, &adapter.hub) {
-        let root = device.hub.as_deref().is_some_and(win_sys::environment::is_root_hub);
+        let root = device.hub.as_deref().is_some_and(driver_info::usb::is_root_hub);
         return if root { Place::SameController } else { Place::SameHub };
     }
     if same(&device.root_hub, &adapter.root_hub) {
@@ -108,7 +108,7 @@ pub struct Receiver {
 
 /// The receivers among the present USB devices, placed against the adapter
 /// (`adapter`: its instance ID)
-pub fn receivers(nodes: &[win_sys::environment::UsbNode], adapter: Option<&str>) -> Vec<Receiver> {
+pub fn receivers(nodes: &[driver_info::usb::UsbNode], adapter: Option<&str>) -> Vec<Receiver> {
     let adapter_place = adapter.and_then(|id| {
         nodes
             .iter()
@@ -132,7 +132,7 @@ pub fn adapters_near_receiver(adapters: &[String]) -> Vec<String> {
     if adapters.is_empty() {
         return Vec::new();
     }
-    let nodes = win_sys::environment::usb_nodes();
+    let nodes = crate::os_hooks::os().usb_nodes();
     if !nodes.iter().any(|n| receiver_kind(n.vid, n.pid).is_some()) {
         return Vec::new();
     }
@@ -206,7 +206,7 @@ impl Radios {
 /// an instance ID)
 pub fn radios(
     adapters: &[Adapter],
-    windows: &[win_sys::bt_radios::WindowsRadio],
+    windows: &[os_api::radios::WindowsRadio],
     in_use: Option<&str>,
     windows_on: Option<bool>,
 ) -> Radios {
@@ -242,10 +242,10 @@ pub fn radios(
 /// The virtual controller Windows is given while the adapter is shared
 /// (hci_transport::shared): a radio of Windows' stack on BlueCaster's own
 /// adapter, not another one
-pub fn shared_radio_controller(r: &win_sys::bt_radios::WindowsRadio) -> bool {
+pub fn shared_radio_controller(r: &os_api::radios::WindowsRadio) -> bool {
     r.instance_ids
         .iter()
-        .any(|id| win_sys::usb_adapters::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID))
+        .any(|id| driver_info::usb::parse_vid_pid(id) == Some(hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID))
 }
 
 fn company(id: Option<u16>) -> Option<String> {
@@ -490,13 +490,13 @@ pub enum OldFolder {
 /// check). Not the old mutexes: BlueCaster's core holds them itself while
 /// it runs (compat.rs).
 pub fn old_app(
-    key: impl Fn(win_sys::environment::Hive, &str) -> bool,
+    key: impl Fn(os_api::system::Hive, &str) -> bool,
     value: impl Fn(&str, &str) -> bool,
     running: &[String],
     folder: impl Fn(OldFolder) -> bool,
     user: bool,
 ) -> OldApp {
-    use win_sys::environment::Hive;
+    use os_api::system::Hive;
     const UNINSTALL: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\";
     // The installer's OldV2Guid, V1UninstKey and NsisUninstKey (BlueCaster.iss)
     let v2 = format!("{UNINSTALL}{{DE4C0AE2-6745-4C09-9478-7FA6C48527F4}}_is1");
@@ -553,12 +553,12 @@ pub fn plan_name(guid: u128) -> &'static str {
 /// Power and sleep as they bear on a USB adapter
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Power {
-    pub source: win_sys::environment::PowerSource,
-    pub plan: win_sys::environment::PlanUsb,
-    pub sleep: win_sys::environment::SleepSetup,
+    pub source: os_api::power::PowerSource,
+    pub plan: os_api::power::PlanUsb,
+    pub sleep: os_api::power::SleepSetup,
     pub uptime: Duration,
     pub last_wake: Option<Duration>,
-    /// The adapter's own values (win_sys::environment::DEVICE_POWER_VALUES)
+    /// The adapter's own values ([`os_api::Adapters::device_power`])
     pub adapter: Vec<(&'static str, u32)>,
     /// There is an adapter in use to read them from
     pub adapter_known: bool,
@@ -635,7 +635,7 @@ fn power_lines(out: &mut String, p: &Power) {
 }
 
 /// "Windows 11 Pro 24H2, build 26100.2605"
-pub fn windows_text(v: &win_sys::environment::WindowsVersion) -> String {
+pub fn windows_text(v: &os_api::system::WindowsVersion) -> String {
     let build = v.build.unwrap_or(0);
     let server = v.installation_type.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("Server"));
     let product = if server {
@@ -705,7 +705,7 @@ fn arch_name(arch: &str) -> &str {
 /// Everything [`gather`] read
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    pub windows: win_sys::environment::WindowsVersion,
+    pub windows: os_api::system::WindowsVersion,
     /// The PC's processor architecture (IMAGE_FILE_MACHINE_*)
     pub machine: Option<u16>,
     /// The app's ("x86_64")
@@ -732,26 +732,27 @@ pub struct Context {
 
 /// Reads the environment (read-only, about a tenth of a second)
 pub fn gather(ctx: &Context) -> Report {
-    use win_sys::environment as env;
+    let os = crate::os_hooks::os();
     let adapters = crate::adapter::adapters(false, ctx.filter);
-    let windows_radios = win_sys::bt_radios::radios();
+    let windows_radios = os.radios();
     let in_use = ctx.in_use.as_deref();
-    let radios = radios(&adapters, &windows_radios, in_use, win_sys::bt_radios::switched_on());
-    let nodes = env::usb_nodes();
-    let wifi = win_sys::wlan::survey()
+    let radios = radios(&adapters, &windows_radios, in_use, os.radios_switched_on());
+    let nodes = os.usb_nodes();
+    let wifi = os
+        .wifi_survey()
         .map(|s| {
             s.interfaces
                 .into_iter()
                 .map(|i| WifiIn { description: i.description, connected: i.connected, channel: i.channel })
                 .collect()
         })
-        .map_err(|e| format!("0x{:08X}", e.code().0 as u32));
-    let running: Vec<String> = win_sys::process::processes().unwrap_or_default().into_iter().map(|p| p.exe).collect();
+        .map_err(|e| format!("0x{:08X}", e.code));
+    let running: Vec<String> = os.running_programs();
     let folder = |var: &str| std::env::var_os(var).map(std::path::PathBuf::from);
     let (local, roaming) = (folder("LOCALAPPDATA"), folder("APPDATA"));
     let old_app = old_app(
-        env::reg_key_exists,
-        |key, name| env::reg_string(env::Hive::User, key, name) != RegValue::Missing,
+        |hive, key| os.reg_key_exists(hive, key),
+        |key, name| os.reg_string(os_api::system::Hive::User, key, name) != RegValue::Missing,
         &running,
         |f| match f {
             OldFolder::Program => local
@@ -764,26 +765,26 @@ pub fn gather(ctx: &Context) -> Report {
         !ctx.service,
     );
     Report {
-        windows: env::windows_version(),
-        machine: env::native_machine(),
+        windows: os.windows_version(),
+        machine: os.native_machine(),
         app_arch: std::env::consts::ARCH,
         service: ctx.service,
         receivers: receivers(&nodes, in_use),
         radios,
         wifi,
         security: Security {
-            products: env::security_products(),
-            controlled_folder_access: env::controlled_folder_access(),
-            memory_integrity: env::memory_integrity(),
+            products: os.security_products(),
+            controlled_folder_access: os.controlled_folder_access(),
+            memory_integrity: os.memory_integrity(),
         },
         old_app,
         power: Power {
-            source: env::power_source(),
-            plan: env::plan_usb(),
-            sleep: env::sleep_setup(),
-            uptime: env::uptime(),
-            last_wake: env::since_last_wake(),
-            adapter: in_use.map(env::device_power).unwrap_or_default(),
+            source: os.power_source(),
+            plan: os.plan_usb(),
+            sleep: os.sleep_setup(),
+            uptime: os.uptime(),
+            last_wake: os.since_last_wake(),
+            adapter: in_use.map(|id| os.device_power(id)).unwrap_or_default(),
             adapter_known: in_use.is_some(),
         },
     }
@@ -848,7 +849,9 @@ impl Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use win_sys::environment::{Hive, PlanUsb, PowerSource, SleepSetup, UsbNode, WindowsVersion};
+    use driver_info::usb::UsbNode;
+    use os_api::power::{PlanUsb, PowerSource, SleepSetup};
+    use os_api::system::{Hive, WindowsVersion};
 
     #[test]
     fn receivers_by_usb_id() {
@@ -1166,6 +1169,7 @@ mod tests {
     #[test]
     #[ignore = "reads this PC's environment"]
     fn environment_of_this_pc() {
+        crate::os_hooks::install_this_pc();
         let in_use = crate::adapter::adapters(false, true)
             .into_iter()
             .find(|a| a.device.driver_kind.is_bluecaster())
@@ -1174,7 +1178,7 @@ mod tests {
         let r = gather(&Context { in_use, filter: true, service: false });
         let took = started.elapsed();
         let mut m = crate::diag::Masker::new();
-        if let Some(n) = win_sys::computer::computer_name() {
+        if let Some(n) = crate::os_hooks::os().computer_name() {
             m.know_computer(&n);
         }
         println!("{}", m.mask(&r.section()));

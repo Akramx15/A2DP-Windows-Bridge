@@ -73,15 +73,15 @@ EXCEPTIONS = {
     ("vendor-control", "ipc"): "reports battery, EQ and noise control as the protocol's types",
     ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
-    ("win-sys", "driver-proto"): "the own driver's names and messages",
-    ("win-sys", "driver-info"): "fills in what bt-chips reads about a driver",
+    ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",
+    ("os-api", "driver-info"): "its USB devices and their drivers are that data",
+    ("os-host", "driver-info"): "implements os-api, whose USB devices are that data",
     ("win-sys", "hid-types"): "the inputs it injects",
     ("session-host", "le-audio"): "the media control model it fills in from Windows' players",
     # --- The operating system outside the crates that own it
     ("pcm-link", "win-sys"): "is shared memory and a wake event between two processes",
     ("hid-input", "win-sys"): "passes keys and mouse moves to Windows (LocalSink)",
     ("input-helper", "win-sys"): "is a process of its own that passes input to Windows",
-    ("bluecaster-core", "win-sys"): "the application: adapters, power, Wi-Fi, diagnostics; fills in the hooks",
     ("ui-host", "win-sys"): "the window's process: pipes, single instance, updates",
 }
 

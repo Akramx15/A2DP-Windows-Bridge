@@ -155,7 +155,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 - 어댑터 연결을 담당하는 `hci-transport`
 - `app/src`의 프로그램
 
-그 밖의 크레이트는 운영 체제의 기능이 필요하면 훅이나 트레이트를 통해 받습니다. 구현은 해당 기능을 담당하는 크레이트가 제공합니다. 대부분의 훅은 `bluecaster-core`가 시작할 때 설정합니다(`os_hooks`).
+그 밖의 크레이트는 운영 체제의 기능이 필요하면 훅이나 트레이트를 통해 받습니다. 구현은 해당 기능을 담당하는 크레이트가 제공합니다. 시작할 때 `bluecaster-core.exe`가 `os-api`의 구현을 코어에 전달하고, 코어는 이를 사용해 대부분의 훅을 설정합니다(`os_hooks`).
 
 `python tools/check_layers.py`가 이 규칙을 검사하며, CI에서도 실행됩니다. 모든 예외와 그 이유는 이 스크립트에 적혀 있습니다.
 
@@ -193,8 +193,10 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
 | `crates/transport` | `bt-chips` | HCI 초기화 전 컨트롤러 준비: 칩 로더(`bringup`), 펌웨어 찾기, 칩 프로브와 칩 스크립트, 칩 감지 |
 | `crates/transport` | `driver-proto` | 앱과 BlueCaster 자체 USB 드라이버가 주고받는 메시지 |
-| `crates/transport` | `driver-info` | 어댑터 드라이버에 대해 Windows가 가진 정보를 담은 데이터: 드라이버 패키지의 INF, Zadig 같은 도구가 생성한 패키지, 설치된 드라이버. `win-sys`가 읽고 `bt-chips`가 사용 |
+| `crates/transport` | `driver-info` | USB 어댑터와 드라이버에 대해 Windows가 가진 정보를 담은 데이터: 장치의 ID와 상태, 드라이버 패키지의 INF, Zadig 같은 도구가 생성한 패키지, 설치된 드라이버. `win-sys`가 읽고 `bt-chips`와 코어가 사용 |
 | `crates/platform` | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
+| `crates/platform` | `os-api` | 코어가 Windows에서 필요로 하는 기능: 역할별 트레이트(암호화된 파일, USB 어댑터, Windows 자체 Bluetooth, Wi-Fi, 전원, 시스템 정보, 프로세스, 입력, 이름)와 데이터 형식 |
+| `crates/platform` | `os-host` | `os-api`의 트레이트를 `win-sys`로 구현 |
 | `crates/platform` | `ipc` | 코어와 창이 공유하는 프로토콜 타입(serde, `ts-rs`로 TypeScript 타입 생성)과 파이프 프레이밍 |
 | `crates/platform` | `service-trust` | BlueCaster 서비스의 상태를 Windows에 조회하고, 파이프가 실제로 서비스의 것인지 확인 |
 | `crates/platform` | `session-host` | 세션에 묶인 작업(장치 목록, 캡처, 재생)을 하나의 파사드 `SessionHost` 뒤에서 실행. 코어 프로세스 안에서 실행하거나, named pipe를 통해 세션 에이전트(`--session-agent`)에서 실행 |

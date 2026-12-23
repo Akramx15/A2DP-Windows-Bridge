@@ -338,7 +338,7 @@ impl<P: EndpointProvider> VolumeSyncer<P> {
             tracing::debug!("volume sync: Windows' volume indicator not shown (input blocked)");
             return false;
         }
-        self.indicator = Some(IndicatorKey { until: now + win_sys::volume_indicator::SETTLE, target: hp, approach });
+        self.indicator = Some(IndicatorKey { until: now + os_api::input::SETTLE, target: hp, approach });
         true
     }
 
@@ -771,7 +771,7 @@ mod tests {
         assert_eq!(d.indicators.borrow().len(), 1);
         assert_eq!(d.level("spk"), approach);
         // The key never arrives (input blocked): Windows takes the last level
-        s.tick_at(true, &hp, t0 + Duration::from_millis(200) + win_sys::volume_indicator::SETTLE);
+        s.tick_at(true, &hp, t0 + Duration::from_millis(200) + os_api::input::SETTLE);
         assert_eq!(d.level("spk"), 76);
         assert!(hp.requests.borrow().is_empty());
 
@@ -780,7 +780,7 @@ mod tests {
         s.tick_at(true, &hp, t0 + Duration::from_secs(2));
         assert_eq!(d.level("spk"), 76);
         volume_key(&d, "spk", true);
-        s.tick_at(true, &hp, t0 + Duration::from_secs(2) + win_sys::volume_indicator::SETTLE);
+        s.tick_at(true, &hp, t0 + Duration::from_secs(2) + os_api::input::SETTLE);
         assert_eq!(d.level("spk"), 77);
         assert!(hp.requests.borrow().is_empty());
     }

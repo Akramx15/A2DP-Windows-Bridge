@@ -155,7 +155,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - 负责连接适配器的 `hci-transport`
 - `app/src` 中的程序
 
-其他 crate 需要操作系统的功能时，通过钩子或 trait 获取，由负责该功能的 crate 提供实现。大多数钩子由 `bluecaster-core` 在启动时设置（`os_hooks`）。
+其他 crate 需要操作系统的功能时，通过钩子或 trait 获取，由负责该功能的 crate 提供实现。启动时，`bluecaster-core.exe` 将 `os-api` 的实现传给核心，核心再用它设置大多数钩子（`os_hooks`）。
 
 `python tools/check_layers.py` 会检查这些规则，CI 也会运行该脚本。脚本中列出了所有例外及其原因。
 
@@ -193,8 +193,10 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |
 | `crates/transport` | `driver-proto` | 应用与 BlueCaster 自有 USB 驱动程序之间传递的消息 |
-| `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关适配器驱动程序的信息：驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 使用 |
+| `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关 USB 适配器及其驱动程序的信息：设备的 ID 和状态、驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
+| `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每种角色一个 trait（加密文件、USB 适配器、Windows 自带的蓝牙、Wi-Fi、电源、系统信息、进程、输入、名称）及其数据类型 |
+| `crates/platform` | `os-host` | 用 `win-sys` 实现 `os-api` 的 trait |
 | `crates/platform` | `ipc` | 核心与窗口共享的协议类型（serde；用 `ts-rs` 生成 TypeScript 类型）以及管道分帧 |
 | `crates/platform` | `service-trust` | 向 Windows 查询 BlueCaster 服务的状态，并检查管道是否确实属于该服务 |
 | `crates/platform` | `session-host` | 在统一的接口 `SessionHost` 之后运行与会话绑定的工作（设备列表、捕获、播放），可以在核心的进程中运行，也可以通过命名管道在会话代理（`--session-agent`）中运行 |

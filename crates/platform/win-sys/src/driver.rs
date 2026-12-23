@@ -89,8 +89,10 @@ use windows::Win32::System::Registry::{KEY_READ, REG_DWORD, REG_MULTI_SZ};
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::core::{BOOL, GUID, PCWSTR};
 
+pub use driver_info::binding::{BindingMethod, OWN_DRIVER_INTERFACE_GUID, OWN_DRIVER_SERVICE};
+pub use driver_info::{DriverInfo, DriverKind};
+
 use crate::autostart::RegKey;
-pub use crate::binding::{BindingMethod, OWN_DRIVER_INTERFACE_GUID, OWN_DRIVER_SERVICE};
 use crate::device_health::{DevNodeStatus, LadderOutcome, RepairGoal, RepairStep, run_ladder};
 use crate::device_health::{locate, parent as parent_of};
 use crate::elevation::is_elevated;
@@ -122,75 +124,6 @@ const REPLUG_GONE_WAIT: Duration = Duration::from_secs(3);
 const RADIO_OFF_VALUE: &str = "BlueCasterSwitchedBluetoothOff";
 /// How long turning Windows' Bluetooth back on waits for its radio
 const RADIO_BACK_WAIT: Duration = Duration::from_secs(15);
-
-/// Which kind of driver owns a device
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DriverKind {
-    /// WINUSB: BlueCaster can use the adapter
-    WinUsb,
-    /// BlueCaster's own driver (OWN_DRIVER_SERVICE): BlueCaster can use the
-    /// adapter
-    OwnDriver,
-    /// BTHUSB or another driver of the Bluetooth class: Windows uses it
-    Bluetooth,
-    /// Some other driver (a vendor driver, usbccgp for a composite device)
-    Other,
-    /// No driver installed
-    None,
-}
-
-impl DriverKind {
-    /// From the device's service name and setup class name
-    pub fn classify(service: &str, class_name: &str) -> DriverKind {
-        if service.eq_ignore_ascii_case("WinUSB") {
-            DriverKind::WinUsb
-        } else if service.eq_ignore_ascii_case(OWN_DRIVER_SERVICE) {
-            DriverKind::OwnDriver
-        } else if service.eq_ignore_ascii_case("BTHUSB") || class_name.eq_ignore_ascii_case("Bluetooth") {
-            DriverKind::Bluetooth
-        } else if service.is_empty() {
-            DriverKind::None
-        } else {
-            DriverKind::Other
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            DriverKind::WinUsb => "winusb",
-            DriverKind::OwnDriver => "own_driver",
-            DriverKind::Bluetooth => "bluetooth",
-            DriverKind::Other => "other",
-            DriverKind::None => "none",
-        }
-    }
-
-    /// Bound to BlueCaster by either method: BlueCaster can use the adapter,
-    /// and a restore gives it back to Windows
-    pub fn is_bluecaster(self) -> bool {
-        self.method().is_some()
-    }
-
-    /// The binding method of a device on this driver, None for Windows'
-    /// and other drivers
-    pub fn method(self) -> Option<BindingMethod> {
-        match self {
-            DriverKind::WinUsb => Some(BindingMethod::WinUsb),
-            DriverKind::OwnDriver => Some(BindingMethod::OwnDriver),
-            _ => None,
-        }
-    }
-
-    /// The kind a device has once bound by `method`
-    pub fn of_method(method: BindingMethod) -> DriverKind {
-        match method {
-            BindingMethod::WinUsb => DriverKind::WinUsb,
-            BindingMethod::OwnDriver => DriverKind::OwnDriver,
-        }
-    }
-}
-
-pub use driver_info::DriverInfo;
 
 /// What `driver_state` reports
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -421,7 +354,7 @@ pub fn driver_state(instance_id: &str) -> Result<DriverState, DriverError> {
     let driver = set.driver_info(&data);
     let devnode = locate(instance_id);
     let present = devnode.is_some();
-    let status = devnode.map(DevNodeStatus::of).unwrap_or_default();
+    let status = devnode.map(crate::device_health::status_of).unwrap_or_default();
     let state = DriverState {
         instance_id: instance_id.to_string(),
         present,
@@ -2152,6 +2085,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn own_driver_guid_is_its_own() {
+        let inner = OWN_DRIVER_INTERFACE_GUID.trim_start_matches('{').trim_end_matches('}');
+        let g = GUID::try_from(inner).expect("valid GUID");
+        assert_eq!(format_guid(&g), OWN_DRIVER_INTERFACE_GUID);
+        assert!(!OWN_DRIVER_INTERFACE_GUID.eq_ignore_ascii_case(INTERFACE_GUID));
+    }
+
+    #[test]
     fn multi_sz_layout() {
         let v = multi_sz(&[INTERFACE_GUID]);
         assert_eq!(v.len(), INTERFACE_GUID.len() + 2);
@@ -2173,20 +2114,6 @@ mod tests {
     fn driver_version_unpacks() {
         let v = (10u64 << 48) | (26100u64 << 16) | 9444; // 10.0.26100.9444
         assert_eq!(format_driver_version(v), "10.0.26100.9444");
-    }
-
-    #[test]
-    fn classify_drivers() {
-        assert_eq!(DriverKind::classify("WINUSB", "USBDevice"), DriverKind::WinUsb);
-        assert_eq!(DriverKind::classify("WinUSB", "Bluetooth"), DriverKind::WinUsb);
-        assert_eq!(DriverKind::classify("BTHUSB", "Bluetooth"), DriverKind::Bluetooth);
-        assert_eq!(DriverKind::classify("ibtusb", "Bluetooth"), DriverKind::Bluetooth);
-        assert_eq!(DriverKind::classify("usbccgp", "USB"), DriverKind::Other);
-        assert_eq!(DriverKind::classify("", ""), DriverKind::None);
-        // BlueCaster's own driver, whatever class its INF gives the device
-        assert_eq!(DriverKind::classify("BlueCasterUsb", "USBDevice"), DriverKind::OwnDriver);
-        assert_eq!(DriverKind::classify("bluecasterusb", "Bluetooth"), DriverKind::OwnDriver);
-        assert_eq!(DriverKind::OwnDriver.as_str(), "own_driver");
     }
 
     #[test]

@@ -3,7 +3,7 @@
 //!
 //! Two files: `auracast_last.json` holds the parameters without the
 //! Broadcast_Code, and `pairing\auracast_code.bin` holds the code alone,
-//! encrypted for the Windows user ([`win_sys::dpapi`]) as the link keys
+//! encrypted for the Windows user ([`os_api::secrets`]) as the link keys
 //! are. A broadcast is usually started again with the same code (the
 //! receivers that are not told by the assistant have it typed in), so it is
 //! kept, but not as plain text and never in a diagnostic bundle.
@@ -25,7 +25,8 @@ pub fn load(config: &Path) -> Option<Method> {
         .ok()
         .filter(|m| matches!(m, Method::StreamStartBroadcast { .. }))?;
     if let Method::StreamStartBroadcast { code, .. } = &mut last {
-        *code = win_sys::dpapi::read_secret(&paths::auracast_code_file(config))
+        *code = crate::os_hooks::os()
+            .read_secret(&paths::auracast_code_file(config))
             .ok()
             .and_then(|bytes| String::from_utf8(bytes).ok())
             .filter(|c| !c.is_empty());
@@ -45,7 +46,7 @@ pub fn save(config: &Path, last: &Method) -> io::Result<()> {
     std::fs::write(paths::auracast_last_file(config), text)?;
     let code_file = paths::auracast_code_file(config);
     match code {
-        Some(code) => win_sys::dpapi::write_secret(&code_file, code.as_bytes()),
+        Some(code) => crate::os_hooks::os().write_secret(&code_file, code.as_bytes()),
         None => match std::fs::remove_file(&code_file) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
@@ -88,7 +89,7 @@ mod tests {
         let json = std::fs::read_to_string(paths::auracast_last_file(&dir)).unwrap();
         assert!(!json.contains("secret-code-12"), "{json}");
         let blob = std::fs::read(paths::auracast_code_file(&dir)).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&blob));
+        assert!(os_api::secrets::is_encrypted(&blob));
         assert!(!String::from_utf8_lossy(&blob).contains("secret-code-12"));
         // And it is restored with the rest
         assert_eq!(load(&dir), Some(with_code));

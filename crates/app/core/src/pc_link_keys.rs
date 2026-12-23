@@ -1,6 +1,6 @@
 //! PC audio link: this installation's id and the long-term key of each PC
 //! it is paired with, in `pairing\pc_link_keys.txt` (crate::paths),
-//! encrypted for the Windows user (win_sys::dpapi; the service's account in
+//! encrypted for the Windows user (os_api::secrets; the service's account in
 //! service mode). Never in settings.json, IPC, the logs or a bundle: the
 //! settings keep only the list the user sees (`PcLinkSettings::paired`).
 //!
@@ -51,11 +51,11 @@ fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-    let Some(blob) = bytes.strip_prefix(win_sys::dpapi::MAGIC.as_slice()) else {
+    let Some(blob) = bytes.strip_prefix(os_api::secrets::MAGIC.as_slice()) else {
         tracing::warn!("PC audio link: the paired PCs' file is not encrypted, none kept");
         return Ok(None);
     };
-    match win_sys::dpapi::unprotect(blob) {
+    match crate::os_hooks::os().unprotect(blob) {
         Ok(text) => Ok(Some(Zeroizing::new(text))),
         Err(_) => {
             let mut aside = path.as_os_str().to_owned();
@@ -246,7 +246,7 @@ impl KeyStore {
             let _ = writeln!(text, "key {} {hex}", lan_audio::id_to_hex(id));
             hex.zeroize();
         }
-        win_sys::dpapi::write_secret(&self.path, text.as_bytes())
+        crate::os_hooks::os().write_secret(&self.path, text.as_bytes())
     }
 }
 
@@ -275,7 +275,7 @@ mod tests {
         s.insert([2; 16], &[0xCD; 32]).unwrap();
         s.insert([1; 16], &[0xEF; 32]).unwrap();
         let on_disk = std::fs::read(&path).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&on_disk));
+        assert!(os_api::secrets::is_encrypted(&on_disk));
         let hex = lan_audio::id_to_hex(&id);
         assert!(!on_disk.windows(hex.len()).any(|w| w == hex.as_bytes()), "plain text on disk");
         let mut again = KeyStore::load(&path);
@@ -296,7 +296,7 @@ mod tests {
         let path = d.join("pc_link_keys.txt");
         std::fs::create_dir_all(&d).unwrap();
         // Encrypted by someone else (not decryptable here): set aside
-        let mut foreign = win_sys::dpapi::MAGIC.to_vec();
+        let mut foreign = os_api::secrets::MAGIC.to_vec();
         foreign.extend_from_slice(&[0x55; 200]);
         std::fs::write(&path, &foreign).unwrap();
         let mut s = KeyStore::load(&path);
@@ -313,7 +313,7 @@ mod tests {
             "22".repeat(32),
             lan_audio::id_to_hex(&[4; 16]),
         );
-        win_sys::dpapi::write_secret(&path, text.as_bytes()).unwrap();
+        crate::os_hooks::os().write_secret(&path, text.as_bytes()).unwrap();
         let mut s = KeyStore::load(&path);
         assert_eq!(s.ids(), [[3; 16]]);
         assert_eq!(s.id(), Some([7; 16]));

@@ -4,7 +4,7 @@
 //! for third-party IPC clients written for 2.0.x. All in one place so that
 //! they can be removed together; each says when.
 //!
-//! Some live in the lower crates that use them (ipc and win-sys cannot
+//! Some live in the lower crates that use them (ipc and os-api cannot
 //! depend on this crate) and are re-exported here.
 
 /// v1's program (wxWidgets GUI). The core asks a running v1 to exit and
@@ -16,9 +16,9 @@ pub const V1_EXE: &str = "A2DPWB.exe";
 /// Can be removed 6–12 months after 3.0.0.
 pub const OLD_CORE_EXE: &str = "a2dpwb-core.exe";
 
-/// The mutex v1 holds while it runs (defined in win-sys, which uses it).
+/// The mutex v1 holds while it runs (defined in os-api; win-sys uses it).
 /// Same lifetime as [`V1_EXE`].
-pub use win_sys::single_instance::V1_MUTEX_NAME;
+pub use os_api::old_names::V1_MUTEX_NAME;
 
 /// 2.0.x core's single-instance mutex, `Local\A2DPWB_v2_Core` (defined in
 /// ipc; [`ipc::old_core_mutex_name`] adds the development suffix). A new
@@ -44,15 +44,15 @@ pub use ipc::OLD_INSTANCE_VAR;
 /// to the new folder. Can be removed 6–12 months after 3.0.0.
 pub use crate::paths::OLD_FOLDER_NAME as OLD_SETTINGS_FOLDER;
 
-/// The HKCU Run value name of v1 and 2.0.x (defined in win-sys' autostart).
+/// The HKCU Run value name of v1 and 2.0.x (defined in os-api).
 /// The core moves its own entry from it to the new name at start. Can be
 /// removed 6–12 months after 3.0.0.
-pub use win_sys::autostart::OLD_VALUE_NAME as OLD_RUN_VALUE_NAME;
+pub use os_api::old_names::OLD_VALUE_NAME as OLD_RUN_VALUE_NAME;
 
 /// The app's HKCU key before 3.0.0, `Software\A2DPWB` (the installer's
-/// SetupLanguage; defined in win-sys' locale, which still reads it). Can be
+/// SetupLanguage; defined in os-api, and still read). Can be
 /// removed 6–12 months after 3.0.0.
-pub use win_sys::locale::OLD_REGISTRY_KEY;
+pub use os_api::old_names::OLD_REGISTRY_KEY;
 
 /// The firmware download cache before 3.0.0, `%TEMP%\A2DPWB_cache`: still
 /// read (never written or removed) so that a file downloaded by 2.0.x is

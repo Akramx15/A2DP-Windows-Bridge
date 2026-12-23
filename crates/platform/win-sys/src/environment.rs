@@ -32,44 +32,18 @@ use windows::Win32::System::SystemInformation::{GetTickCount64, IMAGE_FILE_MACHI
 use windows::Win32::System::Threading::{GetCurrentProcess, IsWow64Process2};
 use windows::core::{GUID, HSTRING, PCWSTR};
 
+pub use driver_info::usb::{UsbNode, is_root_hub};
+pub use os_api::power::{PlanUsb, PowerSource, SleepSetup};
+pub use os_api::system::{Hive, ProductKind, ProductState, RegValue, SecurityProduct, WindowsVersion};
+
 // ---------------------------------------------------------------------------
 // Registry
 // ---------------------------------------------------------------------------
 
-/// Which registry hive a value is read from
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Hive {
-    /// HKEY_LOCAL_MACHINE
-    Machine,
-    /// HKEY_CURRENT_USER (the account the process runs as)
-    User,
-}
-
-impl Hive {
-    fn key(self) -> HKEY {
-        match self {
-            Hive::Machine => HKEY_LOCAL_MACHINE,
-            Hive::User => HKEY_CURRENT_USER,
-        }
-    }
-}
-
-/// A registry value as it could be read
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RegValue<T> {
-    Value(T),
-    /// The key or the value does not exist
-    Missing,
-    /// Windows refused to read it (access denied, or another error code)
-    Unreadable(u32),
-}
-
-impl<T: Copy> RegValue<T> {
-    pub fn value(self) -> Option<T> {
-        match self {
-            RegValue::Value(v) => Some(v),
-            _ => None,
-        }
+fn root_key(hive: Hive) -> HKEY {
+    match hive {
+        Hive::Machine => HKEY_LOCAL_MACHINE,
+        Hive::User => HKEY_CURRENT_USER,
     }
 }
 
@@ -90,7 +64,7 @@ pub fn reg_dword(hive: Hive, key: &str, name: &str) -> RegValue<u32> {
     // its size is passed.
     let err = unsafe {
         RegGetValueW(
-            hive.key(),
+            root_key(hive),
             &HSTRING::from(key),
             &HSTRING::from(name),
             RRF_RT_REG_DWORD,
@@ -118,7 +92,7 @@ fn reg_string_value(hive: Hive, key: &str, name: &str) -> Result<String, WIN32_E
     // SAFETY: NUL-terminated names; the buffer and its size in bytes.
     let err = unsafe {
         RegGetValueW(
-            hive.key(),
+            root_key(hive),
             &HSTRING::from(key),
             &HSTRING::from(name),
             RRF_RT_REG_SZ,
@@ -135,7 +109,7 @@ fn reg_string_value(hive: Hive, key: &str, name: &str) -> Result<String, WIN32_E
 
 /// The key exists in the 64-bit or the 32-bit view of the registry
 pub fn reg_key_exists(hive: Hive, key: &str) -> bool {
-    [KEY_WOW64_64KEY, KEY_WOW64_32KEY].into_iter().any(|view| open_key(hive.key(), key, view).is_some())
+    [KEY_WOW64_64KEY, KEY_WOW64_32KEY].into_iter().any(|view| open_key(root_key(hive), key, view).is_some())
 }
 
 /// A key opened for reading, closed on drop
@@ -182,22 +156,6 @@ fn key_dword(key: &Key, sub: &str, name: &str) -> Option<u32> {
 // ---------------------------------------------------------------------------
 // Windows
 // ---------------------------------------------------------------------------
-
-/// What Windows says about itself (HKLM\SOFTWARE\Microsoft\Windows
-/// NT\CurrentVersion); a field Windows does not set is None
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct WindowsVersion {
-    /// "Professional", "Core" (Home), "Enterprise", ...
-    pub edition: Option<String>,
-    /// "24H2"
-    pub display_version: Option<String>,
-    /// 26100
-    pub build: Option<u32>,
-    /// The update revision: 26100.<ubr>
-    pub ubr: Option<u32>,
-    /// "Client" or "Server"
-    pub installation_type: Option<String>,
-}
 
 const CURRENT_VERSION: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion";
 
@@ -259,19 +217,6 @@ fn since(interrupt_100ns: u64) -> Option<Duration> {
     uptime().as_millis().checked_sub(u128::from(then_ms)).map(|ms| Duration::from_millis(ms as u64))
 }
 
-/// Sleep and fast startup as Windows has them set
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SleepSetup {
-    /// Fast startup (HiberbootEnabled): None if not readable
-    pub fast_startup: Option<bool>,
-    /// The hibernation file exists (fast startup needs it)
-    pub hibernation_file: Option<bool>,
-    /// Modern Standby (S0 low power idle) instead of classic sleep (S3)
-    pub modern_standby: Option<bool>,
-    /// Classic sleep (S3) is available
-    pub s3: Option<bool>,
-}
-
 pub fn sleep_setup() -> SleepSetup {
     let fast = reg_dword(Hive::Machine, r"SYSTEM\CurrentControlSet\Control\Session Manager\Power", "HiberbootEnabled");
     let mut caps = SYSTEM_POWER_CAPABILITIES::default();
@@ -288,17 +233,6 @@ pub fn sleep_setup() -> SleepSetup {
         modern_standby: caps_ok.then_some(caps.AoAc),
         s3: caps_ok.then_some(caps.SystemS3),
     }
-}
-
-/// The power source now
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PowerSource {
-    /// On mains power; None if Windows does not know
-    pub ac: Option<bool>,
-    /// The PC has a battery
-    pub battery: Option<bool>,
-    /// Battery saver (energy saver) is on
-    pub saver: bool,
 }
 
 pub fn power_source() -> PowerSource {
@@ -320,18 +254,6 @@ pub fn power_source() -> PowerSource {
         },
         saver: st.SystemStatusFlag & 1 != 0,
     }
-}
-
-/// The active power plan and its "USB selective suspend setting"
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct PlanUsb {
-    /// The active plan's GUID (only Windows' own plans are named; a plan
-    /// the user made has a name of their choosing, which is not read)
-    pub scheme: Option<u128>,
-    /// USB selective suspend on mains power and on battery: 0 disabled,
-    /// 1 enabled; None if the plan does not have the setting
-    pub ac: Option<u32>,
-    pub dc: Option<u32>,
 }
 
 /// The USB settings' subgroup and its selective suspend setting
@@ -407,21 +329,6 @@ pub fn device_power(instance_id: &str) -> Vec<(&'static str, u32)> {
 
 use crate::device_health::{device_id, locate, parent};
 
-/// A present USB device (not one function of a composite device) and the
-/// hub it is plugged into
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UsbNode {
-    /// `USB\VID_046D&PID_C52B\...`: never shown, it may end in a serial number
-    pub instance_id: String,
-    pub vid: u16,
-    pub pid: u16,
-    /// The hub's instance ID (`USB\ROOT_HUB30\...` for the PC's own ports)
-    pub hub: Option<String>,
-    /// The root hub above it (the USB controller's): the hub itself for a
-    /// device on the PC's own ports
-    pub root_hub: Option<String>,
-}
-
 /// Every present device of the USB enumerator with a VID:PID, with its hub
 pub fn usb_nodes() -> Vec<UsbNode> {
     ids_of_enumerator("USB")
@@ -451,11 +358,6 @@ pub fn usb_nodes() -> Vec<UsbNode> {
             Some(UsbNode { instance_id: id, vid, pid, hub: hub_id, root_hub: root_id.filter(|r| is_root_hub(r)) })
         })
         .collect()
-}
-
-/// `USB\ROOT_HUB30\...`, `USB\ROOT_HUB20\...`: a USB controller's own hub
-pub fn is_root_hub(instance_id: &str) -> bool {
-    instance_id.get(..12).is_some_and(|p| p.eq_ignore_ascii_case(r"USB\ROOT_HUB"))
 }
 
 /// The instance ID of a device's hub, for a composite device's function
@@ -494,33 +396,6 @@ fn ids_of_enumerator(enumerator: &str) -> Vec<String> {
 // ---------------------------------------------------------------------------
 // Security
 // ---------------------------------------------------------------------------
-
-/// What a security product does (Windows Security's categories)
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProductKind {
-    Antivirus,
-    Firewall,
-    Antispyware,
-}
-
-/// A product's state as Windows Security reports it
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProductState {
-    On,
-    Off,
-    Snoozed,
-    Expired,
-    Unknown,
-}
-
-/// A security product registered with Windows Security
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecurityProduct {
-    pub kind: ProductKind,
-    /// "Microsoft Defender Antivirus", "ESET Security"
-    pub name: String,
-    pub state: ProductState,
-}
 
 /// The products registered with Windows Security (antivirus, firewall,
 /// antispyware). Err on Windows editions without it (Server) or when it
@@ -604,14 +479,6 @@ pub fn memory_integrity() -> RegValue<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn root_hubs_are_told_apart() {
-        assert!(is_root_hub(r"USB\ROOT_HUB30\4&1A2B3C4D&0&0"));
-        assert!(is_root_hub(r"usb\root_hub20\4&1"));
-        assert!(!is_root_hub(r"USB\VID_05E3&PID_0610\5&1"));
-        assert!(!is_root_hub(r"USB\ROOT"));
-    }
 
     #[test]
     fn missing_registry_values_are_missing() {
