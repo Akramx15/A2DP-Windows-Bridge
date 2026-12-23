@@ -79,7 +79,7 @@ struct Inner {
 
 /// The rear core and whether classic surround is on
 #[derive(Default)]
-pub struct Classic(Mutex<Inner>);
+pub struct Classic(Arc<Mutex<Inner>>);
 
 /// The rear core's settings folder
 pub fn rear_dir(config: &Path) -> PathBuf {
@@ -219,6 +219,7 @@ impl Classic {
                     c.id(),
                     rear_instance()
                 );
+                self.release_when_ended(c.id());
                 g.child = Some(c);
                 g.spawned = Some(Instant::now());
                 g.claim = Some(claim);
@@ -231,6 +232,25 @@ impl Classic {
                 Err(self.fail(format!("not started: {e}")))
             }
         }
+    }
+
+    /// The adapter of the rear core `pid` is free once that core ended by
+    /// itself, also while nobody asks for its state
+    fn release_when_ended(&self, pid: u32) {
+        let inner = Arc::downgrade(&self.0);
+        let _ = std::thread::Builder::new().name("classic-rear-end".into()).spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                let Some(inner) = inner.upgrade() else { return };
+                let mut g = inner.lock().unwrap_or_else(|e| e.into_inner());
+                // Another one, or none: whoever ended this one released it
+                let Some(c) = g.child.as_mut().filter(|c| c.id() == pid) else { return };
+                if !matches!(c.try_wait(), Ok(None)) {
+                    g.claim = None;
+                    return;
+                }
+            }
+        });
     }
 
     /// The rear core quits (Auracast's assistant needs the adapter back)

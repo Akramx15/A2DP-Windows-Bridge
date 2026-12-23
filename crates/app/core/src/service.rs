@@ -3269,12 +3269,14 @@ impl Service {
     }
 
     /// The USB adapters (instance IDs) a stack has open or is about to: the
-    /// core's own, and the A2DP sink tool's
+    /// core's own, the A2DP sink tool's, the Auracast assistants' and the one
+    /// of classic surround's rear core
     pub fn adapters_in_use(&self) -> Vec<String> {
         self.open_adapter()
             .into_iter()
             .chain(self.inner.sink.own_adapter())
             .chain(crate::assist_child::own_adapter())
+            .chain(registry().current(Role::ClassicRear))
             .collect()
     }
 
@@ -5789,6 +5791,19 @@ mod tests {
         s.set_settings(settings);
         s.inner.on_device_connected(addr);
         assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rear_cores_adapter_is_in_use_while_it_runs() {
+        const REAR: &str = r"USB\VID_0BDA&PID_8771\the_rear_cores_adapter";
+        let dir = std::env::temp_dir().join(format!("bc-rear-in-use-{}", std::process::id()));
+        let service = service_in(dir.clone());
+        let claim = registry().claim(Role::ClassicRear, REAR);
+        assert_eq!(service.adapters_in_use(), [REAR]);
+        drop(claim);
+        assert!(service.adapters_in_use().is_empty());
+        drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
