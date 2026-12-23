@@ -2438,6 +2438,7 @@ fn rate_test_apply(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_pipeline(
     encoder: Box<dyn Encoder>,
     format: Format,
