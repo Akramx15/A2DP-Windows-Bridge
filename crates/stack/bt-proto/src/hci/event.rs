@@ -51,6 +51,8 @@ pub enum Event {
         status: u8,
         handle: u16,
         on: bool,
+        /// In bytes; only version 2 of the event tells it
+        key_size: Option<u8>,
     },
     CommandComplete {
         credits: u8,
@@ -122,7 +124,7 @@ impl std::fmt::Debug for Event {
             Event::AuthenticationComplete { status, handle } => {
                 write!(f, "AuthenticationComplete(status 0x{status:02X}, handle 0x{handle:04X})")
             }
-            Event::EncryptionChange { status, handle, on } => {
+            Event::EncryptionChange { status, handle, on, .. } => {
                 write!(f, "EncryptionChange(status 0x{status:02X}, handle 0x{handle:04X}, on {on})")
             }
             Event::CommandComplete { opcode, .. } => write!(f, "CommandComplete(0x{opcode:04X})"),
@@ -172,8 +174,12 @@ impl Event {
             },
             0x05 => Event::DisconnectionComplete { status: p.u8()?, handle: handle(&mut p)?, reason: p.u8()? },
             0x06 => Event::AuthenticationComplete { status: p.u8()?, handle: handle(&mut p)? },
-            // Version 2 (0x59) adds the key size
-            0x08 | 0x59 => Event::EncryptionChange { status: p.u8()?, handle: handle(&mut p)?, on: p.u8()? != 0 },
+            0x08 | 0x59 => Event::EncryptionChange {
+                status: p.u8()?,
+                handle: handle(&mut p)?,
+                on: p.u8()? != 0,
+                key_size: if code == 0x59 { Some(p.u8()?) } else { None },
+            },
             0x0E => Event::CommandComplete { credits: p.u8()?, opcode: p.u16_le()?, params: p.rest().to_vec() },
             0x0F => Event::CommandStatus { status: p.u8()?, credits: p.u8()?, opcode: p.u16_le()? },
             0x10 => Event::HardwareError { code: p.u8()? },
@@ -244,9 +250,9 @@ mod tests {
 
     #[test]
     fn both_encryption_change_versions() {
-        let on = Event::EncryptionChange { status: 0, handle: 1, on: true };
-        assert_eq!(Event::parse(&[0x08, 4, 0, 1, 0, 1]).unwrap(), on);
-        assert_eq!(Event::parse(&[0x59, 5, 0, 1, 0, 2, 16]).unwrap(), on);
+        let on = |key_size| Event::EncryptionChange { status: 0, handle: 1, on: true, key_size };
+        assert_eq!(Event::parse(&[0x08, 4, 0, 1, 0, 1]).unwrap(), on(None));
+        assert_eq!(Event::parse(&[0x59, 5, 0, 1, 0, 2, 16]).unwrap(), on(Some(16)));
     }
 
     #[test]

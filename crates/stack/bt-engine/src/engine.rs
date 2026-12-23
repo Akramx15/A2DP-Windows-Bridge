@@ -6,14 +6,14 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
-use bt_proto::hci::{AclHeader, Command, Event as HciEvent, Role};
+use bt_proto::hci::{AclHeader, Command, Event as HciEvent, Role, status};
 use bt_proto::l2cap::psm;
 
 use crate::Time;
 use crate::a2dp::{A2dp, A2dpEvent, ConnectFailure, Core};
 use crate::acl::{AclRx, AclTx};
 use crate::avdtp::{LocalEndpoint, RemoteEndpoint, SessionEvent, StreamConfig};
-use crate::hci::{self, ControllerInfo, Hci, Setup};
+use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
 use crate::l2cap::{self, Client, L2cap};
 use crate::link::{self, Links};
 use crate::sdp::{self, SdpClient, SdpServer};
@@ -42,7 +42,46 @@ pub enum Event {
     /// The controller is set up
     Ready(ControllerInfo),
     /// It cannot be used, or not any more: nothing else follows
-    Failed(&'static str),
+    Failed(Fault),
+    /// The controller answered [`Engine::probe`]
+    Probed,
+    /// A link is up; [`Event::LinkDown`] ends it. What else is told of a
+    /// device comes in between.
+    LinkUp {
+        addr: BdAddr,
+        handle: u16,
+        by_device: bool,
+    },
+    /// No link to the device (HCI status)
+    PageFailed {
+        addr: BdAddr,
+        status: u8,
+    },
+    LinkDown {
+        addr: BdAddr,
+        handle: u16,
+        /// HCI reason
+        reason: u8,
+        /// Packets the controller sent on it
+        completed: u64,
+    },
+    /// Its encryption is on, with a key of so many bytes (None: the
+    /// controller cannot tell)
+    Encrypted {
+        addr: BdAddr,
+        key_size: Option<u8>,
+    },
+    /// This side's role on the link now
+    RoleChanged {
+        addr: BdAddr,
+        role: Role,
+    },
+    /// The A2DP signaling channel is open
+    Signaling {
+        addr: BdAddr,
+        handle: u16,
+        cid: u16,
+    },
     /// [`Engine::link_key_reply`] is awaited
     KeyNeeded {
         addr: BdAddr,
@@ -162,6 +201,29 @@ impl Engine {
         self.settle(now);
     }
 
+    /// Asks the controller for a sign of life: [`Event::Probed`], or
+    /// nothing
+    pub fn probe(&mut self) {
+        self.hci.send(Command::ReadBdAddr);
+    }
+
+    /// Tells the controller which of the 79 channels may be used (bit n:
+    /// channel n); the others are avoided on every link this side leads
+    pub fn set_afh_channels(&mut self, map: [u8; 10]) {
+        self.hci.send(Command::SetAfhHostChannelClassification { map });
+    }
+
+    /// [`Config::media_flush`] of the links that come up from now on
+    pub fn set_media_flush(&mut self, flush: Option<Duration>) {
+        self.config.media_flush = flush;
+    }
+
+    /// Packets of the link to a device the controller holds, and those it
+    /// has sent since the link came up
+    pub fn controller_packets(&self, addr: BdAddr) -> (u16, u64) {
+        self.core.links.handle(addr).map_or((0, 0), |h| (self.core.tx.in_controller(h), self.core.tx.completed(h)))
+    }
+
     /// This side's role on the link to a device
     pub fn role(&self, addr: BdAddr) -> Option<Role> {
         self.core.links.role(self.core.links.handle(addr)?)
@@ -172,6 +234,15 @@ impl Engine {
     pub fn request_central(&mut self, now: Time, addr: BdAddr) {
         if let Some(handle) = self.core.links.handle(addr) {
             self.core.links.request_central(handle);
+            self.settle(now);
+        }
+    }
+
+    /// Ends the link to a device at once, for one that takes no packets any
+    /// more; [`Event::LinkDown`] follows
+    pub fn drop_link(&mut self, now: Time, addr: BdAddr) {
+        if let Some(handle) = self.core.links.handle(addr) {
+            self.core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
             self.settle(now);
         }
     }
@@ -305,6 +376,7 @@ impl Engine {
                 }
             } else if let Some(e) = self.a2dp.next_event() {
                 self.events.push_back(match e {
+                    A2dpEvent::Signaling { addr, handle, cid } => Event::Signaling { addr, handle, cid },
                     A2dpEvent::Connected { addr, by_device, endpoints } => {
                         Event::Connected { addr, by_device, endpoints }
                     }
@@ -325,11 +397,13 @@ impl Engine {
         match output {
             hci::Output::Ready => {
                 let info = self.hci.info().clone();
+                self.core.links.set_key_sizes(info.commands.read_encryption_key_size());
                 self.core.tx.set_buffers(info.acl_len, info.acl_packets, info.non_flushable_packets());
                 self.events.push_back(Event::Ready(info));
             }
             hci::Output::Failed(why) => self.events.push_back(Event::Failed(why)),
-            hci::Output::Answered(_) => {}
+            hci::Output::Answered(Command::ReadBdAddr, _) => self.events.push_back(Event::Probed),
+            hci::Output::Answered(command, params) => self.core.links.on_answered(now, &command, &params),
             hci::Output::Refused(command, status) => self.core.links.on_refused(now, &command, status),
         }
     }
@@ -337,8 +411,9 @@ impl Engine {
     fn on_link(&mut self, now: Time, output: link::Output) {
         match output {
             link::Output::Command(c) => self.hci.send(c),
-            link::Output::Up { handle, addr, reused, .. } => {
+            link::Output::Up { handle, addr, incoming, reused } => {
                 if !reused {
+                    self.events.push_back(Event::LinkUp { addr, handle, by_device: incoming });
                     self.core.tx.link_up(handle);
                     self.core.l2cap.on_link_up(handle);
                     self.rx.push((handle, AclRx::default()));
@@ -354,9 +429,12 @@ impl Engine {
                 }
             }
             link::Output::PageFailed { addr, status } => {
+                self.events.push_back(Event::PageFailed { addr, status });
                 self.a2dp.on_page_failed(now, &mut self.core, addr, status);
             }
-            link::Output::Down { handle, reason, .. } => {
+            link::Output::Down { handle, addr, reason } => {
+                let completed = self.core.tx.completed(handle);
+                self.events.push_back(Event::LinkDown { addr, handle, reason, completed });
                 self.rx.retain(|r| r.0 != handle);
                 self.core.tx.link_down(handle);
                 self.a2dp.on_link_down(now, &mut self.core, handle, reason);
@@ -366,6 +444,12 @@ impl Engine {
                 self.core.l2cap.on_security(now, handle, result.is_ok());
                 self.a2dp.on_security(now, &mut self.core, handle, result);
             }
+            link::Output::Encrypted { handle, key_size } => {
+                if let Some(addr) = self.core.links.addr(handle) {
+                    self.events.push_back(Event::Encrypted { addr, key_size });
+                }
+            }
+            link::Output::RoleChanged { addr, role } => self.events.push_back(Event::RoleChanged { addr, role }),
             link::Output::KeyNeeded { addr } => self.events.push_back(Event::KeyNeeded { addr }),
             link::Output::KeyCreated { addr, key, key_type } => {
                 self.events.push_back(Event::KeyCreated { addr, key, key_type });

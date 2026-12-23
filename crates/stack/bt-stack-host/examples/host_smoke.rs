@@ -1,11 +1,13 @@
-//! Plays a test tone as SBC to the virtual headphones of tools/emu over the
-//! whole stack, and writes the HCI capture bluecaster_decode checks:
+//! Plays a test tone as SBC to the virtual headphones of tools/emu, through
+//! `Arc<dyn Host>` alone and in the order the core makes its calls
+//! (stream.rs), and writes the HCI capture bluecaster_decode checks:
 //!
-//! `cargo run -p bt-stack --example sbc_smoke -- 127.0.0.1:PORT
+//! `cargo run -p bt-stack-host --example host_smoke -- 127.0.0.1:PORT
 //! 00:A2:D0:00:00:02 OUT.pklg [SECONDS] [ROUNDS]`
 //!
-//! Start tools/emu/emu_sink.py on the port first. Exits with an error when
-//! any step fails or any packet was dropped.
+//! tools/emu/stack_smoke.py runs it against every kind of sink. Exits with
+//! an error when a step fails, a packet was dropped or the connection was
+//! lost.
 
 use std::error::Error;
 use std::path::Path;
@@ -14,8 +16,9 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use a2dp_caps::sbc::{Allocation, ChannelMode, SbcConfig};
+use bt_api::{A2dpSetup, EndpointDef, Host, NoObserver, RemoteSeps, SetConfiguration, parse_addr};
 use bt_hci::capture::{HciCapture, Keep};
-use bt_stack::{BdAddr, Config, Event, KeyStore, LocalEndpoint, RemoteEndpoint, Stack, StreamConfig};
+use bt_stack_host::{HostConfig, StackHost};
 use codec_sbc::SbcFrameEncoder;
 use hci_transport::{Transport, TransportConfig};
 use media_queue::{LinkStats, MediaPacket, MediaSink};
@@ -28,87 +31,72 @@ const SBC: [u8; 4] = [0x21, 0x15, 2, 53];
 const SBC_ALL: [u8; 4] = [0xFF, 0xFF, 2, 53];
 /// SBC frames in a packet: the count has four bits
 const MAX_FRAMES: usize = 15;
-
-/// Keys for this run only
-#[derive(Default)]
-struct Keys(Vec<(BdAddr, [u8; 16])>);
-
-impl KeyStore for Keys {
-    fn link_key(&mut self, addr: BdAddr) -> Option<[u8; 16]> {
-        self.0.iter().find(|k| k.0 == addr).map(|k| k.1)
-    }
-
-    fn store(&mut self, addr: BdAddr, key: [u8; 16], _key_type: u8) {
-        self.0.retain(|k| k.0 != addr);
-        self.0.push((addr, key));
-    }
-}
+const TAG: u16 = 0;
 
 fn main() -> Result<(), Box<dyn Error>> {
     tracing_subscriber::fmt().init();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [port, sink, capture_path, rest @ ..] = &args[..] else {
-        return Err("usage: sbc_smoke HOST:PORT ADDRESS OUT.pklg [SECONDS] [ROUNDS]".into());
+        return Err("usage: host_smoke HOST:PORT ADDRESS OUT.pklg [SECONDS] [ROUNDS]".into());
     };
-    let addr: BdAddr = sink.parse().map_err(|_| "not a Bluetooth address")?;
+    let addr = parse_addr(sink).ok_or("not a Bluetooth address")?;
     let seconds: f64 = rest.first().map_or(Ok(5.0), |s| s.parse())?;
     let rounds: u32 = rest.get(1).map_or(Ok(1), |s| s.parse())?;
 
     let capture = HciCapture::new();
     capture.set_keep(Keep { audio: true, private: false });
     capture.start(Path::new(capture_path))?;
-    let stats = Arc::new(LinkStats::default());
-    let config = Config {
-        local_name: "BlueCaster smoke test".into(),
-        class_of_device: 0x20_0428,
-        page_timeout: Duration::from_millis(20_480),
-        pair_incoming: false,
-        media_flush: Some(Duration::from_millis(100)),
-        endpoints: vec![LocalEndpoint { codec_type: 0, info: SBC_ALL.to_vec() }],
-    };
+    let sbc = EndpointDef { tag: TAG, label: "SBC", codec_type: 0, caps: SBC_ALL.to_vec(), config: SBC.to_vec() };
+    let a2dp = A2dpSetup { source: vec![sbc], sink: Vec::new(), observer: Arc::new(NoObserver) };
+    let config =
+        HostConfig { local_name: "BlueCaster smoke test".into(), capture: capture.clone(), ..HostConfig::new(a2dp) };
     let transport = Transport { config: TransportConfig::Tcp(port.clone()), on_shared_radio: None };
-    let (stack, events) =
-        Stack::start(config, Box::new(transport), capture.clone(), Box::<Keys>::default(), stats.clone())?;
-    let mut media = stack.take_media_sink().ok_or("no media sink")?;
+    let host: Arc<dyn Host> = Arc::new(
+        StackHost::start(config, Box::new(transport), Arc::<LinkStats>::default())
+            .map_err(|e| format!("the stack did not start: {e:?}"))?,
+    );
+    let events = host.take_events().ok_or("no events")?;
+    host.set_afh_policy("auto");
 
     for _ in 0..rounds {
-        let endpoints = connect(&stack, addr)?;
-        println!("{} endpoints", endpoints.len());
-        let sbc = endpoints.iter().find(|e| e.codec_type == 0).ok_or("no SBC endpoint")?;
-        let config = StreamConfig {
-            local_seid: 1,
-            remote_seid: sbc.seid,
-            codec_type: 0,
-            info: SBC.to_vec(),
-            delay_reporting: sbc.delay_reporting,
-        };
-        let payload = stack.configure(addr, config)?;
-        stack.start_stream(addr)?;
-        let (packets, frames) = play(&mut media, payload, seconds)?;
-        stack.suspend(addr)?;
-        stack.close(addr)?;
-        stack.disconnect(addr)?;
+        host.set_media_payload_limit(1005);
+        host.set_media_keys(true);
+        host.set_restore_volume(None);
+        let seps = host
+            .connect_retrying(addr, &|| false, &mut |attempt, of| println!("retry {attempt} of {of}"))
+            .map_err(|f| format!("not connected: {f:?}"))?;
+        println!("{} endpoints", seps.audio_sinks);
+        let config = choose(&seps).ok_or("no SBC endpoint")?;
+        let payload = host.configure(&config).map_err(|e| format!("not configured: {e:?}"))?;
+        if !host.start_stream() {
+            return Err("not started".into());
+        }
+        let mut media = host.take_media_sink().ok_or("no media sink")?;
+        let played = play(&mut media, payload.into(), seconds);
+        host.return_media_sink(media);
+        let lost = host.check_disconnected() || !host.is_streaming();
+        host.stop_stream();
+        host.disconnect();
+        host.drop_acl_link(Duration::from_secs(5));
+        let (packets, frames) = played?;
+        if lost {
+            return Err("the connection was lost".into());
+        }
         println!("sent {packets} packets, {frames} frames");
     }
-    drop(stack);
+    host.shutdown();
     capture.stop();
-    for e in events.try_iter().filter(|e| !matches!(e, Event::Ready(_) | Event::Connected { .. })) {
+    for e in events.try_iter() {
         println!("event {e:?}");
     }
-    let drops = stats.queue_drops.load(Ordering::Relaxed);
-    if drops > 0 { Err(format!("{drops} packets dropped").into()) } else { Ok(()) }
+    let dropped = host.stats().dropped();
+    let sent = host.stats().packets_sent.load(Ordering::Relaxed);
+    if dropped > 0 { Err(format!("{dropped} packets dropped, {sent} sent").into()) } else { Ok(()) }
 }
 
-/// Three tries: the stack leaves further ones to its caller
-fn connect(stack: &Stack, addr: BdAddr) -> Result<Vec<RemoteEndpoint>, bt_stack::Error> {
-    for _ in 0..2 {
-        match stack.connect(addr) {
-            Err(e @ bt_stack::Error::Connect(_)) => println!("{e}, once more"),
-            result => return result,
-        }
-        std::thread::sleep(Duration::from_secs(1));
-    }
-    stack.connect(addr)
+fn choose(seps: &RemoteSeps) -> Option<SetConfiguration> {
+    let sep = seps.seps.iter().find(|s| s.codec_type == 0)?;
+    Some(SetConfiguration { tag: TAG, label: "SBC", remote_seid: sep.seid, codec_type: 0, info: SBC.to_vec() })
 }
 
 /// Encodes and queues the tone in real time
@@ -122,7 +110,7 @@ fn play(media: &mut MediaSink, payload: usize, seconds: f64) -> Result<(u32, u32
         bitpool: 53,
     })?;
     let samples = encoder.pcm_samples();
-    let per_packet = ((payload.min(1005) - 1) / encoder.max_frame_len()).min(MAX_FRAMES);
+    let per_packet = ((payload - 1) / encoder.max_frame_len()).min(MAX_FRAMES);
     let mut tone = SignalGen::new(Signal::default(), RATE);
     let mut pcm = vec![0i16; samples];
     let (start, mut packets, mut frames) = (Instant::now(), 0u32, 0u32);

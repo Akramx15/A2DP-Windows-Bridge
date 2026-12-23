@@ -51,6 +51,7 @@ struct Sim {
     now: Time,
     t: Traits,
     events: Vec<Event>,
+    links: Vec<Event>,
     commands: Vec<u16>,
     encrypted: bool,
     up: bool,
@@ -80,6 +81,7 @@ impl Sim {
             now: Time::ZERO,
             t: Traits { seps: t.seps.max(1), ..t },
             events: Vec::new(),
+            links: Vec::new(),
             commands: Vec::new(),
             encrypted: false,
             up: false,
@@ -98,8 +100,22 @@ impl Sim {
         s
     }
 
+    /// What a user of the headphones waits for; what is told of the link on
+    /// the way goes to `links`
     fn take(&mut self) -> Vec<Event> {
-        std::mem::take(&mut self.events)
+        let (links, rest) = std::mem::take(&mut self.events).into_iter().partition(|e| {
+            matches!(
+                e,
+                Event::LinkUp { .. }
+                    | Event::LinkDown { .. }
+                    | Event::PageFailed { .. }
+                    | Event::Encrypted { .. }
+                    | Event::RoleChanged { .. }
+                    | Event::Signaling { .. }
+            )
+        });
+        self.links = links;
+        rest
     }
 
     fn event(&mut self, code: u8, params: &[u8]) {
@@ -437,6 +453,65 @@ fn from_the_page_to_the_last_packet() {
 }
 
 #[test]
+fn the_link_is_told_of_step_by_step() {
+    let mut s = Sim::connected(Traits::default());
+    let up = Event::LinkUp { addr: A, handle: H, by_device: false };
+    let encrypted = Event::Encrypted { addr: A, key_size: Some(16) };
+    assert!(matches!(&s.links[..], [a, b, Event::Signaling { handle: H, .. }] if (a, b) == (&up, &encrypted)));
+    let completed = s.e.controller_packets(A);
+    assert!(completed.0 == 0 && completed.1 > 5);
+    // The link's end comes before what follows from it
+    s.link_down(status::CONNECTION_TIMEOUT);
+    s.run();
+    let down = Event::LinkDown { addr: A, handle: H, reason: 8, completed: completed.1 };
+    assert_eq!(s.events, [down, disconnected(8)]);
+    s.take();
+    s.t.page = status::PAGE_TIMEOUT;
+    s.e.connect(s.now, A);
+    s.run();
+    assert_eq!(s.events, [Event::PageFailed { addr: A, status: 4 }, failed(ConnectFailure::NoAnswer)]);
+    s.take();
+    s.e.probe();
+    s.e.set_afh_channels([0xFF; 10]);
+    s.run();
+    assert_eq!(s.take(), [Event::Probed]);
+    assert_eq!(s.commands.last(), Some(&0x0C3F));
+}
+
+#[test]
+fn a_link_the_device_does_not_use_can_be_ended() {
+    let mut s = Sim::new(Traits::default());
+    s.link_up(0x03);
+    s.run();
+    s.e.disconnect(s.now, A);
+    s.run();
+    assert_eq!(s.take(), []);
+    assert!(!s.up && matches!(s.links[..], [Event::LinkUp { by_device: true, .. }, Event::LinkDown { .. }]));
+}
+
+#[test]
+fn headphones_turned_off_say_so_themselves() {
+    for ends_the_link in [true, false] {
+        let mut s = Sim::streaming(Traits::default());
+        let c = s.channels.iter().position(|c| c.psm == 0x19).unwrap();
+        let c = s.channels.remove(c);
+        s.signal(9, Signal::DisconnectionRequest { dcid: c.engine, scid: c.own });
+        s.run();
+        assert!(s.up);
+        if ends_the_link {
+            s.link_down(status::REMOTE_POWER_OFF);
+            s.run();
+        }
+        while s.up {
+            s.wait();
+        }
+        assert!(s.now <= 5 * 1000 * MS);
+        let reason = if ends_the_link { status::REMOTE_POWER_OFF } else { status::LOCAL_HOST_TERMINATED };
+        assert_eq!(s.take().last(), Some(&disconnected(reason)));
+    }
+}
+
+#[test]
 fn a_whole_teardown_closes_the_stream_first() {
     let mut s = Sim::streaming(Traits::default());
     s.e.disconnect(s.now, A);
@@ -573,6 +648,14 @@ fn the_device_connects_and_plays_by_itself() {
             stream_event(SessionEvent::Started { by_device: true })
         ]
     );
+    // The same asked for by this side: it is there
+    let commands = s.signals.len();
+    s.e.configure(s.now, A, stream());
+    s.e.start_stream(s.now, A);
+    s.run();
+    let opened = SessionEvent::Opened { config: stream(), mtu: 895, by_device: false };
+    assert_eq!(s.take(), [stream_event(opened), stream_event(SessionEvent::Started { by_device: false })]);
+    assert_eq!(s.signals.len(), commands);
     assert!(s.media(1));
     s.run();
     assert_eq!(s.media.len(), 1);

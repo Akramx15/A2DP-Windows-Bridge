@@ -25,6 +25,8 @@ use crate::sdp::{Answer, QueryError, SdpClient};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 /// Closing the stream and the channels before the link is dropped
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
+/// The device closed the signaling channel: it may end the link itself
+const RELEASED_TIMEOUT: Duration = Duration::from_secs(1);
 /// Audio still on its way when the stream is to stop
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -60,6 +62,12 @@ pub enum ConnectFailure {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum A2dpEvent {
+    /// The signaling channel is open; the endpoints are asked for next
+    Signaling {
+        addr: BdAddr,
+        handle: u16,
+        cid: u16,
+    },
     /// The device's sinks are known; a stream can be configured
     Connected {
         addr: BdAddr,
@@ -200,10 +208,21 @@ impl A2dp {
     /// Ends the connection, or a connect under way. Audio already handed
     /// over is sent first.
     pub fn disconnect(&mut self, now: Time, core: &mut Core, addr: BdAddr) {
-        let Some(i) = self.by_addr(addr) else { return };
+        let Some(i) = self.by_addr(addr) else {
+            // A link the device opened and has not used
+            if let Some(handle) = core.links.handle(addr) {
+                core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+            }
+            return;
+        };
         match self.peers[i].phase {
             Phase::Page => core.links.cancel_connect(now, addr),
-            Phase::Leaving => self.peers[i].wanted = false,
+            // Not connected again once the old link is gone
+            Phase::Leaving => {
+                if std::mem::take(&mut self.peers[i].wanted) {
+                    self.out.push_back(A2dpEvent::ConnectFailed { addr, failure: ConnectFailure::Cancelled });
+                }
+            }
             Phase::Up => self.after_media(now, core, i, After::Disconnect),
             _ => self.fail(now, core, i, ConnectFailure::Cancelled),
         }
@@ -391,6 +410,7 @@ impl A2dp {
             // A device older than AVDTP 1.3 refuses it once
             session.discover(now, true);
             p.session = Some(session);
+            self.out.push_back(A2dpEvent::Signaling { addr: p.addr, handle, cid });
             if let Some(other) = other {
                 core.l2cap.close(now, other);
             }
@@ -419,8 +439,12 @@ impl A2dp {
             p.session = None;
             match p.phase {
                 Phase::Leaving => self.leave(now, core, i),
-                // Nothing can be asked of it any more
-                Phase::Up => core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED),
+                // Nothing can be asked of it any more. Headphones turned off
+                // end the link next, with a reason that says so.
+                Phase::Up => {
+                    p.phase = Phase::Leaving;
+                    p.deadline = Some(now + RELEASED_TIMEOUT);
+                }
                 _ => {
                     let failure = match reason {
                         CloseReason::NoAnswer | CloseReason::ConfigStalled => ConnectFailure::Stalled,

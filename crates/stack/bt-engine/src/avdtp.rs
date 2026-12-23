@@ -169,6 +169,8 @@ pub struct Session {
     stream: Option<StreamConfig>,
     by_device: bool,
     media_up: bool,
+    /// What the media channel takes
+    media_mtu: u16,
     /// Waiting for the device to open or close the media channel
     media_deadline: Option<Time>,
     /// Configured once the present stream is closed
@@ -191,6 +193,7 @@ impl Session {
             stream: None,
             by_device: false,
             media_up: false,
+            media_mtu: 0,
             media_deadline: None,
             next_stream: None,
             sequence: 0,
@@ -234,10 +237,22 @@ impl Session {
         }
     }
 
-    /// Configures and opens a stream; a stream there is gets closed first
+    /// Configures and opens a stream; a stream there is gets closed first,
+    /// unless it is the same: headphones that connect by themselves often
+    /// set up what they played last
     pub fn configure(&mut self, now: Time, config: StreamConfig) {
         let known = (1..=self.local.len()).contains(&config.local_seid.into());
+        let same = |s: &StreamConfig| {
+            (s.local_seid, s.remote_seid, s.codec_type) == (config.local_seid, config.remote_seid, config.codec_type)
+                && s.info == config.info
+        };
         match self.state {
+            State::Open | State::Streaming
+                if self.next_stream.is_none() && self.by_device && self.stream.as_ref().is_some_and(same) =>
+            {
+                let mtu = self.media_mtu;
+                self.event(SessionEvent::Opened { config, mtu, by_device: false });
+            }
             _ if !known || self.next_stream.is_some() => self.fail(Step::Configure, Failure::BadState),
             State::Idle => self.set_configuration(now, config),
             State::Configured | State::WaitMedia | State::Open | State::Streaming => {
@@ -334,6 +349,7 @@ impl Session {
     /// It is open and takes this many bytes
     pub fn on_media_open(&mut self, mtu: u16) {
         self.media_up = true;
+        self.media_mtu = mtu;
         if self.state == State::WaitMedia {
             self.state = State::Open;
             self.media_deadline = None;

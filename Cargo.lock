@@ -1011,14 +1011,30 @@ version = "3.2.0-beta.1.alpha.1"
 name = "bt-stack"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "a2dp-caps",
  "bt-engine",
  "bt-hci",
  "bt-proto",
- "codec-sbc",
- "hci-transport",
  "media-queue",
  "rtrb",
+ "tracing",
+]
+
+[[package]]
+name = "bt-stack-host"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "bt-api",
+ "bt-chips",
+ "bt-hci",
+ "bt-proto",
+ "bt-stack",
+ "bt-store",
+ "codec-sbc",
+ "hci-transport",
+ "hid-types",
+ "le-audio",
+ "media-queue",
  "test-signal",
  "tracing",
  "tracing-subscriber",

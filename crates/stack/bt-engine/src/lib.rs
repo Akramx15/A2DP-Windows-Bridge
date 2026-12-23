@@ -27,6 +27,7 @@ pub mod l2cap;
 pub mod link;
 pub mod sdp;
 
+pub use bt_proto::hci::Role;
 pub use engine::{Config, Engine, Event};
 
 /// The time since some start, the same for all calls

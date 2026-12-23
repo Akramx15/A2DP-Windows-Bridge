@@ -38,6 +38,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// All packet types with 1, 3 and 5 slots, EDR included (its bits forbid)
 const PACKET_TYPES: u16 = 0xCC18;
+/// A shorter encryption key can be guessed: a device in between may have
+/// talked both ends into it (KNOB). The least the Security Manager accepts
+/// as well.
+const MIN_KEY_SIZE: u8 = 7;
 const IO_NO_INPUT_NO_OUTPUT: u8 = 0x03;
 /// General bonding, no protection against a man in the middle: "Just Works"
 const AUTH_GENERAL_BONDING: u8 = 0x04;
@@ -69,6 +73,16 @@ pub enum Output {
         handle: u16,
         result: Result<(), u8>,
     },
+    /// Encryption is on, with a key of so many bytes (None: the controller
+    /// cannot tell)
+    Encrypted {
+        handle: u16,
+        key_size: Option<u8>,
+    },
+    RoleChanged {
+        addr: BdAddr,
+        role: Role,
+    },
     KeyNeeded {
         addr: BdAddr,
     },
@@ -98,7 +112,10 @@ struct Link {
     handle: u16,
     addr: BdAddr,
     role: Role,
+    /// Encryption is on and its key is long enough
     encrypted: bool,
+    /// Encryption is on, the size of its key was asked for
+    checking: bool,
     security: Security,
     /// Disconnect was sent; until when its end is waited for
     closing: Option<Time>,
@@ -124,6 +141,8 @@ pub struct Links {
     page_timeout: Duration,
     /// Devices that pair without being asked to may do so
     pair_incoming: bool,
+    /// The controller can tell the size of an encryption key
+    key_sizes: bool,
     links: Vec<Link>,
     page: Option<Page>,
     /// Connects that wait for their turn or for the old link's end
@@ -140,6 +159,7 @@ impl Links {
         Links {
             page_timeout,
             pair_incoming,
+            key_sizes: false,
             links: Vec::new(),
             page: None,
             wanted: VecDeque::new(),
@@ -147,6 +167,11 @@ impl Links {
             early_role: None,
             out: VecDeque::new(),
         }
+    }
+
+    /// Whether the controller has Read Encryption Key Size
+    pub fn set_key_sizes(&mut self, known: bool) {
+        self.key_sizes = known;
     }
 
     pub fn next_output(&mut self) -> Option<Output> {
@@ -268,7 +293,7 @@ impl Links {
         };
         if l.encrypted {
             self.out.push_back(Output::Security { handle, result: Ok(()) });
-        } else if l.security == Security::None {
+        } else if l.security == Security::None && !l.checking {
             l.security = Security::Running { deadline: now + SECURITY_TIMEOUT };
             self.command(Command::AuthenticationRequested { handle });
         }
@@ -304,9 +329,52 @@ impl Links {
         }
     }
 
+    fn encryption_on(&mut self, now: Time, handle: u16, key_size: Option<u8>) {
+        let ask = self.key_sizes && key_size.is_none();
+        let Some(l) = self.link(handle) else { return };
+        if ask {
+            l.encrypted = false;
+            l.checking = true;
+            self.command(Command::ReadEncryptionKeySize { handle });
+        } else {
+            self.key_checked(now, handle, key_size, status::INSUFFICIENT_SECURITY);
+        }
+    }
+
+    /// The key's size is known, or cannot be (None)
+    fn key_checked(&mut self, now: Time, handle: u16, key_size: Option<u8>, failure: u8) {
+        let known = self.key_sizes;
+        let Some(l) = self.link(handle) else { return };
+        l.checking = false;
+        if key_size.map_or(!known, |size| size >= MIN_KEY_SIZE) {
+            l.encrypted = true;
+            self.out.push_back(Output::Encrypted { handle, key_size });
+            self.security_ended(handle, Ok(()));
+        } else {
+            self.security_ended(handle, Err(failure));
+            // Nothing may go over it as if it were safe
+            self.disconnect(now, handle, status::AUTHENTICATION_FAILURE);
+        }
+    }
+
+    /// The controller answered a command with these parameters
+    pub fn on_answered(&mut self, now: Time, command: &Command, params: &[u8]) {
+        if let Command::ReadEncryptionKeySize { handle } = *command
+            && self.link(handle).is_some_and(|l| l.checking)
+        {
+            // The handle again, then the size
+            let size = params.get(2).copied();
+            self.key_checked(now, handle, size, status::INSUFFICIENT_SECURITY);
+        }
+    }
+
     /// Authentication or encryption failed with this status
     fn security_refused(&mut self, now: Time, handle: u16, status: u8) {
         let Some(l) = self.link(handle) else { return };
+        if l.checking {
+            // The device was faster; the answer about its key ends this
+            return;
+        }
         if l.encrypted {
             // The device was faster
             return self.security_ended(handle, Ok(()));
@@ -341,24 +409,27 @@ impl Links {
                 let Some(l) = self.link(handle) else { return };
                 if l.encrypted {
                     self.security_ended(handle, Ok(()));
-                } else if l.security != Security::None {
+                } else if l.security != Security::None && !l.checking {
                     self.command(Command::SetConnectionEncryption { handle, on: true });
                 }
             }
             Event::AuthenticationComplete { status, handle } => self.security_refused(now, handle, status),
-            Event::EncryptionChange { status: status::SUCCESS, handle, on } => {
+            Event::EncryptionChange { status: status::SUCCESS, handle, on: true, key_size } => {
+                self.encryption_on(now, handle, key_size);
+            }
+            Event::EncryptionChange { status: status::SUCCESS, handle, .. } => {
                 let Some(l) = self.link(handle) else { return };
-                l.encrypted = on;
-                if on {
-                    self.security_ended(handle, Ok(()));
-                } else {
-                    self.security_ended(handle, Err(status::AUTHENTICATION_FAILURE));
-                }
+                l.encrypted = false;
+                l.checking = false;
+                self.security_ended(handle, Err(status::AUTHENTICATION_FAILURE));
             }
             Event::EncryptionChange { status, handle, .. } => self.security_refused(now, handle, status),
             Event::RoleChange { status: status::SUCCESS, addr, role } => {
                 match self.links.iter_mut().find(|l| l.addr == addr) {
-                    Some(l) => l.role = role,
+                    Some(l) => {
+                        l.role = role;
+                        self.out.push_back(Output::RoleChanged { addr, role });
+                    }
                     None => self.early_role = Some((addr, role)),
                 }
             }
@@ -417,7 +488,15 @@ impl Links {
         let incoming = page.as_ref().is_none_or(|p| p.state == PageState::Crossed);
         let usual = if incoming { Role::Peripheral } else { Role::Central };
         let role = self.early_role.take().filter(|r| r.0 == addr).map_or(usual, |r| r.1);
-        self.links.push(Link { handle, addr, role, encrypted: false, security: Security::None, closing: None });
+        self.links.push(Link {
+            handle,
+            addr,
+            role,
+            encrypted: false,
+            checking: false,
+            security: Security::None,
+            closing: None,
+        });
         self.wanted.retain(|a| *a != addr);
         if page.is_some_and(|p| p.state == PageState::Cancelled) {
             // Up before the cancel reached it: nobody wants it any more
@@ -448,6 +527,9 @@ impl Links {
             }
             Command::AuthenticationRequested { handle } | Command::SetConnectionEncryption { handle, .. } => {
                 self.security_refused(now, handle, status);
+            }
+            Command::ReadEncryptionKeySize { handle } if self.link(handle).is_some_and(|l| l.checking) => {
+                self.key_checked(now, handle, None, status);
             }
             // There is no such link any more
             Command::Disconnect { handle, .. } if status == status::UNKNOWN_CONNECTION => {
@@ -628,6 +710,7 @@ mod tests {
             assert_eq!(out(&mut l), [Output::Command(Command::SwitchRole { addr: A, role: Role::Central })]);
             l.on_event(T0, &Event::RoleChange { status: 0, addr: A, role: Role::Central });
             assert_eq!(l.role(5), Some(Role::Central));
+            assert_eq!(out(&mut l), [Output::RoleChanged { addr: A, role: Role::Central }]);
         }
         let mut l = links();
         l.connect(T0, A);
@@ -666,8 +749,9 @@ mod tests {
                 Output::Command(Command::SetConnectionEncryption { handle: 1, on: true }),
             ]
         );
-        l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: true });
-        assert_eq!(out(&mut l), [Output::Security { handle: 1, result: Ok(()) }]);
+        l.on_event(T0, &encrypted());
+        let on = Output::Encrypted { handle: 1, key_size: None };
+        assert_eq!(out(&mut l), [on, Output::Security { handle: 1, result: Ok(()) }]);
         assert!(l.is_encrypted(1));
         l.secure(T0, 1);
         assert_eq!(out(&mut l), [Output::Security { handle: 1, result: Ok(()) }]);
@@ -717,7 +801,7 @@ mod tests {
         assert_eq!(out(&mut l), [Output::Security { handle: 1, result: Err(5) }]);
         for collision in [
             Event::AuthenticationComplete { status: 0x2A, handle: 1 },
-            Event::EncryptionChange { status: 0x23, handle: 1, on: false },
+            Event::EncryptionChange { status: 0x23, handle: 1, on: false, key_size: None },
         ] {
             l.secure(T0, 1);
             l.on_event(T0, &collision);
@@ -729,8 +813,59 @@ mod tests {
         }
         l.secure(T0, 1);
         l.on_event(T0, &Event::AuthenticationComplete { status: 0x2A, handle: 1 });
-        l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: true });
+        l.on_event(T0, &encrypted());
         assert_eq!(out(&mut l).last(), Some(&Output::Security { handle: 1, result: Ok(()) }));
+    }
+
+    /// Encryption came on; what the controller tells of its key
+    fn encrypted() -> Event {
+        Event::EncryptionChange { status: 0, handle: 1, on: true, key_size: None }
+    }
+
+    #[test]
+    fn a_short_encryption_key_ends_the_link() {
+        let ask = Command::ReadEncryptionKeySize { handle: 1 };
+        // (what the controller answers, good enough)
+        let answers = [(Ok(16), true), (Ok(7), true), (Ok(6), false), (Err(0x1F), false)];
+        for (answer, good) in answers {
+            for asked in [true, false] {
+                let mut l = connected();
+                l.set_key_sizes(true);
+                if asked {
+                    l.secure(T0, 1);
+                    out(&mut l);
+                }
+                l.on_event(T0, &encrypted());
+                assert_eq!(out(&mut l), [Output::Command(ask.clone())]);
+                // Not trusted before the answer, and nothing else is begun
+                l.secure(T0, 1);
+                l.on_event(T0, &Event::AuthenticationComplete { status: 0, handle: 1 });
+                assert!(!l.is_encrypted(1) && out(&mut l).is_empty());
+                match answer {
+                    Ok(size) => l.on_answered(T0, &ask, &[1, 0, size]),
+                    Err(status) => l.on_refused(T0, &ask, status),
+                }
+                assert_eq!(l.is_encrypted(1), good);
+                let status = answer.err().unwrap_or(status::INSUFFICIENT_SECURITY);
+                let expected = if good {
+                    [
+                        Output::Encrypted { handle: 1, key_size: answer.ok() },
+                        Output::Security { handle: 1, result: Ok(()) },
+                    ]
+                } else {
+                    [
+                        Output::Security { handle: 1, result: Err(status) },
+                        Output::Command(Command::Disconnect { handle: 1, reason: 5 }),
+                    ]
+                };
+                assert_eq!(out(&mut l), expected);
+            }
+        }
+        // Version 2 of the event tells it at once
+        let mut l = connected();
+        l.set_key_sizes(true);
+        l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: true, key_size: Some(1) });
+        assert!(!l.is_encrypted(1) && !l.is_up(1));
     }
 
     #[test]

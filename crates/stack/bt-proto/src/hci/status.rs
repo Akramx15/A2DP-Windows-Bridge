@@ -17,8 +17,10 @@ pub const REMOTE_LOW_RESOURCES: u8 = 0x14;
 pub const REMOTE_POWER_OFF: u8 = 0x15;
 pub const LOCAL_HOST_TERMINATED: u8 = 0x16;
 pub const PAIRING_NOT_ALLOWED: u8 = 0x18;
+pub const LMP_RESPONSE_TIMEOUT: u8 = 0x22;
 pub const LMP_TRANSACTION_COLLISION: u8 = 0x23;
 pub const DIFFERENT_TRANSACTION_COLLISION: u8 = 0x2A;
+pub const INSUFFICIENT_SECURITY: u8 = 0x2F;
 
 /// The code in words, for a log line
 pub fn name(status: u8) -> &'static str {
@@ -40,8 +42,10 @@ pub fn name(status: u8) -> &'static str {
         REMOTE_POWER_OFF => "ended by the device: power off",
         LOCAL_HOST_TERMINATED => "ended by this side",
         PAIRING_NOT_ALLOWED => "pairing not allowed",
+        LMP_RESPONSE_TIMEOUT => "LMP response timeout",
         LMP_TRANSACTION_COLLISION => "LMP transaction collision",
         DIFFERENT_TRANSACTION_COLLISION => "different transaction collision",
+        INSUFFICIENT_SECURITY => "insufficient security",
         _ => "other error",
     }
 }

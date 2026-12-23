@@ -1,10 +1,10 @@
 //! The thread against a transport made of a few answers. The way through a
-//! whole stream is bt-engine's to test, and examples/sbc_smoke.rs's.
+//! whole stream is bt-engine's to test, and bt-stack-host's.
 
 use std::sync::atomic::AtomicU32;
 use std::time::Instant;
 
-use bt_hci::{HciBackend, TransportKind, Upstream};
+use bt_hci::{HciBackend, TransportKind, Upstream, UsbNeeds};
 
 use super::*;
 
@@ -17,6 +17,8 @@ struct Fake {
     is_async: bool,
     /// It breaks when the page comes
     breaks: bool,
+    /// Nobody answers the page for as long as the test runs
+    silent_page: bool,
     /// Packets sent, and those sent without room
     sent: Arc<AtomicU32>,
     overrun: Arc<AtomicU32>,
@@ -73,6 +75,11 @@ impl HciBackend for FakeBackend {
                 up.fail("unplugged");
                 vec![]
             }
+            // It ends when it is cancelled
+            0x0405 if self.fake.silent_page => vec![vec![0x0F, 4, 0, 1, a, b]],
+            0x0408 => {
+                vec![vec![0x0E, 4, 1, a, b, 0], [&[0x03, 11, 2, 0, 0][..], &packet[3..9], &[1, 0]].concat()]
+            }
             0x0405 => vec![vec![0x0F, 4, 0, 1, a, b], [&[0x03, 11, 4, 0, 0][..], &packet[3..9], &[1, 0]].concat()],
             _ => vec![vec![0x0E, 4, 1, a, b, 0]],
         };
@@ -105,7 +112,21 @@ impl KeyStore for NoKeys {
     fn store(&mut self, _addr: BdAddr, _key: [u8; 16], _key_type: u8) {}
 }
 
-fn start(fake: &Fake) -> Result<(Stack, Receiver<Event>), Error> {
+/// What the observer was told, in words
+struct Told(Sender<String>);
+
+impl Observer for Told {
+    fn event(&mut self, event: &Event) {
+        let text = format!("{event:?}");
+        let _ = self.0.send(text.split([' ', '(']).next().unwrap_or_default().into());
+    }
+
+    fn ended(&mut self, why: &str, asked: bool) {
+        let _ = self.0.send(format!("{why} {asked}"));
+    }
+}
+
+fn start_with(fake: &Fake, capture: HciCapture) -> (Result<Stack, StartError>, Receiver<String>) {
     let config = Config {
         local_name: "PC".into(),
         class_of_device: 0x200428,
@@ -114,47 +135,97 @@ fn start(fake: &Fake) -> Result<(Stack, Receiver<Event>), Error> {
         media_flush: None,
         endpoints: vec![],
     };
-    Stack::start(config, Box::new(fake.clone()), HciCapture::new(), Box::new(NoKeys), Arc::default())
+    let (told, events) = mpsc::channel();
+    let setup = Setup {
+        config,
+        transport: Box::new(fake.clone()),
+        capture,
+        keys: Box::new(NoKeys),
+        stats: Arc::default(),
+        observer: Box::new(Told(told)),
+        tuning: Tuning::default,
+    };
+    (Stack::start(setup), events)
+}
+
+fn start(fake: &Fake) -> (Result<Stack, StartError>, Receiver<String>) {
+    start_with(fake, HciCapture::new())
 }
 
 #[test]
 fn comes_up_and_goes_down_with_either_kind_of_transport() {
     for is_async in [false, true] {
         let fake = Fake { is_async, ..Fake::default() };
-        let (stack, events) = start(&fake).unwrap();
+        let (stack, events) = start(&fake);
+        let stack = stack.unwrap();
         assert_eq!(stack.controller().acl_packets, 8);
-        assert!(matches!(events.recv(), Ok(Event::Ready(_))));
         assert_eq!(stack.connect(A), Err(Error::Connect(ConnectFailure::NoAnswer)));
-        assert!(matches!(events.recv(), Ok(Event::ConnectFailed { .. })));
+        // Told before the call returned
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), ["Ready", "PageFailed", "ConnectFailed"]);
         assert_eq!(stack.disconnect(A), Ok(()));
         assert_eq!(stack.close(A), Ok(()));
         assert_eq!(stack.start_stream(A), Err(Error::Stream(Failure::BadState)));
         assert_eq!(stack.suspend(A), Err(Error::Stream(Failure::BadState)));
-        drop(stack);
+        assert!(stack.probe(Duration::from_secs(5)));
+        stack.stop(false);
         assert!(fake.closed.load(Ordering::Acquire));
-        assert_eq!((fake.sent.load(Ordering::Relaxed), fake.overrun.load(Ordering::Relaxed)), (13, 0));
+        assert_eq!((fake.sent.load(Ordering::Relaxed), fake.overrun.load(Ordering::Relaxed)), (15, 0));
+        assert_eq!(events.try_iter().last().as_deref(), Some("stopped true"));
+        assert!(!stack.probe(Duration::from_secs(5)));
+        assert!(matches!(stack.connect(A), Err(Error::Stopped(_))));
     }
 }
 
 #[test]
 fn an_adapter_that_does_not_open_is_told() {
     let fake = Fake { refuses_to_open: true, ..Fake::default() };
-    assert_eq!(start(&fake).unwrap_err(), Error::Stopped("no such adapter".into()));
+    let (stack, events) = start(&fake);
+    assert_eq!(stack.unwrap_err(), StartError::Open("no such adapter".into()));
     assert!(fake.closed.load(Ordering::Acquire));
+    assert_eq!(events.recv().as_deref(), Ok("no such adapter false"));
 }
 
 #[test]
 fn an_unplugged_adapter_ends_every_call() {
-    let (stack, _events) = start(&Fake { breaks: true, ..Fake::default() }).unwrap();
+    let (stack, events) = start(&Fake { breaks: true, ..Fake::default() });
+    let stack = stack.unwrap();
     let before = Instant::now();
     assert_eq!(stack.connect(A), Err(Error::Stopped("unplugged".into())));
     assert!(matches!(stack.connect(A), Err(Error::Stopped(_))));
     assert!(before.elapsed() < Duration::from_secs(5));
+    assert_eq!(events.try_iter().last().as_deref(), Some("unplugged false"));
+}
+
+#[test]
+fn a_connect_is_cancelled_and_a_lost_adapter_is_left_alone() {
+    let (stack, _events) = start(&Fake { silent_page: true, ..Fake::default() });
+    let stack = Arc::new(stack.unwrap());
+    let canceller = stack.canceller();
+    let connecting = {
+        let stack = stack.clone();
+        std::thread::spawn(move || stack.connect(A))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    canceller.cancel();
+    assert_eq!(connecting.join().unwrap(), Err(Error::Connect(ConnectFailure::Cancelled)));
+    // It holds until it is taken back
+    assert_eq!(stack.connect(A), Err(Error::Connect(ConnectFailure::Cancelled)));
+    canceller.clear();
+    let connecting = {
+        let stack = stack.clone();
+        std::thread::spawn(move || stack.connect(A))
+    };
+    std::thread::sleep(Duration::from_millis(50));
+    let before = Instant::now();
+    stack.stop(true);
+    assert!(before.elapsed() < Duration::from_secs(1));
+    assert!(matches!(connecting.join().unwrap(), Err(Error::Stopped(_))));
 }
 
 #[test]
 fn there_is_one_media_sink_and_it_takes_nothing_without_a_stream() {
-    let (stack, _events) = start(&Fake::default()).unwrap();
+    let (stack, _events) = start(&Fake::default());
+    let stack = stack.unwrap();
     let mut sink = stack.take_media_sink().unwrap();
     assert!(stack.take_media_sink().is_none());
     assert!(!sink.send(&media_queue::MediaPacket::default()));
@@ -167,17 +238,7 @@ fn both_directions_are_captured() {
     let path = std::env::temp_dir().join(format!("bt-stack-capture-{}.pklg", std::process::id()));
     let capture = HciCapture::new();
     capture.start(&path).unwrap();
-    let config = Config {
-        local_name: "PC".into(),
-        class_of_device: 0,
-        page_timeout: Duration::from_secs(20),
-        pair_incoming: false,
-        media_flush: None,
-        endpoints: vec![],
-    };
-    let fake = Fake::default();
-    let stack = Stack::start(config, Box::new(fake), capture.clone(), Box::new(NoKeys), Arc::default());
-    drop(stack);
+    drop(start_with(&Fake::default(), capture.clone()));
     capture.stop();
     let bytes = std::fs::read(&path).unwrap();
     let _ = std::fs::remove_file(&path);
@@ -191,5 +252,5 @@ fn both_directions_are_captured() {
         }
         at += 4 + len;
     }
-    assert_eq!((commands, events), (12, 12));
+    assert_eq!((commands, events), (13, 13));
 }

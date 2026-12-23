@@ -1,23 +1,23 @@
 //! The stack's thread
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use bt_engine::avdtp::{Failure, SessionEvent, Step};
-use bt_engine::hci::ControllerInfo;
-use bt_engine::{Config, Engine, Event, Time};
+use bt_engine::hci::{ControllerInfo, Fault};
+use bt_engine::{Engine, Event, Time};
 use bt_hci::capture::HciCapture;
 use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
-use bt_hci::{HciBackend, Upstream};
+use bt_hci::{HciBackend, Upstream, UsbNeeds};
 use bt_proto::BdAddr;
-use bt_proto::hci::status;
-use media_queue::media::{MediaPacket, RTP_HEADER_SIZE, StreamingFlag};
-use media_queue::{LinkStats, media};
+use media_queue::media::RTP_HEADER_SIZE;
 
-use crate::{Answer, Error, Inbox, KeyStore, Message, Reply, Request};
+use crate::media::Media;
+use crate::{Answer, Error, Inbox, KeyStore, Message, Observer, Reply, Request, Setup, StartError, Tuning};
 
 /// Beyond every limit of the engine's own for the same: only so that no
 /// call can wait for ever
@@ -39,17 +39,6 @@ const IDLE_WAIT: Duration = Duration::from_secs(60);
 /// Packets in a row the transport did not take: it is gone
 const MAX_SEND_FAILURES: u32 = 3;
 
-/// The stack's end of the media queue
-pub struct Media {
-    pub queue: rtrb::Consumer<MediaPacket>,
-    pub streaming: StreamingFlag,
-    /// A message about queued audio is on its way
-    pub woken: Arc<AtomicBool>,
-    pub stats: Arc<LinkStats>,
-    /// Where the audio goes
-    pub addr: Option<BdAddr>,
-}
-
 struct Waiter {
     addr: BdAddr,
     request: Request,
@@ -57,7 +46,27 @@ struct Waiter {
     deadline: Time,
 }
 
-type Ready = Sender<Result<ControllerInfo, String>>;
+/// Why the thread ends
+#[derive(Debug)]
+enum End {
+    /// [`crate::Stack::stop`]
+    Asked,
+    Open(String),
+    Controller(Fault),
+    Transport(String),
+}
+
+impl fmt::Display for End {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            End::Asked => f.write_str("stopped"),
+            End::Open(why) | End::Transport(why) => f.write_str(why),
+            End::Controller(fault) => fault.fmt(f),
+        }
+    }
+}
+
+type Ready = Sender<Result<ControllerInfo, StartError>>;
 
 pub struct Runner {
     engine: Engine,
@@ -65,38 +74,38 @@ pub struct Runner {
     capture: HciCapture,
     keys: Box<dyn KeyStore>,
     media: Media,
-    events: Sender<Event>,
+    observer: Box<dyn Observer>,
+    tuning: fn() -> Tuning,
+    /// [`crate::Config::media_flush`], unless switched off
+    media_flush: Option<Duration>,
     /// Until bring-up is over
     ready: Option<Ready>,
     waiters: Vec<Waiter>,
-    connected: BTreeSet<[u8; 6]>,
+    probes: Vec<Sender<()>>,
+    /// Devices with a link
+    links: BTreeSet<[u8; 6]>,
     start: Instant,
     send_failures: u32,
-    /// Stop was asked for: until when the connections may take to close
+    /// Stop was asked for: until when the links may take to close
     stopping: Option<Time>,
-    ended: Option<String>,
+    ended: Option<End>,
 }
 
 impl Runner {
-    pub fn new(
-        config: Config,
-        backend: Box<dyn HciBackend>,
-        capture: HciCapture,
-        keys: Box<dyn KeyStore>,
-        media: Media,
-        events: Sender<Event>,
-        ready: Ready,
-    ) -> Runner {
+    pub fn new(setup: Setup, media: Media, ready: Ready) -> Runner {
         Runner {
-            engine: Engine::new(config),
-            backend,
-            capture,
-            keys,
+            media_flush: setup.config.media_flush,
+            engine: Engine::new(setup.config),
+            backend: setup.transport.backend(UsbNeeds::default()),
+            capture: setup.capture,
+            keys: setup.keys,
             media,
-            events,
+            observer: setup.observer,
+            tuning: setup.tuning,
             ready: Some(ready),
             waiters: Vec::new(),
-            connected: BTreeSet::new(),
+            probes: Vec::new(),
+            links: BTreeSet::new(),
             start: Instant::now(),
             send_failures: 0,
             stopping: None,
@@ -115,19 +124,25 @@ impl Runner {
                 self.engine.start();
                 self.serve(inbox);
             }
-            Err(e) => self.ended = Some(e),
+            Err(e) => self.ended = Some(End::Open(e)),
         }
         host.running.store(false, Ordering::Release);
-        self.media.streaming.store(false, Ordering::Release);
+        self.media.end();
         self.backend.close();
-        let why = self.ended.take().unwrap_or_else(|| "stopped".into());
-        tracing::info!(
-            "Bluetooth stack: ended ({why}); {} media packets flushed, {} packets not understood",
+        let end = self.ended.take().unwrap_or(End::Asked);
+        let why = end.to_string();
+        tracing::debug!(
+            "ended ({why}): {} media packets flushed, {} packets not understood",
             self.engine.flushed(),
             self.engine.malformed()
         );
+        self.observer.ended(&why, matches!(end, End::Asked));
         if let Some(ready) = self.ready.take() {
-            let _ = ready.send(Err(why.clone()));
+            let _ = ready.send(Err(match end {
+                End::Open(why) => StartError::Open(why),
+                End::Controller(fault) => StartError::Controller(fault),
+                End::Transport(_) | End::Asked => StartError::Failed(why.clone()),
+            }));
         }
         for w in self.waiters.drain(..) {
             let _ = w.reply.send(Err(Error::Stopped(why.clone())));
@@ -141,11 +156,13 @@ impl Runner {
                 return;
             }
             let now = self.now();
-            if self.stopping.is_some_and(|t| self.connected.is_empty() || t <= now) {
+            let closed = self.links.is_empty() && !self.connecting(|_| true);
+            if self.stopping.is_some_and(|t| closed || t <= now) {
                 return;
             }
             let waiters = self.waiters.iter().map(|w| w.deadline);
-            let next = waiters.chain(self.engine.next_timeout()).chain(self.stopping).min();
+            let others = [self.engine.next_timeout(), self.stopping, self.media.next_tick()];
+            let next = waiters.chain(others.into_iter().flatten()).min();
             let wait = next.map_or(IDLE_WAIT, |t| t.saturating_sub(now));
             match inbox.recv_timeout(wait) {
                 Ok(m) => self.on_message(m),
@@ -157,6 +174,7 @@ impl Runner {
                 self.engine.handle_timeout(now);
             }
             self.expire_waiters(now);
+            self.watch_stream(now);
         }
     }
 
@@ -166,25 +184,35 @@ impl Runner {
             Message::Packet(packet_type, packet) => {
                 self.capture.log_packet(packet_type, true, &packet);
                 match packet_type {
-                    HCI_EVENT_PACKET => self.engine.handle_event(now, &packet),
+                    HCI_EVENT_PACKET => {
+                        self.update_flush();
+                        self.engine.handle_event(now, &packet);
+                        self.media.on_flushed(self.engine.flushed());
+                        self.look_at_controller();
+                    }
                     HCI_ACL_DATA_PACKET => self.engine.handle_acl(now, &packet),
                     _ => {}
                 }
             }
             Message::Sent => {}
-            Message::TransportFailed(why) => self.fail(why),
-            Message::Media => {
-                // Before looking into the queue: what comes after wakes again
-                self.media.woken.store(false, Ordering::Release);
-                media::drop_stale(&mut self.media.queue, &self.media.stats, Instant::now());
-            }
+            Message::TransportFailed(why) => self.fail(End::Transport(why)),
+            Message::Media => self.media.on_queued(),
             Message::Request(addr, request, reply) => {
                 self.waiters.push(Waiter { addr, request: request.clone(), reply, deadline: now + limit(&request) });
                 self.on_request(now, addr, request);
             }
-            Message::Stop => {
+            Message::Cancel => self.cancel(now),
+            Message::Probe(reply) => {
+                self.probes.push(reply);
+                self.engine.probe();
+            }
+            Message::AfhChannels(map) => self.engine.set_afh_channels(map),
+            Message::Central(addr) => self.engine.request_central(now, addr),
+            Message::Stop { lost: true } => self.ended = Some(End::Asked),
+            Message::Stop { lost: false } => {
                 self.stopping = Some(now + STOP_TIMEOUT);
-                for a in self.connected.clone() {
+                let connecting = self.waiters.iter().filter(|w| w.request == Request::Connect).map(|w| w.addr.0);
+                for a in self.links.iter().copied().chain(connecting).collect::<BTreeSet<_>>() {
                     self.flush_media(now, BdAddr(a));
                     self.engine.disconnect(now, BdAddr(a));
                 }
@@ -208,32 +236,49 @@ impl Runner {
                 self.flush_media(now, addr);
                 self.engine.close_stream(now, addr);
             }
+            // Answered once the link is down ([`Runner::settle_disconnects`])
             Request::Disconnect => {
                 self.flush_media(now, addr);
                 self.engine.disconnect(now, addr);
-                // Nothing to end but perhaps a connect, which is told by
-                // its own event
-                if !self.connected.contains(&addr.0) {
-                    self.answer(addr, |r| *r == Request::Disconnect, || Ok(Answer::default()));
-                }
             }
         }
+    }
+
+    fn cancel(&mut self, now: Time) {
+        let connects: Vec<BdAddr> =
+            self.waiters.iter().filter(|w| w.request == Request::Connect).map(|w| w.addr).collect();
+        // Told by their own event, once nothing is left of them
+        for addr in connects {
+            self.engine.disconnect(now, addr);
+        }
+        self.waiters.retain(|w| {
+            let ends = matches!(w.request, Request::Configure(_) | Request::Start);
+            if ends {
+                let _ = w.reply.send(Err(Error::Cancelled));
+            }
+            !ends
+        });
     }
 
     /// The stream is about to stop: takes no more audio, and hands the
     /// engine all there is, which sends it before it stops the stream
     fn flush_media(&mut self, now: Time, addr: BdAddr) {
-        if self.media.addr == Some(addr) && self.media.streaming.swap(false, Ordering::AcqRel) {
-            while let Ok(p) = self.media.queue.pop() {
-                self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload());
+        if self.media.pause(addr) {
+            while let Some(p) = self.media.pop() {
+                let taken = self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload());
+                self.media.on_sent(&p, taken);
             }
-            self.media.stats.queue_depth.store(0, Ordering::Relaxed);
         }
     }
 
-    fn fail(&mut self, why: String) {
+    /// The switch applies to the links that come up next
+    fn update_flush(&mut self) {
+        let off = (self.tuning)().media_flush_off;
+        self.engine.set_media_flush(self.media_flush.filter(|_| !off));
+    }
+
+    fn fail(&mut self, why: End) {
         if self.ended.is_none() {
-            tracing::warn!("Bluetooth stack: {why}");
             self.ended = Some(why);
         }
     }
@@ -242,10 +287,12 @@ impl Runner {
     fn advance(&mut self) {
         loop {
             while let Some(e) = self.engine.next_event() {
-                self.on_event(e);
+                self.on_event(&e);
             }
+            self.settle_disconnects();
             self.feed_media();
             if self.ended.is_some() || !self.send_one() {
+                self.look_at_controller();
                 return;
             }
         }
@@ -254,16 +301,37 @@ impl Runner {
     /// The next audio packet, once the controller has room for it. Until
     /// then it stays in the queue, whose depth shows how the link does.
     fn feed_media(&mut self) {
-        let Some(addr) = self.media.addr else { return };
-        if self.media.streaming.load(Ordering::Acquire)
-            && self.engine.media_ready(addr)
-            && let Ok(p) = self.media.queue.pop()
-        {
-            let now = self.now();
-            self.media.stats.queue_depth.store(self.media.queue.slots() as u32, Ordering::Relaxed);
-            if !self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload()) {
-                tracing::debug!("media packet of {} bytes not sent", p.len);
-            }
+        let Some(addr) = self.media.playing() else { return };
+        let tuning = (self.tuning)();
+        let max = u16::from(tuning.controller_media_max);
+        let room = self.engine.media_ready(addr) && (max == 0 || self.engine.controller_packets(addr).0 < max);
+        let Some(p) = self.media.next(room) else { return };
+        if tuning.packet_dump {
+            self.media.dump(&p);
+        }
+        let now = self.now();
+        let taken = self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload());
+        self.media.on_sent(&p, taken);
+    }
+
+    fn look_at_controller(&mut self) {
+        if let Some(addr) = self.media.playing() {
+            let (waiting, completed) = self.engine.controller_packets(addr);
+            self.media.on_controller(waiting, completed);
+        }
+    }
+
+    /// A link that takes no packets any more is dropped. Nothing else could
+    /// be sent over it either, not even the end of the stream.
+    fn watch_stream(&mut self, now: Time) {
+        let Some(addr) = self.media.playing() else { return };
+        let (waiting, completed) = self.engine.controller_packets(addr);
+        if let Some((took, waiting)) = self.media.on_tick(now, waiting, completed) {
+            tracing::warn!(
+                "stream: no packet completed for {} s with {waiting} waiting in the controller; dropping the link to connect again",
+                took.as_secs()
+            );
+            self.engine.drop_link(now, addr);
         }
     }
 
@@ -294,9 +362,9 @@ impl Runner {
             self.send_failures = 0;
         } else {
             self.send_failures += 1;
-            tracing::warn!("Bluetooth stack: the transport did not take a packet (type {packet_type})");
+            tracing::warn!("the adapter did not take a packet (type {packet_type})");
             if self.send_failures >= MAX_SEND_FAILURES {
-                self.fail("the transport takes no packets any more".into());
+                self.fail(End::Transport("the adapter takes no packets any more".into()));
             }
         }
     }
@@ -312,10 +380,25 @@ impl Runner {
         });
     }
 
+    /// Whether a connect to such a device waits for its result
+    fn connecting(&self, addr: impl Fn(BdAddr) -> bool) -> bool {
+        self.waiters.iter().any(|w| w.request == Request::Connect && addr(w.addr))
+    }
+
+    /// Answers each disconnect of which nothing is left to wait for
+    fn settle_disconnects(&mut self) {
+        let asked = self.waiters.iter().filter(|w| w.request == Request::Disconnect).map(|w| w.addr);
+        for addr in asked.collect::<Vec<_>>() {
+            if !self.links.contains(&addr.0) && !self.connecting(|a| a == addr) {
+                self.answer(addr, |r| *r == Request::Disconnect, || Ok(Answer::default()));
+            }
+        }
+    }
+
     fn expire_waiters(&mut self, now: Time) {
         while let Some(i) = self.waiters.iter().position(|w| w.deadline <= now) {
             let w = self.waiters.remove(i);
-            tracing::warn!("Bluetooth stack: no result in time");
+            tracing::warn!("no result in time");
             let _ = w.reply.send(Err(Error::Timeout));
             if w.request == Request::Connect {
                 self.engine.disconnect(now, w.addr);
@@ -323,66 +406,59 @@ impl Runner {
         }
     }
 
-    fn on_event(&mut self, event: Event) {
+    fn on_event(&mut self, event: &Event) {
         let now = self.now();
-        match &event {
+        // Keys go no further
+        match event {
+            Event::KeyNeeded { addr } => {
+                let key = self.keys.link_key(*addr);
+                tracing::debug!("link key asked for: {}", if key.is_some() { "known" } else { "none" });
+                return self.engine.link_key_reply(now, *addr, key);
+            }
+            Event::KeyCreated { addr, key, key_type } => {
+                tracing::debug!("new link key (type {key_type})");
+                return self.keys.store(*addr, *key, *key_type);
+            }
+            _ => {}
+        }
+        // A stream one device starts while another one's plays is not fed
+        let ignored = matches!(event, Event::Stream { addr, event: SessionEvent::Started { by_device: true } }
+            if self.media.playing().is_some_and(|a| a != *addr));
+        self.observer.event(event);
+        match event {
             Event::Ready(info) => {
-                tracing::info!(
-                    "Bluetooth controller: HCI version {}, manufacturer {}, LMP subversion 0x{:04X}, ACL {} x {} bytes",
-                    info.hci_version,
-                    info.manufacturer,
-                    info.lmp_subversion,
-                    info.acl_packets,
-                    info.acl_len
-                );
+                self.media.set_acl_len(info.acl_len);
                 if let Some(ready) = self.ready.take() {
                     let _ = ready.send(Ok(info.clone()));
                 }
             }
-            Event::Failed(why) => self.fail((*why).into()),
-            // Keys go no further
-            Event::KeyNeeded { addr } => {
-                let key = self.keys.link_key(*addr);
-                tracing::info!("Link key asked for: {}", if key.is_some() { "known" } else { "none" });
-                self.engine.link_key_reply(now, *addr, key);
-                return;
+            Event::Failed(fault) => self.fail(End::Controller(*fault)),
+            Event::Probed => {
+                for p in self.probes.drain(..) {
+                    let _ = p.send(());
+                }
             }
-            Event::KeyCreated { addr, key, key_type } => {
-                tracing::info!("New link key (type {key_type})");
-                self.keys.store(*addr, *key, *key_type);
-                return;
+            Event::LinkUp { addr, .. } => {
+                self.links.insert(addr.0);
             }
-            Event::Connected { addr, by_device, endpoints } => {
-                let who = if *by_device { " by the device" } else { "" };
-                tracing::info!("Connected{who}: {} audio sinks", endpoints.len());
-                self.connected.insert(addr.0);
+            Event::LinkDown { addr, .. } => {
+                self.links.remove(&addr.0);
+                self.media.closed(*addr);
+            }
+            Event::Connected { addr, endpoints, .. } => {
                 let answer = || Ok(Answer { endpoints: endpoints.clone(), payload: 0 });
                 self.answer(*addr, |r| *r == Request::Connect, answer);
             }
             Event::ConnectFailed { addr, failure } => {
-                tracing::info!("Connecting failed: {failure:?}");
                 self.answer(*addr, |r| *r == Request::Connect, || Err(Error::Connect(*failure)));
             }
-            Event::Disconnected { addr, reason } => {
-                tracing::info!("Disconnected: 0x{reason:02X} ({})", status::name(*reason));
-                self.connected.remove(&addr.0);
-                self.stream_stopped(*addr);
-                if self.media.addr == Some(*addr) {
-                    self.media.addr = None;
-                }
-                self.answer(*addr, |r| *r == Request::Disconnect, || Ok(Answer::default()));
-                // A connect goes on: its own event ends it
-                self.answer(*addr, |r| *r != Request::Connect, || Err(Error::Disconnected));
+            // A connect goes on: its own event ends it
+            Event::Disconnected { addr, .. } => {
+                let ends = |r: &Request| !matches!(r, Request::Connect | Request::Disconnect);
+                self.answer(*addr, ends, || Err(Error::Disconnected));
             }
-            Event::Stream { addr, event } => self.on_stream(*addr, event),
-        }
-        let _ = self.events.send(event);
-    }
-
-    fn stream_stopped(&mut self, addr: BdAddr) {
-        if self.media.addr == Some(addr) {
-            self.media.streaming.store(false, Ordering::Release);
-            self.media.stats.set_sink_delay(None);
+            Event::Stream { addr, event } if !ignored => self.on_stream(*addr, event),
+            _ => {}
         }
     }
 
@@ -390,40 +466,31 @@ impl Runner {
         let done = || Ok(Answer::default());
         match event {
             SessionEvent::Discovered(_) => {}
-            SessionEvent::Opened { config, mtu, by_device } => {
+            SessionEvent::Opened { mtu, .. } => {
                 let payload = usize::from(*mtu).saturating_sub(RTP_HEADER_SIZE);
-                tracing::info!(
-                    "Stream opened{}: codec type 0x{:02X}, {} endpoints, media payload up to {payload} bytes",
-                    if *by_device { " by the device" } else { "" },
-                    config.codec_type,
-                    format_args!("{} -> {}", config.local_seid, config.remote_seid),
-                );
                 let answer = || Ok(Answer { endpoints: Vec::new(), payload });
                 self.answer(addr, |r| matches!(r, Request::Configure(_)), answer);
             }
             SessionEvent::Started { .. } => {
-                tracing::info!("Stream started");
-                // What is left of an earlier stream is too old
-                while self.media.queue.pop().is_ok() {}
-                self.media.addr = Some(addr);
-                self.media.streaming.store(true, Ordering::Release);
+                let (now, completed) = (self.now(), self.engine.controller_packets(addr).1);
+                let stale = self.media.start(addr, now, completed);
+                if stale > 0 {
+                    tracing::debug!("dropped {stale} media packet(s) queued before the stream started");
+                }
                 self.answer(addr, |r| *r == Request::Start, done);
             }
             SessionEvent::Suspended { .. } => {
-                tracing::info!("Stream suspended");
-                self.stream_stopped(addr);
+                self.media.suspended(addr);
                 self.answer(addr, |r| *r == Request::Suspend, done);
             }
             SessionEvent::Closed { .. } => {
-                tracing::info!("Stream closed");
-                self.stream_stopped(addr);
+                self.media.closed(addr);
                 self.answer(addr, |r| matches!(r, Request::Close | Request::Suspend), done);
                 // The device ended what was being set up
                 let ended = || Err(Error::Stream(Failure::BadState));
                 self.answer(addr, |r| matches!(r, Request::Start | Request::Configure(_)), ended);
             }
             SessionEvent::Failed(step, failure) => {
-                tracing::warn!("Stream: {step:?} failed: {failure:?}");
                 let about = |r: &Request| {
                     matches!(
                         (r, step),
@@ -432,15 +499,13 @@ impl Runner {
                             | (Request::Suspend, Step::Suspend)
                     )
                 };
-                self.answer(addr, about, || Err(Error::Stream(*failure)));
                 // Still playing: the audio goes on
-                if *step == Step::Suspend && self.media.addr == Some(addr) && *failure != Failure::BadState {
-                    self.media.streaming.store(true, Ordering::Release);
+                if *step == Step::Suspend && *failure != Failure::BadState {
+                    self.media.resume(addr);
                 }
+                self.answer(addr, about, || Err(Error::Stream(*failure)));
             }
-            SessionEvent::Delay(delay) => {
-                self.media.stats.set_sink_delay(Some(*delay));
-            }
+            SessionEvent::Delay(delay) => self.media.set_sink_delay(addr, *delay),
         }
     }
 }

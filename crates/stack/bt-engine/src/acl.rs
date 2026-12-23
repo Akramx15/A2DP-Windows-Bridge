@@ -30,6 +30,8 @@ struct LinkTx {
     current: Option<(Vec<u8>, usize, Class)>,
     /// Packets the controller has not reported completed
     in_controller: u16,
+    /// Packets it has
+    completed: u64,
 }
 
 /// The sending side of all links
@@ -61,6 +63,7 @@ impl AclTx {
             media: VecDeque::new(),
             current: None,
             in_controller: 0,
+            completed: 0,
         });
     }
 
@@ -113,11 +116,17 @@ impl AclTx {
         self.links.iter().find(|l| l.handle == handle).map_or(0, |l| l.in_controller)
     }
 
+    /// Packets of the link the controller has sent since it came up
+    pub fn completed(&self, handle: u16) -> u64 {
+        self.links.iter().find(|l| l.handle == handle).map_or(0, |l| l.completed)
+    }
+
     pub fn on_completed(&mut self, handle: u16, packets: u16) {
         // Never more than it was given: a wrong count must not make credits
         if let Some(l) = self.link(handle) {
             let n = packets.min(l.in_controller);
             l.in_controller -= n;
+            l.completed += u64::from(n);
             self.free += n;
         }
     }

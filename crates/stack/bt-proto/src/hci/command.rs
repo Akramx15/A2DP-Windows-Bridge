@@ -32,12 +32,14 @@ pub mod opcode {
     pub const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
     pub const WRITE_CLASS_OF_DEVICE: u16 = 0x0C24;
     pub const WRITE_AUTOMATIC_FLUSH_TIMEOUT: u16 = 0x0C28;
+    pub const SET_AFH_HOST_CHANNEL_CLASSIFICATION: u16 = 0x0C3F;
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = 0x0C56;
     pub const READ_LOCAL_VERSION: u16 = 0x1001;
     pub const READ_LOCAL_SUPPORTED_COMMANDS: u16 = 0x1002;
     pub const READ_LOCAL_SUPPORTED_FEATURES: u16 = 0x1003;
     pub const READ_BUFFER_SIZE: u16 = 0x1005;
     pub const READ_BD_ADDR: u16 = 0x1009;
+    pub const READ_ENCRYPTION_KEY_SIZE: u16 = 0x1408;
 }
 
 /// A command, with what it takes. Keys are secrets: `Debug` hides them.
@@ -138,6 +140,10 @@ pub enum Command {
         handle: u16,
         slots: u16,
     },
+    /// Bit n: channel n may be used (or nothing is known of it)
+    SetAfhHostChannelClassification {
+        map: [u8; 10],
+    },
     WriteSimplePairingMode {
         on: bool,
     },
@@ -146,6 +152,9 @@ pub enum Command {
     ReadLocalSupportedFeatures,
     ReadBufferSize,
     ReadBdAddr,
+    ReadEncryptionKeySize {
+        handle: u16,
+    },
     /// Any other command
     Raw {
         opcode: u16,
@@ -189,12 +198,14 @@ impl Command {
             Command::WriteScanEnable { .. } => opcode::WRITE_SCAN_ENABLE,
             Command::WriteClassOfDevice { .. } => opcode::WRITE_CLASS_OF_DEVICE,
             Command::WriteAutomaticFlushTimeout { .. } => opcode::WRITE_AUTOMATIC_FLUSH_TIMEOUT,
+            Command::SetAfhHostChannelClassification { .. } => opcode::SET_AFH_HOST_CHANNEL_CLASSIFICATION,
             Command::WriteSimplePairingMode { .. } => opcode::WRITE_SIMPLE_PAIRING_MODE,
             Command::ReadLocalVersion => opcode::READ_LOCAL_VERSION,
             Command::ReadLocalSupportedCommands => opcode::READ_LOCAL_SUPPORTED_COMMANDS,
             Command::ReadLocalSupportedFeatures => opcode::READ_LOCAL_SUPPORTED_FEATURES,
             Command::ReadBufferSize => opcode::READ_BUFFER_SIZE,
             Command::ReadBdAddr => opcode::READ_BD_ADDR,
+            Command::ReadEncryptionKeySize { .. } => opcode::READ_ENCRYPTION_KEY_SIZE,
             Command::Raw { opcode, .. } => *opcode,
         }
     }
@@ -252,7 +263,10 @@ impl Command {
             | Command::UserConfirmationRequestNegativeReply { addr }
             | Command::UserPasskeyRequestNegativeReply { addr }
             | Command::RemoteOobDataRequestNegativeReply { addr } => p.put_addr(*addr),
-            Command::AuthenticationRequested { handle } => p.put_u16_le(*handle),
+            Command::AuthenticationRequested { handle } | Command::ReadEncryptionKeySize { handle } => {
+                p.put_u16_le(*handle);
+            }
+            Command::SetAfhHostChannelClassification { map } => p.extend_from_slice(map),
             Command::SetConnectionEncryption { handle, on } => {
                 p.put_u16_le(*handle);
                 p.put_u8(u8::from(*on));
@@ -294,6 +308,7 @@ impl Command {
         match self {
             Command::Disconnect { handle, .. }
             | Command::AuthenticationRequested { handle }
+            | Command::ReadEncryptionKeySize { handle }
             | Command::SetConnectionEncryption { handle, .. }
             | Command::WriteAutomaticFlushTimeout { handle, .. } => Some(*handle),
             _ => None,
@@ -322,6 +337,10 @@ mod tests {
             Command::WriteAutomaticFlushTimeout { handle: 1, slots: 160 }.encode(),
             [0x28, 0x0C, 4, 1, 0, 0xA0, 0]
         );
+        assert_eq!(Command::ReadEncryptionKeySize { handle: 1 }.encode(), [0x08, 0x14, 2, 1, 0]);
+        let map = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0x7F];
+        let afh = Command::SetAfhHostChannelClassification { map }.encode();
+        assert_eq!((&afh[..3], &afh[3..]), (&[0x3F, 0x0C, 10][..], &map[..]));
     }
 
     #[test]

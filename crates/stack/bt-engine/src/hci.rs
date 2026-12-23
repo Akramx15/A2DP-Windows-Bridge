@@ -7,6 +7,7 @@
 //! controller ignores never blocks the others.
 
 use std::collections::VecDeque;
+use std::fmt;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
@@ -38,11 +39,67 @@ pub struct ControllerInfo {
     /// Bluetooth SIG company ID of the chip's maker
     pub manufacturer: u16,
     pub lmp_subversion: u16,
+    /// Supported HCI commands (Core Vol 4 Part E, 6.27)
+    pub commands: Commands,
     /// Supported LMP features, page 0
     pub features: [u8; 8],
     /// Bytes of data an ACL packet may hold, and how many it buffers
     pub acl_len: u16,
     pub acl_packets: u16,
+}
+
+/// The bits of Read Local Supported Commands
+#[derive(Clone, PartialEq, Eq)]
+pub struct Commands([u8; 64]);
+
+impl Default for Commands {
+    fn default() -> Commands {
+        Commands([0; 64])
+    }
+}
+
+/// 64 bytes say nothing in a log
+impl fmt::Debug for Commands {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Commands({})", self.0.iter().map(|b| b.count_ones()).sum::<u32>())
+    }
+}
+
+impl Commands {
+    fn has(&self, octet: usize, bit: u8) -> bool {
+        self.0[octet] >> bit & 1 == 1
+    }
+
+    pub fn read_encryption_key_size(&self) -> bool {
+        self.has(20, 4)
+    }
+
+    /// LE Read Buffer Size v2: the isochronous channels of LE Audio
+    pub fn isochronous_channels(&self) -> bool {
+        self.has(41, 5)
+    }
+}
+
+/// Why the controller cannot be used (any more)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fault {
+    /// Not one answer to HCI Reset
+    NoAnswer,
+    /// It answered, but bring-up failed
+    Unusable(&'static str),
+    StoppedAnswering,
+    HardwareError,
+}
+
+impl fmt::Display for Fault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Fault::NoAnswer => "the controller does not answer HCI Reset",
+            Fault::Unusable(why) => why,
+            Fault::StoppedAnswering => "the controller stopped answering",
+            Fault::HardwareError => "the controller reported a hardware error",
+        })
+    }
 }
 
 impl ControllerInfo {
@@ -74,9 +131,10 @@ pub enum Output {
     /// Bring-up is complete
     Ready,
     /// The controller cannot be used
-    Failed(&'static str),
-    /// A command succeeded, or was started (Command Status)
-    Answered(Command),
+    Failed(Fault),
+    /// A command succeeded, or was started (Command Status, without
+    /// parameters); what it answered after its status
+    Answered(Command, Vec<u8>),
     /// A command failed, with the HCI status
     Refused(Command, u8),
 }
@@ -195,7 +253,7 @@ impl Hci {
         if self.state == State::Starting {
             self.bring_up(&command, status, params);
         } else if status == status::SUCCESS {
-            self.out.push_back(Output::Answered(command));
+            self.out.push_back(Output::Answered(command, params.to_vec()));
         } else {
             self.out.push_back(Output::Refused(command, status));
         }
@@ -207,13 +265,19 @@ impl Hci {
         let ok = status == status::SUCCESS;
         let mut r = Reader::new(params);
         let next = match command {
-            Command::Reset if !ok => return self.fail("HCI Reset failed"),
+            Command::Reset if !ok => return self.unusable("HCI Reset failed"),
             Command::Reset => Command::ReadLocalVersion,
             Command::ReadLocalVersion => {
                 if ok && let (Ok(hci), Ok(_), Ok(_)) = (r.u8(), r.u16_le(), r.u8()) {
                     self.info.hci_version = hci;
                     self.info.manufacturer = r.u16_le().unwrap_or_default();
                     self.info.lmp_subversion = r.u16_le().unwrap_or_default();
+                }
+                Command::ReadLocalSupportedCommands
+            }
+            Command::ReadLocalSupportedCommands => {
+                if ok && let Ok(commands) = r.array() {
+                    self.info.commands = Commands(commands);
                 }
                 Command::ReadLocalSupportedFeatures
             }
@@ -224,17 +288,19 @@ impl Hci {
                 Command::ReadBdAddr
             }
             Command::ReadBdAddr => {
-                let (true, Ok(addr)) = (ok, r.addr()) else { return self.fail("the controller has no address") };
+                let (true, Ok(addr)) = (ok, r.addr()) else {
+                    return self.unusable("the controller has no address");
+                };
                 self.info.addr = Some(addr);
                 Command::ReadBufferSize
             }
             Command::ReadBufferSize => {
                 let (true, Ok(len), Ok(_), Ok(packets)) = (ok, r.u16_le(), r.u8(), r.u16_le()) else {
-                    return self.fail("the controller does not tell its buffers");
+                    return self.unusable("the controller does not tell its buffers");
                 };
                 // The least the specification allows is 27 bytes
                 if len < 27 || packets == 0 {
-                    return self.fail("the controller has no ACL buffers");
+                    return self.unusable("the controller has no ACL buffers");
                 }
                 self.info.acl_len = len;
                 self.info.acl_packets = packets;
@@ -262,7 +328,11 @@ impl Hci {
         self.queue.push_front(next);
     }
 
-    fn fail(&mut self, why: &'static str) {
+    fn unusable(&mut self, why: &'static str) {
+        self.fail(Fault::Unusable(why));
+    }
+
+    fn fail(&mut self, why: Fault) {
         if self.state != State::Failed {
             self.state = State::Failed;
             self.queue.clear();
@@ -281,7 +351,7 @@ impl Hci {
             self.credits = self.credits.max(1);
             if command == Command::Reset {
                 if self.resets >= RESET_TRIES {
-                    return self.fail("the controller does not answer HCI Reset");
+                    return self.fail(Fault::NoAnswer);
                 }
                 self.resets += 1;
                 self.queue.push_front(Command::Reset);
@@ -289,7 +359,7 @@ impl Hci {
             }
             self.unanswered += 1;
             if self.unanswered >= MAX_UNANSWERED {
-                return self.fail("the controller stopped answering");
+                return self.fail(Fault::StoppedAnswering);
             }
             self.answered(command, status::UNKNOWN_COMMAND, &[]);
         }
@@ -297,7 +367,7 @@ impl Hci {
 
     /// A hardware error: the controller lost its state
     pub fn on_hardware_error(&mut self) {
-        self.fail("the controller reported a hardware error");
+        self.fail(Fault::HardwareError);
     }
 }
 
@@ -315,7 +385,10 @@ pub(crate) mod tests {
     pub(crate) fn answer(opcode: u16) -> Vec<u8> {
         match opcode {
             0x1001 => vec![0, 9, 1, 0, 9, 0x5D, 0, 0x61, 0x87],
+            // Read Encryption Key Size, no isochronous channels
+            0x1002 => [&[0][..], &[0; 20], &[0x10], &[0; 43]].concat(),
             0x1003 => vec![0, 0, 0, 0, 0, 0, 0, 0x48, 0],
+            0x1408 => vec![0, 0x0B, 0, 16],
             0x1009 => vec![0, 1, 0, 0, 0xD0, 0xA2, 0],
             0x1005 => vec![0, 0xFD, 0x03, 0, 8, 0, 0, 0],
             _ => vec![0],
@@ -339,12 +412,13 @@ pub(crate) mod tests {
         }
         assert_eq!(
             seen,
-            [0x0C03, 0x1001, 0x1003, 0x1009, 0x1005, 0x0C01, 0x0C56, 0x0C13, 0x0C24, 0x0C18, 0x080F, 0x0C1A]
+            [0x0C03, 0x1001, 0x1002, 0x1003, 0x1009, 0x1005, 0x0C01, 0x0C56, 0x0C13, 0x0C24, 0x0C18, 0x080F, 0x0C1A]
         );
         assert_eq!(h.next_output(), Some(Output::Ready));
         let i = h.info();
         assert_eq!((i.acl_len, i.acl_packets, i.manufacturer, i.lmp_subversion), (1021, 8, 0x5D, 0x8761));
         assert!(i.non_flushable_packets() && i.simple_pairing());
+        assert!(i.commands.read_encryption_key_size() && !i.commands.isochronous_channels());
         assert_eq!(h.next_timeout(), None);
     }
 
@@ -360,7 +434,7 @@ pub(crate) mod tests {
             seen.push(opcode(&p));
             h.on_command_complete(opcode(&p), 5, &answer(opcode(&p)));
         }
-        assert_eq!((seen.len(), seen.last()), (13, Some(&0x0406)));
+        assert_eq!((seen.len(), seen.last()), (14, Some(&0x0406)));
     }
 
     #[test]
@@ -387,7 +461,7 @@ pub(crate) mod tests {
             h.on_timeout(now);
         }
         assert_eq!(h.next_command(now), None);
-        assert!(matches!(h.next_output(), Some(Output::Failed(_))));
+        assert_eq!(h.next_output(), Some(Output::Failed(Fault::NoAnswer)));
         // Nothing is sent to it any more
         h.send(Command::ReadBdAddr);
         assert_eq!(h.next_command(now), None);
@@ -423,7 +497,7 @@ pub(crate) mod tests {
         assert!(h.next_command(T0).is_some());
         assert!(h.next_command(T0).is_some());
         h.on_command_status(0x0406, 1, 2);
-        assert_eq!(h.next_output(), Some(Output::Answered(commands[0].clone())));
+        assert_eq!(h.next_output(), Some(Output::Answered(commands[0].clone(), vec![])));
         assert_eq!(h.next_output(), Some(Output::Refused(commands[1].clone(), 2)));
     }
 
