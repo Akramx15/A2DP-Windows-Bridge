@@ -61,6 +61,7 @@
 #![forbid(unsafe_code)]
 
 pub mod agent;
+pub mod control;
 mod hub;
 pub mod peer;
 mod redact;

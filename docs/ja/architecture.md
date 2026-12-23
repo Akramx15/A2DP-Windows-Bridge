@@ -143,7 +143,7 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 - transport のクレートは、スタック（`btstack-sys`、`bt-host`）に依存しません。
 - processing のクレートも、スタックに依存しません。
 - `vendor-control` も、スタックに依存しません。Bluetooth スタックは `bt-api` を通してだけ使い、`bt-host` がそれを実装します。
-- `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。`bt-host` を直接使うのは、スタックの構成と起動、キーファイル、HCI キャプチャだけです。
+- `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。`bt-host` を直接使うのは、スタックの構成と起動だけです。キーファイルは `bt-store`、HCI キャプチャは `bt-hci` にあります。
 - スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。`a2dp-caps` は開発者モードの設定にだけ使い、エンコード済みのパケットは `media-queue` から受け取ります。
 
 ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使い、`audio-render` は `processing` の `dsp` を使います。
@@ -172,12 +172,13 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 | `crates/profiles` | `auracast` | Auracast のブロードキャスト: 構成と音量、2 台のアダプターを使った 5.1 の送信、受信機にブロードキャストの再生を指示するアシスタント |
 | `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
 | `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
-| `crates/profiles` | `hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す。`hid-types` は `bt-api` が使う入力の型 |
 | `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
 | `crates/stack` | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
-| `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、リンクキー、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、HCI キャプチャ（`.pklg`）、LE Audio（`le/`） |
+| `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、LE Audio（`le/`） |
 | `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。`bt-host` が `BtHost` に実装する |
-| `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路 |
+| `crates/stack` | `bt-store` | ペアリングのファイル: リンクキー、LE のボンド、Windows から取り込んだ LE のキー、協調セット、GATT キャッシュ、HID ディスクリプター。スタックの動作中は `bt-host` が使い、停止中はコアが変更する |
+| `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路。HCI キャプチャ（`.pklg`） |
 | `crates/transport` | `hci-transport` | `nusb` による HCI over USB（"H2"）と、仮想コントローラー（`tools/emu`）への H4 over TCP |
 | `crates/transport` | `bt-chips` | HCI の初期化前のコントローラーの準備: チップのローダー（`bringup`）、ファームウェアの検索、チップのプローブとチップスクリプト、チップの検出 |
 | `crates/transport` | `driver-proto` | アプリと BlueCaster 独自の USB ドライバーの間でやり取りするメッセージ |
@@ -415,7 +416,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 - ほかのユーザーは読み取れません。ファイルを別の PC にコピーしても、その PC では読み取れません。
 - 以前のバージョンの平文のファイルは、読み込んだあと暗号化して書き直します。
 - 復号できないファイルは `<名前>.undecryptable` として残し、そのデバイスはペアリングし直します。
-- BTstack の LE の TLV は、BlueCaster 自身が保持します（`btstack-sys` の `TlvStore`。内容は `btstack_tlv_windows` が書いていたものと同じ）。
+- BTstack の LE の TLV は、BlueCaster 自身が保持します（`bt-store` の `TlvFile`。内容は `btstack_tlv_windows` が書いていたものと同じ）。
 - 復元のときに管理者権限のヘルパーが読む `keys_for_windows.json` は、平文のままです。ヘルパーが別の管理者アカウントで動くことがあるためです。このファイルはヘルパーの終了時に削除します。
 
 ### オーディオエンコーダー {#audio-encoders}
@@ -468,7 +469,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 
 #### エンコーダーのインターフェイス {#encoder-interface}
 
-- すべてのエンコーダーは `codec::Encoder` トレイトを実装しています。エンコーダーは、入力の PCM 形式と 1 回の呼び出しで使うフレーム数を示し、コーデックのフレームを返します。
+- すべてのエンコーダーは `codec::Encoder` トレイトを実装しています。エンコーダーは、入力の PCM 形式と 1 回の呼び出しで使うフレーム数を示し、コーデックのフレームを返します。コーデックを追加する手順は[開発者向けノート](../codec-dev)をご覧ください。
 - libopenaptx は、4 ステレオサンプル単位でパックされた 24 bit リトルエンディアン PCM を受け取ります。
   - aptX のラッパーが、16 bit または 32 bit のサンプルをこの形式に変換します。
   - モノラルの入力は、両チャネルに複製します。

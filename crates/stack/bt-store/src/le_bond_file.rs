@@ -14,6 +14,12 @@
 
 use std::path::{Path, PathBuf};
 
+use bt_api::store::TlvStore;
+
+/// The target of this module's log lines: its path from when it was in
+/// bt-host, which the diagnostics match on
+const LOG_TARGET: &str = "bt_host::le_bond_file";
+
 /// One bond as BTstack keeps it: addresses in display order, keys and Rand
 /// most significant octet first
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +137,7 @@ pub fn adapter_files(shared: &Path) -> Vec<PathBuf> {
 /// Drops the bonds of the identity `addr` from the shared file `path` and
 /// every adapter's file beside it ([`adapter_files`]) while no stack holds
 /// them (a running one deletes through BTstack instead:
-/// [`crate::BtHost::forget_le_bond`]). Returns how many were dropped; a
+/// `BtHost::forget_le_bond`). Returns how many were dropped; a
 /// missing file has none.
 pub fn forget(path: &Path, addr: &[u8; 6]) -> std::io::Result<usize> {
     forget_except(path, None, addr)
@@ -200,12 +206,12 @@ impl TlvFile {
             Ok(data) => entries(&data),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => {
-                tracing::warn!("LE Audio: the bonds file cannot be read ({}), starting without bonds", e.kind());
+                tracing::warn!(target: LOG_TARGET, "LE Audio: the bonds file cannot be read ({}), starting without bonds", e.kind());
                 Vec::new()
             }
         };
         let bonds = entries.iter().filter(|(t, _)| is_bond_tag(*t)).count();
-        tracing::info!("LE Audio: {bonds} bond(s) loaded");
+        tracing::info!(target: LOG_TARGET, "LE Audio: {bonds} bond(s) loaded");
         TlvFile { path: path.to_path_buf(), entries }
     }
 
@@ -218,7 +224,7 @@ impl TlvFile {
         let path = adapter_file(shared, local);
         if path.exists() {
             let file = TlvFile::open(&path);
-            tracing::info!("LE Audio: the bonds of this adapter, its own file");
+            tracing::info!(target: LOG_TARGET, "LE Audio: the bonds of this adapter, its own file");
             return file;
         }
         let mut file = TlvFile::open(shared);
@@ -226,25 +232,25 @@ impl TlvFile {
         if !file.entries.is_empty() {
             file.save();
         }
-        tracing::info!("LE Audio: the first start on this adapter: its bonds start as a copy of the shared file");
+        tracing::info!(target: LOG_TARGET, "LE Audio: the first start on this adapter: its bonds start as a copy of the shared file");
         file
     }
 
     fn save(&self) {
         if let Err(e) = win_sys::dpapi::write_secret(&self.path, &format(&self.entries)) {
-            tracing::error!("LE Audio: cannot write the bonds file: {e}");
+            tracing::error!(target: LOG_TARGET, "LE Audio: cannot write the bonds file: {e}");
         }
     }
 }
 
-impl btstack_sys::TlvStore for TlvFile {
+impl TlvStore for TlvFile {
     fn get(&mut self, tag: u32) -> Option<Vec<u8>> {
         self.entries.iter().find(|(t, _)| *t == tag).map(|(_, v)| v.clone())
     }
 
     fn store(&mut self, tag: u32, value: &[u8]) {
         if value.len() > MAX_VALUE {
-            tracing::warn!("LE Audio: TLV value of {} bytes not stored", value.len());
+            tracing::warn!(target: LOG_TARGET, "LE Audio: TLV value of {} bytes not stored", value.len());
             return;
         }
         if self.entries.iter().any(|(t, v)| *t == tag && v == value) {
@@ -363,7 +369,6 @@ mod tests {
 
     #[test]
     fn plain_bond_files_are_kept_encrypted() {
-        use btstack_sys::TlvStore;
         let dir = std::env::temp_dir().join(format!("bluecaster-tlv-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -397,7 +402,6 @@ mod tests {
     /// values: every entry comes out and goes back as it was
     #[test]
     fn a_full_file_of_16_bonds_is_kept() {
-        use btstack_sys::TlvStore;
         let dir = std::env::temp_dir().join(format!("bluecaster-tlv-16-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -475,7 +479,6 @@ mod tests {
 
     #[test]
     fn an_adapter_starts_from_the_shared_file_then_keeps_its_own() {
-        use btstack_sys::TlvStore;
         let dir = std::env::temp_dir().join(format!("bluecaster-tlv-adapter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

@@ -81,7 +81,7 @@ Turning the feature off:
 | Pairing with a number shown | `bt-host/src/hid/pairing.rs`, `btstack-sys/csrc/shim.c` |
 | Keyboard lights | `hid-input/src/leds.rs`, `bt-host/src/hid.rs`, `hogp.rs` |
 | Guard against held keys | `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
-| Where input goes (this process, the input helper, or counted only) | `hid-input/src/sink.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
+| Where input goes (this process, the input helper, or counted only) | `hid-types/src/lib.rs`, `hid-input/src/sink.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
 | Setting, device list, confirmation, keeping the stack up | `crates/app/core/src/hid.rs` |
 | IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
 | UI | `ui/src/screens/hid_host.rs`, `hid_enable_dialog.rs` |

@@ -24,7 +24,7 @@ use pipeline::CaptureInput;
 pub use pipeline::asha::MAX_DELAY_MS;
 use pipeline::asha::{ASHA_RATE, AshaChannel, AshaPipeline, AshaPipelineConfig};
 
-use crate::capture_path::CapturePath;
+use crate::capture_path::{CapturePath, Overrides, encode};
 use crate::stream::SourceRequest;
 
 const FIND_TIMEOUT: Duration = Duration::from_secs(8);
@@ -561,8 +561,10 @@ pub struct AshaAudioPath(CapturePath<AshaPipeline>);
 
 impl AshaAudioPath {
     pub fn start(source: &SourceRequest, stream: &AshaStream, stats: Arc<LinkStats>) -> Result<AshaAudioPath, String> {
-        CapturePath::start(source, ASHA_RATE, |format, _| stream.pipeline(crate::stream::input_format(format), stats))
-            .map(AshaAudioPath)
+        CapturePath::start(source, ASHA_RATE, &Overrides, |format, _| {
+            stream.pipeline(crate::stream::input_format(format), stats).map(|e| encode(e, AshaPipeline::stop))
+        })
+        .map(AshaAudioPath)
     }
 
     pub fn format(&self) -> Format {

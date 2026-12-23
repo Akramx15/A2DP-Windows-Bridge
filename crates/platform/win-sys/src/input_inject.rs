@@ -6,6 +6,7 @@
 //! acceleration settings apply too. Every event carries [`INJECTED_TAG`] in
 //! `dwExtraInfo`, so a low-level hook can tell our input from a real device.
 
+pub use hid_types::{Inject, MouseButton};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CAPITAL, VK_NUMLOCK, VK_SCROLL};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
@@ -31,47 +32,6 @@ pub const INJECTED_TAG: usize = 0x4243_4849;
 // winuser.h XBUTTON1 / XBUTTON2, the mouseData of an X button event
 const XBUTTON1: u32 = 1;
 const XBUTTON2: u32 = 2;
-
-/// A mouse button
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MouseButton {
-    Left,
-    Right,
-    Middle,
-    /// Usually "Back"
-    X1,
-    /// Usually "Forward"
-    X2,
-}
-
-/// One input event for Windows
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Inject {
-    /// A key by its PS/2 set 1 scan code; `extended` is the E0 prefix
-    Key {
-        scan: u16,
-        extended: bool,
-        up: bool,
-    },
-    /// A key by virtual key code (media and browser keys, Pause)
-    VirtualKey {
-        vk: u16,
-        up: bool,
-    },
-    /// A relative pointer move in mouse units
-    Move {
-        dx: i32,
-        dy: i32,
-    },
-    Button {
-        button: MouseButton,
-        up: bool,
-    },
-    /// Vertical wheel in `WHEEL_DELTA` units (120 = one notch, positive = away from the user)
-    Wheel(i32),
-    /// Horizontal wheel in `WHEEL_DELTA` units (positive = right)
-    HWheel(i32),
-}
 
 #[derive(Debug, thiserror::Error)]
 pub enum InjectError {

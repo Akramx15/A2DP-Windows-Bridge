@@ -254,7 +254,7 @@ pub fn devices_file(config: &Path) -> PathBuf {
     crate::paths::devices_dir(config).join("hid_devices.txt")
 }
 
-/// The report descriptors kept per device (bt_host::hid::descriptor_file)
+/// The report descriptors kept per device (bt_store::hid_files::descriptor_file)
 pub fn descriptors_dir(config: &Path) -> PathBuf {
     crate::paths::devices_dir(config).join("hid_descriptors")
 }
@@ -691,7 +691,7 @@ impl Inner {
         }
         if let Some(addr) = addr {
             self.hid.connected.lock().unwrap_or_else(|e| e.into_inner()).retain(|&a| a != addr);
-            bt_host::hid::forget_descriptors(&descriptors_dir(self.config_dir()), &addr);
+            bt_store::hid_files::forget_descriptors(&descriptors_dir(self.config_dir()), &addr);
             let dir = self.config_dir();
             if cli_le || removed.iter().any(|e| e.le.is_some()) {
                 // Its LE bond, unless LE Audio headphones of that address
@@ -699,7 +699,7 @@ impl Inner {
                 if !crate::devices::load_le(dir).iter().any(|d| d.address.eq_ignore_ascii_case(address))
                     && !host.as_ref().is_some_and(|h| h.forget_le_bond(addr))
                 {
-                    match bt_host::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
+                    match bt_store::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
                         Ok(n) => tracing::debug!("keyboards and mice: {n} LE bond(s) removed from the file"),
                         Err(e) => {
                             tracing::warn!("keyboards and mice: the LE bonds file cannot be changed ({})", e.kind())
@@ -710,7 +710,7 @@ impl Inner {
                 // Unless headphones of the same address are saved too; its
                 // link key alone (its LE keys stay with an LE Audio entry)
                 if !host.as_ref().is_some_and(|h| h.forget_link_key_only(addr)) {
-                    bt_host::link_keys::forget(&crate::paths::link_keys_file(dir), &addr);
+                    bt_store::link_keys::forget(&crate::paths::link_keys_file(dir), &addr);
                 }
             }
         }
@@ -1289,7 +1289,7 @@ mod tests {
         let options = crate::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -1312,7 +1312,7 @@ mod tests {
         let options = crate::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

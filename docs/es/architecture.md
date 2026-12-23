@@ -143,7 +143,7 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 - Los crates de transport no dependen de la pila (`btstack-sys`, `bt-host`).
 - Los crates de processing tampoco dependen de la pila.
 - `vendor-control` tampoco depende de la pila. Solo usa la pila Bluetooth a través de `bt-api`, que implementa `bt-host`.
-- `bluecaster-core` también llama a la pila en ejecución solo a través de `bt-api`. Usa `bt-host` directamente solo para configurar e iniciar la pila, y para los archivos de claves y la captura HCI.
+- `bluecaster-core` también llama a la pila en ejecución solo a través de `bt-api`. Usa `bt-host` directamente solo para configurar e iniciar la pila. Los archivos de claves están en `bt-store` y la captura HCI, en `bt-hci`.
 - La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` solo usa `a2dp-caps` para los ajustes del modo de desarrollador y recibe los paquetes codificados de `media-queue`.
 
 Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`, y `audio-render` usa `dsp`, de `processing`.
@@ -172,12 +172,13 @@ Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `med
 | `crates/profiles` | `auracast` | Transmisiones Auracast: la configuración y el volumen de una transmisión, 5.1 desde dos adaptadores, el asistente que indica a los receptores que reproduzcan la transmisión |
 | `crates/profiles` | `voice-link` | El audio del micrófono del auricular (modo de desarrollador): la captura mezclada a mono para el sentido de subida y los códecs de voz CVSD / mSBC / LC3-SWB sobre cargas SCO. `audio-render` reproduce el micrófono en el dispositivo de salida elegido |
 | `crates/profiles` | `lan-audio` | Enlace de audio entre PC: PCM de un PC a otro por la red local, emparejado y cifrado |
-| `crates/profiles` | `hid-input`, `input-helper` | Teclados y ratones: decodifica los informes HID en eventos de teclas y de ratón. Un proceso auxiliar en la sesión del usuario los pasa a Windows |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Teclados y ratones: decodifica los informes HID en eventos de teclas y de ratón. Un proceso auxiliar en la sesión del usuario los pasa a Windows. `hid-types` contiene los tipos de entrada que usa `bt-api` |
 | `crates/profiles` | `vendor-control` | Los protocolos de control propios de los fabricantes de auriculares (cancelación de ruido, ecualizador, multipunto, batería, ajustes de códec) sobre RFCOMM, L2CAP clásico y GATT |
 | `crates/stack` | `btstack-sys` | Compila BTstack con `cc` (MSVC), declaraciones FFI escritas a mano y envoltorios seguros, `btstack_config.h`. BTstack solo puede llamarse en el hilo de su bucle de ejecución, algo que garantiza el token `!Send` `Stack` |
-| `crates/stack` | `bt-host` | Ejecuta BTstack en su propio hilo, controlado mediante comandos y eventos tipados: GAP, A2DP Source, AVRCP, SDP, canales RFCOMM para el paso directo (`rfcomm.*`), claves de enlace, los servicios SDP de un dispositivo, AFH, la ejecución de los cargadores de chips, la lectura de datos del chip y los scripts de chip de `bt-chips`, captura HCI (`.pklg`), LE Audio (`le/`) |
+| `crates/stack` | `bt-host` | Ejecuta BTstack en su propio hilo, controlado mediante comandos y eventos tipados: GAP, A2DP Source, AVRCP, SDP, canales RFCOMM para el paso directo (`rfcomm.*`), los servicios SDP de un dispositivo, AFH, la ejecución de los cargadores de chips, la lectura de datos del chip y los scripts de chip de `bt-chips`, LE Audio (`le/`) |
 | `crates/stack` | `bt-api` | La interfaz independiente de la pila para el código que está por encima de ella: las llamadas por función (la transmisión A2DP, el volumen y los botones, el enlace de voz, LE Audio, las difusiones, los audífonos, los teclados y ratones, el emparejamiento, la búsqueda de dispositivos, RFCOMM, L2CAP, GATT, SDP) como traits y sus tipos de datos, además de los extremos de transmisión A2DP como información de códec sin procesar; `bt-host` implementa los traits para `BtHost` |
-| `crates/transport` | `bt-hci` | El contrato entre la pila y sus transportes HCI: paquetes, solicitudes de control USB, el camino de vuelta a la pila |
+| `crates/stack` | `bt-store` | Los archivos de emparejamiento: claves de enlace, vínculos LE, claves LE tomadas de Windows, conjuntos coordinados, la caché GATT y los descriptores HID. `bt-host` los usa mientras la pila está en ejecución, y el núcleo los modifica mientras está detenida |
+| `crates/transport` | `bt-hci` | El contrato entre la pila y sus transportes HCI: paquetes, solicitudes de control USB, el camino de vuelta a la pila; la captura HCI (`.pklg`) |
 | `crates/transport` | `hci-transport` | HCI sobre USB («H2») con `nusb`, y H4 sobre TCP hacia un controlador virtual (`tools/emu`) |
 | `crates/transport` | `bt-chips` | La puesta en marcha del controlador antes de iniciar HCI: los cargadores de chips (`bringup`), la búsqueda del firmware, la lectura de datos del chip y los scripts de chip, la detección de chips |
 | `crates/transport` | `driver-proto` | Los mensajes entre la aplicación y el controlador USB propio de BlueCaster |
@@ -415,7 +416,7 @@ Desarrollador > Transmisión > Fabricantes fija cuándo se ejecuta cada módulo 
 - Otros usuarios no pueden leerlos, ni tampoco otro PC al que se copien.
 - Los archivos en texto plano de versiones anteriores se leen y se reescriben cifrados.
 - Un archivo que no se puede descifrar se conserva como `<nombre>.undecryptable`, y sus dispositivos se emparejan de nuevo.
-- BlueCaster guarda por su cuenta el TLV LE de BTstack (el `TlvStore` de `btstack-sys`, con el contenido que escribía `btstack_tlv_windows`).
+- BlueCaster guarda por su cuenta el TLV LE de BTstack (el `TlvFile` de `bt-store`, con el contenido que escribía `btstack_tlv_windows`).
 - `keys_for_windows.json`, que el auxiliar elevado lee durante una restauración, sigue en texto plano, porque el auxiliar puede ejecutarse como otro administrador. El archivo se borra cuando el auxiliar termina.
 
 ### Codificadores de audio {#audio-encoders}
@@ -468,7 +469,7 @@ Modo de desarrollador, `abr_extended`.
 
 #### Interfaz de los codificadores {#encoder-interface}
 
-- Todos los codificadores implementan el trait `codec::Encoder`. Un codificador indica el formato PCM y cuántas tramas consume una llamada, y devuelve tramas del códec.
+- Todos los codificadores implementan el trait `codec::Encoder`. Un codificador indica el formato PCM y cuántas tramas consume una llamada, y devuelve tramas del códec. Para añadir un códec, consulte la [nota para desarrolladores](../codec-dev).
 - libopenaptx espera grupos de 4 muestras estéreo como PCM de 24 bits empaquetado little-endian.
   - Los envoltorios de aptX convierten las muestras de 16 o 32 bits a ese formato.
   - La entrada mono se duplica en ambos canales.

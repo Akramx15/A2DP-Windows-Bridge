@@ -66,6 +66,7 @@ pub mod pairing;
 pub mod rfcomm;
 pub mod sdp;
 pub mod sink;
+pub mod store;
 pub mod tuning;
 pub mod unicast;
 pub mod voice;

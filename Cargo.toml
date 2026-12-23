@@ -36,6 +36,7 @@ members = [
     "crates/audio/audio-devices",
     "crates/profiles/le-audio",
     "crates/profiles/auracast",
+    "crates/stack/bt-store",
     "crates/stack/bt-host",
     "crates/codecs/a2dp-sink",
     "crates/processing/media-queue",
@@ -46,6 +47,7 @@ members = [
     "crates/profiles/voice-link",
     "crates/processing/dsp",
     "crates/audio/test-signal",
+    "crates/profiles/hid-types",
     "crates/profiles/hid-input",
     "crates/profiles/input-helper",
     "crates/audio/pcm-link",
@@ -102,6 +104,7 @@ codec-g722 = { path = "crates/codecs/codec-g722" }
 # Members opt in to codecs: core takes "default", the others only what they use
 codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
+bt-store = { path = "crates/stack/bt-store" }
 bt-host = { path = "crates/stack/bt-host" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }
@@ -123,6 +126,7 @@ aptx-adaptive = { path = "crates/codecs/aptx-adaptive" }
 voice-link = { path = "crates/profiles/voice-link" }
 dsp = { path = "crates/processing/dsp" }
 test-signal = { path = "crates/audio/test-signal" }
+hid-types = { path = "crates/profiles/hid-types" }
 hid-input = { path = "crates/profiles/hid-input" }
 input-helper = { path = "crates/profiles/input-helper" }
 pcm-link = { path = "crates/audio/pcm-link" }

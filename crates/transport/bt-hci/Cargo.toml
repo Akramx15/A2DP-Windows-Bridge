@@ -10,5 +10,9 @@ publish.workspace = true
 # Upstream::for_test: transport tests without a running stack
 test-util = []
 
+[dependencies]
+# capture.rs: a capture started, stopped or saved
+tracing.workspace = true
+
 [lints]
 workspace = true

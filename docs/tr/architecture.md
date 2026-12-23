@@ -143,7 +143,7 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - transport crate'leri yığına (`btstack-sys`, `bt-host`) bağlı değildir.
 - processing crate'leri de yığına bağlı değildir.
 - `vendor-control` da yığına bağlı değildir. Bluetooth yığınını yalnızca `bt-host`'un uyguladığı `bt-api` üzerinden kullanır.
-- `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. `bt-host`'u doğrudan yalnızca yığını yapılandırıp başlatmak, anahtar dosyaları ve HCI yakalama için kullanır.
+- `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. `bt-host`'u doğrudan yalnızca yığını yapılandırıp başlatmak için kullanır. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
 - Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, `a2dp-caps` crate'ini yalnızca geliştirici modu ayarları için kullanır ve kodlanmış paketleri `media-queue` üzerinden alır.
 
 Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini, `audio-render` ise `processing` içindeki `dsp` crate'ini kullanır.
@@ -172,12 +172,13 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 | `crates/profiles` | `auracast` | Auracast yayınları: yayının yapılandırması ve ses düzeyi, iki bağdaştırıcıdan gönderilen 5.1, alıcılara yayını çalmalarını söyleyen yardımcı |
 | `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri. Mikrofon sesini seçilen çıkış cihazında `audio-render` çalar |
 | `crates/profiles` | `lan-audio` | PC ses bağlantısı: yerel ağ üzerinden bir PC'den diğerine PCM, eşleştirilmiş ve şifreli |
-| `crates/profiles` | `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir. `hid-types`, `bt-api`'nin kullandığı giriş türlerini içerir |
 | `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
 | `crates/stack` | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
-| `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bağlantı anahtarları, bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, HCI yakalama (`.pklg`), LE Audio (`le/`) |
+| `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, LE Audio (`le/`) |
 | `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: role göre çağrılar (A2DP akışı, ses düzeyi ve düğmeler, ses bağlantısı, LE Audio, yayınlar, işitme cihazları, klavyeler ve fareler, eşleştirme, cihaz arama, RFCOMM, L2CAP, GATT, SDP) trait olarak ve veri türleri, ayrıca ham codec bilgisi olarak A2DP akış uç noktaları; `bt-host` bu trait'leri `BtHost` için uygular |
-| `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu |
+| `crates/stack` | `bt-store` | Eşleştirme dosyaları: bağlantı anahtarları, LE bağları, Windows'tan alınan LE anahtarları, eşgüdümlü kümeler, GATT önbelleği ve HID tanımlayıcıları. Yığın çalışırken bunları `bt-host` kullanır, yığın durdurulmuşken çekirdek değiştirir |
+| `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu; HCI yakalama (`.pklg`) |
 | `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
 | `crates/transport` | `bt-chips` | HCI başlatmasından önce denetleyiciyi hazırlama: yonga yükleyicileri (`bringup`), üretici yazılımı arama, yonga yoklaması ve yonga betikleri, yonga algılama |
 | `crates/transport` | `driver-proto` | Uygulama ile BlueCaster'ın kendi USB sürücüsü arasındaki iletiler |
@@ -415,7 +416,7 @@ Geliştirici > Akış > Üreticiler bölümü, her modülün ne zaman çalışac
 - Bu dosyaları diğer kullanıcılar okuyamaz; dosyalar başka bir bilgisayara kopyalanırsa o bilgisayar da okuyamaz.
 - Önceki sürümlerin düz metin dosyaları okunur ve şifrelenmiş olarak yeniden yazılır.
 - Şifresi çözülemeyen bir dosya `<name>.undecryptable` olarak saklanır ve dosyadaki cihazlar yeniden eşleştirilir.
-- BlueCaster, BTstack'in LE TLV'sini kendisi saklar (`btstack-sys` içindeki `TlvStore`; içeriği `btstack_tlv_windows`'un yazdığıyla aynıdır).
+- BlueCaster, BTstack'in LE TLV'sini kendisi saklar (`bt-store` içindeki `TlvFile`; içeriği `btstack_tlv_windows`'un yazdığıyla aynıdır).
 - Yönetici haklarıyla çalışan yardımcı programın geri yükleme sırasında okuduğu `keys_for_windows.json` düz metin olarak kalır, çünkü yardımcı program başka bir yönetici hesabıyla çalışabilir. Dosya, yardımcı program çıktığında silinir.
 
 ### Ses kodlayıcıları
@@ -468,7 +469,7 @@ Geliştirici modu, `abr_extended`.
 
 #### Kodlayıcı arabirimi
 
-- Tüm kodlayıcılar `codec::Encoder` trait'ini uygular. Kodlayıcı, PCM biçimini ve tek bir çağrının tükettiği çerçeve sayısını belirtir ve codec çerçeveleri döndürür.
+- Tüm kodlayıcılar `codec::Encoder` trait'ini uygular. Kodlayıcı, PCM biçimini ve tek bir çağrının tükettiği çerçeve sayısını belirtir ve codec çerçeveleri döndürür. Codec eklemek için [geliştirici notuna](../codec-dev) bakın.
 - libopenaptx, paketlenmiş 24 bit little-endian PCM olarak 4 stereo örneklik gruplar bekler.
   - aptX sarmalayıcıları 16 bit veya 32 bit örnekleri bu biçime dönüştürür.
   - Mono giriş her iki kanala kopyalanır.

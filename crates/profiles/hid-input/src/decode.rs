@@ -9,6 +9,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+pub use hid_types::InputKind;
+
 use crate::descriptor::{
     Field, MAX_VALUE_BITS, PAGE_BUTTON, PAGE_CONSUMER, PAGE_GENERIC_DESKTOP, PAGE_KEYBOARD, ReportDescriptor,
 };
@@ -269,15 +271,6 @@ impl Decoder {
         }
         kind
     }
-}
-
-/// What a device's reports carry ([`Decoder::kind`])
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct InputKind {
-    /// Keys of the keyboard page
-    pub keyboard: bool,
-    /// Pointer motion or mouse buttons
-    pub pointer: bool,
 }
 
 // Drops one holder of `p`; true when none is left

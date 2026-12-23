@@ -6,7 +6,7 @@
 
 use std::sync::LazyLock;
 
-use pipeline::channels::{AloneChannel, Channels, ChannelsHandle};
+use crate::channels::{AloneChannel, Channels, ChannelsHandle};
 
 static HANDLE: LazyLock<ChannelsHandle> = LazyLock::new(ChannelsHandle::default);
 

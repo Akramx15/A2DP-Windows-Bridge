@@ -16,10 +16,12 @@ mod bt_api_impl;
 mod btstack_codec;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
-    atheros, bringup, broadcom, chips, driver_facts, driver_package, intel, mediatek, probe, qualcomm, script,
+    atheros, bringup, broadcom, chips, driver_facts, driver_package, firmware_pick, intel, mediatek, probe, qualcomm,
+    realtek_btnic, script,
 };
 use bt_chips::{driver_files, mtk_debug_steps};
-pub mod capture;
+// The HCI capture (crate bt-hci) at its old path
+pub use bt_hci::capture;
 pub mod debug_command;
 pub mod esco_watch;
 pub mod events;
@@ -30,11 +32,11 @@ pub mod l2cap;
 mod l2cap_closes;
 mod l2cap_configs;
 mod le;
-pub mod le_bond_file;
+// The key files (crate bt-store) at their old paths
+pub use bt_store::{le_bond_file, le_gatt_cache, link_keys};
 pub mod le_import;
 pub mod le_survey;
 pub mod link_details;
-pub mod link_keys;
 pub use media_queue::media;
 pub mod outputs;
 pub mod rfcomm;
@@ -75,6 +77,7 @@ use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 use app::{HostApp, Job, Setup};
 pub use btstack_sys::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, expect_transport_loss, set_ctkd};
 
+pub use bt_store::le_sets::{forget as le_forget_stored_sirk, stored_sets as le_stored_sets};
 pub use capture::{HciCapture, Keep as CaptureKeep, MASKED_NOTE};
 pub use driver_files::{
     LoadedFirmware, Rejected as RejectedFirmware, loaded_firmware, package_inf as driver_package_inf,
@@ -88,7 +91,6 @@ pub use le::api::{
     LE_PAIRING_REFUSED, LE_SECURING_CUT,
 };
 pub use le::core::LeLinkParams;
-pub use le::gatt_cache as le_gatt_cache;
 pub use le::gatt_client::{GattChar as LeGattChar, GattService as LeGattService};
 pub use le::iso_recv::{
     ISO_STATUS_LOST, ISO_STATUS_POSSIBLY_INVALID, ISO_STATUS_VALID, LeRxHandle, LeRxStats, LeRxStream, MAX_RX_SDU,
@@ -101,7 +103,6 @@ pub use le::modules::asha::{
     UUID_READ_ONLY_PROPERTIES as ASHA_READ_ONLY_PROPERTIES, UUID_SERVICE_ASHA as ASHA_SERVICE,
     UUID_VOLUME as ASHA_VOLUME, level_of_volume as asha_level_of_volume, volume_of_level as asha_volume_of_level,
 };
-pub use le::modules::csip::{forget_stored_file as le_forget_stored_sirk, stored_sets as le_stored_sets};
 pub use le::{
     HearingAidAdvert, LeAddr, LeConfig, LeDeviceId, LeDeviceInfo, LeReconfigureError, LeScanResult, LeSduSink,
     LeStreamRequest, LeStreamStarted, LeStreamStats, LeStreamStatus,
@@ -570,33 +571,11 @@ fn backend(
     }
 }
 
-/// BTstack's Realtek firmware table: VID, PID, firmware name ("rtl8852bu_fw")
+/// BTstack's Realtek firmware table: VID, PID, firmware name ("rtl8852bu_fw").
+/// The callers of bt-chips hand it over as data (its `btstack_table`
+/// arguments).
 pub fn realtek_usb_firmware() -> &'static [(u16, u16, &'static str)] {
     btstack_sys::realtek_usb_firmware()
-}
-
-/// bt_chips::firmware_pick, with BTstack's Realtek table filled in
-pub mod firmware_pick {
-    use std::path::Path;
-
-    pub use bt_chips::firmware_pick::*;
-
-    use crate::chips::ChipVendor;
-
-    /// [`bt_chips::firmware_pick::preflight`] with BTstack's Realtek table
-    pub fn preflight(vendor: ChipVendor, vid: u16, pid: u16, dir: &Path) -> Option<Preflight> {
-        bt_chips::firmware_pick::preflight(vendor, vid, pid, dir, crate::realtek_usb_firmware())
-    }
-}
-
-/// bt_chips::realtek_btnic, with BTstack's Realtek table filled in
-pub mod realtek_btnic {
-    pub use bt_chips::realtek_btnic::*;
-
-    /// [`bt_chips::realtek_btnic::adapter_chip`] with BTstack's Realtek table
-    pub fn adapter_chip(vid: u16, pid: u16) -> Option<(&'static str, &'static str)> {
-        bt_chips::realtek_btnic::adapter_chip(vid, pid, crate::realtek_usb_firmware())
-    }
 }
 
 /// The BTstack thread raises its priority (MMCSS "Pro Audio" on Windows, as
@@ -917,7 +896,7 @@ impl BtHost {
                             stack.install_transport(backend);
                             app.start_atheros_loader(stack);
                         } else if let Some((vid, pid)) = realtek_driver_chip.filter(|_| !virtual_controller)
-                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid)
+                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware())
                         {
                             // Its ROM needs the firmware of Realtek's Windows
                             // driver, sent in the driver's own sequence
@@ -1934,7 +1913,7 @@ impl BtHost {
                     // leaves the classic key alone (the store logs it). Not
                     // when the key encrypted the link or the authentication
                     // collided: the device took the key (#602).
-                    failed_key_from_le = crate::link_keys::key_turned_down(collision, encrypted)
+                    failed_key_from_le = app::key_turned_down(collision, encrypted)
                         && self
                             .call(Duration::from_secs(2), move |_, s| s.refuse_link_key_from_le(&addr))
                             .unwrap_or(false);

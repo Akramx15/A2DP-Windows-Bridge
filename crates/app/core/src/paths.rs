@@ -511,7 +511,7 @@ pub fn verbose_file(config: &Path) -> PathBuf {
     log_dir(config).join("verbose.json")
 }
 
-/// The HCI flight recorder's files (bt_host::HciCapture::save_recent)
+/// The HCI flight recorder's files (bt_hci::capture::HciCapture::save_recent)
 pub fn recorder_dir(config: &Path) -> PathBuf {
     log_dir(config).join("hci")
 }

@@ -143,7 +143,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - transport 中的 crate 不依赖协议栈（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依赖协议栈。
 - `vendor-control` 也不依赖协议栈。它只通过 `bt-api` 使用蓝牙协议栈，`bt-api` 由 `bt-host` 实现。
-- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈、处理密钥文件以及 HCI 捕获时直接使用 `bt-host`。
+- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈时直接使用 `bt-host`。密钥文件由 `bt-store` 处理，HCI 捕获由 `bt-hci` 处理。
 - 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它只为开发者模式设置使用 `a2dp-caps`，并从 `media-queue` 取得编码后的数据包。
 
 其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
@@ -172,12 +172,13 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/profiles` | `auracast` | Auracast 广播：广播的配置和音量、通过两个适配器发送 5.1、指示接收器播放广播的助手 |
 | `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB。麦克风的播放由 `audio-render` 负责 |
 | `crates/profiles` | `lan-audio` | PC 音频链路：通过局域网把 PCM 从一台 PC 发送到另一台 PC，经过配对和加密 |
-| `crates/profiles` | `hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows。`hid-types` 提供 `bt-api` 使用的输入类型 |
 | `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
 | `crates/stack` | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
-| `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、链接密钥、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、HCI 捕获（`.pklg`）、LE Audio（`le/`） |
+| `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、LE Audio（`le/`） |
 | `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（A2DP 流、音量和按键、语音链路、LE Audio、广播、助听器、键盘和鼠标、配对、设备搜索、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点；`bt-host` 为 `BtHost` 实现这些 trait |
-| `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径 |
+| `crates/stack` | `bt-store` | 配对文件：链接密钥、LE 绑定、从 Windows 获取的 LE 密钥、协调集、GATT 缓存和 HID 描述符。协议栈运行时由 `bt-host` 使用，停止时由核心修改 |
+| `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径；HCI 捕获（`.pklg`） |
 | `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |
 | `crates/transport` | `driver-proto` | 应用与 BlueCaster 自有 USB 驱动程序之间传递的消息 |
@@ -415,7 +416,7 @@ sequenceDiagram
 - 其他用户无法读取这些文件，复制到其他电脑上也无法读取。
 - 旧版本的明文文件会被读取并以加密形式重写。
 - 无法解密的文件保留为 `<名称>.undecryptable`，其设备需要重新配对。
-- BTstack 的 LE TLV 由 BlueCaster 自己保存（`btstack-sys` 的 `TlvStore`，内容与 `btstack_tlv_windows` 写入的相同）。
+- BTstack 的 LE TLV 由 BlueCaster 自己保存（`bt-store` 的 `TlvFile`，内容与 `btstack_tlv_windows` 写入的相同）。
 - 恢复时由管理员权限的辅助程序读取的 `keys_for_windows.json` 仍为明文，因为辅助程序可能以另一位管理员身份运行。辅助程序结束后即删除该文件。
 
 ### 音频编码器
@@ -468,7 +469,7 @@ sequenceDiagram
 
 #### 编码器接口
 
-- 所有编码器都实现了 `codec::Encoder` trait。编码器声明 PCM 格式以及每次调用消耗的帧数，并返回编解码器帧。
+- 所有编码器都实现了 `codec::Encoder` trait。编码器声明 PCM 格式以及每次调用消耗的帧数，并返回编解码器帧。如需添加编解码器，请参阅[开发者笔记](../codec-dev)。
 - libopenaptx 要求输入为每组 4 个立体声采样、打包为 24 位小端序的 PCM。
   - aptX 封装会将 16 位或 32 位采样转换为该格式。
   - 单声道输入会复制到两个声道。

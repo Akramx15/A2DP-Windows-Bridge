@@ -6,6 +6,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use audio_capture::request::{SourceInfo, SourceRequest};
 use audio_capture::supervise::{AppHost, AppSource, DeviceSource, open_or_recording_side};
 use audio_capture::{Capture, CaptureError, CaptureOptions, Format, Running, SampleFormat, Sink, Source};
 use bt_api::{
@@ -19,6 +20,7 @@ use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig
 use crate::health::{CaptureReading, StreamHealth};
 use crate::messages::{CodecStopKind, Msg};
 use crate::mute_output::OutputMute;
+use crate::report::SessionReport;
 use crate::service::Inner;
 use crate::settings::AwayReconnect;
 use crate::vendor;
@@ -201,76 +203,6 @@ impl StreamRequest {
                     | SourceRequest::Received
                     | SourceRequest::PcLink
             )
-    }
-}
-
-/// Where a stream's audio comes from. OutputDevice: loopback of that output
-/// device (issue #193). A virtual or output device with auto_switch is made
-/// the Windows default output while the session runs (issue #86).
-/// InputDevice: a recording device (microphone, line in), recorded as it is
-/// (developer mode, the Auracast tab). Received: what the A2DP sink tool
-/// receives from a phone or another PC (developer mode). PcLink: what
-/// another PC sends over the PC audio link (developer mode, crate::pc_link).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SourceRequest {
-    SystemLoopback,
-    VirtualDevice { id: String, name: String, auto_switch: bool },
-    OutputDevice { id: String, name: String, auto_switch: bool },
-    InputDevice { id: String, name: String },
-    Application { exe: String },
-    TestTone,
-    Received,
-    PcLink,
-}
-
-impl SourceRequest {
-    /// The output device a session of this source makes Windows' default
-    pub fn default_switch(&self) -> Option<&str> {
-        self.default_switch_device().map(|(id, _)| id)
-    }
-
-    /// As [`SourceRequest::default_switch`], with the device's name
-    pub fn default_switch_device(&self) -> Option<(&str, &str)> {
-        match self {
-            SourceRequest::VirtualDevice { id, name, auto_switch: true }
-            | SourceRequest::OutputDevice { id, name, auto_switch: true }
-                if !id.is_empty() =>
-            {
-                Some((id, name))
-            }
-            _ => None,
-        }
-    }
-
-    /// The source as the UI shows it (not waiting: the session says when
-    /// an application is not running)
-    pub fn info(&self) -> SourceInfo {
-        let (kind, name) = match self {
-            SourceRequest::SystemLoopback => ("loopback", String::new()),
-            SourceRequest::VirtualDevice { name, .. } => ("virtual", name.clone()),
-            SourceRequest::OutputDevice { name, .. } => ("output", name.clone()),
-            SourceRequest::InputDevice { name, .. } => ("input", name.clone()),
-            SourceRequest::Application { exe } => ("app", exe.clone()),
-            SourceRequest::TestTone => ("tone", String::new()),
-            SourceRequest::Received => ("bluetooth", String::new()),
-            SourceRequest::PcLink => ("pc_link", String::new()),
-        };
-        SourceInfo { kind, name, waiting: false }
-    }
-}
-
-impl std::fmt::Display for SourceRequest {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SourceRequest::SystemLoopback => f.write_str("system output"),
-            SourceRequest::VirtualDevice { name, .. } => write!(f, "virtual device {}", crate::diag::quoted(name)),
-            SourceRequest::OutputDevice { name, .. } => write!(f, "output device {}", crate::diag::quoted(name)),
-            SourceRequest::InputDevice { name, .. } => write!(f, "recording device {}", crate::diag::quoted(name)),
-            SourceRequest::Application { exe } => write!(f, "app {exe}"),
-            SourceRequest::TestTone => f.write_str("test tone"),
-            SourceRequest::Received => f.write_str("Bluetooth receive"),
-            SourceRequest::PcLink => f.write_str("PC audio link"),
-        }
     }
 }
 
@@ -499,18 +431,6 @@ pub fn codec_details(
         device,
         aptx_adaptive,
     }
-}
-
-/// The audio source of a stream
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-pub struct SourceInfo {
-    /// "loopback", "virtual", "output", "app" (profile capture modes) or
-    /// "tone"
-    pub kind: &'static str,
-    /// The virtual or output device's name, or the application's executable
-    pub name: String,
-    /// Application capture: the application is not running
-    pub waiting: bool,
 }
 
 /// What a device offered at its last connection (kept in
@@ -1139,7 +1059,7 @@ const LL_QUEUE_MAX_WAIT_MS: u32 = 100;
 /// controller's flush keeps it from doing
 const FLUSH_QUEUE_MAX_WAIT_MS: u32 = 100;
 
-/// Suspends the A2DP stream and starts it again (crate::loss_resync after
+/// Suspends the A2DP stream and starts it again (pipeline::loss_resync after
 /// heavy loss, or stream.resync by hand): the headphones start their buffer
 /// from scratch, without the delay they added. The pipeline goes on; its
 /// packets are dropped uncounted while the stream is suspended. A stream
@@ -3497,8 +3417,8 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
     let mut rate_own: Option<(StreamRequest, EncoderConfig)> = None;
     set_queue_max_wait(host.stats(), kind, &encoder_config.peer);
     let mut health = StreamHealth::start(host.stats().clone(), format.sample_rate, active.health());
-    let mut idle = crate::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
-    let mut resync = crate::loss_resync::LossResync::from_env();
+    let mut idle = pipeline::idle_suspend::IdleSuspend::new(codec::dev::overrides().idle_suspend_secs);
+    let mut resync = pipeline::loss_resync::LossResync::from_env();
     if resync.pct() > 0 {
         tracing::info!(
             "stream: restarts after losing {}% of the audio over 10 s, once the link is clean",
@@ -3844,7 +3764,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                     }
                 } else if let Some(p) = pipeline.as_ref() {
                     if timer.suspended() {
-                        use crate::idle_suspend::Resume;
+                        use pipeline::idle_suspend::Resume;
                         let action = timer.resume(now, host.is_streaming(), eligible && p.waiting_for_audio());
                         let release = match action {
                             Resume::Wait => false,
@@ -3864,7 +3784,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
                                         p.hold_for_idle(true);
                                         tracing::warn!(
                                             "A2DP: the headphones refused to start 3 times, trying again in {} s",
-                                            crate::idle_suspend::GIVE_UP_PAUSE.as_secs()
+                                            pipeline::idle_suspend::GIVE_UP_PAUSE.as_secs()
                                         );
                                     }
                                     false

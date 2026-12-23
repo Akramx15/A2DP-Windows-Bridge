@@ -19,7 +19,7 @@
 //! - `logs/crash/`: crash reports (win_sys::crash)
 //! - `logs/hci/`: the flight recorder now, its saved files and the newest
 //!   captures started by hand (unless left out). Only masked ones
-//!   (bt_host::HciCapture::is_masked_file): no audio, Bluetooth addresses,
+//!   (bt_hci::capture::HciCapture::is_masked_file): no audio, Bluetooth addresses,
 //!   device names, pairing keys or keyboard and mouse input. A capture that
 //!   keeps any of that (developer mode) and a recording of a version before
 //!   the masking stay out.
@@ -202,7 +202,7 @@ fn add_folder(
         let masked = |dir: &Path, skipped: &mut Vec<String>| {
             let (masked, other): (Vec<_>, Vec<_>) = newest_first(files_in(dir, |n| n.ends_with(".pklg")))
                 .into_iter()
-                .partition(|(_, p)| bt_host::HciCapture::is_masked_file(p));
+                .partition(|(_, p)| bt_hci::capture::HciCapture::is_masked_file(p));
             for (_, path) in &other {
                 skipped.push(format!("{}: not a masked capture", zip_name(config, path)));
             }
@@ -464,7 +464,7 @@ mod tests {
         w(paths::verbose_file(&config), "{}");
         w(paths::crash_dir(&config).join("bluecaster-core-20261027-120000-000.txt"), "crash");
         // A masked recording and capture, and ones that are not
-        let note = bt_host::MASKED_NOTE;
+        let note = bt_hci::capture::MASKED_NOTE;
         let masked = [&[0, 0, 0, 9 + note.len() as u8][..], &[0; 8], &[0xFC], note.as_bytes()].concat();
         w(paths::recorder_dir(&config).join("hci-20261026_120000-old.pklg"), "pklg");
         w(paths::capture_file(&config, "20261027_140000"), "pklg");

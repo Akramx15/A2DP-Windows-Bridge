@@ -58,7 +58,7 @@ The emulator's checks parse the log lines, so do not reword them.
 | `crates/processing/media-queue/` | The handover between the encode threads and the stack: the encode end of the SDU jitter buffer (`LeSduSink`), the received microphone SDUs and the link statistics |
 | `crates/processing/pipeline/src/le_rx.rs` | The headset microphone: the "le-decode" thread (jitter buffer by sequence number, LC3 decoding with PLC, mono mix) and its output trait `PcmOut` |
 | `crates/app/core/src/le_stream.rs` | The session of an LE Audio profile (v1 `a2dp_service_le_audio.cpp`): connect, start, VolumeSync, re-setup after a loss (3 times), the `error.le_audio_*` messages. Also the headset microphone (`LeMicPath`) into the output that `voice.rs` resolves |
-| `crates/app/core/src/capture_path.rs` | The capture and its encode thread, started and stopped together: LE Audio streams, broadcasts and hearing aids |
+| `crates/audio/audio-capture/src/path.rs` | The capture and its encode thread, started and stopped together: LE Audio streams, broadcasts and hearing aids |
 | `crates/platform/session-host/src/host/media/smtc.rs` | MCP's Windows backend (System Media Transport Controls, media keys). `host/media.rs` runs it in the session agent with `--session-agent` |
 | `crates/app/core/src/service.rs` | `HostConfig.le_audio` from the setting or the CLI; the deferred toggle; `scan_devices` (classic + LE entries; also the CLI's `--scan` with `--le-audio`); `le_stream()` |
 | `crates/app/core/src/devices.rs` | `le_audio_devices.txt` (`load_le` / `save_le` / `remove_le`) |
@@ -94,7 +94,7 @@ The emulator's checks parse the log lines, so do not reword them.
   23 CCCs of each.
 - **`build.rs`** adds `src/ble` and micro-ecc.
 - **`src/le.rs`**: the Stack's LE API. Scan, connect, SM, LE device DB, TLV
-  through a `TlvStore` (bt-host's `le_bond_file::TlvFile`, encrypted at rest),
+  through a `TlvStore` (bt-store's `le_bond_file::TlvFile`, encrypted at rest),
   GATT client, att_db_util, att_server, CIG / CIS, ISO send.
 - **`src/le_bonds.rs`**: what the TLV keeps beside a bond. With a full bond
   list, the oldest bond not in use goes, with a warning.
@@ -140,7 +140,7 @@ Files](architecture#settings-and-files) lists the paths.
 | `pairing\le_audio_bonds_<adapter address>.tlv` | LE bonds and the GATT server's persistent CCC values, one file per adapter |
 | `pairing\le_audio_bonds.tlv` | The shared bonds file of earlier builds: an adapter without its own file starts from a copy |
 | `pairing\le_audio_csip.txt` | Coordinated sets |
-| `pairing\le_gatt_cache.txt` | Each bonded device's GATT services with its Database Hash (`le/gatt_cache.rs`); also what the Services tag lists |
+| `pairing\le_gatt_cache.txt` | Each bonded device's GATT services with its Database Hash (bt-store's `le_gatt_cache.rs`); also what the Services tag lists |
 | `devices\le_audio_devices.txt` | LE Audio entries of the device list |
 
 ## Threads - the one rule that matters

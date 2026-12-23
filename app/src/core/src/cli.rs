@@ -46,7 +46,7 @@ macro_rules! out {
 use bluecaster_core::{
     HeadsetMic, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState, VolumeSync,
 };
-use bt_host::HciCapture;
+use bt_hci::capture::HciCapture;
 use codec::{CodecKind, Quality};
 use hci_transport::UsbSelector;
 use media_queue::media::clamp_media_payload_limit;
@@ -428,7 +428,7 @@ struct Args {
     allow_writes: bool,
     hci_tcp: Option<String>,
     hci_capture: Option<PathBuf>,
-    hci_capture_keep: bt_host::CaptureKeep,
+    hci_capture_keep: bt_hci::capture::Keep,
     test_tone: bool,
     /// --test-tone-quad: the test tone in four channels
     test_tone_quad: bool,
@@ -664,7 +664,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         allow_writes: false,
         hci_tcp: None,
         hci_capture: None,
-        hci_capture_keep: bt_host::CaptureKeep::default(),
+        hci_capture_keep: bt_hci::capture::Keep::default(),
         test_tone: false,
         test_tone_quad: false,
         test_signal: None,
@@ -901,9 +901,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--hci-capture" => a.hci_capture = Some(value(&mut it, "--hci-capture")?.into()),
             "--hci-capture-keep" => {
                 a.hci_capture_keep = match value(&mut it, "--hci-capture-keep")?.as_str() {
-                    "audio" => bt_host::CaptureKeep { audio: true, private: false },
-                    "private" => bt_host::CaptureKeep { audio: false, private: true },
-                    "all" => bt_host::CaptureKeep { audio: true, private: true },
+                    "audio" => bt_hci::capture::Keep { audio: true, private: false },
+                    "private" => bt_hci::capture::Keep { audio: false, private: true },
+                    "all" => bt_hci::capture::Keep { audio: true, private: true },
                     _ => return Err("--hci-capture-keep takes audio, private or all".into()),
                 }
             }

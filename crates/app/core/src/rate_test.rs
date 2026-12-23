@@ -34,6 +34,8 @@ use codec::{CodecKind, EncoderConfig, PacketRules, Quality, RateSteps};
 use ipc::{RateDrops, RateTestPhase, RateTestPlan, RateTestRow, RateTestState, RateUnit};
 use media_queue::LinkStats;
 
+use crate::report::SessionReport;
+
 /// Drops this long after a change count as its startup
 pub const STARTUP: Duration = Duration::from_secs(5);
 /// The range of a step's length (s)

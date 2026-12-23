@@ -28,7 +28,11 @@
 use std::path::Path;
 use std::sync::Mutex;
 
-use super::gatt_client::{GattChar, GattService};
+use bt_api::le::{LeGattChar as GattChar, LeGattService as GattService};
+
+/// The target of this module's log lines: its path from when it was in
+/// bt-host, which the diagnostics match on
+const LOG_TARGET: &str = "bt_host::le::gatt_cache";
 
 pub const FILE_NAME: &str = "le_gatt_cache.txt";
 
@@ -125,7 +129,7 @@ pub fn parse(text: &str) -> Option<Vec<CachedDb>> {
         let f: Vec<&str> = line.split_whitespace().collect();
         match f.as_slice() {
             ["D", addr, kind, hash] => dbs.push(CachedDb {
-                address: crate::events::parse_addr(addr).map(|a| crate::events::addr_str(&a).to_uppercase())?,
+                address: bt_hci::parse_addr(addr).map(|a| bt_hci::addr_str(&a).to_uppercase())?,
                 address_type: u8::from_str_radix(kind, 16).ok()?,
                 hash: if *hash == "-" { None } else { Some(unhex::<16>(hash)?) },
                 services: Vec::new(),
@@ -160,7 +164,7 @@ pub fn parse(text: &str) -> Option<Vec<CachedDb>> {
 fn read_all(file: &Path) -> Vec<CachedDb> {
     let Ok(text) = std::fs::read_to_string(file) else { return Vec::new() };
     parse(&text).unwrap_or_else(|| {
-        tracing::warn!("LE Audio: {} does not parse, services are discovered again", file.display());
+        tracing::warn!(target: LOG_TARGET, "LE Audio: {} does not parse, services are discovered again", file.display());
         Vec::new()
     })
 }
@@ -175,11 +179,11 @@ fn write_all(file: &Path, dbs: &[CachedDb]) {
         })
     });
     if let Err(e) = written {
-        tracing::warn!("LE Audio: cannot keep the services in {}: {e}", file.display());
+        tracing::warn!(target: LOG_TARGET, "LE Audio: cannot keep the services in {}: {e}", file.display());
     }
 }
 
-/// One reader or writer of the file at a time: the BTstack thread keeps a
+/// One reader or writer of the file at a time: the stack's thread keeps a
 /// device's services while a request of the core reads them or forgets a
 /// device
 static FILE_LOCK: Mutex<()> = Mutex::new(());
@@ -250,7 +254,7 @@ pub fn service_uuids(file: &Path, address: &str) -> Option<Vec<String>> {
 
 /// "0000184e-0000-1000-8000-00805f9b34fb" for a 16-bit UUID; a 128-bit one
 /// from BTstack's order (most significant octet first)
-pub(super) fn uuid_string(uuid16: u16, uuid128: &[u8; 16]) -> String {
+pub fn uuid_string(uuid16: u16, uuid128: &[u8; 16]) -> String {
     if uuid16 != 0 {
         return format!("0000{uuid16:04x}-0000-1000-8000-00805f9b34fb");
     }

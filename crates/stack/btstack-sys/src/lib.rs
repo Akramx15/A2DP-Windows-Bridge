@@ -171,47 +171,7 @@ pub trait App {
     }
 }
 
-/// Stores BR/EDR link keys for BTstack (addresses in BTstack's byte order,
-/// most significant byte first)
-pub trait LinkKeyStore {
-    fn get(&mut self, addr: &[u8; 6]) -> Option<([u8; 16], i32)>;
-    fn put(&mut self, addr: &[u8; 6], key: &[u8; 16], key_type: i32);
-    fn delete(&mut self, addr: &[u8; 6]);
-    /// Entry `index` in storage order, for BTstack's iterator
-    fn at(&self, index: usize) -> Option<([u8; 6], [u8; 16], i32)>;
-    /// Keeps the classic key an LE pairing just replaced
-    /// ([`crate::ctkd`]), for when the device turns out to still use it
-    fn keep_replaced(&mut self, _addr: &[u8; 6], _key: &[u8; 16], _key_type: i32) {}
-    /// The key [`keep_replaced`](Self::keep_replaced) kept for `addr`,
-    /// removed from where it was kept
-    fn take_replaced(&mut self, _addr: &[u8; 6]) -> Option<([u8; 16], i32)> {
-        None
-    }
-    /// Marks `addr`'s stored key as derived from an LE pairing
-    /// ([`crate::ctkd`]); a key [`put`](Self::put) later is not
-    fn mark_from_le(&mut self, _addr: &[u8; 6]) {}
-    /// Whether `addr`'s stored key is one an LE pairing derived
-    fn is_from_le(&mut self, _addr: &[u8; 6]) -> bool {
-        false
-    }
-    /// Remembers that `addr` turned down the key an LE pairing derived:
-    /// later LE pairings leave its classic key alone
-    fn refuse_from_le(&mut self, _addr: &[u8; 6]) {}
-    /// Whether `addr` turned down a key an LE pairing derived
-    fn refuses_from_le(&mut self, _addr: &[u8; 6]) -> bool {
-        false
-    }
-}
-
-/// Keeps BTstack's LE TLV (the LE bonds of le_device_db_tlv, the GATT
-/// server's client configurations) for [`Stack::le_init`]; values are
-/// copied in and out
-pub trait TlvStore {
-    fn get(&mut self, tag: u32) -> Option<Vec<u8>>;
-    /// An empty value deletes the tag
-    fn store(&mut self, tag: u32, value: &[u8]);
-    fn delete(&mut self, tag: u32);
-}
+pub use bt_api::store::{LinkKeyStore, TlvStore};
 
 /// A [`TlvStore`] in memory; its clones share it, so it can outlive one
 /// run (tests)

@@ -17,7 +17,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,13 +33,14 @@ use crate::HostEvent;
 use crate::events::{addr_at, le16, u8_at};
 use crate::le::LeAddr;
 
+use bt_store::hid_files;
+pub(crate) use bt_store::hid_files::KeptReport;
+use bt_store::hid_files::move_kept_files;
+pub use bt_store::hid_files::{descriptor_file, forget_descriptors, reports_file};
+
 mod pairing;
 pub use pairing::Passkey;
 pub(crate) use pairing::{Pairing, next_pairing_generation};
-
-/// A report descriptor file larger than this is not read (the largest
-/// descriptors of real devices are a few hundred bytes)
-const DESCRIPTOR_FILE_MAX: u64 = 16 * 1024;
 
 /// See [`crate::HostConfig::hid`]
 #[derive(Debug, Clone, Default)]
@@ -86,95 +87,6 @@ pub fn sink_for(config: &HidConfig) -> Arc<dyn InputSink> {
         (None, true) => Arc::new(DryRunSink::default()),
         (None, false) => Arc::new(LocalSink::new(config.held.clone())),
     }
-}
-
-/// The file of a device's report descriptor in `dir`: "<address>.bin", and
-/// "<address>-<n>.bin" for the further HID services of an LE device that has
-/// several. Not secret, but read back as untrusted input (the parser bounds
-/// everything).
-pub fn descriptor_file(dir: &Path, addr: &[u8; 6], instance: usize) -> PathBuf {
-    let name: String = addr.iter().map(|b| format!("{b:02X}")).collect();
-    if instance == 0 { dir.join(format!("{name}.bin")) } else { dir.join(format!("{name}-{instance}.bin")) }
-}
-
-/// Removes every report descriptor kept of a device (and its kept report
-/// handles, [`reports_file`])
-pub fn forget_descriptors(dir: &Path, addr: &[u8; 6]) {
-    let name: String = addr.iter().map(|b| format!("{b:02X}")).collect();
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let file = e.file_name().to_string_lossy().into_owned();
-        if kept_file_of(&file, &name).is_some() {
-            let _ = std::fs::remove_file(e.path());
-        }
-    }
-}
-
-/// The part after the address of a file kept of the device `name` (upper
-/// case hex): ".bin", "-<n>.bin" or ".reports"; None for other files
-fn kept_file_of<'a>(file: &'a str, name: &str) -> Option<&'a str> {
-    let rest = file.strip_prefix(name)?;
-    let ok = rest == ".bin" || rest == ".reports" || (rest.starts_with('-') && rest.ends_with(".bin"));
-    ok.then_some(rest)
-}
-
-/// Moves the files kept of `from` to `to` (a device listed with its
-/// private address that told its identity)
-fn move_kept_files(dir: &Path, from: &[u8; 6], to: &[u8; 6]) {
-    let from: String = from.iter().map(|b| format!("{b:02X}")).collect();
-    let to: String = to.iter().map(|b| format!("{b:02X}")).collect();
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    for e in entries.flatten() {
-        let file = e.file_name().to_string_lossy().into_owned();
-        if let Some(rest) = kept_file_of(&file, &from)
-            && let Err(err) = std::fs::rename(e.path(), dir.join(format!("{to}{rest}")))
-        {
-            tracing::debug!("hid: a kept file was not moved ({})", err.kind());
-        }
-    }
-}
-
-/// The report handles kept of an LE device in `dir`: "<address>.reports",
-/// beside its report descriptors. One line per Report characteristic:
-/// "<HID service> <value handle> <report ID> <report type>", decimal. Read
-/// back as untrusted input (bounded, bad lines dropped).
-pub fn reports_file(dir: &Path, addr: &[u8; 6]) -> PathBuf {
-    let name: String = addr.iter().map(|b| format!("{b:02X}")).collect();
-    dir.join(format!("{name}.reports"))
-}
-
-/// A Report characteristic of an LE device, kept for its next connection
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct KeptReport {
-    /// Which HID service (0 the first)
-    pub instance: usize,
-    pub value_handle: u16,
-    pub id: u8,
-    /// Report Reference: 1 input, 2 output, 3 feature
-    pub kind: u8,
-}
-
-/// At most this many kept reports are read (real devices have a few)
-const KEPT_REPORTS_MAX: usize = 64;
-
-fn parse_reports(text: &str) -> Vec<KeptReport> {
-    text.lines()
-        .filter_map(|line| {
-            let mut f = line.split_ascii_whitespace();
-            let r = KeptReport {
-                instance: f.next()?.parse().ok().filter(|i| *i < 16)?,
-                value_handle: f.next()?.parse().ok().filter(|h| *h != 0)?,
-                id: f.next()?.parse().ok()?,
-                kind: f.next()?.parse().ok().filter(|k| (1..=3).contains(k))?,
-            };
-            f.next().is_none().then_some(r)
-        })
-        .take(KEPT_REPORTS_MAX)
-        .collect()
-}
-
-fn format_reports(reports: &[KeptReport]) -> String {
-    reports.iter().map(|r| format!("{} {} {} {}\n", r.instance, r.value_handle, r.id, r.kind)).collect()
 }
 
 /// The decoder of a report descriptor; None (logged) when it is not usable
@@ -391,8 +303,7 @@ impl HidEngine {
         let Some(file) = self.descriptor_dir.as_ref().map(|d| descriptor_file(d, addr, instance)) else {
             return DeviceDecoder::default();
         };
-        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= DESCRIPTOR_FILE_MAX);
-        let Some(descriptor) = std::fs::read(&file).ok().filter(|_| small) else { return DeviceDecoder::default() };
+        let Some(descriptor) = hid_files::read_descriptor(&file) else { return DeviceDecoder::default() };
         let decoder = decoder_from(&descriptor);
         tracing::debug!(
             "hid: kept report descriptor ({} bytes) {}",
@@ -415,8 +326,7 @@ impl HidEngine {
         if let Some(dir) = &self.descriptor_dir
             && current.decoder.is_some()
         {
-            let saved = std::fs::create_dir_all(dir)
-                .and_then(|_| std::fs::write(descriptor_file(dir, addr, instance), descriptor));
+            let saved = hid_files::write_descriptor(dir, addr, instance, descriptor);
             if let Err(e) = saved {
                 tracing::debug!("hid: the report descriptor was not kept ({})", e.kind());
             }
@@ -426,9 +336,7 @@ impl HidEngine {
     /// The report handles kept from the device's last connection; empty
     /// when none are
     pub(crate) fn kept_reports(&self, addr: &[u8; 6]) -> Vec<KeptReport> {
-        let Some(file) = self.descriptor_dir.as_ref().map(|d| reports_file(d, addr)) else { return Vec::new() };
-        let small = std::fs::metadata(&file).is_ok_and(|m| m.len() <= DESCRIPTOR_FILE_MAX);
-        std::fs::read_to_string(&file).ok().filter(|_| small).map(|t| parse_reports(&t)).unwrap_or_default()
+        self.descriptor_dir.as_ref().map(|d| hid_files::read_reports(d, addr)).unwrap_or_default()
     }
 
     /// Keeps the device's report handles for its next connection (unless
@@ -438,9 +346,7 @@ impl HidEngine {
         if self.kept_reports(addr) == reports {
             return;
         }
-        let saved =
-            std::fs::create_dir_all(dir).and_then(|_| std::fs::write(reports_file(dir, addr), format_reports(reports)));
-        match saved {
+        match hid_files::write_reports(dir, addr, reports) {
             Ok(()) => tracing::debug!("hid: {} report handle(s) kept", reports.len()),
             Err(e) => tracing::debug!("hid: the report handles were not kept ({})", e.kind()),
         }

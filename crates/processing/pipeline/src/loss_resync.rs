@@ -14,8 +14,11 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+/// The log target this code had in bluecaster-core, which log filters match on
+const LOG_TARGET: &str = "bluecaster_core::loss_resync";
+
 /// The share of the audio lost over [`WINDOW`] that calls for a restart (%)
-pub(crate) const DEFAULT_LOSS_PCT: u32 = 40;
+pub const DEFAULT_LOSS_PCT: u32 = 40;
 /// The window the loss is measured over
 const WINDOW: Duration = Duration::from_secs(10);
 /// How long the link stays free of loss before the restart
@@ -25,8 +28,9 @@ const MIN_GAP: Duration = Duration::from_secs(30);
 /// Packets a window needs for its share to count (1 s of LHDC V5, 2 s of AAC)
 const MIN_PACKETS: u64 = 100;
 
+/// Follows the loss and says when to restart ([`LossResync::tick`])
 #[derive(Debug)]
-pub(crate) struct LossResync {
+pub struct LossResync {
     /// [`DEFAULT_LOSS_PCT`] or BLUECASTER_RESYNC_LOSS_PCT; 0 = off
     pct: u32,
     /// (when, packets lost, packets made) over the last [`WINDOW`]
@@ -39,7 +43,7 @@ pub(crate) struct LossResync {
 }
 
 impl LossResync {
-    pub(crate) fn new(pct: u32) -> LossResync {
+    pub fn new(pct: u32) -> LossResync {
         LossResync {
             pct: pct.min(100),
             samples: VecDeque::new(),
@@ -52,7 +56,7 @@ impl LossResync {
 
     /// [`DEFAULT_LOSS_PCT`], or the environment variable
     /// BLUECASTER_RESYNC_LOSS_PCT (1-100; 0 turns the restart off)
-    pub(crate) fn from_env() -> LossResync {
+    pub fn from_env() -> LossResync {
         let pct = std::env::var("BLUECASTER_RESYNC_LOSS_PCT")
             .ok()
             .and_then(|v| v.trim().parse::<u32>().ok())
@@ -60,7 +64,7 @@ impl LossResync {
         LossResync::new(pct)
     }
 
-    pub(crate) fn pct(&self) -> u32 {
+    pub fn pct(&self) -> u32 {
         self.pct
     }
 
@@ -68,7 +72,7 @@ impl LossResync {
     /// queue and by the controller, `made` = packets dropped in the send
     /// queue and handed to L2CAP. Some(worst share of the episode, %) when
     /// the stream should restart now.
-    pub(crate) fn tick(&mut self, now: Instant, lost: u64, made: u64) -> Option<u32> {
+    pub fn tick(&mut self, now: Instant, lost: u64, made: u64) -> Option<u32> {
         if self.pct == 0 {
             return None;
         }
@@ -96,6 +100,7 @@ impl LossResync {
                 if share >= self.pct {
                     if self.armed.is_none() {
                         tracing::info!(
+                            target: LOG_TARGET,
                             "stream: {share}% of the audio lost over the last {} s; the stream restarts once the \
                              link is clean",
                             now.duration_since(t0).as_secs()

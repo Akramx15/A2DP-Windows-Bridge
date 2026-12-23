@@ -1404,7 +1404,7 @@ fn vendor_note(vendor: ChipVendor, vid: u16, pid: u16) -> Option<Msg> {
         ChipVendor::Qualcomm => "firmware.vendor_qualcomm",
         // Chips whose firmware comes from Realtek's Windows driver: the
         // RTL8852BD's note names it, the others' (RTL8922A, RTL8852BT) not
-        ChipVendor::Realtek => match bt_host::realtek_btnic::adapter_chip(vid, pid) {
+        ChipVendor::Realtek => match bt_chips::realtek_btnic::adapter_chip(vid, pid, bt_host::realtek_usb_firmware()) {
             Some(("RTL8852BD", _)) => "firmware.vendor_realtek_driver",
             Some(_) => "firmware.vendor_realtek_driver_other",
             // A chip with its firmware in flash (RTL8761C)
@@ -1436,7 +1436,10 @@ fn active_adapter(vid: u16, pid: u16, instance: Option<&str>, adapters: &[Adapte
         .find(|a| instance.is_some_and(|i| a.instance_id.eq_ignore_ascii_case(i)))
         .or_else(|| adapters.iter().filter(same).find(|a| a.driver.usable()))
         .or_else(|| adapters.iter().find(same));
-    let realtek_driver_chip = || bt_host::realtek_btnic::adapter_chip(vid, pid).map(|(chip, _)| chip.to_owned());
+    let realtek_driver_chip = || {
+        bt_chips::realtek_btnic::adapter_chip(vid, pid, bt_host::realtek_usb_firmware())
+            .map(|(chip, _)| chip.to_owned())
+    };
     match listed {
         Some(a) => ipc::ActiveAdapter {
             display_name: a.display_name.clone(),
@@ -1709,7 +1712,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                     check
                         .as_ref()
                         .is_some_and(|c| !c.present && settings.realtek_package_patch(fw))
-                        .then(|| bt_host::realtek_btnic::own_package_firmware_if_ready(fw, vid, pid))
+                        .then(|| bt_chips::realtek_btnic::own_package_firmware_if_ready(fw, vid, pid))
                         .flatten()
                 })
             });
@@ -1720,8 +1723,14 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
             // (driver_packages): install the vendor's driver, or a version
             // of it that has the file
             let driver_installed = driver_packages.as_ref().map(|p| p.vendor_driver != ipc::VendorDriver::NotInstalled);
-            let firmware_source = bt_host::firmware_pick::preflight(vendor, vid, pid, &paths::firmware_dir(config_dir))
-                .map(|p| firmware_source(&p, vendor, driver_installed));
+            let firmware_source = bt_chips::firmware_pick::preflight(
+                vendor,
+                vid,
+                pid,
+                &paths::firmware_dir(config_dir),
+                bt_host::realtek_usb_firmware(),
+            )
+            .map(|p| firmware_source(&p, vendor, driver_installed));
             // The driver's firmware and its version (issue #86): Realtek's
             // and the other vendors' as found now, else as their loader
             // last read it
@@ -1851,9 +1860,9 @@ fn firmware_change(old: &[AdapterInfo], new: &[AdapterInfo]) -> FirmwareChange {
 }
 
 /// What the Adapters screen and the reports take of a firmware check before
-/// the start (bt_host::firmware_pick::preflight)
+/// the start (bt_chips::firmware_pick::preflight)
 fn firmware_source(
-    p: &bt_host::firmware_pick::Preflight,
+    p: &bt_chips::firmware_pick::Preflight,
     vendor: ChipVendor,
     driver_installed: Option<bool>,
 ) -> ipc::FirmwareSource {
@@ -6962,7 +6971,7 @@ impl CoreState {
         let path = paths::capture_file(&self.config_dir(), &local_stamp());
         // Masked unless developer mode says what to keep
         let log = self.service.settings().log();
-        capture.set_keep(bt_host::CaptureKeep { audio: log.capture_audio, private: log.capture_private });
+        capture.set_keep(bt_hci::capture::Keep { audio: log.capture_audio, private: log.capture_private });
         capture.start(&path).map_err(|_| err("diag.capture_failed", "error.capture_start"))?;
         let path = capture_shown(&path);
         self.publish(Event::Capture(Some(CaptureState {
@@ -8274,7 +8283,7 @@ impl CoreState {
                         // side, listed and connecting over classic
                         if !me.service.settings().le_audio() {
                             let keys = bluecaster_core::paths::link_keys_file(&me.config_dir());
-                            let keys = bt_host::link_keys::FileLinkKeyStore::open(&keys);
+                            let keys = bt_store::link_keys::FileLinkKeyStore::open(&keys);
                             if bluecaster_core::devices::save_classic_sides(&me.config_dir(), keys.entries()) > 0 {
                                 me.refresh_devices();
                             }
@@ -9610,7 +9619,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10073,7 +10082,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10370,7 +10379,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10418,7 +10427,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10563,7 +10572,7 @@ mod tests {
                         let options = bluecaster_core::ServiceOptions {
                             config_dir: dir.clone(),
                             hci_tcp: None,
-                            capture: bt_host::HciCapture::new(),
+                            capture: bt_hci::capture::HciCapture::new(),
                             afh: None,
                             usb: Default::default(),
                         };
@@ -10690,7 +10699,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10716,7 +10725,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -10865,7 +10874,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -11649,7 +11658,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -11698,7 +11707,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.to_path_buf(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

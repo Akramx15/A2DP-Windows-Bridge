@@ -30,12 +30,19 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use btstack_sys::consts::{
+use crate::consts::{
     HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
-    LOG_MESSAGE_PACKET,
 };
 
 mod mask;
+
+/// The target of this module's log lines: its path from when it was in
+/// bt-host, which the diagnostics match on
+const LOG_TARGET: &str = "bt_host::capture";
+
+/// The packet type of a line of text among the packets
+/// ([`HciCapture::log_packet`]): the host stack's own log
+pub const LOG_MESSAGE_PACKET: u8 = 0xFC;
 
 /// The first record of a masked capture (a log message). It begins with
 /// [`MASKED_MARK`]; the rest may change from version to version.
@@ -386,7 +393,7 @@ impl HciCapture {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Every HCI packet (from the BTstack thread)
+    /// Every HCI packet (from the host stack's thread)
     pub fn log_packet(&self, packet_type: u8, incoming: bool, packet: &[u8]) {
         let Some(pl_type) = packetlogger_type(packet_type, incoming) else { return };
         let mut s = self.lock();
@@ -450,12 +457,12 @@ impl HciCapture {
         let result = std::fs::create_dir_all(dir).and_then(|()| self.write_recent(&path, &what));
         match result {
             Ok(bytes) => {
-                tracing::info!("HCI flight recorder saved ({bytes} bytes, {what}) -> {}", path.display());
+                tracing::info!(target: LOG_TARGET, "HCI flight recorder saved ({bytes} bytes, {what}) -> {}", path.display());
                 prune_recordings(dir);
                 Some(path)
             }
             Err(e) => {
-                tracing::warn!("HCI flight recorder: cannot write {}: {e}", path.display());
+                tracing::warn!(target: LOG_TARGET, "HCI flight recorder: cannot write {}: {e}", path.display());
                 None
             }
         }
@@ -510,7 +517,7 @@ impl HciCapture {
         }
     }
 
-    /// Forgets the setup records (a new BTstack run)
+    /// Forgets the setup records (a new run of the stack)
     pub fn reset_tracking(&self) {
         let mut s = self.lock();
         s.setup.clear();
@@ -605,8 +612,7 @@ impl HciCapture {
         s.file = Some(f);
         s.file_keep = keep;
         s.path = path.to_path_buf();
-        tracing::info!(
-            "HCI capture: started ({}) -> {}",
+        tracing::info!(target: LOG_TARGET, "HCI capture: started ({}) -> {}",
             if keep.all() {
                 "keeps everything"
             } else if keep == Keep::default() {
@@ -624,7 +630,7 @@ impl HciCapture {
         let Some(mut f) = s.file.take() else { return };
         let _ = f.write_all(&record(0xFC, b"BlueCaster: capture stopped"));
         let _ = f.flush();
-        tracing::info!("HCI capture: stopped ({} bytes) -> {}", self.bytes.load(Ordering::Relaxed), s.path.display());
+        tracing::info!(target: LOG_TARGET, "HCI capture: stopped ({} bytes) -> {}", self.bytes.load(Ordering::Relaxed), s.path.display());
     }
 
     pub fn active(&self) -> bool {

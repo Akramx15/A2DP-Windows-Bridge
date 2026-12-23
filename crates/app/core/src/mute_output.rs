@@ -29,7 +29,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::volume_sync::{Endpoint, EndpointProvider, WindowsEndpoints};
+use session_host::control::{Endpoint, EndpointProvider, LocalEndpoint, WindowsEndpoints};
 
 /// A session stopped for one that mutes too (its settings changed): the
 /// device stays muted through the reconnect instead of playing for a few
@@ -122,18 +122,15 @@ impl KeyWatch {
         let thread = std::thread::Builder::new()
             .name("mute-key".into())
             .spawn(move || {
-                let mut open: Option<audio_capture::EndpointVolume> = None;
+                let mut open = LocalEndpoint::default();
                 while !flag.load(Ordering::Acquire) {
                     std::thread::sleep(KEY_WATCH);
                     let mut watched = lock(&ours);
                     let Some(id) = watched.device.clone() else {
-                        open = None;
+                        open.close();
                         continue;
                     };
-                    if open.as_ref().map(audio_capture::EndpointVolume::device_id) != Some(id.as_str()) {
-                        open = audio_capture::EndpointVolume::open(Some(&id)).ok();
-                    }
-                    if let Some(e) = &open {
+                    if let Some(e) = open.device(&id) {
                         key_pressed(e, &mut watched, &KEY_SILENCE);
                     }
                 }

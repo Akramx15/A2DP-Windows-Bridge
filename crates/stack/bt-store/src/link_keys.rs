@@ -26,14 +26,18 @@
 //! through to it, and what reads keys without an adapter (the device list,
 //! the copy to the service) reads it.
 //!
-//! A key an LE pairing derived on an adapter (`crate::ctkd` in btstack-sys)
+//! A key an LE pairing derived on an adapter (`ctkd` in btstack-sys)
 //! is marked `derived` in that adapter's file, the line's fourth word as
 //! `copied` is, until a classic pairing replaces it. The shared file keeps
 //! three words per line: older builds and the service's copy read it.
 
 use std::path::{Path, PathBuf};
 
-use btstack_sys::LinkKeyStore;
+use bt_api::store::LinkKeyStore;
+
+/// The target of this module's log lines: its path from when it was in
+/// bt-host, which the diagnostics match on
+const LOG_TARGET: &str = "bt_host::link_keys";
 
 /// v1 kept at most 32 keys; the oldest goes first
 const MAX_LINK_KEYS: usize = 32;
@@ -101,7 +105,7 @@ fn parse_line(line: &str) -> Option<LinkKeyEntry> {
         return None;
     }
     let mut parts = line.split_whitespace();
-    let addr = crate::events::parse_addr(parts.next()?)?;
+    let addr = bt_hci::parse_addr(parts.next()?)?;
     let hex = parts.next()?;
     // 32 hex digits, read as bytes: a line with other characters is skipped
     // (slicing the str at byte offsets could split a character and panic)
@@ -129,7 +133,7 @@ impl FileLinkKeyStore {
     /// folder is made when a key is saved
     pub fn open(file: &Path) -> FileLinkKeyStore {
         let store = Self::load(file);
-        tracing::info!("link keys: {} loaded", store.entries.len());
+        tracing::info!(target: LOG_TARGET, "link keys: {} loaded", store.entries.len());
         store
     }
 
@@ -158,7 +162,7 @@ impl FileLinkKeyStore {
         let path = adapter_file(shared, local);
         let mut store = if path.exists() {
             let store = FileLinkKeyStore::open(&path);
-            tracing::info!("link keys: the keys of this adapter, its own file");
+            tracing::info!(target: LOG_TARGET, "link keys: the keys of this adapter, its own file");
             store
         } else {
             let mut store = FileLinkKeyStore::open(shared);
@@ -167,7 +171,7 @@ impl FileLinkKeyStore {
             // Another adapter's derived key is no key this one derived
             store.derived.clear();
             store.save();
-            tracing::info!("link keys: the first start on this adapter: its keys start as a copy of the shared file");
+            tracing::info!(target: LOG_TARGET, "link keys: the first start on this adapter: its keys start as a copy of the shared file");
             store
         };
         store.shared = Some(shared.to_path_buf());
@@ -210,14 +214,14 @@ impl FileLinkKeyStore {
             }
         }
         if let Err(e) = win_sys::dpapi::write_secret(&self.path, text.as_bytes()) {
-            tracing::error!("link keys: cannot write the file: {e}");
+            tracing::error!(target: LOG_TARGET, "link keys: cannot write the file: {e}");
         }
     }
 }
 
 /// Deletes `addr`'s key from the shared file `file` and every adapter's
 /// file while no stack holds them (a running stack:
-/// [`crate::BtHost::forget_link_key`])
+/// `BtHost::forget_link_key`)
 pub fn forget(file: &Path, addr: &[u8; 6]) {
     forget_except(file, None, addr);
 }
@@ -240,7 +244,7 @@ fn refused(shared: &Path) -> Vec<[u8; 6]> {
     std::fs::read_to_string(shared.with_file_name(REFUSED_FILE))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| crate::events::parse_addr(l.split_whitespace().next()?))
+        .filter_map(|l| bt_hci::parse_addr(l.split_whitespace().next()?))
         .collect()
 }
 
@@ -267,16 +271,8 @@ fn set_refused(shared: &Path, addr: &[u8; 6], on: bool) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&path, text) {
-        tracing::error!("link keys: cannot write {REFUSED_FILE}: {e}");
+        tracing::error!(target: LOG_TARGET, "link keys: cannot write {REFUSED_FILE}: {e}");
     }
-}
-
-/// Whether a failed classic authentication says the device turned the
-/// stored key down ([`LinkKeyStore::refuse_from_le`]): not when that key
-/// encrypted the link or the authentication collided with the device's own
-/// (#602), which a second try may still hit; the device took the key
-pub(crate) fn key_turned_down(collision: bool, encrypted: bool) -> bool {
-    !(collision || encrypted)
 }
 
 /// Stores `addr`'s key in the file of the adapter with the public address
@@ -290,7 +286,7 @@ pub fn store_for_adapter(file: &Path, local: Option<&[u8; 6]>, addr: &[u8; 6], k
 }
 
 /// Stores `addr`'s key in `file` while no stack holds the file (a running
-/// stack: [`crate::BtHost::store_link_key`])
+/// stack: `BtHost::store_link_key`)
 pub fn store(file: &Path, addr: &[u8; 6], key: &[u8; 16], key_type: i32) {
     FileLinkKeyStore::open(file).put(addr, key, key_type);
 }
@@ -298,9 +294,9 @@ pub fn store(file: &Path, addr: &[u8; 6], key: &[u8; 16], key_type: i32) {
 impl LinkKeyStore for FileLinkKeyStore {
     fn get(&mut self, addr: &[u8; 6]) -> Option<([u8; 16], i32)> {
         let found = self.entries.iter().find(|e| &e.addr == addr).map(|e| (e.key, e.key_type));
-        tracing::debug!(
+        tracing::debug!(target: LOG_TARGET,
             "link keys: lookup for {}: {}",
-            crate::events::addr_str(addr),
+            bt_hci::addr_str(addr),
             match &found {
                 Some((_, t)) => format!("found (type {t})"),
                 None => "none".into(),
@@ -329,8 +325,8 @@ impl LinkKeyStore for FileLinkKeyStore {
             }
         }
         self.save();
-        tracing::info!("link keys: stored the key of {}", crate::events::addr_str(addr));
-        tracing::debug!("link keys: key type {key_type}, {} stored in all", self.entries.len());
+        tracing::info!(target: LOG_TARGET, "link keys: stored the key of {}", bt_hci::addr_str(addr));
+        tracing::debug!(target: LOG_TARGET, "link keys: key type {key_type}, {} stored in all", self.entries.len());
         // The shared file keeps the latest key of each device
         if let Some(shared) = &self.shared {
             store(shared, addr, key, key_type);
@@ -345,7 +341,7 @@ impl LinkKeyStore for FileLinkKeyStore {
             self.derived.retain(|a| a != addr);
             self.entries.retain(|e| &e.addr != addr);
             self.save();
-            tracing::info!("link keys: deleted the key of {}", crate::events::addr_str(addr));
+            tracing::info!(target: LOG_TARGET, "link keys: deleted the key of {}", bt_hci::addr_str(addr));
             // The shared file's copy goes with it if it is this pairing's
             // (another adapter's key of the device stays, and so does one
             // this adapter only copied from the shared file)
@@ -358,7 +354,7 @@ impl LinkKeyStore for FileLinkKeyStore {
         }
         // A forgotten or newly paired device has no use for an older key
         if self.remove_replaced(addr).is_some() {
-            tracing::debug!("link keys: dropped the replaced key of {}", crate::events::addr_str(addr));
+            tracing::debug!(target: LOG_TARGET, "link keys: dropped the replaced key of {}", bt_hci::addr_str(addr));
         }
     }
 
@@ -370,7 +366,7 @@ impl LinkKeyStore for FileLinkKeyStore {
         }
         kept.entries.push(LinkKeyEntry { addr: *addr, key: *key, key_type });
         kept.save();
-        tracing::info!("link keys: kept the replaced key of {}", crate::events::addr_str(addr));
+        tracing::info!(target: LOG_TARGET, "link keys: kept the replaced key of {}", bt_hci::addr_str(addr));
     }
 
     fn take_replaced(&mut self, addr: &[u8; 6]) -> Option<([u8; 16], i32)> {
@@ -395,7 +391,7 @@ impl LinkKeyStore for FileLinkKeyStore {
     fn refuse_from_le(&mut self, addr: &[u8; 6]) {
         let Some(shared) = self.shared.as_deref() else { return };
         set_refused(shared, addr, true);
-        tracing::info!(
+        tracing::info!(target: LOG_TARGET,
             "link keys: a device turned down the key its LE pairing gave: its later LE pairings leave its classic key alone"
         );
     }
@@ -497,14 +493,6 @@ mod tests {
         forget(&shared, &other);
         assert!(!on_a.refuses_from_le(&other));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_key_that_encrypted_the_link_or_collided_was_not_turned_down() {
-        assert!(key_turned_down(false, false));
-        assert!(!key_turned_down(true, false));
-        assert!(!key_turned_down(false, true));
-        assert!(!key_turned_down(true, true));
     }
 
     #[test]

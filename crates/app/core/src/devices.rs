@@ -183,7 +183,7 @@ pub fn remove_le(dir: &Path, address: &str) -> std::io::Result<()> {
 /// classic entry yet: their classic side saved under the same name, so
 /// with LE Audio off they are listed and connect over classic without
 /// pairing again. Returns how many were saved.
-pub fn save_classic_sides(dir: &Path, keys: &[bt_host::link_keys::LinkKeyEntry]) -> usize {
+pub fn save_classic_sides(dir: &Path, keys: &[bt_store::link_keys::LinkKeyEntry]) -> usize {
     let all = load_all(dir);
     let mut n = 0;
     for d in all.iter().filter(|d| d.le_audio) {
@@ -388,7 +388,7 @@ mod tests {
         save_le(&dir, "00:A2:D0:00:00:71", "No key").unwrap();
         save_le(&dir, "00:A2:D0:00:00:72", "Both").unwrap();
         save(&dir, "00:A2:D0:00:00:72", "Both").unwrap();
-        let key = |a: &str| bt_host::link_keys::LinkKeyEntry {
+        let key = |a: &str| bt_store::link_keys::LinkKeyEntry {
             addr: bt_api::parse_addr(a).unwrap(),
             key: [0; 16],
             key_type: 7,

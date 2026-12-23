@@ -1,0 +1,20 @@
+[package]
+name = "bt-store"
+description = "The pairing data kept on disk: link keys, LE bonds, coordinated sets, a device's GATT services and HID descriptors, for a running stack and without one"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# LinkKeyStore and TlvStore (what a stack asks of the files), the bonds' and
+# GATT services' types
+bt-api.workspace = true
+# Addresses as printed and parsed
+bt-hci.workspace = true
+# dpapi.rs: the keys encrypted at rest
+win-sys.workspace = true
+tracing.workspace = true
+
+[lints]
+workspace = true

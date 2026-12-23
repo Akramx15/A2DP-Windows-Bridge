@@ -4,8 +4,8 @@
 
 use std::sync::Arc;
 
-use hid_input::InputKind;
-pub use hid_input::sink::{HidCounters, InputSink};
+use hid_types::InputKind;
+pub use hid_types::{HidCounters, InputSink};
 
 use crate::le::LeAddr;
 
@@ -127,7 +127,7 @@ pub trait Hid: Send + Sync {
 mod tests {
     use std::sync::Mutex;
 
-    use hid_input::sink::DryRunSink;
+    use hid_types::DryRunSink;
 
     use super::*;
 

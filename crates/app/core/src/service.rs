@@ -11,12 +11,14 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bt_api::{DiscoveredDevice, HeadsetMic, Host, HostEvent, InitFailure, LeDeviceId, LeScanResult};
-use bt_host::{HciCapture, HostConfig, LeConfig, TransportConfig};
+use bt_hci::capture::HciCapture;
+use bt_host::{HostConfig, LeConfig, TransportConfig};
 use hci_transport::UsbSelector;
 use media_queue::LinkStats;
 
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
+use crate::report::SessionReport;
 use crate::settings::Settings;
 use crate::stream::{self, SourceRequest, StreamInfo, StreamRequest, StreamState};
 
@@ -958,6 +960,35 @@ impl EarbudsControl {
     }
 }
 
+impl SessionReport for Inner {
+    fn state(&self) -> StreamState {
+        *self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn notify(&self, state: StreamState, msg: Msg) {
+        tracing::info!("state {state:?}: {}", msg.english());
+        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+        // What went over the air before a failure or a lost connection; not
+        // for a refusal by a setting, which sent nothing (a tester's clicks
+        // on a refused device saved 7 and pushed the useful ones out)
+        let refusal = msg.key == "error.le_audio_disabled";
+        self.settle_repair(state, refusal);
+        // A microphone that did not open (playback goes on): what went over
+        // the air too
+        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
+        if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
+            let dir = crate::paths::recorder_dir(&self.opts.config_dir);
+            let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
+            self.opts.capture.save_recent(&dir, &crate::paths::local_stamp(), &what, false);
+        }
+        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::State(state, msg));
+    }
+
+    fn stream_info(&self, info: StreamInfo) {
+        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::StreamInfo(info));
+    }
+}
+
 impl Inner {
     /// PC audio link: runs as the settings say now (started, stopped,
     /// started again with another role, address, port or pairing, or the
@@ -1096,30 +1127,6 @@ impl Inner {
         self.waiting.store(false, Ordering::Release);
     }
 
-    /// The state told last
-    pub fn state(&self) -> StreamState {
-        *self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn notify(&self, state: StreamState, msg: Msg) {
-        tracing::info!("state {state:?}: {}", msg.english());
-        *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
-        // What went over the air before a failure or a lost connection; not
-        // for a refusal by a setting, which sent nothing (a tester's clicks
-        // on a refused device saved 7 and pushed the useful ones out)
-        let refusal = msg.key == "error.le_audio_disabled";
-        self.settle_repair(state, refusal);
-        // A microphone that did not open (playback goes on): what went over
-        // the air too
-        let mic_failed = matches!(msg.key, "status.headset_mic_failed" | "status.headset_mic_adapter_failed");
-        if (matches!(state, StreamState::Error | StreamState::Reconnecting) || mic_failed) && !refusal {
-            let dir = crate::paths::recorder_dir(&self.opts.config_dir);
-            let what = format!("{state:?}-{}", msg.key.trim_start_matches("error."));
-            self.opts.capture.save_recent(&dir, &crate::paths::local_stamp(), &what, false);
-        }
-        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::State(state, msg));
-    }
-
     /// More headphones: a headphone added earlier that the session started
     /// now plays on is no longer an added one. It does not come back when
     /// the session ends.
@@ -1224,10 +1231,6 @@ impl Inner {
             tracing::info!("a device connected to the PC while nothing streams");
             self.send_event(ServiceEvent::DeviceBack(addr));
         }
-    }
-
-    pub fn stream_info(&self, info: StreamInfo) {
-        let _ = self.events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::StreamInfo(info));
     }
 
     /// Sleeps up to `d`, returning early on a stop
@@ -2277,7 +2280,7 @@ impl Inner {
         if crate::devices::load(dir).iter().any(|d| d.address.eq_ignore_ascii_case(&address)) {
             return;
         }
-        let keys = bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(dir));
+        let keys = bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(dir));
         if !keys.entries().iter().any(|e| e.addr == addr) {
             return;
         }
@@ -2506,7 +2509,7 @@ impl Inner {
     pub fn known_le_sets(&self, host: Option<&dyn Host>) -> crate::le_sets::KnownSets {
         let dir = &self.opts.config_dir;
         let mut sets = crate::le_sets::KnownSets::of(crate::le_sets::load(dir));
-        for members in bt_host::le_stored_sets(&crate::paths::pairing_dir(dir)) {
+        for members in bt_store::le_sets::stored_sets(&crate::paths::pairing_dir(dir)) {
             sets.add(members.iter().map(bt_api::addr_str), None);
         }
         for (id, members) in host.map(|h| h.le_known_sets()).unwrap_or_default() {
@@ -3735,17 +3738,17 @@ impl Service {
             // deletes them itself.
             if !self.host().is_some_and(|h| h.forget_le_bond(addr)) {
                 let pairing = crate::paths::pairing_dir(dir);
-                match bt_host::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
+                match bt_store::le_bond_file::forget(&crate::paths::le_bonds_file(dir), &addr) {
                     Ok(n) => tracing::debug!("device forgotten: {n} LE bond(s) removed from the file"),
                     Err(e) => tracing::warn!("device forgotten: the LE bonds file cannot be changed ({})", e.kind()),
                 }
-                bt_host::le_forget_stored_sirk(&pairing, addr);
+                bt_store::le_sets::forget(&pairing, addr);
             }
             return;
         }
         // A running stack holds the keys in memory and writes them in full
         if !self.host().is_some_and(|h| h.forget_link_key(addr)) {
-            bt_host::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
+            bt_store::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
         }
     }
 
@@ -3779,7 +3782,7 @@ impl Service {
     /// entry's own bond)
     pub(crate) fn forget_link_key_only(&self, addr: [u8; 6]) {
         if !self.host().is_some_and(|h| h.forget_link_key_only(addr)) {
-            bt_host::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
+            bt_store::link_keys::forget(&crate::paths::link_keys_file(&self.inner.opts.config_dir), &addr);
         }
     }
 
@@ -4729,7 +4732,7 @@ mod tests {
         let opts = ServiceOptions {
             config_dir: dir,
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -4993,7 +4996,7 @@ mod tests {
         s.inner.codecs.lock().unwrap().insert(address.clone(), Default::default());
         *s.last_request.lock().unwrap() = Some(req);
         crate::devices::save(&dir, &address, "Classic").unwrap();
-        let keys = || bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(&dir)).entries().len();
+        let keys = || bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(&dir)).entries().len();
         // Another device, or the same address's other kind while its classic
         // entry is saved, changes nothing
         s.forget_device("00:11:22:33:44:66", false);
@@ -5722,7 +5725,7 @@ mod tests {
         let opts = ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

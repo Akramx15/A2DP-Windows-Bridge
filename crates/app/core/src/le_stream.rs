@@ -41,10 +41,11 @@ use pipeline::le::{LePipeline, LePipelineConfig};
 use pipeline::le_rx::{LeRxPipeline, MicCounters, PcmOut};
 use voice_link::PcmProducer;
 
-use crate::capture_path::CapturePath;
+use crate::capture_path::{CapturePath, Overrides, encode};
 use crate::messages::Msg;
 use crate::mute_output::OutputMute;
 use crate::pc_link::RemoteMic;
+use crate::report::SessionReport;
 use crate::service::Inner;
 use crate::stream::{
     DefaultDeviceGuard, DiscontinuityLog, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,
@@ -272,7 +273,7 @@ impl LeAudioPath {
     ) -> Result<LeAudioPath, String> {
         let plan = &started.status.plan;
         let rate = plan.top_sampling_hz();
-        let path = CapturePath::start(source, rate, |format, channel_mask| {
+        let path = CapturePath::start(source, rate, &Overrides, |format, channel_mask| {
             tracing::info!(
                 "LE Audio: capture {} Hz, {} channel(s), {:?} -> LC3 at {rate} Hz",
                 format.sample_rate,
@@ -299,6 +300,7 @@ impl LeAudioPath {
                 started.sink.clone(),
                 stats,
             )
+            .map(|e| encode(e, LePipeline::stop))
         })?;
         Ok(LeAudioPath { path, rate })
     }
@@ -739,7 +741,7 @@ pub(crate) fn refusal(le_enabled: bool, source: &SourceRequest) -> Option<&'stat
 /// so it is listed with LE Audio off. Else None (it was paired over LE
 /// only, without a classic key: refused).
 fn classic_instead(config_dir: &std::path::Path, req: &StreamRequest) -> Option<StreamRequest> {
-    let keys = bt_host::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(config_dir));
+    let keys = bt_store::link_keys::FileLinkKeyStore::open(&crate::paths::link_keys_file(config_dir));
     if !keys.entries().iter().any(|e| e.addr == req.device) {
         return None;
     }

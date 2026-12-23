@@ -142,7 +142,7 @@ Audio passes through the layers in this order: audio → codecs → processing �
 - The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
 - The processing crates do not depend on the stack either.
 - `vendor-control` does not depend on the stack either. It reaches the Bluetooth stack only through `bt-api`, which `bt-host` implements.
-- `bluecaster-core` also calls the running stack only through `bt-api`. It uses `bt-host` directly only to configure and start the stack, and for the key files and HCI capture.
+- `bluecaster-core` also calls the running stack only through `bt-api`. It uses `bt-host` directly only to configure and start the stack. The key files come from `bt-store` and the HCI capture from `bt-hci`.
 - The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` uses `a2dp-caps` only for the developer overrides and takes encoded packets from `media-queue`.
 
 Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`, and `audio-render` uses `dsp` from `processing`.
@@ -171,12 +171,13 @@ Other dependencies do not follow this order yet. For example, `pipeline` and `me
 | `crates/profiles` | `auracast` | Auracast broadcasts: a broadcast's configuration and volume, 5.1 sent from two adapters, the assistant that tells receivers to play the broadcast |
 | `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads. `audio-render` plays the microphone on the chosen output device |
 | `crates/profiles` | `lan-audio` | PC audio link: PCM from one PC to another over the local network, paired and encrypted |
-| `crates/profiles` | `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows. `hid-types` holds the input types that `bt-api` uses |
 | `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
 | `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
-| `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), link keys, a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, HCI capture (`.pklg`), LE Audio (`le/`) |
+| `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, LE Audio (`le/`) |
 | `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
-| `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack |
+| `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
+| `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |
 | `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
 | `crates/transport` | `driver-proto` | The messages between the app and BlueCaster's own USB driver |
@@ -432,7 +433,7 @@ When the chosen codec falls back and the Device ID names a maker whose app may h
 - Other users cannot read them, and neither can another PC if the files are copied there.
 - Plain-text files from earlier versions are read and rewritten encrypted.
 - A file that cannot be decrypted is kept as `<name>.undecryptable`, and its devices are paired again.
-- BlueCaster keeps BTstack's LE TLV itself (the `TlvStore` of `btstack-sys`, with the content `btstack_tlv_windows` wrote).
+- BlueCaster keeps BTstack's LE TLV itself (the `TlvFile` of `bt-store`, with the content `btstack_tlv_windows` wrote).
 - `keys_for_windows.json`, which the elevated helper reads during a restore, stays plain text, because the helper may run as another administrator. The file is deleted when the helper exits.
 
 ### Audio Encoders
@@ -485,7 +486,7 @@ Developer mode, `abr_extended`.
 
 #### Encoder interface
 
-- All encoders implement the `codec::Encoder` trait. An encoder states the PCM format and the number of frames one call consumes, and returns codec frames.
+- All encoders implement the `codec::Encoder` trait. An encoder states the PCM format and the number of frames one call consumes, and returns codec frames. To add a codec, see the [developer note](codec-dev).
 - libopenaptx expects groups of 4 stereo samples as packed 24-bit little-endian PCM.
   - The aptX wrappers convert the 16-bit or 32-bit samples into that format.
   - Mono input is duplicated to both channels.
