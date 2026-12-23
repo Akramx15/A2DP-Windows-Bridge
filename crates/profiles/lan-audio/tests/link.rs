@@ -310,21 +310,48 @@ fn the_microphone_goes_back_to_the_sender_that_asks() {
     let mut feed = receiver.mic_feed().expect("the feed");
     assert!(receiver.mic_feed().is_none(), "taken once");
     assert!(wait_for(Duration::from_secs(5), || feed.wanted()), "nobody asked: {:?}", receiver.peers());
-    // The headset microphone: a 16 kHz mono ramp in 10 ms blocks
+    // The headset microphone: one second of a 16 kHz mono ramp in 10 ms
+    // blocks. Each block is due at its time on the clock, as a capture device
+    // delivers it: a sleep may take several times what was asked (macOS
+    // timers on a virtual machine), and one sleep per block would then push
+    // too little audio. After a long sleep the blocks due meanwhile follow at
+    // once.
+    const BLOCKS: u32 = 100;
     let mut n: i16 = 0;
     let mut arriving = false;
-    let until = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < until {
+    let mut longest_sleep = Duration::ZERO;
+    let started = Instant::now();
+    for i in 0..BLOCKS {
+        let due = started + Duration::from_millis(10) * i;
+        let before = Instant::now();
+        if due > before {
+            thread::sleep(due - before);
+            longest_sleep = longest_sleep.max(before.elapsed());
+        }
         let block: Vec<i16> = (0..160).map(|i| n.wrapping_add(i)).collect();
         n = n.wrapping_add(160);
-        assert!(feed.push(16_000, 1, &block));
+        assert!(feed.push(16_000, 1, &block), "block {i} not taken: {:?}", receiver.peers());
         arriving |= asking.stats().mic_arriving;
-        thread::sleep(Duration::from_millis(10));
     }
-    assert!(wait_for(Duration::from_secs(2), || got.lock().unwrap().samples.len() >= 8_000));
+    let pushed_in = started.elapsed();
+    // Where the audio stopped, if it did: not taken from the feed (dropped),
+    // not sent (the peers' mic_packets), or not received (the sender's stats)
+    let state = || {
+        format!(
+            "{} samples of {} pushed in {pushed_in:?} (longest sleep {longest_sleep:?}), {} dropped by the feed; \
+             sender {:?}; receiver {:?}; peers {:?}",
+            got.lock().unwrap().samples.len(),
+            BLOCKS * 160,
+            feed.dropped(),
+            asking.stats(),
+            receiver.stats(),
+            receiver.peers()
+        )
+    };
+    assert!(wait_for(Duration::from_secs(2), || got.lock().unwrap().samples.len() >= 8_000), "{}", state());
     let stats = asking.stats();
-    assert!(arriving && stats.mic_packets >= 100, "{stats:?}");
-    assert_eq!(stats.mic_lost, 0, "{stats:?}");
+    assert!(arriving && stats.mic_packets >= 100, "arriving {arriving}: {}", state());
+    assert_eq!(stats.mic_lost, 0, "{}", state());
     {
         let g = got.lock().unwrap();
         assert_eq!(g.joined, [(16_000, 1)]);
@@ -332,7 +359,7 @@ fn the_microphone_goes_back_to_the_sender_that_asks() {
         let s = &g.samples;
         assert!(s.windows(2).all(|w| w[1] == w[0].wrapping_add(1)), "the ramp broke");
     }
-    assert!(receiver.peers().iter().any(|p| p.wants_mic && p.mic_packets > 0));
+    assert!(receiver.peers().iter().any(|p| p.wants_mic && p.mic_packets > 0), "{}", state());
     // The one that did not ask got none
     assert_eq!(quiet.stats().mic_packets, 0);
     assert!(quiet_got.lock().unwrap().joined.is_empty());
