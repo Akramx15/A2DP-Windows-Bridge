@@ -973,6 +973,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-engine"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-proto",
+]
+
+[[package]]
 name = "bt-hci"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -994,6 +1001,27 @@ dependencies = [
  "media-queue",
  "rtrb",
  "tracing",
+]
+
+[[package]]
+name = "bt-proto"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "bt-stack"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "bt-engine",
+ "bt-hci",
+ "bt-proto",
+ "codec-sbc",
+ "hci-transport",
+ "media-queue",
+ "rtrb",
+ "test-signal",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

@@ -41,6 +41,9 @@ members = [
     "crates/profiles/auracast",
     "crates/stack/bt-store",
     "crates/stack/bt-host",
+    "crates/stack/bt-proto",
+    "crates/stack/bt-engine",
+    "crates/stack/bt-stack",
     "crates/codecs/a2dp-sink",
     "crates/processing/media-queue",
     "crates/processing/pipeline",
@@ -112,6 +115,8 @@ codec = { path = "crates/codecs/codec", default-features = false }
 le-game-codec = { path = "crates/codecs/le-game-codec" }
 bt-store = { path = "crates/stack/bt-store" }
 bt-host = { path = "crates/stack/bt-host" }
+bt-proto = { path = "crates/stack/bt-proto" }
+bt-engine = { path = "crates/stack/bt-engine" }
 a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }
