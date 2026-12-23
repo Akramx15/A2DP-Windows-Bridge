@@ -17,6 +17,7 @@ on:
       - "tools/emu/**"
       - "tools/a2dp_decode/**"
       - "tools/check_lang.py"
+      - "tools/check_layers.py"
       - ".github/workflows/ci.yml"
   push:
     branches: [develop-v2.x, develop-v3.x, main]
@@ -32,6 +33,7 @@ on:
       - "tools/emu/**"
       - "tools/a2dp_decode/**"
       - "tools/check_lang.py"
+      - "tools/check_layers.py"
       - ".github/workflows/ci.yml"
   schedule:
     - cron: "0 18 * * *" # 03:00 JST
@@ -141,6 +143,19 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 tools/check_lang.py
+
+  # Which crates may use which, and which may call Windows
+  # (docs/architecture.md, Crate Structure). Reads the manifests only
+  layers:
+    name: Layers
+    runs-on: ubuntu-latest
+    env:
+      # The runner's own Rust: nothing is built, so the version of
+      # rust-toolchain.toml need not be installed
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 tools/check_layers.py
 
   # A few cases on every pull request, so a change that breaks the basic
   # stream, the session agent or the voice link fails at the PR, not after

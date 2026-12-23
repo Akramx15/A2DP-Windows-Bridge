@@ -642,6 +642,7 @@ mod tests {
 
     #[test]
     fn the_move_checks_encrypts_and_records() {
+        crate::os_hooks::install();
         let t = TempDir::new("move");
         let root = &t.0;
         let out = migrate(root, || Ok(sample())).unwrap();

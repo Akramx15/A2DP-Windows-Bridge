@@ -18,6 +18,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use hid_input::sink::{InputSink, LocalSink};
+
 use crate::messages::Msg;
 use crate::service::{Inner, Service, ServiceEvent};
 
@@ -372,13 +374,16 @@ impl Inner {
             // (a test switch of debug builds), which never injects
             (Some(c), Some(h)) if !c.dry_run || h.record.is_some() => {
                 self.hid.stop_guard();
-                c.sink = self.hid.helper_sink(self.event_sender()).map(|s| s as Arc<dyn hid_input::sink::InputSink>);
+                c.sink = self.hid.helper_sink(self.event_sender()).map(|s| s as Arc<dyn InputSink>);
+                if c.sink.is_none() && !c.dry_run {
+                    c.sink = Some(Arc::new(LocalSink::new(None)));
+                }
             }
             // Input to Windows from this process: the guard watches over
             // the keys held
             (Some(c), _) if !c.dry_run => {
                 self.hid.stop_helper();
-                c.held = self.hid.guard_section();
+                c.sink = Some(Arc::new(LocalSink::new(self.hid.guard_section())));
             }
             _ => {
                 self.hid.stop_guard();
@@ -1275,6 +1280,30 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Input reaches Windows only through a sink the core gives the stack,
+    /// and in dry run the core gives none (the stack then only counts)
+    #[test]
+    fn only_a_live_stack_gets_the_sink_that_injects() {
+        let dir = std::env::temp_dir().join(format!("bc-hid-sink-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let options = crate::ServiceOptions {
+            config_dir: dir.clone(),
+            hci_tcp: None,
+            capture: bt_hci::capture::HciCapture::new(),
+            afh: None,
+            usb: Default::default(),
+        };
+        let service = Service::new(options, tx);
+        service.set_hid_cli(vec![[0, 1, 2, 3, 4, 5]], Vec::new(), true);
+        assert!(service.inner.hid_config().unwrap().sink.is_none());
+        service.set_hid_cli(vec![[0, 1, 2, 3, 4, 5]], Vec::new(), false);
+        let sink = service.inner.hid_config().unwrap().sink;
+        assert!(format!("{sink:?}").contains("LocalSink"), "{sink:?}");
+        drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// A core that stopped during a countdown: at its next start the
     /// device added and never confirmed is removed, the others stay

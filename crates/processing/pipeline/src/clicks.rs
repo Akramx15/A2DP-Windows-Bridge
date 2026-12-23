@@ -8,8 +8,9 @@
 //!
 //! Process-wide and off by default (one atomic load per round).
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::Instant;
 
 /// The clicks' schedule: every `period_us` from `epoch_us` (µs on
 /// [`now_us`]), the left channel's `left_us` and the right's `right_us`
@@ -36,10 +37,27 @@ const LEVEL: f32 = 0.25;
 const FROM_HZ: f64 = 1_000.0;
 const TO_HZ: f64 = 5_000.0;
 
+/// One moment on the two clocks: this process's [`Instant`], and the µs of
+/// the clock every process of this PC shares
+static SHARED_CLOCK: OnceLock<(Instant, u64)> = OnceLock::new();
+
+/// Ties [`now_us`] to the clock every process of this PC shares: `us` was
+/// that clock's time at `at`. The core sets it once at start, before any
+/// stream, so this crate stays free of Win32. It hands over a moment, not a
+/// function: [`now_us`] runs once per captured buffer, and calls nothing
+/// but [`Instant::now`] there (the same performance counter on Windows).
+pub fn set_shared_clock(at: Instant, us: u64) {
+    let _ = SHARED_CLOCK.set((at, us));
+}
+
 /// Now in µs on the performance counter: never set or slewed by time sync,
-/// and the same in every process of this PC (both cores of classic surround)
+/// and the same in every process of this PC (both cores of classic
+/// surround) once [`set_shared_clock`] was called; until then the µs since
+/// the first call
 pub fn now_us() -> u64 {
-    win_sys::perf::steady_us()
+    static OWN_CLOCK: OnceLock<(Instant, u64)> = OnceLock::new();
+    let (at, us) = *SHARED_CLOCK.get().unwrap_or_else(|| OWN_CLOCK.get_or_init(|| (Instant::now(), 0)));
+    us + at.elapsed().as_micros() as u64
 }
 
 /// Starts (or with none stops) the clicks of this process's streams

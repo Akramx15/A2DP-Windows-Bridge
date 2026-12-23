@@ -29,6 +29,11 @@ struct Dir(PathBuf);
 
 impl Dir {
     fn new(name: &str) -> Dir {
+        // As the program does at start
+        bt_store::secret_files::set(bt_store::secret_files::SecretFiles {
+            read: win_sys::dpapi::read_secret,
+            write: win_sys::dpapi::write_secret,
+        });
         let dir = std::env::temp_dir().join(format!("bluecaster-store-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();

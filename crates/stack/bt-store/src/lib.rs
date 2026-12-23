@@ -17,8 +17,12 @@
 //! that an earlier file does not survive unpairs every device. The fixtures
 //! in `tests/fixtures` hold each format to the byte.
 //!
-//! Never add here: a dependency on a stack crate (btstack-sys, bt-host), a
-//! decision about when to pair or forget a device, or a key in a log line.
+//! The files that hold keys are encrypted by the platform layer, through the
+//! hook in [`secret_files`].
+//!
+//! Never add here: a dependency on a stack crate (btstack-sys, bt-host) or
+//! on win-sys, a decision about when to pair or forget a device, or a key in
+//! a log line.
 //!
 //! Log lines keep the targets they had in bt-host (each module's
 //! `LOG_TARGET`): the diagnostics match on them.
@@ -31,3 +35,4 @@ pub mod le_gatt_cache;
 pub mod le_import;
 pub mod le_sets;
 pub mod link_keys;
+pub mod secret_files;

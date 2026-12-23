@@ -25,6 +25,9 @@
 //! knows comes in as plain data, as BTstack's Realtek firmware table does
 //! (`btstack_table` arguments, e.g. [`chips::resolve_realtek_pid`]).
 //!
+//! Never add a dependency on win-sys either. What Windows says about an
+//! adapter's driver comes in as the types of driver-info.
+//!
 //! Log lines keep the targets they had in bt-host (`bt_host::intel`, ...,
 //! each module's `LOG_TARGET`): the core's diagnostics and verbose logging
 //! match on them.
@@ -47,4 +50,4 @@ pub mod qualcomm;
 pub mod realtek_btnic;
 pub mod script;
 
-use win_sys::inf;
+use driver_info::inf;

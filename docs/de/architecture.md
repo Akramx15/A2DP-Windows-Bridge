@@ -148,6 +148,17 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 
 Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`, und `audio-render` nutzt `dsp` aus `processing`.
 
+Code, der das Betriebssystem aufruft, bleibt in der Schicht, zu der er gehört:
+
+- die Schicht `platform`
+- die Geräte-Crates der Schicht `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- `hci-transport`, die Verbindung zum Adapter
+- die Programme in `app/src`
+
+Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betriebssystem brauchen. Die Implementierung liefert ein Crate, dem dieser Teil des Systems gehört. Die meisten Hooks setzt `bluecaster-core` beim Start (`os_hooks`).
+
+`python tools/check_layers.py` prüft diese Regeln, auch in der CI. Das Skript führt jede Ausnahme mit ihrer Begründung auf.
+
 | Ordner | Crate | Aufgabe |
 |:--|:--|:--|
 | `crates/audio` | `audio-capture` | WASAPI-Aufnahme (Crate `wasapi`): System-Loopback, virtuelles Gerät, eine Anwendung (Prozess-Loopback); App-Liste, Testton, erneutes Öffnen einer beendeten Quelle (`supervise`) |
@@ -182,8 +193,10 @@ Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` u
 | `crates/transport` | `hci-transport` | HCI über USB („H2“) mit `nusb` und H4 über TCP zu einem virtuellen Controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Inbetriebnahme des Controllers vor der HCI-Initialisierung: die Chip-Loader (`bringup`), die Suche nach Firmware, die Chip-Abfrage und Chip-Skripte, die Chip-Erkennung |
 | `crates/transport` | `driver-proto` | Die Nachrichten zwischen der App und BlueCasters eigenem USB-Treiber |
+| `crates/transport` | `driver-info` | Was Windows über den Treiber eines Adapters weiß, als reine Daten: INF-Dateien von Treiberpaketen, von Werkzeugen wie Zadig erzeugte Pakete, der installierte Treiber. `win-sys` liest die Daten, `bt-chips` wertet sie aus |
 | `crates/platform` | `win-sys` | Win32-APIs ohne Rust-Bibliothek: MMCSS, das Standard-Audiogerät (IPolicyConfig), die WLAN-API (AFH), Energiebenachrichtigungen, der Run-Schlüssel, Medientasten, die DACL der Pipe, Rechteerhöhung, die WinUSB-Treiberzuweisung (SetupAPI) und das Windows-Bluetooth (seine Funkmodule, gekoppelten Geräte und Link Keys) |
 | `crates/platform` | `ipc` | Die Protokolltypen, die Kern und Fenster gemeinsam nutzen (serde; TypeScript-Typen mit `ts-rs` generiert), und die Rahmung auf der Pipe |
+| `crates/platform` | `service-trust` | Fragt Windows nach dem BlueCaster-Dienst und prüft, ob eine Pipe wirklich zum Dienst gehört |
 | `crates/platform` | `session-host` | Führt die sitzungsgebundenen Aufgaben (Gerätelisten, Aufnahme, Wiedergabe) hinter einer Fassade aus, `SessionHost`: entweder im Prozess des Kerns oder im Sitzungsagenten (`--session-agent`) über eine Named Pipe |
 | `crates/platform` | `extern-version` | Prüft beim Build, ob jede Bibliothek in `extern/` auf dem Commit aus `extern/versions.txt` steht |
 | `crates/app` | `bluecaster-core` (Verzeichnis `core`) | Der Zustandsautomat, Neuverbindungen, Energiesparmodus / Fortsetzen, Profile, Einstellungen und die Migration von v1, Lautstärke-Sync, die Stummschaltung der Ausgabe, Updateprüfung, Download der Realtek-Firmware, der Client für den Empfängertest, Statistik |

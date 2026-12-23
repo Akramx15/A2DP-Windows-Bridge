@@ -22,6 +22,24 @@ enum Expected {
     Any,
 }
 
+/// The environment variable that skips the C code ([`check_only`])
+pub const CHECK_ONLY_VAR: &str = "BLUECASTER_CHECK_ONLY";
+
+/// Whether a -sys crate's build script leaves its C library out, so that
+/// `cargo check` type-checks the Rust code for another system on a machine
+/// without a C compiler for it and without the submodules. Only with
+/// [`CHECK_ONLY_VAR`] set to 1, and never for Windows, whatever the variable
+/// says: a program built this way would not link.
+pub fn check_only() -> bool {
+    println!("cargo:rerun-if-env-changed={CHECK_ONLY_VAR}");
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    check_only_for(std::env::var(CHECK_ONLY_VAR).ok().as_deref(), &target_os)
+}
+
+fn check_only_for(value: Option<&str>, target_os: &str) -> bool {
+    value == Some("1") && !matches!(target_os, "" | "windows")
+}
+
 /// Stops the build when `dir`, the source folder of extern library `name`
 /// (its line in extern/versions.txt), is not at the listed commit.
 /// `manifest` is the calling crate's CARGO_MANIFEST_DIR.
@@ -118,6 +136,15 @@ mod tests {
         btstack   51e11ce3692abfe31b4ee3d66cffdeb1ae1626f2  v1.8.3\n\
         opus      *   # any\n\
         libldac   EEEE1A3F  android-15.0.0_r36-4-geeee1a3\n";
+
+    #[test]
+    fn only_a_check_for_another_system_skips_the_c_code() {
+        assert!(check_only_for(Some("1"), "linux"));
+        assert!(!check_only_for(Some("1"), "windows"));
+        assert!(!check_only_for(Some("1"), ""));
+        assert!(!check_only_for(Some("0"), "linux"));
+        assert!(!check_only_for(None, "linux"));
+    }
 
     #[test]
     fn parses_lines() {

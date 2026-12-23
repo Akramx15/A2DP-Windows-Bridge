@@ -14,6 +14,10 @@ use std::env;
 use std::path::PathBuf;
 
 fn main() {
+    // Type checks for another system: no C (extern-version)
+    if extern_version::check_only() {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let dir = env::var_os("LC3_DIR")
         .map(PathBuf::from)

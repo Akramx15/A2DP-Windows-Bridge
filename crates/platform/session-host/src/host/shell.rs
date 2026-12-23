@@ -143,7 +143,7 @@ pub(crate) fn ui_source(
     use win_sys::service_files::{UI_EXE, same_path};
     if service_core.is_some_and(|s| same_path(s, own)) {
         let folder = registered()?;
-        ipc::service_state::ui_in_install_folder(&folder).map(UiSource::Installed)
+        service_trust::ui_in_install_folder(&folder).map(UiSource::Installed)
     } else {
         own.parent().map(|d| UiSource::Beside(d.join(UI_EXE)))
     }
@@ -151,7 +151,7 @@ pub(crate) fn ui_source(
 
 /// The per-user installation's folder, as Setup registered it for this user
 fn registered_install_folder() -> Option<String> {
-    use ipc::service_state::{INSTALL_LOCATION_VALUES, UNINSTALL_KEY};
+    use service_trust::{INSTALL_LOCATION_VALUES, UNINSTALL_KEY};
     INSTALL_LOCATION_VALUES.iter().find_map(|v| win_sys::service_files::hkcu_string(UNINSTALL_KEY, v))
 }
 

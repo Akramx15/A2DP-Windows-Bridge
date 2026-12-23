@@ -2,6 +2,9 @@
 //! the `*-sys` crates where `unsafe` is allowed; every function here is
 //! safe to call.
 
+/// Data without a Win32 call (crate driver-info), at its old paths
+pub use driver_info::{generated_package, inf};
+
 pub mod accent;
 pub mod acl;
 pub mod app_icon;
@@ -24,10 +27,8 @@ pub mod driver_port;
 pub mod elevation;
 pub mod environment;
 pub mod file_dialog;
-pub mod generated_package;
 pub mod hid_guard;
 pub mod hotkey;
-pub mod inf;
 pub mod input_desktop;
 pub mod input_inject;
 pub mod locale;

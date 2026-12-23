@@ -25,6 +25,10 @@ const SOURCES: &[&str] = &[
 ];
 
 fn main() {
+    // Type checks for another system: no C (extern-version)
+    if extern_version::check_only() {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let dir =
         env::var_os("LHDCV5_ENC_DIR").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../../extern/lhdcv5-enc"));

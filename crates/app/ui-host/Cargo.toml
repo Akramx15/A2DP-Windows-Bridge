@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 ipc.workspace = true
+# Whether the service's pipe is the service's
+service-trust.workspace = true
 win-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true

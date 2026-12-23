@@ -52,7 +52,7 @@ pub(crate) fn elevated_programs(core_exe: &Path, service_core: Option<&Path>, re
 /// session 0 that is not a test instance (crate::agent::real_service)
 pub(crate) fn own_elevated_programs() -> Vec<PathBuf> {
     let Ok(exe) = std::env::current_exe() else { return Vec::new() };
-    let service = ipc::service_state::service_core();
+    let service = service_trust::service_core();
     let session = win_sys::pipe::process_session_id(std::process::id()).unwrap_or(0);
     elevated_programs(&exe, service.as_deref(), crate::agent::real_service(session))
 }

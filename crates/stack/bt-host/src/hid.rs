@@ -25,9 +25,8 @@ use std::sync::mpsc::Sender;
 
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
-use hid_input::sink::{DryRunSink, InputSink, LocalSink};
+use hid_input::sink::{DryRunSink, InputSink};
 use hid_input::{Decoder, InputEvent, InputKind};
-use win_sys::hid_guard::HeldSection;
 
 use crate::HostEvent;
 use crate::events::{addr_at, le16, u8_at};
@@ -62,14 +61,10 @@ pub struct HidConfig {
     /// state. Used in dry run only; in dry run without it no lights are
     /// sent.
     pub leds: Option<u8>,
-    /// Where the keys and buttons injected and still held are kept for the
-    /// guard process ([`win_sys::hid_guard`]); None: not kept. Used by the
-    /// local sink only.
-    pub held: Option<Arc<HeldSection>>,
-    /// Where the input goes instead of this process's `SendInput` (the
-    /// input helper's sink); None: [`LocalSink`], or [`DryRunSink`] in dry
-    /// run. A sink given here is used in dry run too: only one that never
-    /// passes input to Windows may be given with `dry_run`.
+    /// Where the input goes: the core gives this process's own sink or the
+    /// input helper's. None: [`DryRunSink`], which only counts. A sink given
+    /// here is used in dry run too: only one that never passes input to
+    /// Windows may be given with `dry_run`.
     pub sink: Option<Arc<dyn InputSink>>,
 }
 
@@ -80,13 +75,9 @@ pub(crate) const LEDS_TICK_MS: u32 = 150;
 pub use bt_api::hid::{HidCounters, HidEvent};
 
 /// The sink a stack with `config` passes input to: the one given, else
-/// [`LocalSink`] (with the guard's section), or [`DryRunSink`] in dry run
+/// [`DryRunSink`]
 pub fn sink_for(config: &HidConfig) -> Arc<dyn InputSink> {
-    match (&config.sink, config.dry_run) {
-        (Some(sink), _) => sink.clone(),
-        (None, true) => Arc::new(DryRunSink::default()),
-        (None, false) => Arc::new(LocalSink::new(config.held.clone())),
-    }
+    config.sink.clone().unwrap_or_else(|| Arc::new(DryRunSink::default()))
 }
 
 /// The decoder of a report descriptor; None (logged) when it is not usable
@@ -811,10 +802,9 @@ mod tests {
     }
 
     #[test]
-    fn dry_run_lights_come_from_the_test_hook_and_no_keys_are_kept() {
+    fn dry_run_lights_come_from_the_test_hook() {
         let (tx, _rx) = std::sync::mpsc::channel();
-        let section = Arc::new(HeldSection::create().unwrap());
-        let config = HidConfig { dry_run: true, leds: Some(0xFD), held: Some(section.clone()), ..HidConfig::default() };
+        let config = HidConfig { dry_run: true, leds: Some(0xFD), ..HidConfig::default() };
         let engine = HidEngine::new(Some(&config), Arc::default(), tx.clone());
         // Only the lights there are
         assert_eq!(engine.borrow().leds(), Some(0x05));
@@ -822,7 +812,6 @@ mod tests {
         assert!(!engine.borrow_mut().poll_leds());
         assert_eq!(engine.borrow().leds(), Some(0x05));
         engine.borrow().pass(Some([1; 6]), &[InputEvent::Key { usage: 0x04, down: true }]);
-        assert!(section.load().is_empty());
         engine.borrow().leds_sent(2);
         assert_eq!(engine.borrow().counters().leds.load(Ordering::Relaxed), 2);
         // Without the hook nothing is sent

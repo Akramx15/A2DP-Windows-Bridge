@@ -867,6 +867,7 @@ dependencies = [
  "pipeline",
  "serde",
  "serde_json",
+ "service-trust",
  "session-host",
  "sha2 0.10.9",
  "tao",
@@ -963,9 +964,9 @@ name = "bt-chips"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-hci",
+ "driver-info",
  "serde_json",
  "tracing",
- "win-sys",
 ]
 
 [[package]]
@@ -991,7 +992,6 @@ dependencies = [
  "media-queue",
  "rtrb",
  "tracing",
- "win-sys",
 ]
 
 [[package]]
@@ -2084,6 +2084,10 @@ name = "dpi"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
+
+[[package]]
+name = "driver-info"
+version = "3.2.0-beta.1.alpha.1"
 
 [[package]]
 name = "driver-proto"
@@ -4684,7 +4688,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "ts-rs",
- "win-sys",
 ]
 
 [[package]]
@@ -4995,6 +4998,7 @@ name = "lc3-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "cc",
+ "extern-version",
 ]
 
 [[package]]
@@ -6628,7 +6632,6 @@ dependencies = [
  "rtrb",
  "speaker-layout",
  "tracing",
- "win-sys",
 ]
 
 [[package]]
@@ -8044,6 +8047,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "service-trust"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "ipc",
+ "win-sys",
+]
+
+[[package]]
 name = "session-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -8054,6 +8065,7 @@ dependencies = [
  "pcm-link",
  "serde",
  "serde_json",
+ "service-trust",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -9252,6 +9264,7 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "service-trust",
  "tempfile",
  "time",
  "tokio",
@@ -10057,6 +10070,7 @@ dependencies = [
 name = "win-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "driver-info",
  "driver-proto",
  "hid-types",
  "nusb",

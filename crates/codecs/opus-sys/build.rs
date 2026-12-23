@@ -24,6 +24,10 @@ const LISTS: &[(&str, &str)] = &[
 ];
 
 fn main() {
+    // Type checks for another system: no C (extern-version)
+    if extern_version::check_only() {
+        return;
+    }
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let dir = env::var_os("OPUS_DIR").map(PathBuf::from).unwrap_or_else(|| manifest.join("../../../extern/opus"));
     // std::path::absolute, not canonicalize: MSVC does not take \\?\ paths

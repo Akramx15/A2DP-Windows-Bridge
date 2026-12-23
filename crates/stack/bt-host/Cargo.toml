@@ -22,9 +22,7 @@ a2dp-caps.workspace = true
 le-audio.workspace = true
 # media.rs, stats.rs, the LE Audio SDU ends: what the encode threads hand over
 media-queue.workspace = true
-# dpapi.rs: the pairing keys encrypted at rest
-win-sys.workspace = true
-# hid.rs: keyboard and mouse reports to Windows input (experimental)
+# hid.rs: keyboard and mouse reports decoded (experimental)
 hid-input.workspace = true
 tracing.workspace = true
 rtrb.workspace = true

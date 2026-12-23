@@ -38,6 +38,7 @@ pub mod messages;
 mod mic_test;
 pub mod migrate;
 pub mod multi_out;
+pub mod os_hooks;
 pub mod paths;
 pub mod pc_link;
 pub mod pc_link_keys;

@@ -4,7 +4,7 @@
 //! program changing the timer resolution, shows here).
 
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{FILETIME, HANDLE};
 use windows::Win32::System::Diagnostics::ToolHelp::{
@@ -29,6 +29,27 @@ pub fn steady_us() -> u64 {
     // SAFETY: a valid out pointer; never fails on Windows XP and later
     let _ = unsafe { QueryPerformanceCounter(&mut count) };
     (count.max(0) as u128 * 1_000_000 / frequency as u128) as u64
+}
+
+/// One moment as an [`Instant`] and as [`steady_us`], for a crate that keeps
+/// time with `Instant` (the same counter) but has to agree with the other
+/// processes of this PC. The thread can lose the CPU between the two reads:
+/// the closest of a few pairs is taken.
+pub fn steady_moment() -> (Instant, u64) {
+    let read = || {
+        let before = Instant::now();
+        let us = steady_us();
+        let gap = before.elapsed();
+        (gap, before + gap / 2, us)
+    };
+    let mut best = read();
+    for _ in 0..7 {
+        let next = read();
+        if next.0 < best.0 {
+            best = next;
+        }
+    }
+    (best.1, best.2)
 }
 
 fn filetime(t: FILETIME) -> Duration {

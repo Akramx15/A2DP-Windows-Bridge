@@ -939,6 +939,7 @@ mod tests {
         profiles::save(dir, &[profile("Kept", kept), profile("Gone", gone)]).unwrap();
         std::fs::write(dir.join("link_keys.txt"), format!("{} {} 4\n", gone.replace(':', "-"), "00".repeat(16)))
             .unwrap();
+        crate::os_hooks::install();
 
         prepare(dir);
 

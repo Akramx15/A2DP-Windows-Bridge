@@ -148,6 +148,17 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 
 다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `pipeline`과 `media-queue`는 `profiles`의 `le-audio`를 사용하고, `audio-render`는 `processing`의 `dsp`를 사용합니다.
 
+운영 체제를 호출하는 코드는 해당 기능을 담당하는 계층에 둡니다.
+
+- platform 계층
+- audio 계층의 장치 크레이트(`audio-capture`, `audio-render`, `audio-devices`)
+- 어댑터 연결을 담당하는 `hci-transport`
+- `app/src`의 프로그램
+
+그 밖의 크레이트는 운영 체제의 기능이 필요하면 훅이나 트레이트를 통해 받습니다. 구현은 해당 기능을 담당하는 크레이트가 제공합니다. 대부분의 훅은 `bluecaster-core`가 시작할 때 설정합니다(`os_hooks`).
+
+`python tools/check_layers.py`가 이 규칙을 검사하며, CI에서도 실행됩니다. 모든 예외와 그 이유는 이 스크립트에 적혀 있습니다.
+
 | 폴더 | 크레이트 | 역할 |
 |:--|:--|:--|
 | `crates/audio` | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백), 앱 목록, 테스트 톤, 멈춘 소스 다시 열기(`supervise`) |
@@ -182,8 +193,10 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
 | `crates/transport` | `bt-chips` | HCI 초기화 전 컨트롤러 준비: 칩 로더(`bringup`), 펌웨어 찾기, 칩 프로브와 칩 스크립트, 칩 감지 |
 | `crates/transport` | `driver-proto` | 앱과 BlueCaster 자체 USB 드라이버가 주고받는 메시지 |
+| `crates/transport` | `driver-info` | 어댑터 드라이버에 대해 Windows가 가진 정보를 담은 데이터: 드라이버 패키지의 INF, Zadig 같은 도구가 생성한 패키지, 설치된 드라이버. `win-sys`가 읽고 `bt-chips`가 사용 |
 | `crates/platform` | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
 | `crates/platform` | `ipc` | 코어와 창이 공유하는 프로토콜 타입(serde, `ts-rs`로 TypeScript 타입 생성)과 파이프 프레이밍 |
+| `crates/platform` | `service-trust` | BlueCaster 서비스의 상태를 Windows에 조회하고, 파이프가 실제로 서비스의 것인지 확인 |
 | `crates/platform` | `session-host` | 세션에 묶인 작업(장치 목록, 캡처, 재생)을 하나의 파사드 `SessionHost` 뒤에서 실행. 코어 프로세스 안에서 실행하거나, named pipe를 통해 세션 에이전트(`--session-agent`)에서 실행 |
 | `crates/platform` | `extern-version` | `extern/`의 각 라이브러리가 `extern/versions.txt`에 적힌 커밋인지 빌드할 때 확인 |
 | `crates/app` | `bluecaster-core` (디렉터리 `core`) | 상태 머신, 다시 연결, 절전 / 복귀, 프로필, 설정과 v1 마이그레이션, 볼륨 동기화, 출력 음소거, 업데이트 확인, Realtek 펌웨어 다운로드, 수신기 테스트 클라이언트, 통계 |

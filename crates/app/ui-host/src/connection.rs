@@ -93,7 +93,7 @@ pub enum Status {
     },
     /// The service add-on is added but stopped
     ServiceStopped,
-    /// The service's pipe is not the service's (ipc::service_state::
+    /// The service's pipe is not the service's (service_trust::
     /// check_service_pipe says why): nothing it sends is used
     ServiceUntrusted {
         reason: String,
@@ -566,7 +566,7 @@ async fn connect(host: &Host, name: &str) -> NamedPipeClient {
 /// the service folder's core (a test instance: the core beside this
 /// program) and, for the real service, runs in
 /// session 0 and is the process the service control manager runs as the
-/// installed service (ipc::access::service_server_trusted).
+/// installed service (service_trust::service_server_trusted).
 ///
 /// A user cannot read a SYSTEM process's token. What the user can read
 /// instead: the server's session (0, where no program the user starts
@@ -581,7 +581,7 @@ fn open_service() -> Service {
     // The real service runs the service folder's copy of the core; only a
     // test instance's runs beside this program
     let beside = match std::env::current_exe() {
-        Ok(exe) => exe.with_file_name(ipc::service_state::CORE_EXE),
+        Ok(exe) => exe.with_file_name(service_trust::CORE_EXE),
         Err(e) => return Service::Untrusted(e.to_string()),
     };
     match check_server(&pipe, &beside) {
@@ -603,7 +603,7 @@ enum Service {
 /// instance: `beside`), checked the one way every client checks it
 fn check_server(pipe: &NamedPipeClient, beside: &std::path::Path) -> Result<(), String> {
     use std::os::windows::io::AsHandle;
-    ipc::service_state::check_service_pipe(pipe.as_handle(), beside)
+    service_trust::check_service_pipe(pipe.as_handle(), beside)
 }
 
 /// The status for a core's reject: the service's version rule (it checks
@@ -732,7 +732,7 @@ mod tests {
     /// The service's pipe is trusted only when the service folder's core
     /// serves it as the service: here the test program serves a pipe of its
     /// own, beside itself, in this session, and is not trusted (the cases of
-    /// the check itself are ipc::service_state's tests)
+    /// the check itself are service-trust's tests)
     #[test]
     fn the_service_pipe_is_checked_before_it_is_trusted() {
         if !ipc::instance_suffix().is_empty() {

@@ -14,8 +14,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc as std_mpsc};
 use std::time::{Duration, Instant};
 
-use ipc::access::ServiceRecord;
 use serde_json::Value;
+use service_trust::ServiceRecord;
 use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient};
 use win_sys::pipe_peer::ServerProcess;
 
@@ -189,7 +189,7 @@ fn server_is_ours(pipe: &NamedPipeClient) -> Result<(), &'static str> {
     let test_instance = !ipc::instance_suffix().is_empty();
     // Asked only for the real service (a read-only query)
     let record = if server.session_id == Some(0) && !test_instance {
-        ipc::service_state::service_record()
+        service_trust::service_record()
     } else {
         ServiceRecord::NotInstalled
     };
@@ -199,7 +199,7 @@ fn server_is_ours(pipe: &NamedPipeClient) -> Result<(), &'static str> {
 /// [`server_is_ours`] from what the pipe and the service control manager
 /// say. A server in session 0 (the real service, unless this is a test
 /// instance) is checked as every client checks the service
-/// ([`ipc::access::service_server_trusted`]: this agent, in the user's
+/// ([`service_trust::service_server_trusted`]: this agent, in the user's
 /// session, may not read the service's program), and this agent must be
 /// the service folder's core too: an agent started from the user's folder
 /// does not serve the service.
@@ -218,7 +218,7 @@ fn server_check(
         if !same_path(required, own) {
             return Err("the service does not run from the service folder");
         }
-        return ipc::access::service_server_trusted(server, record, required, false);
+        return service_trust::service_server_trusted(server, record, required, false);
     }
     if !in_session_0 && server.session_id != own_session {
         return Err("the server runs in another session");

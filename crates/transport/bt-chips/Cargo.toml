@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 bt-hci.workspace = true
 # driver_files.rs, driver_package.rs: the driver store's INFs; driver_facts.rs
-win-sys.workspace = true
+driver-info.workspace = true
 tracing.workspace = true
 # driver_package.rs: the kept list of the driver store's USB INFs
 serde_json.workspace = true

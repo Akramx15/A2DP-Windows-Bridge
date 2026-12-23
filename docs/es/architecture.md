@@ -148,6 +148,17 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 
 Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`, y `audio-render` usa `dsp`, de `processing`.
 
+El código que llama al sistema operativo se queda en la capa a la que pertenece:
+
+- la capa `platform`
+- los crates de dispositivos de la capa `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- `hci-transport`, la conexión con el adaptador
+- los programas de `app/src`
+
+Los demás crates obtienen lo que necesitan del sistema operativo mediante un hook o un trait. Lo implementa un crate al que pertenece esa parte del sistema. `bluecaster-core` configura la mayoría de los hooks al iniciarse (`os_hooks`).
+
+`python tools/check_layers.py` comprueba estas reglas, también en la CI. El script enumera cada excepción con su motivo.
+
 | Carpeta | Crate | Función |
 |:--|:--|:--|
 | `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback del sistema, dispositivo virtual, una aplicación (loopback de proceso); lista de aplicaciones, tono de prueba, reapertura de una fuente que se detuvo (`supervise`) |
@@ -182,8 +193,10 @@ Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `med
 | `crates/transport` | `hci-transport` | HCI sobre USB («H2») con `nusb`, y H4 sobre TCP hacia un controlador virtual (`tools/emu`) |
 | `crates/transport` | `bt-chips` | La puesta en marcha del controlador antes de iniciar HCI: los cargadores de chips (`bringup`), la búsqueda del firmware, la lectura de datos del chip y los scripts de chip, la detección de chips |
 | `crates/transport` | `driver-proto` | Los mensajes entre la aplicación y el controlador USB propio de BlueCaster |
+| `crates/transport` | `driver-info` | Lo que Windows sabe del controlador de un adaptador, como datos simples: los INF de los paquetes de controladores, los paquetes generados por herramientas como Zadig y el controlador instalado. `win-sys` lee los datos y `bt-chips` los utiliza |
 | `crates/platform` | `win-sys` | API de Win32 sin biblioteca de Rust: MMCSS, el dispositivo de audio predeterminado (IPolicyConfig), la API WLAN (AFH), las notificaciones de energía, la clave Run, las teclas multimedia, la DACL de la canalización, la elevación, la asignación del controlador WinUSB (SetupAPI) y el Bluetooth propio de Windows (sus radios, dispositivos emparejados y claves de enlace) |
 | `crates/platform` | `ipc` | Los tipos del protocolo compartidos por el núcleo y la ventana (serde; tipos de TypeScript generados con `ts-rs`) y el entramado de la canalización |
+| `crates/platform` | `service-trust` | Consulta a Windows sobre el servicio de BlueCaster y comprueba que una canalización pertenece realmente al servicio |
 | `crates/platform` | `session-host` | Ejecuta el trabajo ligado a la sesión (listas de dispositivos, captura, reproducción) tras una sola fachada, `SessionHost`, ya sea en el proceso del núcleo o en el agente de sesión (`--session-agent`) a través de una canalización con nombre |
 | `crates/platform` | `extern-version` | Comprueba al compilar que cada biblioteca de `extern/` está en el commit indicado en `extern/versions.txt` |
 | `crates/app` | `bluecaster-core` (directorio `core`) | La máquina de estados, las reconexiones, suspensión / reanudación, los perfiles, la configuración y la migración desde la v1, la sincronización de volumen, el silencio de la salida, la búsqueda de actualizaciones, la descarga del firmware de Realtek, el cliente de la prueba con receptor, las estadísticas |

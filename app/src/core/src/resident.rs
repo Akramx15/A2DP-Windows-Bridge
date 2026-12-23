@@ -571,8 +571,8 @@ pub const EXIT_SERVICE_HOSTS: i32 = 6;
 /// must not start the Bluetooth stack: any installed service (running or
 /// not, even one that needs an update or a repair), never for a test
 /// instance (which has pipes and an adapter of its own)
-pub(crate) fn service_hosts_core(state: &ipc::service_state::ServiceState, test_instance: bool) -> bool {
-    !test_instance && matches!(state, ipc::service_state::ServiceState::Installed { .. })
+pub(crate) fn service_hosts_core(state: &service_trust::ServiceState, test_instance: bool) -> bool {
+    !test_instance && matches!(state, service_trust::ServiceState::Installed { .. })
 }
 
 /// Windows does not throttle the core (win_sys::qos): as a service it
@@ -610,7 +610,7 @@ pub fn run(args: &[String]) -> i32 {
     // value and the UI's start of this core end here; the service's agent
     // shows the tray instead.
     let test_instance = ipc::service_state::test_instance();
-    if !test_instance && service_hosts_core(&ipc::service_state::service_state(), test_instance) {
+    if !test_instance && service_hosts_core(&service_trust::service_state(), test_instance) {
         tracing::info!("the service is installed: this core does not start");
         return EXIT_SERVICE_HOSTS;
     }
@@ -879,7 +879,7 @@ mod tests {
 
     #[test]
     fn an_installed_service_keeps_the_per_user_core_from_starting() {
-        use ipc::service_state::ServiceState;
+        use service_trust::ServiceState;
         let installed =
             |running, trusted_path| ServiceState::Installed { version: "3.0.3".into(), running, trusted_path };
         assert!(!service_hosts_core(&ServiceState::NotInstalled, false));
