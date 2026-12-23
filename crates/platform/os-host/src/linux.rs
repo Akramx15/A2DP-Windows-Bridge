@@ -9,6 +9,7 @@
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
@@ -20,7 +21,9 @@ use os_api::secrets::Scope;
 use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
+use crate::linux_keystore::SecretService;
 use crate::linux_text;
+use crate::secret_store::{SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, not_yet};
 
 /// Linux, for the core
@@ -163,19 +166,22 @@ impl os_api::Radios for LinuxOs {
     }
 }
 
-/// Not encrypted yet: only the files' permissions keep other users out
-/// ([`unix::secrets`])
+/// Files encrypted with a key in the desktop's keyring. A system without one
+/// (a server, WSL) saves them as plain files only the user can read.
+static SECRETS: LazyLock<SecretStore> =
+    LazyLock::new(|| SecretStore::new(Box::new(SecretService::default()), WithoutKeystore::PlainFiles));
+
 impl os_api::Secrets for LinuxOs {
     fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
-        unix::secrets::read_secret(path)
+        SECRETS.read_secret(path)
     }
 
     fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        unix::secrets::write_secret(path, data)
+        SECRETS.write_secret(path, data)
     }
 
     fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>> {
-        unix::secrets::unprotect(blob)
+        SECRETS.unprotect(blob)
     }
 
     /// There is no service, so no scope of its own

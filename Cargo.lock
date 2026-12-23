@@ -6372,10 +6372,19 @@ dependencies = [
 name = "os-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "async-io",
+ "chacha20poly1305",
  "driver-info",
+ "futures-lite",
+ "getrandom 0.3.4",
+ "ipc",
+ "oo7",
  "os-api",
+ "tracing",
+ "tracing-subscriber",
  "win-sys",
  "windows-core 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

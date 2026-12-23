@@ -4,18 +4,23 @@ use std::io;
 use std::path::Path;
 
 /// Encrypts for the account the process runs as, in the process's [`Scope`].
-/// On a system without encryption for secrets yet (macOS and Linux today),
-/// they are saved as plain files only the user can read.
+/// Off Windows the key for it is in the system's keystore. A Linux system
+/// without one, and macOS until BlueCaster uses the Keychain, save them as
+/// plain files only the user can read.
 pub trait Secrets: Send + Sync {
     /// The content of the secret file `path`. A plain-text file is returned
     /// as it is and rewritten encrypted. NotFound when there is no file, or
-    /// when this account cannot decrypt it (it is then set aside).
+    /// when this account cannot decrypt it (it is then set aside). Another
+    /// error when it cannot be read now, as while the keystore is locked: the
+    /// file stays, and must not be taken for an empty one.
     fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>>;
     /// Writes `data` encrypted to `path`: the folder is made, and the old
     /// file stays until the new one is complete
     fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()>;
-    /// The data of an encrypted file's content after [`MAGIC`]; an error
-    /// when another account (or PC, or scope) encrypted it, or it is damaged
+    /// The data of an encrypted file's content after its magic (this
+    /// system's: [`MAGIC`] on Windows, [`KEYSTORE_MAGIC`] elsewhere).
+    /// InvalidData when another account (or PC, or scope) encrypted it, or it
+    /// is damaged; another error when it cannot be read now.
     fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>>;
     /// This process keeps its secrets in the service's scope from now on
     /// (the core in service mode, at start, before any secret is read)
@@ -24,8 +29,13 @@ pub trait Secrets: Send + Sync {
     fn secret_scope(&self) -> Scope;
 }
 
-/// Start of an encrypted file (none of the plain-text formats starts so)
+/// Start of a file encrypted on Windows, with DPAPI (none of the plain-text
+/// formats starts so)
 pub const MAGIC: &[u8; 8] = b"BCDPAPI1";
+
+/// Start of a file encrypted on another system, with a key in its keystore
+/// (os-host's `secret_store` has the format)
+pub const KEYSTORE_MAGIC: &[u8; 8] = b"BCKEYST1";
 
 /// Whose files the secrets are: the one place that decides how they are
 /// protected. Both scopes encrypt for the account the process runs as
@@ -40,7 +50,23 @@ pub enum Scope {
     Service,
 }
 
-/// Whether the file's bytes are an encrypted file
+/// Whether the file's bytes are an encrypted file. Windows knows only its
+/// own: it cannot decrypt another system's, so a settings backup with such
+/// files is refused there.
 pub fn is_encrypted(bytes: &[u8]) -> bool {
-    bytes.starts_with(MAGIC)
+    bytes.starts_with(MAGIC) || (cfg!(not(windows)) && bytes.starts_with(KEYSTORE_MAGIC))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn which_files_are_encrypted() {
+        assert!(is_encrypted(b"BCDPAPI1blob"));
+        assert_eq!(is_encrypted(b"BCKEYST1blob"), cfg!(not(windows)));
+        for plain in [&b""[..], b"BTstack\0", b"# BTstack link key database", b"BCKEYST"] {
+            assert!(!is_encrypted(plain));
+        }
+    }
 }

@@ -14,25 +14,34 @@
 //!   says so, too.
 //! - `linux_text`: reads those files and the language variables. Its tests
 //!   run on every system.
+//! - `linux_keystore`: the key of the secret files in the desktop's keyring.
+//! - `secret_store`: the secret files on every system but Windows, encrypted
+//!   with a key in the system's keystore.
 //! - `unix`: what is the same on every system but Windows, for `MacOs`,
 //!   `LinuxOs` and the types of further systems to call.
 //!
 //! A system without a type here has no [`HostOs`]: the crate builds, but the
 //! program does not.
 //!
-//! Never add here: a decision (that is the core's), a log line, a system
-//! call of its own (win-sys'), or unsafe code.
+//! Never add here: a decision (that is the core's), a log line (except
+//! what `secret_store` says of its files, as win-sys does on Windows), a
+//! system call of its own (win-sys'), or unsafe code.
 
 #![forbid(unsafe_code)]
 
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(target_os = "linux")]
+mod linux_keystore;
 #[cfg(any(target_os = "linux", test))]
 mod linux_text;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
+#[cfg(not(windows))]
+#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code, reason = "not called on this system"))]
+mod secret_store;
 // A system without a type of its own calls none of it yet, and on Windows
 // only the tests build it.
 #[cfg(any(not(windows), test))]

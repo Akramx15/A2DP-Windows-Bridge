@@ -9,6 +9,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use driver_info::usb::{UsbDevice, UsbNode};
@@ -21,6 +22,7 @@ use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::macos_text;
+use crate::secret_store::{Keystore, NoKeystore, SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
 /// macOS, for the core
@@ -170,19 +172,29 @@ impl os_api::Radios for MacOs {
     }
 }
 
-/// Not encrypted until the Keychain holds a key for them: only the
-/// files' permissions keep other users out ([`unix::secrets`])
+/// Where the key of the secret files is kept. None until the Keychain is
+/// used: only this function's body changes then, and [`WITHOUT_KEYSTORE`].
+fn keystore() -> Box<dyn Keystore> {
+    Box::new(NoKeystore)
+}
+
+/// Plain files only the user can read, as long as [`keystore`] has none.
+/// `Refuse` once it returns the Keychain: every Mac has one.
+const WITHOUT_KEYSTORE: WithoutKeystore = WithoutKeystore::PlainFiles;
+
+static SECRETS: LazyLock<SecretStore> = LazyLock::new(|| SecretStore::new(keystore(), WITHOUT_KEYSTORE));
+
 impl os_api::Secrets for MacOs {
     fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
-        unix::secrets::read_secret(path)
+        SECRETS.read_secret(path)
     }
 
     fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        unix::secrets::write_secret(path, data)
+        SECRETS.write_secret(path, data)
     }
 
     fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>> {
-        unix::secrets::unprotect(blob)
+        SECRETS.unprotect(blob)
     }
 
     /// There is no service, so no scope of its own
