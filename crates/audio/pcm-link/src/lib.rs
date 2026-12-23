@@ -11,8 +11,16 @@
 //!   side only, for counters and the end state.
 //! - Control: length-prefixed JSON frames ([`write_frame`] / [`read_frame`],
 //!   the wire format of the `ipc` crate, but blocking) over any byte stream.
+//!
+//! Outside Windows there is no memory shared between processes yet: a link by name
+//! is refused ([`std::io::ErrorKind::Unsupported`]), and
+//! `Link::in_process` makes one for two threads.
 
 #![forbid(unsafe_code)]
+
+#[cfg(not(windows))]
+#[path = "portable/shm.rs"]
+mod shm;
 
 use std::io::{Read, Write};
 use std::sync::Arc;
@@ -20,7 +28,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+#[cfg(not(windows))]
+use shm::{Event, SharedMemory};
+#[cfg(windows)]
 pub use win_sys::shm::Wake;
+#[cfg(windows)]
 use win_sys::shm::{Event, SharedMemory};
 
 /// "BCPCM" and layout version 1
@@ -145,11 +157,23 @@ impl Link {
         Ok(Arc::new(Link { shm, wake, capacity }))
     }
 
+    /// A link for two threads of this process: the ring without the shared
+    /// memory. The writer and the reader both get a clone of it.
+    #[cfg(not(windows))]
+    pub fn in_process(ring_bytes: usize) -> Arc<Link> {
+        // As many bytes as a created channel gets
+        let total = (SharedMemory::HEADER + ring_bytes).next_multiple_of(4096);
+        let shm = SharedMemory::in_process(total);
+        let capacity = shm.data_len() as u64;
+        Arc::new(Link { shm, wake: Event::in_process(), capacity })
+    }
+
     /// A channel without names, for `process` (a core serving an agent in
     /// another session, where `Local\` names are not shared): the memory
     /// and the event are duplicated into that process, and the returned
     /// channel text ([`handle_channel`]) names their handles there. The
     /// other side passes the text to [`Link::open`] as usual.
+    #[cfg(windows)]
     pub fn create_for(
         process: std::os::windows::io::BorrowedHandle<'_>,
         ring_bytes: usize,
@@ -212,6 +236,7 @@ impl Link {
     }
 
     /// Waits for the wake event or the end of `process`
+    #[cfg(windows)]
     pub fn wait_or_process(&self, process: std::os::windows::io::BorrowedHandle<'_>, timeout_ms: u32) -> Wake {
         self.wake.wait_or_process(process, timeout_ms)
     }
@@ -389,6 +414,22 @@ mod tests {
         format!(r"Local\BlueCaster_test_pcm_{}_{}", std::process::id(), SEQ.fetch_add(1, Ordering::Relaxed))
     }
 
+    #[cfg(not(windows))]
+    fn pair(ring: usize) -> (Writer, Reader) {
+        let link = Link::in_process(ring);
+        (Writer::new(link.clone()), Reader::new(link))
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_link_between_processes_is_refused() {
+        let unsupported = |r: std::io::Result<Arc<Link>>| r.unwrap_err().kind() == std::io::ErrorKind::Unsupported;
+        assert!(unsupported(Link::create(&channel(), 4096)));
+        assert!(unsupported(Link::open(&channel())));
+        assert!(unsupported(Link::open("#4.8")));
+    }
+
+    #[cfg(windows)]
     fn pair(ring: usize) -> (Writer, Reader) {
         let ch = channel();
         let reader = Link::create(&ch, ring).unwrap();
@@ -398,6 +439,7 @@ mod tests {
 
     /// A channel passed as handles: here duplicated into this process
     /// itself, as a core does into its agent
+    #[cfg(windows)]
     #[test]
     fn a_channel_travels_as_handles() {
         let (reader, text) = Link::create_for(win_sys::session_launch::current_process(), 4096).unwrap();

@@ -40,6 +40,9 @@ pub enum CaptureError {
     /// An error the capture agent's source reported, as its text
     #[error("{message}")]
     Remote { hresult: Option<u32>, message: String },
+    /// This system can do it, but BlueCaster has no code for it there yet
+    #[error("{0}: not supported on this system yet")]
+    Unsupported(&'static str),
 }
 
 const AUDCLNT_E_DEVICE_IN_USE: u32 = 0x8889_000A;
@@ -64,23 +67,5 @@ impl CaptureError {
     #[doc(hidden)]
     pub fn windows(context: &'static str, code: i32, message: String) -> CaptureError {
         CaptureError::Windows { context, hresult: code as u32, message }
-    }
-
-    #[doc(hidden)]
-    pub fn from_wasapi(context: &'static str, e: wasapi::WasapiError) -> CaptureError {
-        match e {
-            wasapi::WasapiError::Windows(w) => Self::windows(context, w.code().0, w.message()),
-            other => CaptureError::Wasapi { context, message: other.to_string() },
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn activation(e: &wasapi::WasapiError) -> CaptureError {
-        match e {
-            wasapi::WasapiError::Windows(w) => {
-                CaptureError::Activation { hresult: w.code().0 as u32, message: w.message() }
-            }
-            other => CaptureError::Activation { hresult: 0, message: other.to_string() },
-        }
     }
 }

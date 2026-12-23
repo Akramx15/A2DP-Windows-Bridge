@@ -95,7 +95,7 @@ fn report(phase: &str, caps: &[(&str, &Probe)]) {
     }
 }
 
-fn main() {
+pub fn main() {
     let id = std::env::args().nth(1);
     let Some(id) = id else {
         for d in audio_capture::render_devices().unwrap() {
