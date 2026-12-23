@@ -162,8 +162,19 @@ jobs:
   # stream from its command line to the emulated headphones. A new crate is
   # included unless it is added to the list
   macos:
-    name: Check (macOS)
-    runs-on: macos-15
+    name: Check (macOS ${{ matrix.arch }})
+    # Both kinds of Mac. They also come from separate pools of runners: when
+    # GitHub has no Apple silicon runner free, the job is cancelled without
+    # having run, and the Intel one still shows what macOS makes of the change
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
@@ -214,7 +225,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
-          name: emu-out-macos
+          name: emu-out-macos-${{ matrix.arch }}
           path: emu-out
 
   # Everything but the Windows-only packages, then the core program itself:
