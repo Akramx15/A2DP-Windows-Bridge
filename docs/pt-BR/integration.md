@@ -18,7 +18,7 @@ Uma ferramenta de terceiros pode se comunicar com o núcleo do BlueCaster para:
 As ferramentas que fazem isso estão listadas em [Funciona com](works-with).
 
 {: .warning }
-> O protocolo ainda pode mudar entre versões. A referência oficial é [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs), junto com os tipos TypeScript gerados a partir dele em [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). Esta página explica como usá-los, mas não lista todos os campos.
+> O protocolo ainda pode mudar entre versões. A referência oficial é [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs), junto com os tipos TypeScript gerados a partir dele em [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Esta página explica como usá-los, mas não lista todos os campos.
 
 ## Conteúdo
 {: .no_toc .text-delta }
@@ -154,6 +154,20 @@ O cliente não precisa manter um estado próprio. Basta guardar o último snapsh
 - `vid` e `pid` são números.
 - `windows_name`, `chip` e `bt_version` podem ser `null`.
 - `chip` só é identificado em adaptadores Realtek.
+
+### O catálogo de codecs {#codec-catalogue}
+
+`codec_catalogue` lista os codecs do núcleo, com uma entrada para cada cartão de codec do BlueCaster. A lista não muda enquanto o núcleo está em execução, por isso não há evento para ela. Núcleos mais antigos não enviam esse campo.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` é a chave do cartão em `codec_settings` e `codec_order` de um perfil.
+- `codec` é o valor a usar no campo `codec` de um perfil. Ele só difere de `id` em `aptxadll`, o modo de baixa latência do aptX Adaptive (`codec` é `aptxad` e `quality` no perfil é `ll`).
+- `built_in` é `false` para um codec que esta compilação não consegue transmitir. `developer` indica os codecs que exigem o modo de desenvolvedor.
+- Em `rates` e `depths`, `0` significa Automático.
+- `options` lista as configurações próprias do codec. As chaves aparecem no perfil e nas entradas de `codec_settings`.
 
 ### Revisões {#revisions}
 

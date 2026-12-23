@@ -81,12 +81,20 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: núcleo residente, bandeja, servidor IPC, --cli
 │   │   ├── ui/             bluecaster.exe: la ventana y el panel desplegable de la bandeja (GPUI)
-│   │   ├── driver/         bluecaster-driver.exe: asignar / restaurar WinUSB (elevado)
-│   │   └── crates/         Bibliotecas: btstack-sys, hci-transport, bt-host, codec, los crates -sys de los códecs,
-│   │                       pipeline, audio-capture, win-sys, core (bluecaster-core), ipc, le-audio, lc3-sys,
-│   │                       aptx-adaptive (codificador aptX Adaptive), ui-model y ui-host (la lógica de la ventana)
+│   │   └── driver/         bluecaster-driver.exe: asignar / restaurar WinUSB (elevado)
 │   ├── lang/               Localización (en.json es el original; tools/check_lang.py comprueba los demás)
 │   └── resources/          Icono y manifiesto
+├── crates/                 Bibliotecas, una carpeta por capa
+│   ├── audio/              audio-capture, audio-render, audio-devices, pcm-link, test-signal
+│   ├── codecs/             codec, codec-api, codec-sbc … codec-g722, a2dp-caps, a2dp-sink, aptx-adaptive (codificador aptX Adaptive), le-game-codec,
+│   │                       sbc-voice-sys y los crates -sys de los codificadores
+│   ├── processing/         pipeline, media-queue, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
+│   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
+│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
+│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── app/                core (bluecaster-core), ui-model y ui-host (la lógica de la ventana)
+│   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceros con cambios)
 ├── Cargo.toml              Workspace de Cargo
 ├── installer/              Script de versión, script de Inno Setup, notas del actualizador (installer/README.md)
 ├── compat/                 Encabezados de compatibilidad MSVC para el código de AOSP
@@ -112,6 +120,7 @@ cargo fmt --all --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 python tools/check_lang.py
+python tools/check_layers.py
 ```
 
 `cargo test --workspace` también prueba la ventana. `ui-model` contiene las reglas de las pantallas, las traducciones y el formato, y no necesita ninguna ventana para ejecutarse.

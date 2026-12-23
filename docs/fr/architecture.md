@@ -23,6 +23,7 @@ BlueCaster apporte à Windows des codecs Bluetooth de haute qualité, sans pilot
 - **Codecs** : LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ et SBC, ainsi que LC3 via LE Audio (expérimental).
 - **Pile Bluetooth de Windows** : ne prend en charge que SBC, l'aptX classique et AAC (Windows 11 uniquement) pour A2DP. BlueCaster ajoute les autres.
 - **Transport** : **BTstack + WinUSB**. Tout s'exécute en mode utilisateur, sans signature de pilote.
+  - Un pilote BlueCaster pour les adaptateurs est en cours de développement, comme option expérimentale du mode développeur. Consultez la [note pour les développeurs](../driver-method-dev).
 - **Langage** : BlueCaster 2.0 est écrit en Rust.
   - Les bibliothèques C qui ne peuvent pas être remplacées (BTstack et les encodeurs des codecs) sont compilées depuis les sources et appelées via de petites crates FFI.
   - Tout le reste est en Rust, y compris l'encodeur SBC.
@@ -130,36 +131,89 @@ Le transport USB conserve les étapes de récupération dont les vrais adaptateu
 
 ## Structure des crates
 
-Le code forme un seul workspace Cargo (`Cargo.toml` à la racine du dépôt) en cinq couches.
+Le code forme un seul workspace Cargo (`Cargo.toml` à la racine du dépôt).
 
-- Chaque couche ne dépend que des couches inférieures.
-- **Bibliothèques** : `app/src/crates/`.
+- **Bibliothèques** : `crates/<layer>/<crate>`, un dossier par couche.
 - **Programmes** : `app/src/core`, `app/src/ui` et `app/src/driver`.
-- La crate `aptx-adaptive`, intégrée au dépôt, est une dépendance par chemin de `codec` et reste hors du workspace.
+- La crate `aptx-adaptive`, intégrée au dépôt, est une dépendance par chemin de `codec-aptx-adaptive` et reste hors du workspace.
 - Seules les crates `*-sys` et `win-sys` peuvent contenir du code `unsafe`. Toutes les autres crates ont `#![forbid(unsafe_code)]`.
 
-| Couche | Crate | Rôle |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | Compile BTstack avec `cc` (MSVC), déclarations FFI écrites à la main et enveloppes sûres, `btstack_config.h`. BTstack ne peut être appelé que sur le thread de sa boucle d'exécution : le jeton `Stack`, `!Send`, l'impose |
-| 1. FFI | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `lc3-sys` | Compilent les encodeurs C et les exposent ; une crate par bibliothèque, pour que chaque licence reste séparée |
-| 1. FFI | `win-sys` | API Win32 sans bibliothèque Rust : MMCSS, le périphérique audio par défaut (IPolicyConfig), l'API WLAN (AFH), les notifications d'alimentation, la clé Run, les touches multimédias, la DACL du canal nommé, l'élévation, l'attribution du pilote WinUSB (SetupAPI) et le Bluetooth propre à Windows (ses radios, ses appareils associés et ses clés de liaison) |
-| 2. Composants | `hci-transport` | HCI sur USB (« H2 ») avec `nusb`, et H4 sur TCP vers un contrôleur virtuel (`tools/emu`) |
-| 2. Composants | `aptx-adaptive` | L'encodeur aptX Adaptive en Rust (intégré au dépôt depuis AKS-Logic/aptx-adaptive-linux, MIT) |
-| 2. Composants | `codec` | Le trait `Encoder`, l'encodeur SBC (portage en Rust de celui de Bluedroid), les enveloppes sûres des encodeurs C, l'analyse des Codec Information et le choix du codec |
-| 2. Composants | `audio-capture` | Capture WASAPI (crate `wasapi`) : bouclage système, périphérique virtuel, une application (bouclage de processus) ; listes des périphériques et des applications, signal de test, volume par application (Mélangeur de volume) |
-| 2. Composants | `pcm-link` | PCM entre deux processus : un anneau sans verrou en mémoire partagée et un événement de réveil |
-| 2. Composants | `voice-link` | Le son du micro du casque (mode développeur) : PCM mono joué sur le périphérique de sortie choisi (WASAPI), la capture mixée en mono pour le sens montant et les codecs vocaux CVSD / mSBC / LC3-SWB sur les charges SCO |
-| 2. Composants | `le-audio` | LE Audio : la logique sans BTstack ni Windows (assigned numbers, LTV, PDU PACS / ASCS, préréglages, modèles CSIP / VCP / MCP / CCP) |
-| 3. Moteur | `session-host` | Exécute le travail lié à la session (listes de périphériques, capture, lecture) derrière une seule façade, `SessionHost`, soit dans le processus du cœur, soit dans l'agent de session (`--session-agent`) via un canal nommé |
-| 3. Moteur | `bt-host` | Exécute BTstack sur son propre thread, piloté par des commandes et des événements typés : GAP, A2DP Source, AVRCP, SDP, canaux RFCOMM pour le relais (`rfcomm.*`), clés de liaison, services SDP d'un appareil, AFH, chargement du firmware et chargeurs de puce (`bringup`), sonde de puce et scripts de puce, capture HCI (`.pklg`), LE Audio (`le/`) |
-| 3. Moteur | `pipeline` | Anneaux PCM, conversion de format, downmix, encodage, charges utiles média, cadencement, ABR |
-| 4. Cœur | `bluecaster-core` (répertoire `core`) | La machine à états, les reconnexions, la veille / reprise, les profils, les paramètres et la migration depuis la v1, la synchro du volume, la coupure de la sortie, la recherche de mises à jour, le téléchargement du firmware Realtek, le client du test avec récepteur, les statistiques, les protocoles des fabricants (`vendor/`) |
-| 4. Cœur | `ipc` | Les types du protocole partagés par le cœur et la fenêtre (serde ; types TypeScript générés avec `ts-rs`) et le découpage en trames sur le canal nommé |
-| 4. Cœur | `ui-model` | La logique de la fenêtre sans la fenêtre : l'état du cœur tel que la fenêtre le voit, les traductions, la mise en forme et les règles des écrans. Un simple `cargo test` couvre l'ensemble |
-| 4. Cœur | `ui-host` | Le travail du processus de la fenêtre hors interface : la connexion au cœur, les mises à jour depuis l'application (signatures vérifiées avec `minisign-verify`), le module complémentaire de service, la gestion de l'instance unique et le journal |
-| 5. Programmes | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe` : cœur, zone de notification (`tray-icon` sur une boucle d'événements `tao`), serveur IPC, `--cli` |
-| 5. Programmes | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe` : les écrans, les contrôles et le thème, construits sur GPUI (`gpui-kit`), et la fenêtre du volet de la zone de notification |
-| 5. Programmes | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe` : le programme d'aide exécuté avec élévation |
+Le son traverse les couches dans cet ordre : audio → codecs → processing → profiles → stack → transport. Aujourd'hui, `cargo tree` confirme ces règles :
+
+- Les crates de transport ne dépendent pas de la pile (`btstack-sys`, `bt-host`).
+- Les crates de processing ne dépendent pas non plus de la pile.
+- `vendor-control` ne dépend pas non plus de la pile. Il ne communique avec un appareil connecté qu'à travers les traits de `link-api`, que `bt-host` implémente.
+- `bluecaster-core` n'appelle lui aussi la pile en cours d'exécution qu'à travers `bt-api`. Il n'utilise directement `bt-host` que pour configurer et démarrer la pile. Les fichiers de clés viennent de `bt-store` et la capture HCI de `bt-hci`.
+- La pile ne dépend d'aucun encodeur et ne connaît aucun codec. `bt-host` reçoit ses stream endpoints et chaque configuration par `bt-api`, sous forme d'informations de codec brutes, et transmet de la même façon les capacités d'un appareil. `bt-host` reçoit les paquets encodés de `media-queue`.
+- La pile ne dépend d'aucune crate qui appelle le système d'exploitation, même indirectement. Au démarrage, le cœur fournit à `bt-host` son transport sous la forme du trait `TransportSource` de `bt-hci`. `hci-transport` implémente ce trait.
+
+D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` et `media-queue` utilisent `le-audio`, de `profiles`.
+
+Le code qui appelle le système d'exploitation reste dans la couche dont il relève :
+
+- la couche `platform`
+- les crates de périphériques de la couche `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- `pcm-link`, la mémoire que deux processus partagent pour l'audio
+- `hci-transport`, la connexion à l'adaptateur
+- `input-helper`, qui transmet à Windows les saisies du clavier et de la souris
+- les programmes de `app/src`, et `ui-host`, qui fait partie du programme de la fenêtre
+
+Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation par un hook ou un trait. Une crate chargée de cette partie du système en fournit l'implémentation. Au démarrage, `bluecaster-core.exe` transmet au cœur une implémentation de `os-api`, avec laquelle le cœur installe la plupart des hooks (`os_hooks`).
+
+`python tools/check_layers.py` vérifie ces règles, y compris dans la CI. Le script indique chaque exception et sa raison.
+
+| Dossier | Crate | Rôle |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | Capture WASAPI (crate `wasapi`) : bouclage système, périphérique virtuel, une application (bouclage de processus) ; liste des applications, signal de test, réouverture d'une source qui s'est arrêtée (`supervise`) |
+| `crates/audio` | `audio-render` | Lecture sous Windows : le micro du casque et la musique de l'outil récepteur A2DP sur un périphérique de sortie (WASAPI), fichiers WAV, signaux de test sur une deuxième sortie |
+| `crates/audio` | `audio-devices` | Les périphériques audio de Windows : listes des périphériques, périphérique par défaut, volume de sortie, volume par application (Mélangeur de volume) |
+| `crates/audio` | `pcm-link` | PCM entre deux processus : un anneau sans verrou en mémoire partagée et un événement de réveil |
+| `crates/audio` | `test-signal` | Signaux de test pour les mesures (tonalité, balayage, bruit, clics) et leurs fichiers WAV |
+| `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilent les encodeurs C et les exposent ; une crate par bibliothèque, pour que chaque licence reste séparée |
+| `crates/codecs` | `sbc-voice-sys` | Compile les codecs fournis avec BTstack, à part de la pile : le décodeur SBC, l'encodeur et le décodeur mSBC, le masquage des paquets CVSD perdus |
+| `crates/codecs` | `a2dp-caps` | Les codecs A2DP et les types de leur négociation, sans encodeur : la table des codecs (`CodecKind`), le format des Codec Information de SBC et AAC, le trait `Negotiate` avec l'`Offer` qu'il lit, la configuration, les réglages du mode développeur |
+| `crates/codecs` | `codec-api` | Le contrat des encodeurs : le trait `Encoder` avec ses types de configuration et d'erreur, rien de propre à un seul codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Une crate par famille de codecs : son encodeur et, pour une famille A2DP, aussi le code qui lit ses Codec Information (toujours inclus) et les descripteurs de ses codecs (`Codec`). L'encodeur SBC est un portage en Rust de celui de Bluedroid, aussi pour SBC XQ et FastStream ; G.722 est écrit en Rust ; les autres encodeurs sont des enveloppes sûres |
+| `crates/codecs` | `codec` | Le registre : fournit la négociation et l'encodeur de chaque codec, garde ce qu'un appareil propose (`RemoteCaps`) et choisit le codec. Une feature par famille de codecs inclut son encodeur ; désactivée, le codec est toujours reconnu dans ce que propose un appareil, mais jamais utilisé |
+| `crates/codecs` | `aptx-adaptive` | L'encodeur aptX Adaptive en Rust (intégré au dépôt depuis AKS-Logic/aptx-adaptive-linux, MIT) |
+| `crates/codecs` | `le-game-codec` | Mode jeu : le codec de jeu des dongles LE Audio pour le jeu, avec un encodeur et un décodeur |
+| `crates/codecs` | `a2dp-sink` | La partie réception de l'outil récepteur A2DP : dépaquette et décode ce qu'envoie une source |
+| `crates/processing` | `pipeline` | Anneaux PCM, conversion de format, downmix, encodage, charges utiles média, cadencement, ABR |
+| `crates/processing` | `media-queue` | Transmet le son encodé des threads d'encodage à la pile : l'anneau des paquets média, les files de SDU LE Audio, les statistiques de la liaison |
+| `crates/processing` | `multi-output` | Envoie une capture vers plusieurs sorties : les délais qui gardent les sorties synchronisées, une paire avec une sortie par oreille, le partage du débit |
+| `crates/processing` | `chain-api` | Le contrat des modules de traitement audio : un trait pour le traitement spatial avant la répartition de l'audio entre les sorties, un autre pour le traitement d'une seule sortie, et un moyen de changer les réglages pendant la lecture |
+| `crates/processing` | `spatial-matrix` | Le mélangeur matriciel (mode développeur), premier module spatial : mélange les canaux de la source pour chaque sortie et applique le retard, la polarité, l'égaliseur et le crossover de cette sortie |
+| `crates/processing` | `dsp`, `speaker-layout` | Égaliseur, noise gate et limiteur ; le haut-parleur de chaque canal et le mixage en stéréo |
+| `crates/profiles` | `le-audio` | LE Audio : la logique sans BTstack ni Windows (assigned numbers, LTV, PDU PACS / ASCS, préréglages, modèles CSIP / VCP / MCP / CCP) |
+| `crates/profiles` | `auracast` | Diffusions Auracast : la configuration et le volume d'une diffusion, le 5.1 envoyé par deux adaptateurs, l'assistant qui demande aux récepteurs de lire la diffusion |
+| `crates/profiles` | `voice-link` | Le son du micro du casque (mode développeur) : la capture mixée en mono pour le sens montant et les codecs vocaux CVSD / mSBC / LC3-SWB sur les charges SCO. `audio-render` joue le micro sur le périphérique de sortie choisi |
+| `crates/profiles` | `lan-audio` | Liaison audio entre PC : du PCM d'un PC à un autre sur le réseau local, appairé et chiffré |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Claviers et souris : les rapports HID sont décodés en événements de touche et de souris. Un processus d'aide dans la session de l'utilisateur les transmet à Windows. `hid-types` contient les types d'entrée que `bt-api` utilise |
+| `crates/profiles` | `link-api` | Comment le code situé au-dessus de la pile communique avec un appareil connecté : un trait chacun pour RFCOMM, L2CAP, GATT et SDP, et leurs types de données. `bt-api` contient aussi tout cela |
+| `crates/profiles` | `vendor-control` | Les protocoles de contrôle propres aux fabricants de casques (réduction de bruit, égaliseur, multipoint, batterie, réglages du codec) sur RFCOMM, L2CAP classique et GATT |
+| `crates/stack` | `btstack-sys` | Compile BTstack avec `cc` (MSVC), déclarations FFI écrites à la main et enveloppes sûres, `btstack_config.h`. BTstack ne peut être appelé que sur le thread de sa boucle d'exécution : le jeton `Stack`, `!Send`, l'impose |
+| `crates/stack` | `bt-host` | Exécute BTstack sur son propre thread, piloté par des commandes et des événements typés : GAP, A2DP Source, AVRCP, SDP, canaux RFCOMM pour le relais (`rfcomm.*`), services SDP d'un appareil, AFH, exécution des chargeurs de puce, de la sonde de puce et des scripts de puce de `bt-chips`, LE Audio (`le/`) |
+| `crates/stack` | `bt-api` | L'interface indépendante de la pile pour le code situé au-dessus : les appels par rôle (le flux A2DP, le volume et les boutons, la liaison vocale, LE Audio, les diffusions, les appareils auditifs, les claviers et souris, l'appairage, la recherche d'appareils, RFCOMM, L2CAP, GATT, SDP) sous forme de traits, et leurs types de données, ainsi que les stream endpoints A2DP sous forme d'informations de codec brutes ; `bt-host` implémente ces traits pour `BtHost` |
+| `crates/stack` | `bt-store` | Les fichiers d'appairage : clés de liaison, liaisons LE, clés LE reprises de Windows, ensembles coordonnés, cache GATT et descripteurs HID. `bt-host` les utilise pendant que la pile fonctionne, et le cœur les modifie lorsqu'elle est arrêtée |
+| `crates/transport` | `bt-hci` | Le contrat entre la pile et ses transports HCI : les paquets, les requêtes de contrôle USB, le retour vers la pile ; la capture HCI (`.pklg`) |
+| `crates/transport` | `hci-transport` | HCI sur USB (« H2 ») avec `nusb`, et H4 sur TCP vers un contrôleur virtuel (`tools/emu`) |
+| `crates/transport` | `bt-chips` | La mise en route du contrôleur avant l'initialisation HCI : les chargeurs de puce (`bringup`), la recherche du firmware, la sonde de puce et les scripts de puce, la détection des puces |
+| `crates/transport` | `driver-proto` | Les messages entre l'application et le pilote USB propre à BlueCaster |
+| `crates/transport` | `driver-info` | Ce que Windows sait d'un adaptateur USB et de son pilote, sous forme de simples données : le périphérique avec ses identifiants et son état, les INF des paquets de pilotes, les paquets générés par un outil comme Zadig, le pilote installé. `win-sys` lit ces données ; `bt-chips` et le cœur les exploitent |
+| `crates/platform` | `win-sys` | API Win32 sans bibliothèque Rust : MMCSS, le périphérique audio par défaut (IPolicyConfig), l'API WLAN (AFH), les notifications d'alimentation, la clé Run, les touches multimédias, la DACL du canal nommé, l'élévation, l'attribution du pilote WinUSB (SetupAPI) et le Bluetooth propre à Windows (ses radios, ses appareils associés et ses clés de liaison) |
+| `crates/platform` | `os-api` | Ce dont le cœur a besoin de la part de Windows, avec un trait par rôle (fichiers chiffrés, adaptateurs USB, Bluetooth de Windows, Wi-Fi, alimentation, informations système, processus, saisie, noms), et les types de données associés |
+| `crates/platform` | `os-host` | Implémente les traits de `os-api` avec `win-sys` |
+| `crates/platform` | `ipc` | Les types du protocole partagés par le cœur et la fenêtre (serde ; types TypeScript générés avec `ts-rs`) et le découpage en trames sur le canal nommé |
+| `crates/platform` | `service-trust` | Interroge Windows sur le service BlueCaster et vérifie qu'un canal appartient bien au service |
+| `crates/platform` | `session-host` | Exécute le travail lié à la session (listes de périphériques, capture, lecture) derrière une seule façade, `SessionHost`, soit dans le processus du cœur, soit dans l'agent de session (`--session-agent`) via un canal nommé |
+| `crates/platform` | `extern-version` | Vérifie à la compilation que chaque bibliothèque de `extern/` est au commit indiqué dans `extern/versions.txt` |
+| `crates/app` | `bluecaster-core` (répertoire `core`) | La machine à états, les reconnexions, la veille / reprise, les profils, les paramètres et la migration depuis la v1, la synchro du volume, la coupure de la sortie, la recherche de mises à jour, le téléchargement du firmware Realtek, le client du test avec récepteur, les statistiques |
+| `crates/app` | `ui-model` | La logique de la fenêtre sans la fenêtre : l'état du cœur tel que la fenêtre le voit, les traductions, la mise en forme et les règles des écrans. Un simple `cargo test` couvre l'ensemble |
+| `crates/app` | `ui-host` | Le travail du processus de la fenêtre hors interface : la connexion au cœur, les mises à jour depuis l'application (signatures vérifiées avec `minisign-verify`), le module complémentaire de service, la gestion de l'instance unique et le journal |
+| `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Crates tiers modifiés par BlueCaster, utilisés à la place de leurs versions de crates.io |
+| `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe` : cœur, zone de notification (`tray-icon` sur une boucle d'événements `tao`), serveur IPC, `--cli` |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe` : les écrans, les contrôles et le thème, construits sur GPUI (`gpui-kit`), et la fenêtre du volet de la zone de notification |
+| `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe` : le programme d'aide exécuté avec élévation |
 
 ## Trajet audio et threads
 
@@ -331,6 +385,7 @@ Les bêtas de la 2.0.2 avaient un seul ordre des codecs pour tous les appareils,
 - **Chargement du firmware**
   - Realtek et Broadcom via les pilotes de chipset de BTstack
   - Intel (bootloaders legacy et TLV) en Rust sur l'interface commune des chargeurs de puce (`bringup`)
+  - Les chargeurs, la sonde de puce et les scripts de puce se trouvent dans le crate `bt-chips`. `bt-host` les exécute sur son propre thread.
   - L'écran Adaptateur affiche la progression du chargement pendant le démarrage de l'adaptateur
 - **Mode développeur**
   - La sonde de puce : ce qu'un adaptateur répond à des commandes de lecture standard, sous forme de rapport JSON dans `logs\probe\`
@@ -352,7 +407,7 @@ Capture l'audio en temps réel avec Windows Audio Session API (WASAPI).
 - **Sources** : bouclage système du périphérique de sortie par défaut, bouclage d'un périphérique (virtuel) choisi, ou bouclage de processus d'une application et de ses processus enfants (Windows 10 build 19041 ou ultérieur)
 - **Format** : fournit le format de mixage du mode partagé du périphérique (généralement float32). Le pipeline le convertit pour l'encodeur.
 - **Mode Application** : attend le démarrage de l'application et reprend sa capture après un redémarrage
-- **Volume des applications** (`mixer`) : règle le volume et la coupure du son d'une application sur la sortie par défaut, comme le fait le mélangeur de volume de Windows.
+- **Volume des applications** (`audio-devices`) : règle le volume et la coupure du son d'une application sur la sortie par défaut, comme le fait le mélangeur de volume de Windows.
   - Le volume d'une session se répercute sur la capture en bouclage.
   - C'est vrai même pendant que le cœur coupe cette sortie lors d'un flux en Bouclage système (`bluecaster-core::mute_output`).
 
@@ -382,7 +437,7 @@ Développeur > Flux > Fabricants détermine quand chaque module s'exécute (Auto
 - Les autres utilisateurs ne peuvent pas les lire, pas plus qu'un autre PC si les fichiers y sont copiés.
 - Les fichiers en clair des versions précédentes sont lus puis réécrits chiffrés.
 - Un fichier impossible à déchiffrer est conservé sous `<nom>.undecryptable`, et ses appareils sont associés de nouveau.
-- BlueCaster gère lui-même le TLV LE de BTstack (le `TlvStore` de `btstack-sys`, avec le contenu qu'écrivait `btstack_tlv_windows`).
+- BlueCaster gère lui-même le TLV LE de BTstack (le `TlvFile` de `bt-store`, avec le contenu qu'écrivait `btstack_tlv_windows`).
 - `keys_for_windows.json`, que le programme d'aide lancé en administrateur lit pendant une restauration, reste en clair, car ce programme peut s'exécuter sous un autre compte administrateur. Le fichier est supprimé quand le programme d'aide se termine.
 
 ### Encodeurs audio
@@ -435,7 +490,7 @@ Mode développeur, `abr_extended`.
 
 #### Interface des encodeurs
 
-- Tous les encodeurs implémentent le trait `codec::Encoder`. Un encodeur indique le format PCM et le nombre de trames consommées par appel, et renvoie des trames codec.
+- Tous les encodeurs implémentent le trait `codec::Encoder`. Un encodeur indique le format PCM et le nombre de trames consommées par appel, et renvoie des trames codec. Pour ajouter un codec, consultez la [note pour les développeurs](../codec-dev).
 - libopenaptx attend des groupes de 4 échantillons stéréo en PCM 24 bits little-endian compacté.
   - Les enveloppes aptX convertissent les échantillons 16 bits ou 32 bits dans ce format.
   - Une entrée mono est dupliquée sur les deux canaux.
@@ -554,7 +609,7 @@ Tout est enregistré dans le dossier des paramètres, `%APPDATA%\BlueCaster`, ou
   - Chaque crate `-sys` compile sa bibliothèque C depuis le sous-module git dans `extern/` avec MSVC dans `build.rs`.
   - Seul l'outil de développement `tools/a2dp_decode` est compilé avec CMake.
 - **La fenêtre** est écrite en Rust comme le reste. Cargo suffit donc à compiler `bluecaster.exe`.
-- **Types TypeScript** pour les outils tiers : `cargo test -p ipc export_bindings` génère les types TypeScript du protocole IPC à partir des types Rust dans `app/src/crates/ipc/bindings`.
+- **Types TypeScript** pour les outils tiers : `cargo test -p ipc export_bindings` génère les types TypeScript du protocole IPC à partir des types Rust dans `crates/platform/ipc/bindings`.
 - **Fichiers de langue** (`app/lang/*.json`) : utilisés par la fenêtre et par le menu de la zone de notification du cœur.
 - **Publication** : `installer/build-release.ps1` produit le programme d'installation (Inno Setup, `installer/BlueCaster.iss`), le zip portable et le manifeste de mise à jour. Voir [Compilation](building).
 

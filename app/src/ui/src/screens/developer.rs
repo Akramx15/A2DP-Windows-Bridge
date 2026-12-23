@@ -51,6 +51,7 @@ use crate::screens::hid_enable_dialog::open_peripherals_dialog;
 use crate::screens::hid_host::{HidSection, hid_off_dialog_then};
 use crate::screens::measure::Measure;
 use crate::screens::more_headphones::MoreHeadphones;
+use crate::screens::own_driver_dialog::open_own_driver_dialog;
 use crate::screens::pc_link::PcLink;
 use crate::screens::rate_test::RateTest;
 use crate::screens::receiver_test::ReceiverTest;
@@ -65,7 +66,8 @@ enum Tab {
     Features,
     /// The codec and media path's overrides, LE Audio's and the vendors'
     Stream,
-    /// The adapter's firmware, its radio and MediaTek's experiments
+    /// The adapter's firmware, its radio and MediaTek's experiments: the
+    /// Adapter page's Developer tab, and the search's results here
     Adapter,
     /// The Tools page: the switches that offer each tool, then the tools
     Tools,
@@ -322,6 +324,8 @@ pub struct Developer {
     tab: Tab,
     /// The Tools page of the navigation: the tools alone
     tools_page: bool,
+    /// The Adapter page's Developer tab: the adapter's sections alone
+    adapter_page: bool,
     stream_part: StreamPart,
     /// What Tools shows: a tool (another one shows while it is turned off),
     /// or None: the switches that offer the tools
@@ -406,6 +410,7 @@ impl Developer {
             core,
             tab: Tab::Features,
             tools_page: false,
+            adapter_page: false,
             stream_part: StreamPart::Overrides,
             tool: Some(Tool::Hid),
             fields,
@@ -508,6 +513,14 @@ impl Developer {
         this.tab = Tab::Tools;
         this.tools_page = true;
         this.sync_tool(window, cx);
+        this
+    }
+
+    /// The Adapter page's Developer tab (developer mode)
+    pub fn adapter_page(window: &mut Window, cx: &mut Context<Self>) -> Developer {
+        let mut this = Developer::new(window, cx);
+        this.tab = Tab::Adapter;
+        this.adapter_page = true;
         this
     }
 
@@ -701,7 +714,7 @@ impl Developer {
         let shown = self.shown_tool(cx);
         let label = |tool: Tool| match tool {
             Tool::Hid => t("ui.dev.peripherals_tab"),
-            Tool::Auracast => t("ui.dev.auracast"),
+            Tool::Auracast => t("ui.dev.speakers_tool"),
             Tool::Tws => t("ui.dev.tws"),
             Tool::Receiver => t("receiver.title"),
             Tool::Chip => t("ui.dev.chip"),
@@ -1193,6 +1206,7 @@ fn results_heading(name: String, cx: &App) -> Div {
 /// A switch bound to a setting
 fn switch_line(f: FeatureSwitch, s: &CoreSettings, disabled: bool, cx: &App) -> Div {
     let peripherals = f.id == "dev-feature-peripherals";
+    let own_driver = f.id == ui_model::view::developer::OWN_DRIVER_SWITCH;
     ui::toggle(
         f.id,
         t(f.label),
@@ -1203,6 +1217,9 @@ fn switch_line(f: FeatureSwitch, s: &CoreSettings, disabled: bool, cx: &App) -> 
             let v = *v;
             if peripherals {
                 peripherals_switch(v, window, cx);
+            } else if own_driver && v {
+                // On only through its warning; off at once
+                open_own_driver_dialog(window, cx);
             } else {
                 app::save_settings(move |s| (f.set)(s, v), cx);
             }
@@ -1323,6 +1340,13 @@ fn override_sections(snap: &Snapshot) -> Vec<Section> {
                     Some("ui.dev.silence_behind_hint"),
                     |s| s.dev_overrides.silence_behind,
                     |s, v| s.dev_overrides.silence_behind = v,
+                ),
+                switch(
+                    "dev-low-latency-capture",
+                    "ui.dev.low_latency_capture",
+                    Some("ui.dev.low_latency_capture_hint"),
+                    |s| s.dev_overrides.low_latency_capture,
+                    |s, v| s.dev_overrides.low_latency_capture = v,
                 ),
                 switch(
                     "dev-encode-at-send",
@@ -1517,7 +1541,18 @@ fn adapter_sections() -> Vec<Section> {
             "bluetooth",
             Place::Adapter,
             "ui.dev.group_bluetooth",
-            adapter_switches().into_iter().map(|f| Row::Switch(f, enabled)).collect(),
+            adapter_switches()
+                .into_iter()
+                .map(|f| Row::Switch(f, enabled))
+                // On unless turned off: saved as usb_priority_completions_off
+                .chain([switch(
+                    "dev-usb-priority-completions",
+                    "ui.dev.usb_priority_completions",
+                    Some("ui.dev.usb_priority_completions_hint"),
+                    |s| !s.dev_debug.usb_priority_completions_off,
+                    |s, v| s.dev_debug.usb_priority_completions_off = !v,
+                )])
+                .collect(),
         ),
         Section::keyed(
             "mtk",
@@ -1605,6 +1640,9 @@ impl Render for Developer {
         if self.tools_page {
             return ui::page("tools", t("ui.dev.tools")).child(self.tools_tab(&snap, cx)).into_any_element();
         }
+        if self.adapter_page {
+            return self.adapter_tab(&snap, cx).into_any_element();
+        }
         let search = div().max_w(px(360.)).child(
             Input::new(&self.search)
                 .prefix(icon(IconName::Search).text_color(cx.palette().text_3))
@@ -1617,8 +1655,10 @@ impl Render for Developer {
         if !words.is_empty() {
             return page.child(self.results(&words, &snap, cx)).into_any_element();
         }
-        let tabs = [Tab::Features, Tab::Stream, Tab::Adapter, Tab::Logging, Tab::Debug];
-        let icons = [IconName::Settings, IconName::Pulse, IconName::Bluetooth, IconName::Record, IconName::Layer];
+        // The adapter's sections are on the Adapter page's Developer tab;
+        // the search still finds them here
+        let tabs = [Tab::Features, Tab::Stream, Tab::Logging, Tab::Debug];
+        let icons = [IconName::Settings, IconName::Pulse, IconName::Record, IconName::Layer];
         let tabs = tabs.into_iter().zip(icons).map(|(tab, i)| Choice::new(tab, tab_name(tab)).icon(i)).collect();
         let panel: AnyElement = match self.tab {
             Tab::Features => self.features_tab(&snap, cx).into_any_element(),

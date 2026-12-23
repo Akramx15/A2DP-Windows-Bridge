@@ -23,6 +23,7 @@ BlueCaster 不需要核心模式驅動程式，就能讓 Windows 使用高音質
 - **編解碼器**：LHDC V5、LDAC、aptX Adaptive、aptX HD、aptX Low Latency、aptX、Opus、AAC、SBC XQ 與 SBC，以及透過 LE Audio 的 LC3（實驗性）。
 - **Windows 本身的藍牙堆疊**：在 A2DP 上只支援 SBC、傳統 aptX 與 AAC（僅限 Windows 11）。其他編解碼器由 BlueCaster 加入。
 - **傳輸**：**BTstack + WinUSB**。所有程式碼都在使用者模式下執行，因此不需要驅動程式簽章。
+  - BlueCaster 自有的介面卡驅動程式正在開發中，將作為開發人員模式下的實驗性選項提供。詳情請參閱[開發人員筆記](../driver-method-dev)。
 - **語言**：BlueCaster 2.0 以 Rust 撰寫。
   - 無法取代的 C 程式庫（BTstack 與各編解碼器的編碼器）從原始碼編譯，並透過小型 FFI crate 呼叫。
   - 其餘部分（包括 SBC 編碼器）全都是 Rust。
@@ -130,36 +131,89 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 
 ## Crate 結構 {#crate-structure}
 
-程式碼是一個 Cargo 工作區（儲存庫根目錄的 `Cargo.toml`），分為五層。
+程式碼是一個 Cargo 工作區（儲存庫根目錄的 `Cargo.toml`）。
 
-- 每一層只依賴下方的層。
-- **程式庫**：`app/src/crates/`。
+- **程式庫**：`crates/<layer>/<crate>`，每一層一個資料夾。
 - **程式**：`app/src/core`、`app/src/ui` 與 `app/src/driver`。
-- 內含於專案的 `aptx-adaptive` crate 是 `codec` 的路徑相依項目，不屬於工作區。
+- 內含於專案的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路徑相依項目，不屬於工作區。
 - 只有 `*-sys` crate 與 `win-sys` 可以包含 `unsafe` 程式碼。其他所有 crate 都標有 `#![forbid(unsafe_code)]`。
 
-| 層 | Crate | 工作內容 |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
-| 1. FFI | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |
-| 1. FFI | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
-| 2. 元件 | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
-| 2. 元件 | `aptx-adaptive` | 以 Rust 撰寫的 aptX Adaptive 編碼器（內含自 AKS-Logic/aptx-adaptive-linux，MIT） |
-| 2. 元件 | `codec` | `Encoder` trait、SBC 編碼器（Bluedroid 編碼器的 Rust 移植版）、C 編碼器的安全包裝函式、Codec Information 解析與編解碼器選擇 |
-| 2. 元件 | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；裝置與應用程式清單、測試音、各應用程式的音量（音量混音程式） |
-| 2. 元件 | `pcm-link` | 在兩個處理程序之間傳遞 PCM：共用記憶體中的無鎖環形緩衝區，以及喚醒事件 |
-| 2. 元件 | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將單聲道 PCM 播放到所選的輸出裝置（WASAPI）、將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器 |
-| 2. 元件 | `le-audio` | LE Audio：不依賴 BTstack 或 Windows 的邏輯（assigned numbers、LTV、PACS / ASCS PDU、預設組合、CSIP / VCP / MCP / CCP 模型） |
-| 3. 引擎 | `session-host` | 透過單一介面 `SessionHost` 執行與工作階段綁定的工作（裝置清單、擷取、播放），可在核心的處理程序內執行，或透過具名管道在工作階段代理程式（`--session-agent`）中執行 |
-| 3. 引擎 | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、連結金鑰、裝置的 SDP 服務、AFH、韌體載入與晶片載入程式（`bringup`）、晶片探測與晶片指令碼、HCI 擷取（`.pklg`）、LE Audio（`le/`） |
-| 3. 引擎 | `pipeline` | PCM 環形緩衝區、格式轉換、降混、編碼、媒體酬載、送出節奏控制、ABR |
-| 4. 核心 | `bluecaster-core`（目錄 `core`） | 狀態機、重新連線、睡眠 / 恢復、設定檔、設定與 v1 移轉、音量同步、輸出靜音、更新檢查、Realtek 韌體下載、接收器測試用戶端、統計資料、廠商協定（`vendor/`） |
-| 4. 核心 | `ipc` | 核心與視窗共用的通訊協定型別（serde；TypeScript 型別以 `ts-rs` 產生）與管道的訊框處理 |
-| 4. 核心 | `ui-model` | 不含視窗本身的視窗邏輯：視窗所見的核心狀態、翻譯、格式化與各畫面的規則；全部都能以一般的 `cargo test` 測試 |
-| 4. 核心 | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄 |
-| 5. 程式 | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、系統匣（在 `tao` 事件迴圈上使用 `tray-icon`）、IPC 伺服器、`--cli` |
-| 5. 程式 | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗 |
-| 5. 程式 | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提高權限的輔助程式 |
+音訊依下列順序經過各層：audio → codecs → processing → profiles → stack → transport。目前 `cargo tree` 可以確認下列規則：
+
+- transport 中的 crate 不依賴協定堆疊（`btstack-sys`、`bt-host`）。
+- processing 中的 crate 也不依賴協定堆疊。
+- `vendor-control` 也不依賴協定堆疊。它只透過 `link-api` 中的 trait 與已連線的裝置通訊，這些 trait 由 `bt-host` 實作。
+- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊時直接使用 `bt-host`。金鑰檔案由 `bt-store` 處理，HCI 擷取由 `bt-hci` 處理。
+- 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它從 `media-queue` 取得編碼後的封包。
+- 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。該 trait 由 `hci-transport` 實作。
+
+其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+
+呼叫作業系統的程式碼留在負責該功能的層中：
+
+- platform 層
+- audio 層的裝置 crate（`audio-capture`、`audio-render`、`audio-devices`）
+- `pcm-link`，也就是兩個處理程序共用的音訊記憶體
+- 負責連接介面卡的 `hci-transport`
+- 將鍵盤與滑鼠輸入傳給 Windows 的 `input-helper`
+- `app/src` 中的程式，以及屬於視窗程式的 `ui-host`
+
+其他 crate 需要作業系統的功能時，透過掛鉤或 trait 取得，由負責該功能的 crate 提供實作。啟動時，`bluecaster-core.exe` 會將 `os-api` 的實作傳給核心，核心再用它設定大多數掛鉤（`os_hooks`）。
+
+`python tools/check_layers.py` 會檢查這些規則，CI 也會執行該指令碼。指令碼中列出了所有例外及其原因。
+
+| 資料夾 | Crate | 工作內容 |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
+| `crates/audio` | `audio-render` | 輸出到 Windows 的音訊：在輸出裝置上播放耳機麥克風與 A2DP 接收工具的音樂（WASAPI）、WAV 檔案、在第二個輸出上播放測試訊號 |
+| `crates/audio` | `audio-devices` | Windows 的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式） |
+| `crates/audio` | `pcm-link` | 在兩個處理程序之間傳遞 PCM：共用記憶體中的無鎖環形緩衝區，以及喚醒事件 |
+| `crates/audio` | `test-signal` | 量測用的測試訊號（音調、掃頻、雜訊、喀噠聲）及其 WAV 檔案 |
+| `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |
+| `crates/codecs` | `sbc-voice-sys` | 獨立於協定堆疊建置 BTstack 隨附的編解碼器：SBC 解碼器、mSBC 編碼器與解碼器、CVSD 封包遺失補償 |
+| `crates/codecs` | `a2dp-caps` | A2DP 編解碼器及其協商所用的型別（不含編碼器）：編解碼器表（`CodecKind`）、SBC 與 AAC 的 Codec Information 格式、`Negotiate` trait 及其讀取的 `Offer`、設定、開發人員模式設定 |
+| `crates/codecs` | `codec-api` | 編碼器的共用介面：`Encoder` trait 及其設定與錯誤型別，不含任何編解碼器專用內容 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每個編解碼器系列一個 crate：該系列的編碼器；A2DP 系列還包含讀取自身 Codec Information 的程式碼（一律編入）和各編解碼器的描述元（`Codec`）。SBC 編碼器是 Bluedroid 編碼器的 Rust 移植版，也用於 SBC XQ 和 FastStream；G.722 以 Rust 撰寫；其他編碼器是安全包裝函式 |
+| `crates/codecs` | `codec` | 註冊中心：提供每個編解碼器的協商與編碼器，保存裝置提供的內容（`RemoteCaps`）並選擇編解碼器。每個編解碼器系列的 feature 負責編入它的編碼器；關閉 feature 後，仍會在裝置提供的內容中識別該編解碼器，但不會使用 |
+| `crates/codecs` | `aptx-adaptive` | 以 Rust 撰寫的 aptX Adaptive 編碼器（內含自 AKS-Logic/aptx-adaptive-linux，MIT） |
+| `crates/codecs` | `le-game-codec` | 遊戲模式：LE Audio 遊戲接收器的遊戲編解碼器，包含編碼器與解碼器 |
+| `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：將音源傳送的資料拆封並解碼 |
+| `crates/processing` | `pipeline` | PCM 環形緩衝區、格式轉換、降混、編碼、媒體酬載、送出節奏控制、ABR |
+| `crates/processing` | `media-queue` | 將編碼後的音訊從編碼執行緒交給協定堆疊：媒體封包環狀緩衝區、LE Audio SDU 佇列、連結統計 |
+| `crates/processing` | `multi-output` | 將一路擷取傳送到多個輸出：使各輸出保持同步的延遲、左右耳各用一個輸出的配對、各輸出之間的位元率分配 |
+| `crates/processing` | `chain-api` | 音訊處理模組的共用介面：一個 trait 用於音訊分配到各輸出之前的空間處理，一個 trait 用於單一輸出的處理，以及在播放期間變更設定的方式 |
+| `crates/processing` | `spatial-matrix` | 矩陣混音器（開發人員模式），第一個空間處理模組：為每個輸出混合音源的各聲道，並套用該輸出的延遲、極性、等化器與分頻 |
+| `crates/processing` | `dsp`、`speaker-layout` | 等化器、雜訊閘與限幅器；各聲道對應的喇叭以及立體聲降混 |
+| `crates/profiles` | `le-audio` | LE Audio：不依賴 BTstack 或 Windows 的邏輯（assigned numbers、LTV、PACS / ASCS PDU、預設組合、CSIP / VCP / MCP / CCP 模型） |
+| `crates/profiles` | `auracast` | Auracast 廣播：廣播的設定與音量、透過兩張介面卡傳送 5.1、指示接收器播放廣播的助理 |
+| `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器。麥克風的播放由 `audio-render` 負責 |
+| `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows。`hid-types` 提供 `bt-api` 使用的輸入型別 |
+| `crates/profiles` | `link-api` | 協定堆疊之上的程式碼與已連線裝置通訊所用的 API：RFCOMM、L2CAP、GATT 與 SDP 各一個 trait，以及其資料型別。`bt-api` 也包含這些內容 |
+| `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
+| `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
+| `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、LE Audio（`le/`） |
+| `crates/stack` | `bt-api` | 供協定堆疊之上的程式碼使用、不依賴特定協定堆疊的 API：依角色劃分的呼叫（A2DP 串流、音量和按鍵、語音連結、LE Audio、廣播、助聽器、鍵盤和滑鼠、配對、裝置搜尋、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及其資料型別；還有以原始編解碼器資訊表示的 A2DP 串流端點；`bt-host` 為 `BtHost` 實作這些 trait |
+| `crates/stack` | `bt-store` | 配對檔案：連結金鑰、LE 繫結、從 Windows 取得的 LE 金鑰、協調集、GATT 快取和 HID 描述元。協定堆疊執行時由 `bt-host` 使用，停止時由核心修改 |
+| `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑；HCI 擷取（`.pklg`） |
+| `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
+| `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |
+| `crates/transport` | `driver-proto` | 應用程式與 BlueCaster 自有 USB 驅動程式之間傳遞的訊息 |
+| `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關 USB 介面卡及其驅動程式的資訊：裝置的 ID 和狀態、驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 和核心使用 |
+| `crates/platform` | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
+| `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每種角色一個 trait（加密檔案、USB 介面卡、Windows 內建的藍牙、Wi-Fi、電源、系統資訊、處理程序、輸入、名稱）及其資料類型 |
+| `crates/platform` | `os-host` | 以 `win-sys` 實作 `os-api` 的 trait |
+| `crates/platform` | `ipc` | 核心與視窗共用的通訊協定型別（serde；TypeScript 型別以 `ts-rs` 產生）與管道的訊框處理 |
+| `crates/platform` | `service-trust` | 向 Windows 查詢 BlueCaster 服務的狀態，並檢查管道是否確實屬於該服務 |
+| `crates/platform` | `session-host` | 透過單一介面 `SessionHost` 執行與工作階段綁定的工作（裝置清單、擷取、播放），可在核心的處理程序內執行，或透過具名管道在工作階段代理程式（`--session-agent`）中執行 |
+| `crates/platform` | `extern-version` | 建置時檢查 `extern/` 中的每個程式庫是否位於 `extern/versions.txt` 列出的提交 |
+| `crates/app` | `bluecaster-core`（目錄 `core`） | 狀態機、重新連線、睡眠 / 恢復、設定檔、設定與 v1 移轉、音量同步、輸出靜音、更新檢查、Realtek 韌體下載、接收器測試用戶端、統計資料 |
+| `crates/app` | `ui-model` | 不含視窗本身的視窗邏輯：視窗所見的核心狀態、翻譯、格式化與各畫面的規則；全部都能以一般的 `cargo test` 測試 |
+| `crates/app` | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄 |
+| `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 經 BlueCaster 修改的第三方 crate，用來取代其 crates.io 版本 |
+| `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、系統匣（在 `tao` 事件迴圈上使用 `tray-icon`）、IPC 伺服器、`--cli` |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗 |
+| `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提高權限的輔助程式 |
 
 ## 音訊路徑與執行緒 {#audio-path-and-threads}
 
@@ -331,6 +385,7 @@ sequenceDiagram
 - **韌體載入**
   - Realtek 與 Broadcom 透過 BTstack 的晶片組驅動程式
   - Intel（傳統與 TLV bootloader）在共用的晶片載入程式介面（`bringup`）上以 Rust 實作
+  - 載入程式、晶片探測與晶片指令碼位於 `bt-chips` crate 中，由 `bt-host` 在自己的執行緒上執行
   - 介面卡啟動期間，**介面卡** 畫面會顯示載入進度
 - **開發人員模式**
   - 晶片探測：介面卡對標準讀取命令的回應，以 JSON 報告存於 `logs\probe\`
@@ -352,7 +407,7 @@ sequenceDiagram
 - **來源**：預設輸出裝置的系統回送、所選（虛擬）裝置的回送，或單一應用程式及其子處理程序的處理程序回送（Windows 10 組建 19041 以上）
 - **格式**：提供裝置共用模式的混音格式（通常為 float32）。管線會將這個格式轉換為編碼器所需的格式。
 - **應用程式模式**：等待應用程式啟動，並在應用程式重新啟動後繼續擷取
-- **應用程式音量**（`mixer`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
+- **應用程式音量**（`audio-devices`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
   - 工作階段的音量會套用到回送擷取。
   - 即使核心在系統回送串流期間將該輸出靜音（`bluecaster-core::mute_output`），這一點仍然成立。
 
@@ -382,7 +437,7 @@ sequenceDiagram
 - 其他使用者無法讀取這些檔案，複製到其他電腦後也無法讀取。
 - 舊版本的明文檔案會被讀取，並以加密形式重新寫入。
 - 無法解密的檔案會保留為 `<名稱>.undecryptable`，對應的裝置則需重新配對。
-- BTstack 的 LE TLV 由 BlueCaster 自行保存（`btstack-sys` 的 `TlvStore`，內容與 `btstack_tlv_windows` 寫入的相同）。
+- BTstack 的 LE TLV 由 BlueCaster 自行保存（`bt-store` 的 `TlvFile`，內容與 `btstack_tlv_windows` 寫入的相同）。
 - 還原時由提高權限的輔助程式讀取的 `keys_for_windows.json` 仍為明文，因為輔助程式可能以另一位系統管理員的身分執行。輔助程式結束後，這個檔案會被刪除。
 
 ### 音訊編碼器 {#audio-encoders}
@@ -435,7 +490,7 @@ sequenceDiagram
 
 #### 編碼器介面 {#encoder-interface}
 
-- 所有編碼器都實作 `codec::Encoder` trait。編碼器會說明 PCM 格式與每次呼叫消耗的訊框數，並傳回編解碼器訊框。
+- 所有編碼器都實作 `codec::Encoder` trait。編碼器會說明 PCM 格式與每次呼叫消耗的訊框數，並傳回編解碼器訊框。如需新增編解碼器，請參閱[開發人員筆記](../codec-dev)。
 - libopenaptx 預期的輸入是以 4 個立體聲取樣為一組、packed 24-bit little-endian 的 PCM。
   - aptX 包裝函式會把 16 位元或 32 位元取樣轉換為這種格式。
   - 單聲道輸入會複製到兩個聲道。
@@ -554,7 +609,7 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
   - 每個 `-sys` crate 會在 `build.rs` 中以 MSVC 編譯 `extern/` 內 git 子模組的 C 程式庫。
   - 只有開發者工具 `tools/a2dp_decode` 以 CMake 建置。
 - **視窗** 與其他部分一樣以 Rust 撰寫，因此只靠 Cargo 就能建置 `bluecaster.exe`。
-- **供第三方工具使用的 TypeScript 型別**：`cargo test -p ipc export_bindings` 會從 Rust 型別產生 IPC 通訊協定的 TypeScript 型別，輸出到 `app/src/crates/ipc/bindings`。
+- **供第三方工具使用的 TypeScript 型別**：`cargo test -p ipc export_bindings` 會從 Rust 型別產生 IPC 通訊協定的 TypeScript 型別，輸出到 `crates/platform/ipc/bindings`。
 - **語言檔**（`app/lang/*.json`）：由視窗與核心的系統匣選單共同使用。
 - **發行**：`installer/build-release.ps1` 會產生安裝程式（Inno Setup，`installer/BlueCaster.iss`）、免安裝版 zip 與更新程式資訊清單。請參閱 [建置](building)。
 

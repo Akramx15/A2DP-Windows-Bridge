@@ -61,7 +61,7 @@ a virtual cable is the only option.
 
 ## Settings and IPC (crate `ipc`, core `state.rs`, UI)
 
-Per device, in `Profile` (`app/src/crates/ipc/src/protocol.rs`), all with
+Per device, in `Profile` (`crates/platform/ipc/src/protocol.rs`), all with
 `#[serde(default)]`:
 
 | Field | Type | Meaning |
@@ -365,13 +365,20 @@ classic devices, the media configuration on LE Audio devices.
     pairing and result on a real PC. Record "CABLE Output" to see
     `Some(true)`.
 
-## Voice audio plumbing (crate `app/src/crates/voice-link`)
+## Voice audio plumbing (crates `crates/profiles/voice-link` and `crates/audio/audio-render`)
 
-- `#![forbid(unsafe_code)]`.
-- Dependencies: `wasapi`, `audio-capture` (for `Format`, `Sink`,
-  `render_devices`), `rtrb`, `tracing`, `btstack-sys` / `lc3-sys` (codecs),
-  `win-sys` (COM apartment, MMCSS), `thiserror`.
+- `#![forbid(unsafe_code)]` in both.
+- The renderers, the WAV writer, the tap and the drift control are in
+  `audio-render`, and the processing is in `dsp` (`mic_live`). voice-link
+  re-exports them, so the `voice_link::` paths below still work.
+- voice-link's dependencies: `audio-capture` (for `Format`, `Sink`),
+  `audio-render`, `dsp`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys`
+  (codecs), `thiserror`.
+- audio-render's dependencies: `wasapi`, `win-sys` (COM apartment, MMCSS),
+  `test-signal`, `rtrb`, `tracing`, `thiserror`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
+  audio-render logs under voice-link's targets (`voice_link::render`,
+  `voice_link::wav`, `voice_link::signal_out`).
 
 ```rust
 /// PCM going to the Windows render endpoint (the headset microphone).
@@ -420,7 +427,7 @@ pub struct VoiceDecoder { .. } // new(codec), decode(payload, status, &mut PcmPr
 
 ### Codecs
 
-The codec primitives come from `btstack-sys` (`btstack_sys::voice`, C glue in
+The codec primitives come from `sbc-voice-sys` (`sbc_voice_sys::voice`, C glue in
 `csrc/voice_codecs.c`), except LC3-SWB.
 
 | Codec | Primitives | Encoder output |
@@ -494,7 +501,7 @@ With `ENABLE_SCO_OVER_HCI`, BTstack's HCI init sends:
 
 ### `HciBackend`
 
-`HciBackend` (`btstack-sys/src/transport.rs`):
+`HciBackend` (`bt-hci/src/lib.rs`):
 
 ```rust
 /// BTstack's set_sco_config: voice setting and number of SCO connections.
@@ -693,7 +700,7 @@ Compile-tested only. `UsbTransport` is an H2 transport and ports BTstack's
 `platform/windows/hci_transport_h2_winusb.c`.
 
 - **Interface 1** is claimed through nusb at open. nusb is vendored as 0.2.8
-  plus `Interface::winusb_handle()` (see `app/src/crates/nusb/SOURCE.txt`),
+  plus `Interface::winusb_handle()` (see `crates/vendored/nusb/SOURCE.txt`),
   wired by `[patch.crates-io]`.
 - **Alternate settings**: `set_sco_config` selects alternate setting 1/2/3
   (8-bit voice) or 2/4/5 (16-bit) for one to three links. It then starts a
@@ -730,7 +737,7 @@ both speeds.
 - **`Renderer` queue**: max(4 x prefill, 250 ms).
 - **`RenderStats`**: `{ frames_written, silence_frames, underruns, overflow,
   dropped, duplicated, queued }` (frames = mono samples at the voice rate).
-- **Drift control** (`drift.rs`, renderer and uplink alike):
+- **Drift control** (audio-render's `drift.rs`, renderer and uplink alike):
   - compares the trough of the queue level over 200 ms against the prefill,
     ± the tolerance (renderer: one device period; uplink: 10 ms);
   - at most 0.25 % correction per window;
@@ -749,7 +756,7 @@ both speeds.
 - **Logs**: 10 s debug summaries "voice link: render ...", "voice link:
   uplink ...", "voice link: downlink ...".
 
-### Headset mode in a classic session (W3; `crates/core/src/voice.rs`, `HeadsetMode`, driven from `stream.rs`)
+### Headset mode in a classic session (W3; `crates/app/core/src/voice.rs`, `HeadsetMode`, driven from `stream.rs`)
 
 #### Events
 
@@ -866,7 +873,7 @@ stack:
   10 s summary, "voice: <codec> link down after N s: ..."), plus voice-link's
   own summaries.
 
-### LE Audio microphone (W4, W6; `crates/core/src/le_stream.rs`)
+### LE Audio microphone (W4, W6; `crates/app/core/src/le_stream.rs`)
 
 - **Before the stream is set up**, `le_mic_target(headset_mic, mic_output,
   source)` resolves the output and runs the feedback-loop check.
@@ -956,7 +963,7 @@ negotiation, and a busy controller once blocked it permanently (issue #944).
 - `emu_le_audio_sink.py --mic [SINKS]` (1-based sink numbers, default all)
   and `--mic-rates` add a Source PAC, source contexts and a source ASE.
 - The source ASE sends a 1 kHz tone (frames from the ignored test
-  `mic_frames` in `app/src/crates/codec/src/lc3.rs`).
+  `mic_frames` in `crates/codecs/codec-lc3/src/lib.rs`).
 - `run_test.py --le-audio` cases `mic-stereo`, `mic-earbuds`, `mic-mono-16k`
   run `--headset-mic --mic-output <out>/mic.wav`. They check:
   - the planned microphone preset;
@@ -1327,7 +1334,7 @@ headset microphone and plays it back to the headphones.
     `error.mic_test_*`).
   - `error`: the reason a running test ended. It uses the same status keys as
     headset mode: `status.headset_mic_failed`, ...
-- **Core** (`crates/core/src/mic_test.rs`, `MicTest` in `Inner`): the phase
+- **Core** (`crates/app/core/src/mic_test.rs`, `MicTest` in `Inner`): the phase
   machine.
   - `wanted()` makes the classic session's `HeadsetMode` hold the voice link
     (`wanted() = mode_wanted() || test`).
@@ -1411,8 +1418,8 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
 
 ### Where it runs
 
-- `PcmProducer::set_processing` hands a `Processor` to whoever reads the
-  queue:
+- `PcmProducer::set_processing` hands the chain (`voice_link::mic_processing`)
+  to whoever reads the queue:
   - the render thread (`Feeder::step`, after the prefill / drift control,
     before `upmix`);
   - or the WAV writer (`PcmConsumer::pop`).

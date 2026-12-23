@@ -23,6 +23,7 @@ BlueCaster は、カーネルドライバーを使わずに、Windows で高音�
 - **コーデック**: LHDC V5、LDAC、aptX Adaptive、aptX HD、aptX Low Latency、aptX、Opus、AAC、SBC XQ、SBC。LE Audio の LC3 にも実験的に対応しています。
 - **Windows 標準の Bluetooth スタック**: A2DP で対応するのは、SBC、クラシック aptX、AAC（Windows 11 のみ）だけです。BlueCaster がそれ以外のコーデックを追加します。
 - **トランスポート**: **BTstack + WinUSB**。すべてユーザーモードで動作するので、ドライバー署名は不要です。
+  - BlueCaster 独自のアダプター用ドライバーを、開発者モードの実験的なオプションとして開発中です。詳しくは[開発者向けノート](../driver-method-dev)をご覧ください。
 - **言語**: BlueCaster 2.0 は Rust で書かれています。
   - 置き換えられない C ライブラリ（BTstack と各コーデックのエンコーダー）はソースからビルドし、小さな FFI クレートを通して呼び出します。
   - それ以外は、SBC エンコーダーも含めてすべて Rust です。
@@ -130,36 +131,89 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 
 ## クレート構成 {#crate-structure}
 
-コードは 1 つの Cargo workspace（リポジトリ直下の `Cargo.toml`）で、5 つの層に分かれています。
+コードは 1 つの Cargo workspace（リポジトリ直下の `Cargo.toml`）です。
 
-- 各層は、下の層にだけ依存します。
-- **ライブラリ**: `app/src/crates/`。
+- **ライブラリ**: `crates/<layer>/<crate>`。層ごとに 1 つのフォルダーです。
 - **プログラム**: `app/src/core`、`app/src/ui`、`app/src/driver`。
-- 取り込んだ `aptx-adaptive` クレートは `codec` のパス依存で、workspace には含めていません。
+- 取り込んだ `aptx-adaptive` クレートは `codec-aptx-adaptive` のパス依存で、workspace には含めていません。
 - `unsafe` コードを含められるのは `*-sys` クレートと `win-sys` だけです。それ以外のクレートには `#![forbid(unsafe_code)]` が付いています。
 
-| 層 | クレート | 役割 |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
-| 1. FFI | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |
-| 1. FFI | `win-sys` | Rust のライブラリがない Win32 API: MMCSS、既定のオーディオデバイス（IPolicyConfig）、WLAN API（AFH）、電源通知、Run キー、メディアキー、パイプの DACL、昇格、WinUSB ドライバーの割り当て（SetupAPI）、Windows 自身の Bluetooth（その無線、ペアリング済みのデバイス、リンクキー） |
-| 2. 部品 | `hci-transport` | `nusb` による HCI over USB（"H2"）と、仮想コントローラー（`tools/emu`）への H4 over TCP |
-| 2. 部品 | `aptx-adaptive` | Rust の aptX Adaptive エンコーダー（AKS-Logic/aptx-adaptive-linux から取り込み、MIT） |
-| 2. 部品 | `codec` | `Encoder` トレイト、SBC エンコーダー（Bluedroid 版の Rust 移植）、C エンコーダーの安全なラッパー、Codec Information の解析とコーデックの選択 |
-| 2. 部品 | `audio-capture` | `wasapi` クレートによる WASAPI キャプチャ: システムループバック、仮想デバイス、アプリ単位（プロセスループバック）。デバイスとアプリの一覧、テストトーン、アプリごとの音量（音量ミキサー） |
-| 2. 部品 | `pcm-link` | 2 つのプロセス間での PCM の受け渡し: 共有メモリ上のロックフリーのリングと、起床用のイベント |
-| 2. 部品 | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 選んだ出力デバイスへのモノラル PCM の再生（WASAPI）、上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB |
-| 2. 部品 | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
-| 3. エンジン | `session-host` | セッションに結び付いた処理（デバイスの一覧、キャプチャ、再生）を、1 つの窓口 `SessionHost` の裏で動かす。コアのプロセス内か、名前付きパイプでつないだセッションエージェント（`--session-agent`）で動く |
-| 3. エンジン | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、リンクキー、デバイスの SDP サービス、AFH、ファームウェアの読み込みとチップのローダー（`bringup`）、チップのプローブとチップスクリプト、HCI キャプチャ（`.pklg`）、LE Audio（`le/`） |
-| 3. エンジン | `pipeline` | PCM のリング、形式変換、ダウンミックス、エンコード、メディアペイロード、送信ペース、ABR |
-| 4. コア | `bluecaster-core`（ディレクトリ `core`） | 状態機械、再接続、スリープと復帰、プロファイル、設定と v1 からの移行、音量の連動、出力のミュート、更新チェック、Realtek のファームウェアのダウンロード、受信機テストのクライアント、統計、ベンダーのプロトコル（`vendor/`） |
-| 4. コア | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）とパイプのフレーム |
-| 4. コア | `ui-model` | ウィンドウ本体から切り離した、ウィンドウのロジック: ウィンドウから見たコアの状態、翻訳、表示の書式、各画面のルール。すべて通常の `cargo test` でテストできる |
-| 4. コア | `ui-host` | ウィンドウのプロセスの、UI 以外の処理: コアとの接続、アプリ内の更新（署名は `minisign-verify` で確認）、サービスのアドオン、多重起動の防止、ログ |
-| 5. プログラム | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`: コア、トレイ（`tao` のイベントループ上の `tray-icon`）、IPC サーバー、`--cli` |
-| 5. プログラム | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ |
-| 5. プログラム | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`: 昇格ヘルパー |
+音声は audio → codecs → processing → profiles → stack → transport の順に層を通ります。現在、`cargo tree` で次の決まりを確認できます。
+
+- transport のクレートは、スタック（`btstack-sys`、`bt-host`）に依存しません。
+- processing のクレートも、スタックに依存しません。
+- `vendor-control` も、スタックに依存しません。接続中のデバイスとは `link-api` のトレイトを通してだけ通信し、`bt-host` がそのトレイトを実装します。
+- `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。`bt-host` を直接使うのは、スタックの構成と起動だけです。キーファイルは `bt-store`、HCI キャプチャは `bt-hci` にあります。
+- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。エンコード済みのパケットは `media-queue` から受け取ります。
+- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとして `bt-host` に渡します。このトレイトは `hci-transport` が実装します。
+
+ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使います。
+
+OS を呼び出すコードは、その機能を受け持つ層に置きます。
+
+- platform 層
+- audio 層のデバイス用クレート（`audio-capture`、`audio-render`、`audio-devices`）
+- 2 つのプロセスが音声用に共有するメモリを受け持つ `pcm-link`
+- アダプターとの接続を受け持つ `hci-transport`
+- キーボードとマウスの入力を Windows に渡す `input-helper`
+- `app/src` のプログラムと、ウィンドウのプログラムの一部である `ui-host`
+
+それ以外のクレートは、OS の機能が必要なとき、フックまたはトレイトを通して受け取ります。中身を用意するのは、その機能を受け持つクレートです。起動時に `bluecaster-core.exe` が `os-api` の実装をコアに渡し、コアはそれを使ってフックの多くを設定します（`os_hooks`）。
+
+これらの決まりは `python tools/check_layers.py` で確認でき、CI でも実行されます。例外とその理由は、すべてこのスクリプトに書かれています。
+
+| フォルダー | クレート | 役割 |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | `wasapi` クレートによる WASAPI キャプチャ: システムループバック、仮想デバイス、アプリ単位（プロセスループバック）。アプリの一覧、テストトーン、止まったソースの開き直し（`supervise`） |
+| `crates/audio` | `audio-render` | Windows への音声出力: ヘッドセットマイクと A2DP シンクツールの音楽を出力デバイスで再生（WASAPI）、WAV ファイル、2 台目の出力でのテスト信号 |
+| `crates/audio` | `audio-devices` | Windows のオーディオデバイス: デバイスの一覧、既定のデバイス、出力の音量、アプリごとの音量（音量ミキサー） |
+| `crates/audio` | `pcm-link` | 2 つのプロセス間での PCM の受け渡し: 共有メモリ上のロックフリーのリングと、起床用のイベント |
+| `crates/audio` | `test-signal` | 測定用のテスト信号（トーン、スイープ、ノイズ、クリック）とその WAV ファイル |
+| `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |
+| `crates/codecs` | `sbc-voice-sys` | BTstack に含まれるコーデックを、スタックとは別にビルドする: SBC デコーダー、mSBC のエンコーダーとデコーダー、CVSD のパケット損失補償 |
+| `crates/codecs` | `a2dp-caps` | A2DP のコーデックとネゴシエーションの型（エンコーダーは含まない）: コーデック表（`CodecKind`）、SBC と AAC の Codec Information の形式、`Negotiate` トレイトとそれが読む `Offer`、構成、開発者モードの設定 |
+| `crates/codecs` | `codec-api` | エンコーダーの共通インターフェース: `Encoder` トレイトとその設定・エラーの型（特定のコーデック固有のものは含まない） |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | コーデックファミリーごとのクレート: そのエンコーダー。A2DP のファミリーでは、自分の Codec Information を読むコード（常に含まれる）とコーデックの記述子（`Codec`）も持つ。SBC エンコーダーは Bluedroid 版の Rust 移植（SBC XQ と FastStream にも使用）、G.722 は Rust、その他のエンコーダーは安全なラッパー |
+| `crates/codecs` | `codec` | レジストリ: 各コーデックのネゴシエーションとエンコーダーを提供し、デバイスが提示する内容（`RemoteCaps`）を保持してコーデックを選択。コーデックファミリーごとの feature でエンコーダーを組み込む。オフにしても、そのコーデックはデバイスの提示内容で認識されるが、使われることはない |
+| `crates/codecs` | `aptx-adaptive` | Rust の aptX Adaptive エンコーダー（AKS-Logic/aptx-adaptive-linux から取り込み、MIT） |
+| `crates/codecs` | `le-game-codec` | ゲームモード: LE Audio ゲーミングドングルのゲーム用コーデック。エンコーダーとデコーダー |
+| `crates/codecs` | `a2dp-sink` | A2DP シンクツールの受信側: ソースから届いたデータのパケットを解き、デコードする |
+| `crates/processing` | `pipeline` | PCM のリング、形式変換、ダウンミックス、エンコード、メディアペイロード、送信ペース、ABR |
+| `crates/processing` | `media-queue` | エンコードされた音声を、エンコードのスレッドからスタックへ渡す: メディアパケットのリングバッファー、LE Audio の SDU キュー、リンクの統計 |
+| `crates/processing` | `multi-output` | 1 つのキャプチャを複数の出力へ送る: 出力どうしの同期を保つ遅延、左右の耳に 1 台ずつ使うペア、出力間でのビットレートの配分 |
+| `crates/processing` | `chain-api` | 音声処理モジュールの共通インターフェース: 音声を各出力に分ける前の空間処理用トレイト、出力ごとの処理用トレイト、再生中に設定を変更する仕組み |
+| `crates/processing` | `spatial-matrix` | マトリクスミキサー（開発者モード）。最初の空間処理モジュール: ソースの各チャンネルを出力ごとにミックスし、出力ごとの遅延、極性、イコライザー、クロスオーバーを適用 |
+| `crates/processing` | `dsp`、`speaker-layout` | イコライザー、ノイズゲート、リミッター。各チャンネルのスピーカー配置とステレオへのダウンミックス |
+| `crates/profiles` | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
+| `crates/profiles` | `auracast` | Auracast のブロードキャスト: 構成と音量、2 台のアダプターを使った 5.1 の送信、受信機にブロードキャストの再生を指示するアシスタント |
+| `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
+| `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す。`hid-types` は `bt-api` が使う入力の型 |
+| `crates/profiles` | `link-api` | スタックの上のコードが、接続中のデバイスと通信するための API。RFCOMM、L2CAP、GATT、SDP それぞれのトレイトと、そのデータ型。`bt-api` にもすべて含まれる |
+| `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
+| `crates/stack` | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
+| `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、LE Audio（`le/`） |
+| `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。`bt-host` が `BtHost` に実装する |
+| `crates/stack` | `bt-store` | ペアリングのファイル: リンクキー、LE のボンド、Windows から取り込んだ LE のキー、協調セット、GATT キャッシュ、HID ディスクリプター。スタックの動作中は `bt-host` が使い、停止中はコアが変更する |
+| `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路。HCI キャプチャ（`.pklg`） |
+| `crates/transport` | `hci-transport` | `nusb` による HCI over USB（"H2"）と、仮想コントローラー（`tools/emu`）への H4 over TCP |
+| `crates/transport` | `bt-chips` | HCI の初期化前のコントローラーの準備: チップのローダー（`bringup`）、ファームウェアの検索、チップのプローブとチップスクリプト、チップの検出 |
+| `crates/transport` | `driver-proto` | アプリと BlueCaster 独自の USB ドライバーの間でやり取りするメッセージ |
+| `crates/transport` | `driver-info` | USB アダプターとそのドライバーについて Windows が持つ情報を表すデータ: デバイスの ID と状態、ドライバーパッケージの INF、Zadig などのツールが生成したパッケージ、インストール済みのドライバー。`win-sys` が読み取り、`bt-chips` とコアが使う |
+| `crates/platform` | `win-sys` | Rust のライブラリがない Win32 API: MMCSS、既定のオーディオデバイス（IPolicyConfig）、WLAN API（AFH）、電源通知、Run キー、メディアキー、パイプの DACL、昇格、WinUSB ドライバーの割り当て（SetupAPI）、Windows 自身の Bluetooth（その無線、ペアリング済みのデバイス、リンクキー） |
+| `crates/platform` | `os-api` | コアが Windows から必要とする機能。役割ごとのトレイト（暗号化ファイル、USB アダプター、Windows 自身の Bluetooth、Wi-Fi、電源、システム情報、プロセス、入力、名前）とデータ型 |
+| `crates/platform` | `os-host` | `os-api` のトレイトを `win-sys` で実装する |
+| `crates/platform` | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）とパイプのフレーム |
+| `crates/platform` | `service-trust` | BlueCaster サービスの状態を Windows に問い合わせ、パイプが本当にサービスのものかを確認する |
+| `crates/platform` | `session-host` | セッションに結び付いた処理（デバイスの一覧、キャプチャ、再生）を、1 つの窓口 `SessionHost` の裏で動かす。コアのプロセス内か、名前付きパイプでつないだセッションエージェント（`--session-agent`）で動く |
+| `crates/platform` | `extern-version` | `extern/` の各ライブラリが `extern/versions.txt` のコミットにあるかを、ビルド時に確認する |
+| `crates/app` | `bluecaster-core`（ディレクトリ `core`） | 状態機械、再接続、スリープと復帰、プロファイル、設定と v1 からの移行、音量の連動、出力のミュート、更新チェック、Realtek のファームウェアのダウンロード、受信機テストのクライアント、統計 |
+| `crates/app` | `ui-model` | ウィンドウ本体から切り離した、ウィンドウのロジック: ウィンドウから見たコアの状態、翻訳、表示の書式、各画面のルール。すべて通常の `cargo test` でテストできる |
+| `crates/app` | `ui-host` | ウィンドウのプロセスの、UI 以外の処理: コアとの接続、アプリ内の更新（署名は `minisign-verify` で確認）、サービスのアドオン、多重起動の防止、ログ |
+| `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | BlueCaster が変更を加えたサードパーティのクレート。crates.io 版の代わりに使う |
+| `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`: コア、トレイ（`tao` のイベントループ上の `tray-icon`）、IPC サーバー、`--cli` |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ |
+| `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`: 昇格ヘルパー |
 
 ## 音声の経路とスレッド {#audio-path-and-threads}
 
@@ -331,6 +385,7 @@ sequenceDiagram
 - **ファームウェアの読み込み**
   - Realtek と Broadcom は BTstack のチップセットドライバーで行う
   - Intel（レガシーと TLV のブートローダー）は、共通のチップローダーのインターフェイス（`bringup`）上の Rust のコードで行う
+  - ローダー、チップのプローブ、チップスクリプトは `bt-chips` クレートにある。`bt-host` が自分のスレッドでそれらを動かす
   - 読み込みの進捗は、アダプターの起動中にアダプター画面に表示する
 - **開発者モード**
   - チップのプローブ: アダプターが標準の読み取りコマンドに何を答えるか。`logs\probe\` に JSON のレポートを保存する
@@ -352,7 +407,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 - **ソース**: 既定の出力デバイスのシステムループバック、選んだ（仮想）デバイスのループバック、またはアプリとその子プロセスのプロセスループバック（Windows 10 build 19041 以降）
 - **形式**: デバイスの共有モードのミックスフォーマット（通常は float32）で渡します。エンコーダー向けの変換は pipeline が行います。
 - **アプリのモード**: アプリの起動を待ち、アプリが再起動しても取り込みを再開します。
-- **アプリの音量**（`mixer`）: Windows の音量ミキサーと同じように、既定の出力でのアプリの音量とミュートを設定します。
+- **アプリの音量**（`audio-devices`）: Windows の音量ミキサーと同じように、既定の出力でのアプリの音量とミュートを設定します。
   - セッションの音量は、ループバックのキャプチャに反映されます。
   - システムループバックでの配信中に、コアがその出力をミュートしている間（`bluecaster-core::mute_output`）も同様です。
 
@@ -382,7 +437,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 - ほかのユーザーは読み取れません。ファイルを別の PC にコピーしても、その PC では読み取れません。
 - 以前のバージョンの平文のファイルは、読み込んだあと暗号化して書き直します。
 - 復号できないファイルは `<名前>.undecryptable` として残し、そのデバイスはペアリングし直します。
-- BTstack の LE の TLV は、BlueCaster 自身が保持します（`btstack-sys` の `TlvStore`。内容は `btstack_tlv_windows` が書いていたものと同じ）。
+- BTstack の LE の TLV は、BlueCaster 自身が保持します（`bt-store` の `TlvFile`。内容は `btstack_tlv_windows` が書いていたものと同じ）。
 - 復元のときに管理者権限のヘルパーが読む `keys_for_windows.json` は、平文のままです。ヘルパーが別の管理者アカウントで動くことがあるためです。このファイルはヘルパーの終了時に削除します。
 
 ### オーディオエンコーダー {#audio-encoders}
@@ -435,7 +490,7 @@ Windows Audio Session API（WASAPI）で、音声をリアルタイムに取り�
 
 #### エンコーダーのインターフェイス {#encoder-interface}
 
-- すべてのエンコーダーは `codec::Encoder` トレイトを実装しています。エンコーダーは、入力の PCM 形式と 1 回の呼び出しで使うフレーム数を示し、コーデックのフレームを返します。
+- すべてのエンコーダーは `codec::Encoder` トレイトを実装しています。エンコーダーは、入力の PCM 形式と 1 回の呼び出しで使うフレーム数を示し、コーデックのフレームを返します。コーデックを追加する手順は[開発者向けノート](../codec-dev)をご覧ください。
 - libopenaptx は、4 ステレオサンプル単位でパックされた 24 bit リトルエンディアン PCM を受け取ります。
   - aptX のラッパーが、16 bit または 32 bit のサンプルをこの形式に変換します。
   - モノラルの入力は、両チャネルに複製します。
@@ -554,7 +609,7 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
   - 各 `-sys` クレートが、`build.rs` で `extern/` の git サブモジュールにある C ライブラリを MSVC でコンパイルします。
   - CMake でビルドするのは、開発者向けツールの `tools/a2dp_decode` だけです。
 - **ウィンドウ**もほかの部分と同じく Rust で書かれているので、`bluecaster.exe` は Cargo だけでビルドできます。
-- **TypeScript の型**（サードパーティのツール向け）: `cargo test -p ipc export_bindings` が Rust の型から IPC プロトコルの TypeScript の型を生成し、`app/src/crates/ipc/bindings` に出力します。
+- **TypeScript の型**（サードパーティのツール向け）: `cargo test -p ipc export_bindings` が Rust の型から IPC プロトコルの TypeScript の型を生成し、`crates/platform/ipc/bindings` に出力します。
 - **言語ファイル**（`app/lang/*.json`）: ウィンドウとコアのトレイメニューの両方で使います。
 - **リリース**: `installer/build-release.ps1` が、インストーラー（Inno Setup、`installer/BlueCaster.iss`）、ポータブル zip、更新用のマニフェストを作成します。[ビルド](building)を参照してください。
 

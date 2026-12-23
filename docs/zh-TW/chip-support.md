@@ -18,7 +18,7 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 
 「尚未在實際硬體上測試」的晶片已有載入程式，但還沒有人在實際的介面卡上試過。
 
-沒有載入程式的晶片目前還無法使用，因為還沒有人為它們撰寫。若要支援其他 MediaTek 晶片，請從 `app/src/crates/bt-host/src/mediatek.rs` 中的 MT79xx 載入程式著手。
+沒有載入程式的晶片目前還無法使用，因為還沒有人為它們撰寫。若要支援其他 MediaTek 晶片，請從 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 載入程式著手。
 
 本頁說明如何加入載入程式。
 
@@ -178,18 +178,19 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 
 - **直接執行**：只有已知為唯讀的請求。包括標準 HCI 讀取（資訊參數與狀態參數、Read Local Name、LE 讀取）、標準 USB 描述元請求、`wait`、`expect` 與 `bootloader`。
 - **經您允許才執行**：含有其他任何一行的指令碼。請在這些行的清單下方按 **允許執行**，命令列則使用 `--allow-writes`。
-- **一律不執行**：可能寫入晶片斷電後仍會保留之記憶體的廠商命令，無論您是否允許。這些命令列在 `app/src/crates/bt-host/src/chips.rs` 的 `denied_opcodes` 中（目前為 CSR 的 BCCMD）。
+- **一律不執行**：可能寫入晶片斷電後仍會保留之記憶體的廠商命令，無論您是否允許。這些命令列在 `crates/transport/bt-chips/src/chips.rs` 的 `denied_opcodes` 中（目前為 CSR 的 BCCMD）。
 - bootloader 模式從一開始就是開啟的，因此執行後關閉介面卡時不會傳送 HCI Reset。
 - 載入到晶片 RAM 的韌體，在重新插拔後就會消失。
 
 ## 步驟 4：撰寫載入程式
 
-從這裡開始，路徑都是相對於儲存庫根目錄。相關的 crate 有三個：
+從這裡開始，路徑都是相對於儲存庫根目錄。相關的 crate 有四個：
 
 | Crate（套件） | 資料夾 | 內容 |
 |:--|:--|:--|
-| `bt-host` | `app/src/crates/bt-host` | 藍牙主機：載入程式、探測、晶片偵測 |
-| `bluecaster-core`（程式庫） | `app/src/crates/core` | 設定與介面卡：決定執行哪個載入程式 |
+| `bt-chips` | `crates/transport/bt-chips` | 晶片準備：載入程式、探測、晶片偵測 |
+| `bt-host` | `crates/stack/bt-host` | 藍牙主機：在協定堆疊的執行緒上執行載入程式 |
+| `bluecaster-core`（程式庫） | `crates/app/core` | 設定與介面卡：決定執行哪個載入程式 |
 | `bluecaster-core-exe` | `app/src/core` | 服務執行檔（`bluecaster-core.exe`）：處理視窗的請求、介面卡說明 |
 
 後兩者的名稱中都有「core」。`cargo -p` 使用的是上表中的套件名稱。
@@ -200,15 +201,15 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 - 載入程式傳回 **動作**，交由應用程式執行。
 - 因此不需要晶片也能測試載入程式，USB 與執行緒的細節也不會混入其中。
 
-1. 將 `app/src/crates/bt-host/src/bringup/sample.rs` 複製為 `app/src/crates/bt-host/src/<vendor>.rs`（例如 `mediatek.rs`）。這個範例是一個虛構晶片的完整載入程式，附有測試。
-2. 在 `app/src/crates/bt-host/src/lib.rs` 中加入 `pub mod <vendor>;`，並與其他模組依字母順序排列。
-3. 保留名稱：型別為 `Loader`（以 `<vendor>::Loader` 使用），`vendor()` 傳回廠商名稱。比照範例，將測試保留在同一個檔案中。
+1. 將 `crates/transport/bt-chips/src/bringup/sample.rs` 複製為 `crates/transport/bt-chips/src/<vendor>.rs`（例如 `mediatek.rs`）。這個範例是一個虛構晶片的完整載入程式，附有測試。
+2. 在 `crates/transport/bt-chips/src/lib.rs` 中加入 `pub mod <vendor>;`，並與其他模組依字母順序排列。接著在 `crates/stack/bt-host/src/lib.rs` 的 `pub use bt_chips::{...}` 清單中加入 `<vendor>`。其餘程式碼透過這份清單以 `bt_host::<vendor>` 使用該模組。
+3. 保留名稱：型別為 `Loader`（以 `<vendor>::Loader` 使用），`vendor()` 傳回廠商名稱。比照範例，將測試保留在同一個檔案中。記錄目標維持範例的格式：`LOG_TARGET` 為 `"bt_host::<vendor>"`。核心的診斷功能依據這個名稱判斷。
 4. 將範例中標示為「made up」的所有內容，換成步驟 2 與 3 得到的資訊：版本檢查、USB 請求、檔案名稱、下載命令及其確認方式，以及韌體的啟動方式。
 5. 改寫最上方的模組註解：晶片需要什麼、各步驟的順序，以及每項資訊的來源（您擷取的 Windows 驅動程式動作、廠商文件、探測報告）。請勿把其他驅動程式的原始碼列為任何步驟的來源。
 
 ### 介面
 
-全部位於 `app/src/crates/bt-host/src/bringup.rs`。
+全部位於 `crates/transport/bt-chips/src/bringup.rs`。
 
 | `ChipLoader` 方法 | 呼叫時機 |
 |:--|:--|
@@ -282,7 +283,7 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 
 ## 步驟 5：以模擬控制器測試
 
-測試使用 `app/src/crates/bt-host/src/bringup/sim.rs`。
+測試使用 `crates/transport/bt-chips/src/bringup/sim.rs`。
 
 1. 撰寫一個小型的模擬晶片（`impl SimController`）。模擬晶片要依照擷取檔中真實晶片的方式回應命令與控制傳輸。bulk 命令則在 `bulk_command` 中回應。
 2. `sim::run(&mut loader, &mut chip)` 會完全比照應用程式（包括計時器）來驅動載入程式。
@@ -307,7 +308,7 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 從擷取檔複製的位元組是最好的測試資料。使用下列命令執行測試：
 
 ```bat
-cargo test -p bt-host
+cargo test -p bt-chips
 ```
 
 ## 步驟 6：接入應用程式
@@ -321,7 +322,7 @@ cargo test -p bt-host
 
 載入程式通常只涵蓋某廠商的部分晶片（例如 MT7921，但不含 MT7925）。此時只有這些晶片可以移除「不支援」的狀態：
 
-- 在 `app/src/crates/bt-host/src/chips.rs` 的 `LOADER_CHIPS` 中列出這些晶片的 VID:PID，並將該廠商保留在 `listed_chips_only()` 中。
+- 在 `crates/transport/bt-chips/src/chips.rs` 的 `LOADER_CHIPS` 中列出這些晶片的 VID:PID，並將該廠商保留在 `listed_chips_only()` 中。
 - 這樣 `chips::chip_supported(vendor, vid, pid)` 與 `chip_support_tag()` 就會逐一判斷每張介面卡。
 - 以下項目會依據判斷結果變化：介面卡的名稱標籤、**介面卡** 畫面上的說明、該畫面是否提供 WinUSB，以及「not implemented」警告。
 
@@ -332,7 +333,7 @@ cargo test -p bt-host
 
 ### 偵測
 
-在 `app/src/crates/bt-host/src/chips.rs` 中：
+在 `crates/transport/bt-chips/src/chips.rs` 中：
 
 1. `ChipVendor`：新廠商需要一個變體（附一行文件註解），以及 `name()` 中的一個分支。不論是哪個廠商，都要更新 enum 的文件註解（哪些廠商有載入程式）與變體的文件註解（"not supported"）。
 2. 部分晶片：將 VID:PID 加入 `LOADER_CHIPS`，並在載入程式的模組中加入測試，確認載入程式本身的晶片檢查（晶片 ID、版本）只接受這些項目。整個廠商：將廠商從 `listed_chips_only()` 中移除。
@@ -341,27 +342,27 @@ cargo test -p bt-host
    - 這裡列出的每個 VID，也會讓 `is_bluetooth_vendor_vid` 把該製造商的裝置視為藍牙介面卡。
    - BTstack 的 Realtek 表或 `OEM_TABLE`（兩者都在本檔案的 `resolve_realtek_pid` 中）裡的 VID:PID，會在查詢 `vendor_for_usb` 之前就被視為 Realtek。請確認您的 VID:PID 不在兩者之中。
 4. `company_name()`：Read Local Version 傳回的 Bluetooth SIG company ID（如果尚未列出）。
-5. 測試：`app/src/crates/bt-host/tests/chips.rs`（VID:PID 與標籤）。
+5. 測試：`crates/transport/bt-chips/tests/chips.rs`（VID:PID 與標籤）。
 
 ### 開啟介面卡
 
 - 藍牙類別的裝置（類別 E0/01/01）不需修改即可開啟。
-- 如果晶片在 ROM 狀態下回報廠商類別（FF），還需要將晶片的 VID:PID 加入 `app/src/crates/core/src/adapter.rs` 的 `BUILTIN_VENDOR_CLASS`。探測報告中的 `usb.interfaces` 一行會顯示類別。
+- 如果晶片在 ROM 狀態下回報廠商類別（FF），還需要將晶片的 VID:PID 加入 `crates/app/core/src/adapter.rs` 的 `BUILTIN_VENDOR_CLASS`。探測報告中的 `usb.interfaces` 一行會顯示類別。
 
 ### 啟動載入程式
 
 比照 Intel 的做法（搜尋 `intel_loader`）：
 
-6. `app/src/crates/bt-host/src/lib.rs`：
+6. `crates/stack/bt-host/src/lib.rs`：
    - 加入一個類似 `intel_loader` 的 `HostConfig` 欄位，包括它在 `HostConfig::new` 中的預設值、`BtHost::launch` 中的解構，以及除錯記錄行。
    - 在 `BtHost::launch` 中加入分支：安裝傳輸層並呼叫應用程式的啟動函式，以取代 `setup_hci_and_power_on`。只在非 H4 時進入這個分支（`&& !tcp`，與 Intel 相同）：模擬器的控制器並非真正的晶片。
    - 每次啟動只會執行一個載入程式。如果兩個廠商的旗標都已設定（兩張介面卡都使用 WinUSB），會由前面的分支優先，因此測試時請只讓您的介面卡使用 WinUSB。
-7. `app/src/crates/bt-host/src/app.rs`：一個類似 `start_intel_loader` 的 `start_<vendor>_loader`（加上 `use crate::<vendor>;`）。這個函式會把 `read_firmware_file(&dir, "<vendor>", name)`（子資料夾名稱與 linux-firmware 相同）交給載入程式，並呼叫 `start_loader`。
-8. `app/src/crates/core/src/adapter.rs` 的 `configure()`：
+7. `crates/stack/bt-host/src/app.rs`：一個類似 `start_intel_loader` 的 `start_<vendor>_loader`（在列出載入程式的 `use crate::{...}` 這一行加入 `<vendor>`）。這個函式會把 `read_firmware_file(&dir, "<vendor>", name)`（子資料夾名稱與 linux-firmware 相同）交給載入程式，並呼叫 `start_loader`。
+8. `crates/app/core/src/adapter.rs` 的 `configure()`：
    - 當該廠商的介面卡符合 `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)`、使用 WinUSB 且未被占用時，設定這個欄位（比照 `config.intel_loader`；其他介面卡則使用 Intel 的「in use by another program」記錄）。
    - 把欄位加入該處的 `adapter:` 除錯記錄行。
    - 下方的「firmware loading for this chip is not implemented」警告已經依循 `chip_supported`。
-9. `app/src/crates/core/src/service.rs` 的 `host_config()`：把這個欄位加入除錯記錄行。
+9. `crates/app/core/src/service.rs` 的 `host_config()`：把這個欄位加入除錯記錄行。
 
 ### 視窗顯示的內容
 
@@ -372,7 +373,7 @@ cargo test -p bt-host
     - 提到按鈕或資料夾時，請使用同一檔案中該語言的用語（韌體資料夾的按鈕為 `firmware.open_folder`）。
     - 整個廠商：從 `firmware.vendor_unsupported` 中移除廠商名稱。
     - 部分晶片：保留名稱，因為該廠商的其他晶片仍會顯示這段文字。
-12. `app/src/crates/ui-model/src/links.rs`：該廠商的韌體頁面（加在 `LINKS`、`firmware_url()` 與 `vendor_firmware_url()` 中，比照 Intel 的 linux-firmware 資料夾），讓 **介面卡** 畫面顯示檔案的取得位置。測試請加在同一個檔案中。
+12. `crates/app/ui-model/src/links.rs`：該廠商的韌體頁面（加在 `LINKS`、`firmware_url()` 與 `vendor_firmware_url()` 中，比照 Intel 的 linux-firmware 資料夾），讓 **介面卡** 畫面顯示檔案的取得位置。測試請加在同一個檔案中。
     - **介面卡** 畫面只會為說明不是 `firmware.vendor_unsupported` 的介面卡顯示這個頁面，因此該廠商的其他晶片不會看到。
 
 ### 文件

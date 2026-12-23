@@ -114,7 +114,7 @@ On the release machine:
    a password variable, the tool asks for the password in the console.
 
 `build-release.ps1` passes the public key to the build in `BLUECASTER_UPDATER_PUBKEY`, which
-`app/src/crates/ui-host/build.rs` builds into `bluecaster.exe`. After signing, the script checks
+`crates/app/ui-host/build.rs` builds into `bluecaster.exe`. After signing, the script checks
 the signature with that public key, the same check the app runs before it installs an update. If the
 private key does not match the public key, the build stops.
 
@@ -213,7 +213,7 @@ keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../do
 
 ## How updates find a release
 
-- The resident core checks GitHub once a day (`crates/core/src/update.rs`): the latest release,
+- The resident core checks GitHub once a day (`crates/app/core/src/update.rs`): the latest release,
   or with "include pre-releases" the highest version of the last 20 releases. It reports the
   release with its manifest URL, `https://github.com/SeiyaFunaokaJP/BlueCaster/releases/download/<tag>/latest.json`.
 - Every release carries its own `latest.json`, so a pre-release's manifest is separate from the
@@ -221,7 +221,7 @@ keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../do
   same manifest (`windows-x86_64`, `windows-aarch64`), which is why both builds write into the same
   output folder.
 - "Update now" (Settings) in an installed copy downloads the installer from the manifest
-  (`app/src/crates/ui-host/src/update.rs`) and checks its signature. While something streams, the
+  (`crates/app/ui-host/src/update.rs`) and checks its signature. While something streams, the
   window waits. Then it asks the core to exit (`app.quit_for_update`, refused while streaming), runs the
   installer with `/UPDATE /SILENT /NORESTART` (progress only) and exits. The installer starts
   the window again, which starts the core.
@@ -265,7 +265,7 @@ earlier versions first, and the app takes their settings over at its first start
 - Asks a running v1 to exit (its mutex `A2DPWB_SingleInstance`) and uninstalls v1 (Inno Setup,
   AppId `{4D8EA889-…}`, for the user or for all users). `%APPDATA%\A2DPWB` stays; the app takes
   it over at its first start (v1's settings: copied to `backup-v1\`, `schema_version` added to
-  `settings.json`, `crates/core/src/migrate.rs`).
+  `settings.json`, `crates/app/core/src/migrate.rs`).
 - Uninstalls an installation of 2.0.0 – 2.0.2-beta.5 (Tauri's NSIS installer, registered as
   `HKCU\…\Uninstall\A2DP Windows Bridge`) before installing the files: it runs that
   installation's `uninstall.exe /S /UPDATE`, which removes its files and registration, and then
@@ -377,7 +377,7 @@ folder as the installed copy. The portable copy's update check only opens the re
 
 3.0.4 and earlier have the Tauri window. They check a new installer with tauri-plugin-updater
 2.14, which runs the same signature check as the new window (`verify_signature` in
-`app/src/crates/ui-host/src/update.rs` follows the plugin's). The tests of `tools/sign-update`
+`crates/app/ui-host/src/update.rs` follows the plugin's). The tests of `tools/sign-update`
 check its signatures against that code. Before the first GPUI release, test the step from 3.0.4
 once anyway, as in step 6 of the 3.0.0 runbook below:
 
@@ -472,5 +472,5 @@ Steps, in order:
    the memory notes that the remote is `BlueCaster` now.
 
 The compatibility code (old AppId, mutex, pipe name, Run value, settings folder, environment
-variables: `crates/core/src/compat.rs`) can go 6–12 months after 3.0.0; the old pipe name and the
+variables: `crates/app/core/src/compat.rs`) can go 6–12 months after 3.0.0; the old pipe name and the
 old mutex go together, announced in the release notes one release ahead (#194).

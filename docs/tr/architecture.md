@@ -23,6 +23,7 @@ BlueCaster, yüksek kaliteli Bluetooth codec'lerini çekirdek modu sürücüsü 
 - **Codec'ler**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ ve SBC; ayrıca LE Audio üzerinden LC3 (deneysel).
 - **Windows'un kendi Bluetooth yığını**: A2DP için yalnızca SBC, klasik aptX ve AAC'yi (yalnızca Windows 11'de) destekler. Diğer codec'leri BlueCaster ekler.
 - **Aktarım**: **BTstack + WinUSB**. Her şey kullanıcı modunda çalışır, bu nedenle sürücü imzalamaya gerek yoktur.
+  - BlueCaster'ın bağdaştırıcılar için kendi sürücüsü, geliştirici modunda deneysel bir seçenek olarak geliştiriliyor. Ayrıntılar [geliştirici notunda](../driver-method-dev).
 - **Dil**: BlueCaster 2.0, Rust ile yazılmıştır.
   - Değiştirilemeyen C kitaplıkları (BTstack ve codec kodlayıcıları) kaynak koddan derlenir ve küçük FFI crate'leri üzerinden çağrılır.
   - SBC kodlayıcısı dahil geri kalan her şey Rust'tır.
@@ -130,36 +131,89 @@ USB aktarımı, gerçek bağdaştırıcıların v1'de ihtiyaç duyduğu kurtarma
 
 ## Crate yapısı
 
-Kod, beş katmandan oluşan tek bir Cargo çalışma alanıdır (`Cargo.toml` deponun kökünde).
+Kod, tek bir Cargo çalışma alanıdır (`Cargo.toml` deponun kökünde).
 
-- Her katman yalnızca altındaki katmanlara bağlıdır.
-- **Kitaplıklar**: `app/src/crates/`.
+- **Kitaplıklar**: `crates/<layer>/<crate>`, her katman için bir klasör.
 - **Programlar**: `app/src/core`, `app/src/ui` ve `app/src/driver`.
-- Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
+- Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec-aptx-adaptive`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
 - Yalnızca `*-sys` crate'leri ve `win-sys`, `unsafe` kod içerebilir. Diğer tüm crate'lerde `#![forbid(unsafe_code)]` bulunur.
 
-| Katman | Crate | Ne yapar |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
-| 1. FFI | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `lc3-sys` | C kodlayıcılarını derler ve kullanıma sunar. Her kitaplık için ayrı bir crate vardır, böylece her lisans ayrı kalır |
-| 1. FFI | `win-sys` | Rust kitaplığı olmayan Win32 API'leri: MMCSS, varsayılan ses cihazı (IPolicyConfig), WLAN API (AFH), güç bildirimleri, Run anahtarı, medya tuşları, kanalın DACL'si, yetki yükseltme, WinUSB sürücü ataması (SetupAPI) ve Windows'un kendi Bluetooth'u (radyoları, eşleştirilmiş cihazları ve bağlantı anahtarları) |
-| 2. Bileşenler | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
-| 2. Bileşenler | `aptx-adaptive` | Rust ile yazılmış aptX Adaptive kodlayıcısı (AKS-Logic/aptx-adaptive-linux'tan alınmıştır, MIT) |
-| 2. Bileşenler | `codec` | `Encoder` trait'i, SBC kodlayıcısı (Bluedroid kodlayıcısının Rust'a aktarımı), C kodlayıcılarının güvenli sarmalayıcıları, Codec Information ayrıştırma ve codec seçimi |
-| 2. Bileşenler | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); cihaz ve uygulama listeleri, test sesi, uygulama başına ses düzeyi (Ses karıştırıcısı) |
-| 2. Bileşenler | `pcm-link` | İki işlem arasında PCM: paylaşılan bellekte kilitsiz bir halka arabellek ve bir uyandırma olayı |
-| 2. Bileşenler | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): seçilen çıkış cihazına (WASAPI) çalınan mono PCM, yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri |
-| 2. Bileşenler | `le-audio` | LE Audio: BTstack ve Windows olmadan mantık (atanmış numaralar, LTV, PACS / ASCS PDU'ları, ön ayarlar, CSIP / VCP / MCP / CCP modelleri) |
-| 3. Motor | `session-host` | Oturuma bağlı işleri (cihaz listeleri, yakalama, çalma) tek bir cephe olan `SessionHost` arkasında, ya çekirdeğin işleminde ya da adlandırılmış kanal üzerinden oturum aracısında (`--session-agent`) çalıştırır |
-| 3. Motor | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bağlantı anahtarları, bir cihazın SDP hizmetleri, AFH, üretici yazılımı yükleme ve yonga yükleyicileri (`bringup`), yonga yoklaması ve yonga betikleri, HCI yakalama (`.pklg`), LE Audio (`le/`) |
-| 3. Motor | `pipeline` | PCM halka arabellekleri, biçim dönüştürme, kanal indirme, kodlama, medya yükleri, gönderim temposu, ABR |
-| 4. Çekirdek | `bluecaster-core` (`core` klasörü) | Durum makinesi, yeniden bağlanmalar, uyku / devam etme, profiller, ayarlar ve v1'den geçiş, ses düzeyi eşitleme, çıkışı sessize alma, güncelleştirme denetimi, Realtek üretici yazılımı indirme, alıcı test istemcisi, istatistikler, üretici protokolleri (`vendor/`) |
-| 4. Çekirdek | `ipc` | Çekirdek ve pencerenin paylaştığı protokol türleri (serde; TypeScript türleri `ts-rs` ile üretilir) ve kanal çerçeveleme |
-| 4. Çekirdek | `ui-model` | Pencere olmadan pencerenin mantığı: çekirdeğin durumunun pencereden göründüğü hâli, çeviriler, biçimlendirme ve ekranların kuralları. Bunların tümünü düz `cargo test` kapsar |
-| 4. Çekirdek | `ui-host` | Pencere işleminin arayüz dışı işleri: çekirdeğe bağlantı, uygulama içi güncelleştirmeler (imzalar `minisign-verify` ile denetlenir), hizmet eklentisi, tek örnek denetimi ve günlük |
-| 5. Programlar | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: çekirdek, bildirim alanı (`tao` olay döngüsü üzerinde `tray-icon`), IPC sunucusu, `--cli` |
-| 5. Programlar | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI (`gpui-kit`) üzerine kurulu ekranlar, denetimler ve tema, ayrıca bildirim alanı açılır paneli |
-| 5. Programlar | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: yönetici haklarıyla çalışan yardımcı program |
+Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profiles → stack → transport. `cargo tree` bugün şu kuralları doğrular:
+
+- transport crate'leri yığına (`btstack-sys`, `bt-host`) bağlı değildir.
+- processing crate'leri de yığına bağlı değildir.
+- `vendor-control` da yığına bağlı değildir. Bağlı bir cihazla yalnızca `link-api` içindeki trait'ler üzerinden iletişim kurar. Bu trait'leri `bt-host` uygular.
+- `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. `bt-host`'u doğrudan yalnızca yığını yapılandırıp başlatmak için kullanır. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
+- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, kodlanmış paketleri `media-queue` üzerinden alır.
+- Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir. Bu trait'i `hci-transport` uygular.
+
+Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini kullanır.
+
+İşletim sistemini çağıran kod, bundan sorumlu katmanda kalır:
+
+- `platform` katmanı
+- `audio` katmanının cihaz crate'leri (`audio-capture`, `audio-render`, `audio-devices`)
+- iki işlemin ses için paylaştığı belleği sağlayan `pcm-link`
+- adaptör bağlantısını sağlayan `hci-transport`
+- klavye ve fare girişini Windows'a ileten `input-helper`
+- `app/src` içindeki programlar ve pencere programının parçası olan `ui-host`
+
+Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılığıyla alır. Uygulamasını, sistemin o bölümünden sorumlu crate sağlar. Başlangıçta `bluecaster-core.exe`, çekirdeğe bir `os-api` uygulaması verir. Çekirdek de hook'ların çoğunu bununla ayarlar (`os_hooks`).
+
+`python tools/check_layers.py` bu kuralları denetler ve CI'da da çalışır. Betik, her istisnayı gerekçesiyle birlikte listeler.
+
+| Klasör | Crate | Ne yapar |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); uygulama listesi, test sesi, duran bir kaynağın yeniden açılması (`supervise`) |
+| `crates/audio` | `audio-render` | Windows'a giden ses: kulaklık seti mikrofonu ve A2DP alıcı aracının müziği bir çıkış cihazında (WASAPI), WAV dosyaları, ikinci bir çıkışta test sinyalleri |
+| `crates/audio` | `audio-devices` | Windows'un ses cihazları: cihaz listeleri, varsayılan cihaz, çıkış ses düzeyi, uygulama başına ses düzeyi (Ses karıştırıcısı) |
+| `crates/audio` | `pcm-link` | İki işlem arasında PCM: paylaşılan bellekte kilitsiz bir halka arabellek ve bir uyandırma olayı |
+| `crates/audio` | `test-signal` | Ölçümler için test sinyalleri (ton, tarama, gürültü, tıklama) ve bunların WAV dosyaları |
+| `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C kodlayıcılarını derler ve kullanıma sunar. Her kitaplık için ayrı bir crate vardır, böylece her lisans ayrı kalır |
+| `crates/codecs` | `sbc-voice-sys` | BTstack ile gelen codec'leri yığından ayrı derler: SBC kod çözücüsü, mSBC kodlayıcısı ve kod çözücüsü, CVSD paket kaybı gizleme |
+| `crates/codecs` | `a2dp-caps` | Kodlayıcılar olmadan A2DP codec'leri ve anlaşmanın türleri: codec tablosu (`CodecKind`), SBC ve AAC Codec Information biçimi, `Negotiate` trait'i ve okuduğu `Offer`, yapılandırma, geliştirici modu ayarları |
+| `crates/codecs` | `codec-api` | Kodlayıcı sözleşmesi: `Encoder` trait'i ile yapılandırma ve hata türleri; tek bir codec'e özgü hiçbir şey içermez |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | Her codec ailesi için bir crate: ailenin kodlayıcısı; A2DP ailelerinde ayrıca kendi Codec Information'ını okuyan kod (her zaman derlemede) ve codec'lerinin tanımlayıcıları (`Codec`). SBC kodlayıcısı Bluedroid kodlayıcısının Rust'a aktarımıdır, SBC XQ ve FastStream için de kullanılır; G.722 Rust ile yazılmıştır; diğer kodlayıcılar güvenli sarmalayıcılardır |
+| `crates/codecs` | `codec` | Kayıt merkezi: her codec'in anlaşmasını ve kodlayıcısını verir, bir cihazın sunduklarını (`RemoteCaps`) tutar ve codec'i seçer. Her codec ailesinin feature'ı kodlayıcısını derlemeye ekler; feature kapalıyken codec, cihazın sunduklarında yine tanınır ama hiç kullanılmaz |
+| `crates/codecs` | `aptx-adaptive` | Rust ile yazılmış aptX Adaptive kodlayıcısı (AKS-Logic/aptx-adaptive-linux'tan alınmıştır, MIT) |
+| `crates/codecs` | `le-game-codec` | Oyun Modu: LE Audio oyun donanım kilitlerinin oyun codec'i, bir kodlayıcı ve bir kod çözücü |
+| `crates/codecs` | `a2dp-sink` | A2DP alıcı aracının alma tarafı: bir kaynağın gönderdiklerini paketlerden çıkarır ve çözer |
+| `crates/processing` | `pipeline` | PCM halka arabellekleri, biçim dönüştürme, kanal indirme, kodlama, medya yükleri, gönderim temposu, ABR |
+| `crates/processing` | `media-queue` | Kodlanmış sesi kodlama iş parçacıklarından yığına taşır: medya paketi halkası, LE Audio SDU kuyrukları, bağlantı istatistikleri |
+| `crates/processing` | `multi-output` | Tek bir yakalamayı birden çok çıkışa gönderir: çıkışları eşzamanlı tutan gecikmeler, her kulak için bir çıkıştan oluşan çift, bit hızının paylaştırılması |
+| `crates/processing` | `chain-api` | Ses işleme modüllerinin sözleşmesi: ses çıkışlara dağıtılmadan önceki uzamsal işleme için bir trait, tek bir çıkışın işlenmesi için bir trait ve ayarları oynatma sırasında değiştirmenin yolu |
+| `crates/processing` | `spatial-matrix` | Matris karıştırıcısı (geliştirici modu), ilk uzamsal modül: kaynağın kanallarını her çıkış için karıştırır ve çıkışın gecikmesini, polaritesini, ekolayzerini ve crossover filtresini uygular |
+| `crates/processing` | `dsp`, `speaker-layout` | Ekolayzır, gürültü kapısı ve sınırlayıcı; her kanalın hoparlörü ve stereoya indirme |
+| `crates/profiles` | `le-audio` | LE Audio: BTstack ve Windows olmadan mantık (atanmış numaralar, LTV, PACS / ASCS PDU'ları, ön ayarlar, CSIP / VCP / MCP / CCP modelleri) |
+| `crates/profiles` | `auracast` | Auracast yayınları: yayının yapılandırması ve ses düzeyi, iki bağdaştırıcıdan gönderilen 5.1, alıcılara yayını çalmalarını söyleyen yardımcı |
+| `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri. Mikrofon sesini seçilen çıkış cihazında `audio-render` çalar |
+| `crates/profiles` | `lan-audio` | PC ses bağlantısı: yerel ağ üzerinden bir PC'den diğerine PCM, eşleştirilmiş ve şifreli |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir. `hid-types`, `bt-api`'nin kullandığı giriş türlerini içerir |
+| `crates/profiles` | `link-api` | Yığının üstündeki kodun bağlı bir cihazla iletişim kurmak için kullandığı API: RFCOMM, L2CAP, GATT ve SDP için birer trait ve veri türleri. Bunların tümü `bt-api` içinde de bulunur |
+| `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
+| `crates/stack` | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
+| `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, LE Audio (`le/`) |
+| `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: role göre çağrılar (A2DP akışı, ses düzeyi ve düğmeler, ses bağlantısı, LE Audio, yayınlar, işitme cihazları, klavyeler ve fareler, eşleştirme, cihaz arama, RFCOMM, L2CAP, GATT, SDP) trait olarak ve veri türleri, ayrıca ham codec bilgisi olarak A2DP akış uç noktaları; `bt-host` bu trait'leri `BtHost` için uygular |
+| `crates/stack` | `bt-store` | Eşleştirme dosyaları: bağlantı anahtarları, LE bağları, Windows'tan alınan LE anahtarları, eşgüdümlü kümeler, GATT önbelleği ve HID tanımlayıcıları. Yığın çalışırken bunları `bt-host` kullanır, yığın durdurulmuşken çekirdek değiştirir |
+| `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu; HCI yakalama (`.pklg`) |
+| `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
+| `crates/transport` | `bt-chips` | HCI başlatmasından önce denetleyiciyi hazırlama: yonga yükleyicileri (`bringup`), üretici yazılımı arama, yonga yoklaması ve yonga betikleri, yonga algılama |
+| `crates/transport` | `driver-proto` | Uygulama ile BlueCaster'ın kendi USB sürücüsü arasındaki iletiler |
+| `crates/transport` | `driver-info` | Windows'un bir USB adaptörü ve sürücüsü hakkında bildikleri, düz veri olarak: kimlikleri ve durumuyla aygıt, sürücü paketlerinin INF dosyaları, Zadig gibi araçların oluşturduğu paketler, yüklü sürücü. `win-sys` bu verileri okur, `bt-chips` ve çekirdek kullanır |
+| `crates/platform` | `win-sys` | Rust kitaplığı olmayan Win32 API'leri: MMCSS, varsayılan ses cihazı (IPolicyConfig), WLAN API (AFH), güç bildirimleri, Run anahtarı, medya tuşları, kanalın DACL'si, yetki yükseltme, WinUSB sürücü ataması (SetupAPI) ve Windows'un kendi Bluetooth'u (radyoları, eşleştirilmiş cihazları ve bağlantı anahtarları) |
+| `crates/platform` | `os-api` | Çekirdeğin Windows'tan ihtiyaç duydukları: her rol için bir trait (şifreli dosyalar, USB adaptörleri, Windows'un kendi Bluetooth'u, Wi-Fi, güç, sistem bilgileri, işlem, giriş, adlar) ve veri türleri |
+| `crates/platform` | `os-host` | `os-api` trait'lerini `win-sys` ile uygular |
+| `crates/platform` | `ipc` | Çekirdek ve pencerenin paylaştığı protokol türleri (serde; TypeScript türleri `ts-rs` ile üretilir) ve kanal çerçeveleme |
+| `crates/platform` | `service-trust` | BlueCaster hizmetinin durumunu Windows'a sorar ve bir kanalın gerçekten hizmete ait olduğunu doğrular |
+| `crates/platform` | `session-host` | Oturuma bağlı işleri (cihaz listeleri, yakalama, çalma) tek bir cephe olan `SessionHost` arkasında, ya çekirdeğin işleminde ya da adlandırılmış kanal üzerinden oturum aracısında (`--session-agent`) çalıştırır |
+| `crates/platform` | `extern-version` | Derleme sırasında `extern/` içindeki her kitaplığın `extern/versions.txt` dosyasındaki commit'te olduğunu denetler |
+| `crates/app` | `bluecaster-core` (`core` klasörü) | Durum makinesi, yeniden bağlanmalar, uyku / devam etme, profiller, ayarlar ve v1'den geçiş, ses düzeyi eşitleme, çıkışı sessize alma, güncelleştirme denetimi, Realtek üretici yazılımı indirme, alıcı test istemcisi, istatistikler |
+| `crates/app` | `ui-model` | Pencere olmadan pencerenin mantığı: çekirdeğin durumunun pencereden göründüğü hâli, çeviriler, biçimlendirme ve ekranların kuralları. Bunların tümünü düz `cargo test` kapsar |
+| `crates/app` | `ui-host` | Pencere işleminin arayüz dışı işleri: çekirdeğe bağlantı, uygulama içi güncelleştirmeler (imzalar `minisign-verify` ile denetlenir), hizmet eklentisi, tek örnek denetimi ve günlük |
+| `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | BlueCaster'ın değiştirdiği üçüncü taraf crate'ler; crates.io sürümlerinin yerine kullanılır |
+| `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: çekirdek, bildirim alanı (`tao` olay döngüsü üzerinde `tray-icon`), IPC sunucusu, `--cli` |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI (`gpui-kit`) üzerine kurulu ekranlar, denetimler ve tema, ayrıca bildirim alanı açılır paneli |
+| `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: yönetici haklarıyla çalışan yardımcı program |
 
 ## Ses yolu ve iş parçacıkları
 
@@ -331,6 +385,7 @@ sequenceDiagram
 - **Üretici yazılımı yükleme**
   - Realtek ve Broadcom: BTstack'in yonga seti sürücüleri üzerinden
   - Intel (eski ve TLV önyükleyicileri): ortak yonga yükleyici arabirimi (`bringup`) üzerinde Rust ile
+  - Yükleyiciler, yonga yoklaması ve yonga betikleri `bt-chips` crate'indedir. `bt-host` bunları kendi iş parçacığında çalıştırır.
   - Bağdaştırıcılar ekranı, bağdaştırıcı başlarken yükleme ilerlemesini gösterir
 - **Geliştirici modu**
   - Yonga yoklaması: bir bağdaştırıcının standart okuma komutlarına verdiği yanıtlar, `logs\probe\` içinde bir JSON raporu olarak
@@ -352,7 +407,7 @@ Windows Audio Session API ile sesi gerçek zamanlı olarak yakalar.
 - **Kaynaklar**: varsayılan çıkış cihazının sistem geri döngüsü, seçilen (sanal) bir cihazın geri döngüsü veya tek bir uygulama ile alt işlemlerinin işlem geri döngüsü (Windows 10 derleme 19041 veya sonrası)
 - **Biçim**: cihazın paylaşılan moddaki karıştırma biçimini (genellikle float32) verir. Kodlama hattı bu biçimi kodlayıcı için dönüştürür.
 - **Uygulama modu**: uygulamanın başlamasını bekler ve uygulama yeniden başlatıldıktan sonra yakalamaya devam eder
-- **Uygulama ses düzeyi** (`mixer`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
+- **Uygulama ses düzeyi** (`audio-devices`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
   - Bir oturumun ses düzeyi geri döngü yakalamasına da uygulanır.
   - Bu kural, çekirdek **Varsayılan cihaz** kaynağıyla akış yaparken o çıkışı sessize aldığında da geçerlidir (`bluecaster-core::mute_output`).
 
@@ -382,7 +437,7 @@ Geliştirici > Akış > Üreticiler bölümü, her modülün ne zaman çalışac
 - Bu dosyaları diğer kullanıcılar okuyamaz; dosyalar başka bir bilgisayara kopyalanırsa o bilgisayar da okuyamaz.
 - Önceki sürümlerin düz metin dosyaları okunur ve şifrelenmiş olarak yeniden yazılır.
 - Şifresi çözülemeyen bir dosya `<name>.undecryptable` olarak saklanır ve dosyadaki cihazlar yeniden eşleştirilir.
-- BlueCaster, BTstack'in LE TLV'sini kendisi saklar (`btstack-sys` içindeki `TlvStore`; içeriği `btstack_tlv_windows`'un yazdığıyla aynıdır).
+- BlueCaster, BTstack'in LE TLV'sini kendisi saklar (`bt-store` içindeki `TlvFile`; içeriği `btstack_tlv_windows`'un yazdığıyla aynıdır).
 - Yönetici haklarıyla çalışan yardımcı programın geri yükleme sırasında okuduğu `keys_for_windows.json` düz metin olarak kalır, çünkü yardımcı program başka bir yönetici hesabıyla çalışabilir. Dosya, yardımcı program çıktığında silinir.
 
 ### Ses kodlayıcıları
@@ -435,7 +490,7 @@ Geliştirici modu, `abr_extended`.
 
 #### Kodlayıcı arabirimi
 
-- Tüm kodlayıcılar `codec::Encoder` trait'ini uygular. Kodlayıcı, PCM biçimini ve tek bir çağrının tükettiği çerçeve sayısını belirtir ve codec çerçeveleri döndürür.
+- Tüm kodlayıcılar `codec::Encoder` trait'ini uygular. Kodlayıcı, PCM biçimini ve tek bir çağrının tükettiği çerçeve sayısını belirtir ve codec çerçeveleri döndürür. Codec eklemek için [geliştirici notuna](../codec-dev) bakın.
 - libopenaptx, paketlenmiş 24 bit little-endian PCM olarak 4 stereo örneklik gruplar bekler.
   - aptX sarmalayıcıları 16 bit veya 32 bit örnekleri bu biçime dönüştürür.
   - Mono giriş her iki kanala kopyalanır.
@@ -554,7 +609,7 @@ Her şey ayarlar klasöründe (`%APPDATA%\BlueCaster`) veya `BLUECASTER_CONFIG_D
   - Her `-sys` crate'i, kendi C kitaplığını `extern/` içindeki git alt modülünden `build.rs` içinde MSVC ile derler.
   - CMake ile yalnızca geliştirici aracı `tools/a2dp_decode` derlenir.
 - **Pencere** de geri kalan kod gibi Rust ile yazılmıştır, bu nedenle `bluecaster.exe` dosyasını tek başına Cargo derler.
-- Üçüncü taraf araçlar için **TypeScript türleri**: `cargo test -p ipc export_bindings`, IPC protokolünün TypeScript türlerini Rust türlerinden `app/src/crates/ipc/bindings` içine üretir.
+- Üçüncü taraf araçlar için **TypeScript türleri**: `cargo test -p ipc export_bindings`, IPC protokolünün TypeScript türlerini Rust türlerinden `crates/platform/ipc/bindings` içine üretir.
 - **Dil dosyalarını** (`app/lang/*.json`) hem pencere hem de çekirdeğin bildirim alanı menüsü kullanır.
 - **Sürüm**: `installer/build-release.ps1`, kurulum programını (Inno Setup, `installer/BlueCaster.iss`), taşınabilir zip dosyasını ve güncelleştirici bildirimini oluşturur. Bkz. [Derleme](building).
 

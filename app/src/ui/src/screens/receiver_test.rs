@@ -18,7 +18,7 @@ use gpui_kit::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div, px,
 };
 use ipc::{Method, ReceiverConnection, ReceiverInfo, ReceiverState};
-use ui_model::codecs::{CODECS, bit_depths, codec_spec, fixed_bit_depth, sample_rates};
+use ui_model::codecs::{bit_depths, codec_spec, codecs, fixed_bit_depth, sample_rates};
 use ui_model::format::khz;
 use ui_model::i18n::{t, tm};
 use ui_model::receiver::{
@@ -395,6 +395,7 @@ impl ReceiverTest {
                         lhdcv5_low_latency: None,
                         aptxad_source_timed: None,
                         codec_fallback: None,
+                        volume_sync: None,
                     },
                     cx,
                 )
@@ -502,7 +503,7 @@ impl ReceiverTest {
     fn sent_section(&self, r: Option<&ReceiverState>, locked: bool, cx: &mut Context<Self>) -> Div {
         let c = self.session.read(cx).choices.clone();
         let offered = offered(r);
-        let codecs = CODECS
+        let codecs = codecs()
             .iter()
             .map(|s| {
                 let no = not_offered(s.id, &offered);

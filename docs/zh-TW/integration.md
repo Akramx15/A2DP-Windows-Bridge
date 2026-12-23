@@ -18,7 +18,7 @@ nav_order: 2.7
 有這類功能的工具列在 [搭配使用的工具](works-with)。
 
 {: .warning }
-> 通訊協定在不同版本之間仍可能變更。以 [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs)，以及由它產生、位於 [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings) 的 TypeScript 型別為準。本頁說明如何使用，不會列出每個欄位。
+> 通訊協定在不同版本之間仍可能變更。以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)，以及由它產生、位於 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 型別為準。本頁說明如何使用，不會列出每個欄位。
 
 ## 目錄
 {: .no_toc .text-delta }
@@ -154,6 +154,20 @@ sequenceDiagram
 - `vid` 和 `pid` 是數字。
 - `windows_name`、`chip` 和 `bt_version` 可能為 `null`。
 - 只有 Realtek 介面卡才能得知 `chip`。
+
+### 編解碼器目錄 {#codec-catalogue}
+
+`codec_catalogue` 列出核心的編解碼器，BlueCaster 中的每張編解碼器卡片對應一個項目。核心執行期間清單不會變動，因此沒有對應的事件。舊版核心不會傳送此欄位。
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` 是卡片在設定檔的 `codec_settings` 和 `codec_order` 中使用的鍵。
+- `codec` 是設定檔的 `codec` 應使用的值。只有 aptX Adaptive 的低延遲模式 `aptxadll` 與 `id` 不同（`codec` 為 `aptxad`，設定檔的 `quality` 為 `ll`）。
+- 如果此組建無法傳輸某個編解碼器，其 `built_in` 為 `false`。`developer` 表示該編解碼器需要開發者模式。
+- 在 `rates` 和 `depths` 中，`0` 表示自動。
+- `options` 列出編解碼器本身的設定。這些鍵用於設定檔及其 `codec_settings` 的各個項目。
 
 ### 修訂編號 {#revisions}
 

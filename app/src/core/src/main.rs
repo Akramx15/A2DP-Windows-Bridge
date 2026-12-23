@@ -14,6 +14,7 @@
 mod agent;
 mod agent_shell;
 mod bundle;
+mod classic;
 mod cli;
 mod crashes;
 mod driver;
@@ -23,6 +24,7 @@ mod handover;
 mod headless;
 mod hotkeys;
 mod logging;
+mod os;
 mod pairing;
 mod quit;
 mod request;
@@ -40,6 +42,9 @@ mod vb_cable;
 mod zip;
 
 fn main() {
+    // What the core and the crates below it take from Windows, before
+    // anything uses them (every mode of this program)
+    os::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
     // The keyboards and mice guard (win_sys::hid_guard), started by a core
     // that passes their input to Windows: no logs, no settings, no window
@@ -124,8 +129,8 @@ fn main() {
     // read after Windows started takes a while; the kept list of the
     // store's USB INFs shortens it while the store is unchanged)
     if !cli_mode {
-        bt_host::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
-        bt_host::driver_package::start_reading();
+        bt_chips::driver_package::set_kept_file(bluecaster_core::paths::driver_packages_file(&config));
+        bt_chips::driver_package::start_reading();
     }
     let code = if cli_mode {
         cli::run(&args)
@@ -250,8 +255,7 @@ fn core_codec_details(d: ipc::CodecDetails) -> bluecaster_core::CodecDetails {
 pub(crate) fn environment(state: &state::CoreState) -> bluecaster_core::environment::Report {
     let (_, s) = state.snapshot();
     let settings = state.service.settings();
-    let winusb: Vec<&ipc::AdapterInfo> =
-        s.adapter.adapters.iter().filter(|a| a.driver == ipc::DriverKind::Winusb).collect();
+    let winusb: Vec<&ipc::AdapterInfo> = s.adapter.adapters.iter().filter(|a| a.driver.usable()).collect();
     // The adapter the stack has open, else the one it would open
     let chosen = settings.adapter_id.trim();
     let in_use = s
@@ -283,7 +287,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
     let log: Vec<_> = lines.iter().map(logging::entry).collect();
     // The driver packages: a read that has not finished in a few seconds
     // (the first after Windows started) leaves them out
-    let packages = bt_host::driver_package::this_pc_within(std::time::Duration::from_secs(5));
+    let packages = bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(5));
     // One block per adapter: its driver facts, state and firmware, with
     // what the adapter list and the environment read of it
     let adapters: Vec<String> = bluecaster_core::adapter::adapters(false, state.service.settings().adapter_filter_on())
@@ -319,7 +323,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
         source: core_source(i.source.as_ref()),
         details: i.details.clone().map(|d| Box::new(core_codec_details(*d))),
     });
-    let firmware = bt_host::loaded_firmware().summary();
+    let firmware = bt_chips::driver_files::loaded_firmware().summary();
     // LE Audio (experimental) of the running stack: stream, ISO counters,
     // devices with their TMAP / GMAP roles
     let le_audio = state.service.host().filter(|_| state.service.le_audio_active()).map(|h| {
@@ -356,7 +360,7 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
 
 /// The saved devices' names, for the HCI capture to mask wherever they
 /// appear (it learns the others from the packets that name a device)
-pub(crate) fn know_saved_names(capture: &bt_host::HciCapture, config: &std::path::Path) {
+pub(crate) fn know_saved_names(capture: &bt_hci::capture::HciCapture, config: &std::path::Path) {
     let profiles = bluecaster_core::profiles::load(config);
     let devices = bluecaster_core::devices::load(config).into_iter().chain(bluecaster_core::devices::load_le(config));
     let names: Vec<String> = profiles.into_iter().map(|p| p.device_name).chain(devices.map(|d| d.name)).collect();

@@ -1,0 +1,23 @@
+[package]
+name = "audio-render"
+description = "Audio into Windows: the headset microphone and the A2DP sink tool's music rendered to a WASAPI output, WAV files, the measurement signal player"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# signal_out.rs: the measurement signals
+test-signal.workspace = true
+win-sys.workspace = true
+wasapi = "0.26.0"
+rtrb.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+# render.rs tests: the microphone's chain on the render thread
+dsp.workspace = true
+
+[lints]
+workspace = true

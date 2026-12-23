@@ -18,7 +18,7 @@ nav_order: 2.7
 이런 기능을 쓰는 도구는 [함께 쓰는 도구](works-with)에 정리되어 있습니다.
 
 {: .warning }
-> 프로토콜은 버전에 따라 아직 바뀔 수 있습니다. 정확한 정의는 [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs)와, 여기서 생성한 [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings)의 TypeScript 타입을 기준으로 합니다. 이 페이지는 사용법을 설명할 뿐, 모든 필드를 나열하지는 않습니다.
+> 프로토콜은 버전에 따라 아직 바뀔 수 있습니다. 정확한 정의는 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)와, 여기서 생성한 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings)의 TypeScript 타입을 기준으로 합니다. 이 페이지는 사용법을 설명할 뿐, 모든 필드를 나열하지는 않습니다.
 
 ## 목차
 {: .no_toc .text-delta }
@@ -154,6 +154,20 @@ sequenceDiagram
 - `vid`와 `pid`는 숫자입니다.
 - `windows_name`, `chip`, `bt_version`은 `null`일 수 있습니다.
 - `chip`은 Realtek 어댑터에서만 알 수 있습니다.
+
+### 코덱 목록 {#codec-catalogue}
+
+`codec_catalogue`는 코어가 가진 코덱의 목록이며, BlueCaster의 코덱 카드마다 항목이 하나씩 있습니다. 코어가 실행되는 동안에는 바뀌지 않으므로 이벤트가 없습니다. 이전 버전의 코어는 이 필드를 보내지 않습니다.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id`는 프로필의 `codec_settings`와 `codec_order`에서 쓰는 카드의 키입니다.
+- `codec`은 프로필의 `codec`에 넣는 값입니다. aptX Adaptive의 저지연 모드인 `aptxadll`에서만 `id`와 다릅니다(`codec`은 `aptxad`, 프로필의 `quality`는 `ll`).
+- 이 빌드에서 전송할 수 없는 코덱은 `built_in`이 `false`입니다. `developer`는 개발자 모드가 필요한 코덱을 나타냅니다.
+- `rates`와 `depths`에서 `0`은 자동을 뜻합니다.
+- `options`는 해당 코덱의 고유 설정 목록입니다. 이 키는 프로필과 `codec_settings`의 각 항목에 쓰입니다.
 
 ### 리비전
 

@@ -18,7 +18,7 @@ BlueCaster, Bluetooth bağdaştırıcısını doğrudan (WinUSB üzerinden) yön
 
 "Test edilmedi" sütunundaki yongaların yükleyicisi var, ancak yükleyici henüz gerçek bir bağdaştırıcıda denenmedi.
 
-Yükleyicisi olmayan yongalar henüz çalışmaz, çünkü kimse bu yongalar için yükleyici yazmadı. Başka bir MediaTek yongası için `app/src/crates/bt-host/src/mediatek.rs` dosyasındaki MT79xx yükleyicisinden başlayın.
+Yükleyicisi olmayan yongalar henüz çalışmaz, çünkü kimse bu yongalar için yükleyici yazmadı. Başka bir MediaTek yongası için `crates/transport/bt-chips/src/mediatek.rs` dosyasındaki MT79xx yükleyicisinden başlayın.
 
 Bu sayfada yükleyicinin nasıl ekleneceği açıklanır.
 
@@ -178,18 +178,19 @@ upload-bulk patch.bin fc09 01      # aynısı, bulk OUT kanalında
 
 - **Sormadan çalışır**: yalnızca salt okunur olduğu bilinen istekler. Bunlar standart HCI okumaları (bilgi ve durum parametreleri, Read Local Name, LE okumaları), standart USB tanımlayıcı istekleri, `wait`, `expect` ve `bootloader` satırlarıdır.
 - **Yalnızca izin verdiğinizde çalışır**: başka herhangi bir satır içeren betik. Bu satırların listesinin altındaki **Bunları çalıştır** düğmesine tıklayın veya komut satırında `--allow-writes` kullanın.
-- **Hiçbir zaman çalışmaz**: yonganın güç kesildiğinde de koruduğu belleğe yazabilen üreticiye özgü komutlar. Ne kadar izin verirseniz verin bu komutlar çalışmaz. Liste `app/src/crates/bt-host/src/chips.rs` içindeki `denied_opcodes` alanındadır (şimdilik CSR'nin BCCMD komutu).
+- **Hiçbir zaman çalışmaz**: yonganın güç kesildiğinde de koruduğu belleğe yazabilen üreticiye özgü komutlar. Ne kadar izin verirseniz verin bu komutlar çalışmaz. Liste `crates/transport/bt-chips/src/chips.rs` içindeki `denied_opcodes` alanındadır (şimdilik CSR'nin BCCMD komutu).
 - Önyükleyici modu baştan açıktır; bu nedenle betikten sonra bağdaştırıcı kapatılırken HCI Reset gönderilmez.
 - Yonganın RAM'ine yüklenen üretici yazılımı, bağdaştırıcı çıkarılıp takılınca silinir.
 
 ## Adım 4: Yükleyiciyi yazın
 
-Buradan sonra yollar depo köküne göredir. Üç crate önemlidir:
+Buradan sonra yollar depo köküne göredir. Dört crate önemlidir:
 
 | Crate (paket) | Klasör | İçeriği |
 |:--|:--|:--|
-| `bt-host` | `app/src/crates/bt-host` | Bluetooth ana bilgisayarı: yükleyiciler, yoklama, yonga algılama |
-| `bluecaster-core` (kitaplık) | `app/src/crates/core` | Ayarlar ve bağdaştırıcılar: hangi yükleyicinin çalışacağı |
+| `bt-chips` | `crates/transport/bt-chips` | Yonga hazırlama: yükleyiciler, yoklama, yonga algılama |
+| `bt-host` | `crates/stack/bt-host` | Bluetooth ana bilgisayarı: yükleyiciyi yığının iş parçacığında çalıştırır |
+| `bluecaster-core` (kitaplık) | `crates/app/core` | Ayarlar ve bağdaştırıcılar: hangi yükleyicinin çalışacağı |
 | `bluecaster-core-exe` | `app/src/core` | Hizmetin yürütülebilir dosyası (`bluecaster-core.exe`): pencerenin istekleri, bağdaştırıcı notları |
 
 Son ikisinin adında "core" geçer. `cargo -p`, yukarıdaki paket adlarını alır.
@@ -200,15 +201,15 @@ Yükleyici, kendi G/Ç işlemi olmayan bir durum makinesidir:
 - Yükleyici, uygulamanın yürüteceği **eylemler** döndürür.
 - Böylece yükleyici yonga olmadan test edilebilir ve USB ile iş parçacığı ayrıntıları yükleyicinin dışında kalır.
 
-1. `app/src/crates/bt-host/src/bringup/sample.rs` dosyasını `app/src/crates/bt-host/src/<vendor>.rs` olarak kopyalayın (örneğin `mediatek.rs`). Örnek dosya, uydurma bir yonga için testleriyle birlikte eksiksiz bir yükleyicidir.
-2. `app/src/crates/bt-host/src/lib.rs` dosyasına, diğer modüllerle alfabetik sırada `pub mod <vendor>;` ekleyin.
-3. Adları değiştirmeyin: tür `Loader` (`<vendor>::Loader` olarak kullanılır), `vendor()` ise üreticinin adını döndürür. Testleri, örnekte olduğu gibi aynı dosyada tutun.
+1. `crates/transport/bt-chips/src/bringup/sample.rs` dosyasını `crates/transport/bt-chips/src/<vendor>.rs` olarak kopyalayın (örneğin `mediatek.rs`). Örnek dosya, uydurma bir yonga için testleriyle birlikte eksiksiz bir yükleyicidir.
+2. `crates/transport/bt-chips/src/lib.rs` dosyasına, diğer modüllerle alfabetik sırada `pub mod <vendor>;` ekleyin. Ardından `crates/stack/bt-host/src/lib.rs` dosyasındaki `pub use bt_chips::{...}` listesine `<vendor>` ekleyin. Kodun geri kalanı modüle bu liste üzerinden `bt_host::<vendor>` olarak erişir.
+3. Adları değiştirmeyin: tür `Loader` (`<vendor>::Loader` olarak kullanılır), `vendor()` ise üreticinin adını döndürür. Testleri, örnekte olduğu gibi aynı dosyada tutun. Günlük hedefini örnekteki biçimde tutun: `LOG_TARGET`, `"bt_host::<vendor>"` olur. Çekirdeğin tanılama özelliği bu adı kullanır.
 4. Örnekte "made up" olarak işaretlenen her şeyi 2. ve 3. adımlarda gördüklerinizle değiştirin: sürüm denetimi, USB isteği, dosya adı, indirme komutu ve bu komutun nasıl onaylandığı, üretici yazılımının nasıl başlatıldığı.
 5. Baştaki modül açıklamasını yeniden yazın: yonganın neye ihtiyaç duyduğu, sırasıyla adımlar ve her bilginin kaynağı (Windows sürücüsünden aldığınız kayıt, üretici belgeleri, yoklama raporları). Bir adımın kaynağı olarak başka sürücülerin kaynak kodunu göstermeyin.
 
 ### Arabirim
 
-Her şey `app/src/crates/bt-host/src/bringup.rs` dosyasındadır.
+Her şey `crates/transport/bt-chips/src/bringup.rs` dosyasındadır.
 
 | `ChipLoader` yöntemi | Ne zaman çağrılır |
 |:--|:--|
@@ -282,7 +283,7 @@ Yükleyicinin baytları elle ayrıştırması gerekmesin diye yardımcı işlevl
 
 ## Adım 5: Benzetimli bir denetleyiciyle test edin
 
-Testler `app/src/crates/bt-host/src/bringup/sim.rs` dosyasını kullanır.
+Testler `crates/transport/bt-chips/src/bringup/sim.rs` dosyasını kullanır.
 
 1. Küçük bir benzetimli yonga yazın (`impl SimController`). Benzetimli yonga, komutlara ve denetim aktarımlarına gerçek yonganın kaydınızda yanıt verdiği gibi yanıt verir. Bulk komutlarını `bulk_command` içinde yanıtlayın.
 2. `sim::run(&mut loader, &mut chip)`, zamanlayıcı dahil yükleyiciyi tam olarak uygulamanın yaptığı gibi çalıştırır.
@@ -307,7 +308,7 @@ Testler `app/src/crates/bt-host/src/bringup/sim.rs` dosyasını kullanır.
 En iyi test verisi, kaydınızdan kopyalanan baytlardır. Testleri şu komutla çalıştırın:
 
 ```bat
-cargo test -p bt-host
+cargo test -p bt-chips
 ```
 
 ## Adım 6: Uygulamaya bağlayın
@@ -321,7 +322,7 @@ Aşağıda, desteklenmeyen olarak listelenmiş bir üretici (MediaTek, Qualcomm)
 
 Bir yükleyici genellikle bir üreticinin yongalarından yalnızca bazılarını kapsar (MT7921 evet, MT7925 hayır). Bu durumda "desteklenmiyor" durumu yalnızca bu yongalardan kaldırılabilir:
 
-- Bu yongaların VID:PID değerlerini `app/src/crates/bt-host/src/chips.rs` içindeki `LOADER_CHIPS` listesine ekleyin ve üreticiyi `listed_chips_only()` içinde bırakın.
+- Bu yongaların VID:PID değerlerini `crates/transport/bt-chips/src/chips.rs` içindeki `LOADER_CHIPS` listesine ekleyin ve üreticiyi `listed_chips_only()` içinde bırakın.
 - Bundan sonra `chips::chip_supported(vendor, vid, pid)` ve `chip_support_tag()` her bağdaştırıcı için ayrı yanıt verir.
 - Şunlar bu yanıtlara göre belirlenir: bağdaştırıcının ad etiketi, Bağdaştırıcılar ekranındaki notu, bu ekranın WinUSB sunup sunmadığı ve "not implemented" uyarısı.
 
@@ -332,7 +333,7 @@ Her dosyanın satır sonlarını koruyun: bazı kaynak dosyalar CRLF, bazıları
 
 ### Algılama
 
-`app/src/crates/bt-host/src/chips.rs` içinde:
+`crates/transport/bt-chips/src/chips.rs` içinde:
 
 1. `ChipVendor`: yeni bir üretici, bir varyant (bir belge satırıyla) ve `name()` içinde bir kol alır. Her üretici için numaralandırmanın belge açıklamasını (hangi üreticilerin yükleyicisi olduğu) ve varyantın belge satırını ("not supported") güncelleyin.
 2. Bazı yongalar: bunların VID:PID değerleri `LOADER_CHIPS` içine; ayrıca yükleyicinin modülünde, kendi yonga denetiminin (yonga kimliği, sürüm) tam olarak bu girdileri kabul ettiğini doğrulayan bir test. Üreticinin tümü: üreticiyi `listed_chips_only()` dışına çıkarın.
@@ -341,27 +342,27 @@ Her dosyanın satır sonlarını koruyun: bazı kaynak dosyalar CRLF, bazıları
    - Burada listelenen her VID, `is_bluetooth_vendor_vid` işlevinin o üreticinin cihazlarını Bluetooth bağdaştırıcısı saymasına da yol açar.
    - BTstack'in Realtek tablosundaki veya `OEM_TABLE` içindeki (ikisi de bu dosyanın `resolve_realtek_pid` işlevinde) bir VID:PID, `vendor_for_usb` işlevine bakılmadan önce Realtek sayılır. Sizinkinin ikisinde de olmadığını denetleyin.
 4. `company_name()`: henüz yoksa Read Local Version'dan gelen Bluetooth SIG company ID.
-5. Testler: `app/src/crates/bt-host/tests/chips.rs` (VID:PID değerleri ve etiket).
+5. Testler: `crates/transport/bt-chips/tests/chips.rs` (VID:PID değerleri ve etiket).
 
 ### Bağdaştırıcıyı açma
 
 - Bluetooth sınıfı cihazlar (sınıf E0/01/01) değişiklik gerekmeden açılır.
-- ROM'unda üreticiye özgü bir sınıf (FF) bildiren bir yonganın VID:PID değerleri ayrıca `app/src/crates/core/src/adapter.rs` içindeki `BUILTIN_VENDOR_CLASS` listesine eklenmelidir. Sınıf, yoklama raporunun `usb.interfaces` satırında görünür.
+- ROM'unda üreticiye özgü bir sınıf (FF) bildiren bir yonganın VID:PID değerleri ayrıca `crates/app/core/src/adapter.rs` içindeki `BUILTIN_VENDOR_CLASS` listesine eklenmelidir. Sınıf, yoklama raporunun `usb.interfaces` satırında görünür.
 
 ### Yükleyiciyi başlatma
 
 Bunu Intel'in yaptığı gibi yapın (kodda `intel_loader` arayın):
 
-6. `app/src/crates/bt-host/src/lib.rs`:
+6. `crates/stack/bt-host/src/lib.rs`:
    - `intel_loader` gibi bir `HostConfig` alanı ekleyin: varsayılan değeri `HostConfig::new` içinde, ayrıştırması `BtHost::launch` içinde ve hata ayıklama satırıyla birlikte.
    - `BtHost::launch` içine, aktarımı kuran ve `setup_hci_and_power_on` yerine uygulamanın başlatma işlevini çağıran dalı ekleyin. Dala yalnızca H4 üzerinde değilken girin (Intel'deki gibi `&& !tcp`): öykünücünün denetleyicisi gerçek bir yonga değildir.
    - Her başlangıçta yalnızca bir yükleyici çalışır. İki üreticinin bayrakları ayarlıysa (iki bağdaştırıcı da WinUSB kullanıyorsa) ilk dal kazanır. Bu nedenle test sırasında yalnızca sizin bağdaştırıcınız WinUSB kullanmalıdır.
-7. `app/src/crates/bt-host/src/app.rs`: `start_intel_loader` gibi bir `start_<vendor>_loader` (`use crate::<vendor>;` ile). Bu işlev yükleyiciye `read_firmware_file(&dir, "<vendor>", name)` verir (alt klasör adı linux-firmware'deki gibidir) ve `start_loader` işlevini çağırır.
-8. `app/src/crates/core/src/adapter.rs`, `configure()`:
+7. `crates/stack/bt-host/src/app.rs`: `start_intel_loader` gibi bir `start_<vendor>_loader` (yükleyicileri listeleyen `use crate::{...}` satırına `<vendor>` ekleyin). Bu işlev yükleyiciye `read_firmware_file(&dir, "<vendor>", name)` verir (alt klasör adı linux-firmware'deki gibidir) ve `start_loader` işlevini çağırır.
+8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Üreticinin `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` koşulunu sağlayan bir bağdaştırıcısı WinUSB kullanıyor ve kullanımda değilse alanı ayarlayın (`config.intel_loader` gibi; diğerleri için Intel'in "in use by another program" günlük satırıyla).
    - Alanı oradaki `adapter:` hata ayıklama satırına ekleyin.
    - Bunun altındaki "firmware loading for this chip is not implemented" uyarısı zaten `chip_supported` sonucuna göre davranır.
-9. `app/src/crates/core/src/service.rs`, `host_config()`: alanı hata ayıklama satırına ekleyin.
+9. `crates/app/core/src/service.rs`, `host_config()`: alanı hata ayıklama satırına ekleyin.
 
 ### Pencerenin gösterdikleri
 
@@ -372,7 +373,7 @@ Bunu Intel'in yaptığı gibi yapın (kodda `intel_loader` arayın):
     - Metin bir düğmeyi veya klasörü adlandırıyorsa aynı dosyadaki o dilin kendi sözcüklerini kullanın (üretici yazılımı klasörünün düğmesi `firmware.open_folder`).
     - Üreticinin tümü: üreticinin adını `firmware.vendor_unsupported` metninden çıkarın.
     - Bazı yongalar: adı orada bırakın, çünkü üreticinin diğer yongaları bu metni göstermeye devam eder.
-12. `app/src/crates/ui-model/src/links.rs`: üreticinin üretici yazılımı sayfası (`LINKS`, `firmware_url()` ve `vendor_firmware_url()` içinde, Intel'in linux-firmware klasörü gibi). Böylece Bağdaştırıcılar ekranı dosyaların nereden alınacağını gösterir. Testleri aynı dosyaya ekleyin.
+12. `crates/app/ui-model/src/links.rs`: üreticinin üretici yazılımı sayfası (`LINKS`, `firmware_url()` ve `vendor_firmware_url()` içinde, Intel'in linux-firmware klasörü gibi). Böylece Bağdaştırıcılar ekranı dosyaların nereden alınacağını gösterir. Testleri aynı dosyaya ekleyin.
     - Bağdaştırıcılar ekranı bu sayfayı yalnızca notu `firmware.vendor_unsupported` olmayan bağdaştırıcılar için gösterir; böylece üreticinin diğer yongalarında sayfa görünmez.
 
 ### Belgeler

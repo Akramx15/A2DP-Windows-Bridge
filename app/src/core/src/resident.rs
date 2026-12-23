@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bluecaster_core::{Service, ServiceOptions};
-use bt_host::HciCapture;
+use bt_hci::capture::HciCapture;
 use ipc::{
     AclPacket, EncodeLoad, Event, IsoCounters, LinkCounters, LinkSample, LinkTotals, SinkSample, VoiceRxCounters,
 };
@@ -123,13 +123,16 @@ fn build_menu(view: &TrayView) -> Menu {
 
 /// The sampler's tick: link samples 4 times a second while a UI subscribes
 const SAMPLE: Duration = Duration::from_millis(250);
+/// The rear core's link samples kept for classic.link (as many as the
+/// link quality looks back)
+const RECENT_LINK: usize = 40;
 /// Ticks between the flow's audio rates and receiver test updates (1 s)
 const RATE_TICKS: u64 = 4;
 /// Ticks between capture size updates (2 s)
 const CAPTURE_TICKS: u64 = 8;
 
 /// The ISO counters of an LE Audio (experimental) stream on `cis` CIS
-fn iso_counters(cis: u32, s: &bt_host::LeStreamStats) -> IsoCounters {
+fn iso_counters(cis: u32, s: &bt_api::LeStreamStats) -> IsoCounters {
     IsoCounters {
         cis,
         sdu_sets: s.sets_sent,
@@ -148,16 +151,20 @@ struct SampleCounters {
     totals: LinkTotals,
     /// LinkStats::acl_packets_sent
     acl_packets: u64,
-    encode: bt_host::EncodeTotals,
+    encode: media_queue::EncodeTotals,
     /// An LE Audio stream's bytes and SDUs sent
     le_sent: Option<(u64, u64)>,
 }
 
 /// An LE Audio stream on `cis` CIS and its sender's counters
-type LeSending = (u32, bt_host::LeStreamStats);
+type LeSending = (u32, bt_api::LeStreamStats);
 
 /// The encoder's time between two samples; None when nothing was encoded
-fn encode_load(prev: &bt_host::EncodeTotals, now: &bt_host::EncodeTotals, peak_ns: u64) -> Option<Box<EncodeLoad>> {
+fn encode_load(
+    prev: &media_queue::EncodeTotals,
+    now: &media_queue::EncodeTotals,
+    peak_ns: u64,
+) -> Option<Box<EncodeLoad>> {
     let calls = now.calls.saturating_sub(prev.calls);
     let busy = now.busy_ns.saturating_sub(prev.busy_ns) as f64;
     let audio = now.audio_ns.saturating_sub(prev.audio_ns);
@@ -171,7 +178,7 @@ fn encode_load(prev: &bt_host::EncodeTotals, now: &bt_host::EncodeTotals, peak_n
 }
 
 impl SampleCounters {
-    fn now(stats: &bt_host::LinkStats, le: Option<&LeSending>, at: Instant) -> SampleCounters {
+    fn now(stats: &media_queue::LinkStats, le: Option<&LeSending>, at: Instant) -> SampleCounters {
         SampleCounters {
             at,
             totals: crate::state::link_totals(stats).0,
@@ -191,7 +198,7 @@ impl SampleCounters {
 /// delay) is None
 fn link_sample(
     time_ms: u64,
-    stats: &bt_host::LinkStats,
+    stats: &media_queue::LinkStats,
     last: Option<SampleCounters>,
     now: Instant,
     source_rate: u32,
@@ -257,7 +264,7 @@ fn link_sample(
             from_features: Some(a.from_features),
         }),
         bandwidth_share: air.map(|a| a.bandwidth_share),
-        queue_capacity: (iso.is_none() && !voice).then_some(bt_host::stats::MEDIA_QUEUE_PACKETS as u32),
+        queue_capacity: (iso.is_none() && !voice).then_some(media_queue::stats::MEDIA_QUEUE_PACKETS as u32),
         // With the audio held back unencoded (developer mode), which waits
         // for the radio as well
         queue_ms: (iso.is_none() && !voice)
@@ -273,6 +280,10 @@ fn link_sample(
         link_details: link_details(&link).map(Box::new),
         capture_discontinuities: Some(since.capture_discontinuities),
         capture_lost: Some(since.capture_lost),
+        capture_period_ms: match stats.capture_period_us.load(Ordering::Relaxed) {
+            0 => None,
+            us => Some(f64::from(us) / 1000.0),
+        },
         voice: voice.then_some(true),
         voice_rx: voice.then(|| VoiceRxCounters {
             packets: stats.voice_rx_packets.load(Ordering::Relaxed),
@@ -377,7 +388,10 @@ pub(crate) async fn sampler(state: Arc<CoreState>) {
         // The bit rate lowered while the link is slow after a voice link
         let slow = stats.slow_link.load(std::sync::atomic::Ordering::Acquire);
         state.apply_slow_link(stats.live_codec().filter(|_| slow).map(|l| l.bitrate_kbps));
-        if !state.link_subscribed() {
+        // Classic surround's rear core samples its link always: the main
+        // core shows its quality (classic.link)
+        let rear = crate::classic::is_rear_core();
+        if !state.link_subscribed() && !rear {
             last_link = None;
             last_sink = None;
             continue;
@@ -413,6 +427,13 @@ pub(crate) async fn sampler(state: Arc<CoreState>) {
         let (mut sample, counters) = link_sample(time_ms, &stats, last_link, now, source_rate, le, voice);
         last_link = Some(counters);
         sample.sink = sink;
+        if rear {
+            let mut r = state.recent_link.lock().unwrap_or_else(|e| e.into_inner());
+            r.push_back(sample.clone());
+            while r.len() > RECENT_LINK {
+                r.pop_front();
+            }
+        }
         state.publish(Event::Link(sample));
     }
 }
@@ -550,8 +571,8 @@ pub const EXIT_SERVICE_HOSTS: i32 = 6;
 /// must not start the Bluetooth stack: any installed service (running or
 /// not, even one that needs an update or a repair), never for a test
 /// instance (which has pipes and an adapter of its own)
-pub(crate) fn service_hosts_core(state: &ipc::service_state::ServiceState, test_instance: bool) -> bool {
-    !test_instance && matches!(state, ipc::service_state::ServiceState::Installed { .. })
+pub(crate) fn service_hosts_core(state: &service_trust::ServiceState, test_instance: bool) -> bool {
+    !test_instance && matches!(state, service_trust::ServiceState::Installed { .. })
 }
 
 /// Windows does not throttle the core (win_sys::qos): as a service it
@@ -589,7 +610,7 @@ pub fn run(args: &[String]) -> i32 {
     // value and the UI's start of this core end here; the service's agent
     // shows the tray instead.
     let test_instance = ipc::service_state::test_instance();
-    if !test_instance && service_hosts_core(&ipc::service_state::service_state(), test_instance) {
+    if !test_instance && service_hosts_core(&service_trust::service_state(), test_instance) {
         tracing::info!("the service is installed: this core does not start");
         return EXIT_SERVICE_HOSTS;
     }
@@ -661,8 +682,12 @@ pub fn run(args: &[String]) -> i32 {
             }),
         )
     };
+    // Classic surround's rear core quits with the core that started it
+    crate::classic::watch_parent(&state);
     // A missing Run value, v1's, or one naming a copy of the core that is gone
-    state.refresh_autostart(replaces_v1);
+    if !crate::classic::is_rear_core() {
+        state.refresh_autostart(replaces_v1);
+    }
     // Settings > Shortcut keys
     state.apply_hotkeys();
     {
@@ -770,13 +795,19 @@ pub fn run(args: &[String]) -> i32 {
                 if let Some(i) = icon {
                     b = b.with_icon(i);
                 }
-                match b.build() {
-                    Ok(t) => {
-                        notifier = Some(TrayNotifier::new(t.window_handle() as isize));
-                        image.show(&t, v.battery);
-                        tray = Some(t);
+                // Classic surround's rear core plays unseen: the tray
+                // icon is the main core's
+                if crate::classic::is_rear_core() {
+                    tracing::info!("tray icon: none (classic surround's rear core)");
+                } else {
+                    match b.build() {
+                        Ok(t) => {
+                            notifier = Some(TrayNotifier::new(t.window_handle() as isize));
+                            image.show(&t, v.battery);
+                            tray = Some(t);
+                        }
+                        Err(e) => tracing::error!("tray icon: {e}"),
                     }
-                    Err(e) => tracing::error!("tray icon: {e}"),
                 }
                 let p = proxy.clone();
                 win_sys::quick_settings::watch_opened(move || {
@@ -848,7 +879,7 @@ mod tests {
 
     #[test]
     fn an_installed_service_keeps_the_per_user_core_from_starting() {
-        use ipc::service_state::ServiceState;
+        use service_trust::ServiceState;
         let installed =
             |running, trusted_path| ServiceState::Installed { version: "3.0.3".into(), running, trusted_path };
         assert!(!service_hosts_core(&ServiceState::NotInstalled, false));
@@ -863,7 +894,7 @@ mod tests {
 
     #[test]
     fn link_samples_from_the_counters() {
-        let stats = bt_host::LinkStats::default();
+        let stats = media_queue::LinkStats::default();
         let r = Ordering::Relaxed;
         let t0 = Instant::now();
         let (first, total) = link_sample(0, &stats, None, t0, 48000, None, false);
@@ -917,7 +948,7 @@ mod tests {
         let mut r = bluecaster_core::sink::Reception {
             packets: 1000,
             bytes: 1000 * 500,
-            radio: bt_host::sink::SinkRadio {
+            radio: bt_api::SinkRadio {
                 rssi: Some(-3),
                 afh_in_use: Some(40),
                 afh_map: Some([0xFF; 10]),
@@ -947,17 +978,17 @@ mod tests {
         assert!((s.airtime.unwrap() - 90.0 * 4.0 * 625e-6).abs() < 1e-9);
         // A source with EDR 2 Mbps only (5-slot packets): 2-DH5, as its
         // features allow
-        r.radio.features = Some(bt_host::stats::RemoteFeatures([0x03, 0, 0, 0x02, 0, 0x01, 0, 0]));
+        r.radio.features = Some(media_queue::stats::RemoteFeatures([0x03, 0, 0, 0x02, 0, 0x01, 0, 0]));
         let (s, _) = sink_sample(&r, Some(c), t0 + Duration::from_secs(1));
         assert_eq!(s.acl_packet, Some(AclPacket { name: "2-DH5".into(), slots: 6, from_features: Some(true) }));
     }
 
     #[test]
     fn le_audio_samples_carry_the_iso_counters() {
-        let stats = bt_host::LinkStats::default();
+        let stats = media_queue::LinkStats::default();
         let r = Ordering::Relaxed;
         let t0 = Instant::now();
-        let le = bt_host::LeStreamStats {
+        let le = bt_api::LeStreamStats {
             sets_encoded: 990,
             sets_sent: 1000,
             sdus_sent: 2000,
@@ -970,7 +1001,7 @@ mod tests {
             transport_latency_us: 4200,
             ..Default::default()
         };
-        let earlier = bt_host::LeStreamStats { sdus_sent: 1800, bytes_sent: 279000, ..le };
+        let earlier = bt_api::LeStreamStats { sdus_sent: 1800, bytes_sent: 279000, ..le };
         let (_, total) = link_sample(0, &stats, None, t0, 48000, Some((2, earlier)), false);
         stats.packets_sent.store(120, r);
         stats.bytes_sent.store(120 * 1005, r);

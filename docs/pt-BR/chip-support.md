@@ -18,7 +18,7 @@ O BlueCaster controla o adaptador Bluetooth diretamente (WinUSB). Por isso, o Bl
 
 Os chips "não testados" têm um carregador, mas o carregador ainda não foi testado em um adaptador real.
 
-Os chips sem carregador ainda não funcionam, porque ninguém escreveu um carregador para eles. Para outro chip da MediaTek, comece pelo carregador dos MT79xx em `app/src/crates/bt-host/src/mediatek.rs`.
+Os chips sem carregador ainda não funcionam, porque ninguém escreveu um carregador para eles. Para outro chip da MediaTek, comece pelo carregador dos MT79xx em `crates/transport/bt-chips/src/mediatek.rs`.
 
 Esta página explica como adicionar um carregador.
 
@@ -178,18 +178,19 @@ upload-bulk patch.bin fc09 01      # o mesmo pelo pipe bulk OUT
 
 - **Executadas sem perguntar**: apenas as solicitações conhecidas como somente leitura. São as leituras HCI padrão (parâmetros informativos e de status, Read Local Name, as leituras LE), as solicitações USB padrão de descritores, `wait`, `expect` e `bootloader`.
 - **Executadas só com a sua permissão**: um script com qualquer outra linha. Clique em **Executá-las** abaixo da lista dessas linhas, ou use `--allow-writes` na linha de comando.
-- **Nunca executadas**: comandos do fabricante que podem gravar em uma memória que o chip mantém mesmo após ser desligado, independentemente do que você permitir. Esses comandos estão listados em `denied_opcodes` em `app/src/crates/bt-host/src/chips.rs` (por enquanto, o BCCMD da CSR).
+- **Nunca executadas**: comandos do fabricante que podem gravar em uma memória que o chip mantém mesmo após ser desligado, independentemente do que você permitir. Esses comandos estão listados em `denied_opcodes` em `crates/transport/bt-chips/src/chips.rs` (por enquanto, o BCCMD da CSR).
 - O modo bootloader está ativado desde o início, então fechar o adaptador depois não envia nenhum HCI Reset.
 - O firmware carregado na RAM de um chip some quando o adaptador é desconectado e reconectado.
 
 ## Etapa 4: Escrever o carregador {#step-4-write-the-loader}
 
-Daqui em diante, os caminhos são relativos à raiz do repositório. Três crates são importantes:
+Daqui em diante, os caminhos são relativos à raiz do repositório. Quatro crates são importantes:
 
 | Crate (pacote) | Pasta | O que contém |
 |:--|:--|:--|
-| `bt-host` | `app/src/crates/bt-host` | O host Bluetooth: carregadores, a sondagem, a detecção de chips |
-| `bluecaster-core` (biblioteca) | `app/src/crates/core` | Configurações e adaptadores: qual carregador é executado |
+| `bt-chips` | `crates/transport/bt-chips` | A inicialização dos chips: carregadores, a sondagem, a detecção de chips |
+| `bt-host` | `crates/stack/bt-host` | O host Bluetooth: executa um carregador na thread da pilha |
+| `bluecaster-core` (biblioteca) | `crates/app/core` | Configurações e adaptadores: qual carregador é executado |
 | `bluecaster-core-exe` | `app/src/core` | O executável do serviço (`bluecaster-core.exe`): as solicitações da janela, as notas dos adaptadores |
 
 Os dois últimos têm "core" no nome. O `cargo -p` aceita os nomes de pacote acima.
@@ -200,15 +201,15 @@ Um carregador é uma máquina de estados sem E/S própria:
 - O carregador retorna **ações** que o aplicativo executa.
 - Assim, o carregador pode ser testado sem o chip, e os detalhes de USB e de threads ficam fora dele.
 
-1. Copie `app/src/crates/bt-host/src/bringup/sample.rs` para `app/src/crates/bt-host/src/<vendor>.rs` (por exemplo, `mediatek.rs`). O exemplo é um carregador completo para um chip fictício, com os testes dele.
-2. Adicione `pub mod <vendor>;` a `app/src/crates/bt-host/src/lib.rs`, em ordem alfabética com os outros módulos.
-3. Mantenha os nomes: o tipo é `Loader` (usado como `<vendor>::Loader`), e `vendor()` retorna o nome do fabricante. Mantenha os testes no arquivo, como o exemplo faz.
+1. Copie `crates/transport/bt-chips/src/bringup/sample.rs` para `crates/transport/bt-chips/src/<vendor>.rs` (por exemplo, `mediatek.rs`). O exemplo é um carregador completo para um chip fictício, com os testes dele.
+2. Adicione `pub mod <vendor>;` a `crates/transport/bt-chips/src/lib.rs`, em ordem alfabética com os outros módulos. Depois, adicione `<vendor>` à lista `pub use bt_chips::{...}` em `crates/stack/bt-host/src/lib.rs`. O restante do código acessa o módulo por essa lista, como `bt_host::<vendor>`.
+3. Mantenha os nomes: o tipo é `Loader` (usado como `<vendor>::Loader`), e `vendor()` retorna o nome do fabricante. Mantenha os testes no arquivo, como o exemplo faz. Mantenha o destino de log no formato do exemplo: `LOG_TARGET` é `"bt_host::<vendor>"`. Os diagnósticos do núcleo usam esse nome.
 4. Substitua tudo o que o exemplo marca como "made up" pelo que as etapas 2 e 3 mostraram: a verificação de versão, a solicitação USB, o nome do arquivo, o comando de download e como ele é confirmado, e como o firmware é iniciado.
 5. Reescreva o comentário do módulo no início: do que o chip precisa, as etapas em ordem e de onde vem cada informação (a sua captura do driver do Windows, documentação do fabricante, relatórios de sondagem). Não cite o código-fonte de outros drivers como origem de uma etapa.
 
 ### A interface {#the-interface}
 
-Tudo está em `app/src/crates/bt-host/src/bringup.rs`.
+Tudo está em `crates/transport/bt-chips/src/bringup.rs`.
 
 | Método de `ChipLoader` | Quando é chamado |
 |:--|:--|
@@ -282,7 +283,7 @@ O exemplo mostra cada um destes padrões; remova o que o seu chip não precisar.
 
 ## Etapa 5: Testar com um controlador simulado {#step-5-test-it-against-a-simulated-controller}
 
-Os testes usam `app/src/crates/bt-host/src/bringup/sim.rs`.
+Os testes usam `crates/transport/bt-chips/src/bringup/sim.rs`.
 
 1. Escreva um pequeno chip simulado (`impl SimController`). O chip simulado responde aos comandos e às transferências de controle como o chip real respondeu na sua captura. Responda aos comandos bulk em `bulk_command`.
 2. `sim::run(&mut loader, &mut chip)` executa o carregador exatamente como o aplicativo faz, incluindo o temporizador.
@@ -307,7 +308,7 @@ Cubra pelo menos, como o exemplo faz:
 Bytes copiados da sua captura são os melhores dados de teste. Execute os testes com:
 
 ```bat
-cargo test -p bt-host
+cargo test -p bt-chips
 ```
 
 ## Etapa 6: Integrar ao aplicativo {#step-6-hook-it-into-the-app}
@@ -321,7 +322,7 @@ Estes são todos os arquivos a alterar, tanto para um fabricante já listado com
 
 Um carregador geralmente cobre apenas alguns chips de um fabricante (o MT7921, mas não o MT7925). Nesse caso, só esses chips podem deixar de ser "unsupported":
 
-- Liste os VID:PIDs deles em `LOADER_CHIPS` em `app/src/crates/bt-host/src/chips.rs` e deixe o fabricante em `listed_chips_only()`.
+- Liste os VID:PIDs deles em `LOADER_CHIPS` em `crates/transport/bt-chips/src/chips.rs` e deixe o fabricante em `listed_chips_only()`.
 - `chips::chip_supported(vendor, vid, pid)` e `chip_support_tag()` passam então a responder por adaptador.
 - Essas respostas determinam: a etiqueta no nome do adaptador, a nota do adaptador na tela **Adaptadores**, se essa tela oferece o WinUSB e o aviso de "não implementado".
 
@@ -332,7 +333,7 @@ Mantenha as quebras de linha de cada arquivo: alguns arquivos-fonte usam CRLF, o
 
 ### Detecção {#detection}
 
-Em `app/src/crates/bt-host/src/chips.rs`:
+Em `crates/transport/bt-chips/src/chips.rs`:
 
 1. `ChipVendor`: um fabricante novo recebe uma variante (com uma linha de documentação) e um braço em `name()`. Para qualquer fabricante, atualize o comentário de documentação do enum (quais fabricantes têm carregador) e a linha de documentação da variante ("not supported").
 2. Alguns chips: os VID:PIDs deles em `LOADER_CHIPS`, e um teste no módulo do carregador garantindo que a verificação de chip do próprio carregador (ID do chip, versão) aceita exatamente o que essas entradas indicam. O fabricante inteiro: remova-o de `listed_chips_only()`.
@@ -341,27 +342,27 @@ Em `app/src/crates/bt-host/src/chips.rs`:
    - Cada VID listado aqui também faz `is_bluetooth_vendor_vid` tratar os dispositivos desse fabricante como adaptadores Bluetooth.
    - Um VID:PID que está na tabela Realtek do BTstack ou em `OEM_TABLE` (ambas em `resolve_realtek_pid` deste arquivo) é tratado como Realtek antes de `vendor_for_usb` ser consultada. Verifique se o seu não está em nenhuma das duas.
 4. `company_name()`: o ID de empresa do Bluetooth SIG retornado por Read Local Version, se ainda não estiver lá.
-5. Testes: `app/src/crates/bt-host/tests/chips.rs` (os VID:PIDs e a etiqueta).
+5. Testes: `crates/transport/bt-chips/tests/chips.rs` (os VID:PIDs e a etiqueta).
 
 ### Abrir o adaptador {#opening-the-adapter}
 
 - Dispositivos da classe Bluetooth (classe E0/01/01) abrem sem alterações.
-- Um chip que informa uma classe do fabricante (FF) na ROM também precisa dos seus VID:PIDs em `BUILTIN_VENDOR_CLASS` em `app/src/crates/core/src/adapter.rs`. A linha `usb.interfaces` do relatório de sondagem mostra a classe.
+- Um chip que informa uma classe do fabricante (FF) na ROM também precisa dos seus VID:PIDs em `BUILTIN_VENDOR_CLASS` em `crates/app/core/src/adapter.rs`. A linha `usb.interfaces` do relatório de sondagem mostra a classe.
 
 ### Iniciar o carregador {#starting-the-loader}
 
 Siga o modelo da Intel (procure por `intel_loader`):
 
-6. `app/src/crates/bt-host/src/lib.rs`:
+6. `crates/stack/bt-host/src/lib.rs`:
    - Adicione um campo em `HostConfig` como `intel_loader`, com o valor padrão em `HostConfig::new`, a desestruturação em `BtHost::launch` e a linha de depuração.
    - Adicione a ramificação em `BtHost::launch` que instala o transporte e chama a função de inicialização do aplicativo em vez de `setup_hci_and_power_on`. Use a ramificação somente quando não estiver em H4 (`&& !tcp`, como a da Intel): o controlador do emulador não é um chip real.
    - Só um carregador é executado por inicialização. Quando os sinalizadores de dois fabricantes estão definidos (os dois adaptadores com WinUSB), a primeira ramificação prevalece, então teste apenas com o seu adaptador no WinUSB.
-7. `app/src/crates/bt-host/src/app.rs`: uma função `start_<vendor>_loader` como `start_intel_loader` (com `use crate::<vendor>;`). Essa função passa ao carregador `read_firmware_file(&dir, "<vendor>", name)` (o nome da subpasta como no linux-firmware) e chama `start_loader`.
-8. `app/src/crates/core/src/adapter.rs`, `configure()`:
+7. `crates/stack/bt-host/src/app.rs`: uma função `start_<vendor>_loader` como `start_intel_loader` (adicione `<vendor>` à linha `use crate::{...}` que lista os carregadores). Essa função passa ao carregador `read_firmware_file(&dir, "<vendor>", name)` (o nome da subpasta como no linux-firmware) e chama `start_loader`.
+8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Defina o campo quando um adaptador do fabricante com `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` estiver no WinUSB e não estiver em uso (como `config.intel_loader`, com o registro "in use by another program" da Intel para os demais).
    - Adicione o campo à linha de depuração `adapter:` dessa função.
    - O aviso "firmware loading for this chip is not implemented" logo abaixo já segue `chip_supported`.
-9. `app/src/crates/core/src/service.rs`, `host_config()`: adicione o campo à linha de depuração.
+9. `crates/app/core/src/service.rs`, `host_config()`: adicione o campo à linha de depuração.
 
 ### O que a janela mostra {#what-the-window-shows}
 
@@ -372,7 +373,7 @@ Siga o modelo da Intel (procure por `intel_loader`):
     - Onde o texto citar um botão ou uma pasta, use as palavras desse idioma no mesmo arquivo (o botão da pasta de firmware é `firmware.open_folder`).
     - O fabricante inteiro: remova o nome dele de `firmware.vendor_unsupported`.
     - Alguns chips: deixe o nome ali, porque os demais chips do fabricante continuam mostrando esse texto.
-12. `app/src/crates/ui-model/src/links.rs`: a página de firmware do fabricante (em `LINKS`, `firmware_url()` e `vendor_firmware_url()`, como a pasta da Intel no linux-firmware), para que a tela **Adaptadores** mostre onde obter os arquivos. Adicione testes no mesmo arquivo.
+12. `crates/app/ui-model/src/links.rs`: a página de firmware do fabricante (em `LINKS`, `firmware_url()` e `vendor_firmware_url()`, como a pasta da Intel no linux-firmware), para que a tela **Adaptadores** mostre onde obter os arquivos. Adicione testes no mesmo arquivo.
     - A tela **Adaptadores** mostra a página apenas para adaptadores cuja nota não seja `firmware.vendor_unsupported`, então os demais chips do fabricante não a recebem.
 
 ### Documentação {#docs}

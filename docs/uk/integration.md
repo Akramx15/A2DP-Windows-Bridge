@@ -18,7 +18,7 @@ nav_order: 2.7
 Інструменти, які це вміють, перелічено на сторінці [Сумісні програми](works-with).
 
 {: .warning }
-> Протокол ще може змінюватися між версіями. Джерелом істини є [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) і згенеровані з нього типи TypeScript у [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). Ця сторінка пояснює, як ними користуватися, але не перелічує всіх полів.
+> Протокол ще може змінюватися між версіями. Джерелом істини є [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) і згенеровані з нього типи TypeScript у [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Ця сторінка пояснює, як ними користуватися, але не перелічує всіх полів.
 
 ## Зміст
 {: .no_toc .text-delta }
@@ -154,6 +154,20 @@ sequenceDiagram
 - `vid` і `pid` — числа.
 - `windows_name`, `chip` і `bt_version` можуть бути `null`.
 - `chip` відомий лише для адаптерів Realtek.
+
+### Каталог кодеків {#codec-catalogue}
+
+`codec_catalogue` — список кодеків ядра: по одному запису на кожну картку кодека в BlueCaster. Поки ядро працює, список не змінюється, тому події для нього немає. Старіші версії ядра не надсилають це поле.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` — ключ картки в полях `codec_settings` і `codec_order` профілю.
+- `codec` — значення для поля `codec` профілю. Воно відрізняється від `id` лише для `aptxadll`, режиму низької затримки aptX Adaptive (`codec` — `aptxad`, а `quality` у профілі — `ll`).
+- `built_in` має значення `false` для кодека, який ця збірка не може передавати. `developer` позначає кодеки, для яких потрібен режим розробника.
+- У `rates` і `depths` значення `0` означає «Авто».
+- `options` — список власних налаштувань кодека. Їхні ключі використовуються в профілі та в записах `codec_settings`.
 
 ### Ревізії {#revisions}
 

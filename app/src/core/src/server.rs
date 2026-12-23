@@ -435,6 +435,7 @@ mod tests {
     /// The core answers under both names (test names, not the user's pipe)
     #[test]
     fn serves_the_new_and_the_old_name() {
+        crate::os::install();
         use tokio::net::windows::named_pipe::ClientOptions;
         let pid = std::process::id();
         let dir = std::env::temp_dir().join(format!("bluecaster-server-names-{pid}"));
@@ -442,7 +443,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };
@@ -485,6 +486,7 @@ mod tests {
     /// a client in session 0 that is not elevated may not connect
     #[test]
     fn service_mode_checks_each_client() {
+        crate::os::install();
         use tokio::net::windows::named_pipe::ClientOptions;
         let pid = std::process::id();
         let dir = std::env::temp_dir().join(format!("bluecaster-server-service-{pid}"));
@@ -492,7 +494,7 @@ mod tests {
         let options = bluecaster_core::ServiceOptions {
             config_dir: dir.clone(),
             hci_tcp: None,
-            capture: bt_host::HciCapture::new(),
+            capture: bt_hci::capture::HciCapture::new(),
             afh: None,
             usb: Default::default(),
         };

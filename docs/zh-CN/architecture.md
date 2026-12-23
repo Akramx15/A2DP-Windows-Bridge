@@ -23,6 +23,7 @@ BlueCaster 无需内核驱动程序，就能让 Windows 使用高音质的蓝牙
 - **编解码器**：LHDC V5、LDAC、aptX Adaptive、aptX HD、aptX Low Latency、aptX、Opus、AAC、SBC XQ 和 SBC，以及通过 LE Audio 使用的 LC3（实验性）。
 - **Windows 自带的蓝牙堆栈**：在 A2DP 上只支持 SBC、经典 aptX 和 AAC（仅限 Windows 11）。其他编解码器由 BlueCaster 提供。
 - **传输层**：**BTstack + WinUSB**。一切都在用户模式下运行，因此无需驱动程序签名。
+  - BlueCaster 自己的适配器驱动程序正在开发中，将作为开发者模式下的实验性选项提供。详情请参阅[开发者笔记](../driver-method-dev)。
 - **语言**：BlueCaster 2.0 使用 Rust 编写。
   - 无法替换的 C 库（BTstack 和各编解码器的编码器）从源代码编译，并通过小型 FFI crate 调用。
   - 其余部分均为 Rust，包括 SBC 编码器。
@@ -130,36 +131,89 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 
 ## Crate 结构 {#crate-structure}
 
-代码是一个 Cargo 工作区（仓库根目录的 `Cargo.toml`），分为五层。
+代码是一个 Cargo 工作区（仓库根目录的 `Cargo.toml`）。
 
-- 每一层只依赖其下方的层。
-- **库**：`app/src/crates/`。
+- **库**：`crates/<layer>/<crate>`，每层一个文件夹。
 - **程序**：`app/src/core`、`app/src/ui` 和 `app/src/driver`。
-- 内置的 `aptx-adaptive` crate 是 `codec` 的路径依赖，不在工作区内。
+- 内置的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路径依赖，不在工作区内。
 - 只有 `*-sys` crate 和 `win-sys` 可以包含 `unsafe` 代码。其他所有 crate 都带有 `#![forbid(unsafe_code)]`。
 
-| 层 | Crate | 作用 |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
-| 1. FFI | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
-| 1. FFI | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
-| 2. 组件 | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
-| 2. 组件 | `aptx-adaptive` | Rust 编写的 aptX Adaptive 编码器（内置自 AKS-Logic/aptx-adaptive-linux，MIT） |
-| 2. 组件 | `codec` | `Encoder` trait、SBC 编码器（Bluedroid 编码器的 Rust 移植版）、C 编码器的安全封装、Codec Information 解析以及编解码器选择 |
-| 2. 组件 | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；设备和应用列表、测试音、按应用的音量（音量合成器） |
-| 2. 组件 | `pcm-link` | 两个进程之间的 PCM：共享内存中的无锁环形缓冲区和一个唤醒事件 |
-| 2. 组件 | `voice-link` | 耳机麦克风的音频（开发者模式）：把单声道 PCM 播放到所选输出设备（WASAPI）、把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB |
-| 2. 组件 | `le-audio` | LE Audio：不依赖 BTstack 和 Windows 的逻辑（assigned numbers、LTV、PACS / ASCS PDU、预设、CSIP / VCP / MCP / CCP 模型） |
-| 3. 引擎 | `session-host` | 在统一的接口 `SessionHost` 之后运行与会话绑定的工作（设备列表、捕获、播放），可以在核心的进程中运行，也可以通过命名管道在会话代理（`--session-agent`）中运行 |
-| 3. 引擎 | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、链接密钥、设备的 SDP 服务、AFH、固件加载和芯片加载程序（`bringup`）、芯片探测和芯片脚本、HCI 捕获（`.pklg`）、LE Audio（`le/`） |
-| 3. 引擎 | `pipeline` | PCM 环形缓冲区、格式转换、缩混、编码、媒体负载、发送节奏控制、ABR |
-| 4. 核心 | `bluecaster-core`（目录 `core`） | 状态机、重新连接、睡眠 / 恢复、配置文件、设置和 v1 迁移、音量同步、输出静音、更新检查、Realtek 固件下载、接收器测试客户端、统计、厂商协议（`vendor/`） |
-| 4. 核心 | `ipc` | 核心与窗口共享的协议类型（serde；用 `ts-rs` 生成 TypeScript 类型）以及管道分帧 |
-| 4. 核心 | `ui-model` | 不依赖窗口本身的窗口逻辑：窗口所见的核心状态、翻译、格式化以及各页面的规则；全部可用普通的 `cargo test` 测试 |
-| 4. 核心 | `ui-host` | 窗口进程中与界面无关的工作：与核心的连接、应用内更新（用 `minisign-verify` 校验签名）、服务附加组件、单实例处理和日志 |
-| 5. 程序 | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、托盘（`tao` 事件循环上的 `tray-icon`）、IPC 服务器、`--cli` |
-| 5. 程序 | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：基于 GPUI（`gpui-kit`）的页面、控件和主题，以及托盘浮出窗口 |
-| 5. 程序 | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提升权限运行的辅助程序 |
+音频按以下顺序经过各层：audio → codecs → processing → profiles → stack → transport。目前 `cargo tree` 可以确认以下规则：
+
+- transport 中的 crate 不依赖协议栈（`btstack-sys`、`bt-host`）。
+- processing 中的 crate 也不依赖协议栈。
+- `vendor-control` 也不依赖协议栈。它只通过 `link-api` 中的 trait 与已连接的设备通信，这些 trait 由 `bt-host` 实现。
+- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈时直接使用 `bt-host`。密钥文件由 `bt-store` 处理，HCI 捕获由 `bt-hci` 处理。
+- 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它从 `media-queue` 取得编码后的数据包。
+- 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。该 trait 由 `hci-transport` 实现。
+
+其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+
+调用操作系统的代码留在负责相应功能的层中：
+
+- platform 层
+- audio 层的设备 crate（`audio-capture`、`audio-render`、`audio-devices`）
+- `pcm-link`，即两个进程共享的音频内存
+- 负责连接适配器的 `hci-transport`
+- 把键盘和鼠标输入传给 Windows 的 `input-helper`
+- `app/src` 中的程序，以及属于窗口程序的 `ui-host`
+
+其他 crate 需要操作系统的功能时，通过钩子或 trait 获取，由负责该功能的 crate 提供实现。启动时，`bluecaster-core.exe` 将 `os-api` 的实现传给核心，核心再用它设置大多数钩子（`os_hooks`）。
+
+`python tools/check_layers.py` 会检查这些规则，CI 也会运行该脚本。脚本中列出了所有例外及其原因。
+
+| 文件夹 | Crate | 作用 |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；应用列表、测试音、重新打开已停止的音源（`supervise`） |
+| `crates/audio` | `audio-render` | 输出到 Windows 的音频：在输出设备上播放耳机麦克风和 A2DP 接收工具的音乐（WASAPI）、WAV 文件、在第二个输出上播放测试信号 |
+| `crates/audio` | `audio-devices` | Windows 的音频设备：设备列表、默认设备、输出音量、按应用的音量（音量合成器） |
+| `crates/audio` | `pcm-link` | 两个进程之间的 PCM：共享内存中的无锁环形缓冲区和一个唤醒事件 |
+| `crates/audio` | `test-signal` | 用于测量的测试信号（音调、扫频、噪声、咔嗒声）及其 WAV 文件 |
+| `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
+| `crates/codecs` | `sbc-voice-sys` | 独立于协议栈构建 BTstack 自带的编解码器：SBC 解码器、mSBC 编码器和解码器、CVSD 丢包补偿 |
+| `crates/codecs` | `a2dp-caps` | A2DP 编解码器及其协商所用的类型（不含编码器）：编解码器表（`CodecKind`）、SBC 和 AAC 的 Codec Information 格式、`Negotiate` trait 及其读取的 `Offer`、配置、开发者模式设置 |
+| `crates/codecs` | `codec-api` | 编码器的公共接口：`Encoder` trait 及其配置和错误类型，不含任何编解码器专用内容 |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | 每个编解码器系列一个 crate：该系列的编码器；A2DP 系列还包含读取自身 Codec Information 的代码（始终编入）和各编解码器的描述符（`Codec`）。SBC 编码器是 Bluedroid 编码器的 Rust 移植版，也用于 SBC XQ 和 FastStream；G.722 用 Rust 编写；其他编码器是安全封装 |
+| `crates/codecs` | `codec` | 注册中心：提供每个编解码器的协商和编码器，保存设备提供的内容（`RemoteCaps`）并选择编解码器。每个编解码器系列的 feature 负责编入它的编码器；关闭 feature 后，仍会在设备提供的内容中识别该编解码器，但不会使用 |
+| `crates/codecs` | `aptx-adaptive` | Rust 编写的 aptX Adaptive 编码器（内置自 AKS-Logic/aptx-adaptive-linux，MIT） |
+| `crates/codecs` | `le-game-codec` | 游戏模式：LE Audio 游戏适配器的游戏编解码器，包括编码器和解码器 |
+| `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：对音源发送的数据解包并解码 |
+| `crates/processing` | `pipeline` | PCM 环形缓冲区、格式转换、缩混、编码、媒体负载、发送节奏控制、ABR |
+| `crates/processing` | `media-queue` | 把编码后的音频从编码线程交给协议栈：媒体数据包环形缓冲区、LE Audio SDU 队列、链路统计 |
+| `crates/processing` | `multi-output` | 将一路捕获发送到多个输出：使各输出保持同步的延迟、左右耳各用一个输出的配对、各输出之间的比特率分配 |
+| `crates/processing` | `chain-api` | 音频处理模块的公共接口：一个 trait 用于音频分配到各输出之前的空间处理，一个 trait 用于单个输出的处理，以及在播放过程中更改设置的方式 |
+| `crates/processing` | `spatial-matrix` | 矩阵混音器（开发者模式），首个空间处理模块：为每个输出混合音源的各声道，并应用该输出的延迟、极性、均衡器和分频 |
+| `crates/processing` | `dsp`、`speaker-layout` | 均衡器、噪声门和限幅器；各声道对应的扬声器以及立体声缩混 |
+| `crates/profiles` | `le-audio` | LE Audio：不依赖 BTstack 和 Windows 的逻辑（assigned numbers、LTV、PACS / ASCS PDU、预设、CSIP / VCP / MCP / CCP 模型） |
+| `crates/profiles` | `auracast` | Auracast 广播：广播的配置和音量、通过两个适配器发送 5.1、指示接收器播放广播的助手 |
+| `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB。麦克风的播放由 `audio-render` 负责 |
+| `crates/profiles` | `lan-audio` | PC 音频链路：通过局域网把 PCM 从一台 PC 发送到另一台 PC，经过配对和加密 |
+| `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows。`hid-types` 提供 `bt-api` 使用的输入类型 |
+| `crates/profiles` | `link-api` | 协议栈之上的代码与已连接设备通信所用的 API：RFCOMM、L2CAP、GATT 和 SDP 各一个 trait，以及它们的数据类型。`bt-api` 也包含全部这些内容 |
+| `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
+| `crates/stack` | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
+| `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、LE Audio（`le/`） |
+| `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（A2DP 流、音量和按键、语音链路、LE Audio、广播、助听器、键盘和鼠标、配对、设备搜索、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点；`bt-host` 为 `BtHost` 实现这些 trait |
+| `crates/stack` | `bt-store` | 配对文件：链接密钥、LE 绑定、从 Windows 获取的 LE 密钥、协调集、GATT 缓存和 HID 描述符。协议栈运行时由 `bt-host` 使用，停止时由核心修改 |
+| `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径；HCI 捕获（`.pklg`） |
+| `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
+| `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |
+| `crates/transport` | `driver-proto` | 应用与 BlueCaster 自有 USB 驱动程序之间传递的消息 |
+| `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关 USB 适配器及其驱动程序的信息：设备的 ID 和状态、驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 和核心使用 |
+| `crates/platform` | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
+| `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每种角色一个 trait（加密文件、USB 适配器、Windows 自带的蓝牙、Wi-Fi、电源、系统信息、进程、输入、名称）及其数据类型 |
+| `crates/platform` | `os-host` | 用 `win-sys` 实现 `os-api` 的 trait |
+| `crates/platform` | `ipc` | 核心与窗口共享的协议类型（serde；用 `ts-rs` 生成 TypeScript 类型）以及管道分帧 |
+| `crates/platform` | `service-trust` | 向 Windows 查询 BlueCaster 服务的状态，并检查管道是否确实属于该服务 |
+| `crates/platform` | `session-host` | 在统一的接口 `SessionHost` 之后运行与会话绑定的工作（设备列表、捕获、播放），可以在核心的进程中运行，也可以通过命名管道在会话代理（`--session-agent`）中运行 |
+| `crates/platform` | `extern-version` | 构建时检查 `extern/` 中的每个库是否位于 `extern/versions.txt` 列出的提交 |
+| `crates/app` | `bluecaster-core`（目录 `core`） | 状态机、重新连接、睡眠 / 恢复、配置文件、设置和 v1 迁移、音量同步、输出静音、更新检查、Realtek 固件下载、接收器测试客户端、统计 |
+| `crates/app` | `ui-model` | 不依赖窗口本身的窗口逻辑：窗口所见的核心状态、翻译、格式化以及各页面的规则；全部可用普通的 `cargo test` 测试 |
+| `crates/app` | `ui-host` | 窗口进程中与界面无关的工作：与核心的连接、应用内更新（用 `minisign-verify` 校验签名）、服务附加组件、单实例处理和日志 |
+| `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 经 BlueCaster 修改的第三方 crate，用来替代其 crates.io 版本 |
+| `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、托盘（`tao` 事件循环上的 `tray-icon`）、IPC 服务器、`--cli` |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：基于 GPUI（`gpui-kit`）的页面、控件和主题，以及托盘浮出窗口 |
+| `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提升权限运行的辅助程序 |
 
 ## 音频路径与线程 {#audio-path-and-threads}
 
@@ -331,6 +385,7 @@ sequenceDiagram
 - **固件加载**
   - Realtek 和 Broadcom 通过 BTstack 的芯片组驱动加载
   - Intel（传统和 TLV bootloader）基于通用芯片加载程序接口（`bringup`）以 Rust 实现
+  - 加载程序、芯片探测和芯片脚本位于 `bt-chips` crate 中，由 `bt-host` 在自己的线程上运行
   - 适配器启动期间，**适配器**页面会显示加载进度
 - **开发者模式**
   - 芯片探测：适配器对标准读取命令的应答，以 JSON 报告保存在 `logs\probe\`
@@ -352,7 +407,7 @@ sequenceDiagram
 - **来源**：默认输出设备的系统环回、所选（虚拟）设备的环回，或单个应用及其子进程的进程环回（Windows 10 内部版本 19041 或更高版本）
 - **格式**：提供设备在共享模式下的混音格式（通常为 float32）。由流水线为编码器转换。
 - **应用程序模式**：等待应用启动，并在应用重启后继续捕获
-- **应用音量**（`mixer`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
+- **应用音量**（`audio-devices`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
   - 会话的音量会作用于环回捕获。
   - 即使在系统环回串流期间核心将该输出静音，也是如此（`bluecaster-core::mute_output`）。
 
@@ -382,7 +437,7 @@ sequenceDiagram
 - 其他用户无法读取这些文件，复制到其他电脑上也无法读取。
 - 旧版本的明文文件会被读取并以加密形式重写。
 - 无法解密的文件保留为 `<名称>.undecryptable`，其设备需要重新配对。
-- BTstack 的 LE TLV 由 BlueCaster 自己保存（`btstack-sys` 的 `TlvStore`，内容与 `btstack_tlv_windows` 写入的相同）。
+- BTstack 的 LE TLV 由 BlueCaster 自己保存（`bt-store` 的 `TlvFile`，内容与 `btstack_tlv_windows` 写入的相同）。
 - 恢复时由管理员权限的辅助程序读取的 `keys_for_windows.json` 仍为明文，因为辅助程序可能以另一位管理员身份运行。辅助程序结束后即删除该文件。
 
 ### 音频编码器
@@ -435,7 +490,7 @@ sequenceDiagram
 
 #### 编码器接口
 
-- 所有编码器都实现了 `codec::Encoder` trait。编码器声明 PCM 格式以及每次调用消耗的帧数，并返回编解码器帧。
+- 所有编码器都实现了 `codec::Encoder` trait。编码器声明 PCM 格式以及每次调用消耗的帧数，并返回编解码器帧。如需添加编解码器，请参阅[开发者笔记](../codec-dev)。
 - libopenaptx 要求输入为每组 4 个立体声采样、打包为 24 位小端序的 PCM。
   - aptX 封装会将 16 位或 32 位采样转换为该格式。
   - 单声道输入会复制到两个声道。
@@ -554,7 +609,7 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
   - 每个 `-sys` crate 在 `build.rs` 中用 MSVC 从 `extern/` 中的 git 子模块编译其 C 库。
   - 只有开发者工具 `tools/a2dp_decode` 使用 CMake 构建。
 - **窗口**与其他部分一样用 Rust 编写，因此只用 Cargo 即可构建 `bluecaster.exe`。
-- 供第三方工具使用的 **TypeScript 类型**：`cargo test -p ipc export_bindings` 会根据 Rust 类型生成 IPC 协议的 TypeScript 类型，输出到 `app/src/crates/ipc/bindings`。
+- 供第三方工具使用的 **TypeScript 类型**：`cargo test -p ipc export_bindings` 会根据 Rust 类型生成 IPC 协议的 TypeScript 类型，输出到 `crates/platform/ipc/bindings`。
 - **语言文件**（`app/lang/*.json`）：窗口和核心的托盘菜单都使用这些文件。
 - **发布**：`installer/build-release.ps1` 生成安装程序（Inno Setup，`installer/BlueCaster.iss`）、便携版 zip 和更新程序清单。请参阅[构建](building)。
 

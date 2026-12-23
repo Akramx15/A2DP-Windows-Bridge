@@ -17,7 +17,7 @@ A third-party tool can talk to the BlueCaster core to:
 Tools that do this are listed on [Works With](works-with).
 
 {: .warning }
-> The protocol may still change between versions. The source of truth is [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) and the TypeScript types generated from it in [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). This page explains how to use them; it does not list every field.
+> The protocol may still change between versions. The source of truth is [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) and the TypeScript types generated from it in [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). This page explains how to use them; it does not list every field.
 
 ## Table of contents
 {: .no_toc .text-delta }
@@ -153,6 +153,20 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 - `vid` and `pid` are numbers.
 - `windows_name`, `chip` and `bt_version` can be `null`.
 - `chip` is known only for Realtek adapters.
+
+### The codec catalogue {#codec-catalogue}
+
+`codec_catalogue` lists the codecs of the core, with one entry per codec card in BlueCaster. The list stays the same while the core runs, so there is no event for it. Older cores do not send this field.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` is the card's key in a profile's `codec_settings` and `codec_order`.
+- `codec` is the value to use for a profile's `codec`. It differs from `id` only for `aptxadll`, the low latency mode of aptX Adaptive (`codec` is `aptxad`, and the profile's `quality` is `ll`).
+- `built_in` is `false` for a codec that this build cannot stream. `developer` marks codecs that need developer mode.
+- In `rates` and `depths`, `0` means Auto.
+- `options` lists the codec's own settings. Their keys appear in a profile and in its `codec_settings` entries.
 
 ### Revisions
 

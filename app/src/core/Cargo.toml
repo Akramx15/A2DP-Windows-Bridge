@@ -19,7 +19,17 @@ le-game-codec = ["bluecaster-core/le-game-codec", "pipeline/le-game-codec"]
 
 [dependencies]
 bluecaster-core.workspace = true
+# The stack's API (roles, data types); bt-host is the stack behind it
+bt-api.workspace = true
+# The HCI capture
+bt-hci.workspace = true
 bt-host.workspace = true
+# pairing.rs, driver.rs: the key files
+bt-store.workspace = true
+# Chip loaders, tables, probe and scripts; the driver store
+bt-chips.workspace = true
+# The link statistics and the encode threads' ends of the stack's queues
+media-queue.workspace = true
 # cli.rs: --le-probe (advertising data, BASS receive states)
 le-audio.workspace = true
 # cli.rs: -u (UsbSelector)
@@ -28,11 +38,15 @@ codec = { workspace = true, features = ["default"] }
 # cli.rs: --eq's points
 dsp.workspace = true
 ipc.workspace = true
+# Whether the service's pipe is the service's
+service-trust.workspace = true
 # cli.rs: the PC audio link's identities and discovery (--pc-link-pair)
 lan-audio.workspace = true
 # state.rs: the pairing code wiped once it is in pc_link.pairing_open's answer
 zeroize = "1"
 win-sys.workspace = true
+# os.rs: what the core takes from Windows, handed in at start
+os-host.workspace = true
 input-helper.workspace = true
 audio-capture.workspace = true
 # state.rs: Developer > Measurements (channel options, spectrum)

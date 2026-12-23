@@ -18,7 +18,7 @@ nav_order: 2.7
 Инструменты, которые это делают, перечислены на странице [Совместимые инструменты](works-with).
 
 {: .warning }
-> Протокол ещё может меняться от версии к версии. Точное описание протокола — [`app/src/crates/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/app/src/crates/ipc/src/protocol.rs) и сгенерированные из него типы TypeScript в [`app/src/crates/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/app/src/crates/ipc/bindings). Эта страница объясняет, как ими пользоваться, но не перечисляет все поля.
+> Протокол ещё может меняться от версии к версии. Точное описание протокола — [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) и сгенерированные из него типы TypeScript в [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Эта страница объясняет, как ими пользоваться, но не перечисляет все поля.
 
 ## Содержание
 {: .no_toc .text-delta }
@@ -154,6 +154,20 @@ sequenceDiagram
 - `vid` и `pid` — числа.
 - `windows_name`, `chip` и `bt_version` могут быть `null`.
 - `chip` известен только для адаптеров Realtek.
+
+### Каталог кодеков {#codec-catalogue}
+
+`codec_catalogue` — список кодеков ядра: по одной записи на каждую карточку кодека в BlueCaster. Пока ядро работает, список не меняется, поэтому события для него нет. Более старые версии ядра не отправляют это поле.
+
+```json
+{"id": "lhdcv5", "codec": "lhdcv5", "name": "LHDC V5", "built_in": true, "developer": false, "auto": true, "qualities": [{"id": "hq", "kbps": "1000", ...}, ...], "abr": true, "rates": [0, 44100, 48000, 96000, 192000], "depths": [0, 16, 24], "options": [{"key": "lhdcv5_low_latency", "kind": "bool"}], ...}
+```
+
+- `id` — ключ карточки в полях `codec_settings` и `codec_order` профиля.
+- `codec` — значение для поля `codec` профиля. Оно отличается от `id` только у `aptxadll`, режима низкой задержки aptX Adaptive (`codec` — `aptxad`, а `quality` в профиле — `ll`).
+- `built_in` равно `false` для кодека, который эта сборка не может передавать. `developer` отмечает кодеки, для которых нужен режим разработчика.
+- В `rates` и `depths` значение `0` означает «Авто».
+- `options` — список собственных настроек кодека. Их ключи используются в профиле и в записях `codec_settings`.
 
 ### Ревизии
 

@@ -75,8 +75,8 @@ use gpui_kit::{
 };
 use ipc::{AudioDevice, MediaEq, Method, Profile, StreamState};
 use ui_model::codecs::{
-    CARD_ORDER, CodecChoice, DevMode, auto_keeps_codec_settings, caps_for_settings, card_of, card_order, codec_spec,
-    sbc_caps_for_settings,
+    CodecChoice, DevMode, auto_keeps_codec_settings, caps_for_settings, card_of, card_order, codec_spec,
+    default_card_order, sbc_caps_for_settings,
 };
 use ui_model::i18n::t;
 use ui_model::le_presets;
@@ -1309,7 +1309,7 @@ impl DeviceCodecs {
                 .collect();
         // The cards shown back in their default order: the default order, the
         // hidden ones too (issue #86: no Reset for an order that changes nothing)
-        let next = if shown_in_default_order(&next, &ids) { CARD_ORDER.to_vec() } else { next };
+        let next = if shown_in_default_order(&next, &ids) { default_card_order().to_vec() } else { next };
         if next == card_order(&shown_profile(snap, &e).codec_order) {
             self.drag_order = None;
             cx.notify();
@@ -1639,7 +1639,7 @@ impl DeviceCodecs {
                         )
                         .icon(icon(IconName::ArrowReset))
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_order(CARD_ORDER.to_vec(), cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.save_order(default_card_order().to_vec(), cx))),
                     )
                 }))
             })

@@ -22,6 +22,7 @@ BlueCaster brings high-quality Bluetooth codecs to Windows without a kernel driv
 - **Codecs**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ and SBC, plus LC3 over LE Audio (experimental).
 - **Windows' own Bluetooth stack**: supports only SBC, classic aptX and AAC (Windows 11 only) for A2DP. BlueCaster adds the others.
 - **Transport**: **BTstack + WinUSB**. Everything runs in user mode, so no driver signing is needed.
+  - BlueCaster's own adapter driver is in development as an experimental developer-mode option. See the [developer note](driver-method-dev).
 - **Language**: BlueCaster 2.0 is written in Rust.
   - The C libraries that cannot be replaced (BTstack and the codec encoders) are compiled from source and called through small FFI crates.
   - Everything else is Rust, the SBC encoder included.
@@ -129,36 +130,89 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 
 ## Crate Structure
 
-The code is one Cargo workspace (`Cargo.toml` at the repository root) in five layers.
+The code is one Cargo workspace (`Cargo.toml` at the repository root).
 
-- Each layer depends only on the layers below it.
-- **Libraries**: `app/src/crates/`.
+- **Libraries**: `crates/<layer>/<crate>`, one folder per layer.
 - **Programs**: `app/src/core`, `app/src/ui` and `app/src/driver`.
-- The vendored `aptx-adaptive` crate is a path dependency of `codec` and stays out of the workspace.
+- The vendored `aptx-adaptive` crate is a path dependency of `codec-aptx-adaptive` and stays out of the workspace.
 - Only the `*-sys` crates and `win-sys` may contain `unsafe` code. All other crates have `#![forbid(unsafe_code)]`.
 
-| Layer | Crate | Does |
-|:------|:------|:-----|
-| 1. FFI | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
-| 1. FFI | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
-| 1. FFI | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
-| 2. Parts | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
-| 2. Parts | `aptx-adaptive` | The aptX Adaptive encoder in Rust (vendored from AKS-Logic/aptx-adaptive-linux, MIT) |
-| 2. Parts | `codec` | The `Encoder` trait, the SBC encoder (Rust port of Bluedroid's), safe wrappers of the C encoders, Codec Information parsing and the codec choice |
-| 2. Parts | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); device and app lists, test tone, per-app volume (Volume Mixer) |
-| 2. Parts | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
-| 2. Parts | `voice-link` | The headset microphone's audio (developer mode): mono PCM rendered to the chosen output device (WASAPI), the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads |
-| 2. Parts | `le-audio` | LE Audio: the logic without BTstack or Windows (assigned numbers, LTV, PACS / ASCS PDUs, presets, the CSIP / VCP / MCP / CCP models) |
-| 3. Engine | `session-host` | Runs the session-bound work (device lists, capture, playback) behind one facade, `SessionHost`, either in the core's process or in the session agent (`--session-agent`) over a named pipe |
-| 3. Engine | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), link keys, a device's SDP services, AFH, firmware loading and chip loaders (`bringup`), the chip probe and chip scripts, HCI capture (`.pklg`), LE Audio (`le/`) |
-| 3. Engine | `pipeline` | PCM rings, format conversion, downmix, encoding, media payloads, pacing, ABR |
-| 4. Core | `bluecaster-core` (directory `core`) | The state machine, reconnects, sleep / resume, profiles, settings and the v1 migration, volume sync, the output mute, update check, Realtek firmware download, the receiver test client, statistics, vendor protocols (`vendor/`) |
-| 4. Core | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`) and the pipe framing |
-| 4. Core | `ui-model` | The window's logic without the window: the core's state as the window sees it, translations, formatting and the screens' rules; plain `cargo test` covers all of it |
-| 4. Core | `ui-host` | The window process's non-UI work: the connection to the core, in-app updates (signatures checked with `minisign-verify`), the service add-on, single-instance handling and the log |
-| 5. Programs | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: core, tray (`tray-icon` on a `tao` event loop), IPC server, `--cli` |
-| 5. Programs | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window |
-| 5. Programs | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: the elevated helper |
+Audio passes through the layers in this order: audio → codecs → processing → profiles → stack → transport. `cargo tree` confirms these rules today:
+
+- The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
+- The processing crates do not depend on the stack either.
+- `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which `bt-host` implements.
+- `bluecaster-core` also calls the running stack only through `bt-api`. It uses `bt-host` directly only to configure and start the stack. The key files come from `bt-store` and the HCI capture from `bt-hci`.
+- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` takes encoded packets from `media-queue`.
+- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`. `hci-transport` implements the trait.
+
+Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`.
+
+Code that calls the operating system stays in the layer that owns it:
+
+- the platform layer
+- the audio layer's device crates (`audio-capture`, `audio-render`, `audio-devices`)
+- `pcm-link`, the memory that two processes share for audio
+- `hci-transport`, the connection to the adapter
+- `input-helper`, which passes keyboard and mouse input to Windows
+- the programs in `app/src`, and `ui-host`, which belongs to the window's program
+
+Every other crate takes what it needs from the operating system through a hook or a trait. A crate that owns that part of the system fills it in. At start, `bluecaster-core.exe` passes the core an implementation of `os-api`, and the core uses it to set most of the hooks (`os_hooks`).
+
+`python tools/check_layers.py` checks these rules, and CI runs the script. The script lists every exception with its reason.
+
+| Folder | Crate | Does |
+|:--|:--|:--|
+| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); app list, test tone, reopening a source that stopped (`supervise`) |
+| `crates/audio` | `audio-render` | Playback in Windows: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI), WAV files, test signals on a second output |
+| `crates/audio` | `audio-devices` | Windows' audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer) |
+| `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
+| `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
+| `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
+| `crates/codecs` | `sbc-voice-sys` | Builds BTstack's codecs separately from the stack: the SBC decoder, the mSBC encoder and decoder, CVSD packet loss concealment |
+| `crates/codecs` | `a2dp-caps` | A2DP codec identities and the types of the negotiation, without encoders: the codec table (`CodecKind`), the layout of SBC's and AAC's Codec Information, the `Negotiate` trait and the `Offer` it reads, the configuration types, the developer overrides |
+| `crates/codecs` | `codec-api` | The encoder contract: the `Encoder` trait with its configuration and error types, and the `Codec` descriptor trait; nothing specific to one codec |
+| `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | One crate per codec family, with the family's encoder. An A2DP family's crate also holds the code that reads the family's Codec Information (always built) and the descriptors of the family's codecs (`Codec`). The SBC encoder is a Rust port of Bluedroid's, also for SBC XQ and FastStream; G.722 is in Rust; the other encoders are safe wrappers |
+| `crates/codecs` | `codec` | The registry: hands out each codec's negotiation and descriptor (`codec::negotiation`, `codec::descriptor`), builds its encoder, holds what a device offers (`codec::caps::RemoteCaps`) and chooses the codec. Each codec family has a feature that builds the family's encoder in. With the feature off, BlueCaster still recognises the codec in a device's offers but never uses it |
+| `crates/codecs` | `aptx-adaptive` | The aptX Adaptive encoder in Rust (vendored from AKS-Logic/aptx-adaptive-linux, MIT) |
+| `crates/codecs` | `le-game-codec` | Game Mode: the game codec of LE Audio gaming dongles, an encoder and a decoder |
+| `crates/codecs` | `a2dp-sink` | The A2DP sink tool's receive side: depacketizes and decodes what a source sends |
+| `crates/processing` | `pipeline` | PCM rings, format conversion, downmix, encoding, media payloads, pacing, ABR |
+| `crates/processing` | `media-queue` | Carries encoded audio from the encode threads to the stack: the media packet ring, the LE Audio SDU queues, the link statistics |
+| `crates/processing` | `multi-output` | Sends one capture to several outputs: the delays that keep the outputs in sync, a pair with one output for each ear, the bit rate the outputs share |
+| `crates/processing` | `chain-api` | The contract for audio processing modules: one trait for spatial processing before the audio is split between the outputs, one for the processing of a single output, and a way to change a module's settings while audio plays |
+| `crates/processing` | `spatial-matrix` | The matrix mixer (developer mode), the first spatial module: mixes the source's channels for each output and applies the output's delay, polarity, EQ and crossover |
+| `crates/processing` | `dsp`, `speaker-layout` | EQ, noise gate and limiter; the speaker of each channel and the stereo downmix |
+| `crates/profiles` | `le-audio` | LE Audio: the logic without BTstack or Windows (assigned numbers, LTV, PACS / ASCS PDUs, presets, the CSIP / VCP / MCP / CCP models) |
+| `crates/profiles` | `auracast` | Auracast broadcasts: a broadcast's configuration and volume, 5.1 sent from two adapters, the assistant that tells receivers to play the broadcast |
+| `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads. `audio-render` plays the microphone on the chosen output device |
+| `crates/profiles` | `lan-audio` | PC audio link: PCM from one PC to another over the local network, paired and encrypted |
+| `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows. `hid-types` holds the input types that `bt-api` uses |
+| `crates/profiles` | `link-api` | How the code above the stack talks to a connected device: RFCOMM, L2CAP, GATT and SDP as one trait each, and their data types. `bt-api` includes all of it |
+| `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
+| `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
+| `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, LE Audio (`le/`) |
+| `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
+| `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
+| `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |
+| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
+| `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
+| `crates/transport` | `driver-proto` | The messages between the app and BlueCaster's own USB driver |
+| `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
+| `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
+| `crates/platform` | `os-api` | What the core needs from Windows, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
+| `crates/platform` | `os-host` | Implements the `os-api` traits with `win-sys` |
+| `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`) and the pipe framing |
+| `crates/platform` | `service-trust` | Asks Windows about the BlueCaster service and checks that a pipe really belongs to the service |
+| `crates/platform` | `session-host` | Runs the session-bound work (device lists, capture, playback) behind one facade, `SessionHost`, either in the core's process or in the session agent (`--session-agent`) over a named pipe |
+| `crates/platform` | `extern-version` | Checks at build time that each library in `extern/` is at the commit listed in `extern/versions.txt` |
+| `crates/app` | `bluecaster-core` (directory `core`) | The state machine, reconnects, sleep / resume, profiles, settings and the v1 migration, volume sync, the output mute, update check, Realtek firmware download, the receiver test client, statistics |
+| `crates/app` | `ui-model` | The window's logic without the window: the core's state as the window sees it, translations, formatting and the screens' rules; plain `cargo test` covers all of it |
+| `crates/app` | `ui-host` | The window process's non-UI work: the connection to the core, in-app updates (signatures checked with `minisign-verify`), the service add-on, single-instance handling and the log |
+| `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Third-party crates with BlueCaster's changes, used in place of their crates.io versions |
+| `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: core, tray (`tray-icon` on a `tao` event loop), IPC server, `--cli` |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window |
+| `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: the elevated helper |
 
 ## Audio Path and Threads
 
@@ -330,6 +384,7 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
 - **Firmware loading**
   - Realtek and Broadcom through BTstack's chipset drivers
   - Intel (legacy and TLV bootloaders) in Rust on the common chip loader interface (`bringup`)
+  - The loaders, the chip probe and chip scripts are in the `bt-chips` crate. `bt-host` runs them on its own thread.
   - The Adapters screen shows the loading progress while the adapter starts
 - **Developer mode**
   - The chip probe: what an adapter answers to standard read commands, as a JSON report in `logs\probe\`
@@ -351,7 +406,7 @@ Captures audio in real time using the Windows Audio Session API.
 - **Sources**: system loopback of the default output device, loopback of a chosen (virtual) device, or process loopback of one application and its child processes (Windows 10 build 19041 or later)
 - **Format**: delivers the device's shared-mode mix format (usually float32). The pipeline converts it for the encoder.
 - **Application mode**: waits for the application to start, and resumes capturing it after a restart
-- **App volume** (`mixer`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
+- **App volume** (`audio-devices`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
   - A session's volume applies to loopback capture.
   - This holds even while the core mutes that output during a System Loopback stream (`bluecaster-core::mute_output`).
 
@@ -399,7 +454,7 @@ When the chosen codec falls back and the Device ID names a maker whose app may h
 - Other users cannot read them, and neither can another PC if the files are copied there.
 - Plain-text files from earlier versions are read and rewritten encrypted.
 - A file that cannot be decrypted is kept as `<name>.undecryptable`, and its devices are paired again.
-- BlueCaster keeps BTstack's LE TLV itself (the `TlvStore` of `btstack-sys`, with the content `btstack_tlv_windows` wrote).
+- BlueCaster keeps BTstack's LE TLV itself (the `TlvFile` of `bt-store`, with the content `btstack_tlv_windows` wrote).
 - `keys_for_windows.json`, which the elevated helper reads during a restore, stays plain text, because the helper may run as another administrator. The file is deleted when the helper exits.
 
 ### Audio Encoders
@@ -452,7 +507,7 @@ Developer mode, `abr_extended`.
 
 #### Encoder interface
 
-- All encoders implement the `codec::Encoder` trait. An encoder states the PCM format and the number of frames one call consumes, and returns codec frames.
+- All encoders implement the `codec::Encoder` trait. An encoder states the PCM format and the number of frames one call consumes, and returns codec frames. To add a codec, see the [developer note](codec-dev).
 - libopenaptx expects groups of 4 stereo samples as packed 24-bit little-endian PCM.
   - The aptX wrappers convert the 16-bit or 32-bit samples into that format.
   - Mono input is duplicated to both channels.
@@ -571,7 +626,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
   - Each `-sys` crate compiles its C library from the git submodule in `extern/` with MSVC in `build.rs`.
   - Only the developer tool `tools/a2dp_decode` is built with CMake.
 - **The window** is written in Rust like the rest, so Cargo alone builds `bluecaster.exe`.
-- **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `app/src/crates/ipc/bindings`.
+- **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `crates/platform/ipc/bindings`.
 - **Language files** (`app/lang/*.json`): the window and the core's tray menu both use them.
 - **Release**: `installer/build-release.ps1` makes the installer (Inno Setup, `installer/BlueCaster.iss`), the portable zip and the updater manifest. See [Building](building).
 
