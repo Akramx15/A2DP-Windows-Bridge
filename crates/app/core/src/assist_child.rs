@@ -45,12 +45,24 @@ use serde::{Deserialize, Serialize};
 use crate::adapter_registry::{Claim, Role, registry};
 use crate::auracast_assist::{self as assist, Ask, Assistants, BroadcastSide, Job, Out, Receiver};
 use crate::messages::Msg;
-use crate::sink_child::ChildTransport;
 use crate::stack::StackConfig;
+use crate::stack_child::{ChildKind, ChildTransport};
 use crate::surround_rear::{RearRun, RearState, WireConfig, WireRear, WireSound};
 
 /// The child's first argument
 pub const CHILD_ARG: &str = "--assist-host";
+/// The assistants' process among the core's children
+pub(crate) const CHILD: ChildKind = ChildKind {
+    arg: CHILD_ARG,
+    tag: "assist",
+    folder: "assist-adapter",
+    name: "Auracast assistant",
+    log_prefix: "assist adapter",
+    log_thread: "assist-child-log",
+    host_name: "assist host",
+    info: |m| tracing::info!("{m}"),
+    warn: |m| tracing::warn!("{m}"),
+};
 /// The child's stack is up: a firmware download comes first
 const READY_WAIT: Duration = Duration::from_secs(45);
 /// The core tells the child the broadcast this often
@@ -479,7 +491,7 @@ fn run_core_side(
     if crate::os_hooks::os().secret_scope() == os_api::secrets::Scope::Service {
         cmd.arg("--service-scope");
     }
-    cmd.env("BLUECASTER_INSTANCE", crate::sink_child::tagged_instance(&ipc::instance_suffix(), "assist"))
+    cmd.env("BLUECASTER_INSTANCE", CHILD.instance(&ipc::instance_suffix()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -520,7 +532,7 @@ fn run_core_side(
     if let Some(err) = stderr {
         let _ = std::thread::Builder::new()
             .name("assist-child-log".into())
-            .spawn(move || crate::sink_child::relay_log_as(err, "assist adapter"));
+            .spawn(move || crate::stack_child::relay_log(err, "assist adapter"));
     }
     *inner.stdin.lock().unwrap_or_else(|e| e.into_inner()) = stdin;
     *inner.process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
@@ -537,7 +549,7 @@ fn run_core_side(
             match serde_json::from_str::<FromChild>(&line) {
                 Ok(FromChild::Ready { error, args }) => {
                     let msg = error.map(|k| {
-                        let mut m = Msg::new(crate::sink_child::known_key(&k));
+                        let mut m = Msg::new(crate::stack_child::known_key(&k));
                         m.args = args;
                         m
                     });
@@ -915,7 +927,7 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
             let saved = crate::settings::Settings::load(&opts.config);
             settings.debug_mode = saved.debug_mode;
             settings.own_driver = saved.own_driver;
-            crate::sink_child::check_adapter(id, settings.own_driver())?;
+            crate::stack_child::check_adapter(id, settings.own_driver())?;
             settings.adapter_id = id.clone();
             TransportConfig::Usb(hci_transport::usb::UsbSelector {
                 instance_id: Some(id.clone()),
