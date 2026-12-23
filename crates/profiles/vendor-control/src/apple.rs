@@ -23,8 +23,8 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use bt_api::{L2capCloseReason, L2capError, L2capEvent, VendorHost};
-use ipc::{BudBattery, BudsStatus, EarState, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EarState, NoiseMode};
+use link_api::{L2capCloseReason, L2capError, L2capEvent, VendorHost};
 
 use super::control::{BudsReport, Earbuds, next_noise_mode, toggled_noise_mode};
 
@@ -554,7 +554,7 @@ fn run(
     tx: &Sender<Msg>,
     shared: &std::sync::Mutex<Option<BudsStatus>>,
 ) {
-    let sink = |tx: &Sender<Msg>| -> bt_api::L2capSink {
+    let sink = |tx: &Sender<Msg>| -> link_api::L2capSink {
         let tx = tx.clone();
         Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
     };
@@ -753,13 +753,13 @@ mod tests {
         assert_eq!(b.status.right, Some(BudBattery { percent: 80, charging: false }));
         assert_eq!(b.status.left, Some(BudBattery { percent: 75, charging: true }));
         assert_eq!(b.status.case, Some(BudBattery { percent: 30, charging: false }));
-        assert_eq!(ipc::buds_level(&b.status), Some(75));
+        assert_eq!(crate::fake_host::buds_level(&b.status), Some(75));
         // Left first, the case gone
         b.on_packet(&hex("04 00 04 00 04 00 03 04 01 64 02 01 02 01 63 02 01 08 01 00 04 01"));
         assert_eq!(b.status.left.unwrap().percent, 100);
         assert_eq!(b.status.right.unwrap().percent, 99);
         assert_eq!(b.status.case, None);
-        assert_eq!(ipc::buds_level(&b.status), Some(99));
+        assert_eq!(crate::fake_host::buds_level(&b.status), Some(99));
     }
 
     #[test]
@@ -772,7 +772,7 @@ mod tests {
         assert_eq!(b.status.case, None);
         // One battery: both sides
         b.on_packet(&hex("04 00 04 00 04 00 01 01 01 2A 02 01"));
-        assert_eq!(ipc::buds_level(&b.status), Some(42));
+        assert_eq!(crate::fake_host::buds_level(&b.status), Some(42));
         assert_eq!(battery_cells(&[]), Vec::new());
     }
 
@@ -959,7 +959,7 @@ mod tests {
         assert_eq!(b.status.left, Some(BudBattery { percent: 55, charging: true }));
         assert_eq!(b.status.right, b.status.left);
         assert_eq!(b.status.case, None);
-        assert_eq!(ipc::buds_level(&b.status), Some(55));
+        assert_eq!(crate::fake_host::buds_level(&b.status), Some(55));
         // Earbuds (Fit Pro): each bud, the case reported absent
         let mut b = Buds::for_product(Some(0x2012));
         b.on_packet(&hex("04 00 04 00 04 00 03 04 01 5A 02 01 02 01 50 02 01 08 01 00 04 01"));
@@ -969,7 +969,7 @@ mod tests {
         // A Beats model not in the table: the same
         let mut b = Buds::for_product(Some(0x2025));
         b.on_packet(&hex("04 00 04 00 04 00 01 01 01 2A 02 01"));
-        assert_eq!(ipc::buds_level(&b.status), Some(42));
+        assert_eq!(crate::fake_host::buds_level(&b.status), Some(42));
     }
 
     #[test]

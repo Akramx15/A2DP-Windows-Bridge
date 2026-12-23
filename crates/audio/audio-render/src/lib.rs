@@ -9,32 +9,35 @@
 //!   tool, developer mode).
 //! - [`SignalPlayer`]: a measurement signal on a second output.
 //! - [`MicTap`]: the microphone test's level, recording and playback.
-//! - [`MicDsp`]: the microphone's gain, noise suppression, noise gate
-//!   and limiter, run where the queue is read (the render thread, the WAV
-//!   writer; [`PcmProducer::set_processing`]), before the tap.
+//! - [`Processing`]: what a producer has done to its audio where the queue
+//!   is read (the render thread, the WAV writer;
+//!   [`PcmProducer::set_processing`]), before the tap: the microphone's
+//!   chain, which the caller brings.
 //! - [`drift`]: the queue between two clocks that the renderers and
 //!   voice-link's uplink read through.
+//! - `clock`: the same for stereo music, without dropping or repeating a
+//!   sample (the A2DP sink tool's playback).
 //!
 //! The crate moved out of voice-link, which re-exports it at the old paths;
 //! the log lines keep voice-link's targets. A renderer or source can be
 //! added here without touching the profiles, so nothing from a profile or
 //! the Bluetooth stack may be added: no Bluetooth types, no voice codecs, no
-//! dependency on a crate in crates/profiles or crates/stack, and no unsafe
-//! code (Win32 goes through win-sys).
+//! sound processing (it comes in as a [`Processing`]), no dependency on a
+//! crate of another layer than audio and platform, and no unsafe code
+//! (Win32 goes through win-sys).
 
 #![forbid(unsafe_code)]
 
+mod clock;
 pub mod drift;
-mod process;
 mod render;
 mod signal_out;
 mod tap;
 mod wav;
 
-pub use process::{MicDsp, MicSettings};
 pub use render::{
-    PcmConsumer, PcmCopy, PcmProducer, RenderError, RenderStats, Renderer, StereoFrame, StereoProducer, StereoRenderer,
-    pcm_channel,
+    PcmConsumer, PcmCopy, PcmProducer, Processing, RenderError, RenderStats, Renderer, StereoFrame, StereoProducer,
+    StereoRenderer, pcm_channel,
 };
 pub use signal_out::SignalPlayer;
 pub use tap::MicTap;

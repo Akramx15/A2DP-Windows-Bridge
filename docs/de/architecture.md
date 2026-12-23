@@ -142,18 +142,21 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 
 - Die Crates in transport hängen nicht vom Stack ab (`btstack-sys`, `bt-host`).
 - Auch die Crates in processing hängen nicht vom Stack ab.
-- Auch `vendor-control` hängt nicht vom Stack ab. Es nutzt den Bluetooth-Stack nur über `bt-api`, das `bt-host` implementiert.
+- Auch `vendor-control` hängt nicht vom Stack ab. Es spricht mit einem verbundenen Gerät nur über die Traits aus `link-api`, die `bt-host` implementiert.
 - `bluecaster-core` ruft den laufenden Stack ebenfalls nur über `bt-api` auf. `bt-host` nutzt es direkt nur, um den Stack zu konfigurieren und zu starten. Die Schlüsseldateien kommen aus `bt-store`, die HCI-Mitschnitte aus `bt-hci`.
-- Der Stack hängt von keinem Encoder ab und kennt keinen Codec. `bt-host` erhält seine Stream-Endpunkte und jede Konfiguration über `bt-api` als rohe Codec-Informationen und gibt die Fähigkeiten eines Geräts genauso nach oben weiter. `bt-host` nutzt `a2dp-caps` nur noch für die Einstellungen des Entwicklermodus und übernimmt die kodierten Pakete aus `media-queue`.
+- Der Stack hängt von keinem Encoder ab und kennt keinen Codec. `bt-host` erhält seine Stream-Endpunkte und jede Konfiguration über `bt-api` als rohe Codec-Informationen und gibt die Fähigkeiten eines Geräts genauso nach oben weiter. Die kodierten Pakete übernimmt `bt-host` aus `media-queue`.
+- Der Stack hängt von keinem Crate ab, das das Betriebssystem aufruft, auch nicht indirekt. Der Kern übergibt `bt-host` beim Start den Transport als Trait `TransportSource` aus `bt-hci`. `hci-transport` implementiert diesen Trait.
 
-Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`, und `audio-render` nutzt `dsp` aus `processing`.
+Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`.
 
 Code, der das Betriebssystem aufruft, bleibt in der Schicht, zu der er gehört:
 
 - die Schicht `platform`
 - die Geräte-Crates der Schicht `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- `pcm-link`, der gemeinsame Audiospeicher zweier Prozesse
 - `hci-transport`, die Verbindung zum Adapter
-- die Programme in `app/src`
+- `input-helper`, das Tastatur- und Mauseingaben an Windows weitergibt
+- die Programme in `app/src` und `ui-host`, das zum Programm des Fensters gehört
 
 Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betriebssystem brauchen. Die Implementierung liefert ein Crate, dem dieser Teil des Systems gehört. Beim Start übergibt `bluecaster-core.exe` dem Kern eine Implementierung von `os-api`. Damit setzt der Kern die meisten Hooks (`os_hooks`).
 
@@ -184,6 +187,7 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/profiles` | `voice-link` | Der Ton des Headset-Mikrofons (Entwicklermodus): die heruntergemischte Aufnahme für die Gegenrichtung und die Sprachcodecs CVSD / mSBC / LC3-SWB über SCO-Nutzdaten. `audio-render` gibt das Mikrofon auf dem gewählten Ausgabegerät aus |
 | `crates/profiles` | `lan-audio` | PC-Audioverbindung: PCM von einem PC zu einem anderen über das lokale Netzwerk, gekoppelt und verschlüsselt |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Tastaturen und Mäuse: HID-Berichte werden zu Tasten- und Mausereignissen dekodiert. Ein Hilfsprozess in der Sitzung des Benutzers gibt sie an Windows weiter. `hid-types` enthält die Eingabetypen, die `bt-api` verwendet |
+| `crates/profiles` | `link-api` | So spricht der Code über dem Stack mit einem verbundenen Gerät: je ein Trait für RFCOMM, L2CAP, GATT und SDP, dazu ihre Datentypen. `bt-api` enthält all das ebenfalls |
 | `crates/profiles` | `vendor-control` | Die eigenen Steuerprotokolle der Kopfhörerhersteller (Geräuschunterdrückung, EQ, Multipoint, Akku, Codec-Einstellungen) über RFCOMM, klassisches L2CAP und GATT |
 | `crates/stack` | `btstack-sys` | Baut BTstack mit `cc` (MSVC), handgeschriebene FFI-Deklarationen und sichere Wrapper, `btstack_config.h`. BTstack darf nur auf dem Thread seiner Run Loop aufgerufen werden. Das `!Send`-Token `Stack` stellt das sicher |
 | `crates/stack` | `bt-host` | Führt BTstack auf einem eigenen Thread aus, gesteuert durch Befehle und typisierte Ereignisse: GAP, A2DP Source, AVRCP, SDP, RFCOMM-Kanäle für das Passthrough (`rfcomm.*`), die SDP-Dienste eines Geräts, AFH, Ausführen der Chip-Loader, der Chip-Abfrage und der Chip-Skripte aus `bt-chips`, LE Audio (`le/`) |

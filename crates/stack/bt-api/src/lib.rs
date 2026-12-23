@@ -15,11 +15,10 @@
 //! - [`discovery`]: inquiry, a plain LE scan and names, role [`Discovery`]
 //! - [`events`]: what happens without a call ([`HostEvent`])
 //! - [`hid`]: keyboards and mice, role [`Hid`]
-//! - [`host`]: the roles [`Rfcomm`], [`L2cap`], [`GattClient`], [`Sdp`] and
-//!   [`HostInfo`], and several roles together: [`VendorHost`],
-//!   [`HearingAidHost`] and [`Host`]
+//! - [`host`]: several roles together: [`HearingAidHost`] and [`Host`]
 //! - [`le_stream`]: what LE Audio streams and broadcasts share
 //! - [`link`]: classic links with devices, role [`Links`]
+//! - [`media_tuning`]: developer mode's switches of the A2DP media path
 //! - [`on_air`]: the state of the process's broadcast, for its receivers
 //! - [`outputs`]: more headphones beside the stream's, role [`Outputs`]
 //! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
@@ -56,20 +55,21 @@ pub mod discovery;
 pub mod events;
 pub mod hid;
 pub mod host;
-pub mod l2cap;
-pub mod le;
 pub mod le_stream;
 pub mod link;
+pub mod media_tuning;
 pub mod on_air;
 pub mod outputs;
 pub mod pairing;
-pub mod rfcomm;
-pub mod sdp;
 pub mod sink;
 pub mod store;
 pub mod tuning;
 pub mod unicast;
 pub mod voice;
+
+// What a profile takes to talk to a connected device (crate link-api), at
+// its old paths
+pub use link_api::{addr_str, l2cap, le, parse_addr, rfcomm, sdp};
 
 pub use a2dp::{
     A2dpSetup, A2dpSource, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, NoObserver, RawSep,
@@ -79,7 +79,6 @@ pub use adapter::{Adapter, Canceller, FirmwareFailure, InitFailure};
 pub use asha::{Asha, AshaLink};
 pub use avrcp::{Avrcp, VolumeWatch};
 pub use broadcast::{Auracast, LeReconfigureError};
-pub use bt_hci::{addr_str, parse_addr};
 pub use central::{
     LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_LINK, LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED,
     LE_SECURING_CUT, LeCentral, LeLinkParams,

@@ -61,8 +61,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::{DeviceId, ID_SOURCE_BLUETOOTH, VendorHost};
-use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use link_api::{DeviceId, ID_SOURCE_BLUETOOTH, VendorHost};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -289,10 +289,10 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => {
-                d = bt_api::device_id(&records);
+                d = link_api::device_id(&records);
                 break;
             }
-            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(link_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(_) => break,
         }
     }

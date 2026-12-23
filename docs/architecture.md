@@ -141,18 +141,21 @@ Audio passes through the layers in this order: audio → codecs → processing �
 
 - The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
 - The processing crates do not depend on the stack either.
-- `vendor-control` does not depend on the stack either. It reaches the Bluetooth stack only through `bt-api`, which `bt-host` implements.
+- `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which `bt-host` implements.
 - `bluecaster-core` also calls the running stack only through `bt-api`. It uses `bt-host` directly only to configure and start the stack. The key files come from `bt-store` and the HCI capture from `bt-hci`.
-- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` uses `a2dp-caps` only for the developer overrides and takes encoded packets from `media-queue`.
+- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` takes encoded packets from `media-queue`.
+- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`. `hci-transport` implements the trait.
 
-Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`, and `audio-render` uses `dsp` from `processing`.
+Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`.
 
 Code that calls the operating system stays in the layer that owns it:
 
 - the platform layer
 - the audio layer's device crates (`audio-capture`, `audio-render`, `audio-devices`)
+- `pcm-link`, the memory that two processes share for audio
 - `hci-transport`, the connection to the adapter
-- the programs in `app/src`
+- `input-helper`, which passes keyboard and mouse input to Windows
+- the programs in `app/src`, and `ui-host`, which belongs to the window's program
 
 Every other crate takes what it needs from the operating system through a hook or a trait. A crate that owns that part of the system fills it in. At start, `bluecaster-core.exe` passes the core an implementation of `os-api`, and the core uses it to set most of the hooks (`os_hooks`).
 
@@ -183,6 +186,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/profiles` | `voice-link` | The headset microphone's audio (developer mode): the capture downmixed for the uplink, and the CVSD / mSBC / LC3-SWB voice codecs over SCO payloads. `audio-render` plays the microphone on the chosen output device |
 | `crates/profiles` | `lan-audio` | PC audio link: PCM from one PC to another over the local network, paired and encrypted |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Keyboards and mice: HID reports decoded into key and mouse events, which a helper process in the user's session passes to Windows. `hid-types` holds the input types that `bt-api` uses |
+| `crates/profiles` | `link-api` | How the code above the stack talks to a connected device: RFCOMM, L2CAP, GATT and SDP as one trait each, and their data types. `bt-api` includes all of it |
 | `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
 | `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
 | `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, LE Audio (`le/`) |

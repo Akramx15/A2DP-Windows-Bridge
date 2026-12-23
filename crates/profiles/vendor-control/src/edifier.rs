@@ -106,9 +106,9 @@ use std::ops::RangeInclusive;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudsStatus, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudsStatus, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};

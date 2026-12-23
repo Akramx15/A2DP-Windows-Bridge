@@ -19,7 +19,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 
@@ -203,10 +203,10 @@ pub enum NotAsked {
     Other,
 }
 
-pub fn x3_candidate(records: &[bt_api::SdpRecord]) -> bool {
+pub fn x3_candidate(records: &[link_api::SdpRecord]) -> bool {
     matches!(
-        bt_api::device_id(records),
-        Some(bt_api::DeviceId { source: bt_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
+        link_api::device_id(records),
+        Some(link_api::DeviceId { source: link_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 })
     ) && records.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(OWN_SERVICE))
 }
 
@@ -370,14 +370,14 @@ mod tests {
 
     #[test]
     fn verify_x3_before_writing() {
-        let mut record = bt_api::SdpRecord {
-            device_id: Some(bt_api::DeviceId { source: bt_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
+        let mut record = link_api::SdpRecord {
+            device_id: Some(link_api::DeviceId { source: link_api::ID_SOURCE_BLUETOOTH, vendor: 0x02B0, product: 0 }),
             ..Default::default()
         };
         assert!(!x3_candidate(std::slice::from_ref(&record)));
         record.classes.push(OWN_SERVICE.to_ascii_uppercase());
         assert!(x3_candidate(std::slice::from_ref(&record)));
-        record.device_id.as_mut().unwrap().source = bt_api::ID_SOURCE_USB;
+        record.device_id.as_mut().unwrap().source = link_api::ID_SOURCE_USB;
         assert!(!x3_candidate(&[record]));
         assert_eq!(product_id(&[0, 0x10, 0x74, 6]), Some(ENCO_X3));
         assert_ne!(product_id(&[0, 0x12, 0x4C, 6]), Some(ENCO_X3)); // realme Buds Air7 Pro

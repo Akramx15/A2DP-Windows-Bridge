@@ -2228,7 +2228,7 @@ pub fn remote_chip(d: &media_queue::LinkDetails) -> Option<ipc::RemoteChip> {
             edr_five_slot: f.edr_five_slot(),
             largest_packet: media_queue::stats::best_packet(&f).to_owned(),
         }),
-        device_id: d.device_id.map(bluecaster_core::vendor::device_id_text),
+        device_id: d.device_id.map(bluecaster_core::link::device_id_text),
     })
 }
 

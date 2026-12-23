@@ -61,9 +61,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -1268,7 +1268,7 @@ mod tests {
                 }
             }
             assert!(out.take_sent().is_empty());
-            assert_eq!(out.status, ipc::BudsStatus::default());
+            assert_eq!(out.status, crate::status::BudsStatus::default());
         }
         // No answer: given up, nothing more
         let mut p = Buds::new();
@@ -1516,7 +1516,7 @@ mod tests {
         let mut out = Out::default();
         // Before a model answer: nothing placed
         p.observe(&hex("05 5B 06 00 0A 00 00 02 64 64"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // The app's request is never a report
         p.observe(&hex("05 5A 02 00 00 00"), false, &mut out);
         p.observe(&from_buds(ANSWER, MODEL_READ, &hex("00 A1 00 00 FA F9 01")), true, &mut out);
@@ -1538,7 +1538,7 @@ mod tests {
         let mut out = Out::default();
         p.observe(&from_buds(ANSWER, MODEL_READ, &hex("00 34 12")), true, &mut out);
         p.observe(&hex("05 5B 06 00 0A 00 00 02 64 64"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
     }
 
     /// A probe answered with `answer` (nothing when None): whether

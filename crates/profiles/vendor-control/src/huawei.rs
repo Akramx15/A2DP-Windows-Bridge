@@ -52,8 +52,8 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqStatus, NoiseMode};
+use crate::status::{BudBattery, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -1735,7 +1735,7 @@ mod tests {
         let mut out = Out::default();
         // The app's own requests tell nothing
         p.observe(&packet(NOISE_WRITE, &[(1, &[MODE_CANCELLING, 0x02])]), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         let earbuds = [
             answer(BATTERY_READ, &[(2, &[30, 40, 50]), (3, &[0, 0, 1])]),
             answer(NOISE_READ, &[(1, &[0x02, MODE_CANCELLING])]),

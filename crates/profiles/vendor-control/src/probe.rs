@@ -15,7 +15,7 @@
 
 use std::time::Duration;
 
-use bt_api::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord, VendorHost};
+use link_api::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, SdpRecord, VendorHost};
 
 use super::Place;
 
@@ -140,7 +140,7 @@ fn candidates_in(
     vendor_codec_ids: &[u32],
     mode: impl Fn(&str) -> super::Mode,
 ) -> Vec<&'static str> {
-    let d = bt_api::device_id(records);
+    let d = link_api::device_id(records);
     if !no_maker(d) {
         return Vec::new();
     }
@@ -209,7 +209,7 @@ fn serial_port_on(records: &[SdpRecord], channel: u8) -> bool {
 }
 
 fn jieli(records: &[SdpRecord]) -> bool {
-    let id = bt_api::device_id(records).is_some_and(|d| (d.source, d.vendor) == (ID_SOURCE_BLUETOOTH, JIELI));
+    let id = link_api::device_id(records).is_some_and(|d| (d.source, d.vendor) == (ID_SOURCE_BLUETOOTH, JIELI));
     let named = records.iter().any(|r| {
         is_serial_port(r)
             && !is_update(r)
@@ -250,7 +250,7 @@ fn advertised_in(
     le: bool,
     mode: impl Fn(&str) -> super::Mode,
 ) -> Option<&'static str> {
-    let d = bt_api::device_id(records);
+    let d = link_api::device_id(records);
     let jieli = d.is_some_and(|d| (d.source, d.vendor) == (ID_SOURCE_BLUETOOTH, JIELI));
     if !le || jieli || !no_maker(d) || mode(ADVERTISED) != super::Mode::Auto {
         return None;
@@ -274,7 +274,7 @@ pub fn places(host: &dyn VendorHost, addr: [u8; 6], name: &str) -> Vec<Place> {
     loop {
         match host.device_services(addr) {
             Ok(records) => return places_for(vendor, &records),
-            Err(bt_api::ServicesError::Busy) => match pauses.next() {
+            Err(link_api::ServicesError::Busy) => match pauses.next() {
                 Some(&pause) => std::thread::sleep(pause),
                 None => return Vec::new(),
             },
@@ -468,7 +468,7 @@ mod tests {
             assert_eq!(now.contains(&SHOKZ), added, "{before:?}");
             // No vendor claims it by that service
             for v in VENDORS {
-                let d = bt_api::device_id(&after);
+                let d = link_api::device_id(&after);
                 assert_eq!(
                     v.claim(d, v.lists_own_service(&after), false),
                     v.claim(d, v.lists_own_service(&before), false),

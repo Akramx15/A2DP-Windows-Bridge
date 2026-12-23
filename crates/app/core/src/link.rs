@@ -148,6 +148,12 @@ pub fn slots_ms(slots: u16) -> f64 {
     slots as f64 * SLOT_SECONDS * 1000.0
 }
 
+/// A Device ID in a line ([`crate::vendor::device_id_text`]), with the
+/// company names of bt-chips
+pub fn device_id_text(d: bt_api::DeviceId) -> String {
+    crate::vendor::device_id_text(d, bt_chips::chips::company_name)
+}
+
 /// The remote device's chip in a line: "Airoha (0x0094), Bluetooth 5.3, LMP
 /// subversion 0x1234; EDR 2/3 Mbps, up to 3-DH5". None while nothing is
 /// known.

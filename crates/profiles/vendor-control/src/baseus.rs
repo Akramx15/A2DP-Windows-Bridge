@@ -48,8 +48,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, NoiseMode};
+use crate::status::{BudBattery, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -852,7 +852,7 @@ mod tests {
             let (b, mut out) = found(&hex(answer));
             assert!(!b.identified(), "{answer}");
             assert!(out.take_sent().is_empty(), "{answer}");
-            assert_eq!(out.status, ipc::BudsStatus::default(), "{answer}");
+            assert_eq!(out.status, crate::status::BudsStatus::default(), "{answer}");
         }
     }
 
@@ -1042,7 +1042,7 @@ mod tests {
         let mut out = Out::default();
         // The app's write is not taken as done
         b.observe(&hex("78 9C 00 0C 02 03 03 34 01 05 3B 03"), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         b.observe(&wrapped(&hex("34 01")), true, &mut out);
         assert_eq!(out.status.noise, None);
         b.observe(&wrapped(&hex("33 02 05 01 00")), true, &mut out);
@@ -1059,7 +1059,7 @@ mod tests {
         let mut b = Baseus::default();
         let mut out = Out::default();
         b.observe(&hex("12 34 AA 33 01"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
     }
 
     /// Every frame a whole session sends: route found, every read, writes

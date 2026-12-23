@@ -58,8 +58,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{EqStatus, NoiseMode};
+use crate::status::{EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -97,7 +97,7 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     loop {
         match host.device_services(addr) {
             Ok(records) => return safe_places(&records),
-            Err(bt_api::ServicesError::Busy) => match pauses.next() {
+            Err(link_api::ServicesError::Busy) => match pauses.next() {
                 Some(&pause) => std::thread::sleep(pause),
                 None => break,
             },
@@ -120,8 +120,8 @@ fn starts(s: &str, prefix: &str) -> bool {
 /// service, nor share its channel: the one named like 1MORE's control
 /// record first, then the others as listed. Only with no update service
 /// listed at all may the stack choose the serial port record.
-fn safe_places(records: &[bt_api::SdpRecord]) -> Vec<Place> {
-    let is_update = |r: &bt_api::SdpRecord| {
+fn safe_places(records: &[link_api::SdpRecord]) -> Vec<Place> {
+    let is_update = |r: &link_api::SdpRecord| {
         r.classes.iter().any(|c| starts(c, UPDATE_SERVICE)) || r.name.as_deref().is_some_and(|n| starts(n, UPDATE_NAME))
     };
     let update: Vec<_> = records.iter().filter(|r| is_update(r)).collect();
@@ -1416,7 +1416,7 @@ mod tests {
 
     #[test]
     fn never_to_the_update_service() {
-        let record = |classes: &[&str], channel: Option<u8>| bt_api::SdpRecord {
+        let record = |classes: &[&str], channel: Option<u8>| link_api::SdpRecord {
             classes: classes.iter().map(|c| c.to_string()).collect(),
             rfcomm_channel: channel,
             ..Default::default()
@@ -1447,7 +1447,7 @@ mod tests {
 
     #[test]
     fn every_serial_port_a_place_the_named_one_first() {
-        let record = |classes: &[&str], name: Option<&str>, channel: u8| bt_api::SdpRecord {
+        let record = |classes: &[&str], name: Option<&str>, channel: u8| link_api::SdpRecord {
             classes: classes.iter().map(|c| c.to_string()).collect(),
             name: name.map(str::to_string),
             rfcomm_channel: Some(channel),

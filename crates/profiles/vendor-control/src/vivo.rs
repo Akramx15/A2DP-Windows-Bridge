@@ -23,8 +23,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::{LeAddr, LeKeys, LeScanResult, VendorHost};
-use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EqStatus, NoiseMode};
+use link_api::{LeAddr, LeKeys, LeScanResult, VendorHost};
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -915,7 +915,7 @@ impl Protocol for Buds {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bt_api::LeAddr;
+    use link_api::LeAddr;
 
     fn hex(s: &str) -> Vec<u8> {
         (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()

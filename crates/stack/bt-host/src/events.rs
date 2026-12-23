@@ -30,7 +30,7 @@ pub fn subevent(p: &[u8]) -> Option<u8> {
 }
 
 /// "XX:XX:XX:XX:XX:XX" and back (crate bt-hci: stack-neutral)
-pub use bt_hci::{addr_str, parse_addr};
+pub use bt_api::{addr_str, parse_addr};
 
 /// HCI status / reason codes BlueCaster reports in the log
 pub fn hci_error_string(status: u8) -> &'static str {

@@ -142,18 +142,21 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 
 - transport 中的 crate 不依赖协议栈（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依赖协议栈。
-- `vendor-control` 也不依赖协议栈。它只通过 `bt-api` 使用蓝牙协议栈，`bt-api` 由 `bt-host` 实现。
+- `vendor-control` 也不依赖协议栈。它只通过 `link-api` 中的 trait 与已连接的设备通信，这些 trait 由 `bt-host` 实现。
 - `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈时直接使用 `bt-host`。密钥文件由 `bt-store` 处理，HCI 捕获由 `bt-hci` 处理。
-- 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它只为开发者模式设置使用 `a2dp-caps`，并从 `media-queue` 取得编码后的数据包。
+- 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它从 `media-queue` 取得编码后的数据包。
+- 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。该 trait 由 `hci-transport` 实现。
 
-其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
+其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
 
 调用操作系统的代码留在负责相应功能的层中：
 
 - platform 层
 - audio 层的设备 crate（`audio-capture`、`audio-render`、`audio-devices`）
+- `pcm-link`，即两个进程共享的音频内存
 - 负责连接适配器的 `hci-transport`
-- `app/src` 中的程序
+- 把键盘和鼠标输入传给 Windows 的 `input-helper`
+- `app/src` 中的程序，以及属于窗口程序的 `ui-host`
 
 其他 crate 需要操作系统的功能时，通过钩子或 trait 获取，由负责该功能的 crate 提供实现。启动时，`bluecaster-core.exe` 将 `os-api` 的实现传给核心，核心再用它设置大多数钩子（`os_hooks`）。
 
@@ -184,6 +187,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/profiles` | `voice-link` | 耳机麦克风的音频（开发者模式）：把捕获的音频缩混后用于上行，以及基于 SCO 负载的语音编解码器 CVSD / mSBC / LC3-SWB。麦克风的播放由 `audio-render` 负责 |
 | `crates/profiles` | `lan-audio` | PC 音频链路：通过局域网把 PCM 从一台 PC 发送到另一台 PC，经过配对和加密 |
 | `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 键盘和鼠标：把 HID 报告解码为按键和鼠标事件，再由用户会话中的辅助进程传给 Windows。`hid-types` 提供 `bt-api` 使用的输入类型 |
+| `crates/profiles` | `link-api` | 协议栈之上的代码与已连接设备通信所用的 API：RFCOMM、L2CAP、GATT 和 SDP 各一个 trait，以及它们的数据类型。`bt-api` 也包含全部这些内容 |
 | `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
 | `crates/stack` | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
 | `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、LE Audio（`le/`） |

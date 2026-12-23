@@ -98,9 +98,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -381,11 +381,11 @@ impl Curve {
 
     /// The bands for the app: their own frequencies, `min` to `max` tenths
     /// of a dB (wider when a gain read is outside), in 0.1 dB steps
-    pub(super) fn eq_bands(&self, min: i16, max: i16) -> Vec<ipc::EqBand> {
+    pub(super) fn eq_bands(&self, min: i16, max: i16) -> Vec<crate::status::EqBand> {
         self.tenths()
             .into_iter()
             .zip(&self.bands)
-            .map(|(t, b)| ipc::EqBand { hz: u32::from(b.hz), min: min.min(t), max: max.max(t), step: 1 })
+            .map(|(t, b)| crate::status::EqBand { hz: u32::from(b.hz), min: min.min(t), max: max.max(t), step: 1 })
             .collect()
     }
 }
@@ -2380,7 +2380,7 @@ mod tests {
         assert_eq!(c.tenths(), [-15, 27, 30, -29, 30]);
         assert_eq!(c.bytes(), hex(EDGE_CURVE));
         let bands = c.eq_bands(EQ_MIN, EQ_MAX);
-        assert_eq!(bands[0], ipc::EqBand { hz: 23, min: -120, max: 30, step: 1 });
+        assert_eq!(bands[0], crate::status::EqBand { hz: 23, min: -120, max: 30, step: 1 });
         // Without the gain before them, filter 13
         let c = Curve::parse(
             &hex("00 04 00 78 0B 33 0D 00 B4 01 F4 0B 33 0D 00 00 05 DC 0B 33 0D 00 00 13 88 0B 33 0D 00 00 2E E0 0B 33 0D 00 00"),

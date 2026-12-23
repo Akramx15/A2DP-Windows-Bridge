@@ -142,18 +142,21 @@ O áudio passa pelas camadas nesta ordem: audio → codecs → processing → pr
 
 - Os crates de transport não dependem da pilha (`btstack-sys`, `bt-host`).
 - Os crates de processing também não dependem da pilha.
-- O `vendor-control` também não depende da pilha. Ele usa a pilha Bluetooth só pelo `bt-api`, que o `bt-host` implementa.
+- O `vendor-control` também não depende da pilha. Ele se comunica com um dispositivo conectado só pelos traits do `link-api`, que o `bt-host` implementa.
 - O `bluecaster-core` também chama a pilha em execução só pelo `bt-api`. Ele usa o `bt-host` diretamente só para configurar e iniciar a pilha. Os arquivos de chaves ficam no `bt-store` e a captura HCI, no `bt-hci`.
-- A pilha não depende dos codificadores e não conhece nenhum codec. O `bt-host` recebe seus endpoints de transmissão e cada configuração pelo `bt-api` como informações brutas de codec, e repassa as capacidades de um dispositivo da mesma forma. O `bt-host` usa o `a2dp-caps` só para os ajustes do modo de desenvolvedor e recebe os pacotes codificados do `media-queue`.
+- A pilha não depende dos codificadores e não conhece nenhum codec. O `bt-host` recebe seus endpoints de transmissão e cada configuração pelo `bt-api` como informações brutas de codec, e repassa as capacidades de um dispositivo da mesma forma. O `bt-host` recebe os pacotes codificados do `media-queue`.
+- A pilha não depende de nenhum crate que chame o sistema operacional, nem indiretamente. Ao iniciar, o núcleo entrega ao `bt-host` o transporte como o trait `TransportSource` do `bt-hci`. O `hci-transport` implementa esse trait.
 
-Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`, e o `audio-render` usa o `dsp`, de `processing`.
+Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`.
 
 O código que chama o sistema operacional fica na camada responsável por ele:
 
 - a camada `platform`
 - os crates de dispositivos da camada `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- o `pcm-link`, a memória que dois processos compartilham para o áudio
 - o `hci-transport`, a conexão com o adaptador
-- os programas em `app/src`
+- o `input-helper`, que repassa ao Windows a entrada do teclado e do mouse
+- os programas em `app/src` e o `ui-host`, que faz parte do programa da janela
 
 Os outros crates obtêm o que precisam do sistema operacional por meio de um hook ou de um trait. Um crate responsável por essa parte do sistema fornece a implementação. Ao iniciar, o `bluecaster-core.exe` entrega ao núcleo uma implementação do `os-api`, com a qual o núcleo configura a maioria dos hooks (`os_hooks`).
 
@@ -184,6 +187,7 @@ O comando `python tools/check_layers.py` verifica essas regras e também é exec
 | `crates/profiles` | `voice-link` | O áudio do microfone do headset (modo de desenvolvedor): a captura convertida em mono (downmix) para o envio e os codecs de voz CVSD / mSBC / LC3-SWB em payloads SCO. O `audio-render` reproduz o microfone no dispositivo de saída escolhido |
 | `crates/profiles` | `lan-audio` | Link de áudio entre PCs: PCM de um PC para outro pela rede local, pareado e criptografado |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Teclados e mouses: os relatórios HID são decodificados em eventos de tecla e de mouse. Um processo auxiliar na sessão do usuário os repassa ao Windows. O `hid-types` contém os tipos de entrada que o `bt-api` usa |
+| `crates/profiles` | `link-api` | Como o código acima da pilha se comunica com um dispositivo conectado: um trait para cada um de RFCOMM, L2CAP, GATT e SDP, e os tipos de dados deles. O `bt-api` também inclui tudo isso |
 | `crates/profiles` | `vendor-control` | Os protocolos de controle próprios dos fabricantes de fones (cancelamento de ruído, equalizador, multiponto, bateria, configurações de codec) por RFCOMM, L2CAP clássico e GATT |
 | `crates/stack` | `btstack-sys` | Compila a BTstack com `cc` (MSVC), declarações FFI escritas à mão e wrappers seguros, `btstack_config.h`. A BTstack só pode ser chamada na thread do seu loop de execução, o que o token `!Send` `Stack` garante |
 | `crates/stack` | `bt-host` | Executa a BTstack em uma thread própria, controlada por comandos e eventos tipados: GAP, A2DP Source, AVRCP, SDP, canais RFCOMM para a passagem direta (`rfcomm.*`), os serviços SDP de um dispositivo, AFH, a execução dos carregadores de chip, da sondagem do chip e dos scripts do chip do `bt-chips`, LE Audio (`le/`) |

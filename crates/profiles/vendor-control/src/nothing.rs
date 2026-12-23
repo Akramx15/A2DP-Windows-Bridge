@@ -70,9 +70,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, EqBand, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -1348,7 +1348,7 @@ impl Protocol for Noise {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ipc::BudsStatus;
+    use crate::status::BudsStatus;
 
     fn hex(s: &str) -> Vec<u8> {
         s.split_whitespace().map(|b| u8::from_str_radix(b, 16).unwrap()).collect()

@@ -368,14 +368,14 @@ classic devices, the media configuration on LE Audio devices.
 ## Voice audio plumbing (crates `crates/profiles/voice-link` and `crates/audio/audio-render`)
 
 - `#![forbid(unsafe_code)]` in both.
-- The renderers, the WAV writer, the tap, the processing and the drift
-  control are in `audio-render`; voice-link re-exports them, so the
-  `voice_link::` paths below still work.
+- The renderers, the WAV writer, the tap and the drift control are in
+  `audio-render`, and the processing is in `dsp` (`mic_live`). voice-link
+  re-exports them, so the `voice_link::` paths below still work.
 - voice-link's dependencies: `audio-capture` (for `Format`, `Sink`),
-  `audio-render`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys` (codecs),
-  `thiserror`.
+  `audio-render`, `dsp`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys`
+  (codecs), `thiserror`.
 - audio-render's dependencies: `wasapi`, `win-sys` (COM apartment, MMCSS),
-  `dsp`, `test-signal`, `rtrb`, `tracing`, `thiserror`.
+  `test-signal`, `rtrb`, `tracing`, `thiserror`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
   audio-render logs under voice-link's targets (`voice_link::render`,
   `voice_link::wav`, `voice_link::signal_out`).
@@ -1418,8 +1418,8 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
 
 ### Where it runs
 
-- `PcmProducer::set_processing` hands a `Processor` to whoever reads the
-  queue:
+- `PcmProducer::set_processing` hands the chain (`voice_link::mic_processing`)
+  to whoever reads the queue:
   - the render thread (`Feeder::step`, after the prefill / drift control,
     before `upmix`);
   - or the WAV writer (`PcmConsumer::pop`).

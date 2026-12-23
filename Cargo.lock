@@ -956,9 +956,9 @@ dependencies = [
 name = "bt-api"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "bt-hci",
  "hid-types",
  "le-audio",
+ "link-api",
  "media-queue",
 ]
 
@@ -989,7 +989,6 @@ dependencies = [
  "bt-hci",
  "bt-store",
  "btstack-sys",
- "hci-transport",
  "hid-input",
  "le-audio",
  "media-queue",
@@ -1002,7 +1001,6 @@ name = "bt-store"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-api",
- "bt-hci",
  "tracing",
  "win-sys",
 ]
@@ -4179,8 +4177,6 @@ version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "hid-types",
  "thiserror 2.0.21",
- "tracing",
- "win-sys",
 ]
 
 [[package]]
@@ -5129,6 +5125,13 @@ name = "linebender_resource_handle"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
+
+[[package]]
+name = "link-api"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "media-queue",
+]
 
 [[package]]
 name = "link-section"
@@ -9559,9 +9562,8 @@ name = "vendor-control"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "a2dp-caps",
- "bt-api",
  "bt-chips",
- "ipc",
+ "link-api",
  "serde",
  "time",
  "tracing",
@@ -9585,6 +9587,7 @@ version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-capture",
  "audio-render",
+ "dsp",
  "lc3-sys",
  "rtrb",
  "sbc-voice-sys",

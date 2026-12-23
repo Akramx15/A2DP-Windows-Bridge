@@ -44,8 +44,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqStatus, NoiseMode};
+use crate::status::{BudBattery, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{self, Control, Out};

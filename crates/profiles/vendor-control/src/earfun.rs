@@ -116,9 +116,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{EqBand, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -405,7 +405,7 @@ pub const CONTROL: Control = Control { places, protocol };
 /// The serial port; named by its UUID where the address is in EarFun's own
 /// block, which lets [`protocol`] try EarFun's own frame
 fn places(_: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
-    match bt_api::parse_uuid(SERIAL_PORT) {
+    match link_api::parse_uuid(SERIAL_PORT) {
         Some(uuid) if earfun_address(addr) => vec![Place::Uuid(uuid)],
         _ => PLACES.to_vec(),
     }
@@ -2260,7 +2260,7 @@ mod tests {
         assert!(!earfun_address([0x70, 0x5A, 0x6F, 0x51, 0x02, 0x03]));
         assert!(!earfun_address([0x70, 0x5A, 0x6E, 0x61, 0x02, 0x03]));
         // The protocol learns it from the place: the serial port by its UUID
-        let uuid = bt_api::parse_uuid(SERIAL_PORT).unwrap();
+        let uuid = link_api::parse_uuid(SERIAL_PORT).unwrap();
         let mut out = Out::default();
         let mut own = protocol(&[Place::Uuid(uuid)]);
         let mut other = protocol(&PLACES);

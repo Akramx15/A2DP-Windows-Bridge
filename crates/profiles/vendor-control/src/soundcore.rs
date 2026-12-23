@@ -98,9 +98,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::NoiseMode;
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::NoiseMode;
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -456,7 +456,7 @@ impl Model {
 
     /// The batteries of a state that checks out: left, right, case. Earbuds
     /// with one bud connected: only the one that holds the link.
-    fn batteries(&self, state: &[u8]) -> Option<[Option<ipc::BudBattery>; 3]> {
+    fn batteries(&self, state: &[u8]) -> Option<[Option<crate::status::BudBattery>; 3]> {
         let scale = self.scale.filter(|_| self.check(state))?;
         let bud = |level: u8, charging: Option<u8>| {
             let charging = match charging {
@@ -464,7 +464,7 @@ impl Model {
                 Some(1) => true,
                 Some(_) => return None,
             };
-            Some(ipc::BudBattery { percent: scale.percent(level)?, charging })
+            Some(crate::status::BudBattery { percent: scale.percent(level)?, charging })
         };
         let [left, right] = match self.head {
             Head::Headphones => [bud(state[0], Some(state[1])); 2],
@@ -485,7 +485,7 @@ impl Model {
                 Some(1) => true,
                 Some(_) => return None,
             };
-            Some(ipc::BudBattery { percent: scale.percent(state[at])?, charging })
+            Some(crate::status::BudBattery { percent: scale.percent(state[at])?, charging })
         });
         Some([left, right, case])
     }
@@ -653,7 +653,7 @@ fn multipoint_in_state(model: Option<u32>, state: &[u8]) -> Option<bool> {
 }
 
 /// The service UUID the records give, of the earbuds' own service
-fn own_service(records: &[bt_api::SdpRecord]) -> Option<&str> {
+fn own_service(records: &[link_api::SdpRecord]) -> Option<&str> {
     let prefix = SERVICES.trim_end_matches('*');
     records
         .iter()
@@ -673,7 +673,7 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, boo
                 records = Some(r);
                 break;
             }
-            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(link_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "Soundcore: SDP records not known ({e:?})");
                 break;
@@ -682,7 +682,7 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> (Vec<Place>, Option<u32>, boo
     }
     let own = records.as_deref().and_then(own_service);
     let mut places = Vec::new();
-    if let Some(uuid) = own.and_then(bt_api::parse_uuid) {
+    if let Some(uuid) = own.and_then(link_api::parse_uuid) {
         places.push(Place::Uuid(uuid));
     }
     places.push(Place::Service(SERIAL_PORT));
@@ -1108,12 +1108,12 @@ impl EqLayout {
         body
     }
 
-    fn status(&self, eq: &Eq) -> ipc::EqStatus {
-        ipc::EqStatus {
+    fn status(&self, eq: &Eq) -> crate::status::EqStatus {
+        crate::status::EqStatus {
             presets: EQ_PRESETS.iter().map(|s| s.to_string()).collect(),
             preset: (eq.preset != EQ_CUSTOM).then_some(u32::from(eq.preset[0])),
             bands: if self.custom {
-                EQ_HZ.iter().map(|&hz| ipc::EqBand { hz, min: -60, max: 60, step: 10 }).collect()
+                EQ_HZ.iter().map(|&hz| crate::status::EqBand { hz, min: -60, max: 60, step: 10 }).collect()
             } else {
                 Vec::new()
             },
@@ -1174,7 +1174,7 @@ fn on_battery(model: Option<&Model>, p: &Packet, out: &mut Out) {
             let Some(levels) = m.levels(&p.body) else { return };
             for (bud, level) in buds.into_iter().zip(levels) {
                 let charging = bud.is_some_and(|b| b.charging);
-                *bud = level.map(|percent| ipc::BudBattery { percent, charging });
+                *bud = level.map(|percent| crate::status::BudBattery { percent, charging });
             }
         }
         // Earbuds only: left and right, 1 charging
@@ -1199,7 +1199,7 @@ pub const CONTROL: Control =
 /// The model's digits, from their own service among the places
 fn model_of(places: &[Place]) -> Option<u32> {
     places.iter().find_map(|p| match p {
-        Place::Uuid(u) => model_digits(&bt_api::uuid_str(u)),
+        Place::Uuid(u) => model_digits(&link_api::uuid_str(u)),
         _ => None,
     })
 }
@@ -2261,13 +2261,13 @@ mod tests {
 
     #[test]
     fn the_service_and_the_model() {
-        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| link_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let records = [record(SERIAL_PORT), record("0cf12d31-fac3-4553-bd80-d6832e7b3035")];
         let own = own_service(&records).unwrap();
         assert_eq!(own, "0cf12d31-fac3-4553-bd80-d6832e7b3035");
         assert_eq!(model_digits(own), Some(0xB3035));
         assert_eq!(own_service(&records[..1]), None);
-        assert!(bt_api::parse_uuid(own).is_some());
+        assert!(link_api::parse_uuid(own).is_some());
     }
 
     #[test]
@@ -2702,7 +2702,7 @@ mod tests {
             assert!(p.wrong_place());
             p.received(&report("00 30 01 00 01 01 03"), &mut out);
             assert!(out.take_sent().is_empty());
-            assert_eq!(out.status, ipc::BudsStatus::default());
+            assert_eq!(out.status, crate::status::BudsStatus::default());
         }
         // No answer to the state: nothing offered, though a report comes
         let mut p = Noise::new(Some(0xB3035));
@@ -3082,7 +3082,7 @@ mod tests {
         let status = q20i.status(&eq);
         assert_eq!((status.preset, status.presets[2].as_str()), (Some(2), "Bass Booster"));
         assert_eq!(status.bands.len(), 8);
-        assert_eq!(status.bands[7], ipc::EqBand { hz: 12800, min: -60, max: 60, step: 10 });
+        assert_eq!(status.bands[7], crate::status::EqBand { hz: 12800, min: -60, max: 60, step: 10 });
         assert_eq!(status.gains, [40, 30, 10, 0, 0, 0, 0, 0]);
         // The custom curve: no preset
         let custom = q20i.read(&q20i_state(EQ_CUSTOM, &[0x78; 8], [0x78, 0x78])).unwrap();
@@ -3412,12 +3412,12 @@ mod tests {
         p.start(&mut out);
         assert!(p.wrong_place());
         p.received(&from_earbuds(STATE, &tlv), &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         assert!(out.take_sent().is_empty());
     }
 
-    fn battery(percent: u8, charging: bool) -> Option<ipc::BudBattery> {
-        Some(ipc::BudBattery { percent, charging })
+    fn battery(percent: u8, charging: bool) -> Option<crate::status::BudBattery> {
+        Some(crate::status::BudBattery { percent, charging })
     }
 
     #[test]
@@ -3492,7 +3492,7 @@ mod tests {
             let mut p = Noise::new(id);
             let mut out = Out::default();
             p.received(&from_earbuds(BATTERY, &[3, 3]), &mut out);
-            assert_eq!(out.status, ipc::BudsStatus::default());
+            assert_eq!(out.status, crate::status::BudsStatus::default());
         }
         // From the state too, also another app's
         let mut s = model_state(0xB3957, Some("02 50 00 00 00 00 00"));

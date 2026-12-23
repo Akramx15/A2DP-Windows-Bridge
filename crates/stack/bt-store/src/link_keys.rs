@@ -105,7 +105,7 @@ fn parse_line(line: &str) -> Option<LinkKeyEntry> {
         return None;
     }
     let mut parts = line.split_whitespace();
-    let addr = bt_hci::parse_addr(parts.next()?)?;
+    let addr = bt_api::parse_addr(parts.next()?)?;
     let hex = parts.next()?;
     // 32 hex digits, read as bytes: a line with other characters is skipped
     // (slicing the str at byte offsets could split a character and panic)
@@ -244,7 +244,7 @@ fn refused(shared: &Path) -> Vec<[u8; 6]> {
     std::fs::read_to_string(shared.with_file_name(REFUSED_FILE))
         .unwrap_or_default()
         .lines()
-        .filter_map(|l| bt_hci::parse_addr(l.split_whitespace().next()?))
+        .filter_map(|l| bt_api::parse_addr(l.split_whitespace().next()?))
         .collect()
 }
 
@@ -296,7 +296,7 @@ impl LinkKeyStore for FileLinkKeyStore {
         let found = self.entries.iter().find(|e| &e.addr == addr).map(|e| (e.key, e.key_type));
         tracing::debug!(target: LOG_TARGET,
             "link keys: lookup for {}: {}",
-            bt_hci::addr_str(addr),
+            bt_api::addr_str(addr),
             match &found {
                 Some((_, t)) => format!("found (type {t})"),
                 None => "none".into(),
@@ -325,7 +325,7 @@ impl LinkKeyStore for FileLinkKeyStore {
             }
         }
         self.save();
-        tracing::info!(target: LOG_TARGET, "link keys: stored the key of {}", bt_hci::addr_str(addr));
+        tracing::info!(target: LOG_TARGET, "link keys: stored the key of {}", bt_api::addr_str(addr));
         tracing::debug!(target: LOG_TARGET, "link keys: key type {key_type}, {} stored in all", self.entries.len());
         // The shared file keeps the latest key of each device
         if let Some(shared) = &self.shared {
@@ -341,7 +341,7 @@ impl LinkKeyStore for FileLinkKeyStore {
             self.derived.retain(|a| a != addr);
             self.entries.retain(|e| &e.addr != addr);
             self.save();
-            tracing::info!(target: LOG_TARGET, "link keys: deleted the key of {}", bt_hci::addr_str(addr));
+            tracing::info!(target: LOG_TARGET, "link keys: deleted the key of {}", bt_api::addr_str(addr));
             // The shared file's copy goes with it if it is this pairing's
             // (another adapter's key of the device stays, and so does one
             // this adapter only copied from the shared file)
@@ -354,7 +354,7 @@ impl LinkKeyStore for FileLinkKeyStore {
         }
         // A forgotten or newly paired device has no use for an older key
         if self.remove_replaced(addr).is_some() {
-            tracing::debug!(target: LOG_TARGET, "link keys: dropped the replaced key of {}", bt_hci::addr_str(addr));
+            tracing::debug!(target: LOG_TARGET, "link keys: dropped the replaced key of {}", bt_api::addr_str(addr));
         }
     }
 
@@ -366,7 +366,7 @@ impl LinkKeyStore for FileLinkKeyStore {
         }
         kept.entries.push(LinkKeyEntry { addr: *addr, key: *key, key_type });
         kept.save();
-        tracing::info!(target: LOG_TARGET, "link keys: kept the replaced key of {}", bt_hci::addr_str(addr));
+        tracing::info!(target: LOG_TARGET, "link keys: kept the replaced key of {}", bt_api::addr_str(addr));
     }
 
     fn take_replaced(&mut self, addr: &[u8; 6]) -> Option<([u8; 16], i32)> {

@@ -27,7 +27,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bt_api::{LeAddr, LeDeviceId, LeGattService, RfcommCloseReason, RfcommError, RfcommEvent, RfcommSink, VendorHost};
+use link_api::{
+    LeAddr, LeDeviceId, LeGattService, RfcommCloseReason, RfcommError, RfcommEvent, RfcommSink, VendorHost,
+};
 
 /// Log target: this module's path in the core, where it was before (the
 /// core's verbose logging covers bluecaster_core targets)
@@ -459,7 +461,7 @@ pub(super) fn send(host: &dyn VendorHost, id: u32, frame: Vec<u8>) -> bool {
     loop {
         match host.le_write_command(device, command, frame.clone()) {
             Ok(()) => return true,
-            Err(bt_api::LE_NO_ANSWER) => return false,
+            Err(link_api::LE_NO_ANSWER) => return false,
             // The ATT bearer cannot send now: a moment later
             Err(GATT_CLIENT_BUSY) if tries < BUSY_TRIES => {
                 tries += 1;
@@ -509,7 +511,7 @@ pub(super) fn open_advertised(
 
 #[cfg(test)]
 mod tests {
-    use bt_api::LeGattChar;
+    use link_api::LeGattChar;
 
     use super::*;
 

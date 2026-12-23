@@ -20,15 +20,16 @@
 //!
 //! This crate is the core's `vendor` module (`bluecaster_core::vendor`
 //! re-exports it). It reaches devices only through the RFCOMM, L2CAP, GATT
-//! and SDP calls of the stack-neutral API (bt-api's [`bt_api::VendorHost`],
-//! which the core's bt-host implements), and what the core needs back
-//! arrives through parameters and callbacks ([`control::BudsReport`],
-//! vivo's look at the GATT services). So nothing of the core or of one
-//! Bluetooth stack may be added here: no dependency on bluecaster-core, its
-//! settings, stream or service types, none on bt-host or btstack-sys, no UI
+//! and SDP calls of link-api ([`link_api::VendorHost`], which the core's
+//! stack implements), and what the core needs back arrives through
+//! parameters and callbacks ([`control::BudsReport`], vivo's look at the
+//! GATT services) as types of its own ([`status`]). So nothing of the core
+//! or of the stack may be added here: no dependency on bluecaster-core, its
+//! settings, stream or service types, none on a crate of the stack or
+//! transport layer, none on the types the window gets (ipc), no UI
 //! text (only message keys, which the core and the window translate), and
-//! no unsafe code. A call this crate needs that bt-api lacks goes into
-//! bt-api's traits first.
+//! no unsafe code. A call this crate needs that link-api lacks goes into
+//! link-api's traits first.
 //!
 //! Log lines keep the targets they had in the core
 //! (`bluecaster_core::vendor::sony`, ...: each module's `LOG_TARGET`), so
@@ -70,6 +71,7 @@ pub mod shokz;
 pub mod sony;
 pub mod soundcore;
 pub mod soundpeats;
+pub mod status;
 pub mod technics;
 pub mod tozo;
 pub mod ugreen;
@@ -80,7 +82,7 @@ use std::collections::BTreeMap;
 use std::sync::RwLock;
 
 use a2dp_caps::CodecKind;
-use bt_api::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, VendorHost};
+use link_api::{DeviceId, ID_SOURCE_BLUETOOTH, ID_SOURCE_USB, VendorHost};
 use serde::{Deserialize, Serialize};
 
 pub use channel::Place;
@@ -724,8 +726,8 @@ pub const HINT_SERVICES: &[(&str, &str)] = &[
 /// The maker whose app may hide `codec` on headphones with these SDP
 /// records: by their Device ID, else by a service only that maker's
 /// headphones list ([`HINT_SERVICES`])
-pub fn app_hint_for(records: &[bt_api::SdpRecord], codec: CodecKind) -> Option<&'static str> {
-    if let Some(app) = bt_api::device_id(records).and_then(|d| app_hint(d, codec)) {
+pub fn app_hint_for(records: &[link_api::SdpRecord], codec: CodecKind) -> Option<&'static str> {
+    if let Some(app) = link_api::device_id(records).and_then(|d| app_hint(d, codec)) {
         return Some(app);
     }
     let listed = |service: &str| records.iter().flat_map(|r| &r.classes).any(|c| service_matches(service, c));
@@ -752,7 +754,7 @@ const MAKER_SERVICES: &[(&str, &str)] = &[
 /// The makers whose own services the SDP records list, for the log: by
 /// [`Vendor::services`], [`HINT_SERVICES`] and [`MAKER_SERVICES`]. More than
 /// one when makers share one (OPPO's service is realme's too).
-pub fn makers_by_service(records: &[bt_api::SdpRecord]) -> Vec<&'static str> {
+pub fn makers_by_service(records: &[link_api::SdpRecord]) -> Vec<&'static str> {
     let listed = |service: &str| records.iter().flat_map(|r| &r.classes).any(|c| service_matches(service, c));
     let mut makers: Vec<&'static str> = Vec::new();
     let by_vendor = VENDORS.iter().filter(|v| v.services.iter().any(|s| listed(s))).map(|v| v.name);
@@ -768,10 +770,11 @@ pub fn makers_by_service(records: &[bt_api::SdpRecord]) -> Vec<&'static str> {
 /// A Device ID as a line of the log and of Diagnostics: "Sony (0x012D),
 /// product 0x0CD3" for a Bluetooth company id, "Sony (USB 0x054C), product
 /// 0x0CD3" for a USB vendor id. A chip maker's id ([`probe::CHIP_MAKERS`])
-/// says so: it tells nothing of the brand.
-pub fn device_id_text(d: DeviceId) -> String {
+/// says so: it tells nothing of the brand. `company_name` names a Bluetooth
+/// company id (the core has the list).
+pub fn device_id_text(d: DeviceId, company_name: fn(u16) -> Option<&'static str>) -> String {
     let maker = match d.source {
-        ID_SOURCE_BLUETOOTH => match bt_chips::chips::company_name(d.vendor) {
+        ID_SOURCE_BLUETOOTH => match company_name(d.vendor) {
             Some(name) => format!("{name} (0x{:04X})", d.vendor),
             None => format!("company 0x{:04X}", d.vendor),
         },
@@ -840,7 +843,7 @@ impl Vendor {
     }
 
     /// Whether SDP records list a service only this vendor's earbuds have
-    pub fn lists_own_service(&self, records: &[bt_api::SdpRecord]) -> bool {
+    pub fn lists_own_service(&self, records: &[link_api::SdpRecord]) -> bool {
         records.iter().flat_map(|r| &r.classes).any(|c| self.services.iter().any(|s| service_matches(s, c)))
     }
 
@@ -1054,6 +1057,10 @@ pub fn option(id: &str, option: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn device_id_text(d: DeviceId) -> String {
+        super::device_id_text(d, bt_chips::chips::company_name)
+    }
+
     #[test]
     fn overrides_by_vendor_id() {
         let mut o = Overrides::new();
@@ -1090,7 +1097,7 @@ mod tests {
 
     #[test]
     fn earbuds_without_a_device_id_by_their_own_service() {
-        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| link_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let oppo = vendor(OPPO).unwrap();
         // As OnePlus Buds 4 list it (issue #663)
         assert!(oppo.lists_own_service(&[record("0000110b-0000-1000-8000-00805f9b34fb"), record(oppo::OWN_SERVICE)]));
@@ -1124,7 +1131,7 @@ mod tests {
 
     #[test]
     fn a_service_by_its_prefix() {
-        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| link_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let soundcore = vendor(SOUNDCORE).unwrap();
         // Any model's digits, in either case
         assert!(soundcore.lists_own_service(&[record("0cf12d31-fac3-4553-bd80-d6832e7b3947")]));
@@ -1176,7 +1183,7 @@ mod tests {
 
     #[test]
     fn sennheiser_and_realme_by_their_own_service() {
-        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| link_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let id = |source, vendor| Some(DeviceId { source, vendor, product: 1 });
         // Sennheiser's GAIA service under a chip maker's Device ID (Qualcomm)
         let sennheiser = vendor(SENNHEISER).unwrap();
@@ -1195,20 +1202,20 @@ mod tests {
     #[test]
     fn oppos_service_for_realme_and_oppo() {
         let records = |classes: &[&str], id: Option<(u16, u16)>| {
-            let mut r: Vec<bt_api::SdpRecord> = classes
+            let mut r: Vec<link_api::SdpRecord> = classes
                 .iter()
-                .map(|c| bt_api::SdpRecord { classes: vec![c.to_string()], ..Default::default() })
+                .map(|c| link_api::SdpRecord { classes: vec![c.to_string()], ..Default::default() })
                 .collect();
             if let Some((source, vendor)) = id {
-                r.push(bt_api::SdpRecord {
+                r.push(link_api::SdpRecord {
                     device_id: Some(DeviceId { source, vendor, product: 0 }),
                     ..Default::default()
                 });
             }
             r
         };
-        let claims = |r: &[bt_api::SdpRecord]| {
-            let d = bt_api::device_id(r);
+        let claims = |r: &[link_api::SdpRecord]| {
+            let d = link_api::device_id(r);
             [vendor(REALME).unwrap(), vendor(OPPO).unwrap()].map(|v| v.claim(d, v.lists_own_service(r), false))
         };
         let serial = "00001101-0000-1000-8000-00805f9b34fb";
@@ -1297,12 +1304,12 @@ mod tests {
     #[test]
     fn hints_by_a_makers_own_service() {
         let records = |classes: &[&str], id: Option<(u16, u16)>| {
-            let mut r = vec![bt_api::SdpRecord {
+            let mut r = vec![link_api::SdpRecord {
                 classes: classes.iter().map(|c| c.to_string()).collect(),
                 ..Default::default()
             }];
             if let Some((source, vendor)) = id {
-                r.push(bt_api::SdpRecord {
+                r.push(link_api::SdpRecord {
                     device_id: Some(DeviceId { source, vendor, product: 0 }),
                     ..Default::default()
                 });
@@ -1443,7 +1450,7 @@ mod tests {
             for codec in [CodecKind::Ldac, CodecKind::LhdcV5, CodecKind::AptxAdaptive] {
                 assert_eq!(app_hint(d, codec), None, "{d:?}");
             }
-            let r = [bt_api::SdpRecord { device_id: Some(d), ..Default::default() }];
+            let r = [link_api::SdpRecord { device_id: Some(d), ..Default::default() }];
             assert!(makers_by_service(&r).is_empty());
             for v in VENDORS {
                 assert_eq!(v.claim(Some(d), false, false), Claim::Neither, "{} {d:?}", v.id);
@@ -1459,7 +1466,7 @@ mod tests {
     #[test]
     fn makers_by_their_own_services() {
         let records = |classes: &[&str]| {
-            vec![bt_api::SdpRecord { classes: classes.iter().map(|c| c.to_string()).collect(), ..Default::default() }]
+            vec![link_api::SdpRecord { classes: classes.iter().map(|c| c.to_string()).collect(), ..Default::default() }]
         };
         assert_eq!(makers_by_service(&records(&["0000FD9A-0000-1000-8000-00805F9B34FB"])), ["Huawei"]);
         assert_eq!(makers_by_service(&records(&["346d5c4b-00c2-4e4c-a679-fd02f02aa148"])), ["Bose"]);
@@ -1508,7 +1515,7 @@ mod tests {
         // Bestechnic's and Qualcomm's default records, as Shokz headphones
         // give them, or none: not a claim, whatever services are listed
         // (their service only makes them a candidate for a probe)
-        let fef0 = [bt_api::SdpRecord { classes: vec![shokz::SERVICE.into()], ..Default::default() }];
+        let fef0 = [link_api::SdpRecord { classes: vec![shokz::SERVICE.into()], ..Default::default() }];
         assert!(!shokz.lists_own_service(&fef0));
         for d in [id(0x02B0), id(0x000A), None] {
             assert_eq!(shokz.claim(d, shokz.lists_own_service(&fef0), false), Claim::Neither);

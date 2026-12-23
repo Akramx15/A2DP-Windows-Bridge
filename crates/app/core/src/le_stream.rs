@@ -391,7 +391,7 @@ impl LeMicPath {
         let codec = if rx.vendor.is_some() { "le" } else { "lc3" };
         let mut output = MicOutput::open(target, rate)?;
         let mut producer = output.producer().ok_or("the microphone output has no producer")?;
-        producer.set_processing(dsp, rate);
+        producer.set_processing(voice_link::mic_processing(dsp, rate));
         let out = ProducerOut { out: producer, remote: remote.map(|r| (r, rate)) };
         let pipeline = LeRxPipeline::start(rx, Box::new(out))?;
         tracing::info!("LE Audio: microphone to {target} at {rate} Hz");

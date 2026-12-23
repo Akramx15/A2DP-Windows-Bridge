@@ -18,8 +18,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hid_input::guard::{HeldGuard, HeldSection};
-use hid_input::sink::{InputSink, LocalSink};
+use hci_transport::usb_hid::UsbHidBridge;
+use hid_input::sink::{InputSink, VirtualKeyboard};
+use input_helper::guard::{HeldGuard, HeldSection};
+use input_helper::local::LocalSink;
 
 use crate::messages::Msg;
 use crate::service::{Inner, Service, ServiceEvent};
@@ -355,10 +357,36 @@ fn new_code() -> String {
     format!("{:06}", h.finish() % 1_000_000)
 }
 
+/// The virtual USB keyboard as the stack takes it
+struct UsbKeyboard(UsbHidBridge);
+
+impl VirtualKeyboard for UsbKeyboard {
+    fn live(&self) -> bool {
+        self.0.live()
+    }
+
+    fn push_report(&self, report: &[u8]) {
+        self.0.push_report(report);
+    }
+
+    fn take_output(&self) -> Option<Vec<u8>> {
+        self.0.take_output()
+    }
+}
+
+fn start_virtual_keyboard() -> Option<Box<dyn VirtualKeyboard>> {
+    let mut bridge = UsbHidBridge::start()?;
+    bridge.attach();
+    Some(Box::new(UsbKeyboard(bridge)))
+}
+
 impl Inner {
     /// What the next stack runs HID with: None, no HID at all
     pub(crate) fn hid_config(&self) -> Option<bt_host::HidConfig> {
         let mut config = self.hid_config_base();
+        if let Some(c) = &mut config {
+            c.virtual_keyboard = Some(start_virtual_keyboard);
+        }
         let helper = self.hid.helper_config.lock().unwrap_or_else(|e| e.into_inner()).clone();
         match (config.as_mut(), helper) {
             // Input to Windows through the helper, which releases what it
@@ -902,7 +930,7 @@ impl Service {
 
     /// While input goes to Windows, `exe` runs as the guard that releases
     /// held keys and buttons if this process dies (`exe --hid-guard ...`,
-    /// hid_input::guard). Without this call no guard is started.
+    /// input_helper::guard). Without this call no guard is started.
     pub fn enable_hid_guard(&self, exe: PathBuf) {
         *self.inner.hid.guard_exe.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
     }

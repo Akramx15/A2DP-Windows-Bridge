@@ -81,8 +81,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{EqBand, EqStatus, NoiseMode};
+use crate::status::{EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -135,7 +135,7 @@ fn serial_channels(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Vec<Place>> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => return Some(serial_places(&records)),
-            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(link_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "{NAME}: SDP records not known ({e:?}), no serial port channel");
                 return None;
@@ -149,8 +149,8 @@ fn serial_channels(host: &dyn VendorHost, addr: [u8; 6]) -> Option<Vec<Place>> {
 /// The channels of serial port records, channel 1 first, then in the
 /// records' order. A channel another standard service also lists (hands-free,
 /// headset, phonebook...) is never used.
-fn serial_places(records: &[bt_api::SdpRecord]) -> Vec<Place> {
-    let serial = |r: &bt_api::SdpRecord| r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
+fn serial_places(records: &[link_api::SdpRecord]) -> Vec<Place> {
+    let serial = |r: &link_api::SdpRecord| r.classes.iter().any(|c| c.eq_ignore_ascii_case(SERIAL_PORT));
     let standard = |c: &String| c.get(8..).is_some_and(|s| s.eq_ignore_ascii_case(SIG_BASE));
     let other_service =
         |ch: u8| records.iter().any(|r| r.rfcomm_channel == Some(ch) && !serial(r) && r.classes.iter().any(standard));
@@ -281,7 +281,7 @@ fn eq_write(gains: &[i16], kept: &[u8; 10]) -> Option<Vec<u8>> {
 }
 
 /// Shows `gains` as the custom curve
-fn show_eq(status: &mut ipc::BudsStatus, gains: Vec<i16>) {
+fn show_eq(status: &mut crate::status::BudsStatus, gains: Vec<i16>) {
     let bands = EQ_HZ.iter().map(|&hz| EqBand { hz, min: EQ_MIN, max: EQ_MAX, step: 1 }).collect();
     status.eq = Some(EqStatus { presets: Vec::new(), preset: None, bands, gains });
 }
@@ -1163,7 +1163,7 @@ mod tests {
             t.observe(piece, true, &mut out);
             t.observe(piece, false, &mut out);
         }
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         assert!(sent(&mut out).is_empty());
         // Any bytes at all, both ways: no panic
         let any: Vec<u8> = noise.iter().map(|b| b.rotate_left(3) ^ 0x5A).collect();
@@ -1395,7 +1395,7 @@ mod tests {
 
     #[test]
     fn serial_port_channels_only() {
-        let record = |classes: &[&str], channel: Option<u8>| bt_api::SdpRecord {
+        let record = |classes: &[&str], channel: Option<u8>| link_api::SdpRecord {
             classes: classes.iter().map(|c| c.to_string()).collect(),
             rfcomm_channel: channel,
             ..Default::default()
@@ -1596,7 +1596,7 @@ mod tests {
         for burst in ["00 30 01 01 01", "00 02 02 64 64 C8", "20 0D 02 01 03 04", "00 30 01 01 01"] {
             t.received(&hex(burst), &mut out);
         }
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         let due = t.deadline().unwrap();
         assert!(due >= begin + LE_SETTLE);
         t.timer(due, &mut out);

@@ -2,7 +2,7 @@
 """Checks the layers of the workspace (docs/architecture.md, Crate Structure).
 
 A crate's layer is its folder: crates/<layer>/<crate>, or app/src/<program>
-for the programs. Two rules hold for every crate's own dependencies
+for the programs. Three rules hold for every crate's own dependencies
 ([dependencies], with those for one target only; not dev- or
 build-dependencies):
 
@@ -10,6 +10,8 @@ build-dependencies):
 2. Only the crates that own a part of the operating system (OS_LAYERS,
    OS_CRATES) depend on win-sys, windows or wasapi. Any other crate takes what
    it needs through a hook or a trait that such a crate fills in.
+3. No crate of the OS_FREE_LAYERS reaches one of those crates, also not
+   through others. There are no exceptions to this rule.
 
 A dependency that breaks a rule fails the check, unless EXCEPTIONS lists it
 with its reason. An exception that nothing uses any more fails too, so the
@@ -36,7 +38,7 @@ ALLOWED = {
     "codecs": {"audio"},
     "processing": {"audio", "codecs"},
     "profiles": {"audio", "codecs", "processing"},
-    # Not the codecs: the stack knows none (see the exception below)
+    # Not the codecs: the stack knows none
     "stack": {"audio", "processing", "profiles", "transport"},
     "transport": set(),
     # Runs the audio devices in the user's session (session-host)
@@ -49,40 +51,45 @@ ALLOWED = {
 # The crates and programs of the operating system's Rust APIs
 OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi"}
 # Who may use them: the platform layer, and of the other layers the crates
-# that own a device or a program
+# whose subject is a piece of the operating system: a device, memory shared
+# with another process, or a program and its own process. A crate that also
+# does something else hands that part of it over and stays off this list.
 OS_LAYERS = {"platform"}
 OS_CRATES = {
+    # Audio devices, and the shared memory that carries audio between the
+    # core and its session agent
     "audio-capture",
     "audio-devices",
     "audio-render",
+    "pcm-link",
+    # The adapter
     "hci-transport",
+    # Keyboard and mouse input passed to Windows, from the core's process or
+    # from the helper's own
+    "input-helper",
+    # The programs; ui-host is the window's process without its window
     "bluecaster-core-exe",
     "bluecaster-driver",
     "bluecaster-ui",
+    "ui-host",
 }
+
+# Their crates get the adapter, input and audio handed over as traits, by the
+# program that starts them
+OS_FREE_LAYERS = {"stack"}
 
 # (crate, dependency): why it is allowed
 EXCEPTIONS = {
     # --- Against the order of the layers
-    ("audio-render", "dsp"): "the microphone's noise gate and limiter run where it is played",
     ("media-queue", "le-audio"): "the queues carry LE Audio's SDUs, whose types are there",
     ("pipeline", "le-audio"): "the encode thread packs LE Audio's SDUs, whose layout is there",
     ("auracast", "bt-api"): "reaches the stack only through its neutral API",
-    ("vendor-control", "bt-api"): "reaches the stack only through its neutral API",
-    ("vendor-control", "bt-chips"): "names the company of a headphone's Device ID",
-    ("vendor-control", "ipc"): "reports battery, EQ and noise control as the protocol's types",
-    ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
     ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",
     ("os-api", "driver-info"): "its USB devices and their drivers are that data",
     ("os-host", "driver-info"): "implements os-api, whose USB devices are that data",
     ("win-sys", "hid-types"): "the inputs it injects",
     ("session-host", "le-audio"): "the media control model it fills in from Windows' players",
-    # --- The operating system outside the crates that own it
-    ("pcm-link", "win-sys"): "is shared memory and a wake event between two processes",
-    ("hid-input", "win-sys"): "passes keys and mouse moves to Windows (LocalSink)",
-    ("input-helper", "win-sys"): "is a process of its own that passes input to Windows",
-    ("ui-host", "win-sys"): "the window's process: pipes, single instance, updates",
 }
 
 
@@ -92,6 +99,20 @@ def layer(package, root):
     return parts[1] if parts[0] == "crates" else parts[0]
 
 
+def os_path(name, dependencies):
+    """The way from a crate to an operating system API through workspace
+    crates, None without one"""
+    paths, seen = [[name]], {name}
+    for path in paths:
+        for dependency in sorted(dependencies.get(path[-1], ())):
+            if dependency in OS_APIS:
+                return path + [dependency]
+            if dependency not in seen:
+                seen.add(dependency)
+                paths.append(path + [dependency])
+    return None
+
+
 def main():
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
@@ -99,6 +120,9 @@ def main():
     ).stdout
     meta = json.loads(out)
     layers = {p["name"]: layer(p, meta["workspace_root"]) for p in meta["packages"]}
+    dependencies = {
+        p["name"]: {d["name"] for d in p["dependencies"] if d["kind"] is None} for p in meta["packages"]
+    }
     errors = []
     used = set()
     checked = 0
@@ -108,7 +132,10 @@ def main():
         name, own = package["name"], layers[package["name"]]
         if own not in ALLOWED:
             continue
-        for dependency in sorted({d["name"] for d in package["dependencies"] if d["kind"] is None}):
+        path = os_path(name, dependencies) if own in OS_FREE_LAYERS else None
+        if path and len(path) > 2:
+            errors.append(f"{' -> '.join(path)}: the {own} layer may not reach the operating system")
+        for dependency in sorted(dependencies[name]):
             checked += 1
             broken = None
             if dependency in OS_APIS:

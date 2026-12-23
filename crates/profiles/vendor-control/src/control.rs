@@ -16,8 +16,8 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_api::{RfcommError, RfcommEvent, VendorHost};
-use ipc::{BudsStatus, NoiseMode};
+use crate::status::{BudsStatus, NoiseMode};
+use link_api::{RfcommError, RfcommEvent, VendorHost};
 
 use super::channel::{Place, held, open_place, try_places};
 
@@ -453,7 +453,7 @@ impl Session {
 
 /// `gains` within each band's range and on its step (tenths of a dB);
 /// None: not one gain per band, or no bands
-pub fn fit_gains(bands: &[ipc::EqBand], gains: &[i16]) -> Option<Vec<i16>> {
+pub fn fit_gains(bands: &[crate::status::EqBand], gains: &[i16]) -> Option<Vec<i16>> {
     if bands.is_empty() || bands.len() != gains.len() {
         return None;
     }
@@ -675,7 +675,7 @@ fn run(
                 fresh.probe();
             }
             name = fresh.name();
-            let sink = || -> bt_api::RfcommSink {
+            let sink = || -> link_api::RfcommSink {
                 let tx = tx.clone();
                 Box::new(move |id, e| tx.send(Msg::Channel(id, e)).is_ok())
             };
@@ -698,7 +698,7 @@ fn run(
                     }
                     out = Out::default();
                     fresh.opened(&places[at]);
-                    if let Some(a) = host.local_address().as_deref().and_then(bt_api::parse_addr) {
+                    if let Some(a) = host.local_address().as_deref().and_then(link_api::parse_addr) {
                         fresh.local_address(a);
                     }
                     fresh.start(&mut out);
@@ -1004,7 +1004,7 @@ mod tests {
 
     #[test]
     fn a_probe_waits_a_little_for_a_place_held_busy_or_silent() {
-        let refused = RfcommError::Refused(bt_api::Refusal { why: bt_api::RefusalReason::Declined, status: 0x0D });
+        let refused = RfcommError::Refused(link_api::Refusal { why: link_api::RefusalReason::Declined, status: 0x0D });
         for error in [RfcommError::Busy, refused, RfcommError::NoAnswer] {
             let mut t = Tries { probing: true, ..Tries::default() };
             t.found(1);

@@ -175,8 +175,8 @@ impl ProbeReport {
             s.lmp_subversion = le16(v, 6);
             s.company_name = s.company.and_then(chips::company_name);
         }
-        if let Some(a) = self.ret(0x1009).and_then(|v| v.get(..6)) {
-            s.address = Some(bt_hci::addr_str(&[a[5], a[4], a[3], a[2], a[1], a[0]]));
+        if let Some(&[f, e, d, c, b, a]) = self.ret(0x1009).and_then(|v| v.first_chunk()) {
+            s.address = Some(format!("{a:02X}:{b:02X}:{c:02X}:{d:02X}:{e:02X}:{f:02X}"));
         }
         if let Some(n) = self.ret(0x0C14) {
             let end = n.iter().position(|&b| b == 0).unwrap_or(n.len());

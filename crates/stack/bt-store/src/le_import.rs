@@ -14,7 +14,7 @@
 use std::path::Path;
 
 use bt_api::pairing::ImportedLeBond;
-use bt_hci::{addr_str, parse_addr};
+use bt_api::{addr_str, parse_addr};
 
 /// The target of this module's log lines: its path from when it was in
 /// bt-host, which the diagnostics match on

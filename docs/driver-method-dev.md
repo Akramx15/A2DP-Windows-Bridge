@@ -91,8 +91,9 @@ The core decides per adapter, from what the adapter is bound to
   adapter with those IDs, one on WinUSB first (`shared_radio_link`). The
   shared transport and its Intel or MediaTek firmware loader both open
   the adapter through that link (`TransportConfig::SharedRadio::link`,
-  `usb_backend`). If every adapter with those IDs is on BlueCaster driver
-  while the switch is off, the stack runs without sharing.
+  `hci-transport/src/source.rs`). If every adapter with those IDs is on
+  BlueCaster driver while the switch is off, the stack runs without
+  sharing.
 - While the switch is off, an adapter on BlueCaster driver is never opened.
   The adapter stays listed as **BlueCaster driver**. Its card explains why
   (`AdapterIssue::OwnDriverOff`, `error.own_driver_bound_off`) and offers

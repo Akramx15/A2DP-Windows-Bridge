@@ -93,8 +93,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::Place;
 use super::control::{Control, Out, Protocol};

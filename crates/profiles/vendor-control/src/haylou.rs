@@ -40,8 +40,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, NoiseMode};
+use crate::status::{BudBattery, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -654,7 +654,7 @@ mod tests {
             h.received(&hex(answer_text), &mut out);
             assert!(!h.identified(), "{answer_text}");
             assert!(out.take_sent().is_empty(), "{answer_text}");
-            assert_eq!(out.status, ipc::BudsStatus::default(), "{answer_text}");
+            assert_eq!(out.status, crate::status::BudsStatus::default(), "{answer_text}");
         }
     }
 
@@ -801,9 +801,9 @@ mod tests {
         let mut h = Haylou::default();
         let mut out = Out::default();
         h.observe(&frame(Request::SetNoise(0x01)), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         h.observe(&answer(OP_SET, &[]), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         h.observe(&hex(STATE_ANSWER), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseCancellation));
         h.observe(&hex("AA BB CC C0 0E 00 04 0A 02 08 00 DD EE FF"), true, &mut out);
@@ -865,6 +865,6 @@ mod tests {
     #[test]
     fn the_control_service_first() {
         // As a 128-bit UUID the stack parses
-        assert!(bt_api::parse_uuid(CONTROL_SERVICE).is_some());
+        assert!(link_api::parse_uuid(CONTROL_SERVICE).is_some());
     }
 }

@@ -142,18 +142,21 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 
 - Los crates de transport no dependen de la pila (`btstack-sys`, `bt-host`).
 - Los crates de processing tampoco dependen de la pila.
-- `vendor-control` tampoco depende de la pila. Solo usa la pila Bluetooth a través de `bt-api`, que implementa `bt-host`.
+- `vendor-control` tampoco depende de la pila. Solo se comunica con un dispositivo conectado a través de los traits de `link-api`, que implementa `bt-host`.
 - `bluecaster-core` también llama a la pila en ejecución solo a través de `bt-api`. Usa `bt-host` directamente solo para configurar e iniciar la pila. Los archivos de claves están en `bt-store` y la captura HCI, en `bt-hci`.
-- La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` solo usa `a2dp-caps` para los ajustes del modo de desarrollador y recibe los paquetes codificados de `media-queue`.
+- La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` recibe los paquetes codificados de `media-queue`.
+- La pila no depende de ningún crate que llame al sistema operativo, ni siquiera de forma indirecta. Al iniciarse, el núcleo entrega a `bt-host` su transporte como el trait `TransportSource` de `bt-hci`. `hci-transport` implementa ese trait.
 
-Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`, y `audio-render` usa `dsp`, de `processing`.
+Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`.
 
 El código que llama al sistema operativo se queda en la capa a la que pertenece:
 
 - la capa `platform`
 - los crates de dispositivos de la capa `audio` (`audio-capture`, `audio-render`, `audio-devices`)
+- `pcm-link`, la memoria que dos procesos comparten para el audio
 - `hci-transport`, la conexión con el adaptador
-- los programas de `app/src`
+- `input-helper`, que pasa a Windows la entrada del teclado y del ratón
+- los programas de `app/src` y `ui-host`, que forma parte del programa de la ventana
 
 Los demás crates obtienen lo que necesitan del sistema operativo mediante un hook o un trait. Lo implementa un crate al que pertenece esa parte del sistema. Al iniciarse, `bluecaster-core.exe` entrega al núcleo una implementación de `os-api`, con la que el núcleo configura la mayoría de los hooks (`os_hooks`).
 
@@ -184,6 +187,7 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/profiles` | `voice-link` | El audio del micrófono del auricular (modo de desarrollador): la captura mezclada a mono para el sentido de subida y los códecs de voz CVSD / mSBC / LC3-SWB sobre cargas SCO. `audio-render` reproduce el micrófono en el dispositivo de salida elegido |
 | `crates/profiles` | `lan-audio` | Enlace de audio entre PC: PCM de un PC a otro por la red local, emparejado y cifrado |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Teclados y ratones: decodifica los informes HID en eventos de teclas y de ratón. Un proceso auxiliar en la sesión del usuario los pasa a Windows. `hid-types` contiene los tipos de entrada que usa `bt-api` |
+| `crates/profiles` | `link-api` | Cómo se comunica con un dispositivo conectado el código que está por encima de la pila: un trait para cada uno de RFCOMM, L2CAP, GATT y SDP, y sus tipos de datos. `bt-api` también lo incluye todo |
 | `crates/profiles` | `vendor-control` | Los protocolos de control propios de los fabricantes de auriculares (cancelación de ruido, ecualizador, multipunto, batería, ajustes de códec) sobre RFCOMM, L2CAP clásico y GATT |
 | `crates/stack` | `btstack-sys` | Compila BTstack con `cc` (MSVC), declaraciones FFI escritas a mano y envoltorios seguros, `btstack_config.h`. BTstack solo puede llamarse en el hilo de su bucle de ejecución, algo que garantiza el token `!Send` `Stack` |
 | `crates/stack` | `bt-host` | Ejecuta BTstack en su propio hilo, controlado mediante comandos y eventos tipados: GAP, A2DP Source, AVRCP, SDP, canales RFCOMM para el paso directo (`rfcomm.*`), los servicios SDP de un dispositivo, AFH, la ejecución de los cargadores de chips, la lectura de datos del chip y los scripts de chip de `bt-chips`, LE Audio (`le/`) |

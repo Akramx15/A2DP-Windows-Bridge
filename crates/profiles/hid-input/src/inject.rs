@@ -1,11 +1,9 @@
-//! Input events sent to Windows
+//! Input events as the inputs Windows takes
 
-use win_sys::input_inject::{self, Inject, MouseButton};
+use hid_types::{Inject, MouseButton};
 
 use crate::InputEvent;
 use crate::keymap::{self, KeyTarget};
-
-pub use win_sys::input_inject::{INJECTED_TAG, InjectError};
 
 /// One HID wheel detent in Windows wheel units (WHEEL_DELTA)
 pub const WHEEL_DELTA: i32 = 120;
@@ -40,12 +38,6 @@ pub fn to_inject(event: InputEvent) -> Option<Inject> {
 /// no key or button for
 pub fn to_injects(events: &[InputEvent]) -> Vec<Inject> {
     events.iter().filter_map(|&e| to_inject(e)).collect()
-}
-
-/// Sends `events` to Windows as one batch. Returns how many Windows inputs
-/// went in (events with no key or button are left out).
-pub fn inject(events: &[InputEvent]) -> Result<usize, InjectError> {
-    input_inject::send(&to_injects(events))
 }
 
 #[cfg(test)]

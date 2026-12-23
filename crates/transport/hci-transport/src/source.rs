@@ -1,0 +1,125 @@
+//! The transports as a stack takes them ([`bt_hci::TransportSource`]):
+//! [`TransportConfig`] says which one, [`Transport`] makes its backend.
+
+use bt_hci::{HciBackend, TransportKind, TransportSource, UsbNeeds};
+
+use crate::shared::{SharedRadio, SharedRadioHook};
+use crate::{LinkMethod, TcpH4, UsbSelector, usb_backend};
+
+/// How to reach the controller
+#[derive(Debug, Clone)]
+pub enum TransportConfig {
+    /// A USB adapter; the selector's `link` says how it is reached (WinUSB
+    /// or BlueCaster's driver)
+    Usb(UsbSelector),
+    /// H4 over TCP, "host:port" (tools/emu)
+    Tcp(String),
+    /// Classic audio and BLE peripherals of Windows' on the same USB
+    /// adapter (experimental): the stack's host opens the adapter with a
+    /// broker in front, and gives Windows a virtual controller over USB/IP
+    SharedRadio {
+        /// The adapter, "VID:PID"
+        adapter: String,
+        /// The peripherals Windows may connect to, "XX:XX:XX:XX:XX:XX"
+        peers: Vec<String>,
+        /// How the adapter is reached: WinUSB or BlueCaster's driver, as
+        /// the core picked for it (its firmware loader takes the same link)
+        link: LinkMethod,
+    },
+}
+
+/// The transport `config` names
+pub struct Transport {
+    pub config: TransportConfig,
+    /// Told where the shared radio is ([`TransportConfig::SharedRadio`]),
+    /// for the Adapters screen
+    pub on_shared_radio: Option<SharedRadioHook>,
+}
+
+/// The config alone, as the log has always shown it
+impl std::fmt::Debug for Transport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.config.fmt(f)
+    }
+}
+
+impl TransportSource for Transport {
+    fn kind(&self) -> TransportKind {
+        match self.config {
+            TransportConfig::Usb(_) => TransportKind::Usb,
+            TransportConfig::Tcp(_) => TransportKind::Tcp,
+            TransportConfig::SharedRadio { .. } => TransportKind::SharedRadio,
+        }
+    }
+
+    fn backend(&self, needs: UsbNeeds) -> Box<dyn HciBackend> {
+        match &self.config {
+            TransportConfig::Tcp(addr) => Box::new(TcpH4::new(addr.clone())),
+            TransportConfig::SharedRadio { adapter, peers, link } => Box::new(
+                SharedRadio::new(adapter, peers, self.on_shared_radio.clone())
+                    .with_mediatek(needs.mediatek)
+                    .with_link(*link),
+            ),
+            TransportConfig::Usb(sel) => {
+                let mut sel = sel.clone();
+                sel.known.extend(needs.known);
+                // MediaTek modules under their maker's VID: the MediaTek
+                // path for ISO data (#674)
+                sel.mediatek.extend(needs.mediatek);
+                usb_backend(sel, needs.sco)
+            }
+        }
+    }
+
+    fn shared_adapter(&self) -> Option<(u16, u16)> {
+        self.shared_selector()?.vid_pid
+    }
+
+    fn shared_adapter_backend(&self, needs: UsbNeeds) -> Option<Box<dyn HciBackend>> {
+        let mut sel = self.shared_selector()?;
+        sel.mediatek.extend(needs.mediatek);
+        Some(usb_backend(sel, needs.sco))
+    }
+}
+
+impl Transport {
+    /// The shared radio's adapter, on the shared radio's link
+    fn shared_selector(&self) -> Option<UsbSelector> {
+        let TransportConfig::SharedRadio { adapter, link, .. } = &self.config else { return None };
+        let sel = UsbSelector::from_arg(adapter).ok()?;
+        Some(UsbSelector { link: *link, ..sel })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn transport(config: TransportConfig) -> Transport {
+        Transport { config, on_shared_radio: None }
+    }
+
+    fn shared(adapter: &str) -> Transport {
+        transport(TransportConfig::SharedRadio { adapter: adapter.into(), peers: Vec::new(), link: LinkMethod::Driver })
+    }
+
+    #[test]
+    fn only_a_shared_radio_has_an_adapter_behind_it() {
+        let own = transport(TransportConfig::Usb(UsbSelector::from_arg("8087:0032").unwrap()));
+        assert_eq!(own.kind(), TransportKind::Usb);
+        assert_eq!(own.shared_adapter(), None);
+        assert!(own.shared_adapter_backend(UsbNeeds::default()).is_none());
+        let radio = shared("8087:0032");
+        assert_eq!(radio.kind(), TransportKind::SharedRadio);
+        assert_eq!(radio.shared_adapter(), Some((0x8087, 0x0032)));
+        assert_eq!(radio.shared_selector().unwrap().link, LinkMethod::Driver);
+        assert_eq!(shared("nonsense").shared_adapter(), None);
+    }
+
+    #[test]
+    fn the_log_shows_the_config_alone() {
+        let config = TransportConfig::Tcp("127.0.0.1:1".into());
+        assert_eq!(format!("{:?}", transport(config.clone())), format!("{config:?}"));
+        assert_eq!(format!("{:?}", transport(config)), r#"Tcp("127.0.0.1:1")"#);
+    }
+}

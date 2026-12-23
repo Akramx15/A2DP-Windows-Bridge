@@ -11,10 +11,10 @@ use std::time::{Duration, Instant};
 use bt_chips::chips::{self, ChipVendor};
 use bt_chips::driver_package;
 use bt_host::afh;
-use bt_host::{AfhClassification, AfhSource, HostConfig, TransportConfig};
+use bt_host::{AfhClassification, AfhSource, HostConfig};
 use driver_info::DriverKind;
 use driver_info::usb::UsbDevice;
-use hci_transport::LinkMethod;
+use hci_transport::{LinkMethod, TransportConfig};
 
 use crate::settings::Settings;
 
@@ -442,13 +442,13 @@ pub fn adapter_for(settings: &Settings, broadcast: bool) -> &str {
 /// than leave the adapter unknown
 const START_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
 
-/// Fills the chipset part of `config` from the settings and the present
-/// adapters
-pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path) {
+/// Fills the chipset part of `config`, and which adapter `transport` opens
+/// and how, from the settings and the present adapters
+pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, settings: &Settings, config_dir: &Path) {
     config.afh = Some(Box::new(WifiAfh::default()));
     // The shared radio's adapter: its loader (Intel, MediaTek) prefers the
     // adapter's own driver package, read now (the loader never waits)
-    if let TransportConfig::SharedRadio { adapter, link, .. } = &config.transport {
+    if let TransportConfig::SharedRadio { adapter, link, .. } = &*transport {
         if *link == LinkMethod::Driver {
             tracing::info!("adapter: the shared radio opens its adapter through BlueCaster's own driver");
         }
@@ -458,7 +458,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         }
         return;
     }
-    if !matches!(config.transport, TransportConfig::Usb(_)) {
+    if !matches!(*transport, TransportConfig::Usb(_)) {
         return; // a virtual controller: no chipset, no firmware
     }
     let auto = chips::is_auto_chip(settings.bt_chip_pid, &settings.bt_chip_fw_stem);
@@ -490,7 +490,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     }
     // The A2DP sink tool's own adapter (developer mode) is not this stack's:
     // its chip counts for nothing here
-    let excluded = match &config.transport {
+    let excluded = match &*transport {
         TransportConfig::Usb(sel) => sel.excluded.clone(),
         _ => Vec::new(),
     };
@@ -502,13 +502,13 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     // The link follows what the adapter is bound to: the chosen (or named)
     // one's, else WinUSB's while an adapter is on it. Only the adapters of
     // that link count below (chip, loaders): the transport opens no other.
-    let named_any = match &config.transport {
+    let named_any = match &*transport {
         TransportConfig::Usb(sel) => named_adapter(&usable_now, sel.instance_id.as_deref(), sel.vid_pid),
         _ => None,
     };
     let link = pick_link(named_any.unwrap_or_else(|| chosen_adapter(&usable_now, &settings.adapter_id)), &usable_now);
     let winusb: Vec<&Adapter> = usable_now.iter().copied().filter(|a| link_of(a.device.driver_kind) == link).collect();
-    if let TransportConfig::Usb(sel) = &mut config.transport {
+    if let TransportConfig::Usb(sel) = &mut *transport {
         sel.link = link;
         if link == LinkMethod::Driver {
             tracing::info!("adapter: opening through BlueCaster's own driver");
@@ -529,7 +529,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         settings.bt_chip_pid,
         settings.bt_chip_fw_stem
     );
-    if let TransportConfig::Usb(sel) = &mut config.transport {
+    if let TransportConfig::Usb(sel) = &mut *transport {
         let vendor_class: Vec<(u16, u16)> = winusb
             .iter()
             .filter(|a| a.device.winusb_bluetooth() == Some(true))
@@ -553,7 +553,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
     // otherwise send the Intel bootloader commands to the chosen one)
     // An adapter named on the command line is the only one the transport
     // opens: the settings' choice counts for nothing then
-    let named = match &config.transport {
+    let named = match &*transport {
         TransportConfig::Usb(sel) => named_adapter(&winusb, sel.instance_id.as_deref(), sel.vid_pid),
         _ => None,
     };
@@ -563,7 +563,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         // address, and logs are sent to others
         tracing::warn!("adapter: the chosen adapter is not on WinUSB or not free: the first one found is used");
     }
-    if let (TransportConfig::Usb(sel), Some(a)) = (&mut config.transport, chosen) {
+    if let (TransportConfig::Usb(sel), Some(a)) = (&mut *transport, chosen) {
         tracing::info!("adapter: {:04X}:{:04X} (chosen) is opened first", a.device.vid, a.device.pid);
         sel.preferred = Some(a.device.instance_id.clone());
     }
@@ -607,7 +607,7 @@ pub fn configure(config: &mut HostConfig, settings: &Settings, config_dir: &Path
         // one on WinUSB too (a built-in Intel chosen by mistake), BTstack
         // would bring that one up with this chip's setup, and its quick init
         // read as "firmware not loaded". The adapter of this chip goes first.
-        if let TransportConfig::Usb(sel) = &mut config.transport
+        if let TransportConfig::Usb(sel) = &mut *transport
             && chosen.is_none()
             && winusb.len() > 1
             && let Some(a) = winusb.iter().find(|a| a.realtek_pid == Some(pid) && !a.device.in_use())

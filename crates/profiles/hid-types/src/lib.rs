@@ -5,6 +5,7 @@
 //! - [`InputKind`]: what a device's reports carry.
 //! - [`InputSink`]: where decoded input goes, with its counters
 //!   ([`HidCounters`]) and answers ([`Delivery`], [`SelfTest`]).
+//! - [`VirtualKeyboard`]: a keyboard shown to Windows as a USB one.
 //! - [`DryRunSink`]: the sink that only counts, and [`DeliveryLog`], which
 //!   every sink records its deliveries in.
 //!
@@ -93,6 +94,24 @@ pub struct HidCounters {
     /// Passing input to Windows is on
     pub active: AtomicBool,
 }
+
+/// A keyboard Windows sees as a USB device, fed with the reports of a
+/// Bluetooth one (developer mode). Dropping it unplugs the keyboard and
+/// never blocks. Called on the stack's thread: no call may wait.
+pub trait VirtualKeyboard {
+    /// Windows reads the keyboard's reports; until then its input goes to
+    /// the [`InputSink`]
+    fn live(&self) -> bool;
+    /// One input report, report ID first, as the Bluetooth keyboard sent it
+    fn push_report(&self, report: &[u8]);
+    /// The next output or feature report Windows sent (keyboard lights)
+    fn take_output(&self) -> Option<Vec<u8>>;
+}
+
+/// Starts a [`VirtualKeyboard`] and has Windows attach it. None: it cannot
+/// run on this PC (the log says why), and input stays with the
+/// [`InputSink`].
+pub type StartVirtualKeyboard = fn() -> Option<Box<dyn VirtualKeyboard>>;
 
 /// When input of one device last reached Windows ([`InputSink::delivered`])
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,7 +238,7 @@ pub trait InputSink: std::fmt::Debug + Send + Sync {
     fn release_all(&self) {}
 
     /// When input of `device` last reached Windows, as this sink defines
-    /// it: `LocalSink` (hid-input) when `SendInput` inserted every input of a batch,
+    /// it: `LocalSink` (input-helper) when `SendInput` inserted every input of a batch,
     /// [`DryRunSink`] when a batch was counted, the input helper's sink
     /// when the helper confirmed a batch with nothing refused. Only input
     /// passed with `from` set counts. None: never.

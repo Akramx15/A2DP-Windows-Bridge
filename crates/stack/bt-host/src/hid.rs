@@ -25,7 +25,7 @@ use std::sync::mpsc::Sender;
 
 use btstack_sys::Stack;
 use btstack_sys::consts::*;
-use hid_input::sink::{DryRunSink, InputSink};
+use hid_input::sink::{DryRunSink, InputSink, StartVirtualKeyboard, VirtualKeyboard};
 use hid_input::{Decoder, InputEvent, InputKind};
 
 use crate::HostEvent;
@@ -66,6 +66,9 @@ pub struct HidConfig {
     /// here is used in dry run too: only one that never passes input to
     /// Windows may be given with `dry_run`.
     pub sink: Option<Arc<dyn InputSink>>,
+    /// Starts the virtual USB keyboard (developer mode,
+    /// [`crate::BtHost::hid_virtual_keyboard`]); None: there is none
+    pub virtual_keyboard: Option<StartVirtualKeyboard>,
 }
 
 /// How often Windows' Num, Caps and Scroll Lock state is read, and the
@@ -377,31 +380,32 @@ pub(crate) struct HidHost {
     links: HashMap<u16, Link>,
     /// The keyboard lights each link was sent last, by hid_cid
     leds_sent: HashMap<u16, u8>,
-    /// The virtual USB keyboard ([`hci_transport::usb_hid`], developer
+    /// The virtual USB keyboard ([`HidConfig::virtual_keyboard`], developer
     /// mode): Windows sees this one keyboard as a USB Magic Keyboard
     usb: Option<UsbKeyboard>,
+    /// [`HidConfig::virtual_keyboard`]
+    start_usb: Option<StartVirtualKeyboard>,
 }
 
 /// The keyboard Windows sees as a USB device, and that device
 struct UsbKeyboard {
     addr: [u8; 6],
-    bridge: hci_transport::usb_hid::UsbHidBridge,
+    bridge: Box<dyn VirtualKeyboard>,
     /// What the keyboard held through SendInput was let go when its input
     /// moved to the USB device
     released: bool,
 }
 
 impl HidHost {
-    pub fn new(engine: SharedHid) -> HidHost {
+    pub fn new(engine: SharedHid, start_usb: Option<StartVirtualKeyboard>) -> HidHost {
         engine.borrow().counters().active.store(false, Ordering::Release);
-        HidHost { initialized: false, engine, links: HashMap::new(), leds_sent: HashMap::new(), usb: None }
+        HidHost { initialized: false, engine, links: HashMap::new(), leds_sent: HashMap::new(), usb: None, start_usb }
     }
 
     /// The connected keyboard `addr` is shown to Windows as a virtual USB
     /// keyboard from now on (None: no keyboard is). The core asks for it
-    /// only for a model the bridge serves (Device ID record, see
-    /// [`hci_transport::usb_hid::serves`]); one keyboard at a time, never
-    /// in dry run. Without usbip-win2 the keyboard stays on SendInput.
+    /// only for a model the virtual keyboard can stand for (by its Device ID
+    /// record); one keyboard at a time, never in dry run. Without usbip-win2 the keyboard stays on SendInput.
     pub fn virtual_keyboard(&mut self, addr: Option<[u8; 6]>) {
         let Some(addr) = addr else {
             if self.usb.take().is_some() {
@@ -415,8 +419,7 @@ impl HidHost {
         if !self.links.values().any(|l| l.addr == addr && l.opened) {
             return;
         }
-        let Some(mut bridge) = hci_transport::usb_hid::UsbHidBridge::start() else { return };
-        bridge.attach();
+        let Some(bridge) = self.start_usb.and_then(|start| start()) else { return };
         self.usb = Some(UsbKeyboard { addr, bridge, released: false });
     }
 

@@ -1,4 +1,4 @@
-//! The guard beside [`LocalSink`](crate::sink::LocalSink): a process that
+//! The guard beside [`LocalSink`](crate::local::LocalSink): a process that
 //! releases the held keys in Windows if this one dies with keys held
 //! (win_sys::hid_guard)
 
