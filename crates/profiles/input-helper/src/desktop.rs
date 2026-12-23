@@ -6,6 +6,9 @@
 
 use std::io;
 
+#[cfg(windows)]
+pub use crate::os::Win32;
+
 /// The calls the follower needs
 pub trait DesktopApi {
     type Desktop;
@@ -76,25 +79,6 @@ impl<A: DesktopApi> DesktopFollow<A> {
     /// between two checks. Attaches again (a switch if the name changed).
     pub fn on_access_denied(&mut self) -> Check {
         self.check()
-    }
-}
-
-/// The real calls (win_sys::input_desktop)
-pub struct Win32;
-
-impl DesktopApi for Win32 {
-    type Desktop = win_sys::input_desktop::InputDesktop;
-
-    fn open_input(&mut self) -> io::Result<Self::Desktop> {
-        win_sys::input_desktop::InputDesktop::open()
-    }
-
-    fn name(&self, d: &Self::Desktop) -> io::Result<String> {
-        d.name()
-    }
-
-    fn attach(&mut self, d: &Self::Desktop) -> io::Result<()> {
-        d.attach_current_thread()
     }
 }
 

@@ -68,23 +68,36 @@ fn main() {
     let enc = btstack.join("3rd-party/bluedroid/encoder");
     let dec = btstack.join("3rd-party/bluedroid/decoder");
 
+    // The target's system, not the one this script runs on
+    let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
+
     let mut build = cc::Build::new();
     build
         // csrc first: its btstack_config.h, not BTstack's port configs
         .include(&csrc)
         .include(btstack.join("src"))
         .include(enc.join("include"))
-        .include(dec.join("include"))
-        .define("_WIN32_WINNT", "0x0A00")
-        .define("NOMINMAX", None)
-        .define("WIN32_LEAN_AND_MEAN", None)
-        .define("_CRT_SECURE_NO_WARNINGS", None)
-        .warnings(false)
-        .flag_if_supported("/utf-8")
-        .flag_if_supported("/W1")
-        // A function called without a declaration (C4013) links against
-        // nothing when it is a static inline of a header: an error
-        .flag_if_supported("/we4013");
+        .include(dec.join("include"));
+    // A function called without a declaration (C4013) links against nothing
+    // when it is a static inline of a header: an error
+    if windows {
+        build
+            .define("_WIN32_WINNT", "0x0A00")
+            .define("NOMINMAX", None)
+            .define("WIN32_LEAN_AND_MEAN", None)
+            .define("_CRT_SECURE_NO_WARNINGS", None)
+            .warnings(false)
+            .flag_if_supported("/utf-8")
+            .flag_if_supported("/W1")
+            .flag_if_supported("/we4013");
+    } else {
+        // Not warnings(false): it passes -w, and gcc then drops the error too.
+        // -Wno-all takes back the -Wall that `cc` passes instead.
+        build.warnings(true).extra_warnings(false).flag("-Wno-all").flag("-Werror=implicit-function-declaration");
+        // Bluedroid's fixed-point code shifts negative values and shifts into
+        // the sign bit, which C leaves undefined: as MSVC does it
+        build.flag("-fwrapv");
+    }
     build.files(SBC_ENCODER.iter().map(|f| enc.join("srce").join(f)));
     build.files(SBC_DECODER.iter().map(|f| dec.join("srce").join(f)));
     build.files(VOICE_CLASSIC.iter().map(|f| btstack.join("src/classic").join(f)));

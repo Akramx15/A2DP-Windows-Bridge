@@ -3,6 +3,9 @@
 //! app and the command line use it; a headless core uses the helper
 //! ([`crate::client::HelperSink`]).
 //!
+//! Only Windows has an injector so far: elsewhere [`LocalSink`] counts every
+//! input as refused and its self-test fails.
+//!
 //! The sink never blocks the BTstack thread for longer than a short lock.
 
 use std::sync::atomic::Ordering;
@@ -10,8 +13,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use hid_input::sink::{Delivery, DeliveryLog, HidCounters, InputSink, SELF_TEST_INPUT, SelfTest, SelfTestFailure};
-use win_sys::hid_guard::{HeldSection, HeldSet};
-use win_sys::input_inject::Inject;
+
+use crate::guard::HeldSection;
+use crate::input::Inject;
+#[cfg(windows)]
+pub use crate::os::WindowsInjector;
+use crate::os::{HeldSet, SystemInjector};
 
 /// Log target: where the sink was before (verbose logging and the reports
 /// match on the module's path)
@@ -22,36 +29,12 @@ const LOG_TARGET: &str = "hid_input::sink";
 pub trait LocalInjector: Send + Sync {
     /// Ok(all inserted) or Err((inserted, why))
     fn send(&self, batch: &[Inject]) -> Result<usize, (usize, String)>;
-    fn lock_keys(&self) -> u8;
+    /// None: not known
+    fn lock_keys(&self) -> Option<u8>;
     /// The tick count now; None: Windows' last input is not checked
     fn tick(&self) -> Option<u32>;
     /// Whether Windows registered input at or after `tick`
     fn input_since(&self, tick: u32) -> Option<bool>;
-}
-
-/// The real one: `SendInput`, `GetKeyState`, `GetLastInputInfo`
-pub struct WindowsInjector;
-
-impl LocalInjector for WindowsInjector {
-    fn send(&self, batch: &[Inject]) -> Result<usize, (usize, String)> {
-        win_sys::input_inject::send(batch).map_err(|e| {
-            let why = e.to_string();
-            let win_sys::input_inject::InjectError::Partial { inserted, .. } = e;
-            (inserted, why)
-        })
-    }
-
-    fn lock_keys(&self) -> u8 {
-        win_sys::input_inject::lock_keys()
-    }
-
-    fn tick(&self) -> Option<u32> {
-        Some(win_sys::input_inject::tick_now())
-    }
-
-    fn input_since(&self, tick: u32) -> Option<bool> {
-        win_sys::input_inject::input_since(tick)
-    }
 }
 
 /// How long the self-test waits before it asks Windows for its last input
@@ -74,7 +57,7 @@ impl std::fmt::Debug for LocalSink {
 
 impl LocalSink {
     pub fn new(held: Option<Arc<HeldSection>>) -> LocalSink {
-        LocalSink::with_injector(held, Box::new(WindowsInjector))
+        LocalSink::with_injector(held, Box::new(SystemInjector))
     }
 
     pub fn with_injector(held: Option<Arc<HeldSection>>, injector: Box<dyn LocalInjector>) -> LocalSink {
@@ -118,7 +101,7 @@ impl InputSink for LocalSink {
     }
 
     fn lock_keys(&self) -> Option<u8> {
-        Some(self.injector.lock_keys())
+        self.injector.lock_keys()
     }
 
     fn delivered(&self, device: &[u8; 6]) -> Option<Delivery> {
@@ -176,14 +159,14 @@ mod tests {
                 _ => Ok(batch.len()),
             }
         }
-        fn lock_keys(&self) -> u8 {
-            5
+        fn lock_keys(&self) -> Option<u8> {
+            Some(5)
         }
         fn tick(&self) -> Option<u32> {
             Some(*self.0.now.lock().unwrap())
         }
         fn input_since(&self, tick: u32) -> Option<bool> {
-            Some(win_sys::input_inject::tick_not_older(*self.0.last_input.lock().unwrap(), tick))
+            Some(*self.0.last_input.lock().unwrap() >= tick)
         }
     }
 
@@ -226,5 +209,18 @@ mod tests {
         assert_eq!(sink.self_test(Duration::ZERO), SelfTest::Failed(SelfTestFailure::Refused));
         // The test input is nobody's delivery
         assert_eq!(sink.delivered(&A), None);
+    }
+
+    /// Without an injector nothing is delivered, and nothing is claimed
+    #[cfg(not(windows))]
+    #[test]
+    fn a_system_without_an_injector_refuses_input() {
+        let sink = LocalSink::new(None);
+        let c = Arc::new(HidCounters::default());
+        sink.pass(Some(A), &[key()], &c);
+        assert_eq!((c.injected.load(Ordering::Relaxed), c.blocked.load(Ordering::Relaxed)), (0, 1));
+        assert_eq!(sink.delivered(&A), None);
+        assert_eq!(sink.lock_keys(), None);
+        assert_eq!(sink.self_test(Duration::ZERO), SelfTest::Failed(SelfTestFailure::Refused));
     }
 }

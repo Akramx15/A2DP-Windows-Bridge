@@ -22,6 +22,12 @@
 //! - [`engine`], [`desktop`]: the helper's injecting thread: held keys,
 //!   desktop switches, lock keys, Ctrl+Alt+Del.
 //!
+//! Only Windows takes input so far. What it needs from Windows is in
+//! `src/windows/`; `src/portable/` answers for the other systems: no input
+//! goes in, no helper and no guard starts. The protocol, the queue and the
+//! engine's rules are shared. The dry run (hid-types' `DryRunSink`) needs
+//! none of this and works everywhere.
+//!
 //! Never add here: reading a device's reports (hid-input), or anything of
 //! the stack.
 //!
@@ -32,9 +38,19 @@
 pub mod client;
 pub mod desktop;
 pub mod engine;
+#[cfg_attr(windows, path = "windows/guard.rs")]
+#[cfg_attr(not(windows), path = "portable/guard.rs")]
 pub mod guard;
 pub mod helper;
+mod input;
 pub mod local;
+#[cfg_attr(windows, path = "windows/mod.rs")]
+#[cfg_attr(not(windows), path = "portable/mod.rs")]
+mod os;
+// Compared with Windows' own there
+#[cfg(all(windows, test))]
+#[path = "portable/held.rs"]
+mod portable_held;
 pub mod protocol;
 pub mod queue;
 
