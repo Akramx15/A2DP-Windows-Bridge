@@ -10,7 +10,7 @@ english_only: true
 
 This page explains how BlueCaster's code should be structured, and why. [Architecture](architecture) describes what exists today. This page is the reference for decisions: where new code goes, what a crate may depend on, and what the audio path may do.
 
-Each rule here is either checked by a tool or marked as a goal. A section titled "Planned" describes a design that is agreed on but not built yet.
+Each rule here is either checked by a tool or marked as a goal. "Planned later" in a heading or "Not built yet" in the text marks a design that is agreed on but is not in the code yet.
 
 ## Table of contents
 {: .no_toc .text-delta }
@@ -131,10 +131,10 @@ For an intended change, regenerate the pinned files with `UPDATE_GOLDEN=1` and r
 - **Put niche, risky or hardware-unproven features in developer mode.** Such a feature stays in the app, in developer mode, until a hardware test shows that the feature is safe.
 - **Facts from other implementations follow the [clean-room policy](clean-room).**
 
-## Planned: one processing chain for every mode
+## One processing chain for every mode
 {: #processing-chain }
 
-Today the matrix mixer, the two-output pair and the delay alignment are separate pieces of code. The agreed target is one chain for every mode: a single pair of headphones, one output per ear, several speakers, or a broadcast. The mode only decides which stages are active.
+Every mode uses the same chain, whether the mode is a single pair of headphones, one output per ear, several speakers or a broadcast. The mode only decides which stages are active.
 
 1. **Capture**: the source PCM, in the source's channel layout.
 2. **Spatial slot**: runs once, before the fan-out. The matrix is the built-in module.
@@ -147,6 +147,24 @@ Today the matrix mixer, the two-output pair and the delay alignment are separate
 
 The shared part works on PCM, not on encoded frames. Outputs usually differ in codec, bit rate or channel, so they cannot share encoded audio. Two outputs with the same audio and the same settings may share one encoder. That is an optimization inside the chain, not part of the chain's contract.
 
+### What exists today
+
+| Part | Where | State |
+|:--|:--|:--|
+| Slot traits and the module contract | `chain-api` | Built |
+| Spatial slot | `pipeline` runs the slot. `spatial-matrix` holds the matrix, which is the built-in module | Built, except for several headphones over A2DP (see below) |
+| Output mapping | The type is in `chain-api`. The matrix, an A2DP output's encode thread and the fan-out each apply their part of the mapping | Built. The mapping includes each output's gain, mono, solo and mute |
+| Fan-out and alignment delay | `multi-output` | Built |
+| Per-output calibration | Inside `spatial-matrix` | Not built yet as a separate stage |
+| Per-output slot | The trait is in `chain-api` | Trait only: no stream runs a module in this slot |
+| Stream description shared with LE Audio | `le-stream` | Built |
+
+Not built yet: the code differs from the design in three places.
+
+- **Several headphones over A2DP run the spatial slot once per output**, not once before the fan-out. In that mode the fan-out runs on the capture thread, so moving the slot needs a design decision first.
+- **The per-output calibration is not a separate stage.** The output equalizers, the crossover, the subwoofer limiter and the stereo width still run inside `spatial-matrix`, in their original order.
+- **The chain is a fixed line in code**, not a graph. See [Keep the chain open](#keep-the-chain-open).
+
 ### The two slots
 
 | | Spatial slot | Per-output slot |
@@ -157,7 +175,7 @@ The shared part works on PCM, not on encoded frames. Outputs usually differ in c
 | Sees | All source channels | This output's channels only |
 | Must not | Know the outputs, their devices, codecs or placement | Read or affect another output, the codec choice or the transport |
 
-Each slot is a small trait in the processing layer. Each module is a crate that implements a slot trait, like the codec crates. Modules are built in. Loading modules at run time is a separate question and is not planned.
+Each slot is a small trait in `chain-api`. Each module is its own crate in the processing layer, as each codec is, and implements a slot trait. Modules are built in. Loading modules at run time is a separate question and is not planned.
 
 ### The module contract
 
