@@ -22,7 +22,7 @@ use le_audio::sdu_queue::{SduQueue, SduSet};
 use super::core::{ConnectOptions, ConnectResult, LeCtx, LeDone, LeLinkParams};
 use super::gatt_client::GattService;
 use super::iso_recv::{LeRxHandle, LeRxStats, LeRxStream, RX_RING_SDUS};
-use super::iso_send::queue_depth;
+use super::iso_send::{cis_prefill_base, queue_depth};
 use super::{
     HearingAidAdvert, LeAddr, LeDeviceId, LeDeviceInfo, LeReconfigureError, LeScanResult, LeSduSink, LeStreamRequest,
     LeStreamStarted, LeStreamStats, LeStreamStatus,
@@ -37,12 +37,31 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// [`BtHost::le_connect_within`]: the link did not come up
 pub const LE_NO_LINK: &str = "no answer at that address";
+/// [`BtHost::le_connect_within`]: the link went down (or SM timed out)
+/// while the stored key secured it: the bond is fine, another try may do
+pub const LE_SECURING_CUT: &str = "the link went down while it was being secured";
+/// [`BtHost::le_connect_with_keys`]: the device wanted a new pairing (or
+/// refused the stored key), which that connection does not do
+pub const LE_PAIRING_NOT_ASKED: &str = "the device wanted to pair, which was not asked for";
+/// [`BtHost::le_connect`]: the device turned the pairing down (and may
+/// have closed the link), with its SMP reason after it: it keeps a pairing
+/// of its own until it is put in pairing mode or reset
+pub const LE_PAIRING_REFUSED: &str = "the device refused pairing";
+/// [`BtHost::le_connect`]: BTstack sets up one LE connection at a time
+pub const LE_CONNECT_BUSY: &str = "another LE connection is being set up";
+/// [`BtHost::le_connect`]: the link went down before it was secured or
+/// ready, with the HCI reason after it ("(0x3e)")
+pub const LE_LINK_DOWN: &str = "the link went down during setup";
+/// [`BtHost::le_connect`]: nothing ended the attempt before its timeout
+pub const LE_CONNECT_TIMED_OUT: &str = "no answer (timeout)";
 /// [`BtHost::le_read`]: the device is gone or gave no answer (not an ATT
 /// error)
 pub const LE_NO_ANSWER: u8 = 0xFF;
 /// Waits look at the cancel this often
 const POLL: Duration = Duration::from_millis(50);
 const FIND_POLL: Duration = Duration::from_millis(100);
+/// [`BtHost::le_find_any_avoiding`]: how long another address is waited for
+const AVOID_FOR: Duration = Duration::from_secs(2);
 /// [`BtHost::le_scan_start`]: 30 ms of every 60 ms (0.625 ms units)
 const SHARED_SCAN_INTERVAL: u16 = 0x0060;
 const SHARED_SCAN_WINDOW: u16 = 0x0030;
@@ -131,6 +150,20 @@ impl BtHost {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.start_scan_with(SHARED_SCAN_INTERVAL, SHARED_SCAN_WINDOW)).is_some()
     }
 
+    /// [`BtHost::le_scan_start`] with the quiet scan of
+    /// [`BtHost::le_find_any_quietly`]: a short window every 200 ms, the
+    /// rest of the radio time left to a running stream
+    pub fn le_scan_start_quietly(&self) -> bool {
+        if !self.le_core_ready() {
+            return false;
+        }
+        tracing::info!("{}: quiet scan beside the stream", if self.le_on { "LE Audio" } else { "LE" });
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.start_scan_with(super::core::QUIET_SCAN_INTERVAL, super::core::QUIET_SCAN_WINDOW)
+        })
+        .is_some()
+    }
+
     /// The advertisers of the running [`BtHost::le_scan_start`] so far
     pub fn le_scan_results(&self) -> Vec<LeScanResult> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.scan_results()).unwrap_or_default()
@@ -155,7 +188,20 @@ impl BtHost {
     /// its index in `addrs` and what was found. None on timeout / cancel or
     /// when `addrs` is empty.
     pub fn le_find_any(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
-        self.find_any(addrs, timeout, false, None)
+        self.find_any(addrs, timeout, false, None, &[])
+    }
+
+    /// [`BtHost::le_find_any`] after a connection got no answer: for the
+    /// first [`AVOID_FOR`], only an advertiser at another address than
+    /// `avoid` counts (another advertising set of the device, or the other
+    /// earbud). After that the addresses of `avoid` count again.
+    pub fn le_find_any_avoiding(
+        &self,
+        addrs: &[[u8; 6]],
+        avoid: &[[u8; 6]],
+        timeout: Duration,
+    ) -> Option<(usize, LeScanResult)> {
+        self.find_any(addrs, timeout, false, None, avoid)
     }
 
     /// [`BtHost::le_find`] for a hearing aid: also found by what it
@@ -167,7 +213,7 @@ impl BtHost {
         advert: Option<HearingAidAdvert>,
         timeout: Duration,
     ) -> Option<LeScanResult> {
-        self.find_any(&[addr], timeout, false, advert).map(|(_, r)| r)
+        self.find_any(&[addr], timeout, false, advert, &[]).map(|(_, r)| r)
     }
 
     /// [`BtHost::le_find_any`] with a scan that leaves the radio to a
@@ -175,7 +221,47 @@ impl BtHost {
     /// 200 ms, [`QUIET_SCAN_INTERVAL`](super::core::QUIET_SCAN_INTERVAL)): the other earbud of a set looked for while
     /// one plays
     pub fn le_find_any_quietly(&self, addrs: &[[u8; 6]], timeout: Duration) -> Option<(usize, LeScanResult)> {
-        self.find_any(addrs, timeout, true, None)
+        self.find_any(addrs, timeout, true, None, &[])
+    }
+
+    /// Watches, with the quiet scan, for one of `addrs` (bonded LE Audio
+    /// devices) that asks to connect again: a targeted announcement or
+    /// advertising directed at the PC ([`LeScanResult::asks_to_connect`]).
+    /// Headphones that only advertise (in use with a phone, or in their
+    /// case) do not count. Ends early once `stop` is true. Not a user
+    /// operation: a cancel left by a stop stays.
+    pub fn le_watch_returning(
+        &self,
+        addrs: &[[u8; 6]],
+        timeout: Duration,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<(usize, LeScanResult)> {
+        if !self.le_links_ready() || addrs.is_empty() {
+            return None;
+        }
+        let wants: Vec<LeAddr> = addrs.iter().map(|&addr| LeAddr { addr, addr_type: LeAddr::RANDOM }).collect();
+        let w = wants.clone();
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.start_find(&w, true));
+        let end = Instant::now() + timeout;
+        let mut found = None;
+        while found.is_none() && Instant::now() < end && !stop() {
+            std::thread::sleep(FIND_POLL);
+            let w = wants.clone();
+            found = self
+                .le_run(RUN_TIMEOUT, move |ctx| {
+                    w.iter().enumerate().find_map(|(i, &want)| {
+                        Some((i, ctx.find_match(want, &[]).filter(LeScanResult::asks_to_connect)?))
+                    })
+                })
+                .flatten();
+        }
+        self.le_run(RUN_TIMEOUT, |ctx| {
+            ctx.stop_scan();
+        });
+        if let Some((_, r)) = &found {
+            tracing::info!("LE Audio: {} asks to connect again, advert {}", r.addr, r.advert_kind());
+        }
+        found
     }
 
     fn find_any(
@@ -184,6 +270,7 @@ impl BtHost {
         timeout: Duration,
         quiet: bool,
         advert: Option<HearingAidAdvert>,
+        avoid: &[[u8; 6]],
     ) -> Option<(usize, LeScanResult)> {
         if !self.le_links_ready() || addrs.is_empty() {
             return None;
@@ -192,25 +279,32 @@ impl BtHost {
         let wants: Vec<LeAddr> = addrs.iter().map(|&addr| LeAddr { addr, addr_type: LeAddr::RANDOM }).collect();
         let w = wants.clone();
         self.le_run(RUN_TIMEOUT, move |ctx| ctx.start_find(&w, quiet));
-        let end = Instant::now() + timeout;
+        let start = Instant::now();
+        let end = start + timeout;
         let mut found = None;
         let shown = wants.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
         tracing::debug!("LE Audio: find {shown} for {} ms", timeout.as_millis());
         while found.is_none() && Instant::now() < end && !self.le_cancelled() {
             std::thread::sleep(FIND_POLL);
             let w = wants.clone();
+            let avoid = if start.elapsed() < AVOID_FOR { avoid.to_vec() } else { Vec::new() };
             found = self
                 .le_run(RUN_TIMEOUT, move |ctx| {
                     w.iter()
                         .enumerate()
-                        .find_map(|(i, &want)| Some((i, ctx.find_match(want)?)))
+                        .find_map(|(i, &want)| Some((i, ctx.find_match(want, &avoid)?)))
                         .or_else(|| Some((0, ctx.find_hearing_aid(advert?)?)))
                 })
                 .flatten();
         }
         tracing::debug!(
             "LE Audio: find {shown}: {}",
-            found.as_ref().map_or("not found".to_string(), |(_, r)| format!("{} (type {})", r.addr, r.addr.addr_type))
+            found.as_ref().map_or("not found".to_string(), |(_, r)| format!(
+                "{} (type {}), advert {}",
+                r.addr,
+                r.addr.addr_type,
+                r.advert_kind()
+            ))
         );
         self.le_run(RUN_TIMEOUT, |ctx| {
             ctx.stop_scan();
@@ -255,6 +349,16 @@ impl BtHost {
     /// seconds; for GATT work of its own (the Auracast assistant).
     pub fn le_connect_bare(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
         self.le_connect_as(addr, name, timeout, timeout, ConnectOptions { bare: true, ..Default::default() })
+    }
+
+    /// [`BtHost::le_connect_bare`] with the keys stored for the device
+    /// only: never a pairing, never a bond created or deleted. Fails with
+    /// [`LE_PAIRING_NOT_ASKED`] when the device wants to pair. For a look at
+    /// the services of a device whose LE keys came from its classic pairing
+    /// (issue #814).
+    pub fn le_connect_with_keys(&self, addr: LeAddr, timeout: Duration) -> Result<LeDeviceId, String> {
+        let options = ConnectOptions { bare: true, keys_only: true, ..Default::default() };
+        self.le_connect_as(addr, "", timeout, timeout, options)
     }
 
     /// [`BtHost::le_connect_bare`] for a hearing aid: the link starts with
@@ -331,16 +435,22 @@ impl BtHost {
                 } else if no_link {
                     LE_NO_LINK.into()
                 } else {
-                    "no answer (timeout)".into()
+                    LE_CONNECT_TIMED_OUT.into()
                 };
                 tracing::warn!("LE Audio: connecting to {addr} failed: {error}");
                 // Abandon the attempt: cancel the connect or drop the link
-                // (the id is read there: a merge may have moved it)
+                // (the id is read there: a merge may have moved it). The
+                // step it stopped at goes to the log first (issue #811).
                 let r = result.clone();
-                self.le_run(RUN_TIMEOUT, move |ctx| {
+                let stage = self.le_run(RUN_TIMEOUT, move |ctx| {
                     let id = r.lock().unwrap_or_else(|e| e.into_inner()).id;
+                    let stage = id.is_some().then(|| ctx.connect_stage(id));
                     ctx.abandon_connect(id);
+                    stage
                 });
+                if let Some(stage) = stage.flatten() {
+                    tracing::info!("LE Audio: {addr}: the connection setup stopped at {stage}");
+                }
                 Err((error, reason))
             }
         }
@@ -394,6 +504,8 @@ impl BtHost {
         }
         self.le.stream_lost.store(false, Ordering::Release);
         self.le.duplex_failed.store(false, Ordering::Release);
+        self.le.split_failed.store(false, Ordering::Release);
+        self.le.short_frames_failed.store(false, Ordering::Release);
         self.le.set_members_missing.store(0, Ordering::Release);
         self.le.stream_dropped.lock().unwrap_or_else(|e| e.into_inner()).clear();
         let hooks = self.le.hooks();
@@ -429,19 +541,37 @@ impl BtHost {
         };
 
         let duplex = request.planned_duplex(&plan);
+        let short_frames = request.short_frames_first && plan.preset.frame_us == 7500;
+        // Two CIS to one device: would one do? (asked now, as a failed
+        // start may take the link with it)
+        let split = plan.splits_a_device() && !request.one_cis_per_device && {
+            let (ids, req) = (devices.clone(), LeStreamRequest { one_cis_per_device: true, ..request.clone() });
+            self.le_run(RUN_TIMEOUT, move |ctx| ctx.plan_for(&ids, &req))
+                .and_then(Result::ok)
+                .is_some_and(|one| !one.splits_a_device())
+        };
 
         // The jitter buffer, with the silence for underruns (one SDU per CIS
         // with a sink direction)
         let queue = Arc::new(Mutex::new(SduQueue::new()));
         let sending = plan.sink_cis().count();
-        tracing::debug!(
-            "LE Audio: jitter buffer for {sending} CIS, controller queue depth {}",
-            queue_depth(iso_count, sending).max(1)
-        );
+        // The prefill covers the CIS sender's lead: the sender takes one
+        // set per interval, that lead ahead of real time, however many the
+        // controller may hold (a MediaTek controller's 12 SDUs per CIS
+        // would make it 150 ms of audio, not 50; issue #828)
+        let ahead = cis_prefill_base(iso_count, sending);
+        tracing::debug!("LE Audio: jitter buffer for {sending} CIS, {ahead} set(s) taken at once");
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
-            q.configure(queue_depth(iso_count, sending).max(1), silence(&plan));
+            q.set_trim(super::bap::buffer_trim());
+            q.configure(ahead, silence(&plan));
+            // A vendor codec's developer replay: its frames in place of the
+            // audio, one per SDU interval
+            if let Some(feed) = le_audio::replay::feed_for(&plan) {
+                tracing::info!("LE Audio: sending the replay's {} SDU sets in place of the audio", feed.len());
+                q.set_feed(feed);
+            }
         }
         // Those the plan streams to (one gone meanwhile is left out)
         devices.retain(|d| plan.cis.iter().any(|c| c.device_id == d.0));
@@ -471,6 +601,7 @@ impl BtHost {
                 sample_rate: src.preset.sampling_hz,
                 frame_us: u32::from(src.preset.frame_us),
                 preset: src.preset.name.clone(),
+                vendor: src.preset.vendor,
                 stats: stats.clone(),
             });
             rx_producer = Some((producer, stats));
@@ -493,6 +624,8 @@ impl BtHost {
             };
             tracing::error!("LE Audio: stream setup failed: {reason}");
             self.le.duplex_failed.store(duplex, Ordering::Release);
+            self.le.split_failed.store(split, Ordering::Release);
+            self.le.short_frames_failed.store(short_frames, Ordering::Release);
             self.le_stop_stream();
             return Err(reason);
         }
@@ -555,6 +688,7 @@ impl BtHost {
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
+            q.set_trim(super::bap::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
@@ -584,6 +718,7 @@ impl BtHost {
             names.join(" + "),
             if config.code.is_some() { "encrypted" } else { "open" }
         );
+        super::broadcast::set_on_air(true);
         let status = LeStreamStatus { active: true, plan, devices: Vec::new(), summary };
         Ok(LeStreamStarted { status, sink: LeSduSink::new(queue), rx: None })
     }
@@ -619,6 +754,7 @@ impl BtHost {
         {
             let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
             q.set_prefill_extra(super::bap::buffer_margin());
+            q.set_trim(super::bap::buffer_trim());
             q.configure(depth, silence(&plan));
         }
         let status =
@@ -675,6 +811,20 @@ impl BtHost {
     /// is worth another try
     pub fn le_duplex_failed(&self) -> bool {
         self.le.duplex_failed.load(Ordering::Acquire)
+    }
+
+    /// The last le_start_stream failed with a device's two channels over
+    /// two CIS, and a preset fits them into one: the same request with
+    /// `one_cis_per_device` is worth another try
+    pub fn le_split_failed(&self) -> bool {
+        self.le.split_failed.load(Ordering::Acquire)
+    }
+
+    /// The last le_start_stream failed with a 7.5 ms preset that LC3 LL put
+    /// first (LeStreamRequest::short_frames_first): the same request with
+    /// `short_frames_refused` is worth another try
+    pub fn le_short_frames_failed(&self) -> bool {
+        self.le.short_frames_failed.load(Ordering::Acquire)
     }
 
     /// Devices of the running stream that went away while the others play
@@ -735,6 +885,18 @@ impl BtHost {
 
     /// The broadcasts of the running Auracast broadcast once its BIGs are up
     /// (name, SID, Broadcast_ID, BIS); empty otherwise
+    /// Play (0x01) or Pause (0x02) on the PC's player, as a receiver's
+    /// Media Control Point write would ([`super::modules::mcp::player_command`])
+    pub fn le_player_command(&self, from: [u8; 6], op: u8) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::player_command(ctx, from, op)).unwrap_or(false)
+    }
+
+    /// An Auracast receiver unmuted from the app: shown playing again if
+    /// its own Pause was kept to it (it comes back to its BIS on that)
+    pub fn le_resume_receiver(&self, from: [u8; 6]) -> bool {
+        self.le_run(RUN_TIMEOUT, move |ctx| super::modules::mcp::resume_receiver(ctx, from)).unwrap_or(false)
+    }
+
     pub fn le_broadcast_groups(&self) -> Vec<le_audio::broadcast::BroadcastGroup> {
         self.le_run(RUN_TIMEOUT, |ctx| ctx.broadcast_groups()).unwrap_or_default()
     }
@@ -778,6 +940,13 @@ impl BtHost {
     /// answer in time)
     pub fn le_connected(&self, device: LeDeviceId) -> bool {
         self.le_run(RUN_TIMEOUT, move |ctx| ctx.device(device).is_some_and(|d| d.connected())).unwrap_or(false)
+    }
+
+    /// Why the LE link of `device` went down (the HCI reason of its last
+    /// disconnection), while it is down; None while it is up
+    pub fn le_down_reason(&self, device: LeDeviceId) -> Option<u8> {
+        self.le_run(RUN_TIMEOUT, move |ctx| ctx.device(device).filter(|d| !d.connected()).map(|d| d.last_error))
+            .flatten()
     }
 
     /// The connection interval of the LE link of `device` (1.25 ms units)
@@ -832,9 +1001,27 @@ impl BtHost {
 
     /// Turns on notifications of a characteristic of a connected device
     /// (one of [`BtHost::le_services`]): each value comes on the receiver,
-    /// until the link goes. Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
+    /// until the link goes or the receiver is dropped (the notifications
+    /// stay on in the device). Err: the ATT error, [`LE_NO_ANSWER`], or 0x0A
     /// when the device has no such characteristic.
     pub fn le_watch(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, false)
+    }
+
+    /// [`BtHost::le_watch`] with indications for a characteristic that
+    /// indicates and does not notify (the IPC GATT passthrough: any
+    /// characteristic a vendor service has)
+    pub fn le_watch_any(&self, device: LeDeviceId, value_handle: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        self.le_watch_as(device, value_handle, true)
+    }
+
+    fn le_watch_as(
+        &self,
+        device: LeDeviceId,
+        value_handle: u16,
+        indicate_if_only: bool,
+    ) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
+        use super::gatt_client::{PROPERTY_INDICATE, PROPERTY_NOTIFY};
         let (tx, rx) = mpsc::channel();
         let out = Arc::new(Mutex::new(None::<u8>));
         let o = out.clone();
@@ -846,18 +1033,14 @@ impl BtHost {
                 *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(0x0A);
                 return done(false);
             };
-            ctx.gatt().listen(
-                con,
-                value_handle,
-                Box::new(move |_, value| {
-                    let _ = tx.send(value.to_vec());
-                }),
-            );
+            ctx.gatt().watch(con, value_handle, tx.clone());
             let o = o.clone();
+            let indications =
+                indicate_if_only && chr.properties & PROPERTY_NOTIFY == 0 && chr.properties & PROPERTY_INDICATE != 0;
             ctx.gatt().subscribe(
                 con,
                 &chr,
-                false,
+                indications,
                 Some(Box::new(move |_, status| {
                     *o.lock().unwrap_or_else(|e| e.into_inner()) = Some(status);
                     done(status == 0);

@@ -10,6 +10,16 @@ export type AuracastReceiverStatus = { address: string, name: string,
  */
 asked: Array<number>, 
 /**
+ * The outputs it plays ("FL", "FR", "RL", "RR", "C", "M", as
+ * stream.start_broadcast's receivers name them)
+ */
+channels: Array<string>, 
+/**
+ * Its own volume (0-100 %, its Volume Control Service) as last read
+ * or set; absent: not known
+ */
+volume: number | null, 
+/**
  * "waiting", "looking", "connecting", "ready", "added", "synced",
  * "playing", "done", "not_found", "no_bass" or "failed"
  */
@@ -25,4 +35,14 @@ detail: string,
 /**
  * Its battery level (%), when it has a Battery Service
  */
-battery: number | null, };
+battery: number | null, 
+/**
+ * Another earbud of the set of the receiver at this address (listed
+ * right before it), told with it: shown under its name
+ */
+set_of: string | null, 
+/**
+ * Off its BIS by its own button or by auracast.mute_receiver (it keeps
+ * the PA): not told again until it plays or is unmuted
+ */
+muted: boolean, };

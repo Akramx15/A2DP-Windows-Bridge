@@ -69,7 +69,7 @@ pub enum InputPart {
     /// Its label, the microphone's output, mode and Default switch, the
     /// note under them
     Source,
-    /// Microphone adjustments
+    /// Microphone adjustments, and which earbud's microphone (LE Audio)
     Processing,
 }
 
@@ -113,8 +113,7 @@ impl InputSource {
     fn view(&self, cx: &App) -> Option<InputSourceView> {
         let snap = self.core.read(cx).snap()?;
         let p = &self.props;
-        let switches = app::switchable_source(&p.capture_mode)
-            && app::default_device_switch(Some(&snap.settings), p.auto_switch_device);
+        let switches = app::switchable_source(&p.capture_mode) && app::default_device_switch(p.auto_switch_device);
         let source = OutputSource { capture_mode: &p.capture_mode, audio_device_id: &p.audio_device_id, switches };
         let key = ui_model::profile::device_key(&p.device.address, p.device.le_audio);
         input_source_view(snap, &key, &p.devices, source, app::all_audio_devices(Some(&snap.settings)))
@@ -290,21 +289,23 @@ impl Render for InputSource {
             InputPart::Processing => {
                 // Its text in line with the lines above it (the line pads
                 // its own text for its hover), inside the half
-                return div().flex().mx(-theme::S2).child(mic_processing_row(
-                    "mic-processing",
-                    &processing,
-                    off,
-                    source,
-                    on_change,
-                    cx,
-                ));
+                // The earbud under it, as "More settings" is under the
+                // equalizer on the output's side
+                let side = super::le_channels::mic_side_field(&self.props.device, busy || off, cx);
+                return div()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::S1)
+                    .mx(-theme::S2)
+                    .child(mic_processing_row("mic-processing", &processing, off, source, on_change, cx))
+                    .children(side);
             }
         }
         div()
             .flex()
             .flex_col()
             .gap(theme::S3)
-            .child(super::label_hint(t("capture.input_source"), t("ui.headset_mic_quality"), cx))
+            .child(super::label_hint(t("capture.input_source"), t("capture.hint_input_source"), cx))
             .child(pick)
             .when(v.no_output, |d| d.child(field_warn(t("ui.headset_mic_no_output"), false, cx)))
     }

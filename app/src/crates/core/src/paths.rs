@@ -320,6 +320,12 @@ pub fn measure_signal_file(config: &Path) -> PathBuf {
     config.join("measure_signal.txt")
 }
 
+/// The headset microphone settings a profile had before Measurements
+/// turned its microphone on, until they are put back
+pub fn measure_mic_file(config: &Path) -> PathBuf {
+    config.join("measure_mic.json")
+}
+
 /// The TWS matrix mixer (LE Audio to a device), whether it is on, and its
 /// presets (developer mode)
 pub fn tws_mix_file(config: &Path) -> PathBuf {
@@ -406,6 +412,12 @@ pub fn keys_for_windows_file(config: &Path) -> PathBuf {
     pairing_dir(config).join("keys_for_windows.json")
 }
 
+/// PC audio link: this installation's id and the key of each paired PC,
+/// encrypted for the Windows user (crate::pc_link_keys)
+pub fn pc_link_keys_file(config: &Path) -> PathBuf {
+    pairing_dir(config).join("pc_link_keys.txt")
+}
+
 /// Windows' link keys that BlueCaster's replaced, as they were
 pub fn replaced_windows_keys_file(config: &Path) -> PathBuf {
     pairing_dir(config).join("replaced_windows_keys.json")
@@ -419,6 +431,14 @@ pub fn adapters_dir(config: &Path) -> PathBuf {
 
 pub fn adapter_caps_file(config: &Path) -> PathBuf {
     adapters_dir(config).join("adapter_caps.json")
+}
+
+/// Which INFs of the driver store list USB IDs, kept for the first read
+/// after Windows started (bt_host::driver_package::set_kept_file): names
+/// of Windows' files only, checked against the store when read, safe to
+/// delete
+pub fn driver_packages_file(config: &Path) -> PathBuf {
+    adapters_dir(config).join("driver_packages.json")
 }
 
 /// The WinUSB assignment records (`<instance id>.json`), read by the

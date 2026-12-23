@@ -23,6 +23,7 @@ BlueCaster는 커널 드라이버 없이 Windows에서 고음질 Bluetooth 코�
 - **코덱**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ, SBC, 그리고 LE Audio를 통한 LC3(실험적).
 - **Windows 자체 Bluetooth 스택**: A2DP에서 SBC, 기본 aptX, AAC(Windows 11만)만 지원합니다. 나머지는 BlueCaster가 추가합니다.
 - **전송 계층**: **BTstack + WinUSB**. 모든 것이 사용자 모드에서 실행되므로 드라이버 서명이 필요 없습니다.
+  - BlueCaster 자체 어댑터 드라이버를 개발자 모드의 실험적 옵션으로 개발하고 있습니다. 자세한 내용은 [개발자 노트](../driver-method-dev)를 참고하세요.
 - **언어**: BlueCaster 2.0은 Rust로 작성되었습니다.
   - 대체할 수 없는 C 라이브러리(BTstack과 코덱 인코더)는 소스에서 컴파일해 작은 FFI 크레이트로 호출합니다.
   - SBC 인코더를 포함한 나머지는 모두 Rust입니다.
@@ -365,7 +366,7 @@ Windows Audio Session API로 오디오를 실시간 캡처합니다.
 | **Huawei / Honor** | 프로필이 LDAC을 요청했는데 이어폰이 LDAC을 알리지 않을 때. 자동에서는 동작하지 않음 | 이어폰의 "음질 우선" 모드를 켜고 다시 연결합니다. 그래도 LDAC이 나오지 않으면, 원래 이 모드가 꺼져 있던 이어폰은 다시 끕니다 |
 | **OPPO** | LHDC V5로 스트리밍할 때(직접 선택했든 자동이든) | 이어폰에 Hi-Res를 한 번 요청하고, 이어폰이 새로 알리는 내용을 읽기 위해 한 번 다시 연결합니다. 이 결과는 `device.forget_codecs`로 지울 때까지 장치의 코덱 정보(`device_codecs.json`)와 함께 보관됩니다 |
 
-개발자 모드의 **제조사** 탭에서 각 모듈을 언제 쓸지(자동, 항상, 사용 안 함) 정할 수 있고, 제조사별 옵션도 설정할 수 있습니다.
+**개발자 > 스트림 > 제조사**에서 각 모듈을 언제 쓸지(자동, 항상, 사용 안 함) 정할 수 있고, 제조사별 옵션도 설정할 수 있습니다.
 
 ### 페어링 (`link_keys`, `win-sys::bt_keys`)
 

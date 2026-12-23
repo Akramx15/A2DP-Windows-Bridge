@@ -34,9 +34,10 @@ nav_order: 2.5
 | 通用 RTL8761B 适配器 | Realtek RTL8761BU | 0BDA:A729 | USB 适配器 | ✅ | 固件 `rtl8761bu`。不支持 LE Audio | [#66](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/66)、[#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86) |
 | Realtek RTL8852BE（笔记本电脑） | Realtek RTL8852BU | 0BDA:4853 | 内置 | ✅ | 固件 `rtl8852bu` | [#81](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/81) |
 | ASUS BT400 | Broadcom BCM20702 | 0B05:17CB | USB 适配器 | ✅ | 无需固件文件 | [#18](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/18)、[#27](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/27)、[#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
-| ASUS USB-BT600 | Realtek | 0B05:1D70 | USB 适配器 | ✅ | LE Audio 和 Auracast（最多同时两路广播） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| ASUS USB-BT540 | Realtek | 0B05:1BEF | USB 适配器 | ✅ | LE Audio，包括麦克风 | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
-| “Realtek Bluetooth 6.0”适配器 | Realtek RTL8761B | 0BDA:A760 | USB 适配器 | ✅ | 尚不能自动检测。不支持 LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| ASUS USB-BT600 | Realtek RTL8761C | 0B05:1D70 | USB 适配器 | ✅ | LE Audio 和 Auracast（最多同时两路广播） | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| ASUS USB-BT540 | Realtek RTL8761C | 0B05:1BEF | USB 适配器 | ✅ | LE Audio，包括麦克风 | [#498](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/498) |
+| “Realtek Bluetooth 6.0”适配器 | Realtek RTL8761B | 0BDA:A760 | USB 适配器 | ✅ | 不支持 LE Audio | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208) |
+| Edimax Bluetooth 5.4 Nano USB Adapter | Realtek RTL8761C | 7392:F611 | USB 适配器 | ✅ | 无需固件文件。支持 LE Audio 和 Auracast（仅测试了公开广播） | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
 | CSR8510 A10 适配器 | CSR8510 | 0A12:0001 | USB 适配器 | ✅ | 无需固件文件 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | Intel AX211 | Intel AX211 | 8087:0033 | 内置 | ✅ | AAC 和 LDAC。固件为 linux-firmware `intel/` 中的 `ibt-0180-0041` 或 `ibt-1040-0041`（日志中会写明） | [#261](https://github.com/SeiyaFunaokaJP/BlueCaster/pull/261)、[#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
 | Intel AX200 | Intel AX200 | 8087:0029 | 内置 | ✅ | LHDC V5 1000 kbps / 192 kHz | [#237](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/237) |
@@ -68,10 +69,17 @@ BlueCaster 使用内置适配器期间，Windows 没有蓝牙可用。Qualcomm �
 | Huawei FreeBuds Neo | RTL8761B (0BDA:A760) | ✅ LDAC 990 kbps · ✅ AAC 256 kbps · ✅ SBC | 在配置文件中选择 LDAC（关闭自动选择）。2.4 GHz Wi-Fi 繁忙时，请将 AFH 设为“手动”并填入路由器的信道 | 2.0.2-beta.13 | [#208](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/208)、[#30](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/30) |
 | EDIFIER W820NB（双金标版） | CSR8510 A10 | ✅ SBC · ❓ LDAC | LDAC 的修复尚未确认 | 1.0.16 | [#32](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/32) |
 | ROSESELSA Ceramics Ultra | UGREEN Bluetooth 5.4 / 6.0 | ✅ LDAC · ⚠️ LHDC V5 · ✅ AAC · ✅ SBC | LDAC 最稳定。LHDC V5 可能随机断音 | 2.0.1 | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
+| FiiO LC-BT2 | 未提供 | ✅ aptX HD · ✅ aptX Low Latency | | 3.1.6 | [#867](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/867#issuecomment-7674402713) |
+| beyerdynamic Free BYRD | 未提供 | ✅ 可正常播放（未提供编解码器） | BlueCaster 不支持噪声控制 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| FiiO FW5 | 未提供 | ✅ LDAC · ❌ LHDC V3 | 其他编解码器也都能正常使用。LDAC 需要 FiiO 的测试版固件。由于没有开源编码器，不支持 LHDC V3 | – | [#931](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/931) |
+| Moondrop Pudding | Edimax Bluetooth 5.4 Nano | ✅ LHDC | | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
+| Creative Aurvana Ace 2 | Edimax Bluetooth 5.4 Nano | ✅ aptX Adaptive · ✅ LE Audio · ✅ 游戏模式（48 kHz，6.25 ms，每声道 138 kbps） | 噪声控制可用。仅做了短时间测试 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Creative Aurvana Ace Mimi | Edimax Bluetooth 5.4 Nano | ✅ LE Audio · ❌ 游戏模式 | 选择游戏模式时，耳机仍以普通的 10 ms 帧连接。仅做了短时间测试 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936) |
+| Moondrop Pills (ZZZ edition) | Edimax Bluetooth 5.4 Nano | ⚠️ LE Audio | 需在耳机上开启 LE Audio。有短暂卡顿。这款耳机的 LE Audio 本身就不稳定 | 3.1.7-beta.2 | [#936](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/936#issuecomment-7739332558) |
 
 ## 尚未验证
 
-- **真实耳机上的编解码器**：aptX HD、aptX Low Latency、Opus、Opus 05、FastStream
+- **真实耳机上的编解码器**：Opus、Opus 05、FastStream
 - **LE Audio**（实验性）：在真实适配器上尚不能稳定工作
 - **ARM64 上的 Windows**，以及 **Windows 10 上的 v2 及更高版本**
 

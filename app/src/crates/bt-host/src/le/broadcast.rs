@@ -268,6 +268,8 @@ impl LeCtx<'_> {
         b.reconfigs += 1;
         b.started = Some((done, why));
         b.state = State::Recreating;
+        // Receivers lose their BIS from now: not their own pause
+        *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         for (g, big) in b.groups.iter().zip(b.bigs.iter_mut()) {
             if matches!(big, Big::Up(_)) {
                 let status = self.stack.big_terminate(g.big_handle);
@@ -391,6 +393,7 @@ impl LeCtx<'_> {
     /// The ISO sender's slow sending: the BIGs are terminated and created
     /// again (the advertising stays), [`MAX_RECREATES`] times at most
     pub(crate) fn on_slow_broadcast(&mut self, why: &str) {
+        let links = self.device_ids().into_iter().filter(|id| self.device(*id).is_some_and(|d| d.connected())).count();
         let Some(b) = self.core.broadcast.as_mut() else { return };
         if b.state != State::Streaming {
             return;
@@ -399,11 +402,20 @@ impl LeCtx<'_> {
             tracing::warn!("Auracast: {why}; the BIG(s) stay ({} set up again so far)", b.recreates);
             return;
         }
+        // The LE links beside the BIGs take the air the BIGs lack: once they
+        // close or slow down the BIGs send in full again. Set up again, the
+        // receivers of BIS 2 and 3 of 4 often did not sync to it again.
+        if links > 0 && keep_big_with_links() {
+            tracing::warn!("Auracast: {why}, with {links} LE link(s) up beside it: the BIG(s) stay");
+            return;
+        }
         b.recreates += 1;
         tracing::warn!("Auracast: {why}: setting the BIG(s) up again ({} of {MAX_RECREATES})", b.recreates);
         self.core.iso.stop(self.stack);
         let Some(b) = self.core.broadcast.as_mut() else { return };
         b.state = State::Recreating;
+        // Receivers lose their BIS from now: not their own pause
+        *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         for (g, big) in b.groups.iter().zip(b.bigs.iter_mut()) {
             if matches!(big, Big::Up(_)) {
                 let status = self.stack.big_terminate(g.big_handle);
@@ -592,6 +604,7 @@ impl LeCtx<'_> {
                 }
                 let queue = self.core.queue.clone().unwrap_or_default();
                 self.core.iso.start_bigs(self.stack, &all, queue, frame_us, depth);
+                *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
                 if let Some((start, _)) = start {
                     start(true);
                 }
@@ -615,6 +628,7 @@ impl LeCtx<'_> {
         }
         self.core.status = None;
         self.core.queue = None;
+        set_on_air(false);
         tracing::info!("Auracast: stopped");
         for d in b.stopped.drain(..) {
             d(true);
@@ -675,15 +689,162 @@ fn latency_override() -> Option<u16> {
     })
 }
 
-/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (a test knob): the BIS
-/// subevents of a BIG take turns instead of one BIS after the other
-/// (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not sync to a
-/// BIG set up again, those of BIS 1 and 4 did
+/// Developer > Tools > Auracast: BIGs that send slowly while LE links are
+/// up beside them are not set up again
+static KEEP_BIG_WITH_LINKS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// BIGs that send slowly while an LE link is up (an assistant's, a
+/// headset's) stay as they are (true) or are set up again as without one
+/// (false, the default)
+pub fn set_keep_big_with_links(on: bool) {
+    KEEP_BIG_WITH_LINKS.store(on, std::sync::atomic::Ordering::Release);
+}
+
+fn keep_big_with_links() -> bool {
+    KEEP_BIG_WITH_LINKS.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Developer > Tools > Auracast: interleaved BIS packing
+static BIG_INTERLEAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A broadcast is on air (from "Auracast: broadcasting" to "Auracast:
+/// stopped")
+static ON_AIR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// The receivers whose media commands are ignored while [`ON_AIR`]
+static SILENCED: std::sync::Mutex<Vec<[u8; 6]>> = std::sync::Mutex::new(Vec::new());
+
+/// The receivers of a broadcast whose media commands (MCP over LE, AVRCP
+/// buttons over classic) are ignored while it is on air: JBL Tour Pro 3
+/// paused the PC's player through MCP as an earbud went into its case or
+/// came out. Those not listed keep their buttons.
+pub fn set_silenced_receivers(addrs: Vec<[u8; 6]>) {
+    *SILENCED.lock().unwrap_or_else(|e| e.into_inner()) = addrs;
+}
+
+/// The receivers [`set_silenced_receivers`] listed (for an assistant in
+/// another process)
+pub fn silenced_receivers() -> Vec<[u8; 6]> {
+    SILENCED.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// The last Play / Pause carried out on the player while a broadcast is on
+/// air, and the device it came from
+static LAST_COMMAND: std::sync::Mutex<Option<([u8; 6], u8, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+/// A Media Control Point opcode carried out for `addr` (its write, or for a
+/// receiver that left its BIS); Play and Pause kept
+pub(crate) fn note_command(addr: [u8; 6], op: u8) {
+    if broadcast_on_air() && matches!(op, 0x01 | 0x02) {
+        *LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = Some((addr, op, std::time::Instant::now()));
+    }
+}
+
+/// The player plays: a receiver's Pause noted before is over (one just
+/// sent: the player may tell its state of before for a moment)
+pub(crate) fn player_playing() {
+    let mut last = LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner());
+    if last.is_some_and(|(_, op, at)| op == 0x02 && at.elapsed() >= std::time::Duration::from_secs(2)) {
+        *last = None;
+    }
+}
+
+/// The last Play (0x01) / Pause (0x02) on the player while the broadcast
+/// is on air, and the device it came from: a receiver's row shows that it
+/// paused the player (JBL Tour Pro 3 does it so and keeps its BIS)
+pub fn last_player_command() -> Option<([u8; 6], u8)> {
+    LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()).map(|(a, op, _)| (a, op))
+}
+
+/// Where a receiver's media commands go instead of this stack's player:
+/// the assistants' own process hands them to the core's
+type PlayerForward = std::sync::Arc<dyn Fn([u8; 6], u8) + Send + Sync>;
+static PLAYER_FORWARD: std::sync::Mutex<Option<PlayerForward>> = std::sync::Mutex::new(None);
+
+/// Media commands of the receivers connected here go to `forward` (with
+/// the receiver's identity address), not to this stack's player; None:
+/// to the player
+pub fn set_player_forward(forward: Option<PlayerForward>) {
+    *PLAYER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()) = forward;
+}
+
+pub(crate) fn player_forward() -> Option<PlayerForward> {
+    PLAYER_FORWARD.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// A media command from `addr` is ignored now ([`set_silenced_receivers`])
+pub fn receiver_silenced(addr: &[u8; 6]) -> bool {
+    ON_AIR.load(std::sync::atomic::Ordering::Acquire)
+        && SILENCED.lock().unwrap_or_else(|e| e.into_inner()).contains(addr)
+}
+
+/// When the BIGs were last set up (at the start, again after slow sending,
+/// at a new configuration)
+static BIG_SET_UP: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The BIGs were set up within `within`: a receiver that leaves its BIS now
+/// most likely lost them so (it is told again), not muted by itself
+pub fn big_set_up_within(within: std::time::Duration) -> bool {
+    BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).is_some_and(|t| t.elapsed() < within)
+}
+
+/// How long ago the BIGs were last set up (None: never in this process),
+/// for an assistant in another process ([`big_set_up_within`] there)
+pub fn big_set_up_ago() -> Option<std::time::Duration> {
+    BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner()).map(|t| t.elapsed())
+}
+
+/// When the BIG rounds last dipped well below the frame rate
+/// ([`note_big_slow`])
+static BIG_SLOW: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// The BIG rounds dipped now: receivers may lose their BIS for a moment
+pub fn note_big_slow() {
+    *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// How long ago the BIGs were last disturbed: set up, or their rounds
+/// dipped (None: never in this process). A receiver that leaves its BIS
+/// soon after most likely lost it so (it is told again), not muted by itself.
+pub fn big_disturbed_ago() -> Option<std::time::Duration> {
+    let set_up = *BIG_SET_UP.lock().unwrap_or_else(|e| e.into_inner());
+    let slow = *BIG_SLOW.lock().unwrap_or_else(|e| e.into_inner());
+    [set_up, slow].into_iter().flatten().map(|t| t.elapsed()).min()
+}
+
+/// The BIGs were disturbed within `within` ([`big_disturbed_ago`])
+pub fn big_disturbed_within(within: std::time::Duration) -> bool {
+    big_disturbed_ago().is_some_and(|d| d < within)
+}
+
+/// A broadcast is on air now
+pub fn broadcast_on_air() -> bool {
+    ON_AIR.load(std::sync::atomic::Ordering::Acquire)
+}
+
+pub(crate) fn set_on_air(on: bool) {
+    *LAST_COMMAND.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    ON_AIR.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// The BIS subevents of each BIG created from now on (also one set up
+/// again) take turns (true) or come one BIS after the other (false, the
+/// default)
+pub fn set_big_interleaved(on: bool) {
+    BIG_INTERLEAVED.store(on, std::sync::atomic::Ordering::Release);
+}
+
+/// Interleaved by the setting ([`set_big_interleaved`]) or by
+/// `BLUECASTER_AURACAST_BIG_PACKING=interleaved` (the test knob it came
+/// from): the BIS subevents of a BIG take turns instead of one BIS after
+/// the other (sequential): receivers of BIS 2 and 3 in a BIG of 4 did not
+/// sync to a BIG set up again, those of BIS 1 and 4 did
 fn packing() -> u8 {
-    let interleaved =
+    let by_env =
         std::env::var("BLUECASTER_AURACAST_BIG_PACKING").is_ok_and(|v| v.trim().eq_ignore_ascii_case("interleaved"));
+    let interleaved = by_env || BIG_INTERLEAVED.load(std::sync::atomic::Ordering::Acquire);
     if interleaved {
-        tracing::info!("Auracast: interleaved BIS packing (BLUECASTER_AURACAST_BIG_PACKING)");
+        let why = if by_env { "BLUECASTER_AURACAST_BIG_PACKING" } else { "setting" };
+        tracing::info!("Auracast: interleaved BIS packing ({why})");
     }
     u8::from(interleaved)
 }

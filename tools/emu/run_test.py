@@ -42,7 +42,9 @@ bluecaster_decode --le-audio on both sides:
     allocation within the PACS locations of the sink it goes to; mic.py: the
     headset microphone of the mic-* cases, run with --headset-mic
     --mic-output <out>/le-<case>/mic.wav)
-Outputs go to tools/emu/out/le-<case>/.
+Outputs go to tools/emu/out/le-<case>/. The case game-mode (Game Mode, vendor
+codec, experimental; le_audio_tests/game_mode.py) also checks the encoder's
+SNR through the decoder.
 
     python tools/emu/run_test.py --asha [case ...]
 
@@ -77,7 +79,7 @@ bluecaster-core.exe --cli --scan lists it:
 Outputs go to tools/emu/out/scan-<case>/.
 
     python tools/emu/run_test.py --voice [cvsd msbc lc3swb cvsd-roundtrip cvsd-auto lc3swb-msbc lc3swb-cvsd msbc-gain
-                                          msbc-agent cvsd-agent-killed]
+                                          msbc-agent cvsd-agent-killed msbc-pc-link msbc-pc-link-agent]
 
 runs the HFP audio cases instead (headset mode: bluecaster-core --headset-mic
 --mic-output <out>/mic.wav): emu_sink.py --hfp <codec> adds a hands-free
@@ -100,6 +102,11 @@ mSBC / LC3-SWB as frames encoded by BlueCaster's codecs, voice_frames.py):
 cvsd-roundtrip: headset mode on 3 s after streaming starts and off at 6 s
 (--headset-mic-toggle 3,6); also A2DP media after the voice link closed and
 the test tone in the last second the sink decoded.
+msbc-reopen: headset mode on and off twice (--headset-mic-toggle 3,6,9,12),
+the emulated adapter answering Write Link Policy Settings 50 ms late (sent as
+A2DP suspends): the second mSBC link comes too, the codec already agreed on
+the first one (issue #944); also cvsd-roundtrip's A2DP checks after the last
+voice link.
 cvsd-auto: --headset-mic auto; a WAV output counts as recorded from, so the
 checks are cvsd's, plus Auto's "an application records" in the log.
 lc3swb-msbc / lc3swb-cvsd: the hands-free unit offers LC3-SWB, BlueCaster is
@@ -113,6 +120,14 @@ cvsd-agent-killed: cvsd with --session-agent and the agent killed 1.5 s
 after it opened the microphone's output: the core opens the output and the
 uplink capture again through the next agent; the next agent's mic.wav
 (written anew) holds the tone, the sink the test tone.
+msbc-pc-link: msbc on a PC that receives over the PC audio link (developer
+mode): a second core sends the test tone (--pc-link-send, test pairing) and
+asks for the headset microphone (--pc-link-mic <out>/mic-sender.wav); this
+core streams what arrives (-m pc_link). Also: mic-sender.wav, the
+microphone as the sending core received it, holds the 1.5 kHz tone.
+msbc-pc-link-agent: msbc-pc-link with --session-agent on both cores: the
+sending core's test tone is captured and its mic-sender.wav written by its
+session agent (a render channel), the receiving core's mic.wav by its own.
 Outputs go to tools/emu/out/voice-<case>/.
 
     python tools/emu/run_test.py --le-pairing [link-key link-key-ct2 no-link-key replaces-classic drops-authenticated]
@@ -189,8 +204,9 @@ list, which the background connection uses):
   - hid-le-scan: --hid-scan lists the device as an LE keyboard or mouse;
     the device scan of LE Audio (--scan --le-audio, keyboards and mice off)
     does not list it
-  - hid-le-audio-untouched: keyboards and mice on, LE Audio off: only the
-    HID module runs, the device reads BlueCaster's GATT services and finds
+  - hid-le-audio-untouched: keyboards and mice on, LE Audio off (Share
+    with Windows set up, the only way to turn LE Audio off): only the HID
+    module runs, the device reads BlueCaster's GATT services and finds
     none of LE Audio, no LE Audio advertiser is listed
   - hid-le-leds: a background connection with --hid-leds 5: the lights
     are written to the Output report (Report Reference type 2)
@@ -245,6 +261,8 @@ import time
 import wave
 
 import asha_tests
+import multi_tests
+import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
 
@@ -271,6 +289,9 @@ CONFIG_PATTERN = {  # bluecaster_decode's "Configuration :" line
     # SBC XQ not held to the sink's list (issue #86): up to SBC's 53
     'sbcxq-bp53': r'SBC \d+ Hz, dual channel, 16 blocks, 8 subbands, loudness, bitpool 2-53$',
     'sbc-bp28': r'SBC \d+ Hz, joint stereo, 16 blocks, 8 subbands, loudness, bitpool 2-28$',
+    # Not held to the sink's list, a bitpool above 53 (issue #839): configured up to it
+    'sbc-bp200': r'SBC \d+ Hz, joint stereo, 16 blocks, 8 subbands, loudness, bitpool 2-200$',
+    'sbcxq-bp120': r'SBC \d+ Hz, dual channel, 16 blocks, 8 subbands, loudness, bitpool 2-120$',
     # A profile's SBC frame setup (--sbc-*), in the configuration and every frame
     'sbc-8b-4sb-snr': r'SBC \d+ Hz, joint stereo, 8 blocks, 4 subbands, SNR, bitpool 2-53$',
     'sbc-stereo-12b': r'SBC 44100 Hz, stereo, 12 blocks, 8 subbands, loudness, bitpool 2-53$',
@@ -311,7 +332,25 @@ OPPO_SINK = ['--codecs', 'sbc', 'aac', 'lhdcv5', '--log-level', 'INFO', '--name'
 OTHER_NAME = ['--name', 'Other Buds']
 # Another maker's Device ID (Qualcomm's company id): the vendor's name alone never counts
 OTHER_VENDOR = ['--device-id', '1:000A:0001']
-OPPO_NAME = ['--device-name', 'OPPO Enco Free4']
+# Earbuds in one of TOZO's registered address blocks (94:4B:F8)
+TOZO_ADDRESS = '94:4B:F8:00:00:02'
+# LE keys from the classic pairing (the game-mode step goes with the look at
+# the services, issue #814), and over LE services without LE Audio
+VIVO_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro', '--ctkd',
+             '--ctkd-public-identity', '--dual-mode', '--le-audio-gatt', 'no-ascs']
+# The same without LE keys from the pairing (Secure Connections off)
+VIVO_NO_KEYS = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'vivo TWS 5 Pro', '--dual-mode',
+                '--le-audio-gatt', 'no-ascs']
+VIVO_NAME = ['--device-name', 'vivo TWS 5 Pro']
+SONY_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'WH-1000XM5']
+SONY_NAME = ['--device-name', 'WH-1000XM5', '--fallback']
+NOTHING_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Nothing Ear']
+NOTHING_NAME = ['--device-name', 'Nothing Ear', '--fallback']
+SOUNDCORE_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'Liberty 4 NC']
+SOUNDCORE_NAME = ['--device-name', 'Liberty 4 NC', '--fallback']
+EARFUN_SINK = ['--codecs', 'sbc', 'aac', '--log-level', 'INFO', '--name', 'EarFun Air Pro 4']
+EARFUN_NAME = ['--device-name', 'EarFun Air Pro 4', '--fallback']
+OPPO_NAME =['--device-name', 'OPPO Enco Free4']
 OPPO_TWICE = OPPO_NAME + ['--sessions', '2']
 # AirPods' control channel (issue #595; emu_sink.py AirPodsEarbuds): the
 # battery of each bud and the case, noise control, where the buds are
@@ -325,9 +364,23 @@ AIRPODS_UP = [('sink.log', 'AirPods: connect 01000200', 1), ('sink.log', 'AirPod
               ('bluecaster.log', 'ear InEar/InEar', True)]
 CTKD_SINK = ['--codecs', 'sbc', '--ctkd', '--log-level', 'INFO']
 CTKD_ON = {'debug_mode': True, 'le_audio_experimental': True}
+# CTKD keys with the classic address as identity, LE Audio in GATT only
+LE_GATT_SINK = ['--codecs', 'sbc', '--ctkd', '--ctkd-public-identity', '--dual-mode', '--log-level', 'INFO',
+                '--le-audio-gatt']
 # Further cases: name -> (BlueCaster -c, emu_sink.py arguments, the codec expected,
 # more BlueCaster arguments)
 NEGOTIATION = {
+    # Developer > Tools > Bit rate test (issue #897): each codec's own steps,
+    # 10 s each (the first 5 s counted as startup), the best two again (LHDC
+    # V5), and the stream's own encoder back at the end. The test ends the
+    # run; --duration is only a limit.
+    'rate-lhdcv5': ('lhdcv5', [], 'lhdcv5', ['--rate-test', '10:10:400,500,530,540', '--duration', '200']),
+    'rate-sbc': ('sbc', [], 'sbc', ['--rate-test', '10', '--duration', '200']),
+    'rate-ldac': ('ldac', [], 'ldac', ['--rate-test', '10', '--duration', '200']),
+    'rate-aac': ('aac', [], 'aac', ['--rate-test', '10:0:128,256', '--duration', '200']),
+    'rate-opus': ('opus', [], 'opus', ['--rate-test', '10:0:128,320', '--duration', '200']),
+    # aptX: a fixed rate, nothing to step; the stream plays on
+    'rate-aptx': ('aptx', [], 'aptx', ['--rate-test', '10']),
     # The playback EQ on (--eq, EQ_POINTS): a cut leaves the level alone, a
     # boost is taken off again by the preamp
     'sbc-eq': ('sbc', [], 'sbc', ['--eq', '1500:-6:2']),
@@ -359,6 +412,12 @@ NEGOTIATION = {
     'sbcxq-bp45': ('sbcxq', ['--sbc-max-bitpool', '45'], 'sbcxq-bp45', ['--rate', '44100']),
     # Its card's "Show only options it supports" off: bitpool 53 (issue #86)
     'sbcxq-unlisted-53': ('sbcxq', [], 'sbcxq-bp53', ['--unlisted-options', '--sbc-bitpool', '53']),
+    # A sink that lists bitpool 250 (AirPods): 53 as usual; above 53 with
+    # its card's "Show only supported options" off, the configuration up to
+    # the bitpool asked for (issue #839)
+    'sbc-sink-bp250': ('sbc', ['--codecs', 'sbc', '--sbc-max-bitpool', '250'], 'sbc', []),
+    'sbc-unlisted-200': ('sbc', ['--codecs', 'sbc'], 'sbc-bp200', ['--unlisted-options', '--sbc-bitpool', '200']),
+    'sbcxq-unlisted-120': ('sbcxq', ['--codecs', 'sbc'], 'sbcxq-bp120', ['--unlisted-options', '--sbc-bitpool', '120']),
     # SBC frame setups other than the default (a profile's SBC settings)
     'sbc-8b-4sb-snr': ('sbc', [], 'sbc-8b-4sb-snr', ['--sbc-blocks', '8', '--sbc-subbands', '4', '--sbc-alloc', 'snr']),
     'sbc-stereo-12b': ('sbc', [], 'sbc-stereo-12b',
@@ -459,6 +518,18 @@ NEGOTIATION = {
     # The serial port on a channel of its own, which SDP does not list
     'huawei-channel-1': ('ldac', HUAWEI_SINK + ['--huawei', 'off', '--huawei-channel', '1'], 'ldac', HUAWEI_NAME),
     'huawei-channel-16': ('ldac', HUAWEI_SINK + ['--huawei', 'off', '--huawei-channel', '16'], 'ldac', HUAWEI_NAME),
+    # Their low latency (issue #842; developer mode only for now): turned on
+    # when asked for, read and left alone when not, unused with developer
+    # mode off
+    'huawei-low-latency': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac', HUAWEI_NAME + ['--earbuds-ll']),
+    'huawei-low-latency-kept': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac', HUAWEI_NAME),
+    'huawei-low-latency-developer-off': ('aac', HUAWEI_SINK + ['--huawei', 'off'], 'aac',
+                                         HUAWEI_NAME + ['--earbuds-ll']),
+    # Their other settings over the same channel (developer mode): read once
+    # the stream runs, after the connection's low latency read closed its
+    # channel; noise cancelling asked for
+    'huawei-control': ('aac', HUAWEI_SINK + ['--huawei', 'off', '--huawei-control'], 'aac',
+                       HUAWEI_NAME + ['--noise-control', 'anc']),
     # Enco Free4 earbuds that cap LHDC V5 until asked for Hi-Res (issue #237):
     # one new connection for the write gives the first stream 1000 kbps, the
     # second goes by what they list, with no write; with the mode off or on
@@ -480,9 +551,123 @@ NEGOTIATION = {
     # Left alone: no feature write listed, spatial audio on, another name
     'oppo-no-write': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-no-write'], 'lhdcv5', OPPO_NAME),
     'oppo-spatial': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-spatial'], 'lhdcv5', OPPO_NAME),
+    'oppo-x3': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-product', '067410',
+                                      '--device-id', '1:02B0:0000'] + OTHER_NAME, 'lhdcv5', ['--device-name', 'test']),
+    'oppo-shared-chip': ('lhdcv5', OPPO_SINK + ['--oppo', 'off', '--oppo-product', '064C12',
+                                               '--device-id', '1:02B0:0000'], 'lhdcv5', OPPO_TWICE),
     'oppo-other-vendor': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_VENDOR, 'lhdcv5', OPPO_NAME),
+    # OPPO's noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read after Hi-Res, nothing written
+    'oppo-control': ('lhdcv5', OPPO_SINK + ['--oppo', 'on', '--oppo-control'], 'lhdcv5', OPPO_TWICE),
     # Auto picks LHDC V5: asked the same way
     'oppo-auto': ('auto', OPPO_SINK + ['--oppo', 'off'], 'lhdcv5', OPPO_NAME),
+    # vivo earbuds that advertise no LE Audio (issue #814): game mode turned
+    # on, LE Audio looked for (none in their services here), game mode back
+    # off when it was off, left on when it was on; once per earbuds; the
+    # stream unchanged, also when they end the link at the write
+    'vivo-game-mode': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME + ['--sessions', '2']),
+    'vivo-game-mode-on': ('sbc', VIVO_SINK + ['--vivo', 'on'], 'sbc', VIVO_NAME),
+    # Their noise control, batteries and presets while the stream runs
+    # (developer mode only for now): read on the channel game mode used
+    # before, nothing written, game mode as above
+    'vivo-control': ('sbc', VIVO_SINK + ['--vivo', 'off'], 'sbc', VIVO_NAME),
+    'vivo-drop': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-drop'], 'sbc', VIVO_NAME),
+    # The TWS 5 Pro's Device ID names their chip's maker (Bestechnic):
+    # vivo's own service tells them
+    'vivo-chip-device-id': ('sbc', VIVO_SINK + ['--vivo', 'off', '--device-id', '1:02B0:0000'], 'sbc', VIVO_NAME),
+    # Another maker's Device ID and no vivo service: left alone
+    'vivo-not-theirs': ('sbc', ['--codecs', 'sbc', '--log-level', 'INFO', '--ctkd', '--ctkd-public-identity',
+                                '--dual-mode', '--le-audio-gatt', 'no-ascs'] + OTHER_VENDOR, 'sbc', []),
+    # Sony headphones that list LDAC only in their sound quality mode (the
+    # generic codec switch, vendor::CodecSwitch; developer mode only for now):
+    # LDAC chosen sets it and connects again, on either generation (the
+    # first one told by its control service, without a Device ID, or beside
+    # a chip maker's), also when they ask to confirm and restart for it; left
+    # alone with the mode on, or when they answer nothing; set back
+    # when LDAC still does not come, and not asked again once the mode was
+    # on already. The hint names Sony's app whenever LDAC falls back on them,
+    # also with developer mode off (protocol unused)
+    'sony-ldac': ('ldac', SONY_SINK + ['--sony', 'off'], 'ldac', SONY_NAME),
+    'sony-ldac-v1': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-generation', 'v1', '--device-id', 'none'], 'ldac',
+                     SONY_NAME),
+    'sony-ldac-mode-on': ('ldac', SONY_SINK + ['--sony', 'on'], 'ldac', SONY_NAME),
+    'sony-restart': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-restart'], 'ldac', SONY_NAME),
+    'sony-no-mode': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-silent'], 'aac', SONY_NAME),
+    'sony-no-ldac': ('ldac', SONY_SINK + ['--sony', 'off', '--sony-no-ldac'], 'aac', SONY_NAME),
+    'sony-already-set': ('ldac', SONY_SINK + ['--sony', 'on', '--sony-no-ldac'], 'aac', SONY_NAME + ['--sessions', '2']),
+    'sony-chip-device-id': ('ldac', SONY_SINK + ['--sony', 'off'] + OTHER_VENDOR, 'ldac', SONY_NAME),
+    'sony-developer-off': ('ldac', SONY_SINK + ['--sony', 'off'], 'aac', SONY_NAME),
+    # Nothing earbuds that list LDAC or LHDC V5 only while their hi-res codec
+    # setting selects it (developer mode only for now): the codec chosen sets
+    # it and connects again, also when they restart for it or list no Device
+    # ID or a chip maker's (their control service tells them); left alone
+    # with the setting on, when they answer nothing, or when their model
+    # lacks the codec; set back when the codec still does not
+    # come. The hint names Nothing's app, also with developer mode off
+    'nothing-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'ldac', NOTHING_NAME),
+    'nothing-lhdc': ('lhdcv5', NOTHING_SINK + ['--nothing', 'standard'], 'lhdcv5', NOTHING_NAME),
+    'nothing-ldac-no-device-id': ('ldac', NOTHING_SINK + ['--nothing', 'lhdc', '--device-id', 'none'], 'ldac',
+                                  NOTHING_NAME),
+    'nothing-ldac-mode-on': ('ldac', NOTHING_SINK + ['--nothing', 'ldac'], 'ldac', NOTHING_NAME),
+    'nothing-restart': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-restart'], 'ldac', NOTHING_NAME),
+    'nothing-no-mode': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-silent'], 'aac', NOTHING_NAME),
+    'nothing-no-ldac': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-no-codec'], 'aac', NOTHING_NAME),
+    'nothing-model-lacks': ('ldac', NOTHING_SINK + ['--nothing', 'standard', '--nothing-model', 'B155'], 'aac',
+                            NOTHING_NAME),
+    'nothing-chip-device-id': ('ldac', NOTHING_SINK + ['--nothing', 'standard'] + OTHER_VENDOR, 'ldac', NOTHING_NAME),
+    'nothing-developer-off': ('ldac', NOTHING_SINK + ['--nothing', 'standard'], 'aac', NOTHING_NAME),
+    # Soundcore earbuds that list LDAC only while it is turned on (the
+    # generic codec switch; developer mode only for now): LDAC chosen turns
+    # it on and connects again, whether the setting is read on its own, from
+    # the state, or not at all (taken as off), also when they restart for it,
+    # and when only their service's UUID prefix tells them (no Device ID, or
+    # a chip maker's); left alone with LDAC on, or when they answer nothing;
+    # set back off when LDAC still does not come
+    'soundcore-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-ldac-state': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3035'], 'ldac',
+                             SOUNDCORE_NAME),
+    'soundcore-ldac-unread': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3999'], 'ldac',
+                              SOUNDCORE_NAME),
+    'soundcore-ldac-no-device-id': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--device-id', 'none'], 'ldac',
+                                    SOUNDCORE_NAME),
+    # A model without LDAC, and earbuds that refuse the setting's own read:
+    # nothing written, so LDAC never comes
+    'soundcore-model-without-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-model', 'b3959'],
+                                     'aac', SOUNDCORE_NAME),
+    'soundcore-refused': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-refuse'], 'aac', SOUNDCORE_NAME),
+    'soundcore-ldac-mode-on': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-restart': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-restart'], 'ldac', SOUNDCORE_NAME),
+    'soundcore-no-mode': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-silent'], 'aac', SOUNDCORE_NAME),
+    'soundcore-no-ldac': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off', '--soundcore-no-ldac'], 'aac', SOUNDCORE_NAME),
+    'soundcore-chip-device-id': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'] + OTHER_VENDOR, 'ldac',
+                                 SOUNDCORE_NAME),
+    'soundcore-already-set': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'on', '--soundcore-no-ldac'], 'aac',
+                              SOUNDCORE_NAME + ['--sessions', '2']),
+    'soundcore-developer-off': ('ldac', SOUNDCORE_SINK + ['--soundcore', 'off'], 'aac', SOUNDCORE_NAME),
+    # EarFun earbuds that list LDAC or the aptX family, as their codec
+    # setting chooses (the generic codec switch; developer mode only for
+    # now): LDAC or aptX chosen sets it and connects again, also when they
+    # restart for it; left alone with the setting as wanted, when they answer
+    # nothing, or with another maker's Device ID; set back when LDAC still
+    # does not come, and not asked again once the setting was as wanted. The
+    # hint names EarFun's app whenever LDAC falls back on them, also with
+    # developer mode off (protocol unused)
+    'earfun-ldac': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'], 'ldac', EARFUN_NAME),
+    'earfun-aptx': ('aptx', EARFUN_SINK + ['--earfun', 'ldac'], 'aptx', EARFUN_NAME),
+    'earfun-ldac-mode-on': ('ldac', EARFUN_SINK + ['--earfun', 'ldac'], 'ldac', EARFUN_NAME),
+    'earfun-restart': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-restart'], 'ldac', EARFUN_NAME),
+    'earfun-no-mode': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-silent'], 'aptxhd', EARFUN_NAME),
+    'earfun-no-ldac': ('ldac', EARFUN_SINK + ['--earfun', 'aptx', '--earfun-no-ldac'], 'aptxhd', EARFUN_NAME),
+    'earfun-already-set': ('ldac', EARFUN_SINK + ['--earfun', 'ldac', '--earfun-no-ldac'], 'aac',
+                           EARFUN_NAME + ['--sessions', '2']),
+    'earfun-other-vendor': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'] + OTHER_VENDOR, 'aptxhd', EARFUN_NAME),
+    'earfun-developer-off': ('ldac', EARFUN_SINK + ['--earfun', 'aptx'], 'aptxhd', EARFUN_NAME),
+    # Another maker's Device ID and no maker's service: every codec switch
+    # leaves the device alone (developer mode on)
+    'switch-not-theirs': ('ldac', ['--codecs', 'sbc', 'aac', '--log-level', 'INFO'] + OTHER_VENDOR, 'aac',
+                          ['--fallback']),
+    # "Always" on another maker's serial port service: one read, nothing written
+    'earfun-always-not-earfun': ('ldac', HUAWEI_SINK + ['--huawei', 'off'] + OTHER_VENDOR, 'aac', EARFUN_NAME),
     # Renamed, by the user or in the earbuds: the Device ID tells them, never
     # the name
     'oppo-renamed': ('lhdcv5', OPPO_SINK + ['--oppo', 'off'] + OTHER_NAME, 'lhdcv5',
@@ -532,6 +717,35 @@ NEGOTIATION = {
     'ctkd-refused': ('sbc', CTKD_SINK + ['--ctkd-refuse'], 'sbc', []),
     'ctkd-silent': ('sbc', CTKD_SINK + ['--ctkd-silent'], 'sbc', []),
     'ctkd-developer-off': ('sbc', CTKD_SINK, 'sbc', []),
+    # A classic device whose LE side has LE Audio in its GATT services only,
+    # advertised without it (issue #814): with LE keys from its pairing, its
+    # services are read over LE with those keys (never a pairing), once; PACS
+    # and ASCS found save its LE Audio side, classic first; none found ends
+    # the looks; no keys, no look. vivo earbuds get the same look after game
+    # mode, not a second one (LE_GATT_FILES).
+    'le-gatt-found': ('sbc', LE_GATT_SINK + ['on'], 'sbc', ['--sessions', '2']),
+    'le-gatt-no-ascs': ('sbc', LE_GATT_SINK + ['no-ascs'], 'sbc', ['--sessions', '2']),
+    'le-gatt-no-keys': ('sbc', LE_GATT_SINK + ['on', '--ctkd-from', '99'], 'sbc', []),
+    'le-gatt-vivo': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
+                     VIVO_NAME + ['--sessions', '2']),
+    # vivo earbuds 3.1.7-beta.1 marked as looked at (vivo_checked) after a
+    # look that failed, with no record of the look: game mode and the look
+    # again (SEED_CODECS); a first LE link that goes down as it is set up
+    # is connected again: after 0x08 by the look, after 0x3E (failed to be
+    # established) by the LE connect itself
+    'le-gatt-vivo-beta1': ('sbc', VIVO_SINK + ['--vivo', 'off'] + LE_GATT_SINK[2:] + ['on'], 'sbc',
+                           VIVO_NAME + ['--sessions', '2']),
+    # vivo earbuds whose LE Audio side is saved and whose game mode went off
+    # since (issue #947): the next classic connection turns it on again
+    'le-gatt-vivo-game-lost': ('sbc', VIVO_SINK + ['--vivo', 'off', '--vivo-game-lost'] + LE_GATT_SINK[2:] + ['on'],
+                               'sbc', VIVO_NAME + ['--sessions', '2']),
+    'le-gatt-retry': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '08'], 'sbc', ['--sessions', '2']),
+    # vivo earbuds that gave no LE keys: game mode on, their adverts looked
+    # at (never an LE connection); back off when they show no LE Audio, left
+    # on when they do; a failed try each time
+    'vivo-adverts-only': ('sbc', VIVO_NO_KEYS + ['--vivo', 'off'], 'sbc', VIVO_NAME),
+    'vivo-adverts-le-audio': ('sbc', VIVO_NO_KEYS + ['--vivo', 'off', '--vivo-le-audio-adv'], 'sbc', VIVO_NAME),
+    'le-gatt-retry-3e': ('sbc', LE_GATT_SINK + ['on', '--le-drop-first', '3e'], 'sbc', ['--sessions', '2']),
     # The capture in the session agent (--session-agent, or its first name
     # --capture-agent: the test tone made there, its PCM through shared
     # memory, requests over the agent pipe): the decoded tone shows it
@@ -556,6 +770,8 @@ AGENT_STARTED = re.compile(r'session agent: started \(process (\d+)\)')
 # The agent cases with an agent started by hand before the core (its
 # output: agent.log); it is the one killed in AGENT_KILL
 AGENT_FIRST = {'sbc-agent-first', 'sbc-agent-replaced'}
+# Cases whose core gets an instance of its own (sink_tests.py adds to it)
+OWN_INSTANCE = set()
 AGENT_ON = [('bluecaster.log', 'audio capture: through a capture agent', 1),
             ('bluecaster.log', 'session agent: started (process', 1),
             ('bluecaster.log', 'session agent: connected (process', 1),
@@ -582,22 +798,102 @@ DEV_SETTINGS = {
     'oppo-always': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'always'}}},
     'oppo-never': {'debug_mode': True, 'dev_vendors': {'oppo': {'mode': 'never'}}},
     'oppo-every-connection': {'debug_mode': True, 'dev_vendors': {'oppo': {'options': ['every_connection']}}},
+    'oppo-control': {'debug_mode': True},
+    'vivo-control': {'debug_mode': True},
+    'huawei-low-latency': {'debug_mode': True},
+    'huawei-low-latency-kept': {'debug_mode': True},
+    'huawei-control': {'debug_mode': True},
     'ctkd': CTKD_ON,
     'ctkd-next-connection': CTKD_ON,
     'ctkd-unlisted': CTKD_ON,
     'ctkd-refused': CTKD_ON,
     'ctkd-silent': CTKD_ON,
     'ctkd-developer-off': {'debug_mode': False, 'le_audio_experimental': True},
+    **{case: {'le_audio_experimental': True} for case in ('le-gatt-found', 'le-gatt-no-ascs', 'le-gatt-no-keys',
+                                                          'le-gatt-vivo', 'le-gatt-vivo-beta1',
+                                                          'le-gatt-vivo-game-lost', 'le-gatt-retry',
+                                                          'le-gatt-retry-3e', 'vivo-adverts-only',
+                                                          'vivo-adverts-le-audio')},
+    # Sony's protocol is developer mode only until tried with real headphones
+    **{case: {'debug_mode': True} for case in ('sony-ldac', 'sony-ldac-v1', 'sony-ldac-mode-on', 'sony-restart',
+                                                'sony-no-mode', 'sony-no-ldac', 'sony-already-set',
+                                                'sony-chip-device-id', 'switch-not-theirs')},
+    **{case: {'debug_mode': True} for case in ('nothing-ldac', 'nothing-lhdc', 'nothing-ldac-no-device-id',
+                                                'nothing-ldac-mode-on', 'nothing-restart', 'nothing-no-mode',
+                                                'nothing-no-ldac', 'nothing-model-lacks', 'nothing-chip-device-id')},
+    # Soundcore's too
+    **{case: {'debug_mode': True} for case in ('soundcore-ldac', 'soundcore-ldac-state', 'soundcore-ldac-unread',
+                                                'soundcore-ldac-no-device-id', 'soundcore-ldac-mode-on',
+                                                'soundcore-restart', 'soundcore-no-mode', 'soundcore-no-ldac',
+                                                'soundcore-already-set', 'soundcore-chip-device-id',
+                                                'soundcore-model-without-ldac', 'soundcore-refused')},
+    **{case: {'debug_mode': True} for case in ('earfun-ldac', 'earfun-aptx', 'earfun-ldac-mode-on', 'earfun-restart',
+                                                'earfun-no-mode', 'earfun-no-ldac', 'earfun-already-set',
+                                                'earfun-other-vendor')},
+    'earfun-always-not-earfun': {'debug_mode': True, 'dev_vendors': {'earfun': {'mode': 'always'}}},
 }
+SONY_V2_SQ, SONY_V2_STABLE = 'Sony control: 0C e80200', 'Sony control: 0C e80201'
+SONY_V1_SQ = 'Sony control: 0C e8010000'
+EARFUN_LDAC, EARFUN_APTX = 'EarFun control: 000A/032E 08', 'EarFun control: 000A/032E 01'
+EARFUN_HINT = 'To use LDAC, turn it on in the EarFun app.'
+SONY_HINT = 'To use LDAC, turn it on in the Sony app.'
+# Headphones that restart for a setting (emu_sink.py restart_headphones):
+# BlueCaster's pages failed meanwhile, all its own attempts of a connection
+# included, and the codec switch's wait connected later (the case's codec
+# streamed); no error reached the UI meanwhile
+RESTARTED = [('sink.log', 'restarting: page 3 not answered', True),
+             ('bluecaster.log', 'vendor: no connection yet after the setting changed, trying again', True),
+             ('bluecaster.log', '[Error]', False)]
+# Every exchange well formed: the host acknowledged each notification with
+# the right bit and kept its own sequence
+SONY_CLEAN = [('sink.log', 'Sony control: bad ACK', False), ('sink.log', 'Sony control: host sequence wrong', False),
+              ('sink.log', 'Sony control: broken frame', False)]
+NOTHING_LDAC, NOTHING_LHDC = 'Nothing control: F01C 02', 'Nothing control: F01C 01'
+NOTHING_STANDARD = 'Nothing control: F01C 00'
+NOTHING_HINT = 'To use LDAC, turn it on in the Nothing app.'
+# Every frame from the host carried a valid CRC
+NOTHING_CLEAN = [('sink.log', 'Nothing control: frame without CRC', False), ('sink.log', 'Nothing control: bad CRC', False)]
+SOUNDCORE_ON, SOUNDCORE_OFF = 'Soundcore control: 01ff 01', 'Soundcore control: 01ff 00'
+SOUNDCORE_HINT = 'To use LDAC, turn it on in the Soundcore app.'
+SOUNDCORE_CLEAN = [('sink.log', 'Soundcore control: broken packet', False)]
 QUALITY_ON, QUALITY_OFF = 'Huawei control: 2BA2 010101', 'Huawei control: 2BA2 010100'
+LOW_LATENCY_ON = 'Huawei control: 2B6C 010101'
 HI_RES_ON, HI_RES_OFF, HI_RES_CODEC = 'OPPO control: 0403 1801', 'OPPO control: 0403 1800', 'OPPO control: 041A 080100'
 LL_ASKED = 'LHDC V5: asking for low latency'
+GAME_ON, GAME_OFF = 'vivo control: 001B/0151 01', 'vivo control: 001B/0151 00'
+LE_GATT_LINK = 'LE GATT: LE connection'
+LE_CUT = 'the link went down while it was being secured'
+LE_SIDE_SAVED = 'LE Audio check: its LE Audio side saved with it, classic first'
+# An LE pairing (never by the look at the services)
+LE_PAIRED = 'paired and bonded'
 ENCODED_1000, ENCODED_400 = 'encoder ready: LHDC V5 1000 kbps', 'encoder ready: LHDC V5 400 kbps'
 CTKD_GIVEN, CTKD_ASKING = f'CTKD: {SINK_ADDRESS} gave its LE keys', f'CTKD: asking {SINK_ADDRESS} for its LE keys'
 PAIRED = f'new link key from pairing with {SINK_ADDRESS}'
 # What these cases' logs must, and must not, have: name -> (log, text, whether
 # it is there, or how many times)
 LOG_CHECKS = {
+    # The bit rate test: every step ran to its end, the stream's own encoder
+    # came back, and the steps it went through are in the log
+    'rate-lhdcv5': [('bluecaster.log', 'Bit rate test: Done', True),
+                    ('bluecaster.log', 'the stream\'s own settings are back', True),
+                    ('bluecaster.log', '(cut short)', False),
+                    ('bluecaster.log', 'LHDC V5: 530 kbps set in developer mode', True),
+                    ('bluecaster.log', 'LHDC V5: 540 kbps set in developer mode', True),
+                    ('bluecaster.log', '(long)', 2)],
+    'rate-sbc': [('bluecaster.log', 'Bit rate test: Done', True),
+                 ('bluecaster.log', 'the stream\'s own settings are back', True),
+                 ('bluecaster.log', '(cut short)', False)],
+    'rate-ldac': [('bluecaster.log', 'Bit rate test: Done', True),
+                  ('bluecaster.log', 'the stream\'s own settings are back', True),
+                  ('bluecaster.log', '(cut short)', False)],
+    'rate-aac': [('bluecaster.log', 'Bit rate test: Done', True),
+                 ('bluecaster.log', 'the stream\'s own settings are back', True),
+                 ('bluecaster.log', '(cut short)', False)],
+    'rate-opus': [('bluecaster.log', 'Bit rate test: Done', True),
+                  ('bluecaster.log', 'the stream\'s own settings are back', True),
+                  ('bluecaster.log', 'Opus: 320 kbps set in developer mode', True),
+                  ('bluecaster.log', '(cut short)', False)],
+    'rate-aptx': [('bluecaster.log', 'Bit rate test: refused (rate_test.unsupported)', True)],
     # SSC: the bit rate of each mode, 128 kbps without the unlimited flag
     'ssc': [('bluecaster.log', 'encoder ready: SSC 192 kbps', True)],
     'ssc-uhq': [('bluecaster.log', 'encoder ready: SSC 584 kbps', True)],
@@ -617,6 +913,18 @@ LOG_CHECKS = {
     'huawei-no-ldac': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, True)],
     'huawei-no-ldac-drop': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, True)],
     'huawei-no-ldac-mode-on': [('sink.log', QUALITY_ON, True), ('sink.log', QUALITY_OFF, False)],
+    'huawei-low-latency': [('sink.log', LOW_LATENCY_ON, 1), ('bluecaster.log', 'Huawei: low latency set on', 1)],
+    # The control session reads low latency again on its own channel
+    'huawei-low-latency-kept': [('sink.log', 'Huawei control: 2B6C 0200', True), ('sink.log', LOW_LATENCY_ON, False),
+                                ('bluecaster.log', 'Huawei: low latency is off', 1)],
+    'huawei-low-latency-developer-off': [('sink.log', 'Huawei control', False)],
+    'huawei-control': [('sink.log', 'Huawei control: 0107 02000a000f00', 1),
+                       ('sink.log', 'Huawei control: noise control mode 1 level 0', 1),
+                       ('sink.log', 'Huawei control: 2B6C 01', False),
+                       ('bluecaster.log', 'Huawei: control channel open for noise control', True),
+                       ('bluecaster.log', 'Buds: left 80%, right 60% (charging), case 40%', True),
+                       ('bluecaster.log', 'Huawei: NoiseCancellation in force', 1),
+                       ('bluecaster.log', 'multipoint on', True)],
     'oppo-hi-res': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                     ('sink.log', 'AVDTP connection', 3)],
     'oppo-hi-res-on': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2)],
@@ -632,8 +940,143 @@ LOG_CHECKS = {
                            ('bluecaster.log', ENCODED_1000, 2)],
     'oppo-no-write': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
     'oppo-spatial': [('sink.log', 'OPPO control: 0403', False), ('bluecaster.log', ENCODED_400, True)],
+    'oppo-x3': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, True)],
+    'oppo-shared-chip': [('sink.log', 'OPPO control: 0103', 1), ('sink.log', 'OPPO control: 0403', False),
+                         ('sink.log', 'OPPO control: 041A', False), ('bluecaster.log', ENCODED_400, 2)],
     'oppo-other-vendor': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
+    'oppo-control': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 2),
+                     ('sink.log', 'OPPO control: 010C 0101', True), ('sink.log', 'OPPO control: 0106', True),
+                     ('sink.log', 'OPPO control: 010F', True), ('sink.log', 'OPPO control: 010D 0111', True),
+                     ('sink.log', 'OPPO control: 0404', False), ('sink.log', 'OPPO control: 0406', False),
+                     ('sink.log', 'OPPO control: 0403 11', False),
+                     ('bluecaster.log', "OPPO: product 068C10 (OPPO's or OnePlus')", True),
+                     ('bluecaster.log', 'OPPO: noise mode Off', True), ('bluecaster.log', 'OPPO: equalizer preset Some(0)', True)],
     'oppo-auto': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 1), ('bluecaster.log', ENCODED_400, False)],
+    'vivo-game-mode': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('sink.log', 'vivo control: 000A/0300', 2),
+                       ('bluecaster.log', 'vivo: game mode is 0', 1)],
+    'vivo-game-mode-on': [('sink.log', 'vivo control: 001B/0151', False), ('bluecaster.log', 'vivo: game mode is 1', 1)],
+    'vivo-control': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: game mode is 0', 1),
+                     ('sink.log', 'vivo control: 001B/021B', True), ('sink.log', 'vivo control: 001B/0230', True),
+                     ('sink.log', 'vivo control: 001B/0207', True), ('sink.log', 'vivo control: 001B/0218', True),
+                     ('sink.log', 'vivo control: 001B/0130', False), ('sink.log', 'vivo control: 001B/0118', False),
+                     ('bluecaster.log', 'vivo: model DPD2327A, noise control', True),
+                     ('bluecaster.log', 'vivo: noise mode Some(NoiseCancellation)', True),
+                     ('bluecaster.log', 'vivo: equalizer preset Some(2)', True)],
+    'vivo-drop': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('bluecaster.log', 'vivo: connecting again', 2)],
+    'vivo-chip-device-id': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1),
+                            ('bluecaster.log', "vivo: Device ID 1:02B0:0000 (another maker's, their own service listed)", 1)],
+    'vivo-not-theirs': [('bluecaster.log', 'vivo: Device ID 1:000A:0001 (not theirs)', 1)],
+    'sony-ldac': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, False),
+                               ('sink.log', 'Sony control: alerts on', 1), ('sink.log', 'Sony control: ACK', True),
+                               ('bluecaster.log', 'Sony: connection mode set to sound quality', 1),
+                               ('sink.log', 'Sony control: 0C 98', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-ldac-v1': SONY_CLEAN + [('sink.log', SONY_V1_SQ, 1), ('sink.log', 'Sony control: 0C 940100', 1),
+                                  ('bluecaster.log', 'Sony: no Device ID from the device, their own service listed', 1),
+                                  ('bluecaster.log', 'Sony: protocol V1 0x4010', 1)],
+    # The mode is set already: nothing written (the noise control session
+    # opens the service all the same)
+    'sony-ldac-mode-on': [('sink.log', 'Sony control: 0C e8', False), ('bluecaster.log', SONY_HINT, False)],
+    'sony-restart': SONY_CLEAN + RESTARTED + [('sink.log', SONY_V2_SQ, 1), ('sink.log', 'Sony control: 0C 98000001', 1),
+                                  ('sink.log', 'Sony control: restarting for connection mode 0', 1),
+                                  ('bluecaster.log', 'Sony: the headphones ask to confirm the change (alert 00): yes', 1)],
+    'sony-no-mode': [('sink.log', 'Sony control: 0C e8', False), ('bluecaster.log', 'Sony: no answer to the protocol request', 1),
+                     ('bluecaster.log', SONY_HINT, True)],
+    'sony-no-ldac': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, 1),
+                                  ('bluecaster.log', SONY_HINT, True)],
+    'sony-already-set': SONY_CLEAN + [('sink.log', 'Sony control: 0C e602', 1), ('sink.log', 'Sony control: 0C e8', False),
+                                      ('bluecaster.log', SONY_HINT, 4)],
+    'sony-chip-device-id': SONY_CLEAN + [('sink.log', SONY_V2_SQ, 1), ('sink.log', SONY_V2_STABLE, False),
+                                         ('bluecaster.log', "Sony: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
+    'sony-developer-off': [('sink.log', 'Sony control', False), ('bluecaster.log', SONY_HINT, True),
+                           ('bluecaster.log', 'Sony: its protocol is used only in developer mode', 1)],
+    'nothing-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                     ('sink.log', 'Nothing control: F001 ', True),
+                                     ('bluecaster.log', 'Nothing: model B171, hi-res codec standard (0)', 1),
+                                     ('bluecaster.log', 'Nothing: hi-res codec set to LDAC', 1),
+                                     ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-lhdc': NOTHING_CLEAN + [('sink.log', NOTHING_LHDC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                     ('bluecaster.log', 'Nothing: hi-res codec set to LHDC', 1)],
+    'nothing-ldac-no-device-id': NOTHING_CLEAN + [
+        ('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_LHDC, False),
+        ('bluecaster.log', 'Nothing: no Device ID from the device, their own service listed', 1)],
+    'nothing-ldac-mode-on': [('sink.log', NOTHING_LDAC, False), ('sink.log', NOTHING_STANDARD, False),
+                             ('bluecaster.log', NOTHING_HINT, False)],
+    'nothing-restart': NOTHING_CLEAN + RESTARTED + [('sink.log', NOTHING_LDAC, 1),
+                                        ('sink.log', 'Nothing control: accepting connections again', 1),
+                                        ('bluecaster.log', 'Nothing: connecting again for LDAC', 1)],
+    'nothing-no-mode': [('sink.log', 'Nothing control: F01C', False), ('sink.log', 'Nothing control: C029', 1),
+                        ('bluecaster.log', 'Nothing: no hi-res codec setting reported', 1),
+                        ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-no-ldac': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, 1),
+                                        ('bluecaster.log', 'Nothing: LDAC still not offered, setting the headphones back',
+                                         1),
+                                        ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-model-lacks': NOTHING_CLEAN + [('sink.log', 'Nothing control: F01C', False),
+                                            ('bluecaster.log', 'Nothing: model B155 has no LDAC', 1),
+                                            ('bluecaster.log', NOTHING_HINT, True)],
+    'nothing-chip-device-id': NOTHING_CLEAN + [('sink.log', NOTHING_LDAC, 1), ('sink.log', NOTHING_STANDARD, False),
+                                               ('bluecaster.log', "Nothing: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
+    'nothing-developer-off': [('sink.log', 'Nothing control', False), ('bluecaster.log', NOTHING_HINT, True),
+                              ('bluecaster.log', 'Nothing: its protocol is used only in developer mode', 1)],
+    'soundcore-ldac': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                         ('sink.log', 'Soundcore control: 017f', 1),
+                                         ('bluecaster.log', 'Soundcore: LDAC set on', 1),
+                                         ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-ldac-state': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', 'Soundcore control: 017f', False),
+                                               ('bluecaster.log', 'Soundcore: LDAC is off (state of 95 bytes)', 1)],
+    'soundcore-model-without-ldac': [('sink.log', 'Soundcore control: 01ff', False),
+                                     ('bluecaster.log', 'Soundcore: this model has no LDAC', 1)],
+    'soundcore-refused': [('sink.log', 'Soundcore control: 01ff', False), ('sink.log', 'Soundcore control: 017f', 1),
+                          ('bluecaster.log', 'Soundcore: the LDAC read refused, no such setting', 1)],
+    'soundcore-ldac-unread': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                                ('bluecaster.log', 'Soundcore: LDAC taken as off', 1)],
+    'soundcore-ldac-no-device-id': SOUNDCORE_CLEAN + [
+        ('sink.log', SOUNDCORE_ON, 1),
+        ('bluecaster.log', 'Soundcore: no Device ID from the device, their own service listed', 1),
+        ('bluecaster.log', 'Soundcore: their own service, model digits B3947', True)],
+    'soundcore-ldac-mode-on': [('sink.log', SOUNDCORE_ON, False), ('sink.log', SOUNDCORE_OFF, False),
+                               ('bluecaster.log', SOUNDCORE_HINT, False)],
+    'soundcore-restart': SOUNDCORE_CLEAN + RESTARTED + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                            ('sink.log', 'Soundcore control: restarting for LDAC 1', 1),
+                                            ('bluecaster.log', 'Soundcore: the control channel closed at the write', 1)],
+    'soundcore-no-mode': [('sink.log', 'Soundcore control: 01ff', False),
+                          ('bluecaster.log', 'Soundcore: no answer to the state request', 1),
+                          ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-no-ldac': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, 1),
+                                            ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-already-set': SOUNDCORE_CLEAN + [('sink.log', 'Soundcore control: 017f', 1),
+                                                ('sink.log', 'Soundcore control: 01ff', False),
+                                                ('bluecaster.log', SOUNDCORE_HINT, True)],
+    'soundcore-chip-device-id': SOUNDCORE_CLEAN + [('sink.log', SOUNDCORE_ON, 1), ('sink.log', SOUNDCORE_OFF, False),
+                                                   ('bluecaster.log', "Soundcore: Device ID 1:000A:0001 (another maker's, their own service listed)", 1)],
+    'switch-not-theirs': [('bluecaster.log', f'{v}: Device ID 1:000A:0001 (not theirs)', 1)
+                          for v in ('Sony', 'Nothing', 'Soundcore', 'EarFun')],
+    'soundcore-developer-off': [('sink.log', 'Soundcore control', False), ('bluecaster.log', SOUNDCORE_HINT, True),
+                                ('bluecaster.log', 'Soundcore: its protocol is used only in developer mode', 1)],
+    'earfun-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, False),
+                    ('bluecaster.log', 'EarFun: codec setting is aptX', 1),
+                    ('bluecaster.log', 'EarFun: codec setting LDAC written (answered)', 1),
+                    ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-aptx': [('sink.log', EARFUN_APTX, 1), ('sink.log', EARFUN_LDAC, False),
+                    ('bluecaster.log', 'EarFun: codec setting is LDAC', 1)],
+    'earfun-ldac-mode-on': [('sink.log', EARFUN_LDAC, False), ('sink.log', EARFUN_APTX, False),
+                            ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-restart': RESTARTED + [('sink.log', EARFUN_LDAC, 1), ('sink.log', 'EarFun control: restarting for codec setting 08', 1),
+                       ('bluecaster.log', 'EarFun: codec setting LDAC written, the earbuds restart', 1)],
+    'earfun-no-mode': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
+                       ('bluecaster.log', 'EarFun: no answer to the codec read', 1), ('bluecaster.log', EARFUN_HINT, True)],
+    'earfun-no-ldac': [('sink.log', EARFUN_LDAC, 1), ('sink.log', EARFUN_APTX, 1), ('bluecaster.log', EARFUN_HINT, True)],
+    'earfun-already-set': [('sink.log', 'EarFun control: 000A/032F', 1), ('sink.log', 'EarFun control: 000A/032E', False),
+                           ('bluecaster.log', EARFUN_HINT, True)],
+    # The codec switch leaves them alone; noise control's probe (Qualcomm's
+    # Device ID names no maker) sends the firmware read and nothing else
+    'earfun-other-vendor': [('sink.log', 'EarFun control: 000A/032', False),
+                            ('sink.log', 'EarFun control: 000A/031', False),
+                            ('sink.log', 'EarFun control: 000A/0309', True), ('bluecaster.log', EARFUN_HINT, False)],
+    'earfun-developer-off': [('sink.log', 'EarFun control', False), ('bluecaster.log', EARFUN_HINT, True),
+                             ('bluecaster.log', 'EarFun: its protocol is used only in developer mode', 1)],
+    'earfun-always-not-earfun': [('sink.log', 'Huawei control: ', True),
+                                 ('bluecaster.log', 'EarFun: no answer to the codec read', 1)],
     'oppo-renamed': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_400, False), ('bluecaster.log', ENCODED_1000, 2),
                      ('bluecaster.log', 'OPPO: Device ID 1:079A:0001 (theirs)', 1)],
     'airpods': AIRPODS_UP + [('sink.log', 'AirPods: listening mode set to 3', 1),
@@ -665,10 +1108,10 @@ LOG_CHECKS = {
                                  ('sink.log', 'AirPods: listening mode 4 refused', 1),
                                  ('bluecaster.log', 'AirPods: asked for Adaptive, they keep Off', 1),
                                  ('bluecaster.log', 'noise control Off of Off/NoiseCancellation/Transparency,', True)],
-    'airpods-other-vendor': [('sink.log', 'AirPods:', False), ('bluecaster.log', 'Buds:', False)],
+    'airpods-other-vendor': [('sink.log', 'AirPods:', False), ('bluecaster.log', r'(?m)^Buds:', False)],
     'airpods-renamed': AIRPODS_UP,
     'airpods-pnp-only': AIRPODS_UP + [('bluecaster.log', 'AirPods: Device ID 1:004C:2014 (theirs)', 1)],
-    'airpods-developer-off': [('sink.log', 'AirPods:', False), ('bluecaster.log', 'Buds:', False)],
+    'airpods-developer-off': [('sink.log', 'AirPods:', False), ('bluecaster.log', r'(?m)^Buds:', False)],
     'huawei-renamed': [('sink.log', QUALITY_ON, True), ('bluecaster.log', 'Huawei: Device ID 1:027D:0001 (theirs)', True)],
     'oppo-always': [('sink.log', HI_RES_ON, 1), ('bluecaster.log', ENCODED_1000, 1), ('bluecaster.log', 'remote name of', False)],
     'oppo-never': [('sink.log', 'OPPO control', False), ('bluecaster.log', ENCODED_400, True)],
@@ -714,11 +1157,61 @@ LOG_CHECKS = {
                     # NoAnswer after SM's 30 s (--duration 35), else the link ends
                     # first and the next connection asks again (NotAsked)
                     ('bluecaster.log', f'CTKD: no LE keys from {SINK_ADDRESS} (', 1)],
+    'le-gatt-found': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', LE_GATT_LINK, 1),
+                      ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                      ('bluecaster.log', LE_PAIRED, False), ('bluecaster.log', 'wanted to pair', False)],
+    'le-gatt-no-ascs': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', LE_GATT_LINK, 1),
+                        ('bluecaster.log', 'ms: NoLeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, False),
+                        ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-no-keys': [('sink.log', LE_GATT_LINK, False), ('bluecaster.log', 'Checking the earbuds for LE Audio', False),
+                        ('bluecaster.log', LE_PAIRED, False)],
+    'le-gatt-vivo': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
+                     ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
+                     ('bluecaster.log', LE_SIDE_SAVED, 1), ('bluecaster.log', LE_PAIRED, False),
+                     ('bluecaster.log', 'vivo: game mode is on, for their LE Audio side', 1)],
+    'le-gatt-vivo-game-lost': [('sink.log', GAME_ON, 2), ('sink.log', GAME_OFF, False),
+                               ('sink.log', 'game mode lost with the link', 2), ('sink.log', LE_GATT_LINK, 1),
+                               ('bluecaster.log', LE_SIDE_SAVED, 1),
+                               ('bluecaster.log', 'vivo: game mode is off, turning it on for their LE Audio side', 1)],
+    'le-gatt-vivo-beta1': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False), ('sink.log', LE_GATT_LINK, 1),
+                           ('bluecaster.log', 'vivo: LE Audio found with game mode on (Services)', 1),
+                           ('bluecaster.log', LE_SIDE_SAVED, 1)],
+    'le-gatt-retry': [('sink.log', 'LE GATT: dropping the first LE link (0x08)', 1), ('sink.log', LE_GATT_LINK, 2),
+                      ('bluecaster.log', f'LE Audio check: no LE link ({LE_CUT} (0x08)), connecting again (1 of 3)', 1),
+                      ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                      ('bluecaster.log', f'{LE_CUT} (0x13)', False), ('bluecaster.log', LE_PAIRED, False)],
+    'vivo-adverts-only': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, 1), ('sink.log', LE_GATT_LINK, False),
+                          ('bluecaster.log', 'vivo: no LE keys from their pairing', 1),
+                          ('bluecaster.log', 'LE Audio check: 1 of 3 tries failed', 1)],
+    'vivo-adverts-le-audio': [('sink.log', GAME_ON, 1), ('sink.log', GAME_OFF, False),
+                              ('sink.log', 'advertising LE Audio (CAS)', 1), ('sink.log', LE_GATT_LINK, False),
+                              ('bluecaster.log', 'vivo: LE Audio found with game mode on (Advertised)', 1),
+                              ('bluecaster.log', 'LE Audio check: 1 of 3 tries failed', 1)],
+    'le-gatt-retry-3e': [('sink.log', 'LE GATT: dropping the first LE link (0x3E)', 1), ('sink.log', LE_GATT_LINK, 2),
+                         ('bluecaster.log', 'the link failed to be established, connecting again (1 of', 1),
+                         ('bluecaster.log', 'ms: LeAudio', 1), ('bluecaster.log', LE_SIDE_SAVED, 1),
+                         ('bluecaster.log', LE_PAIRED, False)],
     'ctkd-developer-off': [('bluecaster.log', CTKD_GIVEN, 1), ('sink.log', 'CTKD: keys LTK', 1),
                            ('bluecaster.log', 'LE Audio: initializing', True)],
 }
 # Cases whose LE keys BlueCaster keeps must equal the sink's (ctkd_check)
 CTKD_CASES = {'ctkd', 'ctkd-next-connection', 'ctkd-developer-off'}
+# The look at a classic device's LE side (issue #814): what is saved after it
+# (le_gatt_files): its LE Audio side, and the record ('done', or None)
+LE_GATT_FILES = {
+    'le-gatt-found': (True, 'done'),
+    'le-gatt-no-ascs': (False, 'done'),
+    'le-gatt-no-keys': (False, 'done'),
+    'le-gatt-vivo': (True, 'done'),
+    'le-gatt-vivo-beta1': (True, 'done'),
+    'le-gatt-vivo-game-lost': (True, 'done'),
+    'le-gatt-retry': (True, 'done'),
+    'le-gatt-retry-3e': (True, 'done'),
+    'vivo-adverts-only': (False, 'tried'),
+    'vivo-adverts-le-audio': (False, 'tried'),
+}
+# device_codecs.json a case starts with
+SEED_CODECS = {'le-gatt-vivo-beta1': {SINK_ADDRESS: {'keys': ['sbc', 'aac'], 'vivo_checked': True}}}
 TONES = ((1000.0, 0.5), (1500.0, 0.5))  # (frequency, amplitude) per channel, as --test-tone
 # The EQ points (Hz, dB, Q; peaking) of the NEGOTIATION cases that turn it on
 EQ_POINTS = {'sbc-eq': [(1500.0, -6.0, 2.0)], 'aac-eq': [(1000.0, 6.0, 4.0)], 'aptxhd-eq': [(1000.0, 6.0, 4.0)]}
@@ -1086,6 +1579,37 @@ def read_tlv(path):
     return tags
 
 
+def le_gatt_files(out, le_side, record):
+    """After the look at the sink's LE side (issue #814): its LE Audio side
+    saved under the classic address or not, connecting over classic first
+    (settings' device_modes), and the record in device_codecs.json"""
+    failures = []
+    devices = os.path.join(out, 'config', 'devices')
+    le_lines = read_text(os.path.join(devices, 'le_audio_devices.txt')).splitlines()
+    saved = any(line.upper().startswith(SINK_ADDRESS + '|') for line in le_lines)
+    if saved != le_side:
+        failures.append(f'le_audio_devices.txt: the LE Audio side {"missing" if le_side else "saved"}')
+    try:
+        with open(os.path.join(out, 'config', 'settings.json'), encoding='utf-8') as f:
+            modes = json.load(f).get('device_modes', {}).get(SINK_ADDRESS, {})
+    except (OSError, ValueError):
+        modes = {}
+    if le_side and modes.get('default') != 'classic':
+        failures.append(f'settings.json: device_modes of the sink {modes}, expected classic first')
+    try:
+        with open(os.path.join(devices, 'device_codecs.json'), encoding='utf-8') as f:
+            got = json.load(f).get(SINK_ADDRESS, {}).get('le_gatt_checked')
+    except (OSError, ValueError):
+        got = None
+    if record == 'done' and not (got or {}).get('done'):
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected done')
+    elif record == 'tried' and (got or {}).get('tries') != 1:
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected one failed try')
+    elif record is None and got is not None:
+        failures.append(f'device_codecs.json: le_gatt_checked {got}, expected none')
+    return failures
+
+
 def ctkd_check(out):
     """The LE keys BlueCaster keeps of the sink (its bond file: le_device_db's
     'BTD' entry beside the 'AWK' note of the classic address) are the ones the
@@ -1154,6 +1678,13 @@ def start_agent_killer(log_path, delay, pid=None):
     return thread
 
 
+def case_duration(args, bluecaster_args):
+    """The longest a case streams: its own --duration (a limit for --rate-test) or the run's"""
+    if '--duration' in bluecaster_args:
+        return max(args.duration, int(bluecaster_args[bluecaster_args.index('--duration') + 1]))
+    return args.duration
+
+
 def run_codec(args, codec, port):
     out = os.path.join(args.out, codec)
     shutil.rmtree(out, ignore_errors=True)
@@ -1168,7 +1699,7 @@ def run_codec(args, codec, port):
     hand_agent = None
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'))  # isolated link keys
-        if any(a in bluecaster_args for a in ('--session-agent', '--capture-agent')):
+        if any(a in bluecaster_args for a in ('--session-agent', '--capture-agent')) or codec in OWN_INSTANCE:
             env['BLUECASTER_INSTANCE'] = f'emu-{codec}-{port}'  # its own agent pipe
         if codec in AGENT_FIRST:
             agent_log = open(os.path.join(out, 'agent.log'), 'w', encoding='utf-8', errors='replace')
@@ -1179,6 +1710,11 @@ def run_codec(args, codec, port):
             os.makedirs(env['BLUECASTER_CONFIG_DIR'])
             with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
                 json.dump(DEV_SETTINGS[codec], f)
+        if codec in SEED_CODECS:
+            os.makedirs(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'devices'), exist_ok=True)
+            with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'devices', 'device_codecs.json'), 'w',
+                      encoding='utf-8') as f:
+                json.dump(SEED_CODECS[codec], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             killer = (start_agent_killer(os.path.join(out, 'bluecaster.log'), AGENT_KILL[codec] * args.duration,
                                          hand_agent and hand_agent.pid)
@@ -1189,7 +1725,7 @@ def run_codec(args, codec, port):
                      '-c', cli_codec, '--test-tone', '--duration', str(args.duration),
                      '--hci-capture-keep', 'audio', '--hci-capture', src_capture] + bluecaster_args
                     + (['--max-packet', str(args.max_packet)] if args.max_packet else []),
-                    stdout=log, stderr=subprocess.STDOUT, env=env, timeout=args.duration + 90).returncode
+                    stdout=log, stderr=subprocess.STDOUT, env=env, timeout=case_duration(args, bluecaster_args) + 90).returncode
             except subprocess.TimeoutExpired:
                 rc = 'timeout'
         if rc != 0 and codec not in EXPECT_ERROR:
@@ -1225,6 +1761,8 @@ def run_codec(args, codec, port):
             failures.append(f'{name}: "{text}" {found} times, not {present}')
     if codec in CTKD_CASES:
         failures.extend(ctkd_check(out))
+    if codec in LE_GATT_FILES:
+        failures.extend(le_gatt_files(out, *LE_GATT_FILES[codec]))
 
     reports = {}
     for side, capture, extra in (('sent', src_capture, []), ('received', sink_capture, ['--received'])):
@@ -1291,13 +1829,24 @@ def run_le_case(args, case, port):
     failures = []
 
     port = free_port(port)
+    # The bonding run's links stay out of the sinks' captures
+    first_link = ['--capture-from-link', '2'] if case.bond_first else []
     sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), 'emu_le_audio_sink.py',
-                      ['--layout', case.layout] + case.sink_args)
+                      ['--layout', case.layout] + case.sink_args + first_link)
     addresses = sink.ready_line.split('sinks=')[1].split(',')
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'))  # isolated bonds
         if any(a in case.bluecaster_args for a in ('--session-agent', '--capture-agent')):
             env['BLUECASTER_INSTANCE'] = f'emu-le-{case.name}-{port}'  # its own agent pipe
+        if case.bond_first:
+            first = [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '--le-audio', '-d', addresses[0]]
+            for a in addresses[1:]:
+                first += ['--le-device', a]
+            first += ['--test-tone', '--duration', '4']
+            with open(os.path.join(out, 'first.log'), 'w', encoding='utf-8', errors='replace') as log:
+                first_rc = subprocess.run(first, stdout=log, stderr=subprocess.STDOUT, env=env, timeout=120).returncode
+            if first_rc != 0:
+                failures.append(f'the bonding run exited with {first_rc} (see first.log)')
         cmd = [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '--le-audio', '-d', addresses[0]]
         for a in ([] if case.first_address_only else addresses[1:]):
             cmd += ['--le-device', a]
@@ -1574,6 +2123,19 @@ LINK_CASES = {
                            r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again', True),
         ('bluecaster.log', r'not confirmed|suspend not answered', False),
     ]),
+    # The hands-free unit sends AT+BRSF in the frame with its first credits,
+    # before BlueCaster's credits went out, so before BlueCaster's RFCOMM
+    # channel counts as open (a vivo TWS 5 Pro, #899): the command reaches
+    # its HFP connection and is answered once the channel is open. It is
+    # neither a failed check nor a channel closed for having no connection.
+    'hfp-early-at': (['--hfp', '--hfp-early-at'], ['--duration', '6'], [
+        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, 0 credits from the AG', True),
+        ('bluecaster.log', r"HFP_AG_RX: 'AT\+BRSF=.*RFCOMM_EVENT_CHANNEL_OPENED status 0x0 "
+                           r'.*HFP: service level connection established', True),
+        ('sink.log', r'HFP: battery sent with AT\+XAPL: OK OK', True),
+        ('bluecaster.log', r'check failed|without an HFP connection|service level connection failed', False),
+        ('sink.log', r'HFP-HF protocol failed', False),
+    ]),
     # The device opens RFCOMM the moment the link is encrypted, and its
     # request reaches BlueCaster before BlueCaster's own Encryption Change
     # (USB endpoints, #602): held until BTstack knows the key size, not
@@ -1607,6 +2169,24 @@ LINK_CASES = {
         ('bluecaster.log', r'the headphones connected again.*reconnected on attempt 1', True),
         ('sink.log', r'turned on', True),
     ]),
+    # ...and every authentication of BlueCaster's on that link collides
+    # with the device's own (EDIFIER W830NB, issue #775): a new link of
+    # BlueCaster's connects on the first attempt
+    # Headphones turned on while nothing streams: the stack kept up for them
+    # takes their link, and their stream starts on it
+    'device-back-idle': (['--pages-first', '2'], ['--duration', '6', '--listen-idle'], [
+        ('bluecaster.log', r'idle: starting BTstack.*Listening while idle: Listening'
+                           r'.*a device connected to the PC while nothing streams'
+                           r'.*The device connected by itself, connecting.*state Streaming', True),
+        ('sink.log', r'paged the PC by itself', True),
+        ('bluecaster.log', r'state Error|did not connect by itself', False),
+    ]),
+    'device-link-collision': (['--turn-off-after', '4', '--ssp-host', '--auth-collision'],
+                              ['--duration', '16', '--wait-off'], [
+        ('sink.log', r'turned on.*collision \(0x2A\)', True),
+        ('bluecaster.log', r'authentication collided with ours \(0x2A\): reconnecting over a new link'
+                           r'.*reconnected on attempt 1', True),
+    ]),
     'device-a2dp': (['--turn-off-after', '4', '--opens-a2dp'], ['--duration', '16', '--wait-off'], [
         ('bluecaster.log', r'connected A2DP itself.*reconnected on attempt 1', True),
         ('bluecaster.log', r'closing a leftover AVDTP', False),
@@ -1621,9 +2201,36 @@ LINK_CASES = {
         ('sink.log', r'stream opened \(ldac\)', True),
         ('sink.log', r'A2DP closed.*stream opened', False),
     ]),
+    # ...on BlueCaster's own A2DP connection, while BTstack discovers the
+    # capabilities, which it then leaves unfinished (EDIFIER W830NB, issue
+    # #775): the reconnect waited 30 s for them
+    'device-stream-on-discover': (['--turn-off-after', '4', '--opens-stream-on-discover'],
+                                  ['-c', 'ldac', '--duration', '16', '--wait-off'], [
+        ('sink.log', r'turned on.*stream opened \(ldac\)', True),
+        ('bluecaster.log', r'opened the stream itself during the capability discovery'
+                           r'.*opened the stream itself, starting LDAC on it.*reconnected on attempt 1', True),
+        ('bluecaster.log', r'connection timed out|reconnect attempt 1 failed', False),
+        # BTstack took the START accept for the DISCOVER answer and sent
+        # nothing: every packet after the reconnect was dropped
+        ('bluecaster.log', r'stream health 1 summary:.*encode: [^|]*drops 0 \|', True),
+    ]),
     # Headphones that page the PC after its Disconnect and open A2DP
     # themselves, then end the link when the PC closes that connection (Sony,
     # issue #602): Connect goes over their connection
+    # The device opens A2DP while the PC's connect still waits for the end
+    # of its SDP query, which comes after the PC asked for the first
+    # capabilities on that connection (MediaTek-based LDAC headphones,
+    # 2026-12-08). BTstack sent that request again: every SEP was matched to
+    # the answer of the one before, and LDAC was configured on an SBC
+    # endpoint, which the headphones refused. The emulated sink takes any
+    # configuration, so the SEID is checked: LDAC is the sink's SEP 6.
+    'device-a2dp-during-sdp': (['--opens-a2dp-during-sdp', '0.001'], ['-c', 'ldac', '--duration', '4'], [
+        ('sink.log', r'A2DP opened.*SDP: channel close confirmed late', True),
+        ('bluecaster.log', r'nothing sent again', True),
+        ('bluecaster.log', r'remote supports AAC \(SEID 2,.*remote supports AAC \(SEID 3,', False),
+        ('bluecaster.log', r'remote supports LDAC \(SEID 6,.*codec configured \(local \d+, remote 6\)'
+                           r'.*LDAC: initialized.*state Streaming', True),
+    ]),
     'device-a2dp-idle': (['--pages-after-disconnect', '1', '--ends-link-on-a2dp-close'],
                          ['--duration', '12', '--sessions', '2'], [
         ('bluecaster.log', r'Connecting again.*connected A2DP itself, connecting over it.*state Streaming', True),
@@ -1638,6 +2245,15 @@ LINK_CASES = {
     'switch-link-ended': (['--ends-link-on-reopen'], ['--duration', '8', '--restart-streaming', '3'], [
         ('bluecaster.log', r'Starting again while streaming.*the device ended the link that was already up.*state Streaming', True),
         ('sink.log', r'ending the link: the PC opened A2DP again', True),
+        ('bluecaster.log', r'state Error', False),
+    ]),
+    # Headphones that stop answering on the link after SUSPEND (MOMENTUM
+    # True Wireless 5 after a host-timed aptX Adaptive stream, issue #671)
+    # and page the PC once it has timed out: the restart drops that link and
+    # waits it out rather than failing with the pairing-mode error
+    'switch-link-hangs': (['--hangs-after-suspend', '14'], ['--duration', '30', '--restart-streaming', '3'], [
+        ('bluecaster.log', r'does not answer on its link: dropping it.*state Streaming', True),
+        ('sink.log', r'SUSPEND accepted: hanging', True),
         ('bluecaster.log', r'state Error', False),
     ]),
     # ...and the same headphones a moment later: the PC's A2DP channel
@@ -1727,7 +2343,87 @@ LINK_CASES = {
                            r'refused in \d+ ms: rfcomm.service_reserved', True),
         ('bluecaster.log', r'rfcomm.open of [^\n]*' + SINK_ADDRESS, False),
     ]),
+    # Sony headphones' noise control (vendor::control), developer mode: read
+    # once the stream runs, noise cancelling asked for over the IPC
+    'sony-noise': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '14', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: 0C 6617', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
+    # Sony headphones' equalizer and multipoint (developer mode): a preset,
+    # custom bands and multipoint off over the IPC, each confirmed
+    'sony-eq': (['--sony', 'on', '--sony-eq'] + SONY_SINK, ['--duration', '16', '--ipc'], [
+        ('sink.log', r'Sony control: equalizer preset 30', True),
+        ('sink.log', r'Sony control: equalizer preset A0, curve 0304050707070606', True),
+        ('sink.log', r'Sony control: multipoint off', True),
+    ]),
+    # Another app (an IPC client) opens the same service: BlueCaster's
+    # channel closes first, the app's traffic shows the mode read only, and
+    # BlueCaster's control comes back when the app disconnects
+    'sony-noise-other-app': (['--sony', 'on', '--sony-nc'] + SONY_SINK, ['--duration', '22', '--ipc'], [
+        ('bluecaster.log', r'Sony: control channel open for noise control.*'
+                           r'another app opens a channel to the earbuds, closing ours.*'
+                           r'Sony: watching the other app.s channel.*'
+                           r'the other app has gone, BlueCaster controls the earbuds again.*'
+                           r'Sony: control channel open for noise control', True),
+        ('sink.log', r'Sony control: noise control 0101000000', True),
+    ]),
+    # EarFun earbuds with Qualcomm's Device ID (no maker named), developer
+    # mode on, every maker on Auto: probed, SoundPEATS first, whose firmware
+    # read alone gets EarFun's model code and hands over; EarFun takes it
+    # and its noise control works. Nothing of SoundPEATS' but that read.
+    'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
+                     ['--duration', '20', '--ipc'], [
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus, QCY \(4 by a probe\)', True),
+        ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
+                           r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
+        ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),
+        ('bluecaster.log', r'EarFun: kept as the earbuds. maker', True),
+        ('bluecaster.log', r'Moondrop: control channel open', False),
+        ('sink.log', r'EarFun control: 000A/0309', True),
+        ('sink.log', r'EarFun control: 000A/031[01]', False),
+        ('sink.log', r'EarFun control: ambient setting 01', True),
+    ]),
+    # Two makers on developer mode's Always, earbuds of neither: the first
+    # finds no service of its own and hands over to the next, which ends
+    # the same way; each tried once, and control ends with its reason
+    'noise-always-falls-through': (['--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, ['--duration', '12'], [
+        ('bluecaster.log', r'earbuds control: makers tried in turn: Sony, Pixel Buds', True),
+        ('bluecaster.log', r'Sony: no control service of theirs on the earbuds, trying Pixel Buds instead.*'
+                           r'Pixel Buds: noise control ended \(no control service of theirs on the earbuds\)', True),
+        ('bluecaster.log', r'trying Sony instead|Pixel Buds: [^\n]*trying', False),
+    ]),
+    # TOZO earbuds (issue #867, developer mode): found on Auto by TOZO's
+    # address block; noise control over LE (GATT service B610) beside the
+    # A2DP stream, the earbuds' burst after the subscription passed over and
+    # the mode read alone first; a mode asked for over the IPC is confirmed
+    # by a read-back; the LE link closes at the stream's end. No address in
+    # the vendor's lines; never a multipoint or LDAC write.
+    'tozo-le': (['--tozo', '--dual-mode', '--sink-address', TOZO_ADDRESS, '--codecs', 'sbc', '--log-level', 'INFO'],
+                ['--duration', '18', '--ipc'], [
+        ('bluecaster.log', r'TOZO: address block theirs', True),
+        ('bluecaster.log', r'TOZO: control channel open for noise control \(Gatt\(LE service B610\)\).*'
+                           r'TOZO: the earbuds answer over LE', True),
+        ('bluecaster.log', r'earbuds control: LE link closed.*'
+                           r'TOZO: noise control ended \(the stream ended', True),
+        ('bluecaster.log', r'(TOZO|earbuds control)[^\n]*' + TOZO_ADDRESS, False),
+        ('sink.log', r'TOZO LE: answers subscribed(?:(?!TOZO control:).)*TOZO control: read 30', True),
+        ('sink.log', r'TOZO control: write 04 01.*TOZO control: noise mode 1.*TOZO control: read 30', True),
+        ('sink.log', r'TOZO LE: disconnected', True),
+        ('sink.log', r'TOZO control: (write 25|write 29|broken frame|op )', False),
+    ]),
+    # TOZO on developer mode's Always, earbuds of another maker that offer
+    # nothing of TOZO's over LE: the LE place is given up, the LE link
+    # closed, and TOZO hands over with nothing written
+    'tozo-le-absent': (['--dual-mode', '--codecs', 'sbc', '--log-level', 'INFO'] + OTHER_VENDOR, ['--duration', '14'], [
+        ('bluecaster.log', r'TOZO: its protocol whatever the Device ID', True),
+        ('bluecaster.log', r'earbuds control: (no LE service B610 over LE|no LE link to the earbuds \()', True),
+        ('bluecaster.log', r'TOZO: noise control ended \(no control service of theirs on the earbuds\)', True),
+        ('bluecaster.log', r'TOZO: control channel open', False),
+    ]),
 }
+# Link cases whose sink has another address than SINK_ADDRESS
+LINK_ADDRESSES = {'tozo-le': TOZO_ADDRESS}
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
 # 'classic'), whether the last LE pairing leaves a link key, and patterns
 # counted in bluecaster-<n>-<run>.log (n from 1) / sink.log
@@ -1982,6 +2678,7 @@ def main_scan(args):
 
 
 ECHO_UUID = '5D6A7B8C-0E1F-4A2B-9C3D-4E5F60718293'   # emu_sink.py EchoService.UUID
+SONY_V2_UUID = '956C7B26-D49A-4BA8-B03F-B17D393CB6E2'  # emu_sink.py SonyHeadphones.UUIDS
 
 
 class IpcClient:
@@ -2177,7 +2874,137 @@ def buttons_client(instance, log):
 
 # Link cases with an IPC client beside the run: case -> function(instance,
 # log) -> failures, on a thread of its own from the start of bluecaster-core
-LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client}
+def sony_command(seq, payload):
+    """A command frame of Sony's control protocol (emu_sink.sony_frame)"""
+    body = bytes([0x0C, seq]) + struct.pack('>I', len(payload)) + payload
+    body += bytes([sum(body) & 0xFF])
+    out = b'\x3E'
+    for b in body:
+        out += bytes([0x3D, b & 0xEF]) if b in (0x3C, 0x3D, 0x3E) else bytes([b])
+    return out + b'\x3C'
+
+
+def logged(instance_log, pattern, timeout):
+    """True once BlueCaster's log has a line that matches (the --cli core
+    sends no stream events: its earbuds' status is in its "Buds:" lines)"""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if re.search(pattern, read_text(instance_log)):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def noise_client(instance, log):
+    """The 'sony-noise' and 'earfun-probe' cases' client: BlueCaster's own
+    noise control of the headphones, asked for noise cancelling"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-noise/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of Off/NoiseCancellation/Transparency', 40):
+            return ['no noise control offered']
+        _, error = c.request('stream.set_noise_control', {'mode': 'noise_cancellation'})
+        if error:
+            failures.append(f'stream.set_noise_control: {error}')
+        if not logged(bc_log, r'Buds: .*noise control NoiseCancellation of ', 10):
+            failures.append('noise cancelling never shown')
+    finally:
+        c.close()
+    return failures
+
+
+def other_app_client(instance, log):
+    """The 'sony-noise-other-app' case's client: another app that opens the
+    headphones' control service itself. BlueCaster's own channel closes, the
+    mode the app sets shows read only, and BlueCaster controls them again
+    once the app disconnects."""
+    import base64
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-other-app/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of ', 40):
+            return ['BlueCaster never offered noise control']
+        opened, error = c.request('rfcomm.open', {'address': SINK_ADDRESS, 'uuid': SONY_V2_UUID})
+        if error:
+            return [f'rfcomm.open of the control service: {error}']
+        channel = opened['channel_id']
+        seq = 0
+        for payload in (b'\x00\x00', b'\x06\x00', b'\x66\x17', b'\x68\x17\x01\x01\x00\x00\x00'):
+            _, error = c.request('rfcomm.send', {'channel_id': channel,
+                                                 'data': base64.b64encode(sony_command(seq, payload)).decode()})
+            if error:
+                failures.append(f'rfcomm.send: {error}')
+            seq ^= 1
+            time.sleep(0.4)
+        if not logged(bc_log, r'Buds: [^\n]*noise control NoiseCancellation[^\n]*\(set in another app\)', 10):
+            failures.append('the mode the other app set never showed read only')
+        _, error = c.request('stream.set_noise_control', {'mode': 'off'})
+        if not error:
+            failures.append('stream.set_noise_control taken while the other app controls them')
+    finally:
+        c.close()
+    if not logged(bc_log, r'the other app has gone.*\n.*[\s\S]*Buds: .*noise control NoiseCancellation of ', 15):
+        failures.append('BlueCaster never controlled them again')
+    return failures
+
+
+def tozo_client(instance, log):
+    """The 'tozo-le' case's client: TOZO earbuds' noise control over LE,
+    asked for noise cancelling, shown once read back"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-tozo/1', log)
+    try:
+        if not logged(bc_log, r'Buds: .*noise control Off of Off/NoiseCancellation/Transparency/Adaptive', 40):
+            return ['no noise control offered']
+        _, error = c.request('stream.set_noise_control', {'mode': 'noise_cancellation'})
+        if error:
+            failures.append(f'stream.set_noise_control: {error}')
+        if not logged(bc_log, r'Buds: .*noise control NoiseCancellation of ', 10):
+            failures.append('noise cancelling never shown')
+    finally:
+        c.close()
+    return failures
+
+
+def eq_client(instance, log):
+    """The 'sony-eq' case's client: the equalizer's preset and custom bands,
+    and multipoint, set over the IPC and confirmed by the headphones"""
+    failures = []
+    bc_log = os.path.join(os.path.dirname(log.name), 'bluecaster.log')
+    c = IpcClient(instance, 'emu-eq/1', log)
+    try:
+        if not logged(bc_log, r'Buds: [^\n]*multipoint on, equalizer preset Off \(7 presets, 10 bands\)', 40):
+            return ['no equalizer or multipoint offered']
+        steps = [
+            ('stream.set_eq_preset', {'preset': 1}, r'equalizer preset Heavy'),
+            ('stream.set_eq_gains', {'gains': [-30, -20, -10, 10, 10, 10, 0, 0, -20, -30]},
+             r'equalizer custom -3\.0/-2\.0/-1\.0/\+1\.0/\+1\.0/\+1\.0/\+0\.0/\+0\.0/-2\.0/-3\.0 dB'),
+            ('stream.set_multipoint', {'on': False}, r'multipoint off'),
+        ]
+        for method, params, shown in steps:
+            _, error = c.request(method, params)
+            if error:
+                failures.append(f'{method}: {error}')
+            elif not logged(bc_log, r'Buds: [^\n]*' + shown, 10):
+                failures.append(f'{method}: never shown ({shown})')
+    finally:
+        c.close()
+    return failures
+
+
+LINK_CLIENTS = {'rfcomm': rfcomm_client, 'avrcp-keys': buttons_client, 'sony-noise': noise_client,
+                'sony-noise-other-app': other_app_client, 'sony-eq': eq_client, 'earfun-probe': noise_client}
+LINK_CLIENTS['tozo-le'] = tozo_client
+# The settings.json a link case starts with
+LINK_SETTINGS = {case: {'debug_mode': True}
+                 for case in ('sony-noise', 'sony-noise-other-app', 'sony-eq', 'earfun-probe')}
+LINK_SETTINGS['tozo-le'] = {'debug_mode': True}
+LINK_SETTINGS['tozo-le-absent'] = {'debug_mode': True, 'dev_vendors': {'tozo': {'mode': 'always'}}}
+LINK_SETTINGS['noise-always-falls-through'] = {
+    'debug_mode': True, 'dev_vendors': {'sony': {'mode': 'always'}, 'google': {'mode': 'always'}}}
 
 
 def run_link_case(args, case, port):
@@ -2198,9 +3025,13 @@ def run_link_case(args, case, port):
         # installed core's, nor another run's
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug',
                    BLUECASTER_INSTANCE=f'emu-{case}-{port}')
+        if case in LINK_SETTINGS:
+            os.makedirs(env['BLUECASTER_CONFIG_DIR'])
+            with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
+                json.dump(LINK_SETTINGS[case], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             proc = subprocess.Popen(
-                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS]
+                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', LINK_ADDRESSES.get(case, SINK_ADDRESS)]
                 + ([] if '-c' in bluecaster_args else ['-c', 'sbc'])
                 + ['--test-tone', '--hci-capture-keep', 'audio', '--hci-capture', os.path.join(out, 'bluecaster.pklg')] + bluecaster_args,
                 stdout=log, stderr=subprocess.STDOUT, env=env)
@@ -2244,18 +3075,21 @@ VOICE_CASES = {
     'msbc': ('mSBC', 8000 / 60),
     'lc3swb': ('LC3-SWB', 8000 / 60),
     'cvsd-roundtrip': ('CVSD', 16000 / 60),
+    'msbc-reopen': ('mSBC', 8000 / 60),
     'cvsd-auto': ('CVSD', 16000 / 60),
     'lc3swb-msbc': ('mSBC', 8000 / 60),
     'lc3swb-cvsd': ('CVSD', 16000 / 60),
     'msbc-gain': ('mSBC', 8000 / 60),
     'msbc-agent': ('mSBC', 8000 / 60),
     'cvsd-agent-killed': ('CVSD', 16000 / 60),
+    'msbc-pc-link': ('mSBC', 8000 / 60),
+    'msbc-pc-link-agent': ('mSBC', 8000 / 60),
 }
 # Cases with the session agent (--session-agent): the microphone decoded in
 # the core, written to mic.wav by the agent. -killed: the agent killed this
 # many seconds after it opened the microphone's output; the core opens it
 # again through the next agent, whose mic.wav (written anew) holds the tone
-VOICE_AGENT = {'msbc-agent', 'cvsd-agent-killed'}
+VOICE_AGENT = {'msbc-agent', 'cvsd-agent-killed', 'msbc-pc-link-agent'}
 VOICE_AGENT_KILL = {'cvsd-agent-killed': 1.5}
 VOICE_AGENT_LINES = ('voice render: the microphone output runs in the session agent (',
                      '[agent] render: channel opened (1 open)')
@@ -2272,6 +3106,10 @@ VOICE_CHOSEN = {'lc3swb-msbc': ('msbc', 'msbc'), 'lc3swb-cvsd': ('cvsd', 'cvsd')
 MIC_TONE = (1500.0, 8000 / 32768)
 # cvsd-roundtrip: headset mode on / off at these seconds of the stream
 ROUNDTRIP_TOGGLE = (3, 6)
+# msbc-reopen: headset mode on / off twice; the second link opens without
+# codec negotiation (issue #944)
+REOPEN_TOGGLE = (3, 6, 9, 12)
+REOPEN_LINK_POLICY_DELAY = 0.05
 
 
 def pklg_records(path):
@@ -2350,17 +3188,18 @@ def run_voice_case(args, case, port):
     """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>"""
     codec, rate = VOICE_CASES[case]
     hf_case = case.split('-')[0]
-    roundtrip = case.endswith('-roundtrip')
+    reopen = case.endswith('-reopen')
+    roundtrip = case.endswith('-roundtrip') or reopen
     out = os.path.join(args.out, 'voice-' + case)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
     failures = []
-    duration = max(args.duration, 10 if roundtrip or case in VOICE_AGENT_KILL else 6)
+    duration = max(args.duration, 15 if reopen else 10 if roundtrip or case in VOICE_AGENT_KILL else 6)
     port = free_port(port)
     src_capture, sink_capture = os.path.join(out, 'bluecaster.pklg'), os.path.join(out, 'sink.pklg')
     mic_wav = os.path.join(out, 'mic.wav')
     auto = case.endswith('-auto')
-    headset = (['--headset-mic-toggle', ','.join(map(str, ROUNDTRIP_TOGGLE))] if roundtrip
+    headset = (['--headset-mic-toggle', ','.join(map(str, REOPEN_TOGGLE if reopen else ROUNDTRIP_TOGGLE))] if roundtrip
                else ['--headset-mic', 'auto'] if auto else ['--headset-mic'])
     # The codec the link negotiates (hfp_audio.py's name), the one chosen
     chosen, negotiated = VOICE_CHOSEN.get(case, (None, hf_case))
@@ -2372,18 +3211,29 @@ def run_voice_case(args, case, port):
     agent = case in VOICE_AGENT
     if agent:
         headset += ['--session-agent']
-    sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=['--hfp', hf_case])
+    # PC audio link: the stream's source is what a second core sends, which
+    # asks for the headset microphone
+    pc_link = case.endswith(('-pc-link', '-pc-link-agent'))
+    source, sender, sender_detail = ['--test-tone'], None, []
+    if pc_link:
+        sender, source = start_pc_link_sender(args, out, port, agent=agent)
+    sink_extra = ['--hfp', hf_case]
+    if reopen:
+        sink_extra += ['--link-policy-delay', str(REOPEN_LINK_POLICY_DELAY)]
+    sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=sink_extra)
     try:
         env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
-        if agent:
+        if agent or pc_link:
             env['BLUECASTER_INSTANCE'] = f'emu-voice-{case}-{port}'  # its own agent pipe
+        if pc_link:
+            env.update(PC_LINK_LOOPBACK)
         killer = (start_voice_agent_killer(os.path.join(out, 'bluecaster.log'), VOICE_AGENT_KILL[case])
                   if case in VOICE_AGENT_KILL else None)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             try:
                 rc = subprocess.run(
-                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc',
-                     '--test-tone', '--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
+                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc']
+                    + source + ['--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
                     + headset + ['--mic-output', mic_wav],
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=duration + 90).returncode
             except subprocess.TimeoutExpired:
@@ -2391,6 +3241,8 @@ def run_voice_case(args, case, port):
     finally:
         sink.terminate()
         sink.wait(10)
+        if sender:
+            failures += stop_pc_link_sender(sender, out, sender_detail, agent=agent)
     if rc != 0:
         failures.append(f'BlueCaster exited with {rc} (see bluecaster.log)')
     bc_log, sink_log = read_text(os.path.join(out, 'bluecaster.log')), read_text(os.path.join(out, 'sink.log'))
@@ -2442,6 +3294,11 @@ def run_voice_case(args, case, port):
         failures.append(f"bluecaster.log: the microphone's gain of {gain} dB never applied")
     if auto and 'voice: auto: an application records' not in bc_log:
         failures.append('bluecaster.log: Auto never saw the WAV output as recorded from')
+    if reopen:
+        links = len(re.findall(r'HFP: audio connection established', bc_log))
+        detail.append(f'{links} voice link(s)')
+        if links < 2:
+            failures.append(f'bluecaster.log: {links} audio connection(s), not 2 (the second never came)')
     if roundtrip:
         failures += roundtrip_checks(args, out, sink_capture, bc_log, detail)
     if agent:
@@ -2451,7 +3308,88 @@ def run_voice_case(args, case, port):
             failures.append('the session agent was not killed')
     elif 'voice render:' in bc_log:
         failures.append('bluecaster.log: the microphone went through a session agent without --session-agent')
+    if pc_link:
+        detail += sender_detail
+        if 'pc link: listening on UDP port' not in bc_log:
+            failures.append('bluecaster.log: the PC audio link did not listen')
     return failures, ' | '.join(detail)
+
+
+# Both cores of the -pc-link cases keep the link on 127.0.0.1: a new build
+# that listens on the network gets a Windows Firewall prompt (administrator)
+PC_LINK_LOOPBACK = {'BLUECASTER_PC_LINK_LOOPBACK': '1'}
+
+
+def start_pc_link_sender(args, out, port, agent=False):
+    """The sending core of the -pc-link cases: the test tone over the PC
+    audio link (a test pairing), asking for the headset microphone, which
+    it writes to <out>/mic-sender.wav (with `agent`, both through its
+    session agent). It starts only once the receiving core's stream reads
+    the link (its log says "audio source: PC audio link at"): before that
+    the receiving core would play what arrives on this PC's default output.
+    Returns it (a thread that starts it, and its log) and the receiving
+    core's source arguments."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.bind(('127.0.0.1', 0))
+        udp = str(s.getsockname()[1])
+    key = os.urandom(32).hex()
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config-sender'), BLUECASTER_LOG='debug',
+               BLUECASTER_INSTANCE=f'emu-voice-pc-link-sender-{port}', **PC_LINK_LOOPBACK)
+    log = open(os.path.join(out, 'sender.log'), 'w', encoding='utf-8', errors='replace')
+    receiver_log = os.path.join(out, 'bluecaster.log')
+
+    def run():
+        deadline = time.monotonic() + 120
+        while 'audio source: PC audio link at' not in read_text(receiver_log):
+            if thread.give_up or time.monotonic() >= deadline:
+                return
+            time.sleep(0.05)
+        thread.process = subprocess.Popen(
+            [args.bluecaster, '--cli', '--pc-link-send', '127.0.0.1', '--pc-link-port', udp, '--pc-link-key', key,
+             '--test-tone', '--pc-link-mic', os.path.join(out, 'mic-sender.wav'), '--duration', '300']
+            + (['--session-agent'] if agent else []),
+            stdout=log, stderr=subprocess.STDOUT, env=env)
+    thread = threading.Thread(target=run, daemon=True)
+    thread.process, thread.give_up = None, False
+    thread.start()
+    return (thread, log), ['-m', 'pc_link', '--pc-link-port', udp, '--pc-link-key', key]
+
+
+# The sending core's log with --session-agent: the test tone captured and
+# the microphone's file written by its agent
+PC_LINK_SENDER_AGENT_LINES = ('[agent] capture agent: channel opened (1 open)','[agent] render: channel opened (1 open)')
+
+
+def stop_pc_link_sender(sender, out, detail, agent=False):
+    """Ends the sending core once the microphone stopped arriving (its
+    file is closed then) and checks what it received"""
+    thread, log = sender
+    # The receiving core has ended: a sender not started by now never is
+    thread.give_up = True
+    thread.join(10)
+    process = thread.process
+    if process is None:
+        log.close()
+        return ['the receiving core\'s stream never read the link: the sending core was not started']
+    # The microphone leaves a second after its last packet; its file closes
+    time.sleep(3)
+    if process.poll() is None:
+        process.kill()
+    process.wait(10)
+    log.close()
+    failures = []
+    sent = read_text(os.path.join(out, 'sender.log'))
+    if 'pc link: sending, answered true' not in sent:
+        failures.append('sender.log: the receiving core never answered')
+    if not re.search(r'^pc link: microphone: arriving true, [1-9]', sent, re.M):
+        failures.append('sender.log: the headset microphone never arrived')
+    ok, notes = mic_tone_check(os.path.join(out, 'mic-sender.wav'))
+    detail.append(f'mic-sender.wav {notes}')
+    if not ok:
+        failures.append(f"mic-sender.wav: the sink's 1.5 kHz tone not found ({notes})")
+    if agent:
+        failures += [f'sender.log: "{line}" missing' for line in PC_LINK_SENDER_AGENT_LINES if line not in sent]
+    return failures
 
 
 def roundtrip_checks(args, out, sink_capture, bc_log, detail):
@@ -2904,6 +3842,21 @@ HID_LE_CASES = {
     'hid-le-passkey': (['--passkey-file', PASSKEY_FILE],
                        ['--hid-le-device', HID_LE_ADDRESS, '--hid-connect', HID_LE_ADDRESS]),
 }
+# The settings.json an LE case starts with. LE Audio is on unless Share
+# with Windows is set up (Settings::le_audio). With keyboards and mice on,
+# the core skips the sharing and starts without LE Audio: the one way to
+# have keyboards and mice on with LE Audio off.
+HID_LE_SETTINGS = {
+    'hid-le-audio-untouched': {
+        # Current settings, not v1's: no migration in between
+        'schema_version': 10,
+        'debug_mode': True,
+        'dev_features': {'peripherals': True},
+        'shared_radio_enabled': True,
+        'shared_radio_adapter': '8087:0033',
+        'shared_radio_peers': [{'address': 'AC:8E:BD:28:83:A3', 'name': ''}],
+    },
+}
 # The cases with a second link (the device drops the first one and comes back)
 HID_LE_TWO_LINKS = ('hid-le-reconnect', 'hid-le-privacy', 'hid-le-early-report')
 # The services of LE Audio the PC's GATT server has with it on (PACS, ASCS,
@@ -2942,10 +3895,15 @@ def le_capture(path):
     return counts
 
 
-def run_core(args, out, port, mode, emu_args, seconds):
+def run_core(args, out, port, mode, emu_args, seconds, settings=None):
     """emu_hid_le.py and one bluecaster-core run against it: (exit code,
-    BlueCaster's output, the device's log)"""
+    BlueCaster's output, the device's log). `settings`: the settings.json
+    the core starts with"""
     os.makedirs(out, exist_ok=True)
+    if settings is not None:
+        os.makedirs(os.path.join(out, 'config'), exist_ok=True)
+        with open(os.path.join(out, 'config', 'settings.json'), 'w', encoding='utf-8') as f:
+            json.dump(settings, f)
     port = free_port(port)
     emu_log = os.path.join(out, 'hid.log')
     emu_args, passkey_file = with_passkey_file(emu_args, out)
@@ -2992,7 +3950,7 @@ def run_hid_le_case(args, case, port):
         return failures, f'on: {len(on)} entry, off: {len(off)} entries'
 
     rc, text, emu_text = run_core(args, out, port, ['--hid-test', str(HID_LE_SECONDS)] + cli_args, device_args,
-                                  HID_LE_SECONDS)
+                                  HID_LE_SECONDS, HID_LE_SETTINGS.get(case))
     if rc != 0:
         failures.append(f'BlueCaster exited with {rc} (see bluecaster.log)')
     cap = le_capture(os.path.join(out, 'bluecaster.pklg'))
@@ -3064,6 +4022,9 @@ def run_hid_le_case(args, case, port):
                     failures.append(f'a private address in a HID line: {line.strip()[:120]}')
                     break
     if case == 'hid-le-audio-untouched':
+        # The precondition: the host started without LE Audio
+        if not re.search(r'host config: .* LE false \(cli ', text):
+            failures.append('LE Audio not off at the start (see "host config" in bluecaster.log)')
         services = re.search(r'hid: host services (.*)', emu_text)
         if services is None:
             failures.append("the device did not read BlueCaster's GATT services (see hid.log)")
@@ -3235,6 +4196,12 @@ def main():
     parser.add_argument('--asha', nargs='*', metavar='CASE',
                         help=f'run the hearing aid cases instead ({", ".join(asha_tests.CASES)}; '
                              'default: all of them)')
+    parser.add_argument('--sink', nargs='*', metavar='CASE',
+                        help=f'run the A2DP sink tool cases instead ({", ".join(sink_tests.CASES)}; '
+                             'default: all of them)')
+    parser.add_argument('--multi', nargs='*', metavar='CASE',
+                        help=f'run the more headphones cases instead ({", ".join(multi_tests.CASES)}; '
+                             'default: all of them)')
     parser.add_argument('--duration', type=int, default=5, help='seconds of streaming per codec')
     parser.add_argument('--max-packet', type=int, help='passed to BlueCaster --max-packet (default: its own)')
     parser.add_argument('--build-dir', default=os.path.join(REPO, 'build'),
@@ -3276,6 +4243,10 @@ def main():
         main_hid(args)
     if args.asha is not None:
         asha_tests.main(sys.modules[__name__], args)
+    if args.sink is not None:
+        sink_tests.main(sys.modules[__name__], args)
+    if args.multi is not None:
+        multi_tests.main(sys.modules[__name__], args)
 
     def one(index, codec):
         print(f'--- {codec} ...', flush=True)

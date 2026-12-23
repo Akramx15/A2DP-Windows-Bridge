@@ -10,13 +10,17 @@
 //! puts them back. Saved points are never replaced. Nothing hides (issue #86): while the EQ is off the graph,
 //! the fields and the buttons stay, disabled, and the fields are empty while
 //! no point is selected. Export saves the points as an Equalizer APO /
-//! AutoEq parametric EQ (ui_model::eq eq_apo_text).
+//! AutoEq parametric EQ (ui_model::eq eq_apo_text); Import replaces them
+//! with one (parse_apo_text, issue #941).
 //!
 //! While a point is dragged the stream plays it at once (media_eq.preview);
 //! the profile is saved when it is let go. The curve is the core's own
 //! filters computed here (ui_model::eq); the core lowers the level by the
 //! highest boost and limits what still goes over, so the curve's shape is
 //! what changes, not the loudness.
+//!
+//! A device's dialog ends with its headphones' own equalizer while they
+//! stream and offer one (ui::buds_eq HeadphoneEq).
 //!
 //! Use: [`media_eq_line`] (the line on a device, the editor in a dialog);
 //! [`MediaEqEditor`] and [`EqGraph`] are the views inside it. The rules are
@@ -39,8 +43,8 @@ use gpui_kit::{
 };
 use ipc::{Device, EqBandType, EqPoint, MediaEq, Method, StreamState};
 use ui_model::eq::{
-    BAND_TYPES, DEFAULT_POINTS, GRAPH_RATE, MAX_POINTS, eq_apo_text, has_q, is_default_points, response_curve,
-    with_type,
+    BAND_TYPES, DEFAULT_POINTS, GRAPH_RATE, MAX_POINTS, eq_apo_text, has_q, is_default_points, parse_apo_text,
+    response_curve, with_type,
 };
 use ui_model::i18n::t;
 use ui_model::profile::{AudioEntry, device_key};
@@ -56,6 +60,7 @@ use crate::app;
 use crate::host;
 use crate::screens::auracast_mixer::AuracastMixer;
 use crate::theme::{self, ActivePalette as _};
+use crate::ui::buds_eq::HeadphoneEq;
 use crate::ui::charts::{Mark, ViewBox, plot};
 use crate::ui::{self, ButtonKind, Choice, IconName, dialog, icon, menu_choice, menu_command};
 
@@ -297,11 +302,14 @@ pub struct MediaEqEditor {
     selected: Option<usize>,
     last_preview: Option<Instant>,
     pending_preview: Option<Task<()>>,
-    export_error: Option<String>,
+    /// What the last import or export left to say, and whether it failed
+    file_note: Option<(String, bool)>,
     /// A call codec's own EQ heard without it for now (nothing saved)
     bypassed: bool,
     graph: Entity<EqGraph>,
     fields: Vec<NumberField>,
+    /// A device's headphones' own equalizer, below this one
+    headphones: Option<Entity<HeadphoneEq>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -354,16 +362,23 @@ impl MediaEqEditor {
             }));
             fields.push(NumberField { kind, input, synced: None });
         }
+        let headphones = match &target {
+            EqTarget::Device(key) => {
+                entry_of(key, cx).map(|e| cx.new(|cx| HeadphoneEq::new(e.address.clone(), window, cx)))
+            }
+            _ => None,
+        };
         MediaEqEditor {
             target,
             draft: None,
             selected: None,
             last_preview: None,
             pending_preview: None,
-            export_error: None,
+            file_note: None,
             bypassed: false,
             graph,
             fields,
+            headphones,
             _subscriptions: subs,
         }
     }
@@ -535,13 +550,43 @@ impl MediaEqEditor {
         self.set_bands(DEFAULT_POINTS.to_vec(), true, cx);
     }
 
+    /// The points of an Equalizer APO / AutoEq file in place of these
+    fn import_points(&mut self, cx: &mut Context<Self>) {
+        self.file_note = None;
+        let task = host::open_text_file(cx);
+        cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
+            let result = task.await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(None) => {}
+                    Err(e) => this.file_note = Some((t!("eq.import_failed", e), true)),
+                    Ok(Some(text)) => {
+                        let got = parse_apo_text(&text);
+                        if got.bands.is_empty() {
+                            this.file_note = Some((t("eq.import_none"), true));
+                            return cx.notify();
+                        }
+                        if got.left_out + got.changed > 0 {
+                            this.file_note = Some((t("eq.import_changed"), false));
+                        }
+                        this.selected = None;
+                        this.set_bands(got.bands, true, cx);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn export_points(&mut self, cx: &mut Context<Self>) {
-        self.export_error = None;
+        self.file_note = None;
         let task = host::save_text_file(EXPORT_NAME, eq_apo_text(&self.eq(cx).bands), cx);
         cx.spawn(async move |this: WeakEntity<Self>, cx: &mut AsyncApp| {
             if let Err(e) = task.await {
                 let _ = this.update(cx, |this, cx| {
-                    this.export_error = Some(t!("eq.export_failed", e));
+                    this.file_note = Some((t!("eq.export_failed", e), true));
                     cx.notify();
                 });
             }
@@ -757,6 +802,12 @@ impl Render for MediaEqEditor {
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.reset(cx))),
             )
             .child(
+                ui::button("eq-import", t("eq.import"), ButtonKind::Default)
+                    .icon(icon(IconName::FolderOpen))
+                    .disabled(!c.import)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_points(cx))),
+            )
+            .child(
                 ui::button("eq-export", t("eq.export"), ButtonKind::Default)
                     .icon(icon(IconName::ArrowDownload))
                     .disabled(!c.export)
@@ -810,9 +861,12 @@ impl Render for MediaEqEditor {
             .child(ui::hint(t("eq.graph_hint"), cx))
             .child(fields)
             .child(actions)
-            .when_some(self.export_error.clone(), |d, e| {
-                d.child(div().text_size(theme::FS_SMALL).text_color(p.bad_text).child(e))
+            .when_some(self.file_note.clone(), |d, (note, failed)| {
+                d.child(
+                    div().text_size(theme::FS_SMALL).text_color(if failed { p.bad_text } else { p.text_2 }).child(note),
+                )
             })
+            .children(self.headphones.clone())
     }
 }
 

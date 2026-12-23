@@ -23,6 +23,7 @@ BlueCaster, yüksek kaliteli Bluetooth codec'lerini çekirdek modu sürücüsü 
 - **Codec'ler**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ ve SBC; ayrıca LE Audio üzerinden LC3 (deneysel).
 - **Windows'un kendi Bluetooth yığını**: A2DP için yalnızca SBC, klasik aptX ve AAC'yi (yalnızca Windows 11'de) destekler. Diğer codec'leri BlueCaster ekler.
 - **Aktarım**: **BTstack + WinUSB**. Her şey kullanıcı modunda çalışır, bu nedenle sürücü imzalamaya gerek yoktur.
+  - BlueCaster'ın bağdaştırıcılar için kendi sürücüsü, geliştirici modunda deneysel bir seçenek olarak geliştiriliyor. Ayrıntılar [geliştirici notunda](../driver-method-dev).
 - **Dil**: BlueCaster 2.0, Rust ile yazılmıştır.
   - Değiştirilemeyen C kitaplıkları (BTstack ve codec kodlayıcıları) kaynak koddan derlenir ve küçük FFI crate'leri üzerinden çağrılır.
   - SBC kodlayıcısı dahil geri kalan her şey Rust'tır.
@@ -365,7 +366,7 @@ Bazı kulak içi kulaklıklar bir codec'i veya bit hızını ancak üreticinin u
 | **Huawei / Honor** | Bir profil LDAC ister ve kulaklık LDAC'ı listelemez. Otomatik için hiçbir zaman çalışmaz | Kulaklığın "önce ses kalitesi" modunu açar ve yeniden bağlanır. LDAC yine de görünmezse ve mod önceden kapalıysa modül, kulaklıktaki modu yeniden kapatır |
 | **OPPO** | LHDC V5 akışı yapılırken (elle seçilmiş veya Otomatik tarafından) | Kulaklıktan bir kez Hi-Res ister ve kulaklığın ardından listelediği codec'leri okumak için bir kez yeniden bağlanır. Sonuç, `device.forget_codecs` silene kadar cihazın codec'leriyle (`device_codecs.json`) birlikte kaydedilir |
 
-Geliştirici modunun Üreticiler sekmesi, her modülün ne zaman çalışacağını (Otomatik, Her zaman, Hiçbir zaman) belirler ve üreticinin kendi seçeneklerini sunar.
+Geliştirici > Akış > Üreticiler bölümü, her modülün ne zaman çalışacağını (Otomatik, Her zaman, Hiçbir zaman) belirler ve üreticinin kendi seçeneklerini sunar.
 
 ### Eşleştirmeler (`link_keys`, `win-sys::bt_keys`)
 

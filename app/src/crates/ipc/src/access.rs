@@ -54,6 +54,11 @@ pub fn access(m: &Method) -> Access {
         | Method::StreamSetVolume { .. }
         | Method::StreamVolumeStep { .. }
         | Method::StreamSetNoiseControl { .. }
+        | Method::StreamSetEqPreset { .. }
+        | Method::StreamSetEqGains { .. }
+        | Method::StreamSetMultipoint { .. }
+        | Method::StreamSetChannelShift { .. }
+        | Method::StreamSetMono { .. }
         | Method::StreamResync => Open,
         Method::DeviceScan { .. }
         | Method::DeviceScanStop
@@ -82,9 +87,10 @@ pub fn access(m: &Method) -> Access {
         | Method::ProfileSetActive { .. } => Open,
         // For tools: a switch of a saved profile, by its name. No path, no
         // device, nothing an ordinary client could not set with the window
-        Method::ProfileSetHeadsetMic { .. } | Method::ProfileSetMicMuted { .. } | Method::ProfileSetMediaEq { .. } => {
-            Open
-        }
+        Method::ProfileSetHeadsetMic { .. }
+        | Method::ProfileSetMicMuted { .. }
+        | Method::ProfileSetMediaEq { .. }
+        | Method::ProfileSetEarbudsLowLatency { .. } => Open,
         // Developer mode only, as stream.start_broadcast: the mix of a
         // broadcast, its source and whether its volume follows Windows
         Method::AuracastMixGet { .. }
@@ -97,8 +103,13 @@ pub fn access(m: &Method) -> Access {
         | Method::TwsMixPresetDelete { .. }
         | Method::AuracastSetSource { .. }
         | Method::AuracastSetQuality { .. }
+        | Method::AuracastReconnectReceiver { .. }
+        | Method::AuracastMuteReceiver { .. }
+        | Method::AuracastSetReceiverVolume { .. }
+        | Method::AuracastAnnounce { .. }
         | Method::AuracastSetFollowVolume { .. }
         | Method::AuracastFollowVolume
+        | Method::AuracastVolume
         | Method::AuracastLastStart
         | Method::MeasureSignal
         | Method::MeasureSetSignal { .. }
@@ -107,9 +118,19 @@ pub fn access(m: &Method) -> Access {
         | Method::MeasureSpectrum { .. }
         | Method::MeasureRecord { .. }
         | Method::MeasureSecondOutput { .. }
+        | Method::MeasureMicMonitor { .. }
+        | Method::MeasureMicRecord { .. }
+        | Method::MeasureMicOpen { .. }
+        | Method::MeasureMicPutBack
         | Method::AuracastReceivers => Open,
         // Developer mode and what it sets, the chip and firmware settings
         Method::SettingsSet { .. } => Depends,
+        // Files at a path the client names, and the service's protected
+        // folder replaced or emptied
+        Method::SettingsBackup { .. }
+        | Method::SettingsInspectBackup { .. }
+        | Method::SettingsRestore { .. }
+        | Method::SettingsReset => NotInService,
         Method::AdapterList
         | Method::AdapterWindowsDevices { .. }
         | Method::AdapterRestart
@@ -119,7 +140,12 @@ pub fn access(m: &Method) -> Access {
         // Only the files of the known list, from the known source
         | Method::AdapterDownloadFirmware { .. } => Open,
         Method::AdapterAssignWinusb { .. }
+        | Method::AdapterAssign { .. }
+        // A setting only the confirmation turns on
+        | Method::AdapterOwnDriverEnable { .. }
         | Method::AdapterRestoreDriver { .. }
+        // Enables, restarts or resets a device, or moves its driver
+        | Method::AdapterRepair { .. }
         // Raw commands to the chip
         | Method::AdapterProbe { .. }
         | Method::AdapterRunScript { .. } => Admin,
@@ -151,6 +177,22 @@ pub fn access(m: &Method) -> Access {
         // Connects the service to any host the client names
         Method::ReceiverConnect { .. } => Admin,
         Method::ReceiverDisconnect | Method::ReceiverConfigure { .. } | Method::ReceiverStatus => Open,
+        // Makes the PC discoverable and lets any device pair and play to it
+        Method::SinkStart { .. } => Admin,
+        // The way out, and what it shows
+        Method::SinkStop | Method::SinkStatus => Open,
+        // Changes only the encoder of the stream that plays, for a while
+        Method::RateTestPlan | Method::RateTestStart { .. } | Method::RateTestStop => Open,
+        // PC audio link: asking the local networks who receives, closing
+        // pairing and forgetting a PC change nothing others could use
+        Method::PcLinkScan { .. } | Method::PcLinkPairingClose | Method::PcLinkForget { .. } => Open,
+        // Lets another PC pair and then play to this one; pairs the
+        // service with any PC the client names
+        Method::PcLinkPairingOpen | Method::PcLinkPair { .. } => Admin,
+        // Connects the service to any device the client names
+        Method::OutputsAdd { .. } => Admin,
+        // Only headphones added already
+        Method::OutputsRemove { .. } | Method::OutputsOffset { .. } | Method::OutputsCodec { .. } | Method::OutputsChannel { .. } | Method::OutputsTws { .. } | Method::OutputsVolume { .. } => Open,
         Method::MicTestRecord
         | Method::MicTestStop
         | Method::MicTestPlay
@@ -158,6 +200,20 @@ pub fn access(m: &Method) -> Access {
         | Method::MicTestEnd => Open,
         // Only the device being streamed to, never the headset's own links
         Method::RfcommOpen { .. } | Method::RfcommSend { .. } | Method::RfcommClose { .. } => Open,
+        // Vendor services of the LE devices connected, never BlueCaster's own
+        Method::GattDevices
+        | Method::GattOpen { .. }
+        | Method::GattRead { .. }
+        | Method::GattWrite { .. }
+        | Method::GattSubscribe { .. }
+        | Method::GattClose { .. } => Open,
+        // The headphones' own equalizer and noise control (developer mode)
+        Method::GaiaWatch
+        | Method::GaiaSetPreset { .. }
+        | Method::GaiaSetGains { .. }
+        | Method::GaiaSetUserPreset { .. }
+        | Method::GaiaSetAncMode { .. }
+        | Method::GaiaSetAnc { .. } => Open,
         // The code only proves that someone read the dialog: it turns
         // nothing on. hid.enable checks it, and that request needs an
         // administrator, so the user is asked once, when the feature is

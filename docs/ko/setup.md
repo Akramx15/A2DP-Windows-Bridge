@@ -49,7 +49,7 @@ v1이나 2.0.x(A2DP Windows Bridge)에서 업그레이드하시나요? 이전 �
 USB Bluetooth 어댑터를 꽂고 BlueCaster를 시작하세요. **설정 마법사**가 4단계로 첫 연결까지 안내합니다.
 
 - 마법사는 오디오 장치가 아직 없거나, WinUSB가 설치된 어댑터가 없을 때 열립니다.
-- **나중에 설정**을 누르면 나머지 단계를 건너뜁니다. **설정 > 설정 마법사 실행**으로 마법사를 다시 열 수 있습니다.
+- **나중에 설정**을 누르면 나머지 단계를 건너뜁니다. **설정 > 고급 > 설정 마법사 실행**으로 마법사를 다시 열 수 있습니다.
 
 ### 1. 어댑터 선택
 
@@ -100,7 +100,7 @@ BlueCaster는 Windows에 포함된 범용 USB 드라이버인 WinUSB로 어댑�
 
 1. **어댑터** 화면을 엽니다.
 2. **WinUSB 드라이버로 교체**를 클릭하고 관리자 권한 요청을 확인합니다.
-3. 이제 드라이버 줄에 **WinUSB 드라이버**가 표시됩니다.
+3. 이제 드라이버 줄에 **WinUSB**가 표시됩니다.
 
 드라이버 줄에 **다시 꽂거나 Windows 다시 시작**이 표시되면 어댑터를 뽑았다가 다시 꽂으세요(내장 어댑터라면 Windows를 다시 시작하세요). 그 전까지는 `failed to initialize WinUSB (error 50)`으로 연결에 실패합니다.
 
@@ -219,7 +219,7 @@ Realtek Windows 드라이버가 설치되어 있으면 RTL8761B 어댑터(예: T
 | **Wi-Fi 드라이버에서** | Marvell | Wi-Fi를 켜 두세요 |
 | **펌웨어 폴더에서** | Intel | [Intel 자세히](#intel-details) 참고 |
 | **선택 사항** | Broadcom | [Broadcom 자세히](#broadcom-details) 참고 |
-| **필요 없음** | CSR, Barrot, Actions | |
+| **필요 없음** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 펌웨어를 로드한 뒤에는 태그가 **로드됨** 또는 **로드 안 됨**으로 바뀝니다.
 
@@ -232,7 +232,7 @@ Realtek Windows 드라이버가 설치되어 있으면 RTL8761B 어댑터(예: T
 | **자동** (기본값) | 알려진 Realtek 어댑터에는 해당 칩을 선택합니다. 그 밖의 어댑터에는 Realtek 펌웨어를 업로드하지 않습니다 |
 | **Realtek 아님** | Realtek 펌웨어를 업로드하지 않습니다 |
 | **RTL8761BU**, **RTL8822CU**, ... | 자동이 인식하지 못하는 Realtek 어댑터(OEM 제품 등)에 사용합니다 |
-| **Custom** | 펌웨어 폴더의 `custom_fw.bin`과 `custom_config.bin`을 사용합니다 |
+| **Custom** | 칩 자체 파일 대신 펌웨어 폴더의 `custom_fw.bin`과 `custom_config.bin`을 업로드합니다. 자동으로 인식되는 Realtek 어댑터에서만 사용할 수 있습니다 |
 
 {: .warning }
 Realtek이 아닌 어댑터에는 Realtek 칩이나 **Custom**을 선택하지 마세요. 어댑터가 시작되지 않을 수 있습니다.
@@ -247,8 +247,11 @@ LDAC 같은 고비트레이트 코덱에는 USB Bluetooth 5.0 이상 어댑터�
 |:-----|:--------|:-------|:-----|
 | Realtek | TP-Link UB500, RTL8761BU | Realtek 드라이버에서 읽거나 [다운로드](#firmware) | 가장 많이 테스트됨 |
 | Realtek | RTL8852BD(`0BDA:B853`), RTL8852BT, RTL8922A | Realtek의 Windows 드라이버에서 읽거나, 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
+| Realtek | RTL8761C 동글(ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | 필요 없음 | 바로 작동 |
+| Realtek | RTL8922D | – | 미지원([지원 추가 돕기](chip-support)) |
 | CSR | CSR8510 동글 | 필요 없음 | 바로 작동 |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 동글(`33FA:0001`, `33FA:0010`, `33FA:0012`) | 필요 없음 | 지금까지 사용자 보고 2건 |
+| Barrot | Bluetooth 6.0 동글(`33FA:0013`, `33FA:0014`) | 필요 없음 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Marvell | Microsoft Surface Pro / Surface Book(88W8897) | Wi-Fi 드라이버에서 읽음: Wi-Fi를 켜 두세요 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Actions | ATS2851 동글(`10D7:B012`) | 필요 없음 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Broadcom | ASUS BT400(BCM20702), 그 밖의 BCM20702 / BCM20703 / BCM43142 | 선택 사항인 패치([자세히](#broadcom-details)) | 패치 없이도 작동 |
@@ -257,7 +260,7 @@ LDAC 같은 고비트레이트 코덱에는 USB Bluetooth 5.0 이상 어댑터�
 | MediaTek | MT7663 | MediaTek 드라이버의 패치 파일, 또는 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Qualcomm | QCA61x4, QCA9377, WCN6855(FastConnect 6900), WCN785x(FastConnect 7800) | Qualcomm 드라이버에서 읽거나, linux-firmware `qca/` | 아직 실제 하드웨어에서 테스트하지 않음 |
 | Qualcomm Atheros | AR3012 등 AR30xx(구형 노트북) | Qualcomm Atheros 드라이버에서 읽거나, 로그에 표시된 파일 | 아직 실제 하드웨어에서 테스트하지 않음 |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | 미지원([지원 추가 돕기](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | 미지원([지원 추가 돕기](chip-support)) |
 
 linux-firmware에서 가져온 파일이나 로그에 표시된 파일은 펌웨어 폴더에 넣으세요.
 

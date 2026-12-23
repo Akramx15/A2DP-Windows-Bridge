@@ -49,7 +49,7 @@ Vous passez de la v1 ou de la 2.0.x (A2DP Windows Bridge) à BlueCaster ? Lancez
 Branchez l'adaptateur Bluetooth USB et lancez BlueCaster. L'**Assistant de configuration** vous mène à une première connexion en quatre étapes.
 
 - L'assistant s'ouvre quand il n'y a encore aucun appareil audio, ou aucun adaptateur avec WinUSB.
-- **Configurer plus tard** ignore la suite. **Paramètres > Lancer la configuration** rouvre l'assistant.
+- **Configurer plus tard** ignore la suite. **Paramètres > Avancé > Lancer la configuration** rouvre l'assistant.
 
 ### 1. Choisir l'adaptateur
 
@@ -100,7 +100,7 @@ BlueCaster pilote directement l'adaptateur via WinUSB, le pilote USB générique
 
 1. Ouvrez l'écran **Adaptateur**.
 2. Cliquez sur **Remplacer par le pilote WinUSB** et confirmez la demande d'autorisation administrateur.
-3. La ligne du pilote indique désormais **Pilote WinUSB**.
+3. La ligne du pilote indique désormais **WinUSB**.
 
 Si la ligne du pilote indique **Rebranchez ou redémarrez Windows**, débranchez l'adaptateur et rebranchez-le (pour un adaptateur intégré, redémarrez Windows). D'ici là, la connexion échoue avec `failed to initialize WinUSB (error 50)`.
 
@@ -219,7 +219,7 @@ Pour les autres fabricants, une étiquette indique d'où vient le firmware :
 | **Du pilote Wi-Fi** | Marvell | Laissez le Wi-Fi activé |
 | **Du dossier du firmware** | Intel | Voir [Détails Intel](#intel-details) |
 | **Facultatif** | Broadcom | Voir [Détails Broadcom](#broadcom-details) |
-| **Inutile** | CSR, Barrot, Actions | |
+| **Inutile** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Après le chargement, l'étiquette indique **Chargé** ou **Non chargé**.
 
@@ -232,7 +232,7 @@ La liste **Puce Bluetooth** de l'écran **Adaptateur** détermine si BlueCaster 
 | **Auto** (par défaut) | Choisit la puce des adaptateurs Realtek connus. Les autres adaptateurs ne reçoivent pas de firmware Realtek |
 | **Pas Realtek** | N'envoie jamais de firmware Realtek |
 | **RTL8761BU**, **RTL8822CU**, ... | Pour un adaptateur Realtek qu'Auto ne reconnaît pas, comme un produit OEM |
-| **Custom** | Utilise `custom_fw.bin` et `custom_config.bin` du dossier du firmware |
+| **Custom** | Envoie `custom_fw.bin` et `custom_config.bin` du dossier du firmware à la place des fichiers propres à la puce. Uniquement pour les adaptateurs Realtek que reconnaît Auto |
 
 {: .warning }
 Ne choisissez pas une puce Realtek ni **Custom** pour un adaptateur non Realtek. L'adaptateur pourrait ne pas démarrer.
@@ -247,8 +247,11 @@ Les adaptateurs Bluetooth USB 5.0+ donnent les meilleurs résultats avec les dé
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Celui du pilote de Realtek, ou [téléchargez-le](#firmware) | Le mieux testé |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Celui du pilote Windows de Realtek, ou le fichier indiqué dans le journal | Pas encore testé sur le matériel |
+| Realtek | Dongles RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Aucun | Fonctionne d'emblée |
+| Realtek | RTL8922D | – | Non pris en charge ([aider à en ajouter](chip-support)) |
 | CSR | Dongles CSR8510 | Aucun | Fonctionne d'emblée |
 | Barrot | Dongles Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | Aucun | Deux retours d'utilisateurs pour l'instant |
+| Barrot | Dongles Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | Aucun | Pas encore testé sur le matériel |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Celui du pilote Wi-Fi : laissez le Wi-Fi activé | Pas encore testé sur le matériel |
 | Actions | Dongles ATS2851 (`10D7:B012`) | Aucun | Pas encore testé sur le matériel |
 | Broadcom | ASUS BT400 (BCM20702), autres BCM20702 / BCM20703 / BCM43142 | Correctif facultatif ([détails](#broadcom-details)) | Fonctionne sans le correctif |
@@ -257,7 +260,7 @@ Les adaptateurs Bluetooth USB 5.0+ donnent les meilleurs résultats avec les dé
 | MediaTek | MT7663 | Fichier de correctif du pilote de MediaTek, ou le fichier indiqué dans le journal | Pas encore testé sur le matériel |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Celui du pilote de Qualcomm, ou `qca/` dans linux-firmware | Pas encore testé sur le matériel |
 | Qualcomm Atheros | AR3012 et autres AR30xx (anciens portables) | Celui du pilote de Qualcomm Atheros, ou les fichiers indiqués dans le journal | Pas encore testé sur le matériel |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | Non pris en charge ([aider à en ajouter](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Non pris en charge ([aider à en ajouter](chip-support)) |
 
 Les fichiers issus de linux-firmware ou indiqués dans le journal vont dans le dossier du firmware.
 

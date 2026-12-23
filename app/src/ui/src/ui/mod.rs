@@ -4,8 +4,10 @@
 //! [`toggle`], [`check`], [`segmented`], [`select`], [`field`], [`section`],
 //! [`banner`], [`nav_line`] and [`help_tip`].
 
+pub mod buds_eq;
 pub mod cable_notes;
 pub mod capture_picker;
+pub mod channel_shift;
 pub mod charts;
 pub mod codec_cards;
 pub mod codec_details;
@@ -25,9 +27,12 @@ pub mod mic_processing;
 pub mod mixer;
 pub mod paired_devices;
 pub mod pairing_dialog;
+pub mod quick_chips;
+pub mod receivers;
 pub mod signal_chain;
 pub mod spatial;
 pub mod stream;
+pub mod tws_pair;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -307,61 +312,355 @@ pub fn menu_command(label: SharedString, disabled: bool) -> PopupMenuItem {
 mod page_tests;
 #[cfg(test)]
 mod select_tests;
+#[cfg(test)]
+mod tabs_tests;
 
-/// A few choices side by side, one chosen
+/// A few choices side by side, one chosen. When they do not fit on one row,
+/// they wrap into even rows of equal cells instead of scrolling
 pub fn segmented<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
     value: &T,
     choices: Vec<Choice<T>>,
     on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let selected = choices.iter().position(|c| c.value == *value).unwrap_or(0);
-    let values: Vec<T> = choices.iter().map(|c| c.value.clone()).collect();
-    TabBar::new(id)
-        .segmented()
-        .selected_index(selected)
-        .children(choices.into_iter().map(|c| {
-            let mut tab = Tab::new().label(display_text(c.label.clone())).aria_label(c.label).disabled(c.disabled);
-            if let Some(i) = c.icon {
-                tab = tab.prefix(icon(i).small());
-            }
-            tab
-        }))
-        .on_click(move |index: &usize, window, cx| {
-            if let Some(v) = values.get(*index) {
-                on_change(v, window, cx);
-            }
-        })
+    WrapTabs::new(TabsLook::Segmented, id, value, choices, on_change)
 }
 
-/// A page's tabs, each with its icon before its name (Diagnostics, Developer)
+/// A page's tabs, each with its icon before its name (Diagnostics,
+/// Developer). Tabs that do not fit on one row wrap like [`segmented`]
 pub fn tab_bar<T: Clone + PartialEq + 'static>(
     id: impl Into<ElementId>,
     current: &T,
     tabs: Vec<Choice<T>>,
     on_select: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    let selected = tabs.iter().position(|c| c.value == *current).unwrap_or(0);
-    let values: Vec<T> = tabs.iter().map(|c| c.value.clone()).collect();
-    TabBar::new(id)
-        .underline()
-        // Many tabs (the developer screen's): those that do not fit a narrow
-        // window are in a menu at the end, not cut off
-        .menu(tabs.len() > 6)
-        .selected_index(selected)
-        .children(tabs.into_iter().map(|c| {
-            let tab = Tab::new().label(display_text(c.label.clone())).aria_label(c.label);
-            // The prefix sits outside the tab's padding: the icon gets its own
-            match c.icon {
-                Some(i) => tab.prefix(div().flex().items_center().pl(theme::S2).child(icon(i))),
-                None => tab,
+    WrapTabs::new(TabsLook::Underline, id, current, tabs, on_select)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TabsLook {
+    /// Choices in a well, the chosen one raised ([`segmented`])
+    Segmented,
+    /// A page's tabs, the chosen one underlined ([`tab_bar`])
+    Underline,
+}
+
+impl TabsLook {
+    /// The bar's padding on each side and the gap between its tabs, as the
+    /// library lays out one row
+    fn spacing(self) -> (f32, f32) {
+        match self {
+            TabsLook::Segmented => (4., 2.),
+            TabsLook::Underline => (0., 16.),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How far the summed one-row width is off, as on a display at a
+    /// fractional scale (the test platform measures text exactly)
+    static ONE_ROW_OFF: Cell<f32> = const { Cell::new(0.) };
+}
+
+/// What a [`WrapTabs`] measured in the frame before: its own width, and
+/// each tab's width on one row
+#[derive(Default)]
+struct TabsFit {
+    width: Cell<Pixels>,
+    items: RefCell<Vec<Pixels>>,
+    /// The one-row bar's scrolling: how far its tabs reach past its end
+    scroll: ScrollHandle,
+    /// The width the one-row bar needed when its tabs last did not fit, as
+    /// the bar itself laid them out. Kept while the tabs are wrapped, to
+    /// join them again only once they fit
+    overflow: Cell<Option<Pixels>>,
+    /// The tabs were wrapped in the frame before
+    wrapped: Cell<bool>,
+}
+
+impl TabsFit {
+    /// The width all tabs need on one row, summed from each tab's width. At
+    /// a fractional display scale this can be a pixel or two off the bar's
+    /// own layout, so it only decides when the bar has not measured itself
+    fn one_row(&self, look: TabsLook) -> Option<Pixels> {
+        let items = self.items.borrow();
+        if items.is_empty() || items.iter().any(|w| *w <= px(0.)) {
+            return None;
+        }
+        let (pad, gap) = look.spacing();
+        let sum: f32 = items.iter().map(|w| f32::from(*w)).sum();
+        #[cfg(not(test))]
+        let off = 0.;
+        #[cfg(test)]
+        let off = ONE_ROW_OFF.get();
+        Some(px(sum + 2. * pad + gap * (items.len() as f32 - 1.) + off))
+    }
+
+    fn widest(&self) -> Pixels {
+        self.items.borrow().iter().copied().fold(px(0.), Pixels::max)
+    }
+}
+
+type TabsClick = Rc<dyn Fn(usize, &mut Window, &mut App)>;
+
+#[derive(IntoElement)]
+struct WrapTabs {
+    look: TabsLook,
+    id: ElementId,
+    selected: usize,
+    items: Vec<(SharedString, Option<IconName>, bool)>,
+    on_click: TabsClick,
+}
+
+impl WrapTabs {
+    fn new<T: Clone + PartialEq + 'static>(
+        look: TabsLook,
+        id: impl Into<ElementId>,
+        value: &T,
+        choices: Vec<Choice<T>>,
+        on_change: impl Fn(&T, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        let selected = choices.iter().position(|c| c.value == *value).unwrap_or(0);
+        let values: Vec<T> = choices.iter().map(|c| c.value.clone()).collect();
+        WrapTabs {
+            look,
+            id: id.into(),
+            selected,
+            items: choices.into_iter().map(|c| (c.label, c.icon, c.disabled)).collect(),
+            on_click: Rc::new(move |index, window, cx| {
+                if let Some(v) = values.get(index) {
+                    on_change(v, window, cx);
+                }
+            }),
+        }
+    }
+}
+
+/// Rows and columns for `n` cells at least `cell` wide, `gap` apart, in
+/// `width`: as few rows as fit, the cells spread evenly over them (9 in two
+/// rows: 5 and 4, not 8 and 1)
+fn tabs_grid(n: usize, cell: Pixels, gap: f32, width: Pixels) -> (usize, usize) {
+    let fit = ((f32::from(width) + gap) / (f32::from(cell) + gap)).floor().max(1.) as usize;
+    let rows = n.div_ceil(fit.min(n).max(1));
+    (rows, n.div_ceil(rows))
+}
+
+impl RenderOnce for WrapTabs {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        use gpui_kit::base::ElementExt as _;
+        use gpui_kit::component::ActiveTheme as _;
+
+        let look = self.look;
+        let fit: Rc<TabsFit> =
+            window.use_keyed_state(format!("{}-fit", self.id), cx, |_, _| Rc::new(TabsFit::default())).read(cx).clone();
+        let n = self.items.len();
+        if fit.items.borrow().len() != n {
+            fit.items.borrow_mut().resize(n, px(0.));
+            fit.overflow.set(None);
+        }
+        // A refresh asked for while drawing is lost: draw the view again next frame
+        let view = window.current_view();
+        let redraw = move |window: &mut Window| window.on_next_frame(move |_, cx| cx.notify(view));
+
+        // Each tab measured on one row, out of sight: the next frame decides
+        // from these whether the tabs still fit
+        let measure = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            // Clipped to nothing: hidden, but still laid out and measured
+            .h_0()
+            .overflow_hidden()
+            .flex()
+            .children(self.items.iter().enumerate().map(|(ix, (label, i, _))| {
+                let fit = fit.clone();
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1()
+                    .text_sm()
+                    .whitespace_nowrap()
+                    .map(|d| match look {
+                        TabsLook::Segmented => d
+                            .when_some(*i, |d, i| d.child(icon(i).small()))
+                            .child(div().px(px(12.)).child(display_text(label.clone()))),
+                        TabsLook::Underline => d
+                            .when_some(*i, |d, i| d.child(div().flex().pl(theme::S2).child(icon(i))))
+                            .child(display_text(label.clone())),
+                    })
+                    .on_prepaint(move |bounds, window, _| {
+                        let mut items = fit.items.borrow_mut();
+                        if items.get(ix).is_some_and(|w| (*w - bounds.size.width).abs() > px(0.5)) {
+                            items[ix] = bounds.size.width;
+                            // Other tabs (language, display scale): what the bar measured is out of date
+                            fit.overflow.set(None);
+                            redraw(window);
+                        }
+                    })
+            }));
+        // On one row the tabs wrap once the bar's own layout runs past its end.
+        // Wrapped, they join again once one row fits: as the bar measured
+        // when it ran past, or else as summed. One row, the bar is only as
+        // wide as its tabs, so a sum a pixel over that would wrap and join
+        // them again every frame
+        let width = fit.width.get();
+        let row = if fit.wrapped.get() { fit.overflow.get().or_else(|| fit.one_row(look)) } else { fit.overflow.get() };
+        let wrap = n > 1 && width > px(0.) && row.is_some_and(|row| width + px(0.5) < row);
+        fit.wrapped.set(wrap);
+        let record_width = {
+            let fit = fit.clone();
+            move |bounds: gpui_kit::Bounds<Pixels>, window: &mut Window, _: &mut App| {
+                let now = bounds.size.width;
+                if !wrap {
+                    let past = fit.scroll.max_offset().x;
+                    let overflow = (past > px(0.5)).then(|| now + past);
+                    let changed = match (fit.overflow.get(), overflow) {
+                        (Some(was), Some(is)) => (was - is).abs() > px(0.5),
+                        (was, is) => was.is_some() != is.is_some(),
+                    };
+                    fit.overflow.set(overflow);
+                    if changed {
+                        redraw(window);
+                    }
+                }
+                if (fit.width.get() - now).abs() > px(0.5) {
+                    fit.width.set(now);
+                    redraw(window);
+                }
             }
-        }))
-        .on_click(move |index: &usize, window, cx| {
-            if let Some(v) = values.get(*index) {
-                on_select(v, window, cx);
-            }
-        })
+        };
+        let on_click = self.on_click.clone();
+        let base = div().relative().min_w_0().max_w_full();
+
+        if !wrap {
+            let bar = TabBar::new(self.id.clone())
+                .map(|b| match look {
+                    TabsLook::Segmented => b.segmented(),
+                    TabsLook::Underline => b.underline(),
+                })
+                // Until it is measured, a bar too narrow scrolls rather than
+                // reaching past the window's edge
+                .min_w_0()
+                .max_w_full()
+                .when(look == TabsLook::Underline, |b| b.flex_1())
+                .track_scroll(&fit.scroll)
+                .selected_index(self.selected)
+                .children(self.items.into_iter().map(|(label, i, disabled)| {
+                    let tab = Tab::new().label(display_text(label.clone())).aria_label(label).disabled(disabled);
+                    match (i, look) {
+                        (Some(i), TabsLook::Segmented) => tab.prefix(icon(i).small()),
+                        // The prefix sits outside the tab's padding: the icon gets its own
+                        (Some(i), TabsLook::Underline) => {
+                            tab.prefix(div().flex().items_center().pl(theme::S2).child(icon(i)))
+                        }
+                        (None, _) => tab,
+                    }
+                }))
+                .on_click(move |index: &usize, window, cx| on_click(*index, window, cx));
+            return base.flex().child(bar).child(measure).on_prepaint(record_width).into_any_element();
+        }
+
+        let theme = cx.theme();
+        let (fg, active_fg, muted, pill, line, border) = (
+            theme.tab_foreground,
+            theme.tab_active_foreground,
+            theme.muted_foreground,
+            theme.background,
+            theme.primary,
+            theme.border,
+        );
+        let radius = theme.radius_lg;
+        let inner_radius = (radius - px(2.)).max(px(0.));
+        // Room around each tab in a cell: the bar's gap, split between neighbours
+        let (pad, gap) = look.spacing();
+        let (rows, cols) = tabs_grid(n, fit.widest(), gap, width - px(2. * pad));
+        // A hair under an even share, so rounding never pushes the last cell of a
+        // row onto the next; growing makes up the rest
+        let basis = gpui_kit::relative(1. / cols as f32 - 0.001);
+        let cells = self.items.into_iter().enumerate().map(|(ix, (label, i, disabled))| {
+            let chosen = ix == self.selected;
+            let on_click = on_click.clone();
+            let tab = gpui_kit::base::Tab::new(ix)
+                .selected(chosen)
+                .disabled(disabled)
+                .set_position(ix + 1, n)
+                .accessibility_label(label.clone())
+                .on_click(move |_, window, cx| on_click(ix, window, cx))
+                .flex()
+                .items_center()
+                .justify_center()
+                .h(px(32.))
+                .text_sm()
+                .text_color(if disabled {
+                    muted
+                } else if chosen {
+                    active_fg
+                } else {
+                    fg
+                })
+                .when(!disabled && !chosen, |d| d.hover(|s| s.text_color(active_fg)));
+            let tab = match look {
+                TabsLook::Segmented => tab.rounded(radius).child(
+                    div()
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(24.))
+                        .px(px(12.))
+                        .gap_1()
+                        .items_center()
+                        .justify_center()
+                        .whitespace_nowrap()
+                        .overflow_hidden()
+                        .rounded(inner_radius)
+                        .when(chosen, |d| d.bg(pill).shadow_xs())
+                        .when_some(i, |d, i| d.child(icon(i).small()))
+                        .child(label),
+                ),
+                TabsLook::Underline => tab
+                    .gap_1()
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .border_b_2()
+                    .border_color(if chosen { line } else { gpui_kit::transparent_black() })
+                    .when_some(i, |d, i| d.child(icon(i)))
+                    .child(label),
+            };
+            div()
+                .flex_grow(1.)
+                .flex_shrink_0()
+                .flex_basis(basis)
+                .map(|d| match look {
+                    TabsLook::Segmented => d.p(px(1.)),
+                    TabsLook::Underline => d.px(px(gap / 2.)),
+                })
+                .child(tab)
+        });
+        let tabs = gpui_kit::base::Tabs::new(self.id)
+            .flex()
+            .flex_wrap()
+            .map(|d| match look {
+                TabsLook::Segmented => d.px(px(3.)).py(px(1.)).rounded(radius).bg(theme.tab_bar_segmented),
+                // Cells reach half a gap past the edges, so the tabs line up with the page
+                TabsLook::Underline => d.mx(px(-gap / 2.)),
+            })
+            .children(cells)
+            // Empty cells fill the last row: its tabs stay as wide as the others
+            .children((n..rows * cols).map(|_| div().flex_grow(1.).flex_shrink_0().flex_basis(basis)));
+        // Wrapped, the tabs take the whole width they may have: measured by
+        // their own width, the rows would keep the width they wrapped at and
+        // never join again when the window grows
+        base.w_full()
+            .child(match look {
+                TabsLook::Segmented => tabs.into_any_element(),
+                TabsLook::Underline => div().border_b_1().border_color(border).child(tabs).into_any_element(),
+            })
+            .child(measure)
+            .on_prepaint(record_width)
+            .into_any_element()
+    }
 }
 
 /// Text that assistive technology reads (plain text is only drawn)
@@ -460,6 +759,13 @@ pub fn row() -> Div {
     div().flex().items_center().justify_between().gap(theme::S4).min_h(px(40.))
 }
 
+/// A [`setting_row`] (or a [`field`]) that belongs to the row above it,
+/// moved right to show it: a switch that needs the one above, or a value of
+/// the choice above. `id`: the indented row's, for tests.
+pub fn indented(id: impl Into<ElementId>, row: Div) -> Div {
+    div().flex().flex_col().ml(theme::S5).child(div().id(id).test_support().flex().flex_col().child(row))
+}
+
 /// A setting's line in a card: a [`row`] with a hairline above it from edge
 /// to edge of the card, as the lines of Windows' Settings. It pulls itself
 /// up by part of the card's gap: the hairline then has as much room above
@@ -545,11 +851,19 @@ pub fn field(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
+    // The hairline is on the outside, so that [`first_row`] can drop it
     div()
         .flex()
         .flex_col()
         .gap(theme::S1)
-        .child(setting_row(cx).child(row_text(label.into(), hint_text, true, cx)).child(control))
+        .mx(-CARD_PAD)
+        .mt(SETTING_PULL)
+        .px(CARD_PAD)
+        .pt(theme::S2)
+        .min_h(px(36.))
+        .border_t_1()
+        .border_color(cx.palette().border)
+        .child(row().min_h(px(36.)).child(row_text(label.into(), hint_text, true, cx)).child(control))
         .when_some(error, |d, e| d.child(field_error(e, cx)))
 }
 

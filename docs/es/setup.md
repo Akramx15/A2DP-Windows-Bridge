@@ -49,7 +49,7 @@ La desinstalación elimina `%APPDATA%\BlueCaster`, salvo que desactive **Elimina
 Conecte el adaptador Bluetooth USB e inicie BlueCaster. El **Asistente de configuración** le lleva hasta la primera conexión en cuatro pasos.
 
 - El asistente se abre cuando aún no hay ningún dispositivo de audio o ningún adaptador con WinUSB.
-- **Configurar más tarde** omite el resto. **Configuración > Ejecutar la configuración inicial** vuelve a abrir el asistente.
+- **Configurar más tarde** omite el resto. **Configuración > Avanzado > Ejecutar la configuración inicial** vuelve a abrir el asistente.
 
 ### 1. Elegir el adaptador {#1-choose-the-adapter}
 
@@ -100,7 +100,7 @@ BlueCaster controla el adaptador directamente mediante WinUSB, el controlador US
 
 1. Abra la pantalla **Adaptador**.
 2. Haga clic en **Reemplazar por el controlador WinUSB** y confirme la solicitud de permisos de administrador.
-3. La línea del controlador indica ahora **Controlador WinUSB**.
+3. La línea del controlador indica ahora **WinUSB**.
 
 Si la línea del controlador muestra **Reconecte o reinicie Windows**, desconecte el adaptador y vuelva a conectarlo (si es un adaptador integrado, reinicie Windows). Hasta entonces, la conexión falla con `failed to initialize WinUSB (error 50)`.
 
@@ -219,7 +219,7 @@ En los adaptadores de otros fabricantes, una etiqueta indica de dónde viene el 
 | **Del controlador Wi-Fi** | Marvell | Mantenga el Wi-Fi activado |
 | **De la carpeta de firmware** | Intel | Consulte [Detalles de Intel](#intel-details) |
 | **Opcional** | Broadcom | Consulte [Detalles de Broadcom](#broadcom-details) |
-| **No necesario** | CSR, Barrot, Actions | |
+| **No necesario** | CSR, Barrot, Actions, Realtek RTL8761C | |
 
 Después de la carga, la etiqueta indica **Cargado** o **No cargado**.
 
@@ -232,7 +232,7 @@ La lista **Chip Bluetooth** de la pantalla **Adaptador** decide si BlueCaster ca
 | **Automático** (predeterminado) | Elige el chip de los adaptadores Realtek conocidos. Los demás adaptadores no reciben firmware de Realtek |
 | **No Realtek** | No carga nunca firmware de Realtek |
 | **RTL8761BU**, **RTL8822CU**, ... | Para un adaptador Realtek que Automático no reconoce, como un producto OEM |
-| **Custom** | Usa `custom_fw.bin` y `custom_config.bin` de la carpeta de firmware |
+| **Custom** | Carga `custom_fw.bin` y `custom_config.bin` de la carpeta de firmware en lugar de los archivos propios del chip. Solo para adaptadores Realtek que reconoce Automático |
 
 {: .warning }
 No elija un chip Realtek ni **Custom** para un adaptador que no sea Realtek. Es posible que el adaptador no llegue a iniciarse.
@@ -247,8 +247,11 @@ Los adaptadores USB Bluetooth 5.0+ funcionan mejor con tasas de bits altas como 
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Del controlador de Realtek, o [descárguelo](#firmware) | El más probado |
 | Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Del controlador de Windows de Realtek, o el archivo que indica el registro | Aún no se ha probado en hardware real |
+| Realtek | Adaptadores RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | No necesita | Funcionan sin más |
+| Realtek | RTL8922D | – | No compatible ([ayude a añadir uno](chip-support)) |
 | CSR | Adaptadores CSR8510 | No necesita | Funcionan sin más |
 | Barrot | Adaptadores Bluetooth 5.3 / 5.4 / 6.0 (`33FA:0001`, `33FA:0010`, `33FA:0012`) | No necesita | Por ahora, dos informes de usuarios |
+| Barrot | Adaptadores Bluetooth 6.0 (`33FA:0013`, `33FA:0014`) | No necesita | Aún no se ha probado en hardware real |
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Del controlador Wi-Fi: mantenga el Wi-Fi activado | Aún no se ha probado en hardware real |
 | Actions | Adaptadores ATS2851 (`10D7:B012`) | No necesita | Aún no se ha probado en hardware real |
 | Broadcom | ASUS BT400 (BCM20702), otros BCM20702 / BCM20703 / BCM43142 | Parche opcional ([detalles](#broadcom-details)) | Funciona sin el parche |
@@ -257,7 +260,7 @@ Los adaptadores USB Bluetooth 5.0+ funcionan mejor con tasas de bits altas como 
 | MediaTek | MT7663 | El archivo de parche del controlador de MediaTek, o el archivo que indica el registro | Aún no se ha probado en hardware real |
 | Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Del controlador de Qualcomm, o de `qca/` de linux-firmware | Aún no se ha probado en hardware real |
 | Qualcomm Atheros | AR3012 y otros AR30xx (portátiles antiguos) | Del controlador de Qualcomm Atheros, o los archivos que indica el registro | Aún no se ha probado en hardware real |
-| MediaTek, Qualcomm | MT7630, MT7650, QCA6290 | – | No compatibles ([ayude a añadir uno](chip-support)) |
+| MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | No compatibles ([ayude a añadir uno](chip-support)) |
 
 Los archivos de linux-firmware, o los que indica el registro, van en la carpeta de firmware.
 

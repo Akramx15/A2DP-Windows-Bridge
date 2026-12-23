@@ -70,6 +70,14 @@ const HID_DIRECT_TIMEOUT_MS: u32 = 5000;
 /// than Just Works gives: Passkey Entry Failed, Authentication
 /// Requirements, Pairing Not Supported
 const SMP_NEEDS_MORE_THAN_JUST_WORKS: [u8; 3] = [0x01, 0x03, 0x05];
+/// SMP Pairing Failed reason Pairing Not Supported: a device that keeps a
+/// pairing of its own turns ours down with it (HomeBuddy speakers)
+const SMP_PAIRING_NOT_SUPPORTED: u8 = 0x05;
+/// SMP Pairing Failed reasons asked again in vain: Pairing
+/// Not Supported (earbuds out of pairing mode: Xiaomi Buds 5 kept the link
+/// and left the second request unanswered until the connect timed out, 20 s
+/// each time beside a broadcast), Repeated Attempts
+const SMP_NOT_ASKED_AGAIN: [u8; 2] = [0x05, 0x09];
 /// The connection interval range of a connection attempt that asks for
 /// none (BTstack's: 10 to 30 ms, 1.25 ms units)
 const CONNECT_INTERVAL_MIN: u16 = 0x0008;
@@ -189,6 +197,9 @@ pub struct LeDevice {
     /// SM pairing in progress
     pub pairing: bool,
     pub pair_attempts: u32,
+    /// The SMP reason of the last pairing it turned down in this attempt
+    /// (0: none): a link it then closes is told as that refusal
+    pub pair_refused: u8,
     /// Security done, discovery started
     pub secured: bool,
     /// GATT cache + PACS + ASCS read
@@ -200,6 +211,9 @@ pub struct LeDevice {
     pub ready: bool,
     /// Why it went down / failed (HCI / ATT / SM)
     pub last_error: u8,
+    /// The remote controller's company (Read Remote Version on this link);
+    /// None until it answers, or if it never does
+    pub remote_company: Option<u16>,
 
     // ---- GATT cache (filled once per connection) ----
     pub services: Vec<GattService>,
@@ -236,11 +250,13 @@ impl LeDevice {
             encrypted: false,
             pairing: false,
             pair_attempts: 0,
+            pair_refused: 0,
             secured: false,
             gatt_ready: false,
             services_kept: false,
             ready: false,
             last_error: 0,
+            remote_company: None,
             services: Vec::new(),
             sink_pacs: Vec::new(),
             sink_locations: 0,
@@ -332,6 +348,12 @@ pub(crate) struct LeShared {
     /// The last stream start failed with the sinks apart from the
     /// microphone (LeStreamRequest::duplex_sinks)
     pub duplex_failed: AtomicBool,
+    /// The last stream start failed with a device's channels over two CIS
+    /// while one CIS would do (LeStreamRequest::one_cis_per_device)
+    pub split_failed: AtomicBool,
+    /// The last stream start failed with a 7.5 ms preset put first for
+    /// LC3 LL (LeStreamRequest::short_frames_first)
+    pub short_frames_failed: AtomicBool,
     /// Members of the stream's coordinated sets that were not found or
     /// went down: the stream plays on the others (CSIP prepare_group)
     pub set_members_missing: AtomicU32,
@@ -408,6 +430,10 @@ pub(crate) struct ConnectOptions {
     /// (the caller looks for the device anew: a hearing aid may advertise
     /// with a new address after it)
     pub no_retry: bool,
+    /// Secured with the stored keys only: a pairing that starts ends the
+    /// attempt, and a key the device refuses or lacks is neither paired
+    /// anew nor deleted (a look at a classic device's LE side, issue #814)
+    pub keys_only: bool,
 }
 
 /// The gap_connect in progress
@@ -432,6 +458,12 @@ struct ConnectAttempt {
     retries: u8,
     /// No retry here ([`ConnectOptions::no_retry`])
     no_retry: bool,
+    /// No pairing ([`ConnectOptions::keys_only`])
+    keys_only: bool,
+    /// The link is up and being secured with the stored keys: a link that
+    /// goes down now ends it as [`super::api::LE_SECURING_CUT`], with the
+    /// HCI reason
+    securing: bool,
 }
 
 struct Timer {
@@ -592,6 +624,23 @@ impl<'a> LeCtx<'a> {
     /// The running stream, None when idle
     pub fn stream_status(&self) -> Option<LeStreamStatus> {
         self.core.status.clone()
+    }
+
+    /// The device on `con` when it is a receiver of the broadcast whose
+    /// media commands are ignored ([`crate::receiver_silenced`]): its
+    /// address, or the identity its address resolves to
+    pub(crate) fn silenced_peer(&self, con: u16) -> Option<[u8; 6]> {
+        let d = self.device_by_handle(con)?;
+        let addr = d.addr.addr;
+        let identity = self.resolved_identity(&addr).map(|a| a.addr);
+        [Some(addr), identity].into_iter().flatten().find(super::broadcast::receiver_silenced)
+    }
+
+    /// The device on `con`: the identity its address resolves to, else
+    /// its address
+    pub(crate) fn peer_identity(&self, con: u16) -> Option<[u8; 6]> {
+        let addr = self.device_by_handle(con)?.addr.addr;
+        Some(self.resolved_identity(&addr).map_or(addr, |a| a.addr))
     }
 
     /// The "media keys" setting (MCP refuses commands while it is off, as
@@ -1026,6 +1075,18 @@ impl<'a> LeCtx<'a> {
                     }
                 }
             }
+            HCI_EVENT_READ_REMOTE_VERSION_INFORMATION_COMPLETE => {
+                // Sent by the host's link details for each LE link
+                // (issue #799: Qualcomm headsets with the microphone)
+                let le16 = |i: usize| Some(u16::from_le_bytes([*p.get(i)?, *p.get(i + 1)?]));
+                if let (Some(&0), Some(handle), Some(company)) = (p.get(2), le16(3).map(|h| h & 0x0FFF), le16(6))
+                    && let Some(d) = self.core.devices.iter_mut().find(|d| d.acl == handle)
+                {
+                    d.remote_company = Some(company);
+                    let (id, name) = (d.id.0, crate::chips::company_name(company).unwrap_or("unknown"));
+                    tracing::info!("LE Audio: device {id}: remote controller company 0x{company:04X} ({name})");
+                }
+            }
             HCI_EVENT_DISCONNECTION_COMPLETE => {
                 if let Some((_, handle, reason)) = events::disconnection_complete(p) {
                     tracing::debug!(
@@ -1144,8 +1205,9 @@ impl<'a> LeCtx<'a> {
     /// whose RPA resolves to it, or to the identity `want` resolves to)
     /// Of several advertisers of one device, the best one: its LE Audio
     /// services advertised, then a name (Sony's WF-1000XM6 also advertises
-    /// from a nameless address whose services are its app's only)
-    pub(crate) fn find_match(&mut self, want: LeAddr) -> Option<LeScanResult> {
+    /// from a nameless address whose services are its app's only). Never
+    /// one that is not connectable, nor one of `avoid`.
+    pub(crate) fn find_match(&mut self, want: LeAddr, avoid: &[[u8; 6]]) -> Option<LeScanResult> {
         let want_identity = self.resolved_identity(&want.addr);
         let mut found: Option<LeScanResult> = None;
         for i in 0..self.core.scan_results.len() {
@@ -1158,6 +1220,7 @@ impl<'a> LeCtx<'a> {
                 || r.identity
                     .is_some_and(|id| id.addr == want.addr || want_identity.is_some_and(|w| w.addr == id.addr));
             if matches
+                && advert_usable(r, avoid)
                 && (!r.name.is_empty() || !r.scan_rsp.is_empty() || r.le_audio)
                 && found.as_ref().is_none_or(|f| advert_rank(r) >= advert_rank(f))
             {
@@ -1197,13 +1260,13 @@ impl<'a> LeCtx<'a> {
         done: LeDone,
         options: ConnectOptions,
     ) {
-        let ConnectOptions { open, bare, link, no_retry } = options;
+        let ConnectOptions { open, bare, link, no_retry, keys_only } = options;
         tracing::debug!("LE Audio: connect request {addr} (type {}) name “{name}”", addr.addr_type);
         // BTstack has one LE connect at a time: also not while a keyboard or
         // mouse found by its private address is being connected (seconds)
         if self.core.connect.is_some() || self.core.hid_direct.is_some() {
             tracing::debug!("LE Audio: connect refused, another attempt is in progress");
-            result.lock().unwrap_or_else(|e| e.into_inner()).error = "another LE connection is being set up".into();
+            result.lock().unwrap_or_else(|e| e.into_inner()).error = super::api::LE_CONNECT_BUSY.into();
             done(false);
             return;
         }
@@ -1235,6 +1298,7 @@ impl<'a> LeCtx<'a> {
         );
         if !in_progress {
             d.pair_attempts = 0;
+            d.pair_refused = 0;
             d.last_error = 0;
             if target != addr || d.addr != addr {
                 tracing::info!(
@@ -1256,6 +1320,8 @@ impl<'a> LeCtx<'a> {
             link,
             retries: 0,
             no_retry,
+            keys_only,
+            securing: false,
         });
         if in_progress {
             // Set up in progress: wait for it
@@ -1275,6 +1341,34 @@ impl<'a> LeCtx<'a> {
                 format!("LE connect could not start (0x{status:02x})");
             (c.done)(false);
             self.refresh_background();
+        }
+    }
+
+    /// For the log when a connection attempt gives up: the setup step device
+    /// `id` had reached, and the GATT request it waited for (issue #811)
+    pub(crate) fn connect_stage(&self, id: Option<u32>) -> String {
+        let Some(d) = id.and_then(|i| self.device(LeDeviceId(i))) else {
+            return "no link".into();
+        };
+        if !d.connected() {
+            return "the link went down".into();
+        }
+        let step = if d.pairing {
+            "pairing"
+        } else if !d.encrypted {
+            "encryption"
+        } else if !d.secured {
+            "security"
+        } else if d.services.is_empty() {
+            "the GATT services (Database Hash or discovery)"
+        } else if !d.gatt_ready {
+            "the audio services (PACS, ASCS)"
+        } else {
+            "the profiles"
+        };
+        match self.core.gatt.waiting_for(d.acl) {
+            Some(g) => format!("{step}; GATT {g}"),
+            None => format!("{step}; no GATT request queued"),
         }
     }
 
@@ -1452,6 +1546,7 @@ impl<'a> LeCtx<'a> {
         let Some(d) = self.device_mut(dev) else { return };
         d.bare = bare;
         d.acl = handle;
+        d.remote_company = None;
         d.peer_addr = addr;
         d.hid |= hid;
         d.encrypted = false;
@@ -1484,6 +1579,11 @@ impl<'a> LeCtx<'a> {
             }
             self.discover(dev, handle, None);
             return;
+        }
+        if (stored_keys || self.device(dev).is_some_and(|d| d.identity_known))
+            && let Some(c) = self.core.connect.as_mut().filter(|c| c.device == dev)
+        {
+            c.securing = true;
         }
         tracing::debug!("LE Audio: requesting security on 0x{handle:04X}");
         self.hid_pairing_io(dev);
@@ -1741,6 +1841,12 @@ impl<'a> LeCtx<'a> {
         Ok(())
     }
 
+    /// The connection being set up to `dev` may not pair
+    /// ([`ConnectOptions::keys_only`])
+    fn keys_only(&self, dev: LeDeviceId) -> bool {
+        self.core.connect.as_ref().is_some_and(|c| c.device == dev && c.keys_only)
+    }
+
     fn fail_connect(&mut self, dev: LeDeviceId, why: String) {
         if self.device(dev).is_some_and(|d| d.services_kept && !d.ready) {
             self.forget_kept_services(dev, "the setup with them failed");
@@ -1805,6 +1911,9 @@ impl<'a> LeCtx<'a> {
         let con = d.acl;
         tracing::debug!("LE Audio: device {} secured, GATT discovery on 0x{con:04X}", id.0);
         let hid = d.hid;
+        if let Some(c) = self.core.connect.as_mut().filter(|c| c.device == id) {
+            c.securing = false;
+        }
         self.each_module_for(id, |m, ctx| m.on_encrypted(ctx, id));
         // Kept services, when the device's Database Hash says they are
         // still its services (crate::le::gatt_cache); not of a keyboard or
@@ -2036,6 +2145,7 @@ impl<'a> LeCtx<'a> {
 
     fn on_disconnected(&mut self, handle: u16, reason: u8) {
         if let Some(id) = self.device_by_handle(handle).map(|d| d.id) {
+            let refused = self.device(id).map_or(0, |d| d.pair_refused);
             self.core.gatt.detach(handle);
             self.core.server.on_disconnected(handle);
             self.core.sink_pacs_by_char.retain(|(c, _), _| *c != handle);
@@ -2061,7 +2171,15 @@ impl<'a> LeCtx<'a> {
             {
                 if c.error.is_empty() {
                     c.reason = reason;
-                    c.error = format!("the link went down during setup (0x{reason:02x})");
+                    // The reason the link went down, not SM's status for it
+                    c.error = if refused != 0 {
+                        // HomeBuddy speakers answer 0x05 and close the link
+                        // while they keep a pairing of their own
+                        format!("{} (reason 0x{refused:02x}, link 0x{reason:02x})", super::api::LE_PAIRING_REFUSED)
+                    } else {
+                        let what = if c.securing { super::api::LE_SECURING_CUT } else { super::api::LE_LINK_DOWN };
+                        format!("{what} (0x{reason:02x})")
+                    };
                 }
                 self.finish_connect(id, false);
             }
@@ -2147,6 +2265,11 @@ impl<'a> LeCtx<'a> {
         let Some(id) = self.device_by_handle(handle).map(|d| d.id) else { return };
         let addr = self.device(id).map(|d| d.shown()).unwrap_or_default();
         let hid = self.device(id).is_some_and(|d| d.hid);
+        if self.keys_only(id) && matches!(ty, SM_EVENT_JUST_WORKS_REQUEST | SM_EVENT_NUMERIC_COMPARISON_REQUEST) {
+            self.stack.sm_bonding_decline(handle);
+            self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
+            return;
+        }
         match ty {
             SM_EVENT_JUST_WORKS_REQUEST => {
                 tracing::info!("LE Audio: {addr}: pairing (Just Works)");
@@ -2182,6 +2305,10 @@ impl<'a> LeCtx<'a> {
                 if let Some(d) = self.device_mut(id) {
                     d.pairing = true;
                 }
+                // Ended before any key is given: no bond comes of it
+                if self.keys_only(id) {
+                    self.fail_connect(id, super::api::LE_PAIRING_NOT_ASKED.into());
+                }
             }
             SM_EVENT_PAIRING_COMPLETE => {
                 let Some(c) = events::sm_pairing_complete(p) else { return };
@@ -2212,10 +2339,13 @@ impl<'a> LeCtx<'a> {
                     // addresses is not recognized by its bond later
                     let identity = if d.identity_known { "identity key received" } else { "no identity key" };
                     tracing::info!("LE Audio: {addr} paired and bonded ({identity}, {bonds} bond(s) stored)");
+                    d.pair_refused = 0;
                     end_adding(self);
                     self.maybe_secured(id);
                 } else {
                     d.pair_attempts += 1;
+                    d.pair_refused = if c.reason == SMP_PAIRING_NOT_SUPPORTED { c.reason } else { 0 };
+                    let refused = d.pair_refused != 0;
                     if hid && SMP_NEEDS_MORE_THAN_JUST_WORKS.contains(&c.reason) {
                         // A wrong number typed, a device that wants a
                         // passkey while it is not being added (it lost its
@@ -2235,7 +2365,7 @@ impl<'a> LeCtx<'a> {
                         self.core.hid_blocked.push(a);
                         end_adding(self);
                         self.fail_connect(id, format!("pairing refused (reason 0x{:02x})", c.reason));
-                    } else if d.pair_attempts < 2 {
+                    } else if d.pair_attempts < 2 && !SMP_NOT_ASKED_AGAIN.contains(&c.reason) {
                         tracing::warn!(
                             "LE Audio: {addr}: pairing failed (0x{:02x}, reason 0x{:02x}), trying again",
                             c.status,
@@ -2249,7 +2379,12 @@ impl<'a> LeCtx<'a> {
                             self.core.hid_blocked.push(a);
                         }
                         end_adding(self);
-                        self.fail_connect(id, format!("pairing failed (0x{:02x})", c.status));
+                        let error = if refused {
+                            format!("{} (reason 0x{:02x})", super::api::LE_PAIRING_REFUSED, c.reason)
+                        } else {
+                            format!("pairing failed (0x{:02x}, reason 0x{:02x})", c.status, c.reason)
+                        };
+                        self.fail_connect(id, error);
                     }
                 }
             }
@@ -2259,7 +2394,16 @@ impl<'a> LeCtx<'a> {
                 if status == ERROR_CODE_SUCCESS {
                     return;
                 }
-                match reencryption_failure(status) {
+                let failure = reencryption_failure(status);
+                if self.keys_only(id) && failure != ReencryptionFailure::Transient {
+                    // The stored bond stays as it is
+                    tracing::info!(
+                        "LE Audio: the device did not take the stored key (0x{status:02x}), not paired anew"
+                    );
+                    self.fail_connect(id, format!("{} (0x{status:02x})", super::api::LE_PAIRING_NOT_ASKED));
+                    return;
+                }
+                match failure {
                     ReencryptionFailure::KeyMissing => {
                         // The device lost its bond (reset or paired
                         // elsewhere): pair anew
@@ -2275,11 +2419,20 @@ impl<'a> LeCtx<'a> {
                             "LE Audio: the device refused the stored key (0x{status:02x}): pairing again, the stored bond stays until then"
                         );
                     }
+                    ReencryptionFailure::Transient if status == ERROR_CODE_REMOTE_USER_TERMINATED_CONNECTION => {
+                        // BTstack reports any disconnection during the
+                        // procedure as 0x13: the Disconnection Complete
+                        // that follows ends the attempt with its reason
+                        tracing::info!("LE Audio: the link went down while the stored key secured it: bond kept");
+                        return;
+                    }
                     ReencryptionFailure::Transient => {
+                        // Its SM timeout as 0x08: no word from the device on
+                        // its key
                         tracing::warn!(
                             "LE Audio: encryption with the stored key did not complete (0x{status:02x}): bond kept"
                         );
-                        self.fail_connect(id, format!("encryption failed (0x{status:02x})"));
+                        self.fail_connect(id, format!("{} (0x{status:02x})", super::api::LE_SECURING_CUT));
                         return;
                     }
                 }
@@ -2333,9 +2486,25 @@ impl<'a> LeCtx<'a> {
             });
         }
         let (packet_length, packet_count) = self.iso_buffers();
+        // Game Mode (vendor codec, experimental) only while allowed (a build
+        // with its encoder and the Developer setting on, or a replay), and
+        // only by name: a device's own preset or --le-preset game_48; never
+        // planned on its own
+        let mut presets = self.presets().clone();
+        if crate::le::bap::game_mode() {
+            for p in le_audio::presets::game_presets() {
+                presets.add(p);
+            }
+            // Its microphone (developer test, game_codec.json)
+            if let Some(octets) = crate::le::bap::game_mic() {
+                for p in le_audio::presets::game_mic_presets(octets) {
+                    presets.add(p);
+                }
+            }
+        }
         *self.core.shared.supported_presets.lock().unwrap_or_else(|e| e.into_inner()) =
-            le_audio::plan::supported_presets(&devs, self.presets());
-        let plan = plan_stream(&devs, request, self.presets(), IsoLimits { packet_length, packet_count });
+            le_audio::plan::supported_presets(&devs, &presets);
+        let plan = plan_stream(&devs, request, &presets, IsoLimits { packet_length, packet_count });
         tracing::debug!(
             "LE Audio: plan for devices {:?} ({request:?}, ISO {packet_count} x {packet_length}): {plan:?}",
             ids.iter().map(|i| i.0).collect::<Vec<_>>()
@@ -2559,8 +2728,48 @@ fn take_report(res: &mut LeScanResult, r: &events::AdvReport<'_>) {
         res.adv_more = more;
         if !continued {
             res.connectable = connectable;
+            res.advert = Some(super::LeAdvertType {
+                extended: r.extended,
+                event_type: r.event_type,
+                primary_phy: r.primary_phy,
+                secondary_phy: r.secondary_phy,
+            });
         }
     }
+}
+
+/// The advertiser's latest advertising report for the log: legacy or
+/// extended, its event type, what a central can do with it and the PHYs.
+/// Tells why a device that is seen does not answer a connection.
+pub(crate) fn advert_kind(r: &LeScanResult) -> String {
+    let Some(a) = r.advert else { return "unknown (scan response only)".into() };
+    let phy = |p: u8| match p {
+        1 => "1M",
+        2 => "2M",
+        3 => "Coded",
+        _ => "none",
+    };
+    if a.extended {
+        let bits = [(0x01, "connectable"), (0x02, "scannable"), (0x04, "directed"), (0x10, "legacy PDU")];
+        let set: Vec<&str> = bits.iter().filter(|(bit, _)| a.event_type & bit != 0).map(|(_, name)| *name).collect();
+        let set = if set.is_empty() { "not connectable".to_string() } else { set.join(", ") };
+        format!("extended 0x{:04X} ({set}), PHY {} / {}", a.event_type, phy(a.primary_phy), phy(a.secondary_phy))
+    } else {
+        let name = match a.event_type {
+            0 => "ADV_IND, connectable",
+            1 => "ADV_DIRECT_IND, directed",
+            2 => "ADV_SCAN_IND, not connectable",
+            3 => "ADV_NONCONN_IND, not connectable",
+            _ => "unknown",
+        };
+        format!("legacy {} ({name})", a.event_type)
+    }
+}
+
+/// An advertiser a connection can go to: connectable, and not one of
+/// `avoid` (addresses that gave no answer a moment ago)
+fn advert_usable(r: &LeScanResult, avoid: &[[u8; 6]]) -> bool {
+    r.connectable && !avoid.contains(&r.addr.addr)
 }
 
 /// Fills the parsed fields of `r` from AD data (v1 parse_ad)
@@ -2638,6 +2847,32 @@ fn parse_ad(r: &mut LeScanResult, data: &[u8]) {
             r.note = "audio appearance, LE Audio not advertised".into();
         }
     }
+    // Developer mode: nothing of LE Audio advertised, but a name that tells
+    // the LE side of a dual-mode device (a Philips TAZ6000 advertises
+    // "Philips TAZ6000-LE" with its name and maker data only): a candidate
+    // as well, connecting tells. A name is no proof, so not for everyone.
+    if !r.le_audio && r.connectable && LE_SIDE_NAMES.load(Ordering::Relaxed) && le_side_name(&r.name) {
+        r.le_audio = true;
+        r.appearance_only = r.rsi.is_none();
+        if r.note.is_empty() {
+            r.note = "LE side by its name, LE Audio not advertised".into();
+        }
+    }
+}
+
+/// [`set_le_side_names`]
+static LE_SIDE_NAMES: AtomicBool = AtomicBool::new(false);
+
+/// Developer mode: a connectable advertiser whose name ends like an LE
+/// side's ("-LE", " LEA") is listed as LE Audio, without advertising it
+pub fn set_le_side_names(on: bool) {
+    LE_SIDE_NAMES.store(on, Ordering::Relaxed);
+}
+
+/// A name that ends in "-LE", " LE", "_LE" or "-LEA" (any case)
+fn le_side_name(name: &str) -> bool {
+    let n = name.trim().to_ascii_uppercase();
+    ["-LE", " LE", "_LE", "-LEA", " LEA", "_LEA"].iter().any(|s| n.len() > s.len() && n.ends_with(s))
 }
 
 // ============================================================================
@@ -3029,6 +3264,7 @@ impl LeCore {
             crate::le_import::apply(stack, imported);
         }
         self.server.check_stored_client_configs(stack);
+        self.run(stack, |ctx| ctx.each_module(|m, ctx| m.on_bonds_loaded(ctx)));
     }
 
     /// The run loop has stopped (v1 Core::stack_deinit): the modules'
@@ -3333,11 +3569,14 @@ mod tests {
             rssi: -50,
             data,
             extended: true,
+            primary_phy: 1,
+            secondary_phy: 2,
         };
         let mut r = LeScanResult::default();
         // Connectable undirected, more data follows
         take_report(&mut r, &report(0x0001 | 0x20, &AD[..7]));
         assert!(r.adv_more && r.connectable);
+        assert_eq!(advert_kind(&r), "extended 0x0021 (connectable), PHY 1M / 2M");
         take_report(&mut r, &report(0x0001, &AD[7..]));
         assert!(!r.adv_more);
         assert_eq!(r.adv, AD);
@@ -3351,6 +3590,59 @@ mod tests {
         // A scan response leaves the advertising data alone
         take_report(&mut r, &report(0x0001 | 0x08, &AD[4..]));
         assert_eq!((r.adv.as_slice(), r.scan_rsp.as_slice()), (&AD[..4], &AD[4..]));
+    }
+
+    #[test]
+    fn a_connection_goes_to_a_connectable_advertiser_that_was_not_silent() {
+        let report = |event_type: u16, extended: bool| events::AdvReport {
+            event_type,
+            addr_type: 1,
+            addr: [1, 2, 3, 4, 5, 6],
+            rssi: -50,
+            data: &[],
+            extended,
+            primary_phy: u8::from(extended),
+            secondary_phy: 0,
+        };
+        let at = |addr: [u8; 6]| LeScanResult { addr: LeAddr { addr, addr_type: 1 }, ..LeScanResult::default() };
+        // Legacy: ADV_IND, then ADV_SCAN_IND from the same address
+        let mut r = at([1, 2, 3, 4, 5, 6]);
+        take_report(&mut r, &report(0, false));
+        assert!(advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "legacy 0 (ADV_IND, connectable)");
+        // An address that gave no answer a moment ago
+        assert!(!advert_usable(&r, &[[1, 2, 3, 4, 5, 6]]));
+        assert!(advert_usable(&r, &[[9; 6]]));
+        take_report(&mut r, &report(2, false));
+        assert!(!advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "legacy 2 (ADV_SCAN_IND, not connectable)");
+        // A scan response says nothing about it
+        take_report(&mut r, &report(4, false));
+        assert_eq!(advert_kind(&r), "legacy 2 (ADV_SCAN_IND, not connectable)");
+        // Extended: scannable only, then a legacy PDU that is connectable
+        take_report(&mut r, &report(0x0002, true));
+        assert!(!advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "extended 0x0002 (scannable), PHY 1M / none");
+        take_report(&mut r, &report(0x0013, true));
+        assert!(advert_usable(&r, &[]));
+        assert_eq!(advert_kind(&r), "extended 0x0013 (connectable, scannable, legacy PDU), PHY 1M / none");
+        take_report(&mut r, &report(0x0000, true));
+        assert_eq!(advert_kind(&r), "extended 0x0000 (not connectable), PHY 1M / none");
+        assert_eq!(advert_kind(&at([0; 6])), "unknown (scan response only)");
+    }
+
+    #[test]
+    fn only_a_targeted_or_directed_advert_asks_to_connect() {
+        let adv =
+            |extended, event_type| Some(super::super::LeAdvertType { extended, event_type, ..Default::default() });
+        let general = LeScanResult { connectable: true, advert: adv(false, 0), ..LeScanResult::default() };
+        assert!(!general.asks_to_connect());
+        assert!(LeScanResult { targeted: true, ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(false, 1), ..general.clone() }.asks_to_connect());
+        assert!(LeScanResult { advert: adv(true, 0x0005), ..general.clone() }.asks_to_connect());
+        assert!(!LeScanResult { advert: adv(true, 0x0001), ..general.clone() }.asks_to_connect());
+        // Not connectable: nothing to connect to
+        assert!(!LeScanResult { connectable: false, targeted: true, ..general }.asks_to_connect());
     }
 
     #[test]
@@ -3380,6 +3672,23 @@ mod tests {
         // ... until its other report advertises PACS
         parse_ad(&mut e, &[3, 0x03, 0x50, 0x18]);
         assert!(e.le_audio && !e.appearance_only);
+        // A name that tells an LE side, nothing else: a candidate too (in
+        // developer mode)
+        set_le_side_names(true);
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        let mut ad = vec![2, 0x01, 0x06, 19, 0x09];
+        ad.extend_from_slice(b"Philips TAZ6000-LE");
+        parse_ad(&mut n, &ad);
+        assert!(n.le_audio && n.appearance_only);
+        assert_eq!(n.note, "LE side by its name, LE Audio not advertised");
+        // Not connectable, or an ordinary name: not listed
+        let mut n = LeScanResult::default();
+        parse_ad(&mut n, &ad);
+        assert!(!n.le_audio);
+        let mut n = LeScanResult { connectable: true, ..LeScanResult::default() };
+        parse_ad(&mut n, &[6, 0x09, b'T', b'A', b'B', b'L', b'E']);
+        assert!(!n.le_audio);
+        assert!(le_side_name("Buds LEA") && le_side_name("x_le") && !le_side_name("LE") && !le_side_name("APPLE"));
         // Fast Pair data and a bare CAS scan response, no name (issue #86):
         // not listed; with a name it is
         let mut c = LeScanResult { connectable: true, ..LeScanResult::default() };

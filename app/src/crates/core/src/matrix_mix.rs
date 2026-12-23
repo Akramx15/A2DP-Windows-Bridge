@@ -1,5 +1,5 @@
 //! The matrix mixers (developer mode): which source speakers make each
-//! output (FL FR RL RR), with a delay and polarity per output. One for
+//! output (FL FR RL RR C SUB), with a delay and polarity per output. One for
 //! Auracast ([`Target::Auracast`], auracast_mix.json) and one for the
 //! earbuds of an LE Audio stream to a device ([`Target::Tws`], FL FR only,
 //! tws_mix.json, used once turned on there), each with the user's named
@@ -19,7 +19,10 @@ use pipeline::mix::{
 };
 use serde::{Deserialize, Serialize};
 
-const OUTPUTS: usize = 4;
+const OUTPUTS: usize = pipeline::le::LANES;
+/// Outputs of the mixers before the centre and the subwoofer had their own
+/// (FL FR RL RR, the centre and a mono subwoofer on the third and fourth)
+const OLD_OUTPUTS: usize = 4;
 
 /// Which mixer
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,7 @@ pub fn outputs(rear: bool, sub: AuracastSub) -> Outputs {
         (true, AuracastSub::Stereo) => Outputs::Sub,
         (true, AuracastSub::Mono) => Outputs::SubMono,
         (true, AuracastSub::Center) => Outputs::Center,
+        (true, AuracastSub::Surround) => Outputs::Surround,
     }
 }
 
@@ -86,6 +90,7 @@ pub fn sub_of(outputs: Outputs) -> AuracastSub {
         Outputs::Sub => AuracastSub::Stereo,
         Outputs::SubMono => AuracastSub::Mono,
         Outputs::Center => AuracastSub::Center,
+        Outputs::Surround => AuracastSub::Surround,
     }
 }
 
@@ -139,19 +144,21 @@ fn live(target: Target) -> Option<Live> {
     *live_slot(target).lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Developer mode as the last stream to a device found it
-static DEVELOPER: AtomicBool = AtomicBool::new(false);
+/// The TWS mixer in force (Settings::tws_mixer) as the last stream to a
+/// device found it
+static TWS_IN_FORCE: AtomicBool = AtomicBool::new(false);
 
-/// Developer mode is on or off, told as a stream to a device starts: the
-/// TWS mixer stays out of the streams started outside it
-pub fn set_developer(on: bool) {
-    DEVELOPER.store(on, Ordering::Relaxed);
+/// The TWS mixer is in force or not (developer mode with Features > TWS
+/// on, Settings::tws_mixer), told as a stream to a device starts: the mixer
+/// stays out of the streams started without it
+pub fn set_tws_in_force(on: bool) {
+    TWS_IN_FORCE.store(on, Ordering::Relaxed);
 }
 
 /// TWS: the mixer for a stream to a device starting now, when turned on
-/// and in developer mode (where its settings are)
+/// and in force (developer mode with its feature on, where its settings are)
 pub fn tws_for_stream(dir: &Path) -> Option<MixHandle> {
-    (DEVELOPER.load(Ordering::Relaxed) && load(Target::Tws, dir).enabled).then(|| handle(Target::Tws))
+    (TWS_IN_FORCE.load(Ordering::Relaxed) && load(Target::Tws, dir).enabled).then(|| handle(Target::Tws))
 }
 
 /// A file that cannot be read is put aside as <name>.json.bad, so the next
@@ -180,19 +187,21 @@ fn save(target: Target, dir: &Path, file: &MixFile) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// What the encode thread takes, from the UI's form (missing entries 0)
+/// What the encode thread takes, from the UI's form (missing entries 0).
+/// A mix of four outputs (saved before there were six) has its third and
+/// fourth also as the fifth and sixth: the centre and the mono subwoofer
+/// were there then, and the rear (or a stereo subwoofer) stays.
 pub fn settings(m: &AuracastMix) -> MixSettings {
+    let old = m.matrix.len() == OLD_OUTPUTS;
+    let at = |i: usize| if old && i >= OLD_OUTPUTS { i - 2 } else { i };
     let mut matrix = [[0.0f32; INPUTS]; OUTPUTS];
-    for (row, r) in matrix.iter_mut().zip(&m.matrix) {
-        for (g, x) in row.iter_mut().zip(r) {
+    for (i, row) in matrix.iter_mut().enumerate() {
+        for (g, x) in row.iter_mut().zip(m.matrix.get(at(i)).into_iter().flatten()) {
             *g = *x;
         }
     }
-    let mut delay_ms = [0.0f32; OUTPUTS];
-    for (d, x) in delay_ms.iter_mut().zip(&m.delay_ms) {
-        *d = *x;
-    }
-    let flags = |v: &[bool]| -> [bool; OUTPUTS] { std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)) };
+    let delay_ms: [f32; OUTPUTS] = std::array::from_fn(|i| m.delay_ms.get(at(i)).copied().unwrap_or(0.0));
+    let flags = |v: &[bool]| -> [bool; OUTPUTS] { std::array::from_fn(|i| v.get(at(i)).copied().unwrap_or(false)) };
     let inputs = |v: &[bool]| -> [bool; INPUTS] { std::array::from_fn(|i| v.get(i).copied().unwrap_or(false)) };
     MixSettings {
         auto: m.auto,
@@ -205,8 +214,20 @@ pub fn settings(m: &AuracastMix) -> MixSettings {
         invert: flags(&m.invert),
         crossover_hz: if m.crossover_hz > 0.0 { m.crossover_hz } else { CROSSOVER_DEFAULT_HZ },
         sub_crossover_hz: (m.sub_crossover_hz > 0.0).then_some(m.sub_crossover_hz),
+        sub_limit_db: (m.sub_limit_db < 0.0).then_some(m.sub_limit_db),
+        rear_crossover_hz: match m.rear_crossover_hz {
+            hz if hz > 0.0 => Some(hz),
+            hz if hz < 0.0 => Some(0.0),
+            _ => None,
+        },
         mains_full_range: m.mains_full_range,
-        full_range: if m.full_range.is_empty() { FULL_RANGE_DEFAULT } else { flags(&m.full_range) },
+        sub_lfe_only: m.sub_lfe_only,
+        // The LFE to the speakers of the fronts and the rear only
+        full_range: if m.full_range.is_empty() {
+            FULL_RANGE_DEFAULT
+        } else {
+            std::array::from_fn(|i| i < OLD_OUTPUTS && m.full_range.get(i).copied().unwrap_or(false))
+        },
         width: std::array::from_fn(|i| m.width.get(i).copied().unwrap_or(1.0)),
         width_rear: (!m.width_rear.is_empty())
             .then(|| std::array::from_fn(|i| m.width_rear.get(i).copied().unwrap_or(1.0))),
@@ -240,7 +261,14 @@ pub fn to_ipc(s: &MixSettings) -> AuracastMix {
         invert: s.invert.to_vec(),
         crossover_hz: s.crossover_hz,
         sub_crossover_hz: s.sub_crossover_hz.unwrap_or(0.0),
+        sub_limit_db: s.sub_limit_db.unwrap_or(0.0),
+        rear_crossover_hz: match s.rear_crossover_hz {
+            Some(hz) if hz > 0.0 => hz,
+            Some(_) => -1.0,
+            None => 0.0,
+        },
         mains_full_range: s.mains_full_range,
+        sub_lfe_only: s.sub_lfe_only,
         full_range: s.full_range.to_vec(),
         width: s.width.to_vec(),
         width_rear: s.width_rear.map(|w| w.to_vec()).unwrap_or_default(),
@@ -275,10 +303,14 @@ fn rows(m: &pipeline::mix::Matrix) -> Vec<Vec<f32>> {
 pub fn builtin_presets(target: Target) -> Vec<AuracastMixPreset> {
     let all = [true; INPUTS];
     let standard = MixSettings::default();
-    let manual = |matrix| MixSettings { auto: false, matrix, ..standard };
+    let zero = [0.0f32; INPUTS];
+    let manual = |[fl, fr, rl, rr]: [[f32; INPUTS]; 4]| MixSettings {
+        auto: false,
+        matrix: [fl, fr, rl, rr, zero, zero],
+        ..standard
+    };
     let rear = auto_matrix(&all, false, Outputs::Rear, &standard);
     let fold = auto_matrix(&all, false, Outputs::Front, &standard);
-    let zero = [0.0f32; INPUTS];
     let list = match target {
         Target::Auracast => vec![
             ("standard", standard),
@@ -396,17 +428,17 @@ mod tests {
     #[test]
     fn the_form_round_trips_and_is_held_to_the_ranges() {
         let s = MixSettings {
-            delay_ms: [1.25, 0.0, 600.0, 0.0],
-            invert: [false, true, false, false],
+            delay_ms: [1.25, 0.0, 600.0, 0.0, 0.0, 0.0],
+            invert: [false, true, false, false, false, false],
             width: [0.5, 1.5],
             width_split_hz: 500.0,
             ..Default::default()
         };
         let m = to_ipc(&s);
-        assert_eq!(m.matrix.len(), 4);
+        assert_eq!(m.matrix.len(), 6);
         assert!(m.matrix.iter().all(|r| r.len() == 8));
         let back = settings(&m);
-        assert_eq!(back.delay_ms, [1.25, 0.0, 500.0, 0.0]);
+        assert_eq!(back.delay_ms, [1.25, 0.0, 500.0, 0.0, 0.0, 0.0]);
         assert_eq!(back.invert, s.invert);
         assert_eq!((back.width, back.width_split_hz), ([0.5, 1.5], 500.0));
         assert_eq!((back.width_rear, back.sub_crossover_hz), (None, None));
@@ -463,9 +495,9 @@ mod tests {
             assert_eq!((&sub[..3], &sub[4..]), (&front[..3], &front[4..]));
             assert_eq!((sub[3], front[3]), (1.0, 0.0));
         }
-        // 3.1: the centre on the third output
+        // 3.1: the centre on the fifth output
         let st = state(A, &dir, Some(6), Some(false), Some(AuracastSub::Center));
-        assert_eq!((st.effective[2][2], st.effective[0][2]), (1.0, 0.0));
+        assert_eq!((st.effective[4][2], st.effective[0][2]), (1.0, 0.0));
         delete_preset(A, &dir, "Room").unwrap();
         assert!(state(A, &dir, None, None, None).presets.iter().all(|p| p.builtin));
         // Not under a built-in preset's name
@@ -511,15 +543,16 @@ mod tests {
         let st = state(Target::Tws, &dir, Some(2), None, None);
         assert!(!st.enabled && !st.rear);
         assert!(st.presets.iter().any(|p| p.name == "mono"));
-        set_developer(true);
+        set_tws_in_force(true);
         assert!(tws_for_stream(&dir).is_none());
         set_tws_enabled(&dir, true).unwrap();
         assert!(state(Target::Tws, &dir, None, None, None).enabled);
         assert!(tws_for_stream(&dir).is_some());
-        // Outside developer mode no stream takes it, turned on or not
-        set_developer(false);
+        // Without developer mode or Features > TWS no stream takes it,
+        // turned on or not
+        set_tws_in_force(false);
         assert!(tws_for_stream(&dir).is_none());
-        set_developer(true);
+        set_tws_in_force(true);
         save_preset(Target::Tws, &dir, "Mine", &to_ipc(&MixSettings::default())).unwrap();
         // In its own file: the Auracast mixer keeps its own
         assert!(crate::paths::tws_mix_file(&dir).exists());
@@ -530,5 +563,28 @@ mod tests {
         assert!(tws_for_stream(&dir).is_none());
         assert_eq!(state(Target::Tws, &dir, None, None, None).presets.iter().filter(|p| !p.builtin).count(), 1);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A mix saved with four outputs: its third and fourth also as the
+    /// fifth and sixth (the centre and the mono subwoofer were there)
+    #[test]
+    fn a_mix_of_four_outputs_keeps_its_centre_and_subwoofer() {
+        let mut old = to_ipc(&MixSettings::default());
+        old.matrix.truncate(4);
+        old.matrix[2] = vec![0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        old.matrix[3] = vec![0.5, 0.5, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0];
+        old.delay_ms = vec![0.0, 0.0, 3.0, 4.0];
+        old.invert = vec![false, false, false, true];
+        old.full_range = vec![true, true, false, true];
+        let s = settings(&old);
+        assert_eq!((s.matrix[4][2], s.matrix[5][3]), (1.0, 1.0));
+        assert_eq!((s.matrix[2], s.matrix[3]), (s.matrix[4], s.matrix[5]));
+        assert_eq!(s.delay_ms, [0.0, 0.0, 3.0, 4.0, 3.0, 4.0]);
+        assert_eq!(s.invert, [false, false, false, true, false, true]);
+        assert_eq!(s.full_range, [true, true, false, true, false, false]);
+        // Six as they are
+        let new = to_ipc(&s);
+        assert_eq!(new.matrix.len(), 6);
+        assert_eq!(settings(&new), s);
     }
 }

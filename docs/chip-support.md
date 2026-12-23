@@ -10,7 +10,8 @@ BlueCaster drives the Bluetooth adapter directly (WinUSB). So BlueCaster must do
 
 | Vendor | Supported | Not tested on hardware yet | No loader yet |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | All | | |
+| Intel, Broadcom, CSR | All | | |
+| Realtek | All others | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | The other (older) MediaTek chips |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
@@ -42,7 +43,7 @@ The [developer note](chip-bringup-dev) covers the design behind this and what is
 
 ## Step 1: Give the adapter to BlueCaster
 
-1. **Settings > Developer mode**: on
+1. **Settings > Advanced > Developer mode**: on
 2. **Adapters**: on the adapter's card, click **Replace with WinUSB driver** (Windows asks for administrator permission). For a chip BlueCaster cannot use yet, this button is only enabled in developer mode.
 3. If the card says **Replug or restart Windows**, do that.
 
@@ -140,7 +141,7 @@ Before writing a loader, try the captured sequence on the adapter with a **chip 
 
 ### Running a script
 
-1. In developer mode, open **Developer > Chip**.
+1. In developer mode, open **Tools > Choose tools** and turn on **Chip tools and unsupported adapters**. Then open **Tools > Chip**.
 2. Choose the adapter (on WinUSB).
 3. Type the script or open a file.
 4. Click **Run**. Each line's answer appears below.

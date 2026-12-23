@@ -6,7 +6,7 @@
 //! The rules (order, names, which controls a card shows) are in
 //! ui_model::view::adapter, tested there; this file draws them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable as _;
@@ -20,18 +20,19 @@ use gpui_kit::{
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollAnchor, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Task, WeakEntity, Window, WindowVisibility, div, px,
 };
-use ipc::{AdapterInfo, DiagInfo, DiagInfoParams, DriverKind, FirmwareFile, Method, ProbeResult, Snapshot};
+use ipc::{AdapterInfo, DiagInfo, DiagInfoParams, FirmwareFile, Method, ProbeResult, RepairAction, Snapshot};
 use ui_model::chips::{
     AdapterFirmware, ChipLabels, ChipStatus, LoaderOutcome, TagStatus, VendorFirmware, adapter_firmware_tag,
-    build_chip_options, chip_status, loader_outcome, vendor_firmware,
+    build_chip_options, chip_status, loader_outcome, source_missing, vendor_firmware,
 };
 use ui_model::i18n::{Arg, t, tf, tm};
-use ui_model::links::{ChipReport, LINKS, chip_report_url, vendor_firmware_url};
+use ui_model::links::{ChipReport, LINKS, chip_probe_paste, chip_report_url, vendor_firmware_url};
 use ui_model::t;
 use ui_model::view::adapter::{
     AfhMode, Tone, UseButton, adapter_use_button, afh_avoided, afh_channels_bad, afh_mode, afh_shown, afh_strictness,
     assign_enabled, assign_hint, chip_card, chip_hint, chip_setting, chosen_missing, custom_firmware, detected_chip,
-    driver_firmware, driver_firmware_line, is_active_adapter, is_chosen_adapter, loader_line, parse_afh_channels,
+    driver_firmware, driver_firmware_line, driver_tooltip, error_on_card, firmware_hint, health_line,
+    is_active_adapter, is_chosen_adapter, loader_line, packages_for, parse_afh_channels, restart_tag,
     set_adapter_label, show_choice, status_text, status_tone, vendor_box,
 };
 use ui_model::view::developer::feature;
@@ -47,7 +48,7 @@ use crate::core::{Core, CoreEvent, WantKind};
 use crate::host;
 use crate::theme::{self, ActivePalette as _};
 use crate::ui::stream::{
-    WinusbMode, adapter_hung, error_panel, firmware_download, firmware_folder_button, winusb_dialog,
+    WinusbMode, adapter_hung, confirm_packages, error_panel, firmware_download, firmware_folder_button, winusb_dialog,
 };
 use crate::ui::{self, BannerKind, ButtonKind, Choice, IconName, dialog, icon};
 
@@ -187,6 +188,8 @@ pub struct Adapter {
     // Developer mode: WinUSB also for a chip BlueCaster cannot use yet, and the
     // chip probe (read commands only) for whoever adds its loader
     probing: bool,
+    /// Adapters (instance ID) whose repair runs
+    repairing: HashSet<String>,
     // The last probe of each adapter (instance ID): its summary and the
     // report to send stay on the card
     probed: HashMap<String, ProbeResult>,
@@ -208,6 +211,8 @@ pub struct Adapter {
     /// Diagnostics' channel map, while the radio tab shows (it asks the
     /// core for the link's samples)
     channel_map: Option<Entity<crate::screens::diagnostics::channel_map::ChannelMap>>,
+    /// Developer's adapter sections, while the Developer tab shows
+    developer: Option<Entity<crate::screens::developer::Developer>>,
     /// The section to bring into view once the page is laid out
     scroll_to: Option<AdapterSection>,
     route_arg: Option<AdapterSection>,
@@ -217,11 +222,13 @@ pub struct Adapter {
 
 /// The tabs of Adapters: the adapters (as many as are plugged in), and the
 /// radio: the settings for all of Bluetooth, which would otherwise sit
-/// below them, and Diagnostics' channel map
+/// below them, and Diagnostics' channel map; in developer mode the
+/// adapter's developer settings
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdapterTab {
     Adapters,
     Bluetooth,
+    Developer,
 }
 
 impl AdapterTab {
@@ -239,8 +246,11 @@ impl Adapter {
     pub fn select_tab(&mut self, tab: AdapterTab, cx: &mut Context<Self>) {
         self.tab = tab;
         // The channel map asks for the link's samples only while it shows
-        if tab == AdapterTab::Adapters {
+        if tab != AdapterTab::Bluetooth {
             self.channel_map = None;
+        }
+        if tab != AdapterTab::Developer {
+            self.developer = None;
         }
         cx.notify();
     }
@@ -319,6 +329,7 @@ impl Adapter {
             core,
             listing: false,
             probing: false,
+            repairing: HashSet::new(),
             probed: HashMap::new(),
             folded: HashMap::new(),
             files: Vec::new(),
@@ -330,6 +341,7 @@ impl Adapter {
             scroll,
             tab: route_arg.map_or(AdapterTab::Adapters, AdapterTab::of),
             channel_map: None,
+            developer: None,
             scroll_to: route_arg,
             route_arg,
             drawn: false,
@@ -373,6 +385,24 @@ impl Adapter {
         app::save_settings(move |s| s.adapter_id = adapter_id, cx);
     }
 
+    /// adapter.repair for the card's health line; its button waits.
+    /// `packages`: the generated driver packages the user confirmed.
+    fn repair(&mut self, instance_id: String, action: RepairAction, packages: Vec<String>, cx: &mut Context<Self>) {
+        if !self.repairing.insert(instance_id.clone()) {
+            return;
+        }
+        cx.notify();
+        let task = crate::ui::stream::repair_adapter(instance_id.clone(), action, packages, cx);
+        cx.spawn(async move |this: WeakEntity<Adapter>, cx: &mut AsyncApp| {
+            task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.repairing.remove(&instance_id);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn probe(&mut self, a: &AdapterInfo, cx: &mut Context<Self>) {
         self.probing = true;
         cx.notify();
@@ -393,19 +423,29 @@ impl Adapter {
         .detach();
     }
 
-    /// A prefilled chip report in the browser, with the probe report in it;
-    /// one too long for the URL is shown in Explorer to drag into it
+    /// A prefilled chip report in the browser, with the probe report in it.
+    /// One too long for the URL goes on the clipboard (the issue's text
+    /// says so) and is shown in Explorer, to paste or drag into it (#498,
+    /// #518)
     fn report_chip(a: &AdapterInfo, r: &ProbeResult, version: String, cx: &mut App) {
         let info =
             app::run(app::request::<DiagInfo>(Method::DiagInfo(Some(DiagInfoParams { mask: Some(true) })), cx), cx);
         let (adapter, summary, report, path) =
             (a.display_name.clone(), r.summary.clone(), r.report.clone(), r.path.clone());
+        let (vid, pid) = (a.vid, a.pid);
         cx.spawn(async move |cx: &mut AsyncApp| {
             let Some(info) = info.await else { return };
-            let link = chip_report_url(&ChipReport { version, adapter, summary, info: info.text, report });
+            let windows = info.facts.and_then(|f| f.windows);
+            let paste = chip_probe_paste(&report);
+            let link =
+                chip_report_url(&ChipReport { version, adapter, vid, pid, summary, info: info.text, report, windows });
             cx.update(|cx| {
                 if link.attach {
                     host::reveal_path(&path, cx);
+                }
+                if link.paste {
+                    host::copy_text(paste, cx);
+                    app::notify(t("ui.adapter.probe_copied"), NoticeKind::Info, cx);
                 }
                 host::open_url(&link.url, cx);
             });
@@ -514,9 +554,14 @@ impl Adapter {
         let adapter = &snap.adapter;
         let chosen = s.adapter_id.clone();
         let id = a.instance_id.as_str();
-        let active = is_active_adapter(a, adapter.active.as_ref());
+        let active = is_active_adapter(a, adapter.active.as_ref(), adapter.active_instance.as_deref());
         let drv = driver_text(a.driver);
-        let fw = adapter_firmware_tag(&AdapterFirmware::from(a), &chip_setting(s), adapter.loader.as_ref());
+        let fw = adapter_firmware_tag(
+            &AdapterFirmware::from(a),
+            &chip_setting(s),
+            adapter.loader.as_ref(),
+            chip_at == Some(i),
+        );
         let fw_text = tf(fw.key, &fw.args.iter().flatten().map(|a| Arg::from(a.as_str())).collect::<Vec<_>>());
 
         // The user's own name, else Device Manager's; the USB device's own
@@ -537,16 +582,18 @@ impl Adapter {
             }
             None => a.device_name.clone(),
         };
-        let winusb = a.driver == DriverKind::Winusb;
+        let winusb = a.driver.usable();
         let firmware_needed = winusb && fw.status != TagStatus::Good;
         // Open by default: an adapter on the WinUSB driver, or the first
         // one while none is (where setup starts)
-        let open = winusb || (i == 0 && !adapter.adapters.iter().any(|x| x.driver == DriverKind::Winusb));
+        let open = winusb || (i == 0 && !adapter.adapters.iter().any(|x| x.driver.usable()));
         let folded = *self.folded.get(id).unwrap_or(&!open);
         let rename_label = format!("{}: {title_text}", t("ui.adapter.rename"));
         let to_rename = a.clone();
-        let rename = ui::icon_button(key_id("rename", id), IconName::Edit, rename_label)
-            .on_click(move |_, window, cx| open_rename(to_rename.clone(), window, cx));
+        let rename = div().flex_none().child(
+            ui::icon_button(key_id("rename", id), IconName::Edit, rename_label)
+                .on_click(move |_, window, cx| open_rename(to_rename.clone(), window, cx)),
+        );
         let name = div()
             .id(key_id("adapter-name", id))
             .font_family(theme::FONT_DISPLAY)
@@ -558,7 +605,9 @@ impl Adapter {
             .when(!device_name.is_empty(), |d| {
                 d.tooltip(move |window, cx| Tooltip::new(device_name.clone()).build(window, cx))
             });
-        let title = div().flex().flex_wrap().items_center().gap(theme::S2).child(name).child(rename);
+        // The pencil sits on the IDs' line: one that never wraps, so it stays
+        // put however long the name is
+        let title = name;
         let ids_hint = adapter_ids_hint(a);
         let ids = div()
             .id(key_id("adapter-ids", id))
@@ -566,6 +615,7 @@ impl Adapter {
             .text_color(p.text_2)
             .child(adapter_ids(a))
             .when_some(ids_hint, |d, h| d.tooltip(move |window, cx| Tooltip::new(h.clone()).build(window, cx)));
+        let ids = div().flex().items_center().gap(theme::S2).child(ids).child(rename);
         // Top right: the driver's state, and the firmware's while it needs
         // doing (the boxes in the body show the rest)
         // In use or chosen above, the driver's state (and the firmware's)
@@ -587,20 +637,14 @@ impl Adapter {
                     cx,
                 ))
             })
-            .child(tag(
-                key_id("sum-driver", id),
-                drv.text.clone(),
-                Some(drv.status),
-                Some(a.driver_service.clone()),
-                cx,
-            ))
+            .child(tag(key_id("sum-driver", id), drv.text.clone(), Some(drv.status), Some(driver_tooltip(a)), cx))
             .when(firmware_needed, |d| {
                 d.child(tag(key_id("sum-firmware", id), fw_text.clone(), Some(fw.status), None, cx))
             });
 
         // Which adapter BlueCaster opens
         let use_button = show_choice(&adapter.adapters, &chosen)
-            .then(|| adapter_use_button(a, &chosen, adapter.active.as_ref()))
+            .then(|| adapter_use_button(a, &chosen, adapter.active.as_ref(), adapter.active_instance.as_deref()))
             .flatten()
             .map(|b| match b {
                 UseButton::Use => {
@@ -664,9 +708,16 @@ impl Adapter {
         let adapter = &snap.adapter;
         // WinUSB for an adapter BlueCaster cannot use: for the chip tools
         let chip_tools = feature(s, |f| f.chip_tools);
+        // BlueCaster's own driver once developer mode has it on, else WinUSB
+        let assign_label = t(ui_model::view::adapter::assign_label(ui_model::view::adapter::assign_method(Some(s))));
         let id = a.instance_id.as_str();
         let drv = driver_text(a.driver);
-        let fw = adapter_firmware_tag(&AdapterFirmware::from(a), &chip_setting(s), adapter.loader.as_ref());
+        let fw = adapter_firmware_tag(
+            &AdapterFirmware::from(a),
+            &chip_setting(s),
+            adapter.loader.as_ref(),
+            chip_at == Some(i),
+        );
         let fw_text = tf(fw.key, &fw.args.iter().flatten().map(|a| Arg::from(a.as_str())).collect::<Vec<_>>());
         let driver_fw = driver_firmware(a, s, adapter.rom_firmware);
 
@@ -674,14 +725,8 @@ impl Adapter {
         let driver_box = adapter_box(cx)
             .child(
                 box_heading(t("ui.adapter.driver"))
-                    .child(tag(
-                        key_id("driver", id),
-                        drv.text.clone(),
-                        Some(drv.status),
-                        Some(a.driver_service.clone()),
-                        cx,
-                    ))
-                    .when(a.restart_needed, |d| {
+                    .child(tag(key_id("driver", id), drv.text.clone(), Some(drv.status), Some(driver_tooltip(a)), cx))
+                    .when(restart_tag(a), |d| {
                         d.child(tag(
                             key_id("restart-needed", id),
                             t("ui.adapter.restart_needed"),
@@ -691,9 +736,51 @@ impl Adapter {
                         ))
                     }),
             )
+            // What keeps the adapter from working, with its repair
+            .when_some(health_line(a, chip_tools), |d, line| {
+                let busy = self.repairing.contains(id);
+                let action = line.fix.map(|(action, label)| {
+                    let target = a.clone();
+                    let title = label.clone();
+                    ui::button(key_id("repair", id), label, ButtonKind::Strong)
+                        .icon(icon(IconName::Shield))
+                        .loading(busy)
+                        .disabled(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            // Driver packages it removes are named first
+                            let packages = packages_for(&target, Some(action));
+                            let id = target.instance_id.clone();
+                            if packages.is_empty() {
+                                this.repair(id, action, Vec::new(), cx);
+                                return;
+                            }
+                            let weak = cx.entity().downgrade();
+                            let also = action != RepairAction::RemovePackages;
+                            confirm_packages(
+                                target.clone(),
+                                title.clone(),
+                                packages,
+                                also,
+                                move |packages, cx| {
+                                    let id = id.clone();
+                                    let _ = weak.update(cx, |this, cx| this.repair(id, action, packages, cx));
+                                },
+                                window,
+                                cx,
+                            );
+                        }))
+                        .into_any_element()
+                });
+                d.child(ui::banner_line(
+                    BannerKind::Warn,
+                    line.text.into(),
+                    action.unwrap_or_else(|| div().into_any_element()),
+                    cx,
+                ))
+            })
             .map(|d| {
                 let target = a.clone();
-                if a.driver == DriverKind::Winusb {
+                if a.driver.usable() {
                     d.child(
                         ui::button(key_id("restore", id), t("ui.adapter.restore_driver"), ButtonKind::Default)
                             .icon(icon(IconName::Shield))
@@ -705,7 +792,7 @@ impl Adapter {
                 } else {
                     // One BlueCaster cannot use keeps its driver (issue #86)
                     d.child(
-                        ui::button(key_id("assign", id), t("ui.adapter.assign_winusb"), ButtonKind::Strong)
+                        ui::button(key_id("assign", id), assign_label.clone(), ButtonKind::Strong)
                             .icon(icon(IconName::Shield))
                             .disabled(!assign_enabled(a, chip_tools))
                             .on_click(move |_, window, cx| {
@@ -724,15 +811,21 @@ impl Adapter {
                 box_heading(t("ui.adapter.firmware"))
                     .child(tag(key_id("firmware", id), fw_text, Some(fw.status), None, cx))
                     // The running stack found it on its ROM code (issue #81)
-                    .when(adapter.rom_firmware && a.realtek_chip.is_some() && a.driver == DriverKind::Winusb, |d| {
-                        d.child(tag(
-                            key_id("rom", id),
-                            t("ui.adapter.rom_firmware"),
-                            Some(TagStatus::Bad),
-                            Some(t("firmware.rom_status")),
-                            cx,
-                        ))
-                    })
+                    // (issue #808: also a Realtek chip no table knows)
+                    .when(
+                        adapter.rom_firmware
+                            && (a.realtek_chip.is_some() || a.vendor == "Realtek")
+                            && a.driver.usable(),
+                        |d| {
+                            d.child(tag(
+                                key_id("rom", id),
+                                t("ui.adapter.rom_firmware"),
+                                Some(TagStatus::Bad),
+                                Some(t("firmware.rom_status")),
+                                cx,
+                            ))
+                        },
+                    )
                     // The vendor's driver's firmware file and the driver's
                     // version (#86), on hover
                     .when_some(driver_firmware_line(a), |d, line| {
@@ -792,7 +885,7 @@ impl Adapter {
                 )
                 .child(ui::hint(t("firmware.vendor_unsupported"), cx))
             })
-            .when(chip_tools && a.driver == DriverKind::Winusb, |d| {
+            .when(chip_tools && a.driver.usable(), |d| {
                 let target = a.clone();
                 let probe = ui::button(key_id("probe", id), t("ui.adapter.probe"), ButtonKind::Default)
                     .icon(icon(IconName::Search))
@@ -1057,22 +1150,23 @@ fn vendor_firmware_box(snap: &Snapshot, a: &AdapterInfo, cx: &App) -> Vec<AnyEle
             .into_any_element()
     };
     let hint = |text: String| ui::hint(text, cx).into_any_element();
-    if outcome == Some(LoaderOutcome::Failed) {
-        let text = if source == Some(VendorFirmware::Driver) {
-            t!("firmware.from_vendor_driver", &a.vendor)
-        } else {
-            t("firmware.intel_files")
-        };
-        vec![hint(text), actions(source == Some(VendorFirmware::Folder))]
-    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) {
-        vec![hint(t("firmware.intel_files")), actions(true)]
+    // What to do, one line by precedence (the health line comes first)
+    let line = firmware_hint(a, outcome);
+    let mut out: Vec<AnyElement> = line.as_ref().map(|m| hint(tm(Some(m)))).into_iter().collect();
+    let available = firmware.source.as_ref().is_some_and(|s| s.available);
+    if outcome == Some(LoaderOutcome::Failed) || source_missing(&firmware) {
+        out.push(actions(source == Some(VendorFirmware::Folder)));
+    } else if source == Some(VendorFirmware::Folder) && outcome != Some(LoaderOutcome::Ok) && !available {
+        out.push(actions(true));
     } else if source == Some(VendorFirmware::Optional) {
-        vec![actions(false)]
+        out.push(actions(false));
     } else if source == Some(VendorFirmware::Wifi) {
-        vec![hint(t("ui.adapter.firmware_keep_wifi"))]
-    } else {
-        vec![]
+        out.push(hint(t("ui.adapter.firmware_keep_wifi")));
+    } else if !out.is_empty() {
+        // The folder button, to remove the broken file
+        out.push(actions(false));
     }
+    out
 }
 
 /// v1 UpdateFirmwareStatus: the files, what is missing, a vendor's note.
@@ -1171,6 +1265,12 @@ impl Render for Adapter {
         // The card the chip choice goes in; none for an adapter BlueCaster cannot
         // use, the choice then stands on its own below the cards
         let chip_at = chip_card(&sorted);
+        // A Developer tab left open shows the adapters once developer mode is off
+        if self.tab == AdapterTab::Developer && !developer {
+            self.tab = AdapterTab::Adapters;
+            self.developer = None;
+        }
+        let on_cards = self.tab == AdapterTab::Adapters;
 
         let mut page = div()
             .id("adapter")
@@ -1232,17 +1332,22 @@ impl Render for Adapter {
             })
             .children(adapter_hung(cx))
             .when_some(
-                adapter
-                    .error
-                    .as_ref()
-                    .filter(|m| adapter.status == ipc::AdapterStatus::Error && !hidden_by_hung(&snap, Some(m))),
+                adapter.error.as_ref().filter(|m| {
+                    adapter.status == ipc::AdapterStatus::Error
+                        && !hidden_by_hung(&snap, Some(m))
+                        // Said on the adapter's card with its fix already
+                        && !(on_cards && error_on_card(&adapter.adapters, adapter.loader.as_ref(), m))
+                }),
                 |d, m| d.child(error_panel("adapter-error", None, m, None, cx)),
             );
 
-        let tabs = vec![
+        let mut tabs = vec![
             Choice::new(AdapterTab::Adapters, t("ui.nav.adapter")),
             Choice::new(AdapterTab::Bluetooth, t("ui.diag.tab_radio")),
         ];
+        if developer {
+            tabs.push(Choice::new(AdapterTab::Developer, t("ui.nav.developer")));
+        }
         page = page.child(ui::tab_bar(
             "adapter-tabs",
             &self.tab,
@@ -1257,6 +1362,12 @@ impl Render for Adapter {
                 })
                 .clone();
             page = page.child(self.afh_section(&snap, window, cx)).child(map);
+        } else if self.tab == AdapterTab::Developer {
+            let dev = self
+                .developer
+                .get_or_insert_with(|| cx.new(|cx| crate::screens::developer::Developer::adapter_page(window, cx)))
+                .clone();
+            page = page.child(dev);
         } else if adapter.adapters.is_empty() {
             if !adapter.hung {
                 page = page.child(ui::banner(

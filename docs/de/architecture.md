@@ -23,6 +23,7 @@ BlueCaster bringt hochwertige Bluetooth-Codecs auf Windows, ohne einen Kerneltre
 - **Codecs**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ und SBC, dazu LC3 über LE Audio (experimentell).
 - **Bluetooth-Stack von Windows**: unterstützt für A2DP nur SBC, klassisches aptX und AAC (nur unter Windows 11). BlueCaster ergänzt die übrigen Codecs.
 - **Transport**: **BTstack + WinUSB**. Alles läuft im Benutzermodus, daher ist keine Treibersignatur nötig.
+  - Ein eigener BlueCaster-Treiber für Adapter entsteht als experimentelle Option im Entwicklermodus. Mehr dazu in der [Entwicklernotiz](../driver-method-dev).
 - **Sprache**: BlueCaster 2.0 ist in Rust geschrieben.
   - Die C-Bibliotheken, die sich nicht ersetzen lassen (BTstack und die Codec-Encoder), werden aus dem Quellcode kompiliert und über kleine FFI-Crates aufgerufen.
   - Alles andere ist Rust, auch der SBC-Encoder.
@@ -365,7 +366,7 @@ Manche Ohrhörer bieten einen Codec oder eine Bitrate erst an, nachdem die App d
 | **Huawei / Honor** | Ein Profil LDAC verlangt und die Ohrhörer LDAC nicht aufführen. Nie bei Automatisch | Schaltet den Modus „Klangqualität zuerst“ der Ohrhörer ein und verbindet sich neu. Erscheint LDAC danach immer noch nicht, schaltet das Modul den Modus bei Ohrhörern, bei denen er vorher aus war, wieder aus |
 | **OPPO** | LHDC V5 streamt (gewählt oder durch Automatisch) | Fordert einmal Hi-Res an und verbindet sich einmal neu, um zu lesen, was die Ohrhörer danach aufführen. Das Ergebnis wird bei den Codecs des Geräts (`device_codecs.json`) gespeichert, bis `device.forget_codecs` es löscht |
 
-Auf der Registerkarte Hersteller im Entwicklermodus legen Sie fest, wann jedes Modul läuft (Automatisch, Immer, Nie). Dort finden Sie auch die eigenen Optionen des Herstellers.
+Unter Entwickler > Stream > Hersteller legen Sie fest, wann jedes Modul läuft (Automatisch, Immer, Nie). Dort finden Sie auch die eigenen Optionen des Herstellers.
 
 ### Kopplungen (`link_keys`, `win-sys::bt_keys`)
 

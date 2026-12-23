@@ -15,10 +15,16 @@ pub fn feature(s: &Settings, on: impl FnOnce(&DevFeatures) -> bool) -> bool {
     s.developer_mode && on(&s.dev_features)
 }
 
-/// The codecs of developer mode (Opus 05, Samsung SSC) offered, as the core
+/// The codec of developer mode (Opus 05) offered, as the core
 /// has it
 pub fn developer_codecs(s: &Settings) -> bool {
     feature(s, |f| f.developer_codecs)
+}
+
+/// What the A2DP sink tool receives is offered as a source: developer mode
+/// with Features > A2DP sink on, as the core has it
+pub fn a2dp_sink(s: &Settings) -> bool {
+    feature(s, |f| f.a2dp_sink)
 }
 
 /// A switch of Developer > Features bound to a setting
@@ -55,10 +61,13 @@ const fn switch(
     FeatureItem::Setting(FeatureSwitch { id, label, hint, get, set })
 }
 
-/// Developer > Features: every experimental feature of developer mode by
-/// group. A switch of a feature with a setting of its own is that setting
-/// (also shown where the feature is); the others say whether the feature
-/// shows and runs at all (Settings.dev_features).
+/// Developer > Features: the experimental features of developer mode that
+/// belong to no other tab, by group. A switch of a feature with a setting of
+/// its own is that setting (also shown where the feature is); the others say
+/// whether the feature shows and runs at all (Settings.dev_features). The
+/// other tabs have their own switches: [`tool_switches`],
+/// [`adapter_switches`], [`developer_codecs_switch`], [`services_switch`] and
+/// [`pairing_keys_switch`].
 pub fn feature_groups() -> Vec<FeatureGroup> {
     vec![
         FeatureGroup {
@@ -74,16 +83,28 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
                 switch(
                     "dev-all-audio-devices",
                     "ui.dev.all_audio_devices",
-                    None,
+                    Some("ui.dev.feature_all_audio_devices_hint"),
                     |s| s.all_audio_devices,
                     |s, v| s.all_audio_devices = v,
                 ),
                 switch(
                     "dev-feature-crossfeed",
                     "ui.dev.crossfeed",
-                    None,
+                    Some("ui.dev.crossfeed_hint"),
                     |s| s.dev_features.crossfeed,
                     |s, v| s.dev_features.crossfeed = v,
+                ),
+            ],
+        },
+        FeatureGroup {
+            title: "ui.dev.group_display",
+            items: vec![
+                switch(
+                    "dev-feature-tray-battery",
+                    "ui.dev.feature_tray_battery",
+                    None,
+                    |s| s.dev_features.tray_battery,
+                    |s, v| s.dev_features.tray_battery = v,
                 ),
                 switch(
                     "dev-hide-cable-warning",
@@ -98,102 +119,240 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
             ],
         },
         FeatureGroup {
-            title: "ui.dev.group_bluetooth",
-            items: vec![
-                switch(
-                    "dev-feature-afh-blend",
-                    "ui.dev.feature_afh_blend",
-                    None,
-                    |s| s.dev_features.afh_blend,
-                    |s, v| s.dev_features.afh_blend = v,
-                ),
-                switch(
-                    "dev-adapter-filter",
-                    "ui.adapter.show_others",
-                    Some("ui.adapter.show_others_hint"),
-                    |s| !s.adapter_filter,
-                    |s, v| s.adapter_filter = !v,
-                ),
-            ],
-        },
-        FeatureGroup {
-            title: "ui.nav.codecs",
-            items: vec![switch(
-                "dev-feature-developer-codecs",
-                "ui.dev.feature_developer_codecs",
-                None,
-                |s| s.dev_features.developer_codecs,
-                |s, v| s.dev_features.developer_codecs = v,
-            )],
-        },
-        FeatureGroup {
-            title: "ui.dev.tools",
-            items: vec![
-                // Turned on through the confirmation of keyboards and mice
-                // (screens::developer)
-                switch(
-                    "dev-feature-peripherals",
-                    "ui.dev.peripherals_tab",
-                    Some("ui.dev.feature_peripherals_hint"),
-                    |s| s.dev_features.peripherals,
-                    |s, v| s.dev_features.peripherals = v,
-                ),
-                switch(
-                    "dev-feature-services",
-                    "ui.dev.feature_services",
-                    None,
-                    |s| s.dev_features.services,
-                    |s, v| s.dev_features.services = v,
-                ),
-                switch(
-                    "dev-feature-pairing-keys",
-                    "ui.dev.feature_pairing_keys",
-                    None,
-                    |s| s.dev_features.pairing_keys,
-                    |s, v| s.dev_features.pairing_keys = v,
-                ),
-                switch(
-                    "dev-feature-auracast",
-                    "ui.dev.auracast",
-                    None,
-                    |s| s.dev_features.auracast,
-                    |s, v| s.dev_features.auracast = v,
-                ),
-                switch("dev-feature-tws", "ui.dev.tws", None, |s| s.dev_features.tws, |s, v| s.dev_features.tws = v),
-                switch(
-                    "dev-feature-receiver-test",
-                    "receiver.title",
-                    None,
-                    |s| s.dev_features.receiver_test,
-                    |s, v| s.dev_features.receiver_test = v,
-                ),
-                switch(
-                    "dev-feature-chip-tools",
-                    "ui.dev.feature_chip_tools",
-                    None,
-                    |s| s.dev_features.chip_tools,
-                    |s, v| s.dev_features.chip_tools = v,
-                ),
-                switch(
-                    "dev-feature-measure",
-                    "ui.dev.measure",
-                    None,
-                    |s| s.dev_features.measure,
-                    |s, v| s.dev_features.measure = v,
-                ),
-            ],
-        },
-        FeatureGroup {
             title: "ui.dev.group_updates",
             items: vec![switch(
                 "dev-include-alphas",
                 "ui.dev.include_alphas",
-                None,
+                Some("ui.dev.include_alphas_hint"),
                 |s| s.include_alphas,
                 |s, v| s.include_alphas = v,
             )],
         },
     ]
+}
+
+fn setting(item: FeatureItem) -> FeatureSwitch {
+    let FeatureItem::Setting(f) = item;
+    f
+}
+
+/// Tools: which tools the page offers, in [`tools`]' order
+pub fn tool_switches() -> Vec<FeatureSwitch> {
+    [
+        // Turned on through the confirmation of keyboards and mice
+        // (screens::developer)
+        switch(
+            "dev-feature-peripherals",
+            "ui.dev.peripherals_tab",
+            Some("ui.dev.feature_peripherals_hint"),
+            |s| s.dev_features.peripherals,
+            |s, v| s.dev_features.peripherals = v,
+        ),
+        switch(
+            "dev-feature-auracast",
+            "ui.dev.auracast",
+            Some("ui.dev.auracast_intro"),
+            |s| s.dev_features.auracast,
+            |s, v| s.dev_features.auracast = v,
+        ),
+        switch(
+            "dev-feature-tws",
+            "ui.dev.tws",
+            Some("ui.dev.feature_tws_hint"),
+            |s| s.dev_features.tws,
+            |s, v| s.dev_features.tws = v,
+        ),
+        switch(
+            "dev-feature-receiver-test",
+            "receiver.title",
+            Some("ui.dev.feature_receiver_test_hint"),
+            |s| s.dev_features.receiver_test,
+            |s, v| s.dev_features.receiver_test = v,
+        ),
+        switch(
+            "dev-feature-chip-tools",
+            "ui.dev.feature_chip_tools",
+            Some("ui.dev.feature_chip_tools_hint"),
+            |s| s.dev_features.chip_tools,
+            |s, v| s.dev_features.chip_tools = v,
+        ),
+        switch(
+            "dev-feature-measure",
+            "ui.dev.measure",
+            Some("ui.dev.feature_measure_hint"),
+            |s| s.dev_features.measure,
+            |s, v| s.dev_features.measure = v,
+        ),
+        switch(
+            "dev-feature-sink",
+            "ui.dev.sink",
+            Some("ui.dev.feature_sink_hint"),
+            |s| s.dev_features.a2dp_sink,
+            |s, v| s.dev_features.a2dp_sink = v,
+        ),
+        switch(
+            "dev-feature-multi",
+            "ui.dev.multi",
+            Some("ui.dev.feature_multi_hint"),
+            |s| s.dev_features.multi_output,
+            |s, v| s.dev_features.multi_output = v,
+        ),
+        switch(
+            "dev-feature-pc-link",
+            "ui.dev.pc_link",
+            Some("ui.dev.pc_link_hint"),
+            |s| s.dev_features.pc_link,
+            |s, v| s.dev_features.pc_link = v,
+        ),
+        switch(
+            "dev-feature-gaia",
+            "gaia.title",
+            Some("gaia.feature_hint"),
+            |s| s.dev_features.gaia,
+            |s, v| s.dev_features.gaia = v,
+        ),
+        switch(
+            "dev-feature-rate-test",
+            "ui.dev.rate_test",
+            Some("ui.dev.feature_rate_test_hint"),
+            |s| s.dev_features.rate_test,
+            |s, v| s.dev_features.rate_test = v,
+        ),
+    ]
+    .into_iter()
+    .map(setting)
+    .collect()
+}
+
+/// Developer > Adapters > BlueCaster's own driver: turned on through a
+/// warning the user confirms (adapter.own_driver_enable), off at once
+pub const OWN_DRIVER_SWITCH: &str = "dev-own-driver";
+
+/// Developer > Adapters: the adapter's firmware, its radio and which
+/// devices count as adapters
+pub fn adapter_switches() -> Vec<FeatureSwitch> {
+    [
+        switch(
+            "dev-feature-afh-blend",
+            "ui.dev.feature_afh_blend",
+            Some("ui.dev.feature_afh_blend_hint"),
+            |s| s.dev_features.afh_blend,
+            |s, v| s.dev_features.afh_blend = v,
+        ),
+        switch(
+            "dev-feature-realtek-package-patch",
+            "ui.dev.feature_realtek_package_patch",
+            Some("ui.dev.feature_realtek_package_patch_hint"),
+            |s| s.dev_features.realtek_package_patch,
+            |s, v| s.dev_features.realtek_package_patch = v,
+        ),
+        switch(
+            "dev-adapter-filter",
+            "ui.adapter.show_others",
+            Some("ui.adapter.show_others_hint"),
+            |s| !s.adapter_filter,
+            |s, v| s.adapter_filter = !v,
+        ),
+        // On only through its warning (OWN_DRIVER_SWITCH)
+        switch(OWN_DRIVER_SWITCH, "ui.dev.own_driver", None, |s| s.own_driver, |s, v| s.own_driver = v),
+    ]
+    .into_iter()
+    .map(setting)
+    .collect()
+}
+
+/// Developer > Stream: the codec of developer mode offered on Codecs
+pub fn developer_codecs_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-developer-codecs",
+        "ui.dev.feature_developer_codecs",
+        Some("ui.dev.feature_developer_codecs_hint"),
+        |s| s.dev_features.developer_codecs,
+        |s, v| s.dev_features.developer_codecs = v,
+    ))
+}
+
+/// Developer > Debug: a device's SDP services in its settings
+pub fn services_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-services",
+        "ui.dev.feature_services",
+        Some("ui.dev.feature_services_hint"),
+        |s| s.dev_features.services,
+        |s, v| s.dev_features.services = v,
+    ))
+}
+
+/// Developer > Debug: a device's pairing keys in its settings
+pub fn pairing_keys_switch() -> FeatureSwitch {
+    setting(switch(
+        "dev-feature-pairing-keys",
+        "ui.dev.feature_pairing_keys",
+        Some("ui.dev.feature_pairing_keys_hint"),
+        |s| s.dev_features.pairing_keys,
+        |s, v| s.dev_features.pairing_keys = v,
+    ))
+}
+
+/// Keyboards and mice, while they are on: a Magic Keyboard shows in
+/// Windows as a USB keyboard
+pub fn virtual_keyboard_switch() -> FeatureSwitch {
+    setting(switch(
+        "hid-virtual-keyboard",
+        "ui.dev.hid_virtual_keyboard",
+        Some("ui.dev.hid_virtual_keyboard_hint"),
+        |s| s.dev_features.virtual_keyboard,
+        |s, v| s.dev_features.virtual_keyboard = v,
+    ))
+}
+
+/// Every switch of Developer, wherever it is
+pub fn every_switch() -> Vec<FeatureSwitch> {
+    let mut all: Vec<FeatureSwitch> = feature_groups().into_iter().flat_map(|g| g.items).map(setting).collect();
+    all.extend(tool_switches());
+    all.extend(adapter_switches());
+    all.extend([developer_codecs_switch(), services_switch(), pairing_keys_switch(), virtual_keyboard_switch()]);
+    all
+}
+
+/// Developer > Adapters' MediaTek experiments changed
+pub fn adapter_debug_changed(d: &DevDebug) -> bool {
+    let none = no_debug();
+    d.mtk_iso_bulk != none.mtk_iso_bulk
+        || d.mtk_iso_pad != none.mtk_iso_pad
+        || d.mtk_command != none.mtk_command
+        || d.mtk_iso_queue != none.mtk_iso_queue
+        || d.mtk_command_before_reset != none.mtk_command_before_reset
+        || d.mtk_register != none.mtk_register
+}
+
+/// Developer > Stream > LE Audio's experiments changed: Debug's but the
+/// MediaTek ones and the keys copied to Windows
+pub fn le_debug_changed(d: &DevDebug) -> bool {
+    let none = no_debug();
+    let le = DevDebug {
+        mtk_iso_bulk: none.mtk_iso_bulk,
+        mtk_iso_pad: none.mtk_iso_pad,
+        mtk_command: none.mtk_command.clone(),
+        mtk_iso_queue: none.mtk_iso_queue,
+        mtk_command_before_reset: none.mtk_command_before_reset,
+        mtk_register: none.mtk_register.clone(),
+        le_keys_to_windows: none.le_keys_to_windows,
+        ..d.clone()
+    };
+    le != none
+}
+
+/// Developer > Stream > Codec settings changed: the overrides but the first
+/// packets' dump, which is on Logging
+pub fn overrides_changed(o: &DevOverrides) -> bool {
+    DevOverrides { packet_dump: false, ..*o } != no_overrides()
+}
+
+/// Developer > Logging changed: its files, its detail and the first
+/// packets' dump
+pub fn log_changed(s: &Settings) -> bool {
+    s.dev_log != default_log() || s.dev_overrides.packet_dump
 }
 
 /// A tool of Developer > Tools
@@ -206,6 +365,16 @@ pub enum Tool {
     Receiver,
     Chip,
     Measure,
+    /// The A2DP sink: the PC as a Bluetooth speaker
+    Sink,
+    /// More headphones: further headphones play the stream's audio too
+    MoreHeadphones,
+    /// PC audio link: another PC's audio over the local network
+    PcLink,
+    /// The headphones' equalizer and noise control over GAIA
+    Gaia,
+    /// The stream steps through bit rates, the drops of each counted
+    RateTest,
 }
 
 /// The tools Developer > Tools offers, in their order: those turned on in
@@ -221,6 +390,11 @@ pub fn tools(s: &Settings) -> Vec<Tool> {
         (Tool::Receiver, f.receiver_test),
         (Tool::Chip, f.chip_tools),
         (Tool::Measure, f.measure),
+        (Tool::Sink, f.a2dp_sink),
+        (Tool::MoreHeadphones, f.multi_output),
+        (Tool::PcLink, f.pc_link),
+        (Tool::Gaia, f.gaia),
+        (Tool::RateTest, f.rate_test),
     ]
     .into_iter()
     .filter_map(|(t, on)| on.then_some(t))
@@ -242,6 +416,42 @@ pub enum CodecOverrides {
     Abr,
     /// LE Audio: the media and microphone presets taken as they are
     Le,
+    /// Opus and Opus 05: the encoder's bit rate only
+    Opus,
+}
+
+/// The kbps a codec card's encoder bit rate field takes (developer mode),
+/// for the codecs whose encoders take any rate in it
+pub fn bitrate_range(card: &str) -> Option<(u32, u32)> {
+    match card {
+        "aac" => Some((32, 512)),
+        "lhdcv5" => Some((64, 1000)),
+        "opus" | "opus05" => Some((6, 510)),
+        _ => None,
+    }
+}
+
+/// The encoder bit rate set for `card` (0 = the quality's), for a card
+/// with a [`bitrate_range`]
+pub fn bitrate_kbps(card: &str, o: &DevOverrides) -> u32 {
+    match card {
+        "aac" => o.aac_bitrate_kbps,
+        "lhdcv5" => o.lhdcv5_bitrate_kbps,
+        "opus" => o.opus_bitrate_kbps,
+        "opus05" => o.opus05_bitrate_kbps,
+        _ => 0,
+    }
+}
+
+/// Sets [`bitrate_kbps`] of `card`
+pub fn set_bitrate_kbps(card: &str, o: &mut DevOverrides, kbps: u32) {
+    match card {
+        "aac" => o.aac_bitrate_kbps = kbps,
+        "lhdcv5" => o.lhdcv5_bitrate_kbps = kbps,
+        "opus" => o.opus_bitrate_kbps = kbps,
+        "opus05" => o.opus05_bitrate_kbps = kbps,
+        _ => {}
+    }
 }
 
 /// The overrides of the codec card `card`, if it has any
@@ -250,6 +460,7 @@ pub fn codec_overrides(card: &str) -> Option<CodecOverrides> {
         "aac" => Some(CodecOverrides::Aac),
         "ldac" | "lhdcv5" => Some(CodecOverrides::Abr),
         "lc3" | "lc3_ll" => Some(CodecOverrides::Le),
+        "opus" | "opus05" => Some(CodecOverrides::Opus),
         _ => None,
     }
 }
@@ -259,18 +470,15 @@ pub fn codec_overrides(card: &str) -> Option<CodecOverrides> {
 pub fn codec_overridden(card: &str, s: &Settings) -> bool {
     let (o, d) = (&s.dev_overrides, &s.dev_debug);
     s.developer_mode
-        && match codec_overrides(card) {
-            Some(CodecOverrides::Aac) => {
-                o.aac_latm_v0
-                    || o.aac_config_bitrate0
-                    || o.aac_bitrate_kbps != 0
-                    || o.aac_no_peak
-                    || o.aac_no_afterburner
-            }
-            Some(CodecOverrides::Abr) => o.abr_extended,
-            Some(CodecOverrides::Le) => !d.le_media_preset.trim().is_empty() || !d.le_mic_preset.trim().is_empty(),
-            None => false,
-        }
+        && (bitrate_kbps(card, o) != 0
+            || match codec_overrides(card) {
+                Some(CodecOverrides::Aac) => {
+                    o.aac_latm_v0 || o.aac_config_bitrate0 || o.aac_no_peak || o.aac_no_afterburner
+                }
+                Some(CodecOverrides::Abr) => o.abr_extended,
+                Some(CodecOverrides::Le) => !d.le_media_preset.trim().is_empty() || !d.le_mic_preset.trim().is_empty(),
+                Some(CodecOverrides::Opus) | None => false,
+            })
 }
 
 /// Developer > Debug: experiments for one adapter's transport (issue #86)
@@ -400,9 +608,10 @@ fn positive_clamped(text: &str, min: u32, max: u32) -> u32 {
     if n.is_finite() && n > 0.0 { (n.min(f64::from(max)) as u32).max(min) } else { 0 }
 }
 
-/// The AAC bit rate field when it is left: 32..=512 kbps, 0 = Auto
-pub fn commit_bitrate(text: &str) -> u32 {
-    positive_clamped(text, 32, 512)
+/// A codec's bit rate field when it is left: within its
+/// [`bitrate_range`], 0 = the quality's (empty, or a card without one)
+pub fn commit_bitrate(card: &str, text: &str) -> u32 {
+    bitrate_range(card).map_or(0, |(min, max)| positive_clamped(text, min, max))
 }
 
 /// The send queue limit too; empty = the default (50..=2000 ms)
@@ -464,6 +673,24 @@ pub fn packet_commit(text: Option<&str>, saved: u16) -> Option<u16> {
     (n != saved).then_some(n)
 }
 
+/// The words of the search on Developer, in lower case; none: no search
+pub fn search_words(query: &str) -> Vec<String> {
+    query.split_whitespace().map(str::to_lowercase).collect()
+}
+
+/// A line of Developer found by the search: every word is in one of its
+/// texts (its label, hint, section title, ...), in any case
+pub fn search_hit(words: &[String], texts: &[String]) -> bool {
+    let texts: Vec<String> = texts.iter().map(|s| s.to_lowercase()).collect();
+    words.iter().all(|w| texts.iter().any(|s| s.contains(w.as_str())))
+}
+
+/// A language key's text as shown and in English, for the search: an
+/// English name ("LDAC", "HCI") is found in every language
+pub fn search_texts(key: &str) -> [String; 2] {
+    [crate::i18n::t(key), crate::i18n::english(key)]
+}
+
 /// The arguments of ui.dev.keys_link / keys_le
 pub fn key_count_args(c: &KeyCounts) -> [u32; 4] {
     [c.same, c.differ, c.only_bluecaster, c.only_windows]
@@ -505,6 +732,9 @@ mod tests {
         assert!(!codec_overridden("ldac", &s), "another codec's override");
         s.dev_overrides.abr_extended = true;
         assert!(codec_overridden("ldac", &s) && codec_overridden("lhdcv5", &s));
+        assert!(!codec_overridden("opus", &s));
+        set_bitrate_kbps("opus05", &mut s.dev_overrides, 300);
+        assert!(codec_overridden("opus05", &s) && !codec_overridden("opus", &s));
         s.developer_mode = false;
         assert!(!codec_overridden("aac", &s));
     }
@@ -522,31 +752,52 @@ mod tests {
         s.hid_host = false;
         s.dev_features = DevFeatures::ALL_ON;
         assert!(developer_codecs(&s) && feature(&s, |f| f.crossfeed && f.pairing_keys));
-        assert_eq!(tools(&s), [Tool::Hid, Tool::Auracast, Tool::Tws, Tool::Receiver, Tool::Chip, Tool::Measure]);
+        assert_eq!(
+            tools(&s),
+            [
+                Tool::Hid,
+                Tool::Auracast,
+                Tool::Tws,
+                Tool::Receiver,
+                Tool::Chip,
+                Tool::Measure,
+                Tool::Sink,
+                Tool::MoreHeadphones,
+                Tool::PcLink,
+                Tool::Gaia,
+                Tool::RateTest
+            ]
+        );
         s.dev_features.developer_codecs = false;
         s.dev_features.auracast = false;
         s.dev_features.measure = false;
+        s.dev_features.a2dp_sink = false;
+        s.dev_features.multi_output = false;
+        s.dev_features.pc_link = false;
+        s.dev_features.gaia = false;
+        s.dev_features.rate_test = false;
         assert!(!developer_codecs(&s));
         assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip]);
+        // The PC audio link's tab comes with its switch alone
+        s.dev_features.pc_link = true;
+        assert_eq!(tools(&s), [Tool::Hid, Tool::Tws, Tool::Receiver, Tool::Chip, Tool::PcLink]);
+        s.dev_features.pc_link = false;
         s.dev_features = DevFeatures::ALL_ON;
         s.developer_mode = false;
         assert!(!developer_codecs(&s) && !feature(&s, |f| f.crossfeed));
     }
 
     #[test]
-    fn each_feature_switch_reads_what_it_writes() {
-        let groups = feature_groups();
+    fn each_switch_reads_what_it_writes() {
+        let all = every_switch();
         let mut ids = Vec::new();
-        for g in &groups {
-            for item in &g.items {
-                let FeatureItem::Setting(f) = item;
-                let mut s = settings();
-                for v in [true, false, true] {
-                    (f.set)(&mut s, v);
-                    assert_eq!((f.get)(&s), v, "{}", f.id);
-                }
-                ids.push(f.id);
+        for f in &all {
+            let mut s = settings();
+            for v in [true, false, true] {
+                (f.set)(&mut s, v);
+                assert_eq!((f.get)(&s), v, "{}", f.id);
             }
+            ids.push(f.id);
         }
         let count = ids.len();
         ids.sort_unstable();
@@ -554,14 +805,50 @@ mod tests {
         assert_eq!(ids.len(), count, "ids are unique");
         // Every flag of DevFeatures has its switch
         let mut s = settings();
-        for g in &groups {
-            for item in &g.items {
-                let FeatureItem::Setting(f) = item;
-                (f.set)(&mut s, false);
+        s.dev_features = DevFeatures::ALL_ON;
+        for f in &all {
+            (f.set)(&mut s, false);
+            // Every label and hint has its English text
+            for key in [Some(f.label), f.hint].into_iter().flatten() {
+                assert_ne!(crate::i18n::english(key), key, "{}", f.id);
             }
         }
         let off = serde_json::to_value(s.dev_features).unwrap();
         assert!(off.as_object().unwrap().values().all(|v| v == false), "{off}");
+    }
+
+    #[test]
+    fn every_tool_has_its_switch_in_the_tools_order() {
+        let mut s = settings();
+        let mut order = Vec::new();
+        for f in tool_switches() {
+            let before = tools(&s);
+            (f.set)(&mut s, true);
+            let added: Vec<Tool> = tools(&s).into_iter().filter(|t| !before.contains(t)).collect();
+            assert_eq!(added.len(), 1, "{}", f.id);
+            order.push(added[0]);
+        }
+        assert_eq!(order, tools(&s));
+        let pc = tool_switches().into_iter().find(|f| f.id == "dev-feature-pc-link").unwrap();
+        assert_eq!(pc.label, "ui.dev.pc_link");
+    }
+
+    #[test]
+    fn each_tab_counts_only_its_own_changes() {
+        let mut d = no_debug();
+        assert!(!adapter_debug_changed(&d) && !le_debug_changed(&d));
+        d.mtk_iso_bulk = true;
+        d.le_keys_to_windows = true;
+        assert!(adapter_debug_changed(&d) && !le_debug_changed(&d));
+        d = no_debug();
+        d.le_rtn_p_to_c = Some(0);
+        assert!(!adapter_debug_changed(&d) && le_debug_changed(&d));
+        let mut s = settings();
+        assert!(!overrides_changed(&s.dev_overrides) && !log_changed(&s));
+        s.dev_overrides.packet_dump = true;
+        assert!(!overrides_changed(&s.dev_overrides) && log_changed(&s));
+        s.dev_overrides.rtp_marker = true;
+        assert!(overrides_changed(&s.dev_overrides));
     }
 
     #[test]
@@ -607,11 +894,16 @@ mod tests {
     #[test]
     fn overrides_fields() {
         // Developer.test: "saves the overrides and resets them from the app settings"
-        assert_eq!(commit_bitrate("9999"), 512);
-        assert_eq!(commit_bitrate("10"), 32);
-        assert_eq!(commit_bitrate(""), 0);
-        assert_eq!(commit_bitrate("-5"), 0);
-        assert_eq!(commit_bitrate("x"), 0);
+        assert_eq!(commit_bitrate("aac", "9999"), 512);
+        assert_eq!(commit_bitrate("aac", "10"), 32);
+        assert_eq!(commit_bitrate("aac", ""), 0);
+        assert_eq!(commit_bitrate("aac", "-5"), 0);
+        assert_eq!(commit_bitrate("aac", "x"), 0);
+        // Any rate LHDC V5's encoder takes, not only its table's (#897)
+        assert_eq!(commit_bitrate("lhdcv5", "530"), 530);
+        assert_eq!(commit_bitrate("lhdcv5", "1400"), 1000);
+        assert_eq!(commit_bitrate("opus", "1"), 6);
+        assert_eq!(commit_bitrate("ldac", "500"), 0, "no field");
         assert_eq!(commit_queue_wait("5"), 50);
         assert_eq!(commit_queue_wait(""), 0);
         assert_eq!(commit_queue_wait("3000"), 2000);
@@ -665,6 +957,33 @@ mod tests {
         assert_eq!(packet_commit(Some("1023"), 1023), None);
         assert_eq!(packet_commit(Some("1"), 1023), None);
         assert_eq!(packet_commit(None, 1023), None);
+    }
+
+    #[test]
+    fn search_finds_every_word_in_any_text_and_case() {
+        let texts = |l: &[&str]| l.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        let row = texts(&["Keep the LDAC bit rate on a slow link", "Media path"]);
+        assert_eq!(search_words("  LDAC   slow "), ["ldac", "slow"]);
+        assert!(search_words(" \t ").is_empty());
+        assert!(search_hit(&search_words("ldac"), &row));
+        assert!(search_hit(&search_words("Bit Rate"), &row), "words in any order and case");
+        // A word in the label, another in the section title
+        assert!(search_hit(&search_words("media ldac"), &row));
+        assert!(!search_hit(&search_words("ldac mic"), &row), "every word must be found");
+        assert!(!search_hit(&search_words("aac"), &texts(&["Codecs"])));
+        // Not ASCII
+        assert!(search_hit(&search_words("ÉCHANTILLON"), &texts(&["Taux d'échantillonnage"])));
+        assert!(search_hit(&search_words("ログ"), &texts(&["ログの保存日数"])));
+        // No words: everything (the caller shows the tabs then)
+        assert!(search_hit(&[], &row));
+    }
+
+    #[test]
+    fn search_reads_the_english_text_too() {
+        let [shown, english] = search_texts("ui.dev.features");
+        assert_eq!(shown, english, "English is shown in tests");
+        assert_eq!(english, crate::i18n::english("ui.dev.features"));
+        assert!(!english.is_empty() && english != "ui.dev.features");
     }
 
     #[test]

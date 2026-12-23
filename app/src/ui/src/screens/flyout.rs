@@ -14,7 +14,7 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, AnyView, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Styled as _, Window, div, px,
+    ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Window, div, px,
 };
 use ipc::{ErrorInfo, StreamState};
 use ui_model::i18n::{t, tm};
@@ -65,6 +65,23 @@ pub struct Flyout {
     /// What clears it: the stream's state moving on, an adapter's driver
     /// changing (as on Home)
     seen: Option<(StreamState, String)>,
+    /// While an Auracast broadcast runs: its receivers (auracast.receivers)
+    receivers: Vec<ipc::AuracastReceiverStatus>,
+    rx_list: Entity<crate::ui::receivers::ReceiverList>,
+    /// More headphones' TWS pair, while there is one
+    tws: Entity<crate::ui::tws_pair::TwsPairControls>,
+    _poll: gpui_kit::Task<()>,
+}
+
+/// The receivers' list at most (logical px): six rows, then it scrolls
+const RX_LIST_MAX_HEIGHT: f32 = 580.;
+
+/// How often the receivers are read while a broadcast runs
+const RECEIVERS_POLL: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// An Auracast broadcast runs or starts
+fn broadcasting(core: &Core) -> bool {
+    core.snap().is_some_and(|s| s.stream.broadcast.is_some() && stream_active(s.stream.state))
 }
 
 impl Flyout {
@@ -97,7 +114,51 @@ impl Flyout {
         let quality = cx.new(|cx| QualityIndicator::new(window, cx));
         let effects = cx.new(crate::ui::spatial::DeviceEffects::active);
         let seen = core.read(cx).snap().map(|s| (s.stream.state, adapter_drivers(s)));
-        Flyout { core, connect, volume, quality, effects, mixer: None, req_error: None, seen }
+        let poll = cx.spawn(async move |this: gpui_kit::WeakEntity<Self>, cx: &mut gpui_kit::AsyncApp| {
+            loop {
+                let Ok(task) = this.update(cx, |this, cx| {
+                    if broadcasting(this.core.read(cx)) {
+                        Some(app::request::<ipc::AuracastReceivers>(ipc::Method::AuracastReceivers, cx))
+                    } else {
+                        if !this.receivers.is_empty() {
+                            this.receivers.clear();
+                            cx.notify();
+                        }
+                        None
+                    }
+                }) else {
+                    return;
+                };
+                if let Some(task) = task
+                    && let Ok(r) = task.await
+                    && this
+                        .update(cx, |this, cx| {
+                            if this.receivers != r.live {
+                                this.receivers = r.live;
+                                cx.notify();
+                            }
+                        })
+                        .is_err()
+                {
+                    return;
+                }
+                cx.background_executor().timer(RECEIVERS_POLL).await;
+            }
+        });
+        Flyout {
+            core,
+            connect,
+            volume,
+            quality,
+            effects,
+            mixer: None,
+            req_error: None,
+            seen,
+            receivers: Vec::new(),
+            rx_list: cx.new(|_| crate::ui::receivers::ReceiverList::new("fly-rx", true)),
+            tws: cx.new(|cx| crate::ui::tws_pair::TwsPairControls::new("fly-tws", cx)),
+            _poll: poll,
+        }
     }
 
     /// As on Home (issue #86): no device yet, the way to add one
@@ -136,7 +197,9 @@ impl Flyout {
         // the title's place, no battery, codec or microphone. While it runs
         // or starts only: one that ended in an error keeps its name until
         // the next stream, and Connect is for the device again
-        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state));
+        // Or the last one, to start again (nothing ran after it)
+        let again = crate::ui::stream::idle_broadcast(snap);
+        let broadcast = s.broadcast.as_ref().filter(|_| stream_active(s.state)).or(again.as_ref());
         let parts = if broadcast.is_some() { FlyoutParts { battery: false, ..parts } } else { parts };
         let entry = entry.filter(|_| broadcast.is_none());
 
@@ -181,6 +244,10 @@ impl Flyout {
             );
         // The codec chosen right there, as on Home (issue #86); the link
         // quality beside its details
+        let chips = match entry {
+            Some(e) if broadcast.is_none() => crate::ui::quick_chips::quick_chips(e, cx),
+            _ => Vec::new(),
+        };
         let codec = broadcast
             .is_none()
             .then(|| {
@@ -201,15 +268,36 @@ impl Flyout {
                 .flex()
                 .items_start()
                 .gap(theme::S3)
-                .child(ring_sized(
-                    "fly-ring",
-                    s.state,
-                    s.volume,
-                    FLY_RING,
-                    true,
-                    icon(if broadcast.is_some() { IconName::Pulse } else { IconName::Headphones }),
-                    cx,
-                ))
+                // The headphones' quick buttons under the ring, beside the
+                // codec's line
+                .child(
+                    div()
+                        .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(theme::S3)
+                        .child(ring_sized(
+                            "fly-ring",
+                            s.state,
+                            s.volume,
+                            FLY_RING,
+                            true,
+                            icon(if broadcast.is_some() { IconName::Pulse } else { IconName::Headphones }),
+                            cx,
+                        ))
+                        .when(!chips.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .justify_center()
+                                    .gap(theme::S2)
+                                    .w(px(FLY_RING))
+                                    .children(chips),
+                            )
+                        }),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -220,21 +308,17 @@ impl Flyout {
                         .child(title)
                         .child(state)
                         .children(codec)
+                        // More headphones (developer mode): where the audio also goes
+                        .children(
+                            broadcast
+                                .is_none()
+                                .then(|| ui_model::view::multi::also_on(snap))
+                                .flatten()
+                                .map(|a| div().min_w_0().text_size(theme::FS_SMALL).text_color(p.text_2).child(a)),
+                        )
                         .children(entry.and_then(|e| mic_row(e, cx))),
                 ),
         )
-    }
-
-    /// The crossfeed of the device in use on or off (developer mode; no
-    /// Auracast broadcast)
-    fn crossfeed(&self, cx: &App) -> Option<AnyElement> {
-        let snap = self.core.read(cx).snap()?;
-        if snap.stream.broadcast.is_some() && stream_active(snap.stream.state) {
-            return None;
-        }
-        let entries = audio_entries(snap);
-        let entry = entry_of(&entries, current_profile(snap))?;
-        crate::ui::crossfeed::flyout_switch(entry, cx)
     }
 
     /// "Open BlueCaster" beside Connect, as tall as it: no row of its own
@@ -386,12 +470,78 @@ impl Render for Flyout {
                 // As on Home: the volume while a device is in use
                 if parts.volume {
                     body.push(self.volume.clone().into_any_element());
+                    // A broadcast: the controlling speaker's buttons move this volume
+                    if broadcasting(self.core.read(cx)) {
+                        let sync =
+                            self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
+                        body.push(
+                            div()
+                                .id("fly-sync-volume")
+                                .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_sync_master_volume_hint")))
+                                .child(
+                                    gpui_kit::component::checkbox::Checkbox::new("fly-sync-volume-box")
+                                        .label(t("ui.dev.auracast_sync_master_volume"))
+                                        .checked(sync)
+                                        .on_change(|v: &bool, _, cx| {
+                                            let v = *v;
+                                            app::save_settings(
+                                                move |s| s.dev_debug.auracast_sync_master_volume = v,
+                                                cx,
+                                            );
+                                        }),
+                                )
+                                .into_any_element(),
+                        );
+                    }
                 }
-                body.extend(self.crossfeed(cx));
                 if !broadcast {
                     body.push(self.effects.clone().into_any_element());
                 }
                 body.push(self.actions(cx).into_any_element());
+                // More headphones' TWS pair: its two sides, their volumes
+                if self.core.read(cx).snap().and_then(crate::ui::tws_pair::pair_output).is_some() {
+                    body.push(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(theme::S2)
+                            .child(div().font_weight(gpui_kit::FontWeight::SEMIBOLD).child(t("ui.dev.multi_tws")))
+                            .child(self.tws.clone())
+                            .into_any_element(),
+                    );
+                }
+                // A broadcast's receivers: what each does, its channels, Reconnect
+                if !self.receivers.is_empty() && broadcasting(self.core.read(cx)) {
+                    let rows = self.receivers.iter().map(|r| crate::ui::receivers::RxRow::live(r, None)).collect();
+                    let sync =
+                        self.core.read(cx).snap().is_some_and(|s| s.settings.dev_debug.auracast_sync_master_volume);
+                    let (allowed, apart) = self
+                        .core
+                        .read(cx)
+                        .snap()
+                        .map(|s| {
+                            (
+                                s.settings.dev_debug.auracast_control_receivers.clone(),
+                                s.settings.dev_debug.auracast_set_volume_apart,
+                            )
+                        })
+                        .unwrap_or_default();
+                    self.rx_list.update(cx, |l, cx| {
+                        l.set_apart(apart, cx);
+                        l.set_sync(sync, cx);
+                        l.set(rows, true, cx);
+                        l.set_allowed(&allowed, cx);
+                    });
+                    // Up to 5.1's six receivers; more scroll
+                    body.push(
+                        div()
+                            .id("fly-rx")
+                            .max_h(px(RX_LIST_MAX_HEIGHT))
+                            .overflow_y_scrollbar()
+                            .child(self.rx_list.clone())
+                            .into_any_element(),
+                    );
+                }
             } else {
                 body.push(ui::muted(t("profile.empty"), cx).into_any_element());
             }

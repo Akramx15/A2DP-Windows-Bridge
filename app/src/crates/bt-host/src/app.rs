@@ -84,6 +84,8 @@ pub(crate) struct Setup {
     pub realtek_files: Option<(String, String)>,
     /// HostConfig::realtek_firmware_file
     pub realtek_firmware_file: Option<PathBuf>,
+    /// HostConfig::realtek_config_file
+    pub realtek_config_file: Option<PathBuf>,
     pub broadcom_ids: Vec<(u16, u16)>,
     /// HostConfig::broadcom_marks
     pub broadcom_marks: Option<std::sync::Arc<dyn broadcom::PatchMarks>>,
@@ -104,17 +106,45 @@ pub(crate) struct Setup {
     pub hid: Option<crate::HidConfig>,
     /// What classic and LE keyboards and mice share (the LE core has it too)
     pub hid_engine: crate::hid::SharedHid,
+    /// HostConfig::firmware_adapter
+    pub firmware_adapter: Option<(u16, u16)>,
 }
 
-/// LMP subversions Realtek chips report while running their ROM code,
-/// before a firmware download (BTstack's btstack_chipset_realtek.c)
+/// Audio (major 0x04), Hi-Fi audio device (minor 0x28), audio service: an
+/// A2DP source (the A2DP sink tool has its own while on)
+pub(crate) const CLASS_OF_DEVICE: u32 = 0x200428;
+/// The AVRCP target's features: category 1 (player), where the headphones'
+/// buttons arrive
+pub(crate) const TARGET_FEATURES: u16 = AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER;
+
 /// AVDTP signal identifiers (AVDTP 8.5)
 const AVDTP_SI_SET_CONFIGURATION: u8 = 0x03;
 const AVDTP_SI_START: u8 = 0x07;
 const AVDTP_SI_SUSPEND: u8 = 0x09;
 
+/// LMP subversions Realtek chips report while running their ROM code,
+/// before a firmware download (BTstack's btstack_chipset_realtek.c)
 fn is_realtek_rom_lmp(lmp_subver: u16) -> bool {
     matches!(lmp_subver, 0x1200 | 0x8723 | 0x8821 | 0x8761 | 0x8822 | 0x8852 | 0x8851)
+}
+
+/// The newest HCI version a Realtek ROM code with this LMP subversion
+/// reports, where a controller with built-in firmware reports the same
+/// subversion with a newer one: the RTL8761BU's ROM code reports HCI 10
+/// (issue #808), an ASUS USB-BT600 on its built-in firmware 0x8761 with
+/// HCI 14. None: no such controller known, the subversion alone decides.
+fn realtek_rom_max_hci(lmp_subver: u16) -> Option<u8> {
+    match lmp_subver {
+        0x8761 => Some(10),
+        _ => None,
+    }
+}
+
+/// A Realtek controller on its ROM code: an LMP subversion of
+/// [`is_realtek_rom_lmp`] at an HCI version the ROM code reports
+/// ([`realtek_rom_max_hci`])
+fn is_realtek_rom(lmp_subver: u16, hci_ver: u8) -> bool {
+    is_realtek_rom_lmp(lmp_subver) && realtek_rom_max_hci(lmp_subver).is_none_or(|max| hci_ver <= max)
 }
 
 /// The warning for a controller of a vendor whose chips need a firmware
@@ -130,6 +160,79 @@ fn missing_loader_warning(company: u16, loader_ok: bool, virtual_controller: boo
     Some(format!(
         "no firmware loader ran for this {name} controller; it runs the firmware it has (ROM only, unless Windows loaded one)"
     ))
+}
+
+/// A Realtek controller runs its ROM code while no Realtek setup ran: no
+/// chip of BTstack's table configured (`realtek_pid` 0) and no loader of ours
+/// loaded it ([`is_realtek_rom`])
+fn rom_without_setup(
+    company: u16,
+    lmp_subver: u16,
+    hci_ver: u8,
+    realtek_pid: u16,
+    loader_ok: bool,
+    virtual_controller: bool,
+) -> bool {
+    company == COMPANY_ID_REALTEK
+        && realtek_pid == 0
+        && !loader_ok
+        && !virtual_controller
+        && is_realtek_rom(lmp_subver, hci_ver)
+}
+
+/// How a loader's error ends the adapter's start, and what the user is told
+/// (crate::FirmwareFailure):
+/// - a file not found: Missing, with the files (Intel's go in the firmware
+///   folder; the other vendors' come from their Windows driver), or Invalid
+///   when the firmware folder had it but it was not usable (`loaded`'s
+///   rejections), so the user deletes or replaces it
+/// - a file the loader read but refused (another ROM's): Invalid when it was
+///   the firmware folder's, else Missing (the driver's is the wrong one)
+/// - the chip stopped answering once the loader had begun (`step`):
+///   FirmwareFailed with the step (issue #692)
+/// - a replug: NeedsReplug; anything else (a chip the loader does not know):
+///   Failed
+pub(crate) fn loader_failure(
+    vendor: &str,
+    e: &bringup::LoadError,
+    missing: Vec<String>,
+    loaded: &crate::driver_files::LoadedFirmware,
+    step: &str,
+) -> (InitFailure, Option<crate::FirmwareFailure>) {
+    use bringup::LoadError;
+    let vendor_s = vendor.to_owned();
+    let in_folder = |file: &str| {
+        loaded.folder_files.iter().any(|f| f.eq_ignore_ascii_case(file))
+            || loaded.rejected.iter().any(|r| r.folder && r.file.eq_ignore_ascii_case(file))
+    };
+    match e {
+        LoadError::Replug(_) => (InitFailure::NeedsReplug, None),
+        LoadError::MissingFile(file) | LoadError::BadFile { file, .. } if in_folder(file) => (
+            InitFailure::FirmwareMissing,
+            Some(crate::FirmwareFailure::Invalid { vendor: vendor_s, file: file.clone() }),
+        ),
+        LoadError::MissingFile(file) | LoadError::BadFile { file, .. } => {
+            let files = if missing.is_empty() { vec![file.clone()] } else { missing };
+            (
+                InitFailure::FirmwareMissing,
+                Some(crate::FirmwareFailure::Missing {
+                    vendor: vendor_s,
+                    files,
+                    folder: vendor == "Intel",
+                    driver_installed: None,
+                }),
+            )
+        }
+        LoadError::Timeout(_) | LoadError::Command { .. } | LoadError::Rejected(_) | LoadError::Host(_)
+            if !step.is_empty() =>
+        {
+            (
+                InitFailure::FirmwareFailed,
+                Some(crate::FirmwareFailure::Download { vendor: vendor_s, step: step.to_owned() }),
+            )
+        }
+        _ => (InitFailure::Failed, None),
+    }
 }
 
 pub(crate) struct HostApp {
@@ -164,12 +267,19 @@ pub(crate) struct HostApp {
     pub local_seid: u8,
     pub remote_seid: u8,
     pub remote_addr: Option<[u8; 6]>,
+    /// The device of the AVRCP link (it may not be the A2DP one: an
+    /// Auracast receiver such as Xiaomi Buds 5 connects its own)
+    avrcp_addr: Option<[u8; 6]>,
     /// ACL handle of the HFP service level connection, once up
     pub hfp_acl: Option<u16>,
     /// The HFP audio connection (headset microphone)
     pub voice: crate::voice::Voice,
     /// Keyboards and mice (experimental, HostConfig::hid)
     pub hid: crate::hid::HidHost,
+    /// The A2DP sink tool (developer mode): off unless the core turns it on
+    pub sink: crate::sink::Sink,
+    /// More headphones (developer mode): further A2DP source connections
+    pub outputs: crate::outputs::Outputs,
     pub streaming: bool,
     /// Codec of the configured stream (RTP or not)
     pub stream_codec: Option<CodecKind>,
@@ -201,6 +311,7 @@ pub(crate) struct HostApp {
     completed_by_handle: std::collections::BTreeMap<u16, u64>,
     rtk_version_seen: bool,
     rtk_lmp_first: u16,
+    rtk_hci_first: u8,
     rtk_verify_pending: bool,
     /// Version reads left before the download stays "not verified"
     rtk_verify_tries: u8,
@@ -213,6 +324,9 @@ pub(crate) struct HostApp {
     /// A chip loader finished without error in this run (its firmware
     /// loaded, or running already): no "no loader" warning then
     loader_ok: bool,
+    /// The loader's last step that sent the chip something ("download"),
+    /// for the error when it stops part way (issue #692)
+    loader_step: &'static str,
 
     // ---- AVRCP ----
     volume_in_flight: Option<Instant>,
@@ -250,11 +364,66 @@ pub(crate) struct HostApp {
     stall: crate::stall_watch::StallWatch,
 }
 
+/// The SET_CONFIGURATION of `config` from the local endpoint `local` on the
+/// A2DP connection `cid` (the stream's, or a further headphone's,
+/// [`crate::outputs`]); BTstack's request status
+pub(crate) fn send_config(stack: &Stack, cid: u16, local: u8, config: &Configuration) -> u8 {
+    match &config.request {
+        ConfigRequest::Sbc {
+            sampling_frequency,
+            channel_mode,
+            blocks,
+            subbands,
+            allocation,
+            min_bitpool,
+            max_bitpool,
+        } => stack.a2dp_set_config_sbc(
+            cid,
+            local,
+            config.remote_seid,
+            *sampling_frequency,
+            match channel_mode {
+                ChannelMode::Mono => AVDTP_CHANNEL_MODE_MONO,
+                ChannelMode::DualChannel => AVDTP_CHANNEL_MODE_DUAL_CHANNEL,
+                ChannelMode::Stereo => AVDTP_CHANNEL_MODE_STEREO,
+                ChannelMode::JointStereo => AVDTP_CHANNEL_MODE_JOINT_STEREO,
+            },
+            match blocks {
+                4 => AVDTP_SBC_BLOCK_LENGTH_4,
+                8 => AVDTP_SBC_BLOCK_LENGTH_8,
+                12 => AVDTP_SBC_BLOCK_LENGTH_12,
+                _ => AVDTP_SBC_BLOCK_LENGTH_16,
+            },
+            if *subbands == 4 { AVDTP_SBC_SUBBANDS_4 } else { AVDTP_SBC_SUBBANDS_8 },
+            match allocation {
+                Allocation::Loudness => AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS,
+                Allocation::Snr => AVDTP_SBC_ALLOCATION_METHOD_SNR,
+            },
+            *min_bitpool,
+            *max_bitpool,
+        ),
+        ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr } => stack.a2dp_set_config_aac(
+            cid,
+            local,
+            config.remote_seid,
+            match object_type {
+                AacObjectType::Mpeg2Lc => AVDTP_AAC_MPEG2_LC,
+                AacObjectType::Mpeg4Lc => AVDTP_AAC_MPEG4_LC,
+            },
+            *sampling_frequency,
+            *channels,
+            *bit_rate,
+            *vbr,
+        ),
+        ConfigRequest::Vendor(info) => stack.a2dp_set_config_other(cid, local, config.remote_seid, info),
+    }
+}
+
 /// Why the signaling connection failed. Page timeout, or a device that never
 /// took the connection: no answer. Connection / L2CAP RTX timeout, a
 /// connection BTstack gave up on, or an SDP query cut off: the link came up
 /// and then carried nothing.
-fn signaling_failure(status: u8) -> ConnectFailure {
+pub(crate) fn signaling_failure(status: u8) -> ConnectFailure {
     match status {
         ERROR_CODE_PAGE_TIMEOUT | ERROR_CODE_CONNECTION_ACCEPT_TIMEOUT_EXCEEDED => ConnectFailure::NoAnswer,
         L2CAP_CONNECTION_RESPONSE_RESULT_REFUSED_SECURITY
@@ -340,9 +509,12 @@ impl HostApp {
             local_seid: 0,
             remote_seid: 0,
             remote_addr: None,
+            avrcp_addr: None,
             hfp_acl: None,
             voice: Default::default(),
             hid,
+            sink: Default::default(),
+            outputs: Default::default(),
             streaming: false,
             stream_codec: None,
             endpoints: HashMap::new(),
@@ -360,12 +532,14 @@ impl HostApp {
             completed_by_handle: Default::default(),
             rtk_version_seen: false,
             rtk_lmp_first: 0,
+            rtk_hci_first: 0,
             rtk_verify_pending: false,
             rtk_verify_tries: 0,
             bcm_checked: false,
             loader: None,
             loader_shown: None,
             loader_ok: false,
+            loader_step: "",
             volume_in_flight: None,
             playback_status: AVRCP_PLAYBACK_STATUS_STOPPED,
             playback_prev_frames: 0,
@@ -385,6 +559,12 @@ impl HostApp {
             esco: EscoWatch::default(),
             stall: Default::default(),
         }
+    }
+
+    /// The Device ID record `addr` lists, for the link's details
+    pub(crate) fn device_id_read(&mut self, addr: [u8; 6], id: Option<crate::sdp_services::DeviceId>) {
+        self.link.device_id_read(addr, id);
+        self.publish_link();
     }
 
     /// The A2DP link's details into the stats (cleared without one)
@@ -417,21 +597,20 @@ impl HostApp {
     /// firmware running the loader is done after one command. The firmware
     /// folder first, then Intel's Windows driver.
     pub fn start_intel_loader(&mut self, stack: &Stack) {
-        let dir = self.setup.firmware_dir.clone();
-        tracing::info!("Intel adapter: checking bootloader firmware, folder {}", dir.display());
-        let loader = intel::Loader::new(Box::new(move |name| read_firmware_file(&dir, "intel", name)))
-            .with_driver(Box::new(intel::driver::from_windows_driver));
+        let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
+        tracing::info!("Intel adapter: checking bootloader firmware");
+        let loader = intel::Loader::new(crate::firmware_pick::reader(dir, adapter, intel::SOURCE))
+            .with_driver(Box::new(move |req| intel::driver::from_windows_driver_for(req, adapter)));
         self.start_loader(stack, Box::new(loader));
     }
 
     /// The MediaTek MT79xx firmware download (crate::mediatek), then HCI
     /// init: the firmware folder first, then MediaTek's Windows driver
+    /// (crate::firmware_pick)
     pub fn start_mediatek_loader(&mut self, stack: &Stack) {
-        let dir = self.setup.firmware_dir.clone();
-        tracing::info!("MediaTek adapter: checking its firmware, folder {}", dir.display());
-        let loader = mediatek::Loader::new(Box::new(move |name| {
-            read_firmware_file(&dir, "mediatek", name).or_else(|| mediatek::from_windows_driver(name))
-        }));
+        let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
+        tracing::info!("MediaTek adapter: checking its firmware");
+        let loader = mediatek::Loader::new(crate::firmware_pick::reader(dir, adapter, mediatek::SOURCE));
         // Developer > Debug: a register write and the command before reset
         let command = crate::debug_command::get().filter(|_| crate::debug_command::before_reset());
         let loader =
@@ -442,11 +621,9 @@ impl HostApp {
     /// The Qualcomm rampatch and NVM download (crate::qualcomm), then HCI
     /// init: the firmware folder first, then Qualcomm's Windows driver
     pub fn start_qualcomm_loader(&mut self, stack: &Stack) {
-        let dir = self.setup.firmware_dir.clone();
-        tracing::info!("Qualcomm adapter: checking its firmware, folder {}", dir.display());
-        let loader = qualcomm::Loader::new(Box::new(move |name| {
-            read_firmware_file(&dir, "qca", name).or_else(|| qualcomm::from_windows_driver(name))
-        }));
+        let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
+        tracing::info!("Qualcomm adapter: checking its firmware");
+        let loader = qualcomm::Loader::new(crate::firmware_pick::reader(dir, adapter, qualcomm::SOURCE));
         self.start_loader(stack, Box::new(loader));
     }
 
@@ -454,11 +631,9 @@ impl HostApp {
     /// (crate::atheros), then HCI init: the firmware folder first, then
     /// Qualcomm Atheros' Windows driver
     pub fn start_atheros_loader(&mut self, stack: &Stack) {
-        let dir = self.setup.firmware_dir.clone();
-        tracing::info!("Qualcomm Atheros adapter: checking its firmware, folder {}", dir.display());
-        let loader = atheros::Loader::new(Box::new(move |name| {
-            read_firmware_file(&dir, "qca", name).or_else(|| atheros::from_windows_driver(name))
-        }));
+        let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
+        tracing::info!("Qualcomm Atheros adapter: checking its firmware");
+        let loader = atheros::Loader::new(crate::firmware_pick::reader(dir, adapter, atheros::SOURCE));
         self.start_loader(stack, Box::new(loader));
     }
 
@@ -466,15 +641,10 @@ impl HostApp {
     /// driver has (crate::realtek_btnic), then HCI init: the firmware folder
     /// first, then the driver
     pub fn start_realtek_driver_loader(&mut self, stack: &Stack, chip: &'static str, file: &'static str) {
-        let dir = self.setup.firmware_dir.clone();
-        tracing::info!("Realtek {chip}: checking its firmware, folder {}", dir.display());
-        let loader = realtek_btnic::Loader::new(
-            Box::new(move |name| {
-                read_firmware_file(&dir, "realtek", name).or_else(|| realtek_btnic::from_windows_driver(name))
-            }),
-            chip,
-            file,
-        );
+        let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
+        tracing::info!("Realtek {chip}: checking its firmware");
+        let loader =
+            realtek_btnic::Loader::new(crate::firmware_pick::reader(dir, adapter, realtek_btnic::SOURCE), chip, file);
         self.start_loader(stack, Box::new(loader));
     }
 
@@ -493,9 +663,8 @@ impl HostApp {
         // No .hcd in the folder: BTstack's PatchRAM check after Read Local
         // Version has nothing to do
         self.bcm_checked = true;
-        let mut loader = broadcom::Loader::new(Box::new(move |name| {
-            read_firmware_file(&dir, "brcm", name).or_else(|| broadcom::from_windows_driver(name))
-        }));
+        let adapter = self.setup.firmware_adapter;
+        let mut loader = broadcom::Loader::new(crate::firmware_pick::reader(dir, adapter, broadcom::SOURCE));
         if let Some(marks) = self.setup.broadcom_marks.clone() {
             loader = loader.with_marks(marks, env!("CARGO_PKG_VERSION"));
         }
@@ -512,7 +681,8 @@ impl HostApp {
     /// A chip bring-up (crate::bringup) on the transport installed already,
     /// then HCI init
     fn start_loader(&mut self, stack: &Stack, mut loader: Box<dyn ChipLoader>) {
-        crate::set_missing_firmware(None);
+        crate::set_firmware_failure(None);
+        self.loader_step = "";
         if !stack.raw_begin() {
             tracing::error!("could not open the Bluetooth adapter");
             if let Some(tx) = self.setup.probe.take() {
@@ -571,6 +741,9 @@ impl HostApp {
     /// Tells HostConfig::on_loader where the loader is, when its step or
     /// percent changed (not for the tools, whose reports say it)
     fn show_loader(&mut self) {
+        if let Some(step) = self.loader.as_ref().map(|l| l.step()).filter(|s| !s.is_empty()) {
+            self.loader_step = step;
+        }
         let (Some(loader), Some(hook)) = (self.loader.as_ref(), self.setup.on_loader.as_ref()) else { return };
         if self.setup.probe.is_some() || loader.step().is_empty() {
             return;
@@ -610,6 +783,9 @@ impl HostApp {
         match result {
             Ok(outcome) => {
                 stack.raw_end();
+                if outcome == bringup::Outcome::Rom {
+                    crate::driver_files::note_rom();
+                }
                 let said = match outcome {
                     bringup::Outcome::AlreadyRunning => "firmware running already".to_owned(),
                     bringup::Outcome::Loaded { firmware, detail: Some(detail) } => {
@@ -635,16 +811,19 @@ impl HostApp {
             // drops them), and the transport keeps its bootloader mode (the
             // controller is still in its bootloader)
             Err(e) => {
-                let dir = self.setup.firmware_dir.display();
+                // File names only: the firmware folder's path holds the
+                // user's name
+                let step = self.loader_step;
                 match &e {
                     bringup::LoadError::MissingFile(file) => {
                         let files = loader.missing_file_hint(file);
                         tracing::error!(
-                            "{vendor} firmware download failed: {file} is not in {dir}. Put {files} there and \
-                             connect again."
+                            "{vendor} firmware download failed: {file} was not found in the firmware folder or \
+                             the vendor's Windows driver. Put {files} in the firmware folder and connect again."
                         );
                     }
-                    e => tracing::error!("{vendor} firmware download failed: {e} (firmware folder {dir})"),
+                    e if step.is_empty() => tracing::error!("{vendor} firmware download failed: {e}"),
+                    e => tracing::error!("{vendor} firmware download failed at the step \"{step}\": {e}"),
                 }
                 let said = match &e {
                     bringup::LoadError::MissingFile(file) => format!("{} missing", loader.missing_file_hint(file)),
@@ -653,16 +832,21 @@ impl HostApp {
                 self.show_loader_done(vendor, said, false);
                 // The adapter's start fails with the advice to replug it, or
                 // with the files to get
-                let failure = match &e {
-                    bringup::LoadError::Replug(_) => InitFailure::NeedsReplug,
-                    // Intel's files go in the firmware folder (other loaders
-                    // read theirs from the vendor's driver, their own advice)
-                    bringup::LoadError::MissingFile(file) if vendor == "Intel" => {
-                        crate::set_missing_firmware(Some(loader.missing_files(file).join(", ")));
-                        InitFailure::FirmwareMissing
-                    }
-                    _ => InitFailure::Failed,
+                let missing = match &e {
+                    bringup::LoadError::MissingFile(file) => loader.missing_files(file),
+                    _ => Vec::new(),
                 };
+                let (failure, mut why) =
+                    loader_failure(vendor, &e, missing, &crate::driver_files::loaded_firmware(), step);
+                // Whether the vendor's driver is there: "install it" or "its
+                // version has no firmware for this adapter"
+                if let Some(crate::FirmwareFailure::Missing { folder: false, driver_installed, .. }) = &mut why {
+                    *driver_installed = self
+                        .setup
+                        .firmware_adapter
+                        .and_then(|(vid, pid)| crate::driver_facts::vendor_driver_installed(vid, pid));
+                }
+                crate::set_firmware_failure(why);
                 self.init_failed(failure);
             }
         }
@@ -684,7 +868,7 @@ impl HostApp {
         }
         let pid = self.setup.realtek_pid;
         if pid != 0 {
-            tracing::info!("Realtek adapter PID 0x{pid:04X}, firmware folder {}", self.setup.firmware_dir.display());
+            tracing::info!("Realtek adapter PID 0x{pid:04X}");
             // The driver opens the .bin files (csrc/realtek.c); the
             // extension-less copies earlier versions made are not needed
             if let Some((fw, cfg)) = self.setup.realtek_files.clone() {
@@ -692,14 +876,25 @@ impl HostApp {
                 remove_alias(&self.setup.firmware_dir, &cfg);
             }
             let driver_fw = self.setup.realtek_firmware_file.as_ref().map(|p| p.to_string_lossy().into_owned());
-            if let Some(p) = &self.setup.realtek_firmware_file {
-                tracing::info!(
-                    "Realtek firmware from Realtek's Windows driver ({}, {} bytes)",
-                    p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
-                    std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
-                );
+            // Realtek's Windows driver's firmware, or the custom files
+            for (kind, p) in
+                [("firmware", &self.setup.realtek_firmware_file), ("config", &self.setup.realtek_config_file)]
+            {
+                if let Some(p) = p {
+                    tracing::info!(
+                        "Realtek {kind}: {} ({} bytes) instead of the chip's file in the firmware folder",
+                        p.file_name().map(|n| n.to_string_lossy()).unwrap_or_default(),
+                        std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)
+                    );
+                }
             }
-            stack.realtek_setup(pid, &self.setup.firmware_dir.to_string_lossy(), driver_fw.as_deref());
+            let own_cfg = self.setup.realtek_config_file.as_ref().map(|p| p.to_string_lossy().into_owned());
+            stack.realtek_setup(
+                pid,
+                &self.setup.firmware_dir.to_string_lossy(),
+                driver_fw.as_deref(),
+                own_cfg.as_deref(),
+            );
             stack.set_chipset_realtek();
         } else {
             tracing::info!("no Realtek PID configured, skipping the Realtek chipset init");
@@ -719,30 +914,21 @@ impl HostApp {
             Some(file) => stack.set_link_key_store(Some(Box::new(FileLinkKeyStore::open(file)))),
             None => stack.set_link_key_store(None),
         }
-        // Audio (major 0x04), Hi-Fi audio device (minor 0x28), A2DP source;
-        // page timeout ~20 s (0x8000 * 0.625 ms)
-        stack.gap_setup(0x200428, 0x8000, &self.setup.local_name);
+        // Page timeout ~20 s (0x8000 * 0.625 ms)
+        stack.gap_setup(CLASS_OF_DEVICE, 0x8000, &self.setup.local_name);
         // L2CAP before any profile: it registers with HCI for Connection
         // Complete events
         stack.l2cap_init();
         // Before any link opens: the flush timeout is written when one does
-        let flush_ms = crate::stats::media_flush_ms();
-        stack.enable_media_flush(flush_ms);
-        if flush_ms > 0 {
-            tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
-        } else {
-            tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
-        }
+        self.flushes_seen = 0;
+        self.apply_media_flush(stack, crate::stats::configured_media_flush_ms());
         stack.sdp_init();
         stack.add_hci_event_handler();
         stack.a2dp_source_init();
         stack.avrcp_init();
         // Controller category 2 (monitor / amplifier): our CT sends absolute
         // volume; target category 1 (player): the headphones' buttons
-        stack.sdp_register_records(
-            AVRCP_FEATURE_MASK_CATEGORY_MONITOR_OR_AMPLIFIER,
-            AVRCP_FEATURE_MASK_CATEGORY_PLAYER_OR_RECORDER,
-        );
+        stack.sdp_register_records(AVRCP_FEATURE_MASK_CATEGORY_MONITOR_OR_AMPLIFIER, TARGET_FEATURES);
         self.register_endpoints(stack);
         // Battery level: HFP's service level connection; with voice
         // (headset microphone, developer mode) also the audio connection
@@ -776,6 +962,7 @@ impl HostApp {
         self.controller_company = None;
         self.rtk_version_seen = false;
         self.rtk_lmp_first = 0;
+        self.rtk_hci_first = 0;
         self.rtk_verify_pending = false;
         self.rtk_verify_tries = 0;
         self.init_started = Instant::now();
@@ -793,9 +980,8 @@ impl HostApp {
             let missing = self.missing_realtek_files(true);
             if !missing.is_empty() {
                 tracing::warn!(
-                    "the Realtek firmware is missing too ({} in {}): add it, then start again",
-                    missing.join(", "),
-                    self.setup.firmware_dir.display()
+                    "the Realtek firmware is missing too ({} in the firmware folder): add it, then start again",
+                    missing.join(", ")
                 );
             }
             self.init_failed(InitFailure::Failed);
@@ -809,8 +995,9 @@ impl HostApp {
             return Vec::new();
         };
         let dir = &self.setup.firmware_dir;
-        // Realtek's Windows driver's file stands in for the firmware
-        let fw = self.setup.realtek_firmware_file.is_none().then_some(fw);
+        // Realtek's Windows driver's file stands in for the firmware (the
+        // custom firmware's is the folder's own: checked as one)
+        let fw = (!self.setup.realtek_firmware_file.as_ref().is_some_and(|p| p.is_file())).then_some(fw);
         [fw, with_config.then_some(cfg)]
             .into_iter()
             .flatten()
@@ -870,6 +1057,7 @@ impl HostApp {
         // Some headphones (Sony ULT WEAR) ignore L2CAP on a link that is not
         // authenticated yet and drop it after 10 s (issue #602).
         stack.secure_next_sdp(Some(&addr));
+        self.update_media_flush(stack);
         match stack.a2dp_establish_stream(&addr) {
             Ok(cid) => {
                 tracing::debug!("establish: a2dp cid 0x{cid:04X}");
@@ -905,6 +1093,12 @@ impl HostApp {
         let (state, cid) = stack.avdtp_state_for_addr(&addr);
         tracing::debug!("A2DP of {}: {state:?} (cid 0x{cid:04X}, ours 0x{:04X})", addr_str(&addr), self.a2dp_cid);
         state == AvdtpState::Open && cid == self.a2dp_cid
+    }
+
+    /// The answer to an AVDTP query of ours is still awaited on the current
+    /// A2DP connection
+    pub fn a2dp_query_pending(&self, stack: &Stack) -> bool {
+        self.a2dp_cid != 0 && stack.avdtp_query_pending(self.a2dp_cid)
     }
 
     /// Takes the stream the device configured and opened itself for
@@ -1013,6 +1207,9 @@ impl HostApp {
         self.local_seid = local;
         self.remote_seid = config.remote_seid;
         self.stream_codec = Some(config.kind);
+        // A sink's delay report, if any, follows the configuration: it can
+        // come before the stream is open (STREAM_ESTABLISHED)
+        self.stats.set_sink_delay(None);
         self.esco.reconfigured();
         // Another stream setting (chosen by hand): the bit rate asked for
         // again, lowered only after the next voice link
@@ -1027,56 +1224,7 @@ impl HostApp {
             config.kind,
             config.request
         );
-        let status = match &config.request {
-            ConfigRequest::Sbc {
-                sampling_frequency,
-                channel_mode,
-                blocks,
-                subbands,
-                allocation,
-                min_bitpool,
-                max_bitpool,
-            } => stack.a2dp_set_config_sbc(
-                cid,
-                local,
-                config.remote_seid,
-                *sampling_frequency,
-                match channel_mode {
-                    ChannelMode::Mono => AVDTP_CHANNEL_MODE_MONO,
-                    ChannelMode::DualChannel => AVDTP_CHANNEL_MODE_DUAL_CHANNEL,
-                    ChannelMode::Stereo => AVDTP_CHANNEL_MODE_STEREO,
-                    ChannelMode::JointStereo => AVDTP_CHANNEL_MODE_JOINT_STEREO,
-                },
-                match blocks {
-                    4 => AVDTP_SBC_BLOCK_LENGTH_4,
-                    8 => AVDTP_SBC_BLOCK_LENGTH_8,
-                    12 => AVDTP_SBC_BLOCK_LENGTH_12,
-                    _ => AVDTP_SBC_BLOCK_LENGTH_16,
-                },
-                if *subbands == 4 { AVDTP_SBC_SUBBANDS_4 } else { AVDTP_SBC_SUBBANDS_8 },
-                match allocation {
-                    Allocation::Loudness => AVDTP_SBC_ALLOCATION_METHOD_LOUDNESS,
-                    Allocation::Snr => AVDTP_SBC_ALLOCATION_METHOD_SNR,
-                },
-                *min_bitpool,
-                *max_bitpool,
-            ),
-            ConfigRequest::Aac { object_type, sampling_frequency, channels, bit_rate, vbr } => stack
-                .a2dp_set_config_aac(
-                    cid,
-                    local,
-                    config.remote_seid,
-                    match object_type {
-                        AacObjectType::Mpeg2Lc => AVDTP_AAC_MPEG2_LC,
-                        AacObjectType::Mpeg4Lc => AVDTP_AAC_MPEG4_LC,
-                    },
-                    *sampling_frequency,
-                    *channels,
-                    *bit_rate,
-                    *vbr,
-                ),
-            ConfigRequest::Vendor(info) => stack.a2dp_set_config_other(cid, local, config.remote_seid, info),
-        };
+        let status = send_config(stack, cid, local, config);
         tracing::debug!("set configuration: request status 0x{status:02X}");
         status
     }
@@ -1096,6 +1244,13 @@ impl HostApp {
     }
 
     pub fn pause_stream(&mut self, stack: &Stack) {
+        self.request_suspend(stack);
+        self.set_streaming(false);
+        self.send_link_reads(stack);
+    }
+
+    /// Leave media state alone until the peer accepts the request.
+    pub fn request_suspend(&mut self, stack: &Stack) -> bool {
         if self.a2dp_cid != 0 && self.local_seid != 0 {
             let status = stack.a2dp_pause_stream(self.a2dp_cid, self.local_seid);
             tracing::debug!(
@@ -1105,10 +1260,10 @@ impl HostApp {
             );
             if status == ERROR_CODE_SUCCESS {
                 self.shared.update(|s| s.profiles_closing |= CLOSING_SUSPEND);
+                return true;
             }
         }
-        self.set_streaming(false);
-        self.send_link_reads(stack);
+        false
     }
 
     /// Paging long after the page timeout: the controller lost the Create
@@ -1335,8 +1490,19 @@ impl HostApp {
         }
     }
 
+    /// Developer mode's limit on the media link's ACL packets in the
+    /// controller is reached: the next packet waits for a completed one
+    fn controller_full(&self, stack: &Stack) -> bool {
+        let max = u32::from(codec::dev::overrides().controller_media_max);
+        max != 0 && self.media_acl.and_then(|h| stack.acl_packets_in_controller(h)).is_some_and(|n| n >= max)
+    }
+
     fn kick_media(&mut self, stack: &Stack) {
         if self.streaming && !self.can_send_requested && self.a2dp_cid != 0 && !self.media.is_empty() {
+            if self.controller_full(stack) {
+                // Number Of Completed Packets asks again
+                return;
+            }
             self.can_send_requested = true;
             self.can_send_asked = Some(Instant::now());
             tracing::trace!("media: request can send now (queued {})", self.media.slots());
@@ -1447,6 +1613,9 @@ impl HostApp {
             self.stats.timing.completed_events.fetch_add(1, Ordering::Relaxed);
             // BTstack counted the completed packets before passing it on
             self.sample_controller_backlog(stack);
+            // A packet held back by developer mode's limit may go now
+            self.drop_stale_media(now);
+            self.kick_media(stack);
         }
         if self.link.on_hci(ev, p, self.streaming) {
             self.publish_link();
@@ -1677,11 +1846,24 @@ impl HostApp {
                 // BTstack accepts it; the link that comes up is the device's own
                 let Some(addr) = addr_at(p, 2) else { return };
                 tracing::debug!("HCI connection request from {}", addr_str(&addr));
+                // Before Connection Complete, where the flush timeout is set
+                self.update_media_flush(stack);
                 self.shared.update(|s| {
                     if !s.acl_requests.contains(&addr) {
                         s.acl_requests.push(addr);
                     }
                 });
+            }
+            HCI_EVENT_META_GAP => {
+                // An LE link of ours: its remote controller is read (LeCore
+                // keeps the company, issue #799)
+                if let Some(c) = btstack_sys::events::le_connection_complete(p)
+                    && c.status == ERROR_CODE_SUCCESS
+                    && c.role == 0
+                {
+                    self.link.le_connected(c.handle & 0x0FFF, c.peer_addr);
+                    self.send_link_reads(stack);
+                }
             }
             HCI_EVENT_CONNECTION_COMPLETE => {
                 let (Some(status), Some(handle), Some(addr)) = (u8_at(p, 2), le16(p, 3), addr_at(p, 5)) else {
@@ -1706,7 +1888,8 @@ impl HostApp {
                     tracing::info!("HCI ACL connection established to {}", addr_str(&addr));
                     self.link.connected(stack, handle & 0x0FFF, addr);
                     let target = self.remote_addr == Some(addr);
-                    self.shared.update(|s| {
+                    let acl = u8_at(p, 11) == Some(1);
+                    let notify_idle = self.shared.update(|s| {
                         s.acl_up_from = Some(addr);
                         let by_device = s.acl_requests.contains(&addr);
                         s.acl_requests.retain(|&a| a != addr);
@@ -1718,7 +1901,11 @@ impl HostApp {
                             s.target_acl_handle = Some(handle & 0x0FFF);
                             s.target_encrypted = false;
                         }
+                        by_device && acl && !s.connected && !s.streaming
                     });
+                    if notify_idle {
+                        let _ = self.events.send(HostEvent::DeviceConnected(addr));
+                    }
                 }
             }
             GAP_EVENT_INQUIRY_RESULT => {
@@ -1855,6 +2042,7 @@ impl HostApp {
                     false
                 });
                 self.link.disconnected(handle);
+                self.sink.link_down(handle);
                 self.publish_link();
                 if self.media_acl == Some(handle) {
                     self.media_acl = None;
@@ -1874,8 +2062,9 @@ impl HostApp {
                     tracing::warn!("connection lost");
                     let _ = self.events.send(HostEvent::ConnectionLost);
                 }
+                self.update_media_flush(stack);
             }
-            HCI_EVENT_A2DP_META => self.handle_a2dp(stack, p),
+            HCI_EVENT_A2DP_META if !self.outputs.owns(le16(p, 3).unwrap_or(0)) => self.handle_a2dp(stack, p),
             HCI_EVENT_AVRCP_META => self.handle_avrcp(stack, p),
             _ => {}
         }
@@ -1887,29 +2076,32 @@ impl HostApp {
         // A Realtek download read back below settles the HCI version later
         let mut verifying = false;
         tracing::debug!(
-            "realtek check: pid 0x{:04X}, version seen {}, first LMP subversion 0x{:04X} (ROM {})",
+            "realtek check: pid 0x{:04X}, version seen {}, first LMP subversion 0x{:04X}, HCI version {} (ROM {})",
             self.setup.realtek_pid,
             self.rtk_version_seen,
             self.rtk_lmp_first,
-            is_realtek_rom_lmp(self.rtk_lmp_first)
+            self.rtk_hci_first,
+            is_realtek_rom(self.rtk_lmp_first, self.rtk_hci_first)
         );
         if self.setup.realtek_pid != 0 {
             if self.rtk_version_seen {
                 // Judged by the LMP subversion, as BTstack's Realtek driver
                 // does: firmware loaded in an earlier session survives until
-                // the adapter loses power, and the download is then skipped
-                if !is_realtek_rom_lmp(self.rtk_lmp_first) {
+                // the adapter loses power, and the download is then skipped.
+                // An ASUS USB-BT600 on its built-in firmware reports the ROM
+                // code's 0x8761 with a newer HCI version (issue #808).
+                if !is_realtek_rom(self.rtk_lmp_first, self.rtk_hci_first) {
                     tracing::info!(
-                        "Realtek firmware already running from an earlier session (LMP subversion 0x{:04X}), download skipped",
-                        self.rtk_lmp_first
+                        "Realtek firmware already running, from an earlier session or built in (LMP subversion 0x{:04X}, HCI version {}), download skipped",
+                        self.rtk_lmp_first,
+                        self.rtk_hci_first
                     );
                 } else if let [fw, ..] = self.missing_realtek_files(false).as_slice() {
                     // Issue #81: without the firmware file there was nothing
                     // to download, the controller stays on its ROM code
                     tracing::warn!(
-                        "Realtek firmware NOT loaded (LMP subversion 0x{:04X} is the ROM code; {fw} missing in {})",
-                        self.rtk_lmp_first,
-                        self.setup.firmware_dir.display()
+                        "Realtek firmware NOT loaded (LMP subversion 0x{:04X} is the ROM code; {fw} missing in the firmware folder)",
+                        self.rtk_lmp_first
                     );
                     self.shared.update(|s| s.realtek_rom = true);
                 } else {
@@ -2065,12 +2257,13 @@ impl HostApp {
             // The first read of an init comes before the firmware download
             if !self.rtk_version_seen {
                 self.rtk_lmp_first = lmp_subver;
+                self.rtk_hci_first = hci_ver;
             }
             self.rtk_version_seen = true;
             if self.rtk_verify_pending {
                 self.rtk_verify_pending = false;
                 self.shared.update(|s| s.hci_version_settled = true);
-                if is_realtek_rom_lmp(lmp_subver) {
+                if is_realtek_rom(lmp_subver, hci_ver) {
                     tracing::warn!(
                         "Realtek firmware NOT loaded (LMP subversion 0x{lmp_subver:04X} is the ROM code); check the firmware files"
                     );
@@ -2082,6 +2275,25 @@ impl HostApp {
                     );
                 }
             }
+        }
+        // A Realtek controller no Realtek setup ran for (an ID no table
+        // knows, issue #808): on its ROM code, firmware the stack never
+        // loads. Told as the Realtek ROM case is, once per start.
+        if rom_without_setup(
+            manufacturer,
+            lmp_subver,
+            hci_ver,
+            self.setup.realtek_pid,
+            self.loader_ok,
+            self.setup.virtual_controller,
+        ) && !self.shared.lock().realtek_rom
+        {
+            tracing::warn!(
+                "Realtek controller on its ROM code (LMP subversion 0x{lmp_subver:04X}) and no Realtek firmware set up for it: \
+                 it cannot connect or stream"
+            );
+            crate::driver_files::note_rom();
+            self.shared.update(|s| s.realtek_rom = true);
         }
         if let Some(why) = missing_loader_warning(manufacturer, self.loader_ok, self.setup.virtual_controller) {
             tracing::warn!("{why}");
@@ -2097,19 +2309,18 @@ impl HostApp {
         }
         self.bcm_checked = true;
         tracing::debug!(
-            "broadcom: looking for PatchRAM in {} for adapters {:04X?}",
-            self.setup.firmware_dir.display(),
+            "broadcom: looking for PatchRAM in the firmware folder for adapters {:04X?}",
             self.setup.broadcom_ids
         );
         match find_bcm_hcd(&self.setup.firmware_dir, &self.setup.broadcom_ids) {
             Some(path) => {
-                tracing::info!("Broadcom PatchRAM {}", path.display());
+                tracing::info!("Broadcom PatchRAM {}", crate::driver_files::file_name(&path));
                 stack.set_chipset_bcm(&path.to_string_lossy());
             }
-            None => tracing::info!(
-                "Broadcom controller: no usable .hcd in {}, running ROM firmware",
-                self.setup.firmware_dir.display()
-            ),
+            None => {
+                tracing::info!("Broadcom controller: no usable .hcd in the firmware folder, running ROM firmware");
+                crate::driver_files::note_rom();
+            }
         }
     }
 
@@ -2393,8 +2604,6 @@ impl HostApp {
                     self.local_seid,
                     self.remote_seid
                 );
-                // A sink's delay report, if any, follows the configuration
-                self.stats.set_sink_delay(None);
                 self.shared.update(|s| {
                     s.media_mtu = mtu;
                     s.stream_done = Some(true);
@@ -2436,6 +2645,8 @@ impl HostApp {
                 self.send_link_reads(stack);
                 self.shared.update(|s| {
                     s.streaming = false;
+                    // A suspended stream stays configured and open: a
+                    // device's own one is still taken over, not configured
                     s.profiles_closing &= !CLOSING_SUSPEND;
                 });
             }
@@ -2446,6 +2657,8 @@ impl HostApp {
                 self.shared.update(|s| {
                     s.streaming = false;
                     s.profiles_closing &= !CLOSING_SUSPEND;
+                    s.stream_config = None;
+                    s.stream_done = None;
                 });
             }
             Some(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED) => {
@@ -2467,6 +2680,7 @@ impl HostApp {
                         closing |= CLOSING_AVRCP;
                     }
                     self.avrcp_cid = 0;
+                    self.avrcp_addr = None;
                 }
                 if let Some(acl) = self.hfp_acl.take() {
                     if let Some(e) = self.voice.stop(stack) {
@@ -2514,6 +2728,8 @@ impl HostApp {
                     s.streaming = false;
                     s.disconnect_occurred = true;
                     s.link_lost_reason = 0;
+                    s.stream_config = None;
+                    s.stream_done = None;
                     s.released = true;
                 });
                 let _ = self.events.send(HostEvent::ConnectionLost);
@@ -2692,7 +2908,11 @@ impl HostApp {
                     return;
                 }
                 self.avrcp_cid = cid;
-                tracing::info!("AVRCP connected (cid 0x{cid:04x})");
+                self.avrcp_addr = crate::events::addr_at(p, 6);
+                tracing::info!(
+                    "AVRCP connected (cid 0x{cid:04x}{})",
+                    self.avrcp_addr.map(|a| format!(", {}", addr_str(&a))).unwrap_or_default()
+                );
                 self.volume_in_flight = None;
                 // Remembered volume first, while AVRCP is idle, so the audio
                 // does not start at the headphones' own (maybe loud) level
@@ -2719,6 +2939,7 @@ impl HostApp {
                 tracing::info!("AVRCP disconnected (cid 0x{:04x})", le16(p, 3).unwrap_or(0));
                 stack.timer_stop(TIMER_PLAYBACK);
                 self.avrcp_cid = 0;
+                self.avrcp_addr = None;
                 self.shared.update(|s| s.profiles_closing &= !CLOSING_AVRCP);
                 // A reconnect restores the volume the headphones had last
                 let c = &self.controls;
@@ -2774,6 +2995,14 @@ impl HostApp {
     }
 
     fn on_button(&mut self, stack: &Stack, op: u8, pressed: bool) {
+        // A receiver of the broadcast not let to control the player (the
+        // AVRCP link's device, which may not be the A2DP one)
+        if let Some(addr) = [self.avrcp_addr, self.remote_addr].into_iter().flatten().find(crate::receiver_silenced) {
+            if pressed {
+                tracing::info!("AVRCP button 0x{op:02x} from {} ignored (Auracast receiver)", addr_str(&addr));
+            }
+            return;
+        }
         // The IPC clients get every known button, press and release, also
         // with the media keys off
         if let Some(button) = avrcp_button(op) {
@@ -2820,6 +3049,7 @@ impl HostApp {
     }
 
     fn set_playback_status(&mut self, stack: &Stack, status: u8, why: &str) {
+        self.outputs.set_playback_status(stack, status);
         if self.avrcp_cid == 0 || status == self.playback_status {
             return;
         }
@@ -2832,6 +3062,33 @@ impl HostApp {
         tracing::info!("AVRCP playback status {} -> {} ({why})", name(self.playback_status), name(status));
         self.playback_status = status;
         stack.avrcp_target_set_playback_status(self.avrcp_cid, status);
+    }
+
+    /// Sets the controller's flush timeout for the ACL links opened from now
+    /// on (0 = off)
+    fn apply_media_flush(&mut self, stack: &Stack, flush_ms: u16) {
+        stack.enable_media_flush(flush_ms);
+        crate::stats::set_media_flush_applied(flush_ms);
+        if flush_ms > 0 {
+            tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
+        } else if codec::dev::overrides().media_flush_off {
+            tracing::info!("A2DP media: controller flush off (developer mode)");
+        } else {
+            tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
+        }
+    }
+
+    /// The next ACL link gets the flush timeout developer mode set
+    /// meanwhile. Only while no link is open: a link set up with the flush
+    /// timeout must keep media flush's handling of a flush.
+    fn update_media_flush(&mut self, stack: &Stack) {
+        let flush_ms = crate::stats::configured_media_flush_ms();
+        if flush_ms != crate::stats::media_flush_ms() && self.shared.lock().acl_links.is_empty() {
+            // The controller's count starts again at 0
+            self.count_flushes(stack);
+            self.flushes_seen = 0;
+            self.apply_media_flush(stack, flush_ms);
+        }
     }
 
     /// Adds the media packets the controller dropped since the last call to
@@ -3009,6 +3266,10 @@ impl HostApp {
 
     fn on_radio_command_complete(&mut self, opcode: u16, p: &[u8]) {
         let rp = p.get(5..).unwrap_or(&[]);
+        // A reading of the A2DP sink tool's source: not the stream's link
+        if self.sink.on_radio(opcode, rp) {
+            return;
+        }
         match opcode {
             HCI_OPCODE_SET_AFH_HOST_CHANNEL_CLASSIFICATION => {
                 if rp.first().is_some_and(|&s| s != ERROR_CODE_SUCCESS) {
@@ -3070,6 +3331,7 @@ impl HostApp {
         if !any {
             return;
         }
+        self.hid.flush_usb_output(stack);
         self.hid.sync_leds(stack);
         if let Some(le) = self.le.as_mut().filter(|le| le.initialized()) {
             le.run(stack, crate::le::modules::hogp::HogpModule::sync_leds);
@@ -3094,6 +3356,11 @@ impl App for HostApp {
             if let Some(e) = self.voice.on_sco(stack, packet_type, packet) {
                 let _ = self.events.send(e);
             }
+            return;
+        }
+        // The A2DP sink tool's media packets
+        if source == Source::SinkMedia {
+            self.sink.on_media(channel as u8, packet);
             return;
         }
         // LE Audio's ISO data (a headset microphone) as well as its events
@@ -3131,10 +3398,41 @@ impl App for HostApp {
                     }
                 }
             }
-            Source::A2dp => self.handle_a2dp(stack, packet),
-            Source::AvdtpSink => self.handle_sep(packet),
+            Source::A2dp => {
+                // A further headphone's connection (more headphones,
+                // developer mode): its own handling
+                let limit = self.controls.media_payload_limit.load(Ordering::Acquire) as u16;
+                if self.outputs.on_a2dp(stack, packet, limit) {
+                    return;
+                }
+                // The A2DP sink tool's connections are not the source role's:
+                // every A2DP event has its cid at byte 3. While the tool is
+                // on, a connection a device opens is the tool's; the source
+                // role's is the one BlueCaster opened (establish)
+                let cid = le16(packet, 3).unwrap_or(0);
+                if self.sink.on()
+                    && subevent(packet) == Some(A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED)
+                    && cid != self.a2dp_cid
+                {
+                    self.sink.claim(cid);
+                }
+                if self.sink.owns(cid) {
+                    tracing::trace!("A2DP sink: source role event {:02X?} of its connection ignored", packet.get(2));
+                } else {
+                    self.handle_a2dp(stack, packet)
+                }
+            }
+            Source::AvdtpSink => {
+                if !self.outputs.on_avdtp(packet) && !self.sink.on_avdtp(stack, packet) {
+                    self.handle_sep(packet);
+                }
+            }
             Source::Hfp => {
-                if event_type(packet) == Some(HCI_EVENT_HFP_META) {
+                // A further headphone's HFP (acl handle at byte 3): the
+                // stream's headphones keep battery and voice
+                if self.outputs.owns_acl(le16(packet, 3).unwrap_or(0)) {
+                    tracing::debug!("more headphones: HFP event {:02X?} of a further headphone ignored", packet.get(2));
+                } else if event_type(packet) == Some(HCI_EVENT_HFP_META) {
                     self.handle_hfp(stack, packet)
                 }
             }
@@ -3145,10 +3443,27 @@ impl App for HostApp {
                     self.hid.on_event(stack, packet)
                 }
             }
-            Source::Rfcomm | Source::Sco | Source::L2capCbm | Source::L2capClassic => {}
+            Source::Rfcomm | Source::Sco | Source::L2capCbm | Source::L2capClassic | Source::SinkMedia => {}
             Source::Avrcp | Source::AvrcpController | Source::AvrcpTarget => {
                 if event_type(packet) == Some(HCI_EVENT_AVRCP_META) {
-                    self.handle_avrcp(stack, packet)
+                    match self.outputs.on_avrcp(stack, packet) {
+                        crate::outputs::AvrcpTaken::No => {}
+                        crate::outputs::AvrcpTaken::Yes => return,
+                        // A TWS pair's second: its buttons as the stream's
+                        crate::outputs::AvrcpTaken::Button(op, pressed) => {
+                            self.on_button(stack, op, pressed);
+                            return;
+                        }
+                        crate::outputs::AvrcpTaken::PlayStatus(cid) => {
+                            stack.avrcp_target_play_status(cid, 0xFFFF_FFFF, 0xFFFF_FFFF, self.playback_status);
+                            return;
+                        }
+                    }
+                    if self.sink.takes_avrcp(packet, self.remote_addr) {
+                        self.sink.on_avrcp(stack, source, packet)
+                    } else {
+                        self.handle_avrcp(stack, packet)
+                    }
                 }
             }
             // LE (only after Stack::le_init)
@@ -3184,6 +3499,8 @@ impl App for HostApp {
         }
         self.drop_stale_media(Instant::now());
         self.kick_media(stack);
+        self.outputs.drop_stale(Instant::now());
+        self.outputs.kick_all(stack);
     }
 
     fn on_timer(&mut self, stack: &Stack, id: u32) {
@@ -3200,6 +3517,13 @@ impl App for HostApp {
             TIMER_LINK_COMMAND => self.link_command_timeout(stack),
             TIMER_ESCO_WATCH => self.esco_tick(stack),
             TIMER_STALL_WATCH => self.stall_tick(stack),
+            crate::sink::TIMER_SINK_VISIBLE => self.sink.visible_timeout(stack),
+            crate::sink::TIMER_SINK_RADIO => {
+                let features = self.sink.acl().and_then(|h| self.link.features(h));
+                if self.sink.radio_tick(stack, features) {
+                    stack.timer_start(crate::sink::TIMER_SINK_RADIO, crate::sink::RADIO_TICK_MS);
+                }
+            }
             TIMER_HID_LEDS => {
                 self.hid_leds_tick(stack);
                 stack.timer_start(TIMER_HID_LEDS, crate::hid::LEDS_TICK_MS);
@@ -3238,6 +3562,7 @@ impl App for HostApp {
     fn on_exit(&mut self, stack: &Stack) {
         tracing::debug!("run loop exit (a2dp cid 0x{:04X}, avrcp cid 0x{:04X})", self.a2dp_cid, self.avrcp_cid);
         self.set_streaming(false);
+        self.outputs.stop();
         self.rfcomm.stop();
         self.l2cap.stop();
         // Nothing may stay pressed in Windows
@@ -3276,31 +3601,18 @@ fn remove_alias(dir: &Path, stem: &str) {
     let alias_data = std::fs::read(&alias).ok();
     let Ok(source_data) = std::fs::read(&source) else {
         match alias_data {
-            Some(a) => tracing::info!("{stem}.bin missing, using {} ({} bytes)", alias.display(), a.len()),
-            None => tracing::warn!("firmware file missing: {}", source.display()),
+            Some(a) => tracing::info!("{stem}.bin missing, using {stem} ({} bytes)", a.len()),
+            None => tracing::warn!("firmware file missing in the firmware folder: {stem}.bin"),
         }
         return;
     };
     tracing::info!("{stem}.bin: {} bytes", source_data.len());
     if alias_data.is_some_and(|a| a == source_data) {
         match std::fs::remove_file(&alias) {
-            Ok(()) => tracing::info!("deleted {}, a copy of {stem}.bin", alias.display()),
-            Err(e) => tracing::warn!("could not delete {}: {e}", alias.display()),
+            Ok(()) => tracing::info!("deleted {stem}, a copy of {stem}.bin"),
+            Err(e) => tracing::warn!("could not delete {stem}: {}", e.kind()),
         }
     }
-}
-
-/// A firmware file of a chip loader from the firmware folder, or from the
-/// vendor's folder in it as linux-firmware has them ("intel")
-fn read_firmware_file(dir: &Path, vendor_dir: &str, name: &str) -> Option<Vec<u8>> {
-    [dir.join(name), dir.join(vendor_dir).join(name)].iter().find_map(|path| match std::fs::read(path) {
-        Ok(data) => {
-            tracing::debug!("firmware file {}: {} bytes", path.display(), data.len());
-            crate::driver_files::note_folder_file();
-            Some(data)
-        }
-        Err(_) => None,
-    })
 }
 
 /// A Broadcom .hcd from the firmware folder: linux-firmware brcm/ names them
@@ -3312,7 +3624,10 @@ fn find_bcm_hcd(dir: &Path, adapters: &[(u16, u16)]) -> Option<PathBuf> {
         .filter_map(|e| e.ok().map(|e| e.path()))
         .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("hcd")))
         .collect();
-    tracing::debug!("broadcom: .hcd files {files:?}");
+    tracing::debug!(
+        "broadcom: .hcd files {:?}",
+        files.iter().map(|f| crate::driver_files::file_name(f)).collect::<Vec<_>>()
+    );
     for (vid, pid) in adapters {
         let tag = format!("-{vid:04x}-{pid:04x}.");
         if let Some(f) =
@@ -3386,6 +3701,95 @@ mod tests {
     };
     use crate::Button;
     use btstack_sys::consts::*;
+
+    #[test]
+    fn loader_errors_become_firmware_errors() {
+        use super::{is_realtek_rom, loader_failure, rom_without_setup};
+        use crate::bringup::LoadError;
+        use crate::driver_files::{LoadedFirmware, Rejected};
+        use crate::{FirmwareFailure, InitFailure};
+        let none = LoadedFirmware::default();
+        let missing = LoadError::MissingFile("BT_RAM_CODE_MT7925_1_1_hdr.bin".into());
+        // Every vendor's missing file is a firmware error; Intel's go in
+        // the folder, the others' come from the driver
+        assert_eq!(
+            loader_failure("MediaTek", &missing, vec![], &none, "chip ID"),
+            (
+                InitFailure::FirmwareMissing,
+                Some(FirmwareFailure::Missing {
+                    vendor: "MediaTek".into(),
+                    files: vec!["BT_RAM_CODE_MT7925_1_1_hdr.bin".into()],
+                    folder: false,
+                    driver_installed: None,
+                })
+            )
+        );
+        let sfi = LoadError::MissingFile("ibt-0040-0041.sfi".into());
+        let files = vec!["ibt-0040-0041.sfi".to_string(), "ibt-0040-0041.ddc".to_string()];
+        assert!(matches!(
+            loader_failure("Intel", &sfi, files, &none, "version").1,
+            Some(FirmwareFailure::Missing { folder: true, ref files, .. }) if files.len() == 2
+        ));
+        // Only a broken copy in the firmware folder: delete or replace it
+        let broken = LoadedFirmware {
+            rejected: vec![Rejected {
+                file: "BT_RAM_CODE_MT7925_1_1_hdr.bin".into(),
+                folder: true,
+                why: "a web page, not firmware".into(),
+            }],
+            ..LoadedFirmware::default()
+        };
+        assert_eq!(
+            loader_failure("MediaTek", &missing, vec![], &broken, "chip ID").1,
+            Some(FirmwareFailure::Invalid { vendor: "MediaTek".into(), file: "BT_RAM_CODE_MT7925_1_1_hdr.bin".into() })
+        );
+        // A file refused after reading: the folder's is invalid, the
+        // driver's means the driver is the wrong one
+        let bad = LoadError::BadFile { file: "AthrBT_0x00000302.dfu".into(), why: "made for another ROM version" };
+        let from_folder =
+            LoadedFirmware { folder_files: vec!["AthrBT_0x00000302.dfu".into()], ..LoadedFirmware::default() };
+        assert!(matches!(
+            loader_failure("Qualcomm", &bad, vec![], &from_folder, "version").1,
+            Some(FirmwareFailure::Invalid { .. })
+        ));
+        assert!(matches!(
+            loader_failure("Qualcomm", &bad, vec![], &none, "version").1,
+            Some(FirmwareFailure::Missing { folder: false, .. })
+        ));
+        // Stopped part way: the step (issue #692)
+        assert_eq!(
+            loader_failure("MediaTek", &LoadError::Timeout("download"), vec![], &none, "download"),
+            (
+                InitFailure::FirmwareFailed,
+                Some(FirmwareFailure::Download { vendor: "MediaTek".into(), step: "download".into() })
+            )
+        );
+        // Before any step, a chip it does not know, a replug: as before
+        assert_eq!(loader_failure("MediaTek", &LoadError::Host("x"), vec![], &none, ""), (InitFailure::Failed, None));
+        assert_eq!(
+            loader_failure("MediaTek", &LoadError::Unsupported("x"), vec![], &none, "chip ID"),
+            (InitFailure::Failed, None)
+        );
+        let replug = LoadError::Replug(Box::new(LoadError::Timeout("patch download")));
+        assert_eq!(loader_failure("Broadcom", &replug, vec![], &none, "download"), (InitFailure::NeedsReplug, None));
+
+        // A Realtek ROM with no setup (issue #808), and the cases that are not
+        assert!(rom_without_setup(0x005D, 0x8761, 10, 0, false, false), "issue #808's ROM code");
+        assert!(!rom_without_setup(0x005D, 0x8761, 14, 0, false, false), "built-in firmware (ASUS USB-BT600)");
+        assert!(rom_without_setup(0x005D, 0x8852, 14, 0, false, false), "no HCI limit known for 0x8852");
+        assert!(!rom_without_setup(0x005D, 0x8761, 10, 0x8771, false, false), "the Realtek setup checks its own");
+        assert!(!rom_without_setup(0x005D, 0x8852, 10, 0, true, false), "a loader of ours loaded it");
+        assert!(!rom_without_setup(0x005D, 0x1234, 10, 0, false, false), "firmware runs");
+        assert!(!rom_without_setup(0x000F, 0x8761, 10, 0, false, false), "not Realtek");
+        assert!(!rom_without_setup(0x005D, 0x8761, 10, 0, false, true), "the emulator");
+
+        // The Realtek setup's own check (issue #808: an ASUS USB-BT600 with
+        // Custom chosen showed "Firmware not loaded" on its built-in firmware)
+        assert!(is_realtek_rom(0x8761, 10), "the RTL8761BU's ROM code");
+        assert!(!is_realtek_rom(0x8761, 14), "built-in firmware (ASUS USB-BT600)");
+        assert!(!is_realtek_rom(0xDFC6, 10), "RTL8761BU firmware loaded");
+        assert!(is_realtek_rom(0x8852, 14), "no HCI limit known for 0x8852");
+    }
 
     #[test]
     fn avrcp_operations_name_their_buttons() {

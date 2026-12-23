@@ -62,7 +62,7 @@ pub struct Store {
     /// and the event, for the [`Store::begin_resync`] that follows
     gap: Option<(Option<u64>, u64, Event)>,
     next_token: u64,
-    /// Developer > Debug's "Show unsupported features" is on
+    /// Developer > Debug > UI's "Show unsupported features" is on
     assume_supported: bool,
     /// `snap` was rewritten for it ([`crate::view::preview`])
     assumed: bool,
@@ -94,7 +94,7 @@ impl Store {
         self.logs.clear();
     }
 
-    /// Developer > Debug's "Show unsupported features" (developer mode
+    /// Developer > Debug > UI's "Show unsupported features" (developer mode
     /// only): the state shows everything as supported from now on -> whether
     /// the snapshot is to be asked for ([`Store::begin_resync`]), to show
     /// the core's own again
@@ -251,7 +251,7 @@ impl Store {
                 snap.profiles = profiles;
                 snap.active_profile = active_profile;
             }
-            Event::Settings(v) => snap.settings = v,
+            Event::Settings(v) => snap.settings = *v,
             Event::Update(v) => snap.update = v,
             Event::Capture(v) => snap.capture = v,
             Event::V1Running(v) => snap.v1_running = v,
@@ -266,6 +266,13 @@ impl Store {
                 snap.hid_rolled_back = rolled_back;
             }
             Event::HidHealth(v) => snap.hid_health = v,
+            Event::Sink(v) => snap.sink = v,
+            Event::Outputs(v) => snap.outputs = v,
+            Event::OutputsChannel(v) => snap.outputs_channel = v,
+            Event::PcLink(v) => snap.pc_link = v,
+            Event::Gaia(v) => snap.gaia = v,
+            Event::RateTest(v) => snap.rate_test = v,
+            Event::HotkeysFailed(v) => snap.hotkeys_failed = v,
             _ => return false,
         }
         true

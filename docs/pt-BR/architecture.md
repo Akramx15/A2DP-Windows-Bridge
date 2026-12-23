@@ -23,6 +23,7 @@ O BlueCaster leva codecs Bluetooth de alta qualidade ao Windows sem um driver de
 - **Codecs**: LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ e SBC, além de LC3 via LE Audio (experimental).
 - **Pilha Bluetooth do próprio Windows**: para A2DP, oferece suporte apenas a SBC, aptX clássico e AAC (somente no Windows 11). O BlueCaster adiciona os demais.
 - **Transporte**: **BTstack + WinUSB**. Tudo é executado no modo de usuário, então não é preciso assinar drivers.
+  - Um driver próprio do BlueCaster para adaptadores está em desenvolvimento como opção experimental do modo de desenvolvedor. Veja a [nota para desenvolvedores](../driver-method-dev).
 - **Linguagem**: o BlueCaster 2.0 é escrito em Rust.
   - As bibliotecas em C que não podem ser substituídas (BTstack e os codificadores dos codecs) são compiladas a partir do código-fonte e chamadas por meio de pequenos crates FFI.
   - Todo o resto é Rust, incluindo o codificador SBC.
@@ -365,7 +366,7 @@ Alguns fones de ouvido só oferecem um codec ou uma taxa de bits depois que o ap
 | **Huawei / Honor** | Um perfil solicita LDAC e os fones não o informam. Nunca no Automático | Ativa o modo "qualidade de som em primeiro lugar" dos fones e conecta novamente. Se o LDAC ainda não aparecer, o módulo desativa o modo outra vez nos fones em que o modo estava desativado |
 | **OPPO** | Há uma transmissão com LHDC V5 (escolhido ou pelo Automático) | Solicita Hi-Res aos fones uma vez e reconecta uma vez para ler o que eles passam a informar. O resultado é registrado com os codecs do dispositivo (`device_codecs.json`) até que `device.forget_codecs` o apague |
 
-A guia Fabricantes do modo de desenvolvedor define quando cada módulo é executado (Automático, Sempre, Nunca) e oferece as opções próprias do fabricante.
+Desenvolvedor > Transmissão > Fabricantes define quando cada módulo é executado (Automático, Sempre, Nunca) e oferece as opções próprias do fabricante.
 
 ### Pareamentos (`link_keys`, `win-sys::bt_keys`) {#pairings-link_keys-win-sysbt_keys}
 
