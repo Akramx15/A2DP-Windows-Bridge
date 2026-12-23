@@ -76,6 +76,8 @@ pub const TRACE_FOR: Duration = Duration::from_secs(3600);
 pub const OWN_TARGETS: &[&str] = &[
     "bluecaster_core",
     "bt_host",
+    // The Rust stack: bt_stack and bt_stack_host
+    "bt_stack",
     "bt_hci",
     "bt_chips",
     "bt_store",
