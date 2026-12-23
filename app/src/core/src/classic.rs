@@ -21,6 +21,7 @@ use std::process::Child;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use bluecaster_core::adapter_registry::{Claim, Role, registry};
 use ipc::{
     ClassicConfig, ClassicDevice, ClassicStatus, ClientMessage, Method, PROTOCOL_VERSION, read_frame, write_frame,
 };
@@ -69,7 +70,7 @@ struct Inner {
     /// When it was started last
     spawned: Option<Instant>,
     /// The adapter it was started on
-    adapter: String,
+    claim: Option<Claim>,
     phase: Phase,
     detail: Option<String>,
     /// classic.start ran, no classic.stop since
@@ -180,7 +181,7 @@ impl Classic {
     pub fn wake(&self, config: &Path, adapter: &str) -> Result<(), String> {
         let mut g = self.lock();
         let alive = g.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
-        if alive && g.adapter.eq_ignore_ascii_case(adapter) {
+        if alive && g.claim.as_ref().is_some_and(|c| c.adapter().eq_ignore_ascii_case(adapter)) {
             return Ok(());
         }
         if !alive && g.spawned.is_some_and(|t| t.elapsed() < RESPAWN_AFTER) {
@@ -191,6 +192,7 @@ impl Classic {
             let _ = old.kill();
             let _ = old.wait();
         }
+        g.claim = None;
         let dir = rear_dir(config);
         if let Err(e) = prepare_rear_settings(&dir, adapter) {
             drop(g);
@@ -209,6 +211,7 @@ impl Classic {
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             cmd.creation_flags(CREATE_NO_WINDOW);
         }
+        let claim = registry().claim(Role::ClassicRear, adapter);
         match cmd.spawn() {
             Ok(c) => {
                 tracing::info!(
@@ -218,7 +221,7 @@ impl Classic {
                 );
                 g.child = Some(c);
                 g.spawned = Some(Instant::now());
-                g.adapter = adapter.to_string();
+                g.claim = Some(claim);
                 g.phase = Phase::Starting;
                 g.detail = None;
                 Ok(())
@@ -252,6 +255,7 @@ impl Classic {
             }
             let _ = c.wait();
         }
+        g.claim = None;
         g.phase = Phase::Off;
         g.detail = None;
         g.spawned = None;
@@ -319,6 +323,9 @@ impl Classic {
         let alive = {
             let mut g = self.lock();
             let alive = g.child.as_mut().is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+            if !alive {
+                g.claim = None;
+            }
             if !alive && matches!(g.phase, Phase::Up | Phase::Starting) {
                 g.phase = Phase::Failed;
                 g.detail = Some("the second adapter's core ended".into());

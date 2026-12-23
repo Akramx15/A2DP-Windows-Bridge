@@ -42,6 +42,7 @@ use hci_transport::{Transport, TransportConfig};
 use le_audio::broadcast::BroadcastGroup;
 use serde::{Deserialize, Serialize};
 
+use crate::adapter_registry::{Role, registry};
 use crate::auracast_assist::{self as assist, Ask, Assistants, BroadcastSide, Job, Out, Receiver};
 use crate::messages::Msg;
 use crate::sink_child::ChildTransport;
@@ -70,12 +71,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The error for an adapter that did not open
 const UNAVAILABLE: &str = "error.sink_adapter_unavailable";
 
-/// The adapter (instance ID) of the child running now
-static OWN_ADAPTER: Mutex<Option<String>> = Mutex::new(None);
-
 /// The USB adapter the assistants' process has open or is about to
 pub fn own_adapter() -> Option<String> {
-    OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    registry().current(Role::Assistant)
 }
 
 /// The children started, ended or not (dropped once they are)
@@ -420,8 +418,7 @@ fn spawn(
     let starter = inner.clone();
     let rear_start = rear.as_ref().map(|r| r.1);
     let rear = rear.map(|r| r.0);
-    let usb = inner.adapter.clone();
-    *OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = usb.clone();
+    let claim = inner.adapter.as_deref().map(|id| registry().claim(Role::Assistant, id));
     let spawned = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
         if let Err(msg) = run_core_side(&spec, &starter, host, jobs, rear, rear_start, report, out.clone()) {
             out(&format!("Assistant: the second adapter did not open ({})", msg.key));
@@ -450,10 +447,7 @@ fn spawn(
             std::thread::sleep(Duration::from_millis(100));
         }
         starter.ended.store(true, Ordering::Release);
-        let mut own = OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner());
-        if own.is_some() && *own == usb && !usb.as_deref().is_some_and(|id| other_child_on(id, &starter)) {
-            *own = None;
-        }
+        drop(claim);
     });
     if spawned.is_err() {
         report.fail("the assistant's adapter did not open");
