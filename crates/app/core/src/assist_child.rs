@@ -33,7 +33,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bt_api::Host;
@@ -42,6 +42,7 @@ use hci_transport::{Transport, TransportConfig};
 use le_audio::broadcast::BroadcastGroup;
 use serde::{Deserialize, Serialize};
 
+use crate::adapter_registry::{Claim, Role, registry};
 use crate::auracast_assist::{self as assist, Ask, Assistants, BroadcastSide, Job, Out, Receiver};
 use crate::messages::Msg;
 use crate::sink_child::ChildTransport;
@@ -70,27 +71,9 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The error for an adapter that did not open
 const UNAVAILABLE: &str = "error.sink_adapter_unavailable";
 
-/// The adapter (instance ID) of the child running now
-static OWN_ADAPTER: Mutex<Option<String>> = Mutex::new(None);
-
 /// The USB adapter the assistants' process has open or is about to
 pub fn own_adapter() -> Option<String> {
-    OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-/// The children started, ended or not (dropped once they are)
-static CHILDREN: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
-
-/// Another child than `me` has the adapter `id` open or is about to: a
-/// broadcast's before, still taking its sources off
-fn other_child_on(id: &str, me: &Arc<Inner>) -> bool {
-    let mut list = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
-    list.retain(|w| w.strong_count() > 0);
-    list.iter().filter_map(Weak::upgrade).any(|c| {
-        !Arc::ptr_eq(&c, me)
-            && !c.ended.load(Ordering::Acquire)
-            && c.adapter.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))
-    })
+    registry().current(Role::Assistant)
 }
 
 /// The child's folder for its own data (GATT cache, classic keys)
@@ -280,11 +263,23 @@ struct Inner {
     stopping: AtomicBool,
     /// The child ended
     ended: AtomicBool,
-    /// The USB adapter it opens (instance ID)
-    adapter: Option<String>,
+    /// The USB adapter it has open or is about to, until it ended
+    claim: Mutex<Option<Claim>>,
 }
 
 impl Inner {
+    /// The child ended: its adapter is free from now on
+    fn set_ended(&self) {
+        self.claim.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// Another child has the adapter open or is about to: a broadcast's
+    /// before, still taking its sources off
+    fn other_child_there(&self) -> bool {
+        self.claim.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Claim::shared)
+    }
+
     /// One message to the child; false when it is not there
     fn send(&self, msg: &ToChild) -> bool {
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
@@ -318,7 +313,7 @@ impl Inner {
             match p.try_wait() {
                 Ok(Some(status)) => {
                     tracing::info!("Auracast assistant: the second adapter's process ended ({status})");
-                    self.ended.store(true, Ordering::Release);
+                    self.set_ended();
                     return;
                 }
                 Ok(None) if Instant::now() < deadline => {
@@ -329,7 +324,7 @@ impl Inner {
                     tracing::warn!("Auracast assistant: the second adapter's process did not end in time, ending it");
                     let _ = p.kill();
                     let _ = p.wait();
-                    self.ended.store(true, Ordering::Release);
+                    self.set_ended();
                     return;
                 }
             }
@@ -389,18 +384,16 @@ pub fn start_rear(
 }
 
 fn new_inner(spec: &ChildSpec) -> Arc<Inner> {
-    let inner = Arc::new(Inner {
+    Arc::new(Inner {
         process: Mutex::new(None),
         stdin: Mutex::new(None),
         stopping: AtomicBool::new(false),
         ended: AtomicBool::new(false),
-        adapter: match &spec.transport {
-            ChildTransport::Usb(id) => Some(id.clone()),
+        claim: Mutex::new(match &spec.transport {
+            ChildTransport::Usb(id) => Some(registry().claim(Role::Assistant, id)),
             ChildTransport::Tcp(_) => None,
-        },
-    });
-    CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&inner));
-    inner
+        }),
+    })
 }
 
 fn ask_of(inner: &Arc<Inner>) -> assist::AskElsewhere {
@@ -420,8 +413,6 @@ fn spawn(
     let starter = inner.clone();
     let rear_start = rear.as_ref().map(|r| r.1);
     let rear = rear.map(|r| r.0);
-    let usb = inner.adapter.clone();
-    *OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = usb.clone();
     let spawned = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
         if let Err(msg) = run_core_side(&spec, &starter, host, jobs, rear, rear_start, report, out.clone()) {
             out(&format!("Assistant: the second adapter did not open ({})", msg.key));
@@ -434,9 +425,9 @@ fn spawn(
         if let Some(start) = rear_start {
             crate::surround_rear::rear_ended(start);
         }
-        // Its process ended (or never started): the adapter is free, unless
-        // a newer broadcast's child took it. Polled, so that a stop that
-        // waits for it can still end it (Inner::wait)
+        // Its process ended (or never started): the adapter is free.
+        // Polled, so that a stop that waits for it can still end it
+        // (Inner::wait)
         loop {
             let running = starter
                 .process
@@ -449,18 +440,14 @@ fn spawn(
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        starter.ended.store(true, Ordering::Release);
-        let mut own = OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner());
-        if own.is_some() && *own == usb && !usb.as_deref().is_some_and(|id| other_child_on(id, &starter)) {
-            *own = None;
-        }
+        starter.set_ended();
     });
     if spawned.is_err() {
         report.fail("the assistant's adapter did not open");
         if let Some(start) = rear_start {
             crate::surround_rear::rear_ended(start);
         }
-        inner.ended.store(true, Ordering::Release);
+        inner.set_ended();
     }
 }
 
@@ -499,12 +486,13 @@ fn run_core_side(
         .creation_flags(CREATE_NO_WINDOW);
     // The core's stack leaves this adapter for the broadcast's (it was the
     // headphones'), and a broadcast's child before takes its sources off:
-    // the child opens it once both closed it
+    // the child opens it once both closed it. The device opened last, not
+    // the stack's claim: that one is gone between two stacks
     if let ChildTransport::Usb(id) = &spec.transport {
         let deadline = Instant::now() + READY_WAIT;
         while hci_transport::usb::last_opened_instance().is_some_and(|o| o.eq_ignore_ascii_case(id))
             || host().is_none()
-            || other_child_on(id, inner)
+            || inner.other_child_there()
         {
             if inner.stopping.load(Ordering::Acquire) {
                 return Ok(());

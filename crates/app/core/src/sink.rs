@@ -33,6 +33,7 @@ use bt_api::{Host, SinkPacket, SinkSetup, SinkShared};
 use codec::CodecKind;
 use session_host::host::render::{RenderChannel, RenderTarget};
 
+use crate::adapter_registry::{Claim, Role, registry};
 use crate::messages::Msg;
 use crate::service::ServiceEvent;
 use crate::sink_child::{ChildSpec, ChildTransport, SinkChild};
@@ -58,7 +59,6 @@ enum Origin {
         /// The adapter's instance ID (a virtual controller's address with
         /// the emulator)
         adapter: String,
-        usb: bool,
     },
 }
 
@@ -85,6 +85,8 @@ struct Run {
     /// The stack side's state and counters (the child's, as it reports them)
     shared: Arc<SinkShared>,
     thread: Option<JoinHandle<()>>,
+    /// The USB adapter of the tool's own process
+    claim: Option<Claim>,
 }
 
 impl Run {
@@ -100,9 +102,6 @@ pub struct SinkTool {
     /// One start at a time (a child's start takes seconds, without `run`
     /// locked meanwhile)
     starting: Mutex<()>,
-    /// The adapter a child is being started on: the core's own stack keeps
-    /// off it from the start
-    reserved: Mutex<Option<String>>,
 }
 
 /// The tool's reception at one moment ([`SinkTool::reception`])
@@ -225,9 +224,8 @@ impl SinkTool {
         if let Some(old) = old {
             stop_run(old);
         }
-        if usb {
-            *self.reserved.lock().unwrap_or_else(|e| e.into_inner()) = Some(adapter.clone());
-        }
+        // The core's own stack keeps off it from the start
+        let claim = usb.then(|| registry().claim(Role::SinkTool, &adapter));
         let (tx, rx) = mpsc::sync_channel(QUEUE_PACKETS);
         let shared = Arc::new(SinkShared::default());
         let changed = {
@@ -239,17 +237,15 @@ impl SinkTool {
         let started = SinkChild::start(&spec, shared.clone(), tx, changed);
         let result = started.and_then(|child| {
             let child = Arc::new(child);
-            let origin = Origin::Child { child: child.clone(), adapter, usb };
+            let origin = Origin::Child { child: child.clone(), adapter };
             spawn_decode(origin, Names::Child(child), shared, rx, output, spec.codecs.clone(), events).map_err(|e| {
                 tracing::warn!("A2DP sink: cannot start the decode thread: {e}");
                 Msg::new("error.sink_adapter_unavailable")
             })
         });
-        let r = result.map(|run| {
-            *self.run.lock().unwrap_or_else(|e| e.into_inner()) = Some(run);
-        });
-        *self.reserved.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        r
+        result.map(|run| {
+            *self.run.lock().unwrap_or_else(|e| e.into_inner()) = Some(Run { claim, ..run });
+        })
     }
 
     /// Turns the tool off (nothing when it is off)
@@ -264,14 +260,13 @@ impl SinkTool {
     /// The USB adapter of the tool's own process while it runs or starts:
     /// the core's stack never opens it
     pub fn own_adapter(&self) -> Option<String> {
-        if let Some(id) = self.reserved.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Some(id);
+        // A process that ended by itself has let go of it
+        if let Some(run) = self.run.lock().unwrap_or_else(|e| e.into_inner()).as_mut()
+            && (run.ended() || !matches!(&run.origin, Origin::Child { child, .. } if child.running()))
+        {
+            run.claim = None;
         }
-        let slot = self.run.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_ref().filter(|r| !r.ended()).map(|r| &r.origin) {
-            Some(Origin::Child { adapter, usb: true, child }) if child.running() => Some(adapter.clone()),
-            _ => None,
-        }
+        registry().current(Role::SinkTool)
     }
 
     /// The process id of the tool's own process, while it runs
@@ -329,6 +324,7 @@ impl Run {
 }
 
 fn stop_run(mut run: Run) {
+    run.claim = None;
     match &run.origin {
         Origin::Stack(host) => host.sink_disable(),
         Origin::Child { child, .. } => child.stop(),
@@ -388,7 +384,7 @@ fn spawn_decode(
         bytes: Vec::new(),
     };
     let thread = std::thread::Builder::new().name("sink-decode".into()).spawn(move || decode.run())?;
-    Ok(Run { origin, stop, report, output: out, reopen, codecs, shared, thread: Some(thread) })
+    Ok(Run { origin, stop, report, output: out, reopen, codecs, shared, thread: Some(thread), claim: None })
 }
 
 /// Where the source's name comes from
