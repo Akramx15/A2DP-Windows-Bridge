@@ -33,11 +33,13 @@ mod linux_text;
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
-// Only macOS calls all of it. Linux asks no tools and writes its secrets
-// itself, a system without a type of its own calls none of it yet, and on
-// Windows only the tests build it.
+// A system without a type of its own calls none of it yet, and on Windows
+// only the tests build it.
 #[cfg(any(not(windows), test))]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "not all of it is called on this system"))]
+#[cfg_attr(
+    not(any(target_os = "macos", target_os = "linux")),
+    expect(dead_code, reason = "not all of it is called on this system")
+)]
 mod unix;
 #[cfg(windows)]
 mod windows;

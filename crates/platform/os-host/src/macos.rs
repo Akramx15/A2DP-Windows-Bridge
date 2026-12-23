@@ -21,15 +21,11 @@ use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::macos_text;
-use crate::unix::{self, NOT_IMPLEMENTED, ask, not_yet};
+use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
 /// macOS, for the core
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MacOs;
-
-/// IMAGE_FILE_MACHINE_*, as os-api names a processor architecture
-const MACHINE_X64: u16 = 0x8664;
-const MACHINE_ARM64: u16 = 0xAA64;
 
 /// How long ago the kernel's time `name` was, by the clock that shows the
 /// date (macOS moves these times along when that clock is set)
@@ -174,19 +170,19 @@ impl os_api::Radios for MacOs {
     }
 }
 
-/// Until the Keychain holds a key for them, no secret is written
-/// ([`unix::write_secret`])
+/// Not encrypted until the Keychain holds a key for them: only the
+/// files' permissions keep other users out ([`unix::secrets`])
 impl os_api::Secrets for MacOs {
     fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
-        unix::read_secret(path)
+        unix::secrets::read_secret(path)
     }
 
     fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
-        unix::write_secret(path, data)
+        unix::secrets::write_secret(path, data)
     }
 
     fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>> {
-        unix::unprotect(blob)
+        unix::secrets::unprotect(blob)
     }
 
     /// There is no service, so no scope of its own

@@ -4,7 +4,9 @@
 //! `bluecaster_core::os_hooks` for BlueCaster).
 //!
 //! Without it every read and write fails. Keys are never written as plain
-//! text because a program forgot to set it.
+//! text because a program forgot to set it. On a system without encryption
+//! for secrets yet (macOS and Linux today), the platform layer saves them as
+//! plain files only the user can read.
 
 use std::io;
 use std::path::Path;

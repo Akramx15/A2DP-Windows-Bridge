@@ -1,16 +1,15 @@
 //! What is the same on every system but Windows: the answers about things
 //! only Windows has, the clock, the secrets while no key store is used, and
 //! how a system's own tools are asked. Free functions, which each system's
-//! type calls. Std only; the tests run on Windows too.
+//! type calls. Std only; the tests run on Windows too, except those of the
+//! secrets, whose files need POSIX permissions.
 
 use std::io;
-use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use os_api::OsError;
 use os_api::power::{PlanUsb, SleepSetup};
-use os_api::secrets::is_encrypted;
 use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 
 // ---- What is not there yet -----------------------------------------------
@@ -23,14 +22,15 @@ pub(crate) fn not_yet(what: &str) -> OsError {
     OsError { code: NOT_IMPLEMENTED, text: format!("{what}: not implemented on {} yet", std::env::consts::OS) }
 }
 
-fn unsupported(what: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, format!("{what} on {} yet", std::env::consts::OS))
-}
+/// IMAGE_FILE_MACHINE_*, as os-api names a processor architecture
+pub(crate) const MACHINE_X64: u16 = 0x8664;
+pub(crate) const MACHINE_ARM64: u16 = 0xAA64;
 
 // ---- The system's own tools ----------------------------------------------
 
 /// What a tool of the system prints; None if it does not run or reports an
 /// error. Give its full path, so that nothing in PATH takes its place.
+#[cfg_attr(target_os = "linux", expect(dead_code, reason = "Linux answers from files"))]
 pub(crate) fn ask(tool: &str, args: &[&str]) -> Option<String> {
     let out = Command::new(tool).args(args).stdin(Stdio::null()).stderr(Stdio::null()).output().ok()?;
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
@@ -76,27 +76,76 @@ fn instant_us(debug: &str) -> Option<u64> {
 
 // ---- Secrets while no key store is used ----------------------------------
 
-/// Refused: std has no encryption, and neither a plain-text file nor a
-/// scrambled one may pass as a protected one. Pairings then last until the
-/// program ends.
-pub(crate) fn write_secret(_path: &Path, _data: &[u8]) -> io::Result<()> {
-    Err(unsupported("secrets cannot be encrypted, so they are not saved"))
-}
+/// Plain files that only this user can read. Nothing encrypts them yet, so
+/// their permissions are all that keeps other users out.
+#[cfg(not(windows))]
+pub(crate) mod secrets {
+    use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
+    use std::io::{self, Write as _};
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _, PermissionsExt as _};
+    use std::path::{Path, PathBuf};
 
-/// A plain-text file is returned and stays as it is, as on Windows when it
-/// cannot be encrypted. An encrypted one stays in place too, with an error
-/// that is not NotFound: nothing is written over it, and it is not damaged,
-/// only not readable here.
-pub(crate) fn read_secret(path: &Path) -> io::Result<Vec<u8>> {
-    let bytes = std::fs::read(path)?;
-    if is_encrypted(&bytes) {
-        return unprotect(&bytes);
+    use os_api::secrets::is_encrypted;
+
+    /// A secret file and its folder: for this user alone
+    const SECRET_FILE: u32 = 0o600;
+    const SECRET_FOLDER: u32 = 0o700;
+
+    /// An encrypted file is one of Windows'. It stays in place, with an error
+    /// that is not NotFound: nothing is written over it, and it is not
+    /// damaged, only not readable here.
+    pub(crate) fn read_secret(path: &Path) -> io::Result<Vec<u8>> {
+        let data = fs::read(path)?;
+        if is_encrypted(&data) {
+            return unprotect(&data);
+        }
+        // The keys are of use even where the permissions cannot be changed
+        let _ = keep_private(path);
+        Ok(data)
     }
-    Ok(bytes)
-}
 
-pub(crate) fn unprotect(_blob: &[u8]) -> io::Result<Vec<u8>> {
-    Err(unsupported("encrypted files cannot be read"))
+    /// A folder that is there already keeps its permissions: it may hold
+    /// more than BlueCaster's files
+    pub(crate) fn write_secret(path: &Path, data: &[u8]) -> io::Result<()> {
+        if let Some(dir) = path.parent() {
+            DirBuilder::new().recursive(true).mode(SECRET_FOLDER).create(dir)?;
+        }
+        let mut tmp = path.as_os_str().to_owned();
+        tmp.push(".tmp");
+        let tmp = PathBuf::from(tmp);
+        // One left behind by a crash
+        match fs::remove_file(&tmp) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        write_private(&tmp, data).and_then(|()| fs::rename(&tmp, path)).inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })
+    }
+
+    pub(crate) fn unprotect(_blob: &[u8]) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("encrypted files cannot be read on {} yet", std::env::consts::OS),
+        ))
+    }
+
+    /// Takes the other users' access to a secret file away, which a file
+    /// copied here from elsewhere may give
+    fn keep_private(path: &Path) -> io::Result<()> {
+        let file = File::open(path)?;
+        if file.metadata()?.permissions().mode() & 0o077 != 0 {
+            file.set_permissions(Permissions::from_mode(SECRET_FILE))?;
+        }
+        Ok(())
+    }
+
+    /// Writes a new file that no other user can open at any moment
+    fn write_private(path: &Path, data: &[u8]) -> io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create_new(true).mode(SECRET_FILE).open(path)?;
+        file.write_all(data)?;
+        file.sync_all()
+    }
 }
 
 // ---- What only Windows has -----------------------------------------------
@@ -184,22 +233,97 @@ mod tests {
         let (at, us) = steady_moment();
         assert_eq!(instant_us(&format!("{at:?}")), Some(us));
     }
+}
+
+#[cfg(all(test, not(windows)))]
+mod secret_tests {
+    use std::fs::{self, Permissions};
+    use std::io;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::{Path, PathBuf};
+
+    use super::secrets::{read_secret, write_secret};
+
+    /// A folder of the test's own, not made yet
+    fn folder(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("bluecaster-unix-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn mode(path: &Path) -> u32 {
+        fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A file every user can read, in a folder every user can open
+    fn wide_file(root: &Path, data: &[u8]) -> PathBuf {
+        fs::create_dir_all(root).unwrap();
+        fs::set_permissions(root, Permissions::from_mode(0o755)).unwrap();
+        let file = root.join("keys");
+        fs::write(&file, data).unwrap();
+        fs::set_permissions(&file, Permissions::from_mode(0o644)).unwrap();
+        file
+    }
 
     #[test]
-    fn no_secret_is_written_unprotected() {
-        let dir = std::env::temp_dir().join(format!("bluecaster-unix-secrets-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("keys");
-        assert_eq!(write_secret(&file, b"key").unwrap_err().kind(), io::ErrorKind::Unsupported);
+    fn a_secret_is_this_users_alone() {
+        let root = folder("secrets");
+        let file = root.join("pairing").join("keys");
         assert_eq!(read_secret(&file).unwrap_err().kind(), io::ErrorKind::NotFound);
-        // A file that is there stays as it is
-        std::fs::write(&file, b"plain").unwrap();
-        assert_eq!(read_secret(&file).unwrap(), b"plain");
+        write_secret(&file, b"first").unwrap();
+        assert_eq!(read_secret(&file).unwrap(), b"first");
+        assert_eq!((mode(&file), mode(&root.join("pairing")), mode(&root)), (0o600, 0o700, 0o700));
+        // Over the old file, with one a crash left behind
+        let left = root.join("pairing").join("keys.tmp");
+        fs::write(&left, b"half").unwrap();
+        write_secret(&file, b"second").unwrap();
+        assert_eq!(read_secret(&file).unwrap(), b"second");
+        assert_eq!(mode(&file), 0o600);
+        assert!(!left.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_copied_secret_becomes_private() {
+        let root = folder("copied");
+        let file = wide_file(&root, b"key");
+        assert_eq!(read_secret(&file).unwrap(), b"key");
+        assert_eq!(mode(&file), 0o600);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn writing_over_a_wide_file_makes_it_private() {
+        let root = folder("wide");
+        let file = wide_file(&root, b"old");
+        write_secret(&file, b"new").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"new");
+        assert_eq!(mode(&file), 0o600);
+        // The folder was there before and stays as it is
+        assert_eq!(mode(&root), 0o755);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_failed_write_leaves_no_file_behind() {
+        let root = folder("failed");
+        // A folder in the file's place, which no file can replace
+        let file = root.join("keys");
+        fs::create_dir_all(&file).unwrap();
+        assert!(write_secret(&file, b"key").is_err());
+        assert!(file.is_dir());
+        assert!(!root.join("keys.tmp").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Windows' files cannot be read here, and are left as they are
+    #[test]
+    fn an_encrypted_secret_stays() {
+        let root = folder("encrypted");
         let encrypted = [os_api::secrets::MAGIC.as_slice(), b"blob"].concat();
-        std::fs::write(&file, &encrypted).unwrap();
+        let file = wide_file(&root, &encrypted);
         assert_eq!(read_secret(&file).unwrap_err().kind(), io::ErrorKind::Unsupported);
-        assert_eq!(std::fs::read(&file).unwrap(), encrypted);
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(fs::read(&file).unwrap(), encrypted);
+        let _ = fs::remove_dir_all(&root);
     }
 }

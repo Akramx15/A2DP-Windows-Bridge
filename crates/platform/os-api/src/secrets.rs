@@ -3,7 +3,9 @@
 use std::io;
 use std::path::Path;
 
-/// Encrypts for the account the process runs as, in the process's [`Scope`]
+/// Encrypts for the account the process runs as, in the process's [`Scope`].
+/// On a system without encryption for secrets yet (macOS and Linux today),
+/// they are saved as plain files only the user can read.
 pub trait Secrets: Send + Sync {
     /// The content of the secret file `path`. A plain-text file is returned
     /// as it is and rewritten encrypted. NotFound when there is no file, or
