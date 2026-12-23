@@ -2246,10 +2246,11 @@ fn broadcast_once(
         let channels = plan.channel_count() as u32;
         let rate = plan.top_sampling_hz();
         let rear = plan.cis.iter().flat_map(|c| &c.channels).any(|c| c.source.is_third_lane_on());
-        let sub = crate::matrix_mix::sub_of(
-            crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast)
-                .outputs(plan.cis.iter().flat_map(|c| &c.channels).map(|c| c.source), rear),
-        );
+        let sub = crate::matrix_mix::sub_of(pipeline::mix::stream_outputs(
+            &crate::matrix_mix::handle(crate::matrix_mix::Target::Auracast),
+            plan.cis.iter().flat_map(|c| &c.channels).map(|c| c.source),
+            rear,
+        ));
         let format = audio.format();
         if layout.is_matrix() {
             crate::matrix_mix::set_live(

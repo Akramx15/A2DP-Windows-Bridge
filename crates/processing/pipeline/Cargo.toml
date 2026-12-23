@@ -19,6 +19,8 @@ le-audio.workspace = true
 le-game-codec = { workspace = true, optional = true }
 dsp.workspace = true
 speaker-layout.workspace = true
+# The matrix mixer
+spatial-matrix.workspace = true
 tracing.workspace = true
 rtrb.workspace = true
 

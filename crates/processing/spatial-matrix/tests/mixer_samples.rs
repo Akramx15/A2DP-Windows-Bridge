@@ -3,10 +3,10 @@
 //! the mixer moved out of the crate pipeline.
 
 use dsp::EqBand;
-use pipeline::eq::EqSettings;
-use pipeline::mix::{INPUTS, MixHandle, MixSettings, Mixer, Outputs, StereoPost};
+use dsp::eq::EqSettings;
+use spatial_matrix::{INPUTS, MixHandle, MixSettings, Mixer, Outputs, StereoPost};
+use speaker_layout::LANES;
 
-const LANES: usize = pipeline::le::LANES;
 /// Frames of a block, and blocks of a run (the settings change half way)
 const BLOCK: usize = 480;
 const BLOCKS: usize = 20;
@@ -48,9 +48,9 @@ fn run(channels: usize, mask: u32, outputs: Outputs, first: MixSettings, then: M
         }
         mixer.refresh();
         let eq = mixer.eq_active();
-        for out in buf.chunks_exact_mut(LANES) {
+        for out in buf.as_chunks_mut::<LANES>().0 {
             ch.iter_mut().for_each(|v| *v = noise.next());
-            out.copy_from_slice(&mixer.apply(&ch));
+            *out = mixer.apply(&ch);
         }
         if eq {
             mixer.eq_block(&mut buf, LANES);
@@ -179,7 +179,7 @@ fn the_stereo_stage_keeps_its_samples() {
         assert!(post.eq_active());
         let mut buf: Vec<f32> = (0..2 * BLOCK).map(|_| noise.next()).collect();
         post.eq_block(&mut buf);
-        for s in buf.chunks_exact(2) {
+        for s in buf.as_chunks::<2>().0 {
             let mut all = [s[0], s[1], 0.0, 0.0, 0.0, 0.0];
             post.post(&mut all);
             got.push(all);

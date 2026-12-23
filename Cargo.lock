@@ -6663,6 +6663,7 @@ dependencies = [
  "media-queue",
  "proptest",
  "rtrb",
+ "spatial-matrix",
  "speaker-layout",
  "tracing",
 ]
@@ -8320,6 +8321,16 @@ dependencies = [
  "hkdf",
  "rand_core 0.6.4",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "spatial-matrix"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "chain-api",
+ "dsp",
+ "speaker-layout",
+ "tracing",
 ]
 
 [[package]]

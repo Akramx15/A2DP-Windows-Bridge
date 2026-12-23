@@ -30,6 +30,16 @@ pub const MINUS_3DB: f32 = std::f32::consts::FRAC_1_SQRT_2;
 /// Input channels read (more are ignored)
 pub const MAX_INPUT: usize = 8;
 
+/// Lanes an encode thread fills per input frame for LE Audio and the matrix
+/// mixer: front left and right (the stereo downmix, or the front speakers),
+/// rear left and right (or a 2.1 subwoofer's left and right), the centre and
+/// the subwoofer (mono)
+pub const LANES: usize = 6;
+/// The centre's lane (3.1, 5.1)
+pub const CENTER_LANE: usize = 4;
+/// A mono subwoofer's lane (2.1 mono, 3.1, 5.1)
+pub const SUB_LANE: usize = 5;
+
 /// The usual mask of a channel count (WASAPI's channel order FL FR FC LFE
 /// BL BR SL SR), for a source that states none or one that does not match
 /// its channels

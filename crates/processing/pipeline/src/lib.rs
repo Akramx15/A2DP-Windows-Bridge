@@ -16,7 +16,6 @@ pub mod channels;
 pub mod clicks;
 pub mod convert;
 pub mod crossfeed;
-pub mod eq;
 pub mod gain;
 mod game;
 pub mod idle_suspend;
@@ -39,6 +38,8 @@ use codec::{CodecKind, Encoder, Pcm, PcmFormat};
 use media_queue::{LinkStats, LiveCodec, MediaSink};
 
 pub use convert::SampleType;
+/// The playback EQ, which the matrix mixer's outputs use too
+pub use dsp::eq;
 pub use game::set_tuning as set_game_tuning;
 use packetizer::Packetizer;
 

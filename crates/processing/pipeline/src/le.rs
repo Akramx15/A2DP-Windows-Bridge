@@ -251,14 +251,8 @@ pub fn downmix(ch: &[f32]) -> (f32, f32) {
     }
 }
 
-/// Lanes the encoder fills per input frame: front left and right (the
-/// stereo downmix, or the front speakers), rear left and right (or a 2.1
-/// subwoofer's left and right), the centre and the subwoofer (mono)
-pub const LANES: usize = 6;
-/// The centre's lane (3.1, 5.1)
-pub const CENTER_LANE: usize = 4;
-/// A mono subwoofer's lane (2.1 mono, 3.1, 5.1)
-pub const SUB_LANE: usize = 5;
+/// The lanes the encoder fills per input frame
+pub use speaker_layout::{CENTER_LANE, LANES, SUB_LANE};
 
 // Input channels the encoder reads (more are ignored), and the speaker of
 // each by the channel mask (crate speaker-layout, shared with the PC audio
@@ -1086,7 +1080,8 @@ impl LeEncoder {
     pub fn with_mixer(mut self, handle: crate::mix::MixHandle) -> LeEncoder {
         use crate::mix::Outputs;
         let speakers = matches!(self.mix, Mix::Speakers(_));
-        let outputs = handle.outputs(self.frame.layout.channels.iter().map(|c| c.source), speakers);
+        let sources = self.frame.layout.channels.iter().map(|c| c.source);
+        let outputs = crate::mix::stream_outputs(&handle, sources, speakers);
         let channels = usize::from(self.input.channels);
         tracing::info!(
             "LE Audio: matrix mixer: {channels} ch (mask 0x{:x}), {}",

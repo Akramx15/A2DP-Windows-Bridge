@@ -46,6 +46,7 @@ members = [
     "crates/processing/pipeline",
     "crates/processing/multi-output",
     "crates/processing/chain-api",
+    "crates/processing/spatial-matrix",
     "crates/app/core",
     "crates/platform/ipc",
     "crates/platform/service-trust",
@@ -118,6 +119,7 @@ media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }
 multi-output = { path = "crates/processing/multi-output" }
 chain-api = { path = "crates/processing/chain-api" }
+spatial-matrix = { path = "crates/processing/spatial-matrix" }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 os-api = { path = "crates/platform/os-api" }
