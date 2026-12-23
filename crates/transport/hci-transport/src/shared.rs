@@ -482,21 +482,21 @@ fn run_radio(rx: Receiver<ToRadio>, core: Weak<Mutex<Core>>, status: Arc<StatusC
             ToRadio::Urb(u) => match radio.urb(&u) {
                 Ok(Some(p)) => {
                     let Some(core) = core.upgrade() else { break };
-                    let answer = {
+                    let answers = {
                         let mut c = lock(&core);
                         let Core { broker, wires, guest, .. } = &mut *c;
                         if broker.guest_packet(wires, &p) {
                             if p[0] == 2 {
                                 guest.add(u.received);
                             }
-                            None
+                            Vec::new()
                         } else if p[0] == 1 {
                             radio.vc.command(&p)
                         } else {
-                            None
+                            Vec::new()
                         }
                     };
-                    answer.map_or(Ok(()), |a| radio.deliver(&a))
+                    answers.iter().try_for_each(|a| radio.deliver(a))
                 }
                 Ok(None) => Ok(()),
                 Err(e) => Err(e),
