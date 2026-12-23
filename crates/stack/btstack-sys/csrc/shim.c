@@ -715,13 +715,10 @@ void bluecaster_rfcomm_init(void) {
     rfcomm_init();
 }
 
-static int sdp_rfcomm_wanted;
-
 /* RFCOMM keeps its services in a static list: cleared here, or the next run
  * in this process finds the service freed by btstack_memory_deinit there */
 void bluecaster_rfcomm_deinit(void) {
     rfcomm_deinit();
-    sdp_rfcomm_wanted = 0;
 }
 
 /* Events of client channels (opened, closed, can send now) and their data
@@ -737,23 +734,12 @@ uint8_t bluecaster_rfcomm_create_channel(const uint8_t *addr, uint8_t server_cha
  * the client is free; the results (SDP_EVENT_QUERY_RFCOMM_SERVICE, then
  * SDP_EVENT_QUERY_COMPLETE) go to SOURCE_SDP_CLIENT. */
 static btstack_context_callback_registration_t sdp_rfcomm_request;
-/* In the SDP client's request list. sdp_client_deinit keeps that list, so
- * this stays set across a restart of BTstack in this process until the
- * callback comes. */
-static int sdp_rfcomm_listed;
-/* Registered only to make the SDP client run its request list (see
- * bluecaster_sdp_query_rfcomm); its own turn does nothing */
-static btstack_context_callback_registration_t sdp_rfcomm_kick;
-static void sdp_rfcomm_kicked(void *context) {
-    (void)context;
-}
+static int sdp_rfcomm_wanted;
 static bd_addr_t sdp_rfcomm_addr;
 static uint8_t sdp_rfcomm_uuid[16];
 
 static void sdp_rfcomm_start(void *context) {
     (void)context;
-    sdp_rfcomm_listed = 0;
-    if (!sdp_rfcomm_wanted) return;
     sdp_rfcomm_wanted = 0;
     uint8_t status;
     uint32_t short_uuid = big_endian_read_32(sdp_rfcomm_uuid, 0);
@@ -776,24 +762,12 @@ uint8_t bluecaster_sdp_query_rfcomm(const uint8_t *addr, const uint8_t *uuid128)
     if (sdp_rfcomm_wanted) return ERROR_CODE_COMMAND_DISALLOWED;
     memcpy(sdp_rfcomm_addr, addr, 6);
     memcpy(sdp_rfcomm_uuid, uuid128, 16);
+    /* Set first: the callback may come before this returns */
     sdp_rfcomm_wanted = 1;
-    if (!sdp_rfcomm_listed) {
-        /* Set first: the callback may come before this returns */
-        sdp_rfcomm_listed = 1;
-        sdp_rfcomm_request.callback = &sdp_rfcomm_start;
-        uint8_t status = sdp_client_register_query_callback(&sdp_rfcomm_request);
-        if (status != ERROR_CODE_SUCCESS) {
-            sdp_rfcomm_listed = 0;
-            sdp_rfcomm_wanted = 0;
-            return status;
-        }
-    } else if (sdp_client_ready()) {
-        /* Listed before a restart of BTstack, which left the client idle
-         * with the list kept: nothing pops it until a registration does */
-        sdp_rfcomm_kick.callback = &sdp_rfcomm_kicked;
-        (void)sdp_client_register_query_callback(&sdp_rfcomm_kick);
-    }
-    return ERROR_CODE_SUCCESS;
+    sdp_rfcomm_request.callback = &sdp_rfcomm_start;
+    uint8_t status = sdp_client_register_query_callback(&sdp_rfcomm_request);
+    if (status != ERROR_CODE_SUCCESS) sdp_rfcomm_wanted = 0;
+    return status;
 }
 
 /* The services a device lists (developer mode): every record with L2CAP in
@@ -807,9 +781,7 @@ uint8_t bluecaster_sdp_query_rfcomm(const uint8_t *addr, const uint8_t *uuid128)
  * to their record ids, so they never mix with the first query's; one
  * SDP_EVENT_QUERY_COMPLETE ends both. */
 static btstack_context_callback_registration_t sdp_services_request;
-static btstack_context_callback_registration_t sdp_services_kick;
 static int sdp_services_wanted;
-static int sdp_services_listed;
 /* 0: the services, 1: the Device ID record */
 static int sdp_services_step;
 static bd_addr_t sdp_services_addr;
@@ -828,20 +800,10 @@ static void sdp_services_start(void *context);
 
 static uint8_t sdp_services_register(void) {
     sdp_services_wanted = 1;
-    if (!sdp_services_listed) {
-        sdp_services_listed = 1;
-        sdp_services_request.callback = &sdp_services_start;
-        uint8_t status = sdp_client_register_query_callback(&sdp_services_request);
-        if (status != ERROR_CODE_SUCCESS) {
-            sdp_services_listed = 0;
-            sdp_services_wanted = 0;
-            return status;
-        }
-    } else if (sdp_client_ready()) {
-        sdp_services_kick.callback = &sdp_rfcomm_kicked;
-        (void)sdp_client_register_query_callback(&sdp_services_kick);
-    }
-    return ERROR_CODE_SUCCESS;
+    sdp_services_request.callback = &sdp_services_start;
+    uint8_t status = sdp_client_register_query_callback(&sdp_services_request);
+    if (status != ERROR_CODE_SUCCESS) sdp_services_wanted = 0;
+    return status;
 }
 
 static void sdp_services_complete(uint8_t status) {
@@ -877,8 +839,6 @@ static void handler_sdp_services_steps(uint8_t t, uint16_t c, uint8_t *p, uint16
 
 static void sdp_services_start(void *context) {
     (void)context;
-    sdp_services_listed = 0;
-    if (!sdp_services_wanted) return;
     sdp_services_wanted = 0;
     const uint8_t *pattern = sdp_services_step == 1 ? sdp_services_device_id_pattern : sdp_services_pattern;
     uint8_t status = sdp_client_query(&handler_sdp_services_steps, sdp_services_addr, pattern, sdp_services_attributes);
@@ -894,10 +854,11 @@ uint8_t bluecaster_sdp_query_services(const uint8_t *addr) {
     return sdp_services_register();
 }
 
-/* sdp_client_deinit, and a services query asked for in this run is
- * forgotten (the next run may ask again) */
+/* sdp_client_deinit drops the requests still waiting (build.rs,
+ * patched_sdp_client): the next run may ask again */
 void bluecaster_sdp_client_deinit(void) {
     sdp_client_deinit();
+    sdp_rfcomm_wanted = 0;
     sdp_services_wanted = 0;
     sdp_services_step = 0;
 }
