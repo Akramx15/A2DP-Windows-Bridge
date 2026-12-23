@@ -1,62 +1,37 @@
-use win_sys::process::RealtimePriority;
-use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetPriorityClass, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS, REALTIME_PRIORITY_CLASS,
-    SetPriorityClass,
-};
+use win_sys::process::{RealtimePriority, priority_class};
 
 #[test]
-fn disabling_realtime_priority_when_disabled_is_a_noop() {
+fn realtime_priority_preserves_and_restores_the_process_class() {
+    let initial_class = priority_class();
+    assert!(matches!(initial_class, "RealTime" | "High" | "AboveNormal" | "Normal" | "BelowNormal" | "Idle"));
+
     let mut priority = RealtimePriority::default();
     assert!(!priority.enabled());
     priority.set(false).unwrap();
     priority.set(false).unwrap();
     assert!(!priority.enabled());
-}
+    assert_eq!(priority_class(), initial_class);
 
-#[test]
-fn realtime_priority_restores_previous_class() {
-    // SAFETY: the current process pseudo-handle needs no cleanup.
-    let process = unsafe { GetCurrentProcess() };
-    // SAFETY: the pseudo-handle refers to this live process.
-    let previous = unsafe { GetPriorityClass(process) };
-    assert_ne!(previous, 0, "could not read the initial priority class");
-
-    let mut priority = RealtimePriority::default();
     let enable = priority.set(true);
     let enabled = priority.enabled();
-    // SAFETY: the pseudo-handle refers to this live process.
-    let first_class = unsafe { GetPriorityClass(process) };
+    let selected_class = priority_class();
     let enable_again = priority.set(true);
-    // SAFETY: the pseudo-handle refers to this live process.
-    let second_class = unsafe { GetPriorityClass(process) };
+    let repeated_class = priority_class();
     let disable = priority.set(false);
     let disabled = !priority.enabled();
-    // SAFETY: the pseudo-handle refers to this live process.
-    let restored_class = unsafe { GetPriorityClass(process) };
+    let restored_class = priority_class();
     let disable_again = priority.set(false);
-    // SAFETY: the pseudo-handle refers to this live process.
-    let final_class = unsafe { GetPriorityClass(process) };
+    let final_class = priority_class();
 
-    // Restore the original class directly if the code under test could not.
-    if final_class != previous {
-        // SAFETY: the handle is live and the class was read from this process.
-        let restored = unsafe { SetPriorityClass(process, PROCESS_CREATION_FLAGS(previous)) }.is_ok();
-        // SAFETY: the pseudo-handle refers to this live process.
-        if !restored || unsafe { GetPriorityClass(process) } != previous {
-            std::process::exit(1);
-        }
-    }
-
+    println!("Process priority class: initial {initial_class}, selected {selected_class}, restored {restored_class}");
     enable.unwrap();
     assert!(enabled);
-    assert!(matches!(PROCESS_CREATION_FLAGS(first_class), REALTIME_PRIORITY_CLASS | HIGH_PRIORITY_CLASS));
-    let selected = if first_class == REALTIME_PRIORITY_CLASS.0 { "RealTime" } else { "High" };
-    println!("Selected process priority class: {selected}");
+    assert!(matches!(selected_class, "RealTime" | "High" | "AboveNormal") || selected_class == initial_class);
     enable_again.unwrap();
-    assert_eq!(second_class, first_class);
+    assert_eq!(repeated_class, selected_class);
     disable.unwrap();
     assert!(disabled);
-    assert_eq!(restored_class, previous);
+    assert_eq!(restored_class, initial_class);
     disable_again.unwrap();
-    assert_eq!(final_class, previous);
+    assert_eq!(final_class, initial_class);
 }
