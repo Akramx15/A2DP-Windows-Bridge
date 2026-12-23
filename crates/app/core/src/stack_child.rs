@@ -139,7 +139,7 @@ pub fn ready_message(error: Option<String>, args: Vec<String>) -> Option<Msg> {
 
 /// A message key the child sent, as the core's own (unknown: the adapter
 /// did not open)
-pub fn known_key(key: &str) -> &'static str {
+fn known_key(key: &str) -> &'static str {
     match key {
         "error.btstack_init" => "error.btstack_init",
         "error.btstack_no_answer" => "error.btstack_no_answer",
@@ -163,7 +163,7 @@ impl ChildKind {
 
     /// BLUECASTER_INSTANCE of the child: the core's own with "-<tag>" (its
     /// named objects never meet the core's)
-    pub fn instance(&self, core_suffix: &str) -> String {
+    fn instance(&self, core_suffix: &str) -> String {
         let core = core_suffix.trim_start_matches('-');
         let mut v = if core.is_empty() { self.tag.to_string() } else { format!("{core}-{}", self.tag) };
         // ipc::instance_suffix takes at most 32 characters
@@ -284,7 +284,7 @@ pub fn end_by_force(process: &mut Child) {
 
 /// A child's log lines into the core's log, at their level, each after
 /// `prefix`
-pub fn relay_log(err: impl Read, prefix: &str) {
+fn relay_log(err: impl Read, prefix: &str) {
     for line in BufReader::new(err).lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
@@ -410,7 +410,7 @@ impl ChildKind {
 /// The adapter is there, on WinUSB (or BlueCaster's own driver while
 /// `own_driver` is on), and no other program has it. Its instance ID is not
 /// logged (it holds the serial number or address).
-pub fn check_adapter(id: &str, own_driver: bool) -> Result<(), Msg> {
+fn check_adapter(id: &str, own_driver: bool) -> Result<(), Msg> {
     let present = crate::adapter::adapters(false, false);
     let Some(a) = present.iter().find(|a| a.device.instance_id.eq_ignore_ascii_case(id.trim())) else {
         tracing::warn!(target: LOG_TARGET, "second adapter: not connected");
