@@ -82,10 +82,12 @@ pub const OWN_TARGETS: &[&str] = &[
     "win_sys",
     "ipc",
     "voice_link",
-    // Explicit targets: the USB transport, BTstack's own log, LE Audio
+    // Explicit targets: the USB transport, BTstack's own log, LE Audio,
+    // Share with Windows (its virtual controller)
     "hci",
     "btstack",
     "le",
+    "shared_radio",
     // The USB library (through the log crate): transfer and device errors.
     // At debug it logs every transfer (80% of a tester's day log, which then
     // left only its last hours in a 16 MB bundle): Info below trace
