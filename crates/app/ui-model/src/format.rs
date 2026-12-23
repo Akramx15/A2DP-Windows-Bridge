@@ -98,7 +98,8 @@ where
 /// logs them) -> "<device-N>", paths -> "<path>" and the part from the app's
 /// own folder on ("<path>\BlueCaster\logs\x.log") or their last part alone
 /// ("<path>\bluecaster-core.exe"), the Windows user name in a path without a
-/// drive ("\Users\<name>\...") -> x's, Windows account SIDs (the IPC pipe's
+/// drive ("\Users\<name>\...") -> x's, the user name in Linux home folders
+/// ("/home/<name>/...") -> the same, Windows account SIDs (the IPC pipe's
 /// name) -> "<sid>", Bluetooth addresses "AC:80:0A:12:34:56"
 /// (or with '-', or the 12 hex digits alone: Windows' Bluetooth device IDs,
 /// USB serials that are the adapter's address) -> "<addr-N>", the same
@@ -255,17 +256,20 @@ fn is_sep(c: u8) -> bool {
 }
 
 /// `\Users\<name>\` (or '/', JSON's doubled '\'): the name, up to what a
-/// name cannot contain, as x's; Public, Default and All Users are nobody's
+/// name cannot contain, as x's; Public, Default and All Users are nobody's.
+/// Linux' `/home/<name>/` ('/' and lower case only) the same, any name
 fn mask_user_paths(text: &str) -> String {
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < b.len() {
-        if is_sep(b[i])
+        let users = is_sep(b[i])
             && b.get(i + 1..i + 6).is_some_and(|w| w.eq_ignore_ascii_case(b"Users"))
-            && b.get(i + 6).is_some_and(|&c| is_sep(c))
-        {
-            let mut j = i + 6;
+            && b.get(i + 6).is_some_and(|&c| is_sep(c));
+        let home = b[i..].starts_with(b"/home/");
+        if users || home {
+            // At the separator after the folder
+            let mut j = i + if users { 6 } else { 5 };
             while j < b.len() && is_sep(b[j]) {
                 j += 1;
             }
@@ -276,7 +280,7 @@ fn mask_user_paths(text: &str) -> String {
             let name = &text[start..j];
             if !name.is_empty() {
                 out.push_str(&text[i..start]);
-                if NOBODY.contains(&name.to_lowercase().as_str()) {
+                if users && NOBODY.contains(&name.to_lowercase().as_str()) {
                     out.push_str(name);
                 } else {
                     // As many x's as UTF-16 units, as the UI had it
@@ -650,6 +654,43 @@ mod tests {
         assert_eq!(m(r"\Users\Public\Desktop and \Users\All Users\y"), r"\Users\Public\Desktop and \Users\All Users\y");
         assert_eq!(m("3 Users, \\Users\\\n"), "3 Users, \\Users\\\n");
         assert_eq!(m("in Users\\taro"), "in Users\\taro");
+        // A macOS home folder
+        assert_eq!(
+            m("settings folder: /Users/taro/Library/Application Support/BlueCaster"),
+            "settings folder: /Users/xxxx/Library/Application Support/BlueCaster"
+        );
+    }
+
+    #[test]
+    fn masks_the_user_name_in_linux_home_folders() {
+        assert_eq!(m("/home/taro/x.txt"), "/home/xxxx/x.txt");
+        assert_eq!(
+            m("settings folder: /home/taro/.config/bluecaster"),
+            "settings folder: /home/xxxx/.config/bluecaster"
+        );
+        assert_eq!(m("/home/山田太郎/x.txt"), "/home/xxxx/x.txt");
+        // Home folders under /var, a doubled '/', a name that is nobody's
+        // on Windows only
+        assert_eq!(m("/var/home/taro/x"), "/var/home/xxxx/x");
+        assert_eq!(m("/home//taro/x"), "/home//xxxx/x");
+        assert_eq!(m("/home/public/x"), "/home/xxxxxx/x");
+        // The name at the end of the text, a line or a quoted text
+        assert_eq!(m("/home/taro"), "/home/xxxx");
+        assert_eq!(m("dump: /home/taro\nnext"), "dump: /home/xxxx\nnext");
+        assert_eq!(m(r#"{"path":"/home/taro"}"#), r#"{"path":"/home/xxxx"}"#);
+        // Not home folders
+        for text in [
+            "/home",
+            "/home/",
+            "/home/\n",
+            "/homes/x",
+            "/var/home-backup/x",
+            "/Home/x",
+            "at home/office",
+            "/root/.config/bluecaster",
+        ] {
+            assert_eq!(m(text), text);
+        }
     }
 
     #[test]

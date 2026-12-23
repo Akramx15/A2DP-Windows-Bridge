@@ -801,6 +801,7 @@ pub fn log_name(name: &str) -> &str {
 /// - The Windows user name in paths without a drive: `\Users\<name>\...`
 ///   -> as many 'x' as characters; `Public`, `Default` and `All Users`
 ///   are nobody's.
+/// - The user name in Linux home folders: `/home/<name>/...` -> the same.
 /// - Windows account SIDs (`S-1-5-21-<machine>-<user>`, the IPC pipe's
 ///   name is one) -> `<sid>`: the machine part is unique to the PC. The
 ///   well-known short ones (`S-1-5-18`, SYSTEM) say nothing and stay.
@@ -1113,22 +1114,24 @@ fn mask_sids(text: &str) -> String {
     out
 }
 
-/// `\Users\<name>\` (or '/'; JSON's `\\Users\\<name>\\` too) -> the name as
-/// 'x's
+/// `\Users\<name>\` (or '/'; JSON's `\\Users\\<name>\\` too) and Linux'
+/// `/home/<name>/` ('/' and lower case only) -> the name as 'x's
 fn mask_user_paths(text: &str) -> String {
     const NOBODY: &[&str] = &["Public", "Default", "Default User", "All Users"];
     let is_sep = |c: u8| c == b'\\' || c == b'/';
-    // What a Windows user name cannot contain, and where a path stops
+    // What a user name cannot contain, and where a path stops
     let ends = |c: u8| c < 0x20 || b"\\/:*?\"<>|".contains(&c);
     let b = text.as_bytes();
     let mut out = String::with_capacity(text.len());
     let mut i = 0;
     while i < b.len() {
-        if is_sep(b[i])
+        let users = is_sep(b[i])
             && b.get(i + 1..i + 6).is_some_and(|w| w.eq_ignore_ascii_case(b"Users"))
-            && b.get(i + 6).is_some_and(|&c| is_sep(c))
-        {
-            let mut j = i + 6;
+            && b.get(i + 6).is_some_and(|&c| is_sep(c));
+        let home = b[i..].starts_with(b"/home/");
+        if users || home {
+            // At the separator after the folder
+            let mut j = i + if users { 6 } else { 5 };
             while j < b.len() && is_sep(b[j]) {
                 j += 1;
             }
@@ -1137,7 +1140,8 @@ fn mask_user_paths(text: &str) -> String {
                 j += 1;
             }
             let name = &text[start..j];
-            if !name.is_empty() && !NOBODY.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            let nobody = users && NOBODY.iter().any(|n| n.eq_ignore_ascii_case(name));
+            if !name.is_empty() && !nobody {
                 out.push_str(&text[i..start]);
                 out.extend(std::iter::repeat_n('x', name.chars().count()));
                 i = j;
@@ -2476,6 +2480,44 @@ mod tests {
         // The name stops at what a name cannot contain
         assert_eq!(m("dump: \\Users\\taro\n"), "dump: \\Users\\xxxx\n");
         assert_eq!(m(r#""\Users\taro""#), r#""\Users\xxxx""#);
+        // A macOS home folder
+        assert_eq!(
+            m("settings folder: /Users/taro/Library/Application Support/BlueCaster"),
+            "settings folder: /Users/xxxx/Library/Application Support/BlueCaster"
+        );
+    }
+
+    #[test]
+    fn masks_linux_home_folders() {
+        let m = mask_identifiers;
+        assert_eq!(m("/home/taro/x.txt"), "/home/xxxx/x.txt");
+        assert_eq!(
+            m("settings folder: /home/taro/.config/bluecaster"),
+            "settings folder: /home/xxxx/.config/bluecaster"
+        );
+        assert_eq!(m("/home/山田太郎/x.txt"), "/home/xxxx/x.txt");
+        // Home folders under /var, a doubled '/', a name that is nobody's
+        // on Windows only
+        assert_eq!(m("/var/home/taro/x"), "/var/home/xxxx/x");
+        assert_eq!(m("/home//taro/x"), "/home//xxxx/x");
+        assert_eq!(m("/home/public/x"), "/home/xxxxxx/x");
+        // The name at the end of the text, a line or a quoted text
+        assert_eq!(m("/home/taro"), "/home/xxxx");
+        assert_eq!(m("dump: /home/taro\nnext"), "dump: /home/xxxx\nnext");
+        assert_eq!(m(r#"{"path":"/home/taro"}"#), r#"{"path":"/home/xxxx"}"#);
+        // Not home folders
+        for text in [
+            "/home",
+            "/home/",
+            "/home/\n",
+            "/homes/x",
+            "/var/home-backup/x",
+            "/Home/x",
+            "at home/office",
+            "/root/.config/bluecaster",
+        ] {
+            assert_eq!(m(text), text);
+        }
     }
 
     #[test]
