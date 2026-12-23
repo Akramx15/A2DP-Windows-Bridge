@@ -1,5 +1,5 @@
-//! HID host input: what a Bluetooth keyboard or mouse sends, typed and
-//! pointed in Windows.
+//! HID host input: what a Bluetooth keyboard or mouse sends, read and turned
+//! into the inputs Windows takes.
 //!
 //! - [`descriptor`]: the device's report descriptor parsed into the layout of
 //!   its input reports. The descriptor comes from the remote device, so the
@@ -8,12 +8,14 @@
 //!   events, as changes against the previous reports.
 //!   [`Decoder::release_all`] lifts everything still held.
 //! - [`keymap`]: HID usages to Windows scan codes and virtual keys.
-//! - [`guard`]: the process that releases held keys if this one dies.
-//! - [`inject`]: the events sent to Windows (`win_sys::input_inject`).
+//! - [`inject`]: the events as inputs for Windows.
 //! - [`leds`]: Num Lock, Caps Lock and Scroll Lock as the keyboard's LED
 //!   output report.
-//! - [`sink`]: where the engine's input goes (this process, counted only,
-//!   or the input helper) and the counters.
+//! - [`sink`]: where the engine's input goes, and the counters.
+//!
+//! Never add here: a call into Windows. The sinks that pass input to it are
+//! in input-helper, and the stack, which reads reports with this crate,
+//! must not depend on one.
 //!
 //! Nothing here logs key codes or report contents: this is keyboard input.
 
@@ -21,7 +23,6 @@
 
 pub mod decode;
 pub mod descriptor;
-pub mod guard;
 pub mod inject;
 pub mod keymap;
 pub mod leds;

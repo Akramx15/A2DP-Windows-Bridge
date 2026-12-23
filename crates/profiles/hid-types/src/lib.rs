@@ -219,7 +219,7 @@ pub trait InputSink: std::fmt::Debug + Send + Sync {
     fn release_all(&self) {}
 
     /// When input of `device` last reached Windows, as this sink defines
-    /// it: `LocalSink` (hid-input) when `SendInput` inserted every input of a batch,
+    /// it: `LocalSink` (input-helper) when `SendInput` inserted every input of a batch,
     /// [`DryRunSink`] when a batch was counted, the input helper's sink
     /// when the helper confirmed a batch with nothing refused. Only input
     /// passed with `from` set counts. None: never.

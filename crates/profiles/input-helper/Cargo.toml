@@ -1,6 +1,6 @@
 [package]
 name = "input-helper"
-description = "The input helper: a process in the user's session that passes keyboard and mouse input to Windows on every desktop, and the core's side of it"
+description = "Keyboard and mouse input passed to Windows: from the core's own process, or on every desktop through the input helper, a process in the user's session"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

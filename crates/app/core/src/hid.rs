@@ -18,8 +18,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use hid_input::guard::{HeldGuard, HeldSection};
-use hid_input::sink::{InputSink, LocalSink};
+use hid_input::sink::InputSink;
+use input_helper::guard::{HeldGuard, HeldSection};
+use input_helper::local::LocalSink;
 
 use crate::messages::Msg;
 use crate::service::{Inner, Service, ServiceEvent};
@@ -902,7 +903,7 @@ impl Service {
 
     /// While input goes to Windows, `exe` runs as the guard that releases
     /// held keys and buttons if this process dies (`exe --hid-guard ...`,
-    /// hid_input::guard). Without this call no guard is started.
+    /// input_helper::guard). Without this call no guard is started.
     pub fn enable_hid_guard(&self, exe: PathBuf) {
         *self.inner.hid.guard_exe.lock().unwrap_or_else(|e| e.into_inner()) = Some(exe);
     }

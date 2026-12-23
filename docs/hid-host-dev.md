@@ -74,14 +74,15 @@ Turning the feature off:
 
 | Part | Where |
 | --- | --- |
-| Report descriptor parser, decoder, key map, `SendInput` | `crates/profiles/hid-input`, `win-sys/src/input_inject.rs` |
+| Report descriptor parser, decoder, key map | `crates/profiles/hid-input` |
+| `SendInput` | `crates/profiles/input-helper/src/local.rs`, `win-sys/src/input_inject.rs` |
 | Shared engine: allow-list, counters, release of held keys | `bt-host/src/hid.rs` |
 | Classic HID host (BTstack `hid_host`) | `bt-host/src/hid.rs`, `btstack-sys/csrc/shim.c` |
 | LE host (HID over GATT) as an LE module | `bt-host/src/le/modules/hogp.rs` |
 | Pairing with a number shown | `bt-host/src/hid/pairing.rs`, `btstack-sys/csrc/shim.c` |
 | Keyboard lights | `hid-input/src/leds.rs`, `bt-host/src/hid.rs`, `hogp.rs` |
-| Guard against held keys | `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
-| Where input goes (this process, the input helper, or counted only) | `hid-types/src/lib.rs`, `hid-input/src/sink.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
+| Guard against held keys | `input-helper/src/guard.rs`, `win-sys/src/hid_guard.rs`, `crates/app/core/src/hid.rs` |
+| Where input goes (this process, the input helper, or counted only) | `hid-types/src/lib.rs`, `crates/profiles/input-helper`, `win-sys/src/input_desktop.rs` |
 | Setting, device list, confirmation, keeping the stack up | `crates/app/core/src/hid.rs` |
 | IPC (`hid.*`), settings rules | `crates/platform/ipc/src/protocol.rs`, `core/src/state.rs` |
 | UI | `ui/src/screens/hid_host.rs`, `hid_enable_dialog.rs` |
@@ -115,7 +116,7 @@ Input counts as delivered only when both hold:
 - the input came from a report of that very device
 - the sink passed the input on for real
 
-Each sink says what that means in `InputSink::delivered` (`hid-input/src/sink.rs`):
+Each sink says what that means in `InputSink::delivered` (`hid-types/src/lib.rs`):
 
 | Sink | Delivered when |
 | --- | --- |

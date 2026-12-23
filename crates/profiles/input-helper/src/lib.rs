@@ -1,6 +1,10 @@
-//! The input helper: keyboards and mice of BlueCaster's adapter typed and
-//! pointed on every Windows desktop, including the sign-in screen, the
-//! lock screen and UAC prompts.
+//! Input of BlueCaster's keyboards and mice passed to Windows: the one crate
+//! that does so. Two sinks for the stack's HID engine:
+//!
+//! - [`local`]: `SendInput` in the core's own process, and [`guard`], the
+//!   process that releases held keys if the core dies.
+//! - The input helper: typed and pointed on every Windows desktop, including
+//!   the sign-in screen, the lock screen and UAC prompts.
 //!
 //! A process in a service's session 0 cannot pass input to the user's
 //! desktop, and `GetKeyState` has no desktop there. So the core starts a
@@ -18,6 +22,9 @@
 //! - [`engine`], [`desktop`]: the helper's injecting thread: held keys,
 //!   desktop switches, lock keys, Ctrl+Alt+Del.
 //!
+//! Never add here: reading a device's reports (hid-input), or anything of
+//! the stack.
+//!
 //! Logs: counts and states only, never keys, text or names.
 
 #![forbid(unsafe_code)]
@@ -25,7 +32,9 @@
 pub mod client;
 pub mod desktop;
 pub mod engine;
+pub mod guard;
 pub mod helper;
+pub mod local;
 pub mod protocol;
 pub mod queue;
 

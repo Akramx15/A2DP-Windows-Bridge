@@ -49,16 +49,27 @@ ALLOWED = {
 # The crates and programs of the operating system's Rust APIs
 OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi"}
 # Who may use them: the platform layer, and of the other layers the crates
-# that own a device or a program
+# whose subject is a piece of the operating system: a device, memory shared
+# with another process, or a program and its own process. A crate that also
+# does something else hands that part of it over and stays off this list.
 OS_LAYERS = {"platform"}
 OS_CRATES = {
+    # Audio devices, and the shared memory that carries audio between the
+    # core and its session agent
     "audio-capture",
     "audio-devices",
     "audio-render",
+    "pcm-link",
+    # The adapter
     "hci-transport",
+    # Keyboard and mouse input passed to Windows, from the core's process or
+    # from the helper's own
+    "input-helper",
+    # The programs; ui-host is the window's process without its window
     "bluecaster-core-exe",
     "bluecaster-driver",
     "bluecaster-ui",
+    "ui-host",
 }
 
 # (crate, dependency): why it is allowed
@@ -73,11 +84,6 @@ EXCEPTIONS = {
     ("os-host", "driver-info"): "implements os-api, whose USB devices are that data",
     ("win-sys", "hid-types"): "the inputs it injects",
     ("session-host", "le-audio"): "the media control model it fills in from Windows' players",
-    # --- The operating system outside the crates that own it
-    ("pcm-link", "win-sys"): "is shared memory and a wake event between two processes",
-    ("hid-input", "win-sys"): "passes keys and mouse moves to Windows (LocalSink)",
-    ("input-helper", "win-sys"): "is a process of its own that passes input to Windows",
-    ("ui-host", "win-sys"): "the window's process: pipes, single instance, updates",
 }
 
 
