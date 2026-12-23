@@ -30,6 +30,7 @@ pub mod mic_monitor;
 pub mod mix;
 pub mod packetizer;
 pub mod say;
+mod spatial;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -538,6 +539,7 @@ fn encode_thread(
         mix::Mixer::new(h, in_ch, channel_mask, part.outputs(), input.sample_rate)
     });
     let first = part.first_lane();
+    let mut slot = mixer.is_some().then(|| spatial::SpatialSlot::new(in_ch, round_frames));
     let mut eq_buf =
         if eq.is_some() || xf.is_some() || mixer.is_some() { vec![0f32; round_frames * out_ch] } else { Vec::new() };
     let mut eq_was_on = false;
@@ -754,7 +756,7 @@ fn encode_thread(
             })
         });
         stages_delay.publish(delay_us, sink.stats());
-        let stages = Stages { mixer: mixer_now, first, xf: xf_now, eq: eq_now };
+        let stages = Stages { mixer: mixer_now.zip(slot.as_mut()), first, xf: xf_now, eq: eq_now };
         let (from16, from32) = (pcm16.len(), pcm32.len());
         convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
         // Classic surround: a speaker says its channel, in place of its audio
@@ -900,7 +902,8 @@ impl StagesDelay {
 /// What a round goes through between the capture and the encoder (each
 /// optional)
 struct Stages<'a> {
-    mixer: Option<&'a mut mix::Mixer>,
+    /// The matrix mixer, and the slot its module runs in
+    mixer: Option<(&'a mut mix::Mixer, &'a mut spatial::SpatialSlot)>,
     /// The first of the mixer's two lanes the stream takes
     first: usize,
     xf: Option<&'a mut crossfeed::CrossfeedProcessor>,
@@ -935,14 +938,10 @@ fn convert_round(
     let buf = &mut eq_buf[..n];
     match mixer.as_mut() {
         // The matrix's two outputs (one: their mean)
-        Some(m) => {
-            let used = in_ch.min(le::MAX_INPUT);
-            let mut ch = [0.0f32; le::MAX_INPUT];
-            for (f, out) in buf.chunks_exact_mut(out_ch).enumerate() {
-                for (c, v) in ch[..used].iter_mut().enumerate() {
-                    *v = le::input_sample(raw, f * in_ch + c, sample);
-                }
-                let s = m.apply(&ch[..used]);
+        Some((m, slot)) => {
+            let lanes = slot.run(m.spatial(), raw, sample, 0, n / out_ch);
+            for (out, s) in buf.chunks_exact_mut(out_ch).zip(lanes) {
+                m.map_outputs(s);
                 if out_ch == 2 {
                     out.copy_from_slice(&s[first..first + 2]);
                 } else {
@@ -960,7 +959,7 @@ fn convert_round(
     }
     // The outputs' own equalizers (the rear's of 4.0), then the mixer's
     // stereo width, delays and polarity, after the EQ as on LE
-    if let Some(m) = mixer {
+    if let Some((m, _)) = mixer {
         if m.eq_active() {
             m.eq_lanes(buf, out_ch, first);
         }

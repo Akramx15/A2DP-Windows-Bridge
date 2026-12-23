@@ -47,7 +47,7 @@ impl MatrixStage {
 
     /// The lanes of one input frame (its channels, interleaved order)
     #[inline]
-    pub fn frame(&self, ch: &[f32]) -> [f32; LANES] {
+    pub(crate) fn frame(&self, ch: &[f32]) -> [f32; LANES] {
         std::array::from_fn(|lane| ch.iter().zip(&self.gains[lane]).map(|(x, g)| x * g).sum())
     }
 }

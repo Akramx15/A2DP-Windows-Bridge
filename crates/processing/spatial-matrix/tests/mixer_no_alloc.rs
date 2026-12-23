@@ -109,8 +109,9 @@ fn the_mixer_and_its_changes_do_not_allocate() {
             }
             // As the encode threads do
             mixer.refresh();
-            for (ch, out) in input.as_chunks::<6>().0.iter().zip(buf.as_chunks_mut::<LANES>().0) {
-                *out = mixer.apply(ch);
+            mixer.spatial().process(&input, &mut buf);
+            for out in buf.as_chunks_mut::<LANES>().0 {
+                mixer.map_outputs(out);
             }
             assert!(mixer.eq_active() && !mixer.transparent());
             mixer.eq_block(&mut buf, LANES);

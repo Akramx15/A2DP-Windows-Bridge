@@ -45,9 +45,10 @@
 //! - the stereo width, over a pair of lanes after the equalizers
 //!
 //! [`Mixer`] runs them in the order they have always had, on the encode
-//! thread of each stream. The encode threads (crate pipeline) call it
-//! directly, a frame at a time, since the crossfeed and the playback EQ
-//! work between its parts.
+//! thread of each stream. The encode threads (crate pipeline) call its parts
+//! themselves, since the crossfeed and the playback EQ work between them: the
+//! module a block at a time, as any module of the slot, the others a frame
+//! at a time.
 //!
 //! No settings file, no preset and no IPC type belongs here (they are the
 //! core's, `matrix_mix`), and no LE Audio type: which outputs a stream has
@@ -64,7 +65,7 @@ mod matrix;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use chain_api::{ChannelLayout, OutputMap, ParamCell, Stage, UNSEEN};
+use chain_api::{ChannelLayout, OutputMap, ParamCell, SpatialModule, Stage, UNSEEN};
 use dsp::biquad::{Biquad, Coeffs};
 use dsp::eq::{EqHandle, EqProcessor, EqSettings};
 use speaker_layout::speaker::*;
@@ -1109,10 +1110,24 @@ impl Mixer {
         }
     }
 
-    /// The lanes of one input frame (its channels, interleaved order), at
-    /// the outputs' levels
+    /// The module of the spatial slot: the lanes of a block of the source.
+    /// [`Mixer::map_outputs`] comes next.
     #[inline]
-    pub fn apply(&self, ch: &[f32]) -> [f32; LANES] {
+    pub fn spatial(&mut self) -> &mut impl SpatialModule {
+        &mut self.matrix
+    }
+
+    /// The outputs' levels, mono groups, solo and mute over one frame of
+    /// lanes, in place (their polarity comes in [`Mixer::post`])
+    #[inline]
+    pub fn map_outputs(&self, s: &mut [f32; LANES]) {
+        self.map.mix(s);
+    }
+
+    /// The slot and the outputs' levels for one input frame (its channels,
+    /// interleaved order)
+    #[cfg(test)]
+    fn apply(&self, ch: &[f32]) -> [f32; LANES] {
         let mut s = self.matrix.frame(ch);
         self.map.mix(&mut s);
         s

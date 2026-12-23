@@ -6,8 +6,17 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use codec::{CodecKind, EncoderConfig, Pcm, PcmFormat, PeerParams, Quality};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use chain_api::{ChannelFeed, OutputMap};
+use codec::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, Pcm, PcmFormat, PeerParams, Quality};
+use media_queue::LinkStats;
+use pipeline::channels::MapHandle;
+use pipeline::mix::{MixHandle, MixSettings};
 use pipeline::packetizer::Packetizer;
+use pipeline::{BufferPreset, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 struct Counting;
 
@@ -156,4 +165,83 @@ fn ssc_frames_and_packets_do_not_allocate() {
         assert_eq!(allocations, 0, "allocations in 400 SSC encodes");
         assert!(packets > 50, "{packets} packets");
     }
+}
+
+/// Counts the allocations of the encode thread it is called on, from its
+/// 50th call on
+struct Watch {
+    calls: Arc<AtomicU64>,
+    allocations: Arc<AtomicU64>,
+}
+
+impl Encoder for Watch {
+    fn kind(&self) -> CodecKind {
+        CodecKind::Sbc
+    }
+    fn pcm_format(&self) -> PcmFormat {
+        PcmFormat::I16
+    }
+    fn pcm_frames_per_encode(&self) -> usize {
+        128
+    }
+    fn max_output_bytes(&self) -> usize {
+        16
+    }
+    fn packet_rules(&self) -> Box<dyn codec::PacketRules> {
+        Box::new(codec::sbc::SbcPacketRules)
+    }
+    fn encode(&mut self, _pcm: Pcm<'_>, out: &mut [u8]) -> Result<Encoded, EncoderError> {
+        COUNTING.with(|c| c.set(self.calls.fetch_add(1, Ordering::Relaxed) >= 50));
+        self.allocations.store(ALLOCATIONS.with(Cell::get), Ordering::Relaxed);
+        out[0] = 0;
+        Ok(Encoded { bytes: 1, frames: 1 })
+    }
+    fn bitrate_kbps(&self) -> u32 {
+        0
+    }
+}
+
+/// The encode thread between the capture and the encoder: the spatial slot,
+/// the mixer's other parts and the output's mapping, changed while it runs
+#[test]
+fn rounds_with_a_matrix_and_a_mapping_do_not_allocate() {
+    let (calls, allocations) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicU64::new(0)));
+    let stats = Arc::new(LinkStats::default());
+    let (sink, _packets, _streaming) = media_queue::media::detached_queue(stats.clone());
+    let (mix, map) = (MixHandle::default(), MapHandle::default());
+    let config = PipelineConfig {
+        encoder: Box::new(Watch { calls: calls.clone(), allocations: allocations.clone() }),
+        input: InputFormat { sample_rate: 48000, channels: 6, sample: SampleType::F32 },
+        channels: 2,
+        mtu: 600,
+        abr: false,
+        buffer: BufferPreset::Stable,
+        hold: false,
+        mute: None,
+        media_eq: None,
+        crossfeed: None,
+        swap: None,
+        map: Some(map.clone()),
+        mix: Some(mix.clone()),
+        channel_mask: 0x3f,
+    };
+    let (pipeline, mut input) = Pipeline::start(config, sink, stats);
+    let block: Vec<u8> = (0..480 * 6).flat_map(|i| ((i * 37 % 101) as f32 / 101.0 - 0.5).to_le_bytes()).collect();
+    for i in 0..200u64 {
+        if i % 10 == 5 {
+            let mut s = MixSettings { out_db: [-(i as f32 % 9.0); 6], mono_front: i % 20 == 5, ..Default::default() };
+            s.mute_out[(i / 10 % 2) as usize] = true;
+            mix.set(s);
+            let inverted = ChannelFeed { inverted: true, ..ChannelFeed::of(i as usize / 10 % 2) };
+            map.set(OutputMap::new(&[ChannelFeed::of(0), inverted]));
+        }
+        input.push(&block);
+        let until = Instant::now() + Duration::from_secs(10);
+        while calls.load(Ordering::Relaxed) < (i + 1) * 480 / 128 && Instant::now() < until {
+            std::thread::sleep(Duration::from_micros(200));
+        }
+    }
+    assert!(pipeline.stop().is_some());
+    assert_eq!(calls.load(Ordering::Relaxed), 200 * 480 / 128);
+    assert_eq!(allocations.load(Ordering::Relaxed), 0, "allocations in the last 700 encodes");
 }
