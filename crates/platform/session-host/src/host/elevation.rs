@@ -22,7 +22,9 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{LocalHost, RemoteHost};
+#[cfg(windows)]
+use crate::RemoteHost;
+use crate::{LocalHost, system};
 
 pub const GROUP: &str = "elevation";
 
@@ -88,15 +90,6 @@ pub enum ElevatedError {
     Failed(String),
 }
 
-impl From<win_sys::elevation::ElevationError> for ElevatedError {
-    fn from(e: win_sys::elevation::ElevationError) -> ElevatedError {
-        match e {
-            win_sys::elevation::ElevationError::Cancelled => ElevatedError::Cancelled,
-            e => ElevatedError::Failed(e.to_string()),
-        }
-    }
-}
-
 /// The facade's elevated runs. They block until the program exits (the
 /// user answers the prompt first): only for a request's worker thread.
 pub trait ElevationHost {
@@ -119,7 +112,7 @@ impl ElevationHost for LocalHost {
         let _ = std::fs::remove_file(&out);
         let mut all: Vec<String> = args.to_vec();
         all.extend(["--out".to_string(), out.to_string_lossy().into_owned()]);
-        let code = win_sys::elevation::run_elevated(&helper_path(), &all)?;
+        let code = system::run_elevated(&helper_path(), &all)?;
         let result: Option<Value> = std::fs::read_to_string(&out)
             .ok()
             .and_then(|t| serde_json::from_str(t.trim_start_matches('\u{feff}')).ok());
@@ -128,7 +121,7 @@ impl ElevationHost for LocalHost {
     }
 
     fn run_setup(&self, program: &Path, args: &[String]) -> Result<u32, ElevatedError> {
-        Ok(win_sys::elevation::run_elevated(program, args)?)
+        system::run_elevated(program, args)
     }
 
     fn core_request(&self, request: &str, ticket: &str) -> Result<u32, ElevatedError> {
@@ -138,10 +131,11 @@ impl ElevationHost for LocalHost {
         // This program: the agent is bluecaster-core.exe itself
         let exe = std::env::current_exe().map_err(|e| ElevatedError::Failed(e.to_string()))?;
         let args = [REQUEST_ARG.to_string(), request.to_string(), TICKET_ARG.to_string(), ticket.to_string()];
-        Ok(win_sys::elevation::run_elevated(&exe, &args)?)
+        system::run_elevated(&exe, &args)
     }
 }
 
+#[cfg(any(windows, test))]
 fn elevated_error(e: crate::HostError) -> ElevatedError {
     match &e {
         crate::HostError::Remote(w) => {
@@ -151,6 +145,7 @@ fn elevated_error(e: crate::HostError) -> ElevatedError {
     }
 }
 
+#[cfg(windows)]
 impl RemoteHost {
     /// Waits for an agent as any request does, then for the run itself up
     /// to [`ELEVATED_TIMEOUT`]
@@ -165,6 +160,7 @@ impl RemoteHost {
     }
 }
 
+#[cfg(windows)]
 impl ElevationHost for RemoteHost {
     fn driver_helper(&self, args: &[String]) -> Result<HelperRun, ElevatedError> {
         self.elevated(&Request::DriverHelper { args: args.to_vec() })

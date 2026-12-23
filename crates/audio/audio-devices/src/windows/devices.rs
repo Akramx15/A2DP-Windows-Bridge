@@ -8,7 +8,8 @@
 use wasapi::{DeviceEnumerator, Direction};
 use win_sys::audio_policy::{self, ComApartment, EndpointHints};
 
-use crate::CaptureError;
+use crate::info::is_virtual_name;
+use crate::{CaptureError, DeviceInfo, MixFormat};
 
 /// The log target this module had in audio-capture, which log filters match on
 const LOG_TARGET: &str = "audio_capture::devices";
@@ -26,36 +27,6 @@ fn not_found(code: i32) -> bool {
 
 fn com() -> Result<ComApartment, CaptureError> {
     ComApartment::init_mta().map_err(|e| CaptureError::windows("CoInitializeEx", e.code().0, e.message()))
-}
-
-/// An active render endpoint
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct DeviceInfo {
-    /// WASAPI endpoint ID (IMMDevice::GetId)
-    pub id: String,
-    /// Friendly name, e.g. "Speakers (Realtek(R) Audio)"
-    pub name: String,
-    /// The endpoint's own name without the adapter's, e.g. "Speakers"
-    /// (PKEY_Device_DeviceDesc); None when Windows has none
-    pub short_name: Option<String>,
-    /// The adapter's name, e.g. "VB-Audio Hi-Fi Cable"
-    /// (PKEY_DeviceInterface_FriendlyName); None when Windows has none
-    pub adapter_name: Option<String>,
-    /// The default output device (Console role)
-    pub is_default: bool,
-    /// Looks like a virtual device (VB-Cable, VoiceMeeter, ...): v1's
-    /// heuristic, used to suggest devices for virtual device mode
-    pub is_virtual: bool,
-    /// A monitor's or TV's audio (HDMI, DisplayPort)
-    pub is_display: bool,
-    /// The capture endpoint paired with a virtual device ("CABLE Output"
-    /// for a cable's "CABLE Input"), by name: where apps record what is
-    /// rendered to it. None for other devices
-    pub capture_name: Option<String>,
-    /// The sample rate Windows runs that recording side at
-    pub capture_rate: Option<u32>,
-    /// That recording side is Windows' default input (Console role)
-    pub capture_is_default: bool,
 }
 
 /// Active render endpoints, in Windows' order
@@ -270,20 +241,6 @@ pub fn mix_rate(device_id: Option<&str>) -> Option<u32> {
     Some(mix.get_samplespersec())
 }
 
-/// A render device's shared-mode format, for the profile editor's "capture
-/// device" line and its warning when a profile asks for another rate or bit
-/// depth (v1 capture.device_format)
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MixFormat {
-    /// The mix rate: what a loopback capture delivers without resampling
-    pub rate: u32,
-    pub channels: u16,
-    /// Valid bits per sample of the format chosen in Windows' Sound
-    /// settings (PKEY_AudioEngine_DeviceFormat, as v1 showed), else of the
-    /// mix format (32: the engine mixes in float)
-    pub bits: u16,
-}
-
 /// [`MixFormat`] of a render device (None = the default one). None if the
 /// device cannot be opened.
 pub fn mix_format(device_id: Option<&str>) -> Option<MixFormat> {
@@ -321,19 +278,8 @@ const DISPLAY_FORM_FACTOR: u32 = 9;
 
 /// v1 AudioDeviceEnumerator::is_virtual_device: name patterns first, then
 /// the endpoint's form factor and container ID
-pub(crate) fn is_virtual_device(name: &str, hints: &EndpointHints) -> bool {
-    const PATTERNS: [&str; 8] = [
-        "cable",         // VB-Cable
-        "voicemeeter",   // VoiceMeeter
-        "virtual audio", // generic
-        "sar",           // Synchronous Audio Router
-        "blackhole",     // BlackHole
-        "stereo mix",    // Stereo Mix
-        "what u hear",   // Creative
-        "vbvmvaio",      // VoiceMeeter driver name
-    ];
-    let lower = name.to_lowercase();
-    if PATTERNS.iter().any(|p| lower.contains(p)) {
+fn is_virtual_device(name: &str, hints: &EndpointHints) -> bool {
+    if is_virtual_name(name) {
         return true;
     }
     // EndpointFormFactor::UnknownFormFactor

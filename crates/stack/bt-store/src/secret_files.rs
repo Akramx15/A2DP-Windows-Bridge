@@ -4,7 +4,10 @@
 //! `bluecaster_core::os_hooks` for BlueCaster).
 //!
 //! Without it every read and write fails. Keys are never written as plain
-//! text because a program forgot to set it.
+//! text because a program forgot to set it. On a Linux system without a
+//! keystore for the encryption's key, the platform layer saves them as
+//! plain files only the user can read. macOS without a usable Keychain
+//! saves nothing.
 
 use std::io;
 use std::path::Path;

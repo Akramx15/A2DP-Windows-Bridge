@@ -8,24 +8,10 @@ use std::collections::BTreeMap;
 use win_sys::audio_policy::{self, ComApartment, OutputSession};
 use win_sys::process;
 
+use crate::{MixerApp, SYSTEM_SOUNDS};
+
 /// The log target this module had in audio-capture, which log filters match on
 const LOG_TARGET: &str = "audio_capture::mixer";
-
-/// The key of the system sounds session
-pub const SYSTEM_SOUNDS: &str = "*system";
-
-/// An app in the mixer
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct MixerApp {
-    /// Lowercase executable name, or [`SYSTEM_SOUNDS`]
-    pub key: String,
-    /// Its description, or the executable name without one; empty for the
-    /// system sounds
-    pub name: String,
-    /// 0-100
-    pub volume: u8,
-    pub muted: bool,
-}
 
 fn file_name(path: &str) -> &str {
     path.rsplit(['\\', '/']).next().unwrap_or(path)

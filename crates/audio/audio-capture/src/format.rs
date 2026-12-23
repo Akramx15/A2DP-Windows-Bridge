@@ -104,6 +104,10 @@ pub(crate) fn plan_application(preferred_rate: Option<u32>) -> Format {
 /// test tone) when the caller gives none
 pub const DEFAULT_RATE: u32 = 48_000;
 
+/// Front left and right (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT): the
+/// layout of application capture and the test tone
+pub(crate) const STEREO_MASK: u32 = 0x3;
+
 #[cfg(test)]
 mod tests {
     use super::*;

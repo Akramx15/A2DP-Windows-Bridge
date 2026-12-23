@@ -66,6 +66,7 @@ const START_WAIT: Duration = Duration::from_secs(30);
 /// the adapter is free when Bluetooth goes back to it)
 pub const EXIT_WAIT: Duration = Duration::from_secs(10);
 /// No console window for the child (the core has none)
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The error for an adapter that did not open
 const UNAVAILABLE: &str = "error.sink_adapter_unavailable";
@@ -477,7 +478,6 @@ fn run_core_side(
     report: Report,
     out: Out,
 ) -> Result<(), Msg> {
-    use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| {
         tracing::warn!("Auracast assistant: the core's own program was not found: {e}");
         Msg::new(UNAVAILABLE)
@@ -495,8 +495,9 @@ fn run_core_side(
     cmd.env("BLUECASTER_INSTANCE", crate::sink_child::tagged_instance(&ipc::instance_suffix(), "assist"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
     // The core's stack leaves this adapter for the broadcast's (it was the
     // headphones'), and a broadcast's child before takes its sources off:
     // the child opens it once both closed it

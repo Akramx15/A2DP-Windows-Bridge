@@ -30,7 +30,7 @@ use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, TimingMode, Wa
 /// What the capture code asks for (loopback.rs BUFFER_HNS)
 const APP_BUFFER_HNS: i64 = 100_000;
 
-fn main() {
+pub fn main() {
     let secs: u64 = std::env::args().nth(1).and_then(|s| s.parse().ok()).unwrap_or(3);
     let _ = wasapi::initialize_mta();
     let enumerator = DeviceEnumerator::new().expect("device enumerator");

@@ -2,6 +2,8 @@
 //! a thread of the test (the real agent process: app/src/core/tests/
 //! session_agent.rs). Each test has its own pipe name.
 
+#![cfg(windows)]
+
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;

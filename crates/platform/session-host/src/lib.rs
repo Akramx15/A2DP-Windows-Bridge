@@ -25,6 +25,16 @@
 //!   Box<dyn Handler>`, decoding each request and answering it, usually by
 //!   calling the group's [`LocalHost`] method.
 //!
+//! # Other systems than Windows
+//!
+//! The service and its session 0 are Windows'. Elsewhere the core is a plain
+//! process in the user's session, so there is no agent: [`LocalHost`] is the
+//! only host, and the agent, the hub and the handlers do not exist. What
+//! [`LocalHost`] needs beyond the audio crates is in `system`
+//! (`src/windows/system.rs`, `src/portable/system.rs`); what a system does
+//! not have fails or is empty there. A group's [`RemoteHost`] part is Windows
+//! code: in `src/host/<group>/remote.rs`, or gated in the group's file.
+//!
 //! # Adding a group
 //!
 //! 1. Create `src/host/<group>.rs`: `pub const GROUP: &str = "<group>";`, a
@@ -60,17 +70,28 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(windows)]
 pub mod agent;
 pub mod control;
+#[cfg(windows)]
 mod hub;
+#[cfg(windows)]
 pub mod peer;
+#[cfg(windows)]
 mod redact;
 pub mod sessions;
+#[cfg_attr(windows, path = "windows/system.rs")]
+#[cfg_attr(not(windows), path = "portable/system.rs")]
+mod system;
 pub mod wire;
 
-use std::sync::{Arc, OnceLock};
+#[cfg(windows)]
+use std::sync::Arc;
+use std::sync::OnceLock;
 
+#[cfg(windows)]
 pub use agent::{AgentContext, AgentOptions, Handler, LogForwardLayer, run_agent};
+#[cfg(windows)]
 pub use hub::{AgentCheck, AgentInfo, Hub, HubConfig, LaunchConfig, REQUEST_TIMEOUT};
 pub use sessions::{SessionEvent, SessionSource};
 pub use wire::{ErrorCode, HostError, PROTOCOL_VERSION, WireError};
@@ -88,6 +109,7 @@ macro_rules! groups {
             $(pub mod $group;)*
         }
         /// The agent's side of each group: the request handler
+        #[cfg(windows)]
         pub mod handlers {
             $(pub mod $group;)*
         }
@@ -103,6 +125,7 @@ macro_rules! groups {
         }
 
         /// Each group's handler for a new connection
+        #[cfg(windows)]
         pub(crate) fn agent_handlers(ctx: &AgentContext) -> Vec<(&'static str, Box<dyn Handler>)> {
             vec![$((host::$group::GROUP, handlers::$group::new(ctx.clone())),)*]
         }
@@ -128,16 +151,18 @@ groups! {
     handover => HandoverHost,
 }
 
-/// Session-bound work done in this process (Windows called directly)
+/// Session-bound work done in this process (the system called directly)
 #[derive(Clone, Copy, Debug, Default)]
 pub struct LocalHost;
 
 /// Session-bound work done in the session agent
+#[cfg(windows)]
 #[derive(Clone, Debug)]
 pub struct RemoteHost {
     hub: Arc<Hub>,
 }
 
+#[cfg(windows)]
 impl RemoteHost {
     pub fn new(hub: Arc<Hub>) -> RemoteHost {
         RemoteHost { hub }
@@ -158,6 +183,7 @@ impl RemoteHost {
 }
 
 static HOST: OnceLock<Box<dyn SessionHost>> = OnceLock::new();
+#[cfg(windows)]
 static HUB: OnceLock<Arc<Hub>> = OnceLock::new();
 
 /// This process's session host: [`LocalHost`] unless
@@ -167,22 +193,26 @@ pub fn host() -> &'static dyn SessionHost {
 }
 
 /// The hub, once [`use_session_agent`] selected the agent
+#[cfg(windows)]
 pub fn hub() -> Option<&'static Arc<Hub>> {
     HUB.get()
 }
 
 /// The agent pipe of this user and instance:
 /// `\\.\pipe\bluecaster-agent-<user SID><instance suffix>`
+#[cfg(windows)]
 pub fn pipe_name() -> std::io::Result<String> {
     Ok(pipe_name_for(&win_sys::pipe::current_user_sid()?, &ipc::instance_suffix()))
 }
 
+#[cfg(windows)]
 pub fn pipe_name_for(user_sid: &str, instance_suffix: &str) -> String {
     format!(r"\\.\pipe\bluecaster-agent-{user_sid}{instance_suffix}")
 }
 
 /// The service's agent pipe, one name for every user (service mode):
 /// `\\.\pipe\bluecaster-service-agent<instance suffix>`
+#[cfg(windows)]
 pub fn service_pipe_name() -> String {
     format!(r"\\.\pipe\bluecaster-service-agent{}", ipc::instance_suffix())
 }
@@ -190,6 +220,7 @@ pub fn service_pipe_name() -> String {
 /// Selects the session agent for this process: serves the pipe, starts the
 /// agent (with a launcher), and routes every [`audio_capture::Capture::open`]
 /// through it. Call once, at start, before anything uses [`host()`].
+#[cfg(windows)]
 pub fn use_session_agent(config: HubConfig) -> Result<Arc<Hub>, String> {
     if HOST.get().is_some() {
         return Err("the session host was chosen already".into());
@@ -216,10 +247,11 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), GROUP_NAMES.len());
         assert!(!names.contains(&wire::LOG_GROUP));
-        let handlers = agent_handlers(&AgentContext::detached());
-        assert_eq!(handlers.iter().map(|(g, _)| *g).collect::<Vec<_>>(), GROUP_NAMES);
+        #[cfg(windows)]
+        assert_eq!(agent_handlers(&AgentContext::detached()).iter().map(|(g, _)| *g).collect::<Vec<_>>(), GROUP_NAMES);
     }
 
+    #[cfg(windows)]
     #[test]
     fn pipe_names() {
         assert_eq!(pipe_name_for("S-1-5-21-1", ""), r"\\.\pipe\bluecaster-agent-S-1-5-21-1");
@@ -230,6 +262,7 @@ mod tests {
     #[test]
     fn the_default_host_is_local() {
         // Nothing in the unit tests selects the agent
+        #[cfg(windows)]
         assert!(hub().is_none());
         assert_eq!(host().default_render_device(), audio_capture::default_render_device());
     }

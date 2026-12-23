@@ -9,7 +9,7 @@
 //! byte and the kind's fields. Core to helper: [`ToHelper`]; helper to
 //! core: [`ToCore`].
 
-use win_sys::input_inject::{Inject, MouseButton};
+use crate::input::{Inject, MouseButton};
 
 /// Raised whenever a frame changes meaning
 pub const VERSION: u16 = 2;

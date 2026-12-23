@@ -1,5 +1,7 @@
 //! The settings folder and its layout: the one place that knows where each
-//! file lives. `%APPDATA%\BlueCaster`, or BLUECASTER_CONFIG_DIR (development
+//! file lives. `%APPDATA%\BlueCaster` (macOS: `~/Library/Application
+//! Support/BlueCaster`, other systems: `$XDG_CONFIG_HOME/bluecaster` or
+//! `~/.config/bluecaster`), or BLUECASTER_CONFIG_DIR (development
 //! and tests: tools/emu pairs with virtual devices and must not touch the
 //! user's real link keys). In service mode ([`set_service_data`]) the
 //! core's folder is the service's data folder instead, with the same
@@ -94,13 +96,62 @@ pub fn config_dir() -> PathBuf {
 }
 
 /// Where [`user_config_dir`] is, without creating or moving anything (the
-/// session agent: it only reads from there); None without APPDATA
+/// session agent: it only reads from there); None without APPDATA (HOME on
+/// other systems)
 pub fn user_config_location() -> Option<PathBuf> {
     std::env::var_os("BLUECASTER_CONFIG_DIR")
         .filter(|v| !v.is_empty())
         .or_else(|| std::env::var_os(OLD_CONFIG_DIR_VAR).filter(|v| !v.is_empty()))
         .map(PathBuf::from)
-        .or_else(|| std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(FOLDER_NAME)))
+        .or_else(default_config_location)
+}
+
+/// The folder when no variable names another: `%APPDATA%\BlueCaster`
+#[cfg(windows)]
+fn default_config_location() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join(FOLDER_NAME))
+}
+
+/// The folder when no variable names another: `~/Library/Application
+/// Support/BlueCaster`
+#[cfg(target_os = "macos")]
+fn default_config_location() -> Option<PathBuf> {
+    Some(home()?.join("Library").join("Application Support").join(FOLDER_NAME))
+}
+
+/// The folder when no variable names another: `$XDG_CONFIG_HOME/bluecaster`,
+/// else `~/.config/bluecaster`
+#[cfg(not(any(windows, target_os = "macos")))]
+fn default_config_location() -> Option<PathBuf> {
+    xdg_config_home(std::env::var_os("XDG_CONFIG_HOME"), home()).map(|d| d.join("bluecaster"))
+}
+
+/// The base folder of the user's settings by the XDG rules: `var` counts only
+/// when it is an absolute path
+#[cfg(not(any(windows, target_os = "macos")))]
+fn xdg_config_home(var: Option<std::ffi::OsString>, home: Option<PathBuf>) -> Option<PathBuf> {
+    var.map(PathBuf::from).filter(|d| d.is_absolute()).or_else(|| home.map(|h| h.join(".config")))
+}
+
+#[cfg(not(windows))]
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").filter(|v| !v.is_empty()).map(PathBuf::from)
+}
+
+/// [`default_config_location`], after the folder of 2.0.x was taken over
+#[cfg(windows)]
+fn default_config_dir() -> Option<PathBuf> {
+    let dir = default_config_location()?;
+    if let Some(note) = move_old_folder(&dir.with_file_name(OLD_FOLDER_NAME), &dir) {
+        *FOLDER_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
+    }
+    Some(dir)
+}
+
+/// 2.0.x ran on Windows only: there is no older folder to take over
+#[cfg(not(windows))]
+fn default_config_dir() -> Option<PathBuf> {
+    default_config_location()
 }
 
 /// The signed-in user's folder (`%APPDATA%\BlueCaster` or
@@ -113,17 +164,7 @@ pub fn user_config_dir() -> PathBuf {
         .or_else(|| std::env::var_os(OLD_CONFIG_DIR_VAR).filter(|v| !v.is_empty()));
     let dir = match var {
         Some(d) => PathBuf::from(d),
-        None => match std::env::var_os("APPDATA") {
-            Some(a) => {
-                let appdata = PathBuf::from(a);
-                let dir = appdata.join(FOLDER_NAME);
-                if let Some(note) = move_old_folder(&appdata.join(OLD_FOLDER_NAME), &dir) {
-                    *FOLDER_NOTE.lock().unwrap_or_else(|e| e.into_inner()) = Some(note);
-                }
-                dir
-            }
-            None => PathBuf::from("."),
-        },
+        None => default_config_dir().unwrap_or_else(|| PathBuf::from(".")),
     };
     let _ = std::fs::create_dir_all(&dir);
     dir
@@ -717,6 +758,19 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("firmware").join("rtl8761bu_fw.bin")).unwrap(), [1]);
     }
 
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn the_xdg_folder_counts_only_when_absolute() {
+        let home = || Some(PathBuf::from("/home/me"));
+        assert_eq!(xdg_config_home(Some("/cfg".into()), home()), Some("/cfg".into()));
+        for var in [None, Some("".into()), Some("cfg".into())] {
+            assert_eq!(xdg_config_home(var, home()), Some("/home/me/.config".into()));
+        }
+        assert_eq!(xdg_config_home(None, None), None);
+    }
+
+    /// Windows only: the paths are written with its separator
+    #[cfg(windows)]
     #[test]
     fn the_layout() {
         let c = Path::new(r"C:\cfg");

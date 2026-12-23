@@ -127,6 +127,7 @@ pub enum HostError {
 }
 
 /// Encodes a request or reply body
+#[cfg(any(windows, test))]
 pub(crate) fn to_body<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
@@ -137,6 +138,7 @@ pub fn decode<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, WireErro
 }
 
 /// Decodes a reply
+#[cfg(windows)]
 pub(crate) fn decode_reply<T: serde::de::DeserializeOwned>(body: Value) -> Result<T, HostError> {
     serde_json::from_value(body).map_err(|e| HostError::Protocol(format!("bad reply: {e}")))
 }

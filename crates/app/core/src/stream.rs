@@ -724,6 +724,18 @@ impl ActiveSource {
     }
 }
 
+/// Application capture on a Windows too old for it
+#[cfg(windows)]
+fn app_capture_unsupported() -> Msg {
+    Msg::with("error.app_capture_unsupported", &[&audio_capture::windows_build()])
+}
+
+/// Elsewhere the general message: the one above asks for a newer Windows
+#[cfg(not(windows))]
+fn app_capture_unsupported() -> Msg {
+    Msg::new("error.wasapi_init")
+}
+
 /// Opens a source at the stream's rate, not started yet: a device's capture,
 /// or None for an application ([`start_source`] attaches to it). The error is
 /// what ends the session.
@@ -746,9 +758,8 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
         SourceRequest::InputDevice { id, .. } if id.is_empty() => return Err(Msg::new("error.wasapi_init")),
         SourceRequest::InputDevice { id, .. } => Source::CaptureDevice { id: id.clone() },
         SourceRequest::Application { exe } => {
-            let build = audio_capture::windows_build();
-            if build < audio_capture::APP_CAPTURE_MIN_BUILD {
-                return Err(Msg::with("error.app_capture_unsupported", &[&build]));
+            if !audio_capture::app_capture_supported() {
+                return Err(app_capture_unsupported());
             }
             if exe.is_empty() {
                 return Err(Msg::new("error.no_app_selected"));

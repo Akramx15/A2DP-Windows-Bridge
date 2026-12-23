@@ -20,23 +20,21 @@ use wasapi::{
 use win_sys::audio_policy::ComApartment;
 use win_sys::process::ProcessWatch;
 
-use crate::format::{self, FormatPlan, MixFormat};
+use crate::format::{self, FormatPlan, MixFormat, STEREO_MASK};
 use crate::gaps::GapCount;
 use crate::silence::SilenceFill;
+use crate::target::Target;
 use crate::{APP_CAPTURE_MIN_BUILD, CaptureError, CaptureOptions, EndReason, Format, Shared, Sink};
 
 /// The stream buffer v1 asks for: 10 ms (in 100 ns units). In shared mode
 /// the engine period decides the packet size, normally also 10 ms. This is
 /// room, not a delay: each packet is read as soon as its event comes.
 /// Windows grants about 22 ms whatever is asked (0 included; measured with
-/// examples/latency_probe.rs), so a smaller value gains nothing.
+/// examples/latency_probe), so a smaller value gains nothing.
 const BUFFER_HNS: i64 = 100_000;
 /// Used when the client cannot tell its period (process loopback)
 const DEFAULT_PERIOD: Duration = Duration::from_millis(10);
 
-/// Front left and right (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT): the
-/// layout of application capture and the test tone
-pub(crate) const STEREO_MASK: u32 = 0x3;
 /// Windows usually flags the first buffers after Start() as discontinuous:
 /// nothing was lost, so those are not counted (v1)
 const DISCONTINUITY_GRACE: Duration = Duration::from_millis(500);
@@ -49,17 +47,6 @@ const POLL_INTERVAL: Duration = Duration::from_millis(2);
 /// How long `open` waits for the thread to activate and initialise the
 /// client. Process loopback activation is asynchronous, and v1 gave it 5 s.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// What to capture from
-#[derive(Clone, Debug)]
-pub(crate) enum Target {
-    /// Loopback of a render endpoint; None = the default one (Console role)
-    Device(Option<String>),
-    /// Process loopback of this process and its children
-    Process(u32),
-    /// A capture endpoint (microphone, line in), recorded as it is
-    Input(String),
-}
 
 /// HRESULTs that mean the source went away rather than a fault of ours
 const AUDCLNT_E_DEVICE_INVALIDATED: u32 = 0x8889_0004;

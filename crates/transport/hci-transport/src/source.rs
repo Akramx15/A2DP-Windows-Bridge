@@ -16,7 +16,8 @@ pub enum TransportConfig {
     Tcp(String),
     /// Classic audio and BLE peripherals of Windows' on the same USB
     /// adapter (experimental): the stack's host opens the adapter with a
-    /// broker in front, and gives Windows a virtual controller over USB/IP
+    /// broker in front, and gives Windows a virtual controller over USB/IP.
+    /// Windows only: elsewhere its backend refuses to open.
     SharedRadio {
         /// The adapter, "VID:PID"
         adapter: String,
@@ -114,6 +115,29 @@ mod tests {
         assert_eq!(radio.shared_adapter(), Some((0x8087, 0x0032)));
         assert_eq!(radio.shared_selector().unwrap().link, LinkMethod::Driver);
         assert_eq!(shared("nonsense").shared_adapter(), None);
+    }
+
+    /// Neither exists there: each says so when it is opened
+    #[cfg(not(windows))]
+    #[test]
+    fn windows_only_transports_refuse_to_open() {
+        struct Nowhere;
+        impl bt_hci::UpstreamTap for Nowhere {
+            fn deliver(&self, _: u8, _: &[u8]) {}
+        }
+        let own_driver = UsbSelector { link: LinkMethod::Driver, ..Default::default() };
+        for t in [shared("8087:0032"), transport(TransportConfig::Usb(own_driver))] {
+            let upstream = bt_hci::Upstream::for_test(std::sync::Arc::new(Nowhere));
+            let e = t.backend(UsbNeeds::default()).open(upstream).unwrap_err();
+            assert!(e.contains("not supported on this system"), "{e}");
+        }
+        assert_eq!(
+            crate::usb::last_open_failure(),
+            Some(crate::usb::OpenFailure::LinkUnavailable {
+                method: LinkMethod::Driver,
+                reason: crate::usb_link::Unavailable::NotSupported
+            })
+        );
     }
 
     #[test]

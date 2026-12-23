@@ -469,6 +469,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
     // Adapters on BlueCaster's own driver, while it is on: probed through
     // that driver as WinUSB ones are above (whether another program holds
     // one, and a vendor-class interface 0)
+    #[cfg(windows)]
     if settings.own_driver() {
         for a in present.iter_mut().filter(|a| a.device.driver_kind == DriverKind::OwnDriver) {
             a.device.probe = Some(hci_transport::usb_link::probe::probe_own_driver(&a.device.instance_id));
@@ -1183,6 +1184,18 @@ fn answers_from_rom(a: &Adapter, company: Option<u16>) -> bool {
         && matches!(vendor, ChipVendor::Unknown | ChipVendor::Csr | ChipVendor::Barrot | ChipVendor::Actions)
 }
 
+/// The address of an adapter on BlueCaster's own driver, asked through it
+#[cfg(windows)]
+fn own_driver_address(instance_id: &str) -> Result<[u8; 6], String> {
+    hci_transport::usb_link::probe::read_bd_addr_own_driver(instance_id, ADDRESS_ANSWER)
+}
+
+/// The own driver is a Windows driver: no adapter is on it elsewhere
+#[cfg(not(windows))]
+fn own_driver_address(_instance_id: &str) -> Result<[u8; 6], String> {
+    Err(hci_transport::usb_link::Unavailable::NotSupported.to_string())
+}
+
 /// Asks each adapter on WinUSB (or the own driver) that nothing has open for its Bluetooth
 /// address, once after it appeared, and remembers the address for its USB
 /// device: two adapters of one model then show their own (issue #786).
@@ -1218,7 +1231,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String], own
     for a in free {
         let (vid, pid) = (a.device.vid, a.device.pid);
         let read = if a.device.driver_kind == DriverKind::OwnDriver {
-            hci_transport::usb_link::probe::read_bd_addr_own_driver(&a.device.instance_id, ADDRESS_ANSWER)
+            own_driver_address(&a.device.instance_id)
         } else {
             crate::os_hooks::os().read_bd_addr(&a.device.device_path, ADDRESS_ANSWER)
         };

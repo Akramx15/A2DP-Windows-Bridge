@@ -1509,6 +1509,7 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
+        crate::os_hooks::unlock_secrets(&self.opts.config_dir);
         for attempt in 1..=attempts {
             if attempt > 1 {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
@@ -2722,6 +2723,7 @@ fn apply_dev_overrides(settings: &Settings) {
     });
     // WinUSB completions on audio-priority threads: always outside developer
     // mode; read when the adapter opens next
+    #[cfg(windows)]
     hci_transport::usb_link::winusb::set_completion_pool(!debug.usb_priority_completions_off);
     let command = bt_host::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: command not sent: {e}");
