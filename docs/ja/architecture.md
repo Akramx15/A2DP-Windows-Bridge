@@ -181,6 +181,8 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/processing` | `pipeline` | PCM のリング、形式変換、ダウンミックス、エンコード、メディアペイロード、送信ペース、ABR |
 | `crates/processing` | `media-queue` | エンコードされた音声を、エンコードのスレッドからスタックへ渡す: メディアパケットのリングバッファー、LE Audio の SDU キュー、リンクの統計 |
 | `crates/processing` | `multi-output` | 1 つのキャプチャを複数の出力へ送る: 出力どうしの同期を保つ遅延、左右の耳に 1 台ずつ使うペア、出力間でのビットレートの配分 |
+| `crates/processing` | `chain-api` | 音声処理モジュールの共通インターフェース: 音声を各出力に分ける前の空間処理用トレイト、出力ごとの処理用トレイト、再生中に設定を変更する仕組み |
+| `crates/processing` | `spatial-matrix` | マトリクスミキサー（開発者モード）。最初の空間処理モジュール: ソースの各チャンネルを出力ごとにミックスし、出力ごとの遅延、極性、イコライザー、クロスオーバーを適用 |
 | `crates/processing` | `dsp`、`speaker-layout` | イコライザー、ノイズゲート、リミッター。各チャンネルのスピーカー配置とステレオへのダウンミックス |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
 | `crates/profiles` | `auracast` | Auracast のブロードキャスト: 構成と音量、2 台のアダプターを使った 5.1 の送信、受信機にブロードキャストの再生を指示するアシスタント |

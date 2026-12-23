@@ -181,6 +181,8 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/processing` | `pipeline` | PCM halka arabellekleri, biçim dönüştürme, kanal indirme, kodlama, medya yükleri, gönderim temposu, ABR |
 | `crates/processing` | `media-queue` | Kodlanmış sesi kodlama iş parçacıklarından yığına taşır: medya paketi halkası, LE Audio SDU kuyrukları, bağlantı istatistikleri |
 | `crates/processing` | `multi-output` | Tek bir yakalamayı birden çok çıkışa gönderir: çıkışları eşzamanlı tutan gecikmeler, her kulak için bir çıkıştan oluşan çift, bit hızının paylaştırılması |
+| `crates/processing` | `chain-api` | Ses işleme modüllerinin sözleşmesi: ses çıkışlara dağıtılmadan önceki uzamsal işleme için bir trait, tek bir çıkışın işlenmesi için bir trait ve ayarları oynatma sırasında değiştirmenin yolu |
+| `crates/processing` | `spatial-matrix` | Matris karıştırıcısı (geliştirici modu), ilk uzamsal modül: kaynağın kanallarını her çıkış için karıştırır ve çıkışın gecikmesini, polaritesini, ekolayzerini ve crossover filtresini uygular |
 | `crates/processing` | `dsp`, `speaker-layout` | Ekolayzır, gürültü kapısı ve sınırlayıcı; her kanalın hoparlörü ve stereoya indirme |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack ve Windows olmadan mantık (atanmış numaralar, LTV, PACS / ASCS PDU'ları, ön ayarlar, CSIP / VCP / MCP / CCP modelleri) |
 | `crates/profiles` | `auracast` | Auracast yayınları: yayının yapılandırması ve ses düzeyi, iki bağdaştırıcıdan gönderilen 5.1, alıcılara yayını çalmalarını söyleyen yardımcı |

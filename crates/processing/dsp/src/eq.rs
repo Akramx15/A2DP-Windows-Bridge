@@ -13,9 +13,9 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use dsp::biquad::{Biquad, Coeffs};
-use dsp::dynamics::{Limiter, db_to_lin};
-use dsp::{BandType, EqBand, MAX_EQ_POINTS};
+use crate::biquad::{Biquad, Coeffs};
+use crate::dynamics::{Limiter, db_to_lin};
+use crate::{BandType, EqBand, MAX_EQ_POINTS};
 
 /// Lowest and highest frequency of a point (Hz)
 pub const FREQ_MIN: f32 = 20.0;
@@ -459,7 +459,7 @@ mod tests {
             (96_000.0, 6000.0, 1.171083516),
         ];
         for (rate, f, want) in table {
-            let got = dsp::biquad::eq_response_db(&bands, f, rate);
+            let got = crate::biquad::eq_response_db(&bands, f, rate);
             assert!((got - want).abs() < 1e-6, "{rate} Hz rate, {f} Hz: {got}");
         }
     }
@@ -520,7 +520,7 @@ mod tests {
                     for c in 0..ch {
                         for &f in &tones {
                             let got = gain_at(&inp, &out, ch, c, f, r);
-                            let want = dsp::biquad::eq_response_db(&band, f, r) + preamp;
+                            let want = crate::biquad::eq_response_db(&band, f, r) + preamp;
                             assert!(
                                 (got - want).abs() < 0.05,
                                 "{rate} Hz, {ch} ch, {gain:+} dB point: {got:+.3} dB at {f} Hz (designed {want:+.3}), channel {c}"

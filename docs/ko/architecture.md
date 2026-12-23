@@ -181,6 +181,8 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/processing` | `pipeline` | PCM 링 버퍼, 형식 변환, 다운믹스, 인코딩, 미디어 페이로드, 전송 속도 조절, ABR |
 | `crates/processing` | `media-queue` | 인코딩된 오디오를 인코딩 스레드에서 스택으로 전달: 미디어 패킷 링 버퍼, LE Audio SDU 큐, 링크 통계 |
 | `crates/processing` | `multi-output` | 하나의 캡처를 여러 출력으로 전송: 출력 간 동기화를 유지하는 지연, 양쪽 귀에 출력을 하나씩 쓰는 페어, 출력 간 비트레이트 배분 |
+| `crates/processing` | `chain-api` | 오디오 처리 모듈의 공통 규약: 오디오를 출력별로 나누기 전의 공간 처리용 트레이트, 출력별 처리용 트레이트, 재생 중에 설정을 바꾸는 방법 |
+| `crates/processing` | `spatial-matrix` | 매트릭스 믹서(개발자 모드), 첫 번째 공간 처리 모듈: 소스의 채널을 출력별로 믹스하고 출력마다 지연, 극성, 이퀄라이저, 크로스오버를 적용 |
 | `crates/processing` | `dsp`, `speaker-layout` | 이퀄라이저, 노이즈 게이트, 리미터. 채널별 스피커 배치와 스테레오 다운믹스 |
 | `crates/profiles` | `le-audio` | LE Audio: BTstack이나 Windows에 의존하지 않는 로직(할당 번호, LTV, PACS / ASCS PDU, 프리셋, CSIP / VCP / MCP / CCP 모델) |
 | `crates/profiles` | `auracast` | Auracast 브로드캐스트: 브로드캐스트의 구성과 볼륨, 어댑터 두 개를 사용한 5.1 전송, 수신기에 브로드캐스트 재생을 지시하는 어시스턴트 |
