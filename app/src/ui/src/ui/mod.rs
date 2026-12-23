@@ -617,7 +617,7 @@ impl RenderOnce for WrapTabs {
                         .rounded(inner_radius)
                         .when(chosen, |d| d.bg(pill).shadow_xs())
                         .when_some(i, |d, i| d.child(icon(i).small()))
-                        .child(label),
+                        .child(display_text(label)),
                 ),
                 TabsLook::Underline => tab
                     .gap_1()
@@ -626,7 +626,7 @@ impl RenderOnce for WrapTabs {
                     .border_b_2()
                     .border_color(if chosen { line } else { gpui_kit::transparent_black() })
                     .when_some(i, |d, i| d.child(icon(i)))
-                    .child(label),
+                    .child(display_text(label)),
             };
             div()
                 .flex_grow(1.)

@@ -2006,6 +2006,7 @@ mod tests {
             media_eq: Some(eq_h.clone()),
             crossfeed: None,
             swap: Some(swap_h.clone()),
+            pick: None,
             mix: None,
             channel_mask: 0,
         };
