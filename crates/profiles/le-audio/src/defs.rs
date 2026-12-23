@@ -2,6 +2,12 @@
 //! types and enums from the Bluetooth SIG Assigned Numbers, PACS, ASCS and
 //! BAP 1.0.x, shared by the BTstack side and the profile modules.
 
+// The numbers a stream's plan and presets are written with
+pub use le_stream::defs::{
+    CODING_FORMAT_LC3, LOCATION_BACK_LEFT, LOCATION_BACK_RIGHT, LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT,
+    LOCATION_MONO, TARGET_LATENCY_BALANCED, TARGET_LATENCY_HIGH_RELIABILITY, TARGET_LATENCY_LOW,
+};
+
 // ---- GATT services (Assigned Numbers 3.4) ----
 pub const UUID_SERVICE_GAP: u16 = 0x1800;
 pub const UUID_SERVICE_GATT: u16 = 0x1801;
@@ -76,13 +82,6 @@ pub const AD_APPEARANCE: u8 = 0x19;
 /// Resolvable Set Identifier (CSIP)
 pub const AD_RSI: u8 = 0x2E;
 
-// ---- Audio locations (Assigned Numbers 6.12.1) ----
-pub const LOCATION_MONO: u32 = 0x0000_0000;
-pub const LOCATION_FRONT_LEFT: u32 = 0x0000_0001;
-pub const LOCATION_FRONT_RIGHT: u32 = 0x0000_0002;
-pub const LOCATION_BACK_LEFT: u32 = 0x0000_0010;
-pub const LOCATION_BACK_RIGHT: u32 = 0x0000_0020;
-
 // ---- Context types (Assigned Numbers 6.12.3) ----
 pub const CONTEXT_UNSPECIFIED: u16 = 0x0001;
 pub const CONTEXT_CONVERSATIONAL: u16 = 0x0002;
@@ -95,9 +94,6 @@ pub const CONTEXT_GAME: u16 = 0x0008;
 pub const CCID_GMCS: u8 = 0x01;
 /// CCP: Generic Telephone Bearer Service
 pub const CCID_GTBS: u8 = 0x02;
-
-// ---- Coding formats ----
-pub const CODING_FORMAT_LC3: u8 = 0x06;
 
 // ---- Codec Specific Capabilities LTV types (PAC records) ----
 /// uint16 bitfield
@@ -204,10 +200,6 @@ pub const ASE_OP_RECEIVER_STOP_READY: u8 = 0x06;
 pub const ASE_OP_UPDATE_METADATA: u8 = 0x07;
 pub const ASE_OP_RELEASE: u8 = 0x08;
 
-// ASCS Target_Latency (Config Codec)
-pub const TARGET_LATENCY_LOW: u8 = 0x01;
-pub const TARGET_LATENCY_BALANCED: u8 = 0x02;
-pub const TARGET_LATENCY_HIGH_RELIABILITY: u8 = 0x03;
 // PHY bits (Target_PHY uses 0x01 1M, 0x02 2M, 0x03 Coded; QoS uses a bitfield)
 pub const PHY_1M: u8 = 0x01;
 pub const PHY_2M: u8 = 0x02;
