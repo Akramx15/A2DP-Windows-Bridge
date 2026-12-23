@@ -23,6 +23,7 @@ BlueCaster apporte à Windows des codecs Bluetooth de haute qualité, sans pilot
 - **Codecs** : LHDC V5, LDAC, aptX Adaptive, aptX HD, aptX Low Latency, aptX, Opus, AAC, SBC XQ et SBC, ainsi que LC3 via LE Audio (expérimental).
 - **Pile Bluetooth de Windows** : ne prend en charge que SBC, l'aptX classique et AAC (Windows 11 uniquement) pour A2DP. BlueCaster ajoute les autres.
 - **Transport** : **BTstack + WinUSB**. Tout s'exécute en mode utilisateur, sans signature de pilote.
+  - Un pilote BlueCaster pour les adaptateurs est en cours de développement, comme option expérimentale du mode développeur. Consultez la [note pour les développeurs](../driver-method-dev).
 - **Langage** : BlueCaster 2.0 est écrit en Rust.
   - Les bibliothèques C qui ne peuvent pas être remplacées (BTstack et les encodeurs des codecs) sont compilées depuis les sources et appelées via de petites crates FFI.
   - Tout le reste est en Rust, y compris l'encodeur SBC.
@@ -365,7 +366,7 @@ Certains écouteurs ne proposent un codec ou un débit qu'une fois que l'applica
 | **Huawei / Honor** | Un profil demande LDAC et les écouteurs ne l'annoncent pas. Jamais pour Auto | Active le mode « priorité à la qualité sonore » des écouteurs, puis se reconnecte. Si LDAC n'apparaît toujours pas, le module désactive de nouveau ce mode sur les écouteurs où il l'était |
 | **OPPO** | LHDC V5 diffuse (choisi ou par Auto) | Demande une fois le Hi-Res aux écouteurs et se reconnecte une fois pour lire ce qu'ils annoncent alors. Le résultat est enregistré avec les codecs de l'appareil (`device_codecs.json`) jusqu'à ce que `device.forget_codecs` l'efface |
 
-L'onglet Fabricants du mode développeur détermine quand chaque module s'exécute (Automatique, Toujours, Jamais) et propose les options propres au fabricant.
+Développeur > Flux > Fabricants détermine quand chaque module s'exécute (Automatique, Toujours, Jamais) et propose les options propres au fabricant.
 
 ### Associations (`link_keys`, `win-sys::bt_keys`)
 

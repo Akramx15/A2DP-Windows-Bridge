@@ -38,4 +38,36 @@ auto_mic_tick_poll: boolean,
 /**
  * ABR climbs faster and higher than Android's (LHDC V5, LDAC)
  */
-abr_extended: boolean, };
+abr_extended: boolean, 
+/**
+ * The most ACL packets of the media link in the controller before the
+ * next media packet is sent (1..=32); 0 = no limit
+ */
+controller_media_max: number, 
+/**
+ * Silence fill runs half a device period behind. Applies to the next
+ * stream
+ */
+silence_behind: boolean, 
+/**
+ * Seconds of continuous silence before suspending A2DP (0 = off)
+ */
+idle_suspend_secs: number, 
+/**
+ * LHDC V5's encoder bit rate (kbps, 64..=1000, any rate); 0 = the
+ * quality's. ABR is off while it is set
+ */
+lhdcv5_bitrate_kbps: number, 
+/**
+ * Opus' encoder bit rate (kbps, 6..=510); 0 = the quality's
+ */
+opus_bitrate_kbps: number, 
+/**
+ * Opus 05's, as Opus'
+ */
+opus05_bitrate_kbps: number, 
+/**
+ * The controller sends A2DP audio late instead of dropping it.
+ * Applies the next time the headphones connect
+ */
+media_flush_off: boolean, };

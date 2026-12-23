@@ -146,6 +146,7 @@ fn the_encoder_gets_the_engine_output() {
         media_eq: None,
         crossfeed: None,
         swap: None,
+        pick: None,
         mix: None,
         channel_mask: 0,
     };

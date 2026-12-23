@@ -67,7 +67,8 @@ git diff --name-only --diff-filter=U
 | `app/lang/*.json` | run `python tools/xm6/sync_upstream.py --fix-lang` |
 | `app/src/crates/pipeline/src/lib.rs` | keep upstream's signal chain (`media_eq`, `crossfeed`, `swap`, `mix`, `channel_mask`, `measure::process`) and re-apply the `spatial` + `resample` hook in `encode_thread` |
 | `app/src/core/src/state.rs` & `app/src/crates/core/src/{profiles.rs,stream.rs,service.rs}` | keep both sides: upstream fields plus `purpose_*`, `spatial_engine*`, `spatial.*` IPC handlers, and PC speaker mute hook |
-| `app/src/ui/src/screens/*.rs` & `app/src/crates/ui-model` | keep `app/src/crates/ui-model/src/spatial.rs` and `app/src/ui/src/ui/spatial.rs` intact, and re-mount `device_effects` / `spatial_stage` in `home.rs`, `flyout.rs`, and `codecs.rs` |
+| `app/src/ui/src/screens/*.rs` & `app/src/crates/ui-model` | keep `app/src/crates/ui-model/src/spatial.rs`, `app/src/crates/ui-model/src/bidi.rs` (`#![forbid(unsafe_code)]`), and `app/src/ui/src/ui/spatial.rs` intact, preserve `display_text` Arabic shaping wrappers in `ui/mod.rs` (including `WrapTabs`), `ui/spatial.rs`, and `ui/device_picker.rs`, and re-mount `device_effects` / `spatial_stage` in `home.rs`, `flyout.rs`, and `codecs.rs` |
+| `app/src/crates/session-host/src/host/media{,/smtc}.rs` | preserve `smtc::send_media_key` (SMTC-first AVRCP media key dispatch with `SendInput` fallback for environments without `explorer.exe`) |
 
 ## Verification gates (definition of done)
 

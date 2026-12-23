@@ -358,6 +358,8 @@ impl Render for DeviceSettings {
             listed: self.listed,
             apps: self.apps.as_deref(),
             apps_ok: self.app_support != AppCaptureSupport::No,
+            received: ui_model::view::developer::a2dp_sink(&snap.settings),
+            pc_link: ui_model::view::pc_link::as_source(&snap.settings),
         };
         let sources: Vec<Choice<String>> =
             device_sources(&shown, lists, app::all_audio_devices(Some(&snap.settings)), &mic_device(entry.as_ref()))
@@ -373,8 +375,8 @@ impl Render for DeviceSettings {
         let format = capture_format(&device_fields(&shown), &profiles, devices, &snap);
         let (source_icon, _) = capture_text(&shown);
         // Windows' default output while connected, beside the device it
-        // makes the default (developer mode; on for everyone else)
-        let default_out = app::devices_switch_shown(Some(&snap.settings)).then(|| {
+        // makes the default
+        let default_out = {
             let is_default = devices.iter().any(|d| d.id == self.f.audio_device_id && d.is_default);
             let on = self.f.auto_switch_device;
             let state = output_default_switch(
@@ -394,7 +396,7 @@ impl Render for DeviceSettings {
                     this.apply(move |f| f.auto_switch_device = v, cx);
                 }),
             )
-        });
+        };
         let control = div()
             .flex()
             .flex_wrap()
@@ -417,7 +419,7 @@ impl Render for DeviceSettings {
                         super::icon_button("capture-refresh", IconName::ArrowSync, t("capture.app_refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx))),
                     )
-                    .children(default_out),
+                    .child(default_out),
             );
         // What the capture source does, in line with its label (each line of
         // the text a part of its own: no separator to get wrong in a language)
@@ -488,6 +490,8 @@ impl Render for DeviceSettings {
             .flex()
             .flex_col()
             .gap(theme::S1)
+            // Their text in line with the part above, as on the input side
+            .mx(-theme::S2)
             .child(super::media_eq::media_eq_line(&self.device, cx))
             .child(super::le_channels::channels_line(&self.device, cx));
         let [input_source, processing] = self.input.clone();

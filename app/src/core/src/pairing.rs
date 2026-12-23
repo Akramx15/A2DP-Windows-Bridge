@@ -88,7 +88,7 @@ fn stored_le_keys(state: &CoreState, addr: &[u8; 6]) -> Option<bt_host::LeKeys> 
         .adapter
         .adapters
         .iter()
-        .filter(|a| a.driver == ipc::DriverKind::Winusb)
+        .filter(|a| a.driver.usable())
         .filter_map(|a| a.address.as_deref().and_then(bt_host::parse_addr));
     let adapter = ours.next().filter(|_| ours.next().is_none());
     let shared = paths::le_bonds_file(&state.config_dir());
@@ -102,6 +102,7 @@ fn stored_le_keys(state: &CoreState, addr: &[u8; 6]) -> Option<bt_host::LeKeys> 
         irk: nonzero(b.irk),
         ltk,
         key_size: if ltk.is_some() { b.key_size } else { 0 },
+        generation: 0,
     })
 }
 
@@ -430,6 +431,7 @@ mod tests {
             irk: None,
             ltk: Some(ltk),
             key_size: 16,
+            generation: 0,
         };
         let info = le_keys_info(k);
         assert_eq!(info.long_term_key.as_deref(), Some("000000000000000000000000000000ab"));

@@ -54,7 +54,45 @@ pub struct DevOverrides {
     /// to the sink's and the MTU's maximum; LDAC climbs one quality step
     /// per second of a drained queue instead of libldac's 2 to 6 s
     pub abr_extended: bool,
+    /// The most ACL packets of the media link the controller may hold
+    /// before the next media packet is handed to it (1..=
+    /// [`CONTROLLER_MEDIA_MAX`]); 0 = whatever its buffers take. Packets
+    /// held back wait in the send queue, where the oldest are dropped
+    pub controller_media_max: u8,
+    /// Silence fill runs half a device period behind, so that the first
+    /// packet of audio after it does not repeat time the silence covered
+    pub silence_behind: bool,
+    /// Seconds of continuous silence before suspending A2DP (0 = off)
+    pub idle_suspend_secs: u32,
+    /// LHDC V5: encoder bit rate in kbit/s, any rate in
+    /// [`LHDCV5_KBPS`], not only the encoder's table (issue #897); 0 = the
+    /// quality's. Turns ABR and the queue guard off
+    pub lhdcv5_bitrate_kbps: u32,
+    /// Opus: encoder bit rate in kbit/s ([`OPUS_KBPS`]); 0 = the quality's
+    pub opus_bitrate_kbps: u32,
+    /// Opus 05: the same as [`Self::opus_bitrate_kbps`]
+    pub opus05_bitrate_kbps: u32,
+    /// The controller keeps A2DP audio it could not deliver in time and
+    /// sends it late, as with BLUECASTER_MEDIA_FLUSH_MS=0 (bt_host's media
+    /// flush, #897). Applies to the links opened afterwards
+    pub media_flush_off: bool,
 }
+
+/// Range of [`DevOverrides::aac_bitrate_kbps`]
+pub const AAC_KBPS: std::ops::RangeInclusive<u32> = 32..=512;
+/// Range of [`DevOverrides::lhdcv5_bitrate_kbps`]: the encoder's lowest
+/// table rate to the most it takes
+pub const LHDCV5_KBPS: std::ops::RangeInclusive<u32> = 64..=1000;
+/// Range of [`DevOverrides::opus_bitrate_kbps`]: libopus' own
+pub const OPUS_KBPS: std::ops::RangeInclusive<u32> = 6..=510;
+
+/// A bit rate override within `range`, 0 (off) kept
+pub fn clamp_kbps(kbps: u32, range: std::ops::RangeInclusive<u32>) -> u32 {
+    if kbps == 0 { 0 } else { kbps.clamp(*range.start(), *range.end()) }
+}
+
+/// The most [`DevOverrides::controller_media_max`] may be
+pub const CONTROLLER_MEDIA_MAX: u8 = 32;
 
 /// Range of [`DevOverrides::queue_max_wait_ms`] (ms)
 pub const QUEUE_WAIT_MIN: u32 = 50;
@@ -82,11 +120,71 @@ static CURRENT: RwLock<DevOverrides> = RwLock::new(DevOverrides {
     keep_bitrate_on_slow_link: false,
     auto_mic_tick_poll: false,
     abr_extended: false,
+    controller_media_max: 0,
+    silence_behind: false,
+    idle_suspend_secs: 0,
+    lhdcv5_bitrate_kbps: 0,
+    opus_bitrate_kbps: 0,
+    opus05_bitrate_kbps: 0,
+    media_flush_off: false,
 });
 
-/// The overrides in force
+/// The bit rate test's rate (issue #897): one codec's encoder bit rate in
+/// kbps while the test runs, on top of the saved overrides and never saved
+static TEST_KBPS: RwLock<Option<(crate::CodecKind, u32)>> = RwLock::new(None);
+
+/// The overrides in force: the saved ones, with the bit rate test's rate
+/// in place of its codec's
 pub fn overrides() -> DevOverrides {
-    *CURRENT.read().unwrap_or_else(|e| e.into_inner())
+    let mut o = *CURRENT.read().unwrap_or_else(|e| e.into_inner());
+    if let Some((kind, kbps)) = test_kbps() {
+        with_kbps(&mut o, kind, kbps);
+    }
+    o
+}
+
+/// `kind`'s bit rate field of `o` set to `kbps`; false for a codec without
+/// one
+pub fn with_kbps(o: &mut DevOverrides, kind: crate::CodecKind, kbps: u32) -> bool {
+    use crate::CodecKind;
+    let field = match kind {
+        CodecKind::Aac => &mut o.aac_bitrate_kbps,
+        CodecKind::LhdcV5 => &mut o.lhdcv5_bitrate_kbps,
+        CodecKind::Opus => &mut o.opus_bitrate_kbps,
+        CodecKind::Opus05 => &mut o.opus05_bitrate_kbps,
+        _ => return false,
+    };
+    *field = kbps;
+    true
+}
+
+/// The range of `kind`'s bit rate field, for the codecs that have one
+pub fn kbps_range(kind: crate::CodecKind) -> Option<std::ops::RangeInclusive<u32>> {
+    use crate::CodecKind;
+    match kind {
+        CodecKind::Aac => Some(AAC_KBPS),
+        CodecKind::LhdcV5 => Some(LHDCV5_KBPS),
+        CodecKind::Opus | CodecKind::Opus05 => Some(OPUS_KBPS),
+        _ => None,
+    }
+}
+
+/// The bit rate test's rate in force, if any
+pub fn test_kbps() -> Option<(crate::CodecKind, u32)> {
+    *TEST_KBPS.read().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Sets the bit rate test's rate (None: the saved overrides alone again).
+/// Read when an encoder is created, as the overrides are.
+pub fn set_test_kbps(rate: Option<(crate::CodecKind, u32)>) {
+    let mut cur = TEST_KBPS.write().unwrap_or_else(|e| e.into_inner());
+    if *cur != rate {
+        match rate {
+            Some((kind, kbps)) => tracing::info!("bit rate test: {kind} at {kbps} kbps"),
+            None => tracing::info!("bit rate test: saved bit rates in force again"),
+        }
+        *cur = rate;
+    }
 }
 
 /// Sets the overrides; logs when they change

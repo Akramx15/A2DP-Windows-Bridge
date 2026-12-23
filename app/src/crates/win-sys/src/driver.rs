@@ -40,6 +40,13 @@
 //! Both need administrator rights (`bluecaster-driver.exe`, started elevated);
 //! `driver_state` is read-only and needs none.
 //!
+//! BlueCaster's own kernel driver is the second binding method
+//! (crate::binding): `assign` installs its package (an INF beside the
+//! helper) instead of winusb.inf, in the same steps, with the same
+//! disconnect, radio switch, record, port reset and rollback; restore,
+//! repair and move treat a device on it as one on WinUSB. Its package
+//! leaves the driver store with the last adapter restored from it.
+//!
 //! Whether SetupDiBuildDriverInfoList offers winusb.inf (class USBDevice)
 //! for a device of another class (Bluetooth) varies (both paths have run on
 //! real adapters). If it does not, the class is changed to USBDevice first
@@ -53,20 +60,22 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW,
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Query_And_Remove_SubTreeW,
-    CM_REENUMERATE_ASYNCHRONOUS, CM_REENUMERATE_FLAGS, CM_REENUMERATE_SYNCHRONOUS, CM_REMOVE_NO_RESTART,
+    CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW, CM_Query_And_Remove_SubTreeW, CM_REENUMERATE_ASYNCHRONOUS,
+    CM_REENUMERATE_FLAGS, CM_REENUMERATE_RETRY_INSTALLATION, CM_REENUMERATE_SYNCHRONOUS, CM_REMOVE_NO_RESTART,
     CM_REMOVE_UI_NOT_OK, CM_Reenumerate_DevNode, CM_Set_DevNode_PropertyW, CMP_WaitNoPendingInstallEvents, CR_SUCCESS,
-    DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT, DI_NEEDRESTART, DICS_FLAG_GLOBAL, DICS_PROPCHANGE,
-    DIF_PROPERTYCHANGE, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV, DiInstallDevice, DiUninstallDevice, PNP_VETO_TYPE,
-    SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W, SP_DRVINFO_DETAIL_DATA_W,
-    SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList, SetupDiCallClassInstaller,
-    SetupDiCreateDevRegKeyW, SetupDiDestroyDriverInfoList, SetupDiEnumDriverInfoW, SetupDiGetDeviceInstallParamsW,
-    SetupDiGetDriverInfoDetailW, SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
+    DI_ENUMSINGLEINF, DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_NEEDREBOOT, DI_NEEDRESTART, DICS_ENABLE, DICS_FLAG_GLOBAL,
+    DICS_PROPCHANGE, DIF_PROPERTYCHANGE, DIGCF_ALLCLASSES, DIGCF_PRESENT, DIIDFLAG_NOFINISHINSTALLUI, DIREG_DEV,
+    DIUNINSTALLDRIVER_FLAGS, DiInstallDevice, DiUninstallDevice, DiUninstallDriverW, PNP_VETO_TYPE,
+    SETUP_DI_STATE_CHANGE, SP_CLASSINSTALL_HEADER, SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+    SP_DRVINFO_DETAIL_DATA_W, SP_PROPCHANGE_PARAMS, SPDIT_CLASSDRIVER, SPDRP_CLASSGUID, SetupDiBuildDriverInfoList,
+    SetupDiCallClassInstaller, SetupDiCreateDevRegKeyW, SetupDiDestroyDriverInfoList, SetupDiEnumDeviceInfo,
+    SetupDiEnumDriverInfoW, SetupDiGetClassDevsW, SetupDiGetDeviceInstallParamsW, SetupDiGetDriverInfoDetailW,
+    SetupDiOpenDevRegKey, SetupDiSetClassInstallParamsW, SetupDiSetDeviceInstallParamsW,
     SetupDiSetDeviceRegistryPropertyW, SetupDiSetSelectedDriverW,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_Address, DEVPKEY_Device_SafeRemovalRequiredOverride, DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_EMPTY,
-    DEVPROP_TYPE_UINT32, DEVPROPTYPE,
+    DEVPKEY_Device_Address, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_SafeRemovalRequiredOverride,
+    DEVPROP_TYPE_BOOLEAN, DEVPROP_TYPE_EMPTY, DEVPROP_TYPE_UINT32, DEVPROPTYPE,
 };
 use windows::Win32::Devices::Usb::{GUID_DEVINTERFACE_USB_HUB, IOCTL_USB_HUB_CYCLE_PORT, USB_CYCLE_PORT_PARAMS};
 use windows::Win32::Foundation::{
@@ -78,11 +87,15 @@ use windows::Win32::Storage::FileSystem::{
 use windows::Win32::System::IO::DeviceIoControl;
 use windows::Win32::System::Registry::{KEY_READ, REG_DWORD, REG_MULTI_SZ};
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
-use windows::core::{BOOL, GUID, HSTRING, PCWSTR};
+use windows::core::{BOOL, GUID, PCWSTR};
 
 use crate::autostart::RegKey;
+pub use crate::binding::{BindingMethod, OWN_DRIVER_INTERFACE_GUID, OWN_DRIVER_SERVICE};
+use crate::device_health::{DevNodeStatus, LadderOutcome, RepairGoal, RepairStep, run_ladder};
+use crate::device_health::{locate, parent as parent_of};
 use crate::elevation::is_elevated;
-use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz, problem_code};
+use crate::generated_package::{self, Generated, InfUser, Refusal};
+use crate::usb_adapters::{DevInfoSet, OwnedHandle, format_guid, parse_multi_sz};
 
 /// The device interface GUID BlueCaster registers for adapters it puts on
 /// WinUSB (`DeviceInterfaceGUIDs`), so its own adapters can be told apart
@@ -115,6 +128,9 @@ const RADIO_BACK_WAIT: Duration = Duration::from_secs(15);
 pub enum DriverKind {
     /// WINUSB: BlueCaster can use the adapter
     WinUsb,
+    /// BlueCaster's own driver (OWN_DRIVER_SERVICE): BlueCaster can use the
+    /// adapter
+    OwnDriver,
     /// BTHUSB or another driver of the Bluetooth class: Windows uses it
     Bluetooth,
     /// Some other driver (a vendor driver, usbccgp for a composite device)
@@ -128,6 +144,8 @@ impl DriverKind {
     pub fn classify(service: &str, class_name: &str) -> DriverKind {
         if service.eq_ignore_ascii_case("WinUSB") {
             DriverKind::WinUsb
+        } else if service.eq_ignore_ascii_case(OWN_DRIVER_SERVICE) {
+            DriverKind::OwnDriver
         } else if service.eq_ignore_ascii_case("BTHUSB") || class_name.eq_ignore_ascii_case("Bluetooth") {
             DriverKind::Bluetooth
         } else if service.is_empty() {
@@ -140,9 +158,34 @@ impl DriverKind {
     pub fn as_str(self) -> &'static str {
         match self {
             DriverKind::WinUsb => "winusb",
+            DriverKind::OwnDriver => "own_driver",
             DriverKind::Bluetooth => "bluetooth",
             DriverKind::Other => "other",
             DriverKind::None => "none",
+        }
+    }
+
+    /// Bound to BlueCaster by either method: BlueCaster can use the adapter,
+    /// and a restore gives it back to Windows
+    pub fn is_bluecaster(self) -> bool {
+        self.method().is_some()
+    }
+
+    /// The binding method of a device on this driver, None for Windows'
+    /// and other drivers
+    pub fn method(self) -> Option<BindingMethod> {
+        match self {
+            DriverKind::WinUsb => Some(BindingMethod::WinUsb),
+            DriverKind::OwnDriver => Some(BindingMethod::OwnDriver),
+            _ => None,
+        }
+    }
+
+    /// The kind a device has once bound by `method`
+    pub fn of_method(method: BindingMethod) -> DriverKind {
+        match method {
+            BindingMethod::WinUsb => DriverKind::WinUsb,
+            BindingMethod::OwnDriver => DriverKind::OwnDriver,
         }
     }
 }
@@ -163,6 +206,31 @@ pub struct DriverInfo {
     pub class_name: String,
     /// Setup class GUID, `{...}`
     pub class_guid: String,
+    /// Filter drivers of this device (UpperFilters, LowerFilters): service
+    /// names, as a vendor's driver adds them over Windows' own
+    pub upper_filters: Vec<String>,
+    pub lower_filters: Vec<String>,
+    /// Filter drivers of its setup class, on every device of the class
+    pub class_upper_filters: Vec<String>,
+    pub class_lower_filters: Vec<String>,
+}
+
+impl DriverInfo {
+    /// The filter drivers in one line ("lower filters RtkBtFilter; class
+    /// upper filters ..."); empty when there are none
+    pub fn filters_text(&self) -> String {
+        [
+            ("upper filters", &self.upper_filters),
+            ("lower filters", &self.lower_filters),
+            ("class upper filters", &self.class_upper_filters),
+            ("class lower filters", &self.class_lower_filters),
+        ]
+        .iter()
+        .filter(|(_, list)| !list.is_empty())
+        .map(|(name, list)| format!("{name} {}", list.join(" ")))
+        .collect::<Vec<_>>()
+        .join("; ")
+    }
 }
 
 /// What `driver_state` reports
@@ -177,6 +245,8 @@ pub struct DriverState {
     pub problem_code: Option<u32>,
     /// `DeviceInterfaceGUIDs` in its Device Parameters
     pub interface_guids: Vec<String>,
+    /// Device Manager's status (default while not present)
+    pub status: DevNodeStatus,
 }
 
 impl DriverState {
@@ -257,6 +327,14 @@ impl Rollback {
 pub enum DriverError {
     #[error("administrator rights are needed to change a device's driver")]
     NotElevated,
+    /// The own driver's package is not beside the helper (none ships yet)
+    #[error("BlueCaster's driver package is not installed ({0})")]
+    DriverPackageMissing(String),
+    #[error("the driver package offered no driver for this device (class {class}){}", .rollback.note())]
+    DriverModelNotFound { class: String, rollback: Rollback },
+    /// The device is bound by the other method: restore it first
+    #[error("the device is bound to BlueCaster by {} already", .now.as_str())]
+    OtherMethod { now: BindingMethod },
     #[error("no device with the instance ID {0}")]
     DeviceNotFound(String),
     #[error("{0} is not a USB device")]
@@ -265,6 +343,10 @@ pub enum DriverError {
     WinUsbInfMissing(String),
     #[error("winusb.inf offered no \"WinUsb Device\" driver for this device (class {class}){}", .rollback.note())]
     WinUsbModelNotFound { class: String, rollback: Rollback },
+    /// A driver package was not removed: not one a tool generated for this
+    /// adapter, or another device uses it (generated_package::Refusal)
+    #[error("{name} was not removed ({})", .reason.as_str())]
+    PackageRefused { name: String, reason: Refusal },
     #[error("{step} failed: {source}{}", .rollback.note())]
     Win32 {
         step: &'static str,
@@ -278,16 +360,58 @@ impl DriverError {
     fn win32(step: &'static str) -> impl FnOnce(windows::core::Error) -> DriverError {
         move |source| DriverError::Win32 { step, source, rollback: Rollback::NotNeeded }
     }
+
+    /// The step that failed (a Win32 failure only)
+    pub fn step(&self) -> Option<&'static str> {
+        match self {
+            DriverError::Win32 { step, .. } => Some(step),
+            _ => None,
+        }
+    }
+
+    /// The Win32 or SetupAPI error code of a Win32 failure
+    pub fn win32_code(&self) -> Option<u32> {
+        match self {
+            DriverError::Win32 { source, .. } => Some(crate::usb_adapters::win32_code(source)),
+            _ => None,
+        }
+    }
+
+    /// Whether the failed assignment was undone (the failures after a
+    /// change only)
+    pub fn rollback(&self) -> Option<Rollback> {
+        match self {
+            DriverError::WinUsbModelNotFound { rollback, .. }
+            | DriverError::DriverModelNotFound { rollback, .. }
+            | DriverError::Win32 { rollback, .. } => Some(*rollback),
+            _ => None,
+        }
+    }
 }
 
-/// What `assign_winusb` did
+impl Rollback {
+    /// "not_needed", "restored", "failed": the helper's JSON
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Rollback::NotNeeded => "not_needed",
+            Rollback::Restored => "restored",
+            Rollback::Failed => "failed",
+        }
+    }
+}
+
+/// What `assign` did
 #[derive(Debug, Clone)]
 pub struct AssignOutcome {
+    /// How the device was bound
+    pub method: BindingMethod,
     /// The driver before; pass it to `restore` later
     pub previous: DriverRecord,
-    /// It was on WinUSB already; nothing was changed
-    pub already_winusb: bool,
-    /// The device's setup class had to be changed to USBDevice first
+    /// It was bound by `method` already (on WinUSB, for WinUSB); nothing
+    /// was changed
+    pub already_bound: bool,
+    /// The device's setup class had to be changed first (to USBDevice for
+    /// WinUSB, to the package's class for the own driver)
     pub class_changed: bool,
     pub reboot_required: bool,
     /// The driver now
@@ -295,6 +419,12 @@ pub struct AssignOutcome {
     /// The devices Windows had connected through the adapter, disconnected
     /// first
     pub disconnected: Vec<String>,
+    /// Windows did not finish the install within INSTALL_LIMIT (its old
+    /// driver never stopped)
+    pub timed_out: bool,
+    /// What was tried to bring WinUSB into effect without a restart of
+    /// Windows, in order (empty when it took effect at once)
+    pub repair_steps: Vec<RepairStep>,
 }
 
 /// How long installing WinUSB (with the restart of the device) may take.
@@ -313,8 +443,12 @@ unsafe impl Send for InstallJob {}
 /// What `restore` did
 #[derive(Debug, Clone)]
 pub struct RestoreOutcome {
-    /// It was not on WinUSB; nothing was changed
+    /// It was bound by neither method; nothing was changed
     pub already_restored: bool,
+    /// It was on the own driver: whether that package left the driver
+    /// store (false: another adapter still runs on it, or Windows refused);
+    /// None for WinUSB
+    pub own_package_removed: Option<bool>,
     pub reboot_required: bool,
     /// The driver now; None if the device did not come back in time
     pub state: Option<DriverState>,
@@ -326,14 +460,17 @@ pub struct RestoreOutcome {
 pub fn driver_state(instance_id: &str) -> Result<DriverState, DriverError> {
     let (set, data) = open(instance_id)?;
     let driver = set.driver_info(&data);
-    let present = locate(instance_id).is_some();
+    let devnode = locate(instance_id);
+    let present = devnode.is_some();
+    let status = devnode.map(DevNodeStatus::of).unwrap_or_default();
     let state = DriverState {
         instance_id: instance_id.to_string(),
         present,
         kind: DriverKind::classify(&driver.service, &driver.class_name),
-        problem_code: if present { problem_code(data.DevInst) } else { None },
+        problem_code: status.problem,
         interface_guids: read_interface_guids(&set, &data),
         driver,
+        status,
     };
     tracing::debug!(
         "driver: state of {instance_id}: present {}, {:?}, service {:?}, {} {} ({}), class {} {}, problem {:?}, interface GUIDs {:?}",
@@ -351,10 +488,90 @@ pub fn driver_state(instance_id: &str) -> Result<DriverState, DriverError> {
     Ok(state)
 }
 
+/// What a binding method installs: the INF, the model taken from it and
+/// the class the device moves to when the INF is not offered for its own
+struct Target {
+    method: BindingMethod,
+    /// Full path, as SP_DEVINSTALL_PARAMS.DriverPath wants it
+    inf: [u16; 260],
+    /// "winusb.inf", "bluecasterusb.inf": for the log and install_selected
+    inf_name: String,
+    /// The class driver list may hold only drivers of the device's class:
+    /// the class to move the device to when the INF is not offered
+    class: GUID,
+    /// The model to take, by install section and description
+    wanted: fn(&str, &str) -> bool,
+}
+
+impl Target {
+    /// "WinUSB", "BlueCaster's driver": for the log
+    fn name(&self) -> &'static str {
+        method_name(self.method)
+    }
+}
+
+fn method_name(method: BindingMethod) -> &'static str {
+    match method {
+        BindingMethod::WinUsb => "WinUSB",
+        BindingMethod::OwnDriver => "BlueCaster's driver",
+    }
+}
+
+/// Every model of the own driver's INF: the list built from that INF alone
+/// holds only the models that match the device
+fn any_model(_section: &str, _description: &str) -> bool {
+    true
+}
+
+/// What `method` installs; for the own driver `package` is its INF (beside
+/// the helper), checked to be there
+fn target(method: BindingMethod, package: Option<&std::path::Path>) -> Result<Target, DriverError> {
+    match method {
+        BindingMethod::WinUsb => Ok(Target {
+            method,
+            inf: inf_path("winusb.inf").map_err(DriverError::WinUsbInfMissing)?,
+            inf_name: "winusb.inf".into(),
+            class: USB_DEVICE_CLASS,
+            wanted: is_winusb_model,
+        }),
+        BindingMethod::OwnDriver => {
+            let Some(path) = package.filter(|p| p.is_file()) else {
+                let shown = package.map(|p| p.display().to_string()).unwrap_or_else(|| "no path".into());
+                return Err(DriverError::DriverPackageMissing(shown));
+            };
+            let text = path.to_string_lossy();
+            let inf = wide_path(&text).ok_or_else(|| DriverError::DriverPackageMissing(text.to_string()))?;
+            // The package's own class (its [Version] ClassGuid), else USBDevice
+            let class = std::fs::read(path)
+                .ok()
+                .map(|data| crate::inf::Inf::parse(&crate::inf::text(&data)))
+                .and_then(|inf| inf.version_value("ClassGuid"))
+                .and_then(|g| parse_guid(&g))
+                .unwrap_or(USB_DEVICE_CLASS);
+            let inf_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            Ok(Target { method, inf, inf_name, class, wanted: any_model })
+        }
+    }
+}
+
 /// Puts the device on WinUSB (see the module documentation). Needs
 /// administrator rights; changes the driver of a real device, so it is
 /// never called from tests.
 pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
+    assign(instance_id, BindingMethod::WinUsb, None)
+}
+
+/// Binds the device to BlueCaster by `method` (see the module
+/// documentation): for the own driver `package` is the INF of its package
+/// (DriverError::DriverPackageMissing when it is not there). A device bound
+/// by the other method is refused (DriverError::OtherMethod): it is
+/// restored first. Needs administrator rights; changes the driver of a
+/// real device, so it is never called from tests.
+pub fn assign(
+    instance_id: &str,
+    method: BindingMethod,
+    package: Option<&std::path::Path>,
+) -> Result<AssignOutcome, DriverError> {
     if !is_elevated() {
         return Err(DriverError::NotElevated);
     }
@@ -367,19 +584,33 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
     }
     let before = set.driver_info(&data);
     let previous = DriverRecord::from_info(&before);
-    if DriverKind::classify(&before.service, &before.class_name) == DriverKind::WinUsb {
-        tracing::info!("driver: {instance_id} is on WinUSB already");
+    let kind_before = DriverKind::classify(&before.service, &before.class_name);
+    if kind_before == DriverKind::of_method(method) {
+        tracing::info!("driver: {instance_id} is on {} already", method_name(method));
         hide_from_safe_removal(instance_id, true);
         return Ok(AssignOutcome {
+            method,
             previous,
-            already_winusb: true,
+            already_bound: true,
             class_changed: false,
             reboot_required: false,
             state: driver_state(instance_id)?,
             disconnected: Vec::new(),
+            timed_out: false,
+            repair_steps: Vec::new(),
         });
     }
-    let inf = inf_path("winusb.inf").map_err(DriverError::WinUsbInfMissing)?;
+    if let Some(now) = kind_before.method() {
+        // Its record names the driver before that method: a switch would
+        // record the other method as the driver to go back to
+        tracing::info!("driver: {instance_id} is on {} already; restore it first", method_name(now));
+        return Err(DriverError::OtherMethod { now });
+    }
+    let target = target(method, package)?;
+    let running: fn(&DriverState) -> bool = match method {
+        BindingMethod::WinUsb => running_on_winusb,
+        BindingMethod::OwnDriver => running_on_own_driver,
+    };
     // Windows cannot stop its Bluetooth on a radio with a connected device
     // (an audio link above all): the install would hang
     let disconnected = crate::bt_radios::disconnect_through(instance_id);
@@ -400,7 +631,8 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
         }
     };
     tracing::info!(
-        "driver: assigning WinUSB to {instance_id} (now {} {} {})",
+        "driver: assigning {} to {instance_id} (now {} {} {})",
+        target.name(),
         before.service,
         before.inf_name,
         before.version
@@ -412,11 +644,17 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
         before.inf_section,
         before.class_name,
         before.class_guid,
-        crate::autostart::utf16_string(&inf)
+        crate::autostart::utf16_string(&target.inf)
     );
 
-    // Step 2: the interface GUID, kept beside any GUIDs already there
-    let guids_before = write_interface_guid(&set, &data).map_err(DriverError::win32("writing DeviceInterfaceGUIDs"))?;
+    // Step 2 (WinUSB only): the interface GUID, kept beside any GUIDs
+    // already there. The own driver registers its interface itself.
+    let guids_before = match method {
+        BindingMethod::WinUsb => {
+            Some(write_interface_guid(&set, &data).map_err(DriverError::win32("writing DeviceInterfaceGUIDs"))?)
+        }
+        BindingMethod::OwnDriver => None,
+    };
 
     // Steps 3 and 4, on a thread: Windows may not return (INSTALL_LIMIT)
     let (tx, rx) = std::sync::mpsc::channel();
@@ -424,26 +662,30 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
     std::thread::spawn(move || {
         let InstallJob(set, mut data) = job;
         let mut class_changed = false;
-        let mut result = install(&set, &mut data, &inf, &mut class_changed);
+        let mut restarted = false;
+        let mut result = install(&set, &mut data, &target, &mut class_changed);
         if let Ok(true) = result {
-            // Windows could not stop the device to load WinUSB (issue #81:
-            // the core then fails with "failed to initialize WinUSB (error
-            // 50)" until the adapter is replugged or Windows restarts).
-            // Restart it as Device Manager does; only what still needs a
-            // restart after that is reported
+            // Windows could not stop the device to load the new driver
+            // (issue #81: the core then fails with "failed to initialize
+            // WinUSB (error 50)" until the adapter is replugged or Windows
+            // restarts). Restart it as Device Manager does; only what still
+            // needs a restart after that is reported
+            restarted = true;
             result = Ok(restart_device(&set, &mut data));
         }
-        let _ = tx.send((result, class_changed, InstallJob(set, data)));
+        let _ = tx.send((result, class_changed, restarted, InstallJob(set, data)));
     });
-    let (result, class_changed, InstallJob(set, _)) = match rx.recv_timeout(INSTALL_LIMIT) {
+    let (result, class_changed, restarted, InstallJob(set, _)) = match rx.recv_timeout(INSTALL_LIMIT) {
         Ok(done) => done,
         Err(_) => {
-            // WinUSB is on the device, but its old driver never stopped:
-            // a port reset loads it, otherwise the next restart of Windows
+            // The driver is on the device, but its old driver never
+            // stopped: a port reset loads it, otherwise the next restart
+            // of Windows
             tracing::warn!(
-                "driver: installing WinUSB on {instance_id} did not finish in {INSTALL_LIMIT:?}; resetting the USB port"
+                "driver: installing {} on {instance_id} did not finish in {INSTALL_LIMIT:?}; resetting the USB port",
+                method_name(method)
             );
-            let replugged = replug(instance_id).filter(running_on_winusb);
+            let replugged = replug(instance_id).filter(running);
             let reboot_required = replugged.is_none();
             let state = match replugged {
                 Some(state) => state,
@@ -461,12 +703,15 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
             let class_changed = !state.driver.class_guid.eq_ignore_ascii_case(&before.class_guid);
             hide_from_safe_removal(instance_id, true);
             return Ok(AssignOutcome {
+                method,
                 previous,
-                already_winusb: false,
+                already_bound: false,
                 class_changed,
                 reboot_required,
                 state,
                 disconnected,
+                timed_out: true,
+                repair_steps: vec![RepairStep::CyclePort],
             });
         }
     };
@@ -474,7 +719,7 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
         "driver: install on {instance_id}: {}, class changed {class_changed}",
         match &result {
             Ok(reboot) => format!("ok (reboot flag {reboot})"),
-            Err(Failure::ModelNotFound(class)) => format!("no WINUSB model for class {class}"),
+            Err(Failure::ModelNotFound(class)) => format!("no wanted model for class {class}"),
             Err(Failure::Win32(step, e)) =>
                 format!("{step} failed: {e} (error {})", crate::usb_adapters::win32_code(e)),
         }
@@ -482,10 +727,15 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
     match result {
         Ok(mut reboot_required) => {
             drop(set); // the port reset removes the device
+            let mut repair_steps = if restarted { vec![RepairStep::Restart] } else { Vec::new() };
             if reboot_required {
-                // Windows could not restart the device, and a driver
-                // cannot refuse a port reset
-                reboot_required = replug(instance_id).filter(running_on_winusb).is_none();
+                // Windows could not restart the device: the hub looks for
+                // it again, then its port is reset, which a driver cannot
+                // refuse. Each once; what still needs Windows restarted
+                // after that is reported.
+                let ladder = bring_up(instance_id, &[RepairStep::Reenumerate, RepairStep::CyclePort], running);
+                repair_steps.extend(ladder.tried.iter().map(|t| t.0));
+                reboot_required = ladder.fixed_by.is_none();
                 if reboot_required {
                     radio_back_on();
                 }
@@ -498,7 +748,17 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
                 state.kind,
                 if reboot_required { ", restart needed" } else { "" }
             );
-            Ok(AssignOutcome { previous, already_winusb: false, class_changed, reboot_required, state, disconnected })
+            Ok(AssignOutcome {
+                method,
+                previous,
+                already_bound: false,
+                class_changed,
+                reboot_required,
+                state,
+                disconnected,
+                timed_out: false,
+                repair_steps,
+            })
         }
         Err(failure) => {
             drop(set); // release the device before putting it back
@@ -506,7 +766,10 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
             radio_back_on();
             tracing::debug!("driver: rollback of {instance_id}: {rollback:?}");
             Err(match failure {
-                Failure::ModelNotFound(class) => DriverError::WinUsbModelNotFound { class, rollback },
+                Failure::ModelNotFound(class) => match method {
+                    BindingMethod::WinUsb => DriverError::WinUsbModelNotFound { class, rollback },
+                    BindingMethod::OwnDriver => DriverError::DriverModelNotFound { class, rollback },
+                },
                 Failure::Win32(step, source) => DriverError::Win32 { step, source, rollback },
             })
         }
@@ -520,8 +783,8 @@ pub fn assign_winusb(instance_id: &str) -> Result<AssignOutcome, DriverError> {
 /// An adapter Zadig put on WinUSB is different: Zadig's generated INF stays
 /// in the driver store and matches the adapter's hardware ID, which ranks
 /// above Windows' Bluetooth driver (a compatible-ID match), so Windows picks
-/// WinUSB again. The outcome then shows kind WinUsb; removing that package
-/// (`pnputil /delete-driver oemNN.inf`) is not done here.
+/// WinUSB again. The outcome then shows kind WinUsb; the package is removed
+/// apart, on the user's word (`remove_generated_packages`, run first).
 pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<RestoreOutcome, DriverError> {
     if !is_elevated() {
         return Err(DriverError::NotElevated);
@@ -529,17 +792,37 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
     require_usb(instance_id)?;
     let (set, data) = open(instance_id)?;
     let now = set.driver_info(&data);
-    if DriverKind::classify(&now.service, &now.class_name) != DriverKind::WinUsb {
-        // Not ours to undo (also when the user already fixed it by hand)
+    let kind_now = DriverKind::classify(&now.service, &now.class_name);
+    if !kind_now.is_bluecaster() {
+        // Not ours to undo (also when the user already fixed it by hand, or
+        // removing a generated WinUSB package gave it back): only what the
+        // switch to WinUSB left on the device goes
         tracing::info!("driver: {instance_id} is not on WinUSB ({}); nothing to restore", now.service);
+        drop(set);
+        hide_from_safe_removal(instance_id, false);
+        remove_interface_guid(instance_id);
+        if take_radio_off_mark(instance_id) {
+            crate::bt_radios::switch_on_when_back(RADIO_BACK_WAIT);
+        }
         return Ok(RestoreOutcome {
             already_restored: true,
+            own_package_removed: None,
             reboot_required: false,
             matches_previous: previous.map(|p| p.is_back(&now)),
             state: Some(driver_state(instance_id)?),
         });
     }
-    tracing::info!("driver: restoring {instance_id} from WinUSB");
+    tracing::info!(
+        "driver: restoring {instance_id} from {}",
+        if kind_now == DriverKind::WinUsb { "WinUSB" } else { "BlueCaster's driver" }
+    );
+    // The own driver's package (its published oemNN.inf), removed from the
+    // driver store at the end when no other device runs on it
+    let own_package = (kind_now == DriverKind::OwnDriver).then(|| now.inf_name.clone());
+    // A record that names a BlueCaster driver as the one before is of no use
+    // (the own driver only: WinUSB's goes the way it always went)
+    let previous =
+        previous.filter(|p| kind_now != DriverKind::OwnDriver || !DriverKind::classify(&p.service, "").is_bluecaster());
     hide_from_safe_removal(instance_id, false);
     // Read before the restore: removing the device deletes its key
     let radio_was_switched_off = take_radio_off_mark(instance_id);
@@ -563,8 +846,7 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
         InPlace::Done(reboot) => {
             let state = wait_for_driver(instance_id);
             let recorded = state.as_ref().is_some_and(|s| {
-                s.kind != DriverKind::WinUsb
-                    && previous.is_some_and(|p| p.service.eq_ignore_ascii_case(&s.driver.service))
+                !s.kind.is_bluecaster() && previous.is_some_and(|p| p.service.eq_ignore_ascii_case(&s.driver.service))
             });
             if recorded {
                 remove_interface_guid(instance_id);
@@ -597,11 +879,18 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
     };
     if reboot_required {
         tracing::info!("driver: Windows asks for a restart; resetting the USB port");
-        if let Some(back) = replug(instance_id).filter(|s| s.kind != DriverKind::WinUsb && s.problem_code.is_none()) {
+        if let Some(back) = replug(instance_id).filter(|s| !s.kind.is_bluecaster() && s.problem_code.is_none()) {
             reboot_required = false;
             state = Some(back);
         }
     }
+    let own_package_removed = own_package.map(|name| {
+        let (removed, after) = remove_own_package(&name, instance_id);
+        if let Some(s) = after {
+            state = Some(s);
+        }
+        removed
+    });
     if radio_was_switched_off {
         if reboot_required {
             tracing::info!("driver: Windows' Bluetooth was switched off for WinUSB; it stays off until the restart");
@@ -629,7 +918,7 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
     } else {
         tracing::warn!("driver: {instance_id} did not come back within {RESTORE_WAIT:?}");
     }
-    Ok(RestoreOutcome { already_restored: false, reboot_required, state, matches_previous })
+    Ok(RestoreOutcome { already_restored: false, own_package_removed, reboot_required, state, matches_previous })
 }
 
 /// How putting the recorded driver back in place went
@@ -806,23 +1095,23 @@ fn step(name: &'static str) -> impl FnOnce(windows::core::Error) -> Failure {
 fn install(
     set: &DevInfoSet,
     data: &mut SP_DEVINFO_DATA,
-    inf: &[u16; 260],
+    target: &Target,
     class_changed: &mut bool,
 ) -> Result<bool, Failure> {
-    let mut found = find_driver(set, data, inf, is_winusb_model)?;
-    if found.is_none() && data.ClassGuid != USB_DEVICE_CLASS {
+    let mut found = find_driver(set, data, &target.inf, target.wanted)?;
+    if found.is_none() && data.ClassGuid != target.class {
         // The class driver list may hold only drivers of the device's own
-        // class. Move the device to winusb.inf's class first, as
-        // installing it would; undone by the rollback if this fails.
-        tracing::info!("driver: winusb.inf not offered for class {}", format_guid(&data.ClassGuid));
-        set_class(set, data, USB_DEVICE_CLASS)?;
+        // class. Move the device to the INF's class first, as installing
+        // it would; undone by the rollback if this fails.
+        tracing::info!("driver: {} not offered for class {}", target.inf_name, format_guid(&data.ClassGuid));
+        set_class(set, data, target.class)?;
         *class_changed = true;
-        found = find_driver(set, data, inf, is_winusb_model)?;
+        found = find_driver(set, data, &target.inf, target.wanted)?;
     }
     let Some(mut driver) = found else {
         return Err(Failure::ModelNotFound(format_guid(&data.ClassGuid)));
     };
-    install_selected(set, data, &mut driver, "winusb.inf")
+    install_selected(set, data, &mut driver, &target.inf_name)
 }
 
 /// Selects `driver` from the element's class driver list and installs it;
@@ -855,47 +1144,478 @@ fn install_selected(
 /// Manager and devcon restart do) so that the driver just installed loads.
 /// Returns whether Windows still needs a restart for it.
 fn restart_device(set: &DevInfoSet, data: &mut SP_DEVINFO_DATA) -> bool {
-    tracing::debug!("driver: Windows asks for a restart; restarting the device (DIF_PROPERTYCHANGE)");
-    let params = SP_PROPCHANGE_PARAMS {
-        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
-            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
-            InstallFunction: DIF_PROPERTYCHANGE,
-        },
-        StateChange: DICS_PROPCHANGE,
-        Scope: DICS_FLAG_GLOBAL,
-        HwProfile: 0,
-    };
-    // SAFETY: valid set and element; the header starts the parameters,
-    // which are passed with their full size.
-    let restarted = unsafe {
-        SetupDiSetClassInstallParamsW(
-            set.0,
-            Some(data),
-            Some(&params.ClassInstallHeader),
-            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
-        )
-    }
-    .and_then(|()| {
-        // SAFETY: valid set and element with its class install parameters.
-        unsafe { SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(data)) }
-    });
-    if let Err(e) = restarted {
+    restart_device_ran(set, data).unwrap_or(true)
+}
+
+/// `restart_device`, None when Windows refused the restart
+fn restart_device_ran(set: &DevInfoSet, data: &mut SP_DEVINFO_DATA) -> Option<bool> {
+    tracing::debug!("driver: restarting the device (DIF_PROPERTYCHANGE)");
+    if let Err(e) = property_change(set, data, DICS_PROPCHANGE) {
         tracing::warn!("driver: restarting the device failed: {e}");
-        return true;
+        return None;
     }
     let mut install =
         SP_DEVINSTALL_PARAMS_W { cbSize: size_of::<SP_DEVINSTALL_PARAMS_W>() as u32, ..Default::default() };
     // SAFETY: valid set and element; out structure with its size set.
     if let Err(e) = unsafe { SetupDiGetDeviceInstallParamsW(set.0, Some(data), &mut install) } {
         tracing::warn!("driver: reading the install parameters failed: {e}");
-        return true;
+        return Some(true);
     }
     let still = (install.Flags & (DI_NEEDRESTART | DI_NEEDREBOOT)).0 != 0;
     tracing::debug!("driver: install flags after the restart 0x{:08X}", install.Flags.0);
     tracing::info!("driver: device restarted{}", if still { ", Windows still asks for a restart" } else { "" });
-    still
+    Some(still)
 }
 
+/// DIF_PROPERTYCHANGE with `change` for the whole device (all hardware
+/// profiles), as Device Manager does: DICS_PROPCHANGE restarts it,
+/// DICS_ENABLE enables it
+fn property_change(
+    set: &DevInfoSet,
+    data: &mut SP_DEVINFO_DATA,
+    change: SETUP_DI_STATE_CHANGE,
+) -> windows::core::Result<()> {
+    let params = SP_PROPCHANGE_PARAMS {
+        ClassInstallHeader: SP_CLASSINSTALL_HEADER {
+            cbSize: size_of::<SP_CLASSINSTALL_HEADER>() as u32,
+            InstallFunction: DIF_PROPERTYCHANGE,
+        },
+        StateChange: change,
+        Scope: DICS_FLAG_GLOBAL,
+        HwProfile: 0,
+    };
+    // SAFETY: valid set and element; the header starts the parameters,
+    // which are passed with their full size.
+    unsafe {
+        SetupDiSetClassInstallParamsW(
+            set.0,
+            Some(data),
+            Some(&params.ClassInstallHeader),
+            size_of::<SP_PROPCHANGE_PARAMS>() as u32,
+        )
+    }?;
+    // SAFETY: valid set and element with its class install parameters.
+    unsafe { SetupDiCallClassInstaller(DIF_PROPERTYCHANGE, set.0, Some(data)) }
+}
+
+/// How long a repair step waits for the device to run before the next
+const SETTLE_WAIT: Duration = Duration::from_secs(5);
+
+/// What `repair` did
+#[derive(Debug, Clone)]
+pub struct RepairOutcome {
+    /// The steps run and the one that helped
+    pub ladder: LadderOutcome,
+    /// The device afterwards
+    pub state: DriverState,
+}
+
+/// Brings up a device that does not run (or whose new driver is not in
+/// effect yet) without a restart of Windows: the steps of `goal` in order,
+/// each once, until it runs (see `device_health::RepairGoal`). None of the
+/// steps changes the driver, so a repair that does not help leaves the
+/// device as it was. Needs administrator rights; changes a real device, so
+/// it is never called from tests.
+pub fn repair(instance_id: &str, goal: RepairGoal) -> Result<RepairOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    if locate(instance_id).is_none() {
+        return Err(DriverError::DeviceNotFound(instance_id.to_string()));
+    }
+    let before = driver_state(instance_id)?;
+    tracing::info!(
+        "driver: repair ({goal:?}) of a device on {} ({:?}), problem {:?}, restart pending {}",
+        before.driver.service,
+        before.kind,
+        before.status.problem,
+        before.status.need_restart
+    );
+    let ladder = if before.status.working() {
+        tracing::info!("driver: the device runs already; nothing to repair");
+        LadderOutcome::default()
+    } else {
+        bring_up(instance_id, goal.steps(), |s| s.status.working())
+    };
+    Ok(RepairOutcome { ladder, state: driver_state(instance_id)? })
+}
+
+/// What `move_to_device` did
+#[derive(Debug, Clone)]
+pub struct MoveOutcome {
+    /// The function is back on the driver Windows picks for it (false:
+    /// Windows put WinUSB on it again, from a driver package of its own)
+    pub function_restored: bool,
+    /// Assigning WinUSB to the device itself
+    pub assign: AssignOutcome,
+}
+
+/// WinUSB on one function of a composite device (`function_id`, a child of
+/// `instance_id`) moved to the device itself, which BlueCaster opens (issue
+/// #674): the function goes back to the driver Windows picks, then the
+/// device gets WinUSB as by `assign_winusb` (with its rollback). A failure
+/// in the second step leaves the function on Windows' driver, as Windows
+/// set the adapter up. Needs administrator rights; never called from tests.
+pub fn move_to_device(instance_id: &str, function_id: &str) -> Result<MoveOutcome, DriverError> {
+    move_to_device_by(instance_id, function_id, BindingMethod::WinUsb, None)
+}
+
+/// `move_to_device` with the device bound by `method` (`package` as for
+/// `assign`); a function on either method goes back to Windows first
+pub fn move_to_device_by(
+    instance_id: &str,
+    function_id: &str,
+    method: BindingMethod,
+    package: Option<&std::path::Path>,
+) -> Result<MoveOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    require_usb(function_id)?;
+    let device = locate(instance_id).ok_or_else(|| DriverError::DeviceNotFound(instance_id.to_string()))?;
+    let function = locate(function_id).ok_or_else(|| DriverError::DeviceNotFound(function_id.to_string()))?;
+    // Only a function of this very device
+    if parent_of(function) != Some(device) {
+        tracing::warn!("driver: the function to move is not one of the device's");
+        return Err(DriverError::DeviceNotFound(function_id.to_string()));
+    }
+    let now = driver_state(function_id)?;
+    let function_restored = if now.kind.is_bluecaster() {
+        tracing::info!("driver: giving the function on WinUSB back to Windows before the device gets WinUSB");
+        let back = restore(function_id, None)?;
+        let restored = back.state.as_ref().is_some_and(|s| !s.kind.is_bluecaster());
+        tracing::info!(
+            "driver: the function is now on {:?}",
+            back.state.as_ref().map(|s| s.driver.service.as_str()).unwrap_or("-")
+        );
+        restored
+    } else {
+        true
+    };
+    let assign = assign(instance_id, method, package)?;
+    Ok(MoveOutcome { function_restored, assign })
+}
+
+/// A driver package a tool generated for an adapter
+/// (generated_package), checked for removal
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckedPackage {
+    /// Its name in %SystemRoot%\INF ("oem14.inf")
+    pub name: String,
+    pub generated: Generated,
+    /// The adapter or one of its functions runs on it now
+    pub bound: bool,
+}
+
+/// What `remove_generated_packages` did with one package
+#[derive(Debug, Clone)]
+pub struct PackageRemoval {
+    pub package: CheckedPackage,
+    /// It left the driver store
+    pub removed: bool,
+    /// Windows' error code when it refused
+    pub win32: Option<u32>,
+}
+
+/// What `remove_generated_packages` did
+#[derive(Debug, Clone)]
+pub struct RemovalOutcome {
+    pub packages: Vec<PackageRemoval>,
+    pub reboot_required: bool,
+    /// The adapter afterwards; None if it did not come back in time
+    pub state: Option<DriverState>,
+}
+
+/// The present devices that run on the installed INF `name`, each with
+/// whether it is the adapter `instance_id` or one of its functions.
+/// Read-only; no administrator rights needed.
+pub fn inf_users(name: &str, instance_id: &str) -> Vec<InfUser> {
+    let adapter = locate(instance_id);
+    present_devices_on_inf(name)
+        .into_iter()
+        .map(|devinst| InfUser { adapter: adapter.is_some_and(|a| devinst == a || parent_of(devinst) == Some(a)) })
+        .collect()
+}
+
+/// [`inf_users`] of several INFs with one pass over the present devices:
+/// each name (as given) with its users
+pub fn inf_users_of(names: &[String], instance_id: &str) -> Vec<(String, Vec<InfUser>)> {
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let adapter = locate(instance_id);
+    let on: Vec<(u32, String)> = present_devices_with_infs();
+    names
+        .iter()
+        .map(|name| {
+            let users = on
+                .iter()
+                .filter(|(_, inf)| inf.eq_ignore_ascii_case(name))
+                .map(|(devinst, _)| InfUser {
+                    adapter: adapter.is_some_and(|a| *devinst == a || parent_of(*devinst) == Some(a)),
+                })
+                .collect();
+            (name.clone(), users)
+        })
+        .collect()
+}
+
+/// The devinsts of the present devices whose driver is the INF `name`
+fn present_devices_on_inf(name: &str) -> Vec<u32> {
+    present_devices_with_infs().into_iter().filter(|(_, inf)| inf.eq_ignore_ascii_case(name)).map(|(d, _)| d).collect()
+}
+
+/// Every present device with the INF its driver came from
+fn present_devices_with_infs() -> Vec<(u32, String)> {
+    // SAFETY: no class or enumerator, flags as documented; no window.
+    let set = match unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) } {
+        Ok(set) => DevInfoSet(set),
+        Err(e) => {
+            tracing::debug!("driver: listing the present devices failed: {e}");
+            return Vec::new();
+        }
+    };
+    let mut found = Vec::new();
+    for index in 0.. {
+        let mut data = SP_DEVINFO_DATA { cbSize: size_of::<SP_DEVINFO_DATA>() as u32, ..Default::default() };
+        // SAFETY: valid set; out structure with its size set.
+        if unsafe { SetupDiEnumDeviceInfo(set.0, index, &mut data) }.is_err() {
+            break;
+        }
+        if let Some(inf) = set.property_string(&data, &DEVPKEY_Device_DriverInfPath) {
+            found.push((data.DevInst, inf));
+        }
+    }
+    found
+}
+
+/// The installed INF `name` (%SystemRoot%\INF), parsed; None without one
+fn installed_inf(name: &str) -> Option<crate::inf::Inf> {
+    let path = inf_path(name).ok()?;
+    let end = path.iter().position(|&c| c == 0).unwrap_or(path.len());
+    let data = std::fs::read(String::from_utf16_lossy(&path[..end])).ok()?;
+    Some(crate::inf::Inf::parse(&crate::inf::text(&data)))
+}
+
+/// Checks each of `names` as generated_package::check_removal does, from
+/// the INF on disk and the devices that run on it now, whatever the caller
+/// says they are: the first refusal ends it, before anything changed.
+/// Read-only.
+pub fn check_generated_packages(instance_id: &str, names: &[String]) -> Result<Vec<CheckedPackage>, DriverError> {
+    require_usb(instance_id)?;
+    let (vid, pid) =
+        crate::usb_adapters::parse_vid_pid(instance_id).ok_or_else(|| DriverError::NotUsb(instance_id.to_string()))?;
+    let mut checked: Vec<CheckedPackage> = Vec::new();
+    for name in names {
+        if checked.iter().any(|c| c.name.eq_ignore_ascii_case(name)) {
+            continue;
+        }
+        // A name that is no installed third-party INF never reaches the disk
+        let (inf, users) = if generated_package::published_name(name) {
+            (installed_inf(name), inf_users(name, instance_id))
+        } else {
+            (None, Vec::new())
+        };
+        match generated_package::check_removal(name, inf.as_ref(), vid, pid, &users) {
+            Ok(generated) => checked.push(CheckedPackage {
+                name: name.to_ascii_lowercase(),
+                generated,
+                bound: users.iter().any(|u| u.adapter),
+            }),
+            Err(reason) => {
+                tracing::warn!(
+                    "driver: driver package {name} refused for {vid:04X}:{pid:04X}: {} ({} present device(s) on it)",
+                    reason.as_str(),
+                    users.len()
+                );
+                return Err(DriverError::PackageRefused { name: name.clone(), reason });
+            }
+        }
+    }
+    Ok(checked)
+}
+
+/// Removes the driver packages `names` that a tool generated for the
+/// adapter `instance_id` (Zadig's WinUSB package, generated_package): each
+/// checked first (`check_generated_packages`; none is removed when one is
+/// refused), then taken out of the driver store with DiUninstallDriver,
+/// which also reinstalls the devices that ran on it with the best driver
+/// left (the check made sure those are the adapter and its functions
+/// only). The adapter's hub is enumerated again afterwards. Never a
+/// forced removal, never Windows' own INFs. Needs administrator rights;
+/// changes the driver store, so it is never called from tests.
+pub fn remove_generated_packages(instance_id: &str, names: &[String]) -> Result<RemovalOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    let Some(device) = locate(instance_id) else {
+        return Err(DriverError::DeviceNotFound(instance_id.to_string()));
+    };
+    let checked = check_generated_packages(instance_id, names)?;
+    let hub = parent_of(device);
+    wait_for_pending_installs();
+    let mut reboot_required = false;
+    let mut packages = Vec::new();
+    for package in checked {
+        let g = &package.generated;
+        let what = format!(
+            "{} ({} {} for {:04X}:{:04X}{}, {})",
+            package.name,
+            g.provider,
+            g.service.as_str(),
+            g.vid,
+            g.pid,
+            g.interface.map(|i| format!("&MI_{i:02X}")).unwrap_or_default(),
+            if package.bound { "in use by the adapter" } else { "not in use" }
+        );
+        let path = match inf_path(&package.name) {
+            Ok(p) => p,
+            Err(_) => {
+                tracing::info!("driver: driver package {what} is gone already");
+                packages.push(PackageRemoval { package, removed: true, win32: None });
+                continue;
+            }
+        };
+        let started = Instant::now();
+        let mut reboot = BOOL(0);
+        // SAFETY: NUL-terminated full path of an installed INF; no window.
+        // Flags 0: the package leaves the driver store, its devices are
+        // installed again with the best driver left.
+        let r =
+            unsafe { DiUninstallDriverW(None, PCWSTR(path.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), Some(&mut reboot)) };
+        match r {
+            Ok(()) => {
+                reboot_required |= reboot.as_bool();
+                tracing::info!(
+                    "driver: driver package {what} removed in {} ms, reboot flag {}",
+                    started.elapsed().as_millis(),
+                    reboot.as_bool()
+                );
+                packages.push(PackageRemoval { package, removed: true, win32: None });
+            }
+            Err(e) => {
+                let code = crate::usb_adapters::win32_code(&e);
+                tracing::warn!("driver: removing driver package {what} failed: {e} (error {code})");
+                packages.push(PackageRemoval { package, removed: false, win32: Some(code) });
+            }
+        }
+    }
+    let rebound = packages.iter().any(|p| p.removed && p.package.bound);
+    if packages.iter().any(|p| p.removed) && !hub.is_some_and(reenumerate) && !rescan_devices(false) {
+        tracing::warn!("driver: re-enumerating devices failed; replugging the adapter brings it back");
+    }
+    let state = if rebound { wait_for_driver(instance_id) } else { driver_state(instance_id).ok() };
+    if rebound && let Some(s) = &state {
+        tracing::info!("driver: the adapter is now on {} ({:?})", s.driver.service, s.kind);
+    }
+    Ok(RemovalOutcome { packages, reboot_required, state })
+}
+
+/// After restoring an adapter from the own driver: its package `name`
+/// (the published oemNN.inf) leaves the driver store when no present device
+/// but this adapter and its functions runs on it, so that Windows never
+/// ranks it above its own driver again. DiUninstallDriver installs the
+/// adapter anew with the best driver left if it is still on the package
+/// (Windows picked it again). Whether it went, and the adapter's state
+/// when that changed it.
+fn remove_own_package(name: &str, instance_id: &str) -> (bool, Option<DriverState>) {
+    if !generated_package::published_name(name) {
+        tracing::info!("driver: BlueCaster's driver package has no published name ({name:?}); it stays");
+        return (false, None);
+    }
+    let others = inf_users(name, instance_id).iter().filter(|u| !u.adapter).count();
+    if others > 0 {
+        tracing::info!("driver: BlueCaster's driver package stays: {others} other device(s) run on it");
+        return (false, None);
+    }
+    let Ok(path) = inf_path(name) else {
+        tracing::info!("driver: BlueCaster's driver package is gone already");
+        return (true, None);
+    };
+    let still_on = driver_state(instance_id).is_ok_and(|s| s.kind == DriverKind::OwnDriver);
+    wait_for_pending_installs();
+    let mut reboot = BOOL(0);
+    // SAFETY: NUL-terminated full path of an installed INF; no window.
+    // Flags 0: never forced.
+    let r = unsafe { DiUninstallDriverW(None, PCWSTR(path.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), Some(&mut reboot)) };
+    match r {
+        Ok(()) => {
+            tracing::info!(
+                "driver: BlueCaster's driver package removed (reboot flag {}, adapter still on it {still_on})",
+                reboot.as_bool()
+            );
+            (true, still_on.then(|| wait_for_driver(instance_id)).flatten())
+        }
+        Err(e) => {
+            tracing::warn!(
+                "driver: removing BlueCaster's driver package failed: {e} (error {})",
+                crate::usb_adapters::win32_code(&e)
+            );
+            (false, None)
+        }
+    }
+}
+
+/// Runs the repair `steps` on a present device until `fixed` says the
+/// state is right (device_health::run_ladder: each step once)
+fn bring_up(instance_id: &str, steps: &[RepairStep], fixed: fn(&DriverState) -> bool) -> LadderOutcome {
+    let outcome = run_ladder(
+        steps,
+        |step| run_step(instance_id, step, fixed),
+        || driver_state(instance_id).is_ok_and(|s| fixed(&s)),
+    );
+    tracing::info!(
+        "driver: repair steps [{}], fixed by {:?}",
+        outcome
+            .tried
+            .iter()
+            .map(|(s, ran)| format!("{}{}", s.as_str(), if *ran { "" } else { " (refused)" }))
+            .collect::<Vec<_>>()
+            .join(", "),
+        outcome.fixed_by.map(RepairStep::as_str)
+    );
+    outcome
+}
+
+/// One repair step; false when Windows refused it. Waits up to SETTLE_WAIT
+/// for the device to come up after it.
+fn run_step(instance_id: &str, step: RepairStep, fixed: fn(&DriverState) -> bool) -> bool {
+    let started = Instant::now();
+    let ran = match step {
+        RepairStep::Enable => open(instance_id).is_ok_and(|(set, mut data)| {
+            property_change(&set, &mut data, DICS_ENABLE)
+                .inspect_err(|e| tracing::warn!("driver: enabling the device failed: {e}"))
+                .is_ok()
+        }),
+        RepairStep::Restart => {
+            open(instance_id).ok().and_then(|(set, mut data)| restart_device_ran(&set, &mut data)).is_some()
+        }
+        // Retry the installation of the device's subtree: completes an
+        // install that waits for a restart where Windows can
+        RepairStep::Reenumerate => locate(instance_id)
+            .is_some_and(|d| reenumerate_with(d, CM_REENUMERATE_ASYNCHRONOUS | CM_REENUMERATE_RETRY_INSTALLATION)),
+        // Waits for the device itself
+        RepairStep::CyclePort => replug(instance_id).is_some(),
+    };
+    if ran && step != RepairStep::CyclePort {
+        let wait = Instant::now();
+        while wait.elapsed() < SETTLE_WAIT && !driver_state(instance_id).is_ok_and(|s| fixed(&s)) {
+            std::thread::sleep(RESTORE_POLL);
+        }
+    }
+    tracing::info!(
+        "driver: repair step {} {} after {} ms",
+        step.as_str(),
+        if ran { "done" } else { "refused" },
+        started.elapsed().as_millis()
+    );
+    ran
+}
+
+/// The parent device node (a USB device's hub, a function's device)
 fn is_winusb_model(section: &str, _description: &str) -> bool {
     section.eq_ignore_ascii_case(WINUSB_SECTION)
 }
@@ -1011,7 +1731,7 @@ fn undo_assign(
     instance_id: &str,
     previous: &DriverRecord,
     class_changed: bool,
-    guids_before: Option<Vec<u16>>,
+    guids_before: Option<Option<Vec<u16>>>,
 ) -> Rollback {
     let (set, data) = match open(instance_id) {
         Ok(o) => o,
@@ -1029,6 +1749,8 @@ fn undo_assign(
         previous.matches(&now)
     );
     if !class_changed && previous.matches(&now) {
+        // The own driver's assignment wrote no interface GUID
+        let Some(guids_before) = guids_before else { return Rollback::NotNeeded };
         // SAFETY: valid set and element; the existing hardware key.
         let key =
             unsafe { SetupDiCreateDevRegKeyW(set.0, &data, DICS_FLAG_GLOBAL.0, 0, DIREG_DEV, None, PCWSTR::null()) };
@@ -1067,11 +1789,7 @@ fn undo_assign(
 fn uninstall_and_reenumerate(set: &DevInfoSet, data: &SP_DEVINFO_DATA, instance_id: &str) -> Result<bool, DriverError> {
     // The parent (the hub port) must be found before the device is gone
     let devnode = locate(instance_id);
-    let parent = devnode.and_then(|dev| {
-        let mut parent = 0u32;
-        // SAFETY: valid devinst and out pointer.
-        (unsafe { CM_Get_Parent(&mut parent, dev, 0) } == CR_SUCCESS).then_some(parent)
-    });
+    let parent = devnode.and_then(parent_of);
     tracing::debug!("driver: uninstalling {instance_id} (parent devnode {parent:?})");
     if let Some(devnode) = devnode {
         stop_device(devnode);
@@ -1339,11 +2057,7 @@ fn replug(instance_id: &str) -> Option<DriverState> {
 fn hub_port(devinst: u32) -> Option<(Vec<u16>, u32)> {
     let mut dev = devinst;
     for _ in 0..4 {
-        let mut parent = 0u32;
-        // SAFETY: valid devinst and out pointer.
-        if unsafe { CM_Get_Parent(&mut parent, dev, 0) } != CR_SUCCESS {
-            return None;
-        }
+        let parent = parent_of(dev)?;
         if let Some(path) = hub_interface(parent) {
             // A USB device's address is its port number on the hub
             let mut ty = DEVPROPTYPE::default();
@@ -1407,15 +2121,12 @@ fn hub_interface(devinst: u32) -> Option<Vec<u16>> {
 
 /// Present on WinUSB and working: the switch is done
 fn running_on_winusb(state: &DriverState) -> bool {
-    state.present && state.kind == DriverKind::WinUsb && state.problem_code.is_none()
+    state.present && state.kind == DriverKind::WinUsb && state.problem_code.is_none() && !state.status.need_restart
 }
 
-/// The devinst of a present device
-fn locate(instance_id: &str) -> Option<u32> {
-    let mut devinst = 0u32;
-    // SAFETY: NUL-terminated ID and out pointer.
-    let cr = unsafe { CM_Locate_DevNodeW(&mut devinst, &HSTRING::from(instance_id), CM_LOCATE_DEVNODE_NORMAL) };
-    (cr == CR_SUCCESS).then_some(devinst)
+/// Present on the own driver and working: the switch is done
+fn running_on_own_driver(state: &DriverState) -> bool {
+    state.present && state.kind == DriverKind::OwnDriver && state.problem_code.is_none() && !state.status.need_restart
 }
 
 fn open(instance_id: &str) -> Result<(DevInfoSet, SP_DEVINFO_DATA), DriverError> {
@@ -1458,13 +2169,19 @@ fn inf_path(name: &str) -> Result<[u16; 260], String> {
     if !std::path::Path::new(&path).is_file() {
         return Err(path);
     }
+    wide_path(&path).ok_or(path)
+}
+
+/// A full path as SP_DEVINSTALL_PARAMS.DriverPath wants it (NUL-terminated
+/// in MAX_PATH units); None when it does not fit
+fn wide_path(path: &str) -> Option<[u16; 260]> {
     let mut out = [0u16; 260];
     let units: Vec<u16> = path.encode_utf16().collect();
     if units.len() >= out.len() {
-        return Err(path);
+        return None;
     }
     out[..units.len()].copy_from_slice(&units);
-    Ok(out)
+    Some(out)
 }
 
 fn u16_bytes(data: &[u16]) -> Vec<u8> {
@@ -1507,6 +2224,59 @@ mod tests {
         assert_eq!(DriverKind::classify("ibtusb", "Bluetooth"), DriverKind::Bluetooth);
         assert_eq!(DriverKind::classify("usbccgp", "USB"), DriverKind::Other);
         assert_eq!(DriverKind::classify("", ""), DriverKind::None);
+        // BlueCaster's own driver, whatever class its INF gives the device
+        assert_eq!(DriverKind::classify("BlueCasterUsb", "USBDevice"), DriverKind::OwnDriver);
+        assert_eq!(DriverKind::classify("bluecasterusb", "Bluetooth"), DriverKind::OwnDriver);
+        assert_eq!(DriverKind::OwnDriver.as_str(), "own_driver");
+    }
+
+    #[test]
+    fn both_methods_are_bluecasters() {
+        assert!(DriverKind::WinUsb.is_bluecaster() && DriverKind::OwnDriver.is_bluecaster());
+        for k in [DriverKind::Bluetooth, DriverKind::Other, DriverKind::None] {
+            assert!(!k.is_bluecaster());
+            assert_eq!(k.method(), None);
+        }
+        for m in [BindingMethod::WinUsb, BindingMethod::OwnDriver] {
+            assert_eq!(DriverKind::of_method(m).method(), Some(m));
+        }
+    }
+
+    #[test]
+    fn a_missing_driver_package_is_its_own_error() {
+        let e = target(BindingMethod::OwnDriver, Some(std::path::Path::new(r"Z:\no\driver\bluecasterusb.inf")));
+        assert!(matches!(e, Err(DriverError::DriverPackageMissing(_))));
+        assert!(matches!(target(BindingMethod::OwnDriver, None), Err(DriverError::DriverPackageMissing(_))));
+        // WinUSB needs no package of ours
+        let w = target(BindingMethod::WinUsb, None).expect("winusb.inf");
+        assert_eq!((w.inf_name.as_str(), w.class), ("winusb.inf", USB_DEVICE_CLASS));
+        assert_eq!(DriverError::DriverPackageMissing("x".into()).rollback(), None);
+        let e = DriverError::DriverModelNotFound { class: "{X}".into(), rollback: Rollback::Restored };
+        assert_eq!(e.rollback(), Some(Rollback::Restored));
+    }
+
+    #[test]
+    fn own_package_class_comes_from_its_inf() {
+        let dir = std::env::temp_dir().join(format!("bluecaster_own_inf_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inf = dir.join("bluecasterusb.inf");
+        std::fs::write(&inf, "[Version]\r\nSignature=\"$WINDOWS NT$\"\r\nClass=Bluetooth\r\nClassGuid={e0cbf06c-cd8b-4647-bb8a-263b43f0f974}\r\n").unwrap();
+        let t = target(BindingMethod::OwnDriver, Some(&inf)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(format_guid(&t.class), "{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}");
+        assert_eq!(t.inf_name, "bluecasterusb.inf");
+        assert!((t.wanted)("anything", ""));
+    }
+
+    #[test]
+    fn filters_in_one_line() {
+        assert_eq!(DriverInfo::default().filters_text(), "");
+        let info = DriverInfo {
+            lower_filters: vec!["RtkBtFilter".into()],
+            class_upper_filters: vec!["a".into(), "b".into()],
+            ..Default::default()
+        };
+        assert_eq!(info.filters_text(), "lower filters RtkBtFilter; class upper filters a b");
     }
 
     #[test]
@@ -1547,6 +2317,30 @@ mod tests {
         assert!(is_recorded_model(&old, "Composite.Dev", "USB Composite Device"));
         assert!(!is_recorded_model(&old, "Composite.Dev", "USB Generic Parent"));
         assert!(!is_recorded_model(&DriverRecord::default(), "Composite.Dev", ""));
+    }
+
+    #[test]
+    fn errors_tell_their_step_code_and_rollback() {
+        let e = DriverError::Win32 {
+            step: "DiInstallDevice",
+            source: windows::core::Error::from_hresult(windows::core::HRESULT(0x8007_0005_u32 as i32)),
+            rollback: Rollback::Restored,
+        };
+        assert_eq!(
+            (e.step(), e.win32_code(), e.rollback()),
+            (Some("DiInstallDevice"), Some(5), Some(Rollback::Restored))
+        );
+        // A SetupAPI error keeps its own value
+        let e = DriverError::Win32 {
+            step: "DiInstallDevice",
+            source: windows::core::Error::from_hresult(windows::core::HRESULT(0xE000_0248_u32 as i32)),
+            rollback: Rollback::NotNeeded,
+        };
+        assert_eq!(e.win32_code(), Some(0xE000_0248));
+        let e = DriverError::WinUsbModelNotFound { class: "{X}".into(), rollback: Rollback::Failed };
+        assert_eq!((e.step(), e.win32_code(), e.rollback()), (None, None, Some(Rollback::Failed)));
+        assert_eq!(DriverError::NotElevated.rollback(), None);
+        assert_eq!(Rollback::NotNeeded.as_str(), "not_needed");
     }
 
     #[test]

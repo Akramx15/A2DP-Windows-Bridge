@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use ipc::{
     AdapterInfo, AudioDevice, AuracastReceiverCandidate, AuracastReceiverStatus, AuracastSub, BroadcastReceiver,
-    DriverKind, Method, SourceInfo, StreamState, StreamStatus,
+    Method, SourceInfo, StreamState, StreamStatus,
 };
 
 use super::adapter::adapter_title_in;
@@ -24,6 +24,8 @@ pub enum Source {
     Loopback,
     Output(String),
     Input(String),
+    /// What the A2DP sink tool receives
+    Received,
 }
 
 /// A device source's kind
@@ -48,7 +50,7 @@ impl Source {
         match self {
             Source::Output(id) => Some((DeviceKind::Output, id)),
             Source::Input(id) => Some((DeviceKind::Input, id)),
-            Source::Tone | Source::Loopback => None,
+            Source::Tone | Source::Loopback | Source::Received => None,
         }
     }
 }
@@ -83,7 +85,11 @@ pub fn source_params(
     names: &DeviceNames,
 ) -> SourceParams {
     let Some((kind, id)) = source.device() else {
-        let source = if *source == Source::Tone { "tone" } else { "loopback" };
+        let source = match source {
+            Source::Tone => "tone",
+            Source::Received => "bluetooth",
+            _ => "loopback",
+        };
         return SourceParams { source: source.to_owned(), source_id: None, source_name: None };
     };
     let list = if kind == DeviceKind::Output { outputs } else { inputs };
@@ -113,6 +119,7 @@ pub fn source_of_info(info: Option<&SourceInfo>, outputs: &[AudioDevice], inputs
     match info.kind.as_str() {
         "tone" => Some(Source::Tone),
         "loopback" => Some(Source::Loopback),
+        "bluetooth" => Some(Source::Received),
         "output" | "virtual" => named(outputs).map(Source::Output),
         "input" => named(inputs).map(Source::Input),
         _ => None,
@@ -128,14 +135,17 @@ pub struct SourceOption {
     pub group: Option<String>,
 }
 
-/// The sources to choose from: the tone, the system audio, Windows' output
-/// and recording devices, and a chosen device that is not there now (by
-/// its name in `names`, the devices listed before)
+/// The sources to choose from: the tone, the system audio, what the A2DP
+/// sink tool receives (`received`: its feature is on, view::developer::
+/// a2dp_sink; kept in the list while chosen), Windows' output and recording
+/// devices, and a chosen device that is not there now (by its name in
+/// `names`, the devices listed before)
 pub fn source_options(
     chosen: &Source,
     outputs: &[AudioDevice],
     inputs: &[AudioDevice],
     names: &DeviceNames,
+    received: bool,
 ) -> Vec<SourceOption> {
     let plain = |value: Source, key: &str| SourceOption { value, label: t(key), group: None };
     let device = |make: fn(String) -> Source, group: String| {
@@ -147,6 +157,9 @@ pub fn source_options(
     };
     let mut options =
         vec![plain(Source::Tone, "receiver.source_tone"), plain(Source::Loopback, "receiver.source_system")];
+    if received || *chosen == Source::Received {
+        options.push(plain(Source::Received, "capture.bluetooth"));
+    }
     options.extend(outputs.iter().map(device(Source::Output, t("ui.dev.auracast_outputs"))));
     options.extend(inputs.iter().map(device(Source::Input, t("ui.dev.auracast_inputs"))));
     if !options.iter().any(|o| o.value == *chosen) {
@@ -168,9 +181,10 @@ pub fn source_options(
 }
 
 /// A source whose Windows volume the broadcast can follow (not the tone,
-/// nor a recording device: its recording level is in the audio already)
+/// nor a recording device: its recording level is in the audio already;
+/// nor the received audio, which has no Windows device)
 pub fn followable(s: &Source) -> bool {
-    !matches!(s, Source::Tone | Source::Input(_))
+    !matches!(s, Source::Tone | Source::Input(_) | Source::Received)
 }
 
 /// The broadcast's configuration (BAP broadcast settings, 10 ms frames):
@@ -302,10 +316,21 @@ pub enum SingleLayout {
     SubMono,
     /// 3.1: a mono subwoofer BIS first, then FL FR and the centre
     Center,
+    /// 5.1: a mono subwoofer BIS first, then FL FR and the centre, then
+    /// the rear (six BIS)
+    Surround,
+    /// 5.1 as two broadcasts of three BIS: the rear and the subwoofer
+    /// ("Rear", on the assistant's adapter when one is set), then the
+    /// front and the centre ("Front")
+    SurroundPair,
+    /// 5.1 as two broadcasts the other way round: 1.1 (the subwoofer and
+    /// the centre, "Sub", on the assistant's adapter, first), then 4.0
+    /// (FL FR, RL RR, "Quad")
+    SurroundQuad,
 }
 
 impl SingleLayout {
-    pub const ALL: [SingleLayout; 7] = [
+    pub const ALL: [SingleLayout; 10] = [
         SingleLayout::RearMono,
         SingleLayout::Located,
         SingleLayout::Pairs,
@@ -313,6 +338,9 @@ impl SingleLayout {
         SingleLayout::Sub,
         SingleLayout::SubMono,
         SingleLayout::Center,
+        SingleLayout::Surround,
+        SingleLayout::SurroundPair,
+        SingleLayout::SurroundQuad,
     ];
 
     /// The layout's name as stream.start_broadcast takes it
@@ -325,6 +353,9 @@ impl SingleLayout {
             SingleLayout::Sub => "single_2_1",
             SingleLayout::SubMono => "single_2_1_mono",
             SingleLayout::Center => "single_3_1",
+            SingleLayout::Surround => "single_5_1",
+            SingleLayout::SurroundPair => "single_5_1_pair",
+            SingleLayout::SurroundQuad => "single_5_1_quad",
         }
     }
 
@@ -337,6 +368,22 @@ impl SingleLayout {
             SingleLayout::Sub => "ui.dev.auracast_single_sub",
             SingleLayout::SubMono => "ui.dev.auracast_single_sub_mono",
             SingleLayout::Center => "ui.dev.auracast_single_3_1",
+            SingleLayout::Surround => "ui.dev.auracast_single_5_1",
+            SingleLayout::SurroundPair => "ui.dev.auracast_single_5_1_pair",
+            SingleLayout::SurroundQuad => "ui.dev.auracast_single_5_1_quad",
+        }
+    }
+
+    /// 5.1 as two broadcasts, one per adapter
+    pub fn two_halves(self) -> bool {
+        matches!(self, SingleLayout::SurroundPair | SingleLayout::SurroundQuad)
+    }
+
+    /// The quality label of the second adapter's broadcast
+    pub fn second_quality_key(self) -> &'static str {
+        match self {
+            SingleLayout::SurroundQuad => "ui.dev.auracast_low_center_quality",
+            _ => "ui.dev.auracast_rear_quality",
         }
     }
 }
@@ -359,6 +406,8 @@ pub enum Arrangement {
     ThreeMono,
     /// 3.1: a stereo front and a centre receiver
     StereoCenter,
+    /// 5.1: six mono receivers, FL FR C RL RR and the subwoofer
+    SixMono,
 }
 
 impl Arrangement {
@@ -371,6 +420,7 @@ impl Arrangement {
             Arrangement::TwoStereo => "ui.dev.auracast_rx_two_stereo",
             Arrangement::ThreeMono => "ui.dev.auracast_rx_three_mono",
             Arrangement::StereoCenter => "ui.dev.auracast_rx_stereo_center",
+            Arrangement::SixMono => "ui.dev.auracast_rx_six_mono",
         }
     }
 }
@@ -387,6 +437,11 @@ pub fn arrangements(channels: Channels, single: SingleLayout) -> &'static [Arran
             &[Arrangement::LeftRight, Arrangement::One]
         }
         Channels::Single if single == SingleLayout::Center => &[Arrangement::ThreeMono, Arrangement::StereoCenter],
+        Channels::Single
+            if matches!(single, SingleLayout::Surround | SingleLayout::SurroundPair | SingleLayout::SurroundQuad) =>
+        {
+            &[Arrangement::SixMono]
+        }
         Channels::Matrix | Channels::Single => {
             &[Arrangement::FourMono, Arrangement::StereoTwoMono, Arrangement::TwoStereo]
         }
@@ -414,6 +469,7 @@ const FR: Slot = Slot { key: "FR", channels: &["FR"], label_key: "ui.dev.auracas
 const RL: Slot = Slot { key: "RL", channels: &["RL"], label_key: "ui.dev.auracast_slot_rl" };
 const RR: Slot = Slot { key: "RR", channels: &["RR"], label_key: "ui.dev.auracast_slot_rr" };
 const CENTER: Slot = Slot { key: "C", channels: &["C"], label_key: "ui.dev.auracast_slot_c" };
+const SUB: Slot = Slot { key: "SUB", channels: &["SUB"], label_key: "ui.dev.auracast_slot_sub" };
 
 /// A receiver chosen for a slot
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -434,20 +490,86 @@ pub fn receiver_options(candidates: &[AuracastReceiverCandidate]) -> Vec<(String
     v
 }
 
+/// A receiver's output by its name in the API ("FL", "RR", "M"), as the
+/// slots name it; the name itself for another
+pub fn channel_label(channel: &str) -> String {
+    let key = match channel {
+        "FL" | "L" => "ui.dev.auracast_slot_fl",
+        "FR" | "R" => "ui.dev.auracast_slot_fr",
+        "RL" => "ui.dev.auracast_slot_rl",
+        "RR" => "ui.dev.auracast_slot_rr",
+        "C" => "ui.dev.auracast_slot_c",
+        "SUB" => "ui.dev.auracast_slot_sub",
+        "M" => "ui.dev.auracast_slot_mono",
+        other => return other.to_string(),
+    };
+    t(key)
+}
+
 /// A receiver's state as the list of the broadcast's receivers shows it
 pub fn receiver_status_text(r: &AuracastReceiverStatus) -> String {
     let who = if r.name.is_empty() { r.address.clone() } else { r.name.clone() };
+    format!("{who}: {}", receiver_status_line(r))
+}
+
+/// The receiver's state alone, without its BIS or battery: the tray's
+/// narrow rows ("playing", "synchronized (muted on it)")
+pub fn receiver_status_short(r: &AuracastReceiverStatus) -> String {
+    let phase = match r.phase.as_str() {
+        "playing" => t("ui.dev.auracast_rx_playing_short"),
+        p @ ("waiting" | "looking" | "connecting" | "ready" | "added" | "synced" | "done" | "not_found" | "no_bass"
+        | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
+        other => other.to_owned(),
+    };
+    if r.detail.is_empty() { phase } else { format!("{phase} ({})", detail_text(&r.detail)) }
+}
+
+/// How a receiver's name is coloured (its state is in its tooltip)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RxTone {
+    /// Being reached, or between states: the plain text colour
+    Plain,
+    /// It plays, the assistant's link up (or closed by the assistant)
+    Good,
+    /// It plays, but closed the assistant's link: not reached from here
+    Warn,
+    /// Not reached at all, or it refused
+    Bad,
+}
+
+pub fn receiver_tone(r: &AuracastReceiverStatus) -> RxTone {
+    match r.phase.as_str() {
+        "playing" if r.detail == "link closed by it" => RxTone::Warn,
+        "playing" => RxTone::Good,
+        "not_found" | "no_bass" | "refused" | "failed" => RxTone::Bad,
+        _ => RxTone::Plain,
+    }
+}
+
+/// A receiver's detail as shown: the assistant's known ones translated,
+/// any other as it came
+fn detail_text(detail: &str) -> String {
+    match detail {
+        "link closed" => t("ui.dev.auracast_rx_link_closed"),
+        "link closed by it" => t("ui.dev.auracast_rx_link_closed_by_it"),
+        other => other.to_owned(),
+    }
+}
+
+/// [`receiver_status_text`] without the receiver's name (an earbud shown
+/// under its set's name)
+pub fn receiver_status_line(r: &AuracastReceiverStatus) -> String {
     let bis = |v: &[u8]| v.iter().map(|b| b.to_string()).collect::<Vec<_>>().join(", ");
     let phase = match r.phase.as_str() {
         "playing" => t!("ui.dev.auracast_rx_playing", bis(&r.bis)),
         p @ ("waiting" | "looking" | "connecting" | "ready" | "added" | "synced" | "done" | "not_found" | "no_bass"
-        | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
+        | "refused" | "failed") => t(&format!("ui.dev.auracast_rx_{p}")),
         other => other.to_owned(),
     };
     let asked = if r.asked.is_empty() { String::new() } else { t!("ui.dev.auracast_rx_asked", bis(&r.asked)) };
-    let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", r.detail) };
+    let detail = if r.detail.is_empty() { String::new() } else { format!(" ({})", detail_text(&r.detail)) };
     let battery = r.battery.map_or(String::new(), |b| t!("ui.dev.auracast_rx_battery", b));
-    format!("{who}: {phase}{detail}{asked}{battery}")
+    format!("{phase}{detail}{asked}{battery}")
 }
 
 /// How a pair of matrix outputs is sent (le_audio::broadcast::PairMode)
@@ -570,12 +692,26 @@ impl Choices {
         self.channels == Channels::Matrix
     }
 
+    /// 5.1 as two broadcasts: the rear's (with the subwoofer) at a quality
+    /// of its own
+    pub fn two_halves(&self) -> bool {
+        self.channels == Channels::Single && self.single.two_halves()
+    }
+
     /// Chooses the channels. One BIG of four BIS goes from high quality to
     /// medium: at 48 kHz its four BIS lost most of their audio on the
     /// adapter tried (an ASUS BT600), at 32 kHz none. High stays choosable.
     pub fn set_channels(&mut self, channels: Channels) {
         if channels == Channels::Single && self.channels != Channels::Single && self.quality.sampling_khz() == 48 {
             self.quality = Quality::Mq;
+        }
+        // 5.1's rear as its front until chosen otherwise (the same rule)
+        if channels == Channels::Single && self.channels != Channels::Single && self.rear_quality.sampling_khz() == 48 {
+            self.rear_quality = Quality::Mq;
+        }
+        // 5.1's rear as its front until chosen otherwise (the same rule)
+        if channels == Channels::Single && self.channels != Channels::Single && self.rear_quality.sampling_khz() == 48 {
+            self.rear_quality = Quality::Mq;
         }
         self.channels = channels;
     }
@@ -611,6 +747,7 @@ impl Choices {
             SingleLayout::Sub => AuracastSub::Stereo,
             SingleLayout::SubMono => AuracastSub::Mono,
             SingleLayout::Center => AuracastSub::Center,
+            SingleLayout::Surround | SingleLayout::SurroundPair | SingleLayout::SurroundQuad => AuracastSub::Surround,
             _ => AuracastSub::None,
         }
     }
@@ -629,6 +766,7 @@ impl Choices {
             Arrangement::TwoStereo => &[FRONT, REAR],
             Arrangement::ThreeMono => &[FL, FR, CENTER],
             Arrangement::StereoCenter => &[FRONT, CENTER],
+            Arrangement::SixMono => &[FL, FR, CENTER, RL, RR, SUB],
         };
         let sent = |s: &Slot| {
             !self.matrix()
@@ -789,7 +927,7 @@ impl Choices {
             name: js_trim(&self.name).to_owned(),
             code: (!self.code.is_empty()).then(|| self.code.clone()),
             quality: if matrix { self.front_quality } else { self.quality }.as_str().to_owned(),
-            rear_quality: matrix.then(|| self.rear_quality.as_str().to_owned()),
+            rear_quality: (matrix || self.two_halves()).then(|| self.rear_quality.as_str().to_owned()),
             latency: (self.latency != Latency::Normal).then(|| self.latency.as_str().to_owned()),
             mono: Some(self.channels == Channels::Mono),
             split: None,
@@ -812,7 +950,7 @@ impl Choices {
         let matrix = self.matrix();
         Method::AuracastSetQuality {
             quality: if matrix { self.front_quality } else { self.quality }.as_str().to_owned(),
-            rear_quality: matrix.then(|| self.rear_quality.as_str().to_owned()),
+            rear_quality: (matrix || self.two_halves()).then(|| self.rear_quality.as_str().to_owned()),
             latency: (self.latency != Latency::Normal).then(|| self.latency.as_str().to_owned()),
         }
     }
@@ -926,9 +1064,29 @@ pub fn auracast_adapter_choices(
     chosen: &str,
     labels: &std::collections::BTreeMap<String, String>,
 ) -> (String, Vec<(String, String)>) {
-    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.driver == DriverKind::Winusb).collect();
+    adapter_choices(list, chosen, labels, t("ui.dev.auracast_adapter_current"))
+}
+
+/// The adapter the assistants reach the receivers through
+/// (Settings::auracast_assist_adapter_id): the broadcast's own first, then
+/// as [`auracast_adapter_choices`]
+pub fn auracast_assist_adapter_choices(
+    list: &[AdapterInfo],
+    chosen: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+) -> (String, Vec<(String, String)>) {
+    adapter_choices(list, chosen, labels, t("ui.dev.auracast_assist_adapter_same"))
+}
+
+fn adapter_choices(
+    list: &[AdapterInfo],
+    chosen: &str,
+    labels: &std::collections::BTreeMap<String, String>,
+    first: String,
+) -> (String, Vec<(String, String)>) {
+    let winusb: Vec<&AdapterInfo> = list.iter().filter(|a| a.driver.usable()).collect();
     let id = js_trim(chosen);
-    let mut options = vec![(String::new(), t("ui.dev.auracast_adapter_current"))];
+    let mut options = vec![(String::new(), first)];
     options.extend(winusb.iter().map(|a| {
         let at = a.address.clone().unwrap_or_else(|| format!("{}:{}", hex4(a.vid), hex4(a.pid)));
         (a.instance_id.clone(), format!("{} · {at}", adapter_title_in(a, labels)))
@@ -943,20 +1101,27 @@ pub fn auracast_adapter_choices(
 /// The adapter choice is offered while several adapters are on WinUSB, or
 /// while one is chosen (to go back to the current one)
 pub fn show_adapter(list: &[AdapterInfo], chosen: &str) -> bool {
-    list.iter().filter(|a| a.driver == DriverKind::Winusb).count() > 1 || !js_trim(chosen).is_empty()
+    list.iter().filter(|a| a.driver.usable()).count() > 1 || !js_trim(chosen).is_empty()
 }
 
 // ---- The matrix mixer ------------------------------------------------------
 
 pub const INPUT_NAMES: [&str; 8] = ["FL", "FR", "FC", "LFE", "BL", "BR", "SL", "SR"];
-pub const OUTPUT_NAMES: [&str; 4] = ["FL", "FR", "RL", "RR"];
-/// The outputs' names for a broadcast's subwoofer
-pub fn output_names(sub: AuracastSub) -> [&'static str; 4] {
+/// The mixer's six outputs: the fronts, the rear (or a stereo
+/// subwoofer), the centre, a mono subwoofer
+pub const OUTPUTS: usize = 6;
+/// An output the layout does not send
+pub const UNUSED: &str = "—";
+pub const OUTPUT_NAMES: [&str; OUTPUTS] = ["FL", "FR", "RL", "RR", "C", "Sub"];
+/// The outputs' names for a broadcast's subwoofer ([`UNUSED`]: not sent)
+pub fn output_names(sub: AuracastSub) -> [&'static str; OUTPUTS] {
+    let u = UNUSED;
     match sub {
-        AuracastSub::None => OUTPUT_NAMES,
-        AuracastSub::Stereo => ["FL", "FR", "Sub L", "Sub R"],
-        AuracastSub::Mono => ["FL", "FR", "—", "Sub"],
-        AuracastSub::Center => ["FL", "FR", "C", "Sub"],
+        AuracastSub::None => ["FL", "FR", "RL", "RR", u, u],
+        AuracastSub::Stereo => ["FL", "FR", "Sub L", "Sub R", u, u],
+        AuracastSub::Mono => ["FL", "FR", u, u, u, "Sub"],
+        AuracastSub::Center => ["FL", "FR", u, u, "C", "Sub"],
+        AuracastSub::Surround => OUTPUT_NAMES,
     }
 }
 /// The crossover of a 2.1 broadcast (Hz): the choices, the default
@@ -1019,6 +1184,33 @@ pub fn rear_split_choice(mix: &ipc::AuracastMix) -> u32 {
 }
 
 /// The subwoofer's cut in force (Hz, as one of [`CROSSOVER_CHOICES`])
+/// 5.1's rear high pass as its select holds it: 0 the fronts', -1 the
+/// full range, else one of [`CROSSOVER_CHOICES`]
+pub fn rear_crossover_choice(mix: &ipc::AuracastMix) -> i32 {
+    match mix.rear_crossover_hz {
+        hz if hz > 0.0 => crossover_choice(hz) as i32,
+        hz if hz < 0.0 => -1,
+        _ => 0,
+    }
+}
+
+/// The subwoofer limiter's ceilings (dBFS) offered; 0: off
+pub const SUB_LIMIT_CHOICES: [i32; 9] = [0, -1, -3, -6, -9, -12, -15, -18, -24];
+
+/// The limiter a mixer setting holds, as one of [`SUB_LIMIT_CHOICES`] (the
+/// nearest; 0 or above: off)
+pub fn sub_limit_choice(mix: &ipc::AuracastMix) -> i32 {
+    let db = mix.sub_limit_db;
+    if !db.is_finite() || db >= 0.0 {
+        return 0;
+    }
+    SUB_LIMIT_CHOICES
+        .into_iter()
+        .filter(|c| *c < 0)
+        .min_by(|a, b| (*a as f32 - db).abs().total_cmp(&(*b as f32 - db).abs()))
+        .unwrap_or(0)
+}
+
 pub fn sub_cut_choice(mix: &ipc::AuracastMix) -> u32 {
     if mix.sub_crossover_hz > 0.0 { crossover_choice(mix.sub_crossover_hz) } else { crossover_choice(mix.crossover_hz) }
 }
@@ -1041,6 +1233,7 @@ impl MixEq {
             (true, AuracastSub::None) => vec![MixEq::Front, MixEq::Rear],
             (true, AuracastSub::Stereo | AuracastSub::Mono) => vec![MixEq::Front, MixEq::Sub],
             (true, AuracastSub::Center) => vec![MixEq::Front, MixEq::Center, MixEq::Sub],
+            (true, AuracastSub::Surround) => vec![MixEq::Front, MixEq::Rear, MixEq::Center, MixEq::Sub],
         }
     }
 
@@ -1203,6 +1396,38 @@ pub fn heard(solo: &[bool], mute: &[bool], i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_receiver_that_closed_its_link_shows_it_plays_on() {
+        use super::*;
+
+        let r = AuracastReceiverStatus {
+            address: "C0:00:00:00:00:01".into(),
+            name: "Rear".into(),
+            asked: vec![3],
+            channels: vec!["RL".into()],
+            volume: None,
+            phase: "playing".into(),
+            bis: vec![3],
+            // bluecaster_core::auracast_assist::LINK_CLOSED_BY_IT
+            detail: "link closed by it".into(),
+            battery: None,
+            set_of: None,
+            muted: false,
+        };
+        let short = receiver_status_short(&r);
+        assert!(short.starts_with(&t("ui.dev.auracast_rx_playing_short")), "{short}");
+        assert!(short.contains(&t("ui.dev.auracast_rx_link_closed_by_it")), "{short}");
+        assert!(receiver_status_line(&r).contains(&t("ui.dev.auracast_rx_link_closed_by_it")));
+        assert_eq!(receiver_tone(&r), RxTone::Warn);
+        // another detail as it came
+        let other = AuracastReceiverStatus { detail: "paused on it".into(), ..r };
+        assert!(receiver_status_short(&other).ends_with("(paused on it)"));
+        assert_eq!(receiver_tone(&other), RxTone::Good);
+        let lost = AuracastReceiverStatus { phase: "not_found".into(), ..other.clone() };
+        assert_eq!(receiver_tone(&lost), RxTone::Bad);
+        assert_eq!(receiver_tone(&AuracastReceiverStatus { phase: "looking".into(), ..other }), RxTone::Plain);
+    }
+
+    #[test]
     fn every_quality_goes_out_and_comes_back() {
         use super::*;
 
@@ -1331,7 +1556,7 @@ mod tests {
         assert!(!full_range(&v, 0) && full_range(&v, 2));
     }
 
-    use ipc::Msg;
+    use ipc::{DriverKind, Msg};
 
     use super::*;
 
@@ -1536,6 +1761,23 @@ mod tests {
     }
 
     #[test]
+    fn the_received_audio_is_a_source_of_its_own() {
+        let none = DeviceNames::new();
+        let sent = source_params(&Source::Received, &[], &[], &none);
+        assert_eq!((sent.source.as_str(), sent.source_id), ("bluetooth", None));
+        assert!(plays_source(Some(&info("bluetooth", "")), &source_params(&Source::Received, &[], &[], &none)));
+        assert_eq!(source_of_info(Some(&info("bluetooth", "")), &[], &[]), Some(Source::Received));
+        let offered = |chosen: &Source, received| {
+            source_options(chosen, &[], &[], &none, received).iter().any(|o| o.value == Source::Received)
+        };
+        assert!(offered(&Source::Tone, true));
+        // Without Features > A2DP sink only while it is the one chosen
+        assert!(!offered(&Source::Tone, false));
+        assert!(offered(&Source::Received, false));
+        assert!(!followable(&Source::Received));
+    }
+
+    #[test]
     fn a_source_that_cannot_be_captured_shows_the_one_that_plays() {
         let none = DeviceNames::new();
         let params = |s: &Source| source_params(s, &[], &[], &none);
@@ -1656,21 +1898,27 @@ mod tests {
     #[test]
     fn lists_the_devices_under_their_headings_and_one_chosen_that_is_gone() {
         let (outputs, inputs, none) = ([dev("{spk}", "Speakers")], [dev("{mic}", "Microphone")], DeviceNames::new());
-        let options = source_options(&Source::Tone, &outputs, &inputs, &none);
+        let options = source_options(&Source::Tone, &outputs, &inputs, &none, true);
         let values: Vec<Source> = options.iter().map(|o| o.value.clone()).collect();
         assert_eq!(
             values,
-            [Source::Tone, Source::Loopback, Source::Output("{spk}".into()), Source::Input("{mic}".into())]
+            [
+                Source::Tone,
+                Source::Loopback,
+                Source::Received,
+                Source::Output("{spk}".into()),
+                Source::Input("{mic}".into())
+            ]
         );
-        assert_ne!(options[2].group, options[3].group);
+        assert_ne!(options[3].group, options[4].group);
         let old = Source::Input("{old}".into());
         let names = DeviceNames::from([("{old}".to_owned(), "Headset".to_owned())]);
-        let gone = source_options(&old, &outputs, &inputs, &names);
+        let gone = source_options(&old, &outputs, &inputs, &names, true);
         let last = gone.last().expect("an entry for the device gone");
-        assert_eq!((&last.value, &last.group), (&old, &options[3].group));
+        assert_eq!((&last.value, &last.group), (&old, &options[4].group));
         // By the name it had, never by its id
         assert!(last.label.contains("Headset"));
-        let unnamed = source_options(&old, &outputs, &inputs, &none);
+        let unnamed = source_options(&old, &outputs, &inputs, &none, true);
         assert!(!unnamed.last().expect("an entry").label.contains("{old}"));
     }
 
@@ -1720,6 +1968,10 @@ mod tests {
             bt_version: None,
             windows_name: None,
             driver_firmware: None,
+            problem_code: None,
+            health: None,
+            driver_packages: None,
+            firmware_source: None,
         }
     }
 
@@ -1730,6 +1982,8 @@ mod tests {
             adapter("USB\\B", None, DriverKind::Winusb),
             adapter("USB\\C", Some("11:22:33:44:55:66"), DriverKind::Bluetooth),
         ];
+        let (_, assist) = auracast_assist_adapter_choices(&list, "", &Default::default());
+        assert_eq!(assist[0].1, t("ui.dev.auracast_assist_adapter_same"));
         let (value, options) = auracast_adapter_choices(&list, "", &Default::default());
         assert_eq!(value, "");
         let labels: Vec<&str> = options.iter().map(|(_, l)| l.as_str()).collect();

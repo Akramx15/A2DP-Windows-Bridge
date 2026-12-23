@@ -118,6 +118,9 @@ pub struct AppState {
     /// Another screen asked for Devices' dialog to add a device: Devices
     /// opens it and takes this back
     add_device: bool,
+    /// Another screen asked for Settings' Updates tab: Settings opens it
+    /// and takes this back
+    settings_updates: bool,
     notice_timer: Option<Task<()>>,
 }
 
@@ -128,6 +131,7 @@ impl AppState {
             notice: None,
             setup_active: false,
             add_device: false,
+            settings_updates: false,
             notice_timer: None,
         }
     }
@@ -135,6 +139,11 @@ impl AppState {
     /// Whether the dialog to add a device was asked for, once
     pub fn take_add_device(&mut self) -> bool {
         std::mem::take(&mut self.add_device)
+    }
+
+    /// Whether Settings' Updates tab was asked for, once
+    pub fn take_settings_updates(&mut self) -> bool {
+        std::mem::take(&mut self.settings_updates)
     }
 
     pub fn navigate(&mut self, route: impl Into<Route>, cx: &mut Context<Self>) {
@@ -228,6 +237,15 @@ pub fn add_device(cx: &mut App) {
     });
 }
 
+/// Settings, on its Updates tab
+pub fn update_settings(cx: &mut App) {
+    state(cx).update(cx, |s, cx| {
+        s.settings_updates = true;
+        s.route = RouteName::Settings.into();
+        cx.notify();
+    });
+}
+
 /// Shows the transient notice ("Copied", a button's error)
 pub fn notify(text: impl Into<SharedString>, kind: NoticeKind, cx: &mut App) {
     let text = text.into();
@@ -277,10 +295,10 @@ pub fn all_audio_devices(s: Option<&Settings>) -> bool {
     s.is_some_and(|s| s.developer_mode && s.all_audio_devices)
 }
 
-/// A device's "Set as Windows default output/input while connected" in
-/// force: shown and as saved in developer mode, on for everyone else (issue
-/// #86: apps without an output picker and the microphone need them; the
-/// core does the same)
+/// A device's "Set as Windows default input while connected" in force:
+/// shown and as saved in developer mode, on for everyone else (issue #86:
+/// the microphone needs it; the core does the same). The output's switch is
+/// shown and kept as saved for everyone ([`default_device_switch`]).
 pub fn devices_switch_shown(s: Option<&Settings>) -> bool {
     s.is_some_and(|s| s.developer_mode)
 }
@@ -291,8 +309,10 @@ pub fn switchable_source(mode: &str) -> bool {
     mode == "virtual" || mode == "output"
 }
 
-pub fn default_device_switch(s: Option<&Settings>, saved: Option<bool>) -> bool {
-    saved != Some(false) || !devices_switch_shown(s)
+/// A profile's "Set as Windows default output while connected", as saved
+/// (on when not saved); setups such as Voicemeeter keep their own default
+pub fn default_device_switch(saved: Option<bool>) -> bool {
+    saved != Some(false)
 }
 
 /// Changes some settings: the core takes the whole object and sends it back

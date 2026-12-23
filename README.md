@@ -127,6 +127,8 @@ Windows loads only kernel drivers signed through Microsoft, which requires an EV
 
 ## Building from Source
 
+## Building from Source
+
 Requirements: **Rust** 1.90+, **Visual Studio 2022+** (or Build Tools) with the **Desktop development with C++** (MSVC) workload, **Git**, **PowerShell 7**, and **Python 3.11+** (for `tools/check_lang.py`). No Node.js or pnpm is required.
 
 ```powershell

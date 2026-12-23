@@ -4,6 +4,8 @@ import type { DevFeatures } from "./DevFeatures";
 import type { DevLog } from "./DevLog";
 import type { DevOverrides } from "./DevOverrides";
 import type { DeviceModes } from "./DeviceModes";
+import type { GaiaSettings } from "./GaiaSettings";
+import type { PcLinkSettings } from "./PcLinkSettings";
 import type { SharedRadioPeer } from "./SharedRadioPeer";
 import type { VendorOverride } from "./VendorOverride";
 
@@ -39,10 +41,11 @@ notify_connected: boolean,
  */
 battery_low_percent: number, 
 /**
- * The system-wide key that restarts the A2DP stream (stream.resync),
- * as "ctrl+alt+r"; empty: none (an older core has none)
+ * The system-wide shortcut keys: [`HotkeyAction::as_str`] -> a key as
+ * "ctrl+alt+r". An action without a key is left out. Keys of actions
+ * this version does not know are kept as they are.
  */
-resync_hotkey: string, 
+hotkeys: { [key in string]: string }, 
 /**
  * The first-run setup was finished or skipped: the window opens it by
  * itself only before that (a client that sends none: true)
@@ -62,6 +65,18 @@ media_keys: boolean,
  * Off: the session ends and the adapter is released.
  */
 auto_reconnect: boolean, 
+/**
+ * Developer mode: pages for headphones out of range after the quick
+ * attempts, "repeat" (`away_reconnect_count` of them), "unlimited" or
+ * "off", `away_reconnect_minutes` apart. Outside developer mode: about
+ * 9 minutes of pages, less often over time.
+ */
+away_reconnect_mode: string, away_reconnect_minutes: number, away_reconnect_count: number, 
+/**
+ * Every start connects the last device, also after Disconnect or Exit
+ * (off by default)
+ */
+connect_at_startup: boolean, 
 /**
  * The suggestion to install VB-CABLE was closed: Settings still offers it
  */
@@ -87,6 +102,11 @@ unlisted_options_warned: boolean,
  * again.
  */
 volume_sync: boolean, 
+/**
+ * A volume change made on the headphones shows Windows' volume
+ * indicator (off by default; with Volume Sync only). Applied at once.
+ */
+volume_indicator: boolean, 
 /**
  * The default output device is muted while streaming, so only the
  * audio device plays (developer mode; off by default). A change
@@ -147,6 +167,14 @@ dev_debug: DevDebug,
  */
 dev_features: DevFeatures, 
 /**
+ * PC audio link (developer mode, DevFeatures::pc_link)
+ */
+pc_link: PcLinkSettings, 
+/**
+ * Developer > Tools > GAIA (DevFeatures::gaia)
+ */
+gaia: GaiaSettings, 
+/**
  * 0 = auto, a Realtek PID, 0xFFFE = not Realtek
  */
 bt_chip_pid: number, bt_chip_fw_stem: string, 
@@ -168,6 +196,12 @@ adapter_id: string,
  * one everything else uses
  */
 auracast_adapter_id: string, 
+/**
+ * The adapter a broadcast's assistants reach its receivers through
+ * (developer mode), an AdapterInfo::instance_id: a process of its own
+ * beside the broadcast; empty: the broadcast's own adapter
+ */
+auracast_assist_adapter_id: string, 
 /**
  * auto, off, or Wi-Fi channels such as "6,11"
  */
@@ -210,6 +244,10 @@ hearing_aids: boolean,
  */
 le_audio_low_latency: boolean, 
 /**
+ * Check stereo timing more often for all LC3 unicast streams.
+ */
+le_fast_realign: boolean, 
+/**
  * Codecs > "Auto-select the codec with the highest quality", for every
  * device (on by default): on, every A2DP profile streams as Auto; off,
  * each with the codec chosen for it (read when the next stream starts)
@@ -226,4 +264,11 @@ adapter_filter: boolean,
  * issue #413), in force while developer_mode is on. settings.set can
  * only turn it off; hid.enable turns it on.
  */
-hid_host: boolean, };
+hid_host: boolean, 
+/**
+ * Developer mode: adapter.assign may use BlueCaster's own driver
+ * (experimental), in force while developer_mode is on. settings.set
+ * can only turn it off; adapter.own_driver_enable turns it on, and
+ * developer mode off turns it off for good.
+ */
+own_driver: boolean, };

@@ -10,6 +10,15 @@ publish.workspace = true
 name = "bluecaster"
 path = "src/main.rs"
 
+[features]
+default = ["le-game-codec"]
+# Game Mode (vendor codec, experimental): its Developer setting (with
+# bluecaster-core-exe's le-game-codec feature, on by default)
+le-game-codec = []
+# Pictures of the demo screens without a window on the screen (src/shot.rs):
+# for development, never in a release build
+ui-shot = ["gpui-kit/test-support"]
+
 [build-dependencies]
 embed-resource = "3"
 
@@ -26,6 +35,8 @@ ui-model.workspace = true
 test-signal.workspace = true
 ui-host.workspace = true
 raw-window-handle = "0.6"
+# Auracast: a receiver's spoken channel goes to the core as base64
+base64 = "0.22"
 windows-version = "0.1"
 
 [dev-dependencies]

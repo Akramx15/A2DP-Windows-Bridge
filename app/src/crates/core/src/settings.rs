@@ -68,6 +68,31 @@ fn default_device_order() -> String {
     "name".into()
 }
 
+fn default_away_reconnect() -> String {
+    "repeat".into()
+}
+fn default_away_minutes() -> u32 {
+    1
+}
+fn default_away_count() -> u32 {
+    10
+}
+
+/// The pages for headphones out of range after the quick attempts
+/// ([`Settings::away_reconnect`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AwayReconnect {
+    /// About 9 minutes, less often over time (everyone outside developer
+    /// mode)
+    Standard,
+    /// `times` pages, `every` apart
+    Repeat { every: std::time::Duration, times: u32 },
+    /// A page `every` apart for as long as reconnecting is on
+    Unlimited { every: std::time::Duration },
+    /// None: only headphones that connect by themselves come back
+    Off,
+}
+
 fn default_theme() -> String {
     "system".into()
 }
@@ -202,10 +227,15 @@ pub struct Settings {
     /// or 5), 0: never (issue #86)
     #[serde(default = "default_battery_low")]
     pub battery_low_percent: u8,
-    /// The system-wide key that restarts the A2DP stream (stream.resync),
-    /// as "ctrl+alt+r"; empty: none (the default)
+    /// Before 3.1.5: the one system-wide key, the stream restart, as
+    /// "ctrl+alt+r"; empty: none. Read into `hotkeys` at load, and written
+    /// again from it, so an older version keeps the key.
     #[serde(default)]
     pub resync_hotkey: String,
+    /// The system-wide shortcut keys (issue #867): an action's name
+    /// (ipc::HotkeyAction::as_str) -> its key as "ctrl+alt+r"
+    #[serde(default)]
+    pub hotkeys: BTreeMap<String, String>,
     /// The first-run setup was finished or skipped (issue #86): the window
     /// opens it by itself only before that, not each time no device is
     /// saved. A file written before this key is a folder in use already:
@@ -234,6 +264,19 @@ pub struct Settings {
     /// released, so headphones turned off can go to a phone instead.
     #[serde(default = "default_true")]
     pub auto_reconnect: bool,
+    /// Developer mode: the pages for headphones out of range, "repeat"
+    /// ([`Settings::away_reconnect_count`] of them), "unlimited" or "off",
+    /// [`Settings::away_reconnect_minutes`] apart ([`Settings::away_reconnect`])
+    #[serde(default = "default_away_reconnect")]
+    pub away_reconnect_mode: String,
+    #[serde(default = "default_away_minutes")]
+    pub away_reconnect_minutes: u32,
+    #[serde(default = "default_away_count")]
+    pub away_reconnect_count: u32,
+    /// Every start connects `last_profile`, also after the user's
+    /// Disconnect or Exit (Discussion #834). Off: only a session still
+    /// running as BlueCaster stopped is connected again (`resume_session`).
+    pub connect_at_startup: bool,
     /// No VB-Cable when last looked: once it is there, it is taken into use
     /// one time (issue #86; the core's watch_cables)
     pub awaiting_vb_cable: bool,
@@ -271,6 +314,10 @@ pub struct Settings {
     /// another device, set in developer mode); off for every stream
     #[serde(default = "default_true")]
     pub volume_sync: bool,
+    /// A volume change made on the headphones shows Windows' volume
+    /// indicator (issue #900; off by default): Volume Sync sends Windows a
+    /// volume key, see win_sys::volume_indicator
+    pub volume_indicator: bool,
     /// The default output device is muted while streaming, while debug_mode
     /// is on too (issues #86, #223). A key of its own: the `mute_output` of
     /// earlier versions was on by default.
@@ -292,6 +339,11 @@ pub struct Settings {
     /// dangerous; issue #413): in force only with debug_mode on
     /// ([`Settings::hid_host`]). Only crate::hid's confirmation turns it on.
     pub hid_host: bool,
+    /// Developer > Adapters > BlueCaster's own driver (experimental,
+    /// dangerous): adapter.assign may bind by it, in force only with
+    /// debug_mode on ([`Settings::own_driver`]). Only
+    /// adapter.own_driver_enable turns it on.
+    pub own_driver: bool,
 
     pub debug_mode: bool,
     /// Adapter > Share with Windows (experimental, developer mode): on, and
@@ -319,6 +371,13 @@ pub struct Settings {
     /// Developer > Features: the experimental features developer mode shows
     /// and runs (each only while debug_mode is on)
     pub dev_features: ipc::DevFeatures,
+    /// PC audio link (in force only while debug_mode and
+    /// dev_features.pc_link are on)
+    #[serde(default)]
+    pub pc_link: ipc::PcLinkSettings,
+    /// Developer > Tools > GAIA's choices
+    #[serde(default)]
+    pub gaia: ipc::GaiaSettings,
 
     /// Realtek chip for the firmware download: 0 = auto; a Realtek PID for
     /// OEM adapters whose VID is not Realtek's
@@ -338,6 +397,11 @@ pub struct Settings {
     /// `adapter_id` for the next scan or connection; empty: the same as
     /// everything else
     pub auracast_adapter_id: String,
+    /// The adapter a broadcast's assistants connect to its receivers through
+    /// (developer mode), its instance ID: a process of its own
+    /// (assist_child) while the broadcast runs on the core's adapter; empty:
+    /// the broadcast's own adapter
+    pub auracast_assist_adapter_id: String,
     /// Adapters > "Hide devices that are not Bluetooth adapters" (on by
     /// default): the adapter list leaves out USB devices that only look
     /// like one (a dock's Billboard Device on WinUSB, a chip's debug
@@ -353,6 +417,11 @@ pub struct Settings {
     pub remote_sink: String,
 
     pub last_profile: String,
+    /// A session of `last_profile` was running when BlueCaster last stopped
+    /// without the user's Disconnect or Exit (the PC shut down or
+    /// restarted): the next start connects it again while reconnecting is
+    /// on (issue #829)
+    pub resume_session: bool,
 
     /// LE Audio: BTstack starts with LE (SM, GATT, ISO) and LE Audio
     /// profiles can stream. Kept in step with `le_mode` (on unless
@@ -382,6 +451,8 @@ pub struct Settings {
     /// Before 2.0.1: GMAP low latency for every LE Audio profile. Now a
     /// profile option (`le_low_latency`); kept only so the file round-trips.
     pub le_audio_low_latency: bool,
+    /// Check stereo timing more often for all LC3 unicast streams.
+    pub le_fast_realign: bool,
 
     /// Codecs > "Auto-select the codec with the highest quality", for every
     /// device (issue #86; each device had its own before schema 5): on,
@@ -447,9 +518,38 @@ pub struct DevDebug {
     pub le_rtn_p_to_c: Option<u8>,
     /// Interleaved CIS packing instead of sequential
     pub le_interleaved: bool,
-    /// LE Audio jitter buffer: frames buffered over the controller queue
+    /// Auracast: interleaved BIS packing in a BIG instead of sequential
+    /// (receivers of BIS 2 and 3 of 4 did not sync to a BIG set up again)
+    pub auracast_big_interleaved: bool,
+    /// Auracast: a BIG that sends slowly while LE links are up beside it
+    /// stays (the links took its air; set up again, receivers of BIS 2 and
+    /// 3 often did not sync again)
+    pub auracast_keep_big_with_links: bool,
+    /// Auracast assistant: while the broadcast runs, receivers not found,
+    /// not playing again or with their link closed are looked at again
+    pub auracast_check_receivers: bool,
+    /// Auracast: the receivers (addresses) whose buttons and ear detection
+    /// control the PC's player while a broadcast runs; the others' media
+    /// commands are ignored then
+    pub auracast_control_receivers: Vec<String>,
+    /// Auracast: each earbud of a set (one receiver each) has its own
+    /// volume; off: the set's earbuds move together
+    pub auracast_set_volume_apart: bool,
+    /// Auracast: the volume buttons of a receiver that may control the
+    /// player (auracast_control_receivers) move the broadcast's volume, its
+    /// own level put back (the balance kept); off: they set its own volume
+    #[serde(default)]
+    pub auracast_sync_master_volume: bool,
+    /// LE Audio jitter buffer: frames buffered over the prefill base
     /// at the start (0..=7); None: the default (3)
     pub le_buffer_margin: Option<u8>,
+    /// LE Audio jitter buffer: a set is dropped once the buffer held more
+    /// than its first prefill for a while (what underruns and clock drift
+    /// added)
+    pub le_buffer_trim: bool,
+    /// LE Audio: SDU sets the CIS sender runs ahead of real time (1..=4);
+    /// 0: the default (2)
+    pub le_send_lead: u8,
     /// LE Audio: a CIS that plays a frame behind the others is left as it
     /// is (bt-host's iso_send realigns it otherwise)
     pub le_realign_off: bool,
@@ -464,9 +564,22 @@ pub struct DevDebug {
     /// preset with the Game context next to the microphone preset
     /// (Conversational), as a whole or the usual way (issue #743)
     pub le_game_context: bool,
+    /// Without low latency, the Game context next to the microphone for one
+    /// stereo headset of any controller, not only Qualcomm's (issue #799)
+    pub le_mic_game_any_chip: bool,
     /// A stream with the microphone that failed is retried without it on
     /// the same link instead of a new one
     pub le_mic_retry_same_link: bool,
+    /// Game Mode (vendor codec, experimental) is offered to headphones that
+    /// list it, as their own preset; only in a build with the le-game-codec
+    /// feature (the setting does nothing otherwise)
+    pub le_game_mode: bool,
+    /// Game Mode's flush timeout C->P: the ISO intervals an SDU may be sent
+    /// in (1..=8); 0: the default (bt_host::GAME_FLUSH_TIMEOUT_DEFAULT)
+    pub le_game_flush_timeout: u8,
+    /// Game Mode's presentation delay in ms, the time the headphones have
+    /// to decode a frame (kept within what they take); 0: the preset's
+    pub le_game_presentation_ms: u8,
 }
 
 impl DevDebug {
@@ -552,6 +665,7 @@ impl Default for Settings {
             notify_connected: true,
             battery_low_percent: default_battery_low(),
             resync_hotkey: String::new(),
+            hotkeys: BTreeMap::new(),
             setup_done: false,
             check_updates_on_startup: true,
             last_update_check: String::new(),
@@ -559,6 +673,10 @@ impl Default for Settings {
             include_alphas: default_alphas(),
             media_keys: true,
             auto_reconnect: true,
+            away_reconnect_mode: default_away_reconnect(),
+            away_reconnect_minutes: default_away_minutes(),
+            away_reconnect_count: default_away_count(),
+            connect_at_startup: false,
             awaiting_vb_cable: false,
             awaiting_hifi_cable: false,
             vb_cable_note_hidden: false,
@@ -568,11 +686,13 @@ impl Default for Settings {
             saved_volumes: BTreeMap::new(),
             device_options: None,
             volume_sync: true,
+            volume_indicator: false,
             mute_output: false,
             volume_mixer: false,
             all_audio_devices: false,
             legacy_crossfeed: ipc::Crossfeed::Off,
             hid_host: false,
+            own_driver: false,
             debug_mode: false,
             shared_radio_enabled: false,
             shared_radio_adapter: String::new(),
@@ -582,14 +702,18 @@ impl Default for Settings {
             dev_log: DevLog::default(),
             dev_debug: DevDebug::default(),
             dev_features: ipc::DevFeatures::default(),
+            pc_link: ipc::PcLinkSettings::default(),
+            gaia: ipc::GaiaSettings::default(),
             bt_chip_pid: 0,
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,
             adapter_id: String::new(),
             auracast_adapter_id: String::new(),
+            auracast_assist_adapter_id: String::new(),
             afh: default_afh(),
             remote_sink: String::new(),
             last_profile: String::new(),
+            resume_session: false,
             le_audio_experimental: true,
             le_mode: LE_MODE_BOTH.to_owned(),
             device_modes: BTreeMap::new(),
@@ -597,6 +721,7 @@ impl Default for Settings {
             hearing_aids: false,
             adapter_filter: true,
             le_audio_low_latency: false,
+            le_fast_realign: true,
             auto_codec: true,
             max_media_payload: None,
             other: BTreeMap::new(),
@@ -604,7 +729,23 @@ impl Default for Settings {
     }
 }
 
+/// The stream restart's name in Settings.hotkeys (ipc::HotkeyAction::Resync)
+pub const RESYNC_HOTKEY: &str = "resync";
+
 impl Settings {
+    /// The stream restart key of `resync_hotkey` into `hotkeys`. Both are
+    /// written alike, so a difference is an older version's change: it wins.
+    fn take_old_resync_hotkey(&mut self) {
+        if self.hotkeys.get(RESYNC_HOTKEY).map_or("", String::as_str) == self.resync_hotkey {
+            return;
+        }
+        if self.resync_hotkey.is_empty() {
+            self.hotkeys.remove(RESYNC_HOTKEY);
+        } else {
+            self.hotkeys.insert(RESYNC_HOTKEY.into(), self.resync_hotkey.clone());
+        }
+    }
+
     /// Whether adapter_filter applies: its switch is in developer mode
     /// only, so outside it the filter is on whatever was saved (the saved
     /// value stays for when developer mode is on again)
@@ -649,6 +790,7 @@ impl Settings {
                 // experimental any more (issue #86): a file with it off
                 // uses every codec too
                 s.other.remove("experimental_codecs");
+                s.take_old_resync_hotkey();
                 tracing::debug!(
                     "settings: loaded {} (schema {}, {} unknown key(s))",
                     path.display(),
@@ -669,6 +811,8 @@ impl Settings {
     pub fn save(&self, dir: &Path) -> std::io::Result<()> {
         let mut s = self.clone();
         s.schema_version = SCHEMA_VERSION;
+        // For a version before 3.1.5, which knows this key alone
+        s.resync_hotkey = s.hotkeys.get(RESYNC_HOTKEY).cloned().unwrap_or_default();
         let text = serde_json::to_string_pretty(&s).map_err(std::io::Error::other)?;
         let path = Settings::path(dir);
         let tmp = path.with_extension("json.tmp");
@@ -726,6 +870,12 @@ impl Settings {
         self.hid_host && self.debug_mode
     }
 
+    /// BlueCaster's own driver may be used: only in developer mode, once its
+    /// risks were confirmed (turning developer mode off turns it off)
+    pub fn own_driver(&self) -> bool {
+        self.own_driver && self.debug_mode
+    }
+
     /// The shared radio in force: its adapter and peripherals, only in
     /// developer mode with sharing on (the list stays while it is off)
     pub fn shared_radio(&self) -> Option<(String, Vec<String>)> {
@@ -741,9 +891,73 @@ impl Settings {
         self.debug_mode && self.dev_features.crossfeed
     }
 
-    /// The codecs of developer mode (Opus 05, Samsung SSC) offered and used
+    /// The codec of developer mode (Opus 05) offered and used: developer
+    /// mode with Features > Opus (PipeWire) codec on
     pub fn developer_codecs(&self) -> bool {
         self.debug_mode && self.dev_features.developer_codecs
+    }
+
+    /// More headphones (Developer > Tools): further headphones may be added
+    /// to a stream
+    pub fn multi_output(&self) -> bool {
+        self.debug_mode && self.dev_features.multi_output
+    }
+
+    /// The A2DP sink tool (Developer > Tools) may run, and what it receives
+    /// may be a stream's source: developer mode with Features > A2DP sink on
+    pub fn a2dp_sink(&self) -> bool {
+        self.debug_mode && self.dev_features.a2dp_sink
+    }
+
+    /// Developer > Tools > Bit rate test offered (issue #897)
+    pub fn rate_test(&self) -> bool {
+        self.debug_mode && self.dev_features.rate_test
+    }
+
+    /// The TWS mixer (Developer > Tools) in force for the streams to a
+    /// device: developer mode with Features > TWS on
+    pub fn tws_mixer(&self) -> bool {
+        self.debug_mode && self.dev_features.tws
+    }
+
+    /// Measurements (Developer > Tools) in force, the microphone's pre-gain,
+    /// monitor and recording with it: developer mode with Features >
+    /// Measurements on
+    pub fn measurements(&self) -> bool {
+        self.debug_mode && self.dev_features.measure
+    }
+
+    /// A Magic Keyboard connected through BlueCaster shows in Windows as a
+    /// USB keyboard (developer mode, keyboards and mice on)
+    pub fn virtual_keyboard(&self) -> bool {
+        self.hid_host() && self.dev_features.virtual_keyboard
+    }
+
+    /// Developer > Tools > GAIA is offered (developer mode and its feature
+    /// are on)
+    pub fn gaia(&self) -> bool {
+        self.debug_mode && self.dev_features.gaia
+    }
+
+    /// The PC audio link's role in force (Developer > Tools): "send" or
+    /// "receive"; None while it is off, or developer mode or its feature is
+    pub fn pc_link(&self) -> Option<&str> {
+        let role = self.pc_link.role.as_str();
+        (self.debug_mode && self.dev_features.pc_link && matches!(role, "send" | "receive")).then_some(role)
+    }
+
+    /// The PC audio link receives here: its audio may be a stream's source
+    pub fn pc_link_receives(&self) -> bool {
+        self.pc_link() == Some("receive")
+    }
+
+    /// A Realtek chip of BTstack's table other than the RTL8761B may take
+    /// the patch of the adapter's own driver package without a config file
+    /// (Developer > Features); the RTL8761B always may
+    /// (bt_host::realtek_btnic::package_patch_proven)
+    pub fn realtek_package_patch(&self, fw_stem: &str) -> bool {
+        bt_host::realtek_btnic::package_patch_proven(fw_stem)
+            || (self.debug_mode && self.dev_features.realtek_package_patch)
     }
 
     /// The experimental AFH blend modes run (else they run as Auto)
@@ -756,24 +970,42 @@ impl Settings {
         self.mute_output && self.volume_mixer && self.debug_mode
     }
 
-    /// A profile's "Set as Windows default output/input while connected"
-    /// in force: as stored in developer mode, on for everyone else (issue
-    /// #86: apps without an output picker and the microphone need them)
-    pub fn default_device_switch(&self, stored: bool) -> bool {
-        stored || !self.debug_mode
+    /// The pages for headphones out of range in force: as set in developer
+    /// mode, [`AwayReconnect::Standard`] for everyone else (a page takes
+    /// headphones from a phone they went to meanwhile)
+    pub fn away_reconnect(&self) -> AwayReconnect {
+        if !self.debug_mode {
+            return AwayReconnect::Standard;
+        }
+        let every = std::time::Duration::from_secs(60 * u64::from(self.away_reconnect_minutes.clamp(1, 60)));
+        match self.away_reconnect_mode.as_str() {
+            "unlimited" => AwayReconnect::Unlimited { every },
+            "off" => AwayReconnect::Off,
+            _ => AwayReconnect::Repeat { every, times: self.away_reconnect_count.clamp(1, 1000) },
+        }
     }
 
-    /// A profile's source with the default output switch in force
-    /// ([`Settings::default_device_switch`])
+    /// A profile's source as a stream takes it: the received audio only
+    /// while the A2DP sink tool may run ([`Settings::received_source`]), the
+    /// PC audio link only while it receives here (System Loopback without
+    /// it). The "Set as Windows default output while connected" switch is the
+    /// profile's own, in every mode (it was forced on outside developer mode
+    /// for issue #86; setups such as Voicemeeter keep their own default).
     pub fn source_in_force(&self, source: crate::stream::SourceRequest) -> crate::stream::SourceRequest {
-        use crate::stream::SourceRequest::{OutputDevice, VirtualDevice};
+        use crate::stream::SourceRequest::{PcLink, SystemLoopback};
+        match self.received_source(source) {
+            PcLink if !self.pc_link_receives() => SystemLoopback,
+            other => other,
+        }
+    }
+
+    /// A source as a stream or a broadcast takes it: what the A2DP sink tool
+    /// receives only while the tool may run ([`Settings::a2dp_sink`]), System
+    /// Loopback without it
+    pub fn received_source(&self, source: crate::stream::SourceRequest) -> crate::stream::SourceRequest {
+        use crate::stream::SourceRequest::{Received, SystemLoopback};
         match source {
-            VirtualDevice { id, name, auto_switch } => {
-                VirtualDevice { id, name, auto_switch: self.default_device_switch(auto_switch) }
-            }
-            OutputDevice { id, name, auto_switch } => {
-                OutputDevice { id, name, auto_switch: self.default_device_switch(auto_switch) }
-            }
+            Received if !self.a2dp_sink() => SystemLoopback,
             other => other,
         }
     }
@@ -782,6 +1014,14 @@ impl Settings {
     /// outside developer mode (issue #86)
     pub fn sbc_frame(&self, wanted: codec::sbc::SbcParams) -> codec::sbc::SbcParams {
         if self.debug_mode { wanted } else { Default::default() }
+    }
+
+    /// The media packet size limit a stream takes from its profile
+    /// (`wanted`): the profile's own in developer mode, where its one
+    /// control is; outside it the saved value is kept but not used
+    /// ([`Settings::legacy_max_media_payload`] applies)
+    pub fn media_payload_limit(&self, wanted: u16) -> u16 {
+        if self.debug_mode { wanted } else { self.legacy_max_media_payload() }
     }
 
     /// The media packet size limit of a settings file from before v1.1, for
@@ -896,6 +1136,21 @@ mod tests {
     }
 
     #[test]
+    fn other_realtek_chips_take_their_package_patch_in_developer_mode_only() {
+        let mut s = Settings::default();
+        // The RTL8761B always may; the others not by default
+        assert!(s.realtek_package_patch("rtl8761bu_fw") && s.realtek_package_patch("rtl8761bu_fw.bin"));
+        assert!(!s.realtek_package_patch("rtl8852bu_fw") && !s.realtek_package_patch("rtl8821cu_fw.bin"));
+        // The switch alone, or developer mode alone, is not enough
+        s.dev_features.realtek_package_patch = true;
+        assert!(!s.realtek_package_patch("rtl8852bu_fw"));
+        s.debug_mode = true;
+        assert!(s.realtek_package_patch("rtl8852bu_fw"));
+        s.dev_features.realtek_package_patch = false;
+        assert!(!s.realtek_package_patch("rtl8852bu_fw") && s.realtek_package_patch("rtl8761bu_fw"));
+    }
+
+    #[test]
     fn dev_log_counts_only_in_developer_mode() {
         let mut s: Settings = serde_json::from_str(r#"{"dev_log":{"keep_days":0,"always_verbose":"loud"}}"#).unwrap();
         assert_eq!(s.dev_log.day_cap_mb, LOG_DAY_CAP_MB);
@@ -919,21 +1174,126 @@ mod tests {
     }
 
     #[test]
-    fn default_device_switch_counts_only_in_developer_mode() {
+    fn out_of_range_pages_follow_the_setting_in_developer_mode_only() {
+        use std::time::Duration;
+        let mut s =
+            Settings { away_reconnect_mode: "unlimited".into(), away_reconnect_minutes: 5, ..Settings::default() };
+        assert_eq!(s.away_reconnect(), AwayReconnect::Standard);
+        s.debug_mode = true;
+        assert_eq!(s.away_reconnect(), AwayReconnect::Unlimited { every: Duration::from_secs(300) });
+        s.away_reconnect_mode = "off".into();
+        assert_eq!(s.away_reconnect(), AwayReconnect::Off);
+        s.away_reconnect_mode = "repeat".into();
+        s.away_reconnect_minutes = 0;
+        assert_eq!(s.away_reconnect(), AwayReconnect::Repeat { every: Duration::from_secs(60), times: 10 });
+        // A settings file without the keys: the developer default
+        let read: Settings = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            (read.away_reconnect_mode.as_str(), read.away_reconnect_minutes, read.away_reconnect_count),
+            ("repeat", 1, 10)
+        );
+    }
+
+    #[test]
+    fn default_device_switch_is_the_profiles_own_in_every_mode() {
         use crate::stream::SourceRequest;
         let off = || SourceRequest::VirtualDevice { id: "{x}".into(), name: "CABLE".into(), auto_switch: false };
+        let on = || SourceRequest::VirtualDevice { id: "{x}".into(), name: "CABLE".into(), auto_switch: true };
         let out_off =
             || SourceRequest::OutputDevice { id: "{spk}".into(), name: "Speakers".into(), auto_switch: false };
+        let out_on = || SourceRequest::OutputDevice { id: "{spk}".into(), name: "Speakers".into(), auto_switch: true };
+        for debug_mode in [false, true] {
+            let s = Settings { debug_mode, ..Settings::default() };
+            assert_eq!(s.source_in_force(off()), off());
+            assert_eq!(s.source_in_force(out_off()), out_off());
+            assert_eq!(s.source_in_force(on()).default_switch(), Some("{x}"));
+            assert_eq!(s.source_in_force(out_on()).default_switch(), Some("{spk}"));
+            assert_eq!(s.source_in_force(SourceRequest::SystemLoopback), SourceRequest::SystemLoopback);
+        }
+    }
+
+    #[test]
+    fn the_received_audio_is_a_source_only_with_the_a2dp_sink_feature() {
+        use crate::stream::SourceRequest;
         let mut s = Settings::default();
-        assert!(s.default_device_switch(false));
-        assert_eq!(s.source_in_force(off()).default_switch(), Some("{x}"));
-        assert_eq!(s.source_in_force(out_off()).default_switch(), Some("{spk}"));
-        assert_eq!(s.source_in_force(SourceRequest::SystemLoopback), SourceRequest::SystemLoopback);
+        s.dev_features.a2dp_sink = true;
+        assert!(!s.a2dp_sink());
+        assert_eq!(s.source_in_force(SourceRequest::Received), SourceRequest::SystemLoopback);
         s.debug_mode = true;
-        assert!(!s.default_device_switch(false));
-        assert!(s.default_device_switch(true));
-        assert_eq!(s.source_in_force(off()), off());
-        assert_eq!(s.source_in_force(out_off()), out_off());
+        assert!(s.a2dp_sink());
+        assert_eq!(s.source_in_force(SourceRequest::Received), SourceRequest::Received);
+        assert_eq!(s.received_source(SourceRequest::Received), SourceRequest::Received);
+        // Developer mode alone: the feature's switch is off
+        s.dev_features.a2dp_sink = false;
+        assert!(!s.a2dp_sink());
+        assert_eq!(s.source_in_force(SourceRequest::Received), SourceRequest::SystemLoopback);
+        assert_eq!(s.received_source(SourceRequest::Received), SourceRequest::SystemLoopback);
+        assert_eq!(s.received_source(SourceRequest::TestTone), SourceRequest::TestTone);
+    }
+
+    #[test]
+    fn a_profile_packet_size_limit_counts_only_in_developer_mode() {
+        let mut s = Settings::default();
+        assert_eq!(s.media_payload_limit(679), MEDIA_PAYLOAD_LIMIT_DEFAULT);
+        s.debug_mode = true;
+        assert_eq!(s.media_payload_limit(679), 679);
+        // A settings file from before v1.1: its limit outside developer mode
+        s.max_media_payload = Some(800);
+        assert_eq!(s.media_payload_limit(679), 679);
+        s.debug_mode = false;
+        assert_eq!(s.media_payload_limit(679), 800);
+    }
+
+    #[test]
+    fn the_tws_mixer_and_measurements_need_developer_mode_and_their_feature() {
+        let mut s = Settings::default();
+        s.dev_features.tws = true;
+        s.dev_features.measure = true;
+        assert!(!s.tws_mixer() && !s.measurements());
+        s.debug_mode = true;
+        assert!(s.tws_mixer() && s.measurements());
+        s.dev_features.tws = false;
+        assert!(!s.tws_mixer() && s.measurements());
+        s.dev_features.measure = false;
+        assert!(!s.measurements());
+    }
+
+    #[test]
+    fn the_pc_link_is_in_force_only_in_developer_mode_with_its_feature() {
+        let mut s = Settings::default();
+        assert_eq!(s.pc_link.role, "off");
+        s.pc_link.role = "send".into();
+        assert_eq!(s.pc_link(), None);
+        s.debug_mode = true;
+        s.dev_features.pc_link = false;
+        assert_eq!(s.pc_link(), None);
+        s.dev_features.pc_link = true;
+        assert_eq!(s.pc_link(), Some("send"));
+        assert!(!s.pc_link_receives());
+        s.pc_link.role = "receive".into();
+        assert_eq!(s.pc_link(), Some("receive"));
+        assert!(s.pc_link_receives());
+        for role in ["off", "", "other"] {
+            s.pc_link.role = role.into();
+            assert_eq!(s.pc_link(), None, "{role}");
+        }
+    }
+
+    #[test]
+    fn the_pc_link_is_a_source_only_while_it_receives() {
+        use crate::stream::SourceRequest;
+        let mut s = Settings::default();
+        s.pc_link.role = "receive".into();
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.debug_mode = true;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.dev_features.pc_link = true;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::PcLink);
+        s.pc_link.role = "send".into();
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
+        s.pc_link.role = "receive".into();
+        s.dev_features.pc_link = false;
+        assert_eq!(s.source_in_force(SourceRequest::PcLink), SourceRequest::SystemLoopback);
     }
 
     #[test]
@@ -1029,6 +1389,17 @@ mod tests {
         // A saved choice stays
         let s: Settings = serde_json::from_str(r#"{"include_prereleases":false}"#).unwrap();
         assert!(!s.include_prereleases);
+    }
+
+    #[test]
+    fn le_fast_realign_defaults_on_and_an_explicit_off_round_trips() {
+        assert!(Settings::default().le_fast_realign);
+        assert!(serde_json::from_str::<Settings>("{}").unwrap().le_fast_realign);
+
+        let off = Settings { le_fast_realign: false, ..Settings::default() };
+        let saved = serde_json::to_string(&off).unwrap();
+        let loaded: Settings = serde_json::from_str(&saved).unwrap();
+        assert!(!loaded.le_fast_realign);
     }
 
     #[test]
@@ -1134,6 +1505,39 @@ mod tests {
 
         std::fs::write(Settings::path(&dir), r#"{"schema_version":5,"experimental_codecs":false}"#).unwrap();
         assert!(Settings::load(&dir).other.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_old_stream_restart_key_moves_into_the_shortcut_keys() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-hotkeys-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let resync = |s: &Settings| s.hotkeys.get(RESYNC_HOTKEY).cloned();
+        // 3.1.4's file
+        std::fs::write(Settings::path(&dir), r#"{"resync_hotkey":"ctrl+alt+r"}"#).unwrap();
+        let mut s = Settings::load(&dir);
+        assert_eq!(resync(&s).as_deref(), Some("ctrl+alt+r"));
+
+        // Saved with more keys: the old key goes on for an older version
+        s.hotkeys.insert("noise_cycle".into(), "win+alt+n".into());
+        s.hotkeys.insert(RESYNC_HOTKEY.into(), "ctrl+alt+s".into());
+        s.save(&dir).unwrap();
+        let text = std::fs::read_to_string(Settings::path(&dir)).unwrap();
+        assert!(text.contains(r#""resync_hotkey": "ctrl+alt+s""#), "{text}");
+        let s = Settings::load(&dir);
+        assert_eq!(resync(&s).as_deref(), Some("ctrl+alt+s"));
+        assert_eq!(s.hotkeys.len(), 2);
+
+        // An older version changed or removed it meanwhile: its change wins
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["resync_hotkey"] = "ctrl+shift+f9".into();
+        std::fs::write(Settings::path(&dir), v.to_string()).unwrap();
+        assert_eq!(resync(&Settings::load(&dir)).as_deref(), Some("ctrl+shift+f9"));
+        v["resync_hotkey"] = "".into();
+        std::fs::write(Settings::path(&dir), v.to_string()).unwrap();
+        let s = Settings::load(&dir);
+        assert_eq!(resync(&s), None);
+        assert_eq!(s.hotkeys.get("noise_cycle").map(String::as_str), Some("win+alt+n"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

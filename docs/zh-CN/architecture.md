@@ -23,6 +23,7 @@ BlueCaster 无需内核驱动程序，就能让 Windows 使用高音质的蓝牙
 - **编解码器**：LHDC V5、LDAC、aptX Adaptive、aptX HD、aptX Low Latency、aptX、Opus、AAC、SBC XQ 和 SBC，以及通过 LE Audio 使用的 LC3（实验性）。
 - **Windows 自带的蓝牙堆栈**：在 A2DP 上只支持 SBC、经典 aptX 和 AAC（仅限 Windows 11）。其他编解码器由 BlueCaster 提供。
 - **传输层**：**BTstack + WinUSB**。一切都在用户模式下运行，因此无需驱动程序签名。
+  - BlueCaster 自己的适配器驱动程序正在开发中，将作为开发者模式下的实验性选项提供。详情请参阅[开发者笔记](../driver-method-dev)。
 - **语言**：BlueCaster 2.0 使用 Rust 编写。
   - 无法替换的 C 库（BTstack 和各编解码器的编码器）从源代码编译，并通过小型 FFI crate 调用。
   - 其余部分均为 Rust，包括 SBC 编码器。
@@ -365,7 +366,7 @@ sequenceDiagram
 | **Huawei / Honor** | 配置文件请求 LDAC，而耳塞没有列出 LDAC。“自动”时从不运行 | 打开耳塞的“音质优先”模式并重新连接。如果仍然没有 LDAC，而耳塞原本关闭了该模式，模块会把它关回去 |
 | **OPPO** | LHDC V5 串流时（手动选择或由“自动”选择） | 向耳塞请求一次 Hi-Res，并重新连接一次，读取耳塞随后列出的内容。结果与设备的编解码器一起保存（`device_codecs.json`），直到被 `device.forget_codecs` 清除 |
 
-开发者模式的**厂商**选项卡可以设置各模块何时运行（自动、始终、不使用），并提供该厂商自己的选项。
+**开发者 > 流传输 > 厂商**可以设置各模块何时运行（自动、始终、不使用），并提供该厂商自己的选项。
 
 ### 配对（`link_keys`、`win-sys::bt_keys`）
 

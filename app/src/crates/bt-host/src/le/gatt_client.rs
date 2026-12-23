@@ -17,6 +17,7 @@
 //! returned, so a callback never runs inside the call that queued it.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::mpsc::Sender;
 
 use btstack_sys::Stack;
 use btstack_sys::consts::{
@@ -172,6 +173,7 @@ impl Completion {
             }
             Completion::Notify { con, handle, value } => {
                 tracing::trace!("LE Audio: GATT notification 0x{handle:04X} on 0x{con:04X}: {value:02X?}");
+                ctx.core.gatt.send_to_watchers(con, handle, &value);
                 let Some(mut listeners) = ctx.core.gatt.take_listeners(con, handle) else { return };
                 for cb in listeners.iter_mut() {
                     cb(ctx, &value);
@@ -424,6 +426,9 @@ struct Conn {
     /// The last start found gatt_client busy: try again shortly
     retry: bool,
     listeners: HashMap<u16, Vec<GattNotify>>,
+    /// Channels that receive a value's notifications (BtHost::le_watch);
+    /// one whose receiver is gone is dropped at the next notification
+    watchers: HashMap<u16, Vec<Sender<Vec<u8>>>>,
 }
 
 /// The per-connection queue (in the LE core; reach it with `ctx.gatt()`)
@@ -481,10 +486,58 @@ impl GattClient {
         }
     }
 
+    /// Notifications / indications of `value_handle` on `con`, sent to
+    /// `tx` until its receiver is dropped or the connection goes down
+    pub fn watch(&mut self, con: u16, value_handle: u16, tx: Sender<Vec<u8>>) {
+        if let Some(c) = self.conns.get_mut(&con) {
+            c.watchers.entry(value_handle).or_default().push(tx);
+        }
+    }
+
+    /// Sends a value to its watchers; those whose receiver is gone are
+    /// dropped
+    pub(crate) fn send_to_watchers(&mut self, con: u16, handle: u16, value: &[u8]) {
+        let Some(c) = self.conns.get_mut(&con) else { return };
+        let Some(w) = c.watchers.get_mut(&handle) else { return };
+        w.retain(|tx| tx.send(value.to_vec()).is_ok());
+        if w.is_empty() {
+            c.watchers.remove(&handle);
+        }
+    }
+
     /// Operations queued or running on `con`
     #[cfg(test)]
     pub fn pending(&self, con: u16) -> usize {
         self.conns.get(&con).map_or(0, |c| c.queue.len())
+    }
+
+    /// For the log: the request `con` waits for (the first one queued), and
+    /// how many are queued. None: nothing queued.
+    pub(crate) fn waiting_for(&self, con: u16) -> Option<String> {
+        let c = self.conns.get(&con)?;
+        let what = match c.queue.front()? {
+            Op::Read { handle, .. } => format!("read of 0x{handle:04X}"),
+            Op::Write { handle, .. } => format!("write to 0x{handle:04X}"),
+            Op::ReadByType { uuid16, .. } => format!("read of type 0x{uuid16:04X}"),
+            Op::Subscribe { chr, .. } => format!("subscription to 0x{:04X}", chr.value_handle),
+            Op::Discover { step, .. } => format!(
+                "discovery of the {}",
+                match step {
+                    Step::Primary => "primary services",
+                    Step::Included => "included services",
+                    Step::Chars => "characteristics",
+                }
+            ),
+            Op::Barrier { .. } => "barrier".into(),
+        };
+        let state = if c.running {
+            "sent, no answer"
+        } else if c.retry {
+            "not sent, the GATT client is busy"
+        } else {
+            "not sent yet"
+        };
+        Some(format!("{what} ({state}), {} queued", c.queue.len()))
     }
 
     // ---- core only ----
@@ -594,7 +647,10 @@ impl GattClient {
     /// A GATT client event (Source::GattClient)
     pub(crate) fn on_event(&mut self, b: &dyn GattBackend, packet: &[u8]) {
         if let Some(u) = events::gatt_value_update(packet) {
-            let listened = self.conns.get(&u.con).is_some_and(|c| c.listeners.contains_key(&u.value_handle));
+            let listened = self
+                .conns
+                .get(&u.con)
+                .is_some_and(|c| c.listeners.contains_key(&u.value_handle) || c.watchers.contains_key(&u.value_handle));
             if listened {
                 self.ready.push(Completion::Notify { con: u.con, handle: u.value_handle, value: u.value.to_vec() });
             }
@@ -858,6 +914,48 @@ mod tests {
         g.listen(0x40, 0x21, Box::new(|_, _| {}));
         g.restore_listeners(0x40, 0x21, taken);
         assert_eq!(g.take_listeners(0x40, 0x21).map(|l| l.len()), Some(2));
+    }
+
+    #[test]
+    fn a_watcher_whose_receiver_is_gone_is_dropped() {
+        let b = Fake::default();
+        let mut g = GattClient::new();
+        g.attach(0x40);
+        let (tx, rx) = std::sync::mpsc::channel();
+        g.watch(0x40, 0x21, tx);
+        let notification = [GATT_EVENT_NOTIFICATION, 0, 0x40, 0, 0, 0, 0, 0, 0x21, 0, 1, 0, 7];
+        g.on_event(&b, &notification);
+        assert_eq!(summaries(&mut g), [(0x21, 0)]);
+        g.send_to_watchers(0x40, 0x21, &[7]);
+        assert_eq!(rx.try_recv().unwrap(), [7]);
+        drop(rx);
+        g.send_to_watchers(0x40, 0x21, &[8]);
+        // Nobody watches any more: the value is not taken
+        g.on_event(&b, &notification);
+        assert!(g.take_ready().is_empty());
+    }
+
+    #[test]
+    fn waiting_for_names_the_first_request() {
+        let b = Fake::default();
+        let mut g = GattClient::new();
+        g.attach(0x40);
+        assert_eq!(g.waiting_for(0x40), None);
+        assert_eq!(g.waiting_for(0x41), None);
+        read(&mut g, 0x40, 0x10);
+        g.write(0x40, 0x11, vec![1], None);
+        assert_eq!(g.waiting_for(0x40).as_deref(), Some("read of 0x0010 (not sent yet), 2 queued"));
+        b.status.borrow_mut().extend([GATT_CLIENT_BUSY]);
+        g.pump_all(&b);
+        assert_eq!(
+            g.waiting_for(0x40).as_deref(),
+            Some("read of 0x0010 (not sent, the GATT client is busy), 2 queued")
+        );
+        g.pump_all(&b);
+        assert_eq!(g.waiting_for(0x40).as_deref(), Some("read of 0x0010 (sent, no answer), 2 queued"));
+        g.on_event(&b, &complete(0x40, 0));
+        g.pump_all(&b);
+        assert_eq!(g.waiting_for(0x40).as_deref(), Some("write to 0x0011 (sent, no answer), 1 queued"));
     }
 
     #[test]

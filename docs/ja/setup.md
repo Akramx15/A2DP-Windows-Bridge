@@ -49,7 +49,7 @@ v1 や 2.0.x（A2DP Windows Bridge）から乗り換える場合は、古いバ�
 USB Bluetooth アダプターを挿して BlueCaster を起動してください。**セットアップウィザード** の 4 つの手順で、最初の接続まで行えます。
 
 - ウィザードは、オーディオデバイスがまだないか、WinUSB のアダプターがないときに開きます。
-- **あとで設定する** を押すと、残りの手順をスキップします。**設定 > セットアップを実行** でもう一度開けます。
+- **あとで設定する** を押すと、残りの手順をスキップします。**設定 > 詳細設定 > セットアップを実行** でもう一度開けます。
 
 ### 1. アダプターを選ぶ
 
@@ -100,7 +100,7 @@ BlueCaster は、Windows に標準で入っている汎用 USB ドライバー W
 
 1. **アダプター** 画面を開きます。
 2. **WinUSB ドライバーに置き換える** をクリックし、管理者の確認を承認します。
-3. ドライバーの表示が **WinUSB ドライバー** に変わります。
+3. ドライバーの表示が **WinUSB** に変わります。
 
 ドライバーの行に **挿し直すか Windows を再起動** と表示されたら、アダプターを抜いて挿し直してください（内蔵アダプターの場合は Windows を再起動します）。それまでは、接続が `failed to initialize WinUSB (error 50)` で失敗します。
 
@@ -219,7 +219,7 @@ Realtek の Windows ドライバーがインストールされていれば、RTL
 | **Wi-Fi ドライバーから** | Marvell | Wi-Fi はオンのままにする |
 | **ファームウェアフォルダーから** | Intel | [Intel の詳細](#intel-details)を参照 |
 | **任意** | Broadcom | [Broadcom の詳細](#broadcom-details)を参照 |
-| **不要** | CSR、Barrot、Actions | |
+| **不要** | CSR、Barrot、Actions、Realtek RTL8761C | |
 
 読み込んだあと、タグは **読み込み済み** か **読み込めませんでした** に変わります。
 
@@ -232,7 +232,7 @@ Realtek の Windows ドライバーがインストールされていれば、RTL
 | **自動**（既定） | 既知の Realtek アダプターにはそのチップを選ぶ。ほかのアダプターには Realtek のファームウェアを書き込まない |
 | **Realtek 以外** | Realtek のファームウェアを書き込まない |
 | **RTL8761BU**、**RTL8822CU** など | 自動で認識できない Realtek のアダプター（OEM 製品など）に使う |
-| **Custom** | ファームウェアフォルダーの `custom_fw.bin` と `custom_config.bin` を使う |
+| **Custom** | チップ本来のファイルの代わりに、ファームウェアフォルダーの `custom_fw.bin` と `custom_config.bin` を書き込む。自動で認識できる Realtek のアダプターでのみ使える |
 
 {: .warning }
 Realtek 以外のアダプターに Realtek のチップや **Custom** を選ばないでください。アダプターが起動しなくなることがあります。
@@ -247,8 +247,11 @@ LDAC のような高ビットレートには、Bluetooth 5.0 以上の USB ア�
 |:-------------|:-------|:---------------|:-----|
 | Realtek | TP-Link UB500、RTL8761BU | Realtek のドライバーから、または[ダウンロード](#firmware) | 最も検証済み |
 | Realtek | RTL8852BD（`0BDA:B853`）、RTL8852BT、RTL8922A | Realtek の Windows ドライバーから、またはログに示されたファイル | 実機では未検証 |
+| Realtek | RTL8761C ドングル（ASUS USB-BT540、USB-BT600、Edimax `7392:F611`） | 不要 | 挿すだけで動作 |
+| Realtek | RTL8922D | – | 未対応（[対応の追加に協力する](chip-support)） |
 | CSR | CSR8510 ドングル | 不要 | 挿すだけで動作 |
 | Barrot | Bluetooth 5.3 / 5.4 / 6.0 ドングル（`33FA:0001`、`33FA:0010`、`33FA:0012`） | 不要 | ユーザーからの報告は今のところ 2 件 |
+| Barrot | Bluetooth 6.0 ドングル（`33FA:0013`、`33FA:0014`） | 不要 | 実機では未検証 |
 | Marvell | Microsoft Surface Pro / Surface Book（88W8897） | Wi-Fi ドライバーから。Wi-Fi はオンのままにする | 実機では未検証 |
 | Actions | ATS2851 ドングル（`10D7:B012`） | 不要 | 実機では未検証 |
 | Broadcom | ASUS BT400 (BCM20702)、そのほかの BCM20702 / BCM20703 / BCM43142 | パッチは任意（[詳細](#broadcom-details)） | パッチなしでも動作 |
@@ -257,7 +260,7 @@ LDAC のような高ビットレートには、Bluetooth 5.0 以上の USB ア�
 | MediaTek | MT7663 | MediaTek のドライバーのパッチファイル、またはログに示されたファイル | 実機では未検証 |
 | Qualcomm | QCA61x4、QCA9377、WCN6855（FastConnect 6900）、WCN785x（FastConnect 7800） | Qualcomm のドライバーから、または linux-firmware の `qca/` | 実機では未検証 |
 | Qualcomm Atheros | AR3012 などの AR30xx（古いノート PC） | Qualcomm Atheros のドライバーから、またはログに示されたファイル | 実機では未検証 |
-| MediaTek、Qualcomm | MT7630、MT7650、QCA6290 | – | 未対応（[対応の追加に協力する](chip-support)） |
+| MediaTek、Qualcomm | MT7935、MT7630、MT7650、QCA6290 | – | 未対応（[対応の追加に協力する](chip-support)） |
 
 linux-firmware から入手したファイルや、ログに示されたファイルは、ファームウェアフォルダーに置いてください。
 

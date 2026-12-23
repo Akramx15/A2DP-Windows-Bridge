@@ -169,9 +169,9 @@ In `app/src/core/src/cli.rs`, "Headset microphone":
   output.
 - **`--voice-codec <cvsd|msbc|lc3_swb>`** and **`--mic-rate <hz>`**: see
   [Choosing the microphone's codec](#choosing-the-microphones-codec-issue-86).
-- **`--headset-mic-toggle <on_s>,<off_s>`** (development / testing): turns
-  headset mode on and off at those times (in seconds) during a classic stream,
-  through `Service::set_headset_mic`. `Service::set_voice_offered` makes the
+- **`--headset-mic-toggle <on_s>,<off_s>[,<on_s>,<off_s>...]`** (development /
+  testing): turns headset mode on and off at those times (in seconds) during a
+  classic stream, through `Service::set_headset_mic`. `Service::set_voice_offered` makes the
   stack offer voice from the start.
 
 ### Language keys
@@ -303,7 +303,7 @@ classic devices, the media configuration on LE Audio devices.
   - It applies the hysteresis below and wakes the session on each change.
   - On hardware (XM4, 5 cycles), Auto detected a recording 52-76 ms after it
     started (150-190 ms with the tick).
-- **The poll** (Developer > Codec settings > Microphone "Auto: look for
+- **The poll** (Developer > Stream > Codec settings > Microphone "Auto: look for
   recording apps only every 200 ms", `DevOverrides::auto_mic_tick_poll`):
   checks on every session tick (200 ms; `AUTO_POLL`, a full look-up each
   time), as BlueCaster did before the watcher.
@@ -947,6 +947,10 @@ Emulator facts:
 - A2DP media for at least 2 s after the last SCO packet;
 - the test tone in the last second the sink decoded.
 
+`msbc-reopen` runs `--headset-mic-toggle 3,6,9,12` with the same checks and
+expects two audio connections. The second connection skips codec
+negotiation, and a busy controller once blocked it permanently (issue #944).
+
 ### LE
 
 - `emu_le_audio_sink.py --mic [SINKS]` (1-based sink numbers, default all)
@@ -1366,10 +1370,13 @@ headset microphone and plays it back to the headphones.
   - the emulator run of the test (only unit tests and the UI test);
   - hardware.
 
-## Microphone processing (gain, noise suppression, gate)
+## Microphone processing (gain, noise suppression, gate, compressor)
 
 A chain on the decoded microphone, before apps get it: gain -> noise
-suppression -> noise gate -> limiter (ceiling -1 dBFS). The chain comes from
+suppression -> noise gate -> compressor -> limiter (ceiling -1 dBFS). The
+compressor takes one amount: a higher amount lowers the threshold (-12 to
+-30 dB), raises the ratio (1.5 to 8) and adds make-up gain, so full scale
+stays put and quieter speech comes up. The compressor adds no delay. The chain comes from
 Easy-MIC-Booster (same author, MIT OR Apache-2.0).
 
 - Off by default.
@@ -1386,10 +1393,12 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
 | `gain_db` | -12..24 |
 | `suppression` | 0 (off)..100 % |
 | `gate_db` | -80 (off)..-20 |
+| `compressor` | 0 (off)..100 % |
 
 - Written to profiles.json only when not all off. `merge_profile` clamps.
 - An older file's `noise_suppression: false` reads as suppression 0. A file
-  without `enabled` is on when any value was set.
+  without `enabled` is on when any value was set. A missing
+  `compressor` reads as 0 (off).
 - **Live changes**: a `profile.save` that changes only `mic_processing`
   (`only_mic_processing_differs`) keeps the stream.
   - `Service::set_mic_processing` stores it in the running request and in

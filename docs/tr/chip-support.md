@@ -11,7 +11,8 @@ BlueCaster, Bluetooth bağdaştırıcısını doğrudan (WinUSB üzerinden) yön
 
 | Üretici | Desteklenen | Henüz donanımda test edilmedi | Henüz yükleyici yok |
 |:--|:--|:--|:--|
-| Realtek, Intel, Broadcom, CSR | Tümü | | |
+| Intel, Broadcom, CSR | Tümü | | |
+| Realtek | Diğerlerinin tümü | | RTL8922D |
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Diğer (eski) MediaTek yongaları |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
@@ -43,7 +44,7 @@ Bu yapının ardındaki tasarım ve açık konular [geliştirici notunda](../chi
 
 ## Adım 1: Bağdaştırıcıyı BlueCaster'a verin
 
-1. **Ayarlar > Geliştirici modu** seçeneğini açın.
+1. **Ayarlar > Gelişmiş > Geliştirici modu** seçeneğini açın.
 2. **Bağdaştırıcılar** ekranında bağdaştırıcının kartındaki **WinUSB sürücüsüyle değiştir** düğmesine tıklayın (Windows yönetici izni ister). BlueCaster'ın henüz kullanamadığı bir yongada bu düğme yalnızca geliştirici modunda etkindir.
 3. Kartta **Yeniden takın veya Windows'u yeniden başlatın** yazıyorsa bunu yapın.
 
@@ -141,7 +142,7 @@ Yükleyiciyi yazmadan önce, kaydedilen diziyi bir **yonga betiği** ile bağda�
 
 ### Betik çalıştırma
 
-1. Geliştirici modunda **Geliştirici > Yonga** ekranını açın.
+1. Geliştirici modunda **Araçlar > Araçları seçin** bölümünde **Yonga araçları ve desteklenmeyen bağdaştırıcılar** ayarını açın. Ardından **Araçlar > Yonga** aracını açın.
 2. WinUSB kullanan bağdaştırıcıyı seçin.
 3. Betiği yazın veya bir dosya açın.
 4. **Çalıştır** düğmesine tıklayın. Her satırın yanıtı aşağıda görünür.

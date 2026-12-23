@@ -19,7 +19,11 @@
 #define BTSTACK_CONFIG_H
 
 /* Platform features */
-#define HAVE_ASSERT
+/* A failed btstack_assert calls btstack_assert_failed (csrc/shim.c): the
+ * crash report then names BTstack's file and line. HAVE_ASSERT would map it
+ * to the C runtime's assert(), whose message goes to a stderr nobody sees
+ * (issue #899: only "abort() called"). */
+#define ENABLE_BTSTACK_ASSERT
 #define HAVE_MALLOC
 #define HAVE_POSIX_FILE_IO   /* chipset drivers read firmware files */
 #define HAVE_POSIX_TIME
@@ -106,8 +110,9 @@
 #define MAX_NR_CIS                 4
 #define HCI_ISO_PAYLOAD_SIZE       400
 
-/* Broadcast (Auracast source): BIS per BIG (layout single: FL FR RL RR) */
-#define MAX_NR_BIS                 4
+/* Broadcast (Auracast source): BIS per BIG (layout single_5_1: six; the
+ * shim refuses more with 0x12 before the controller sees the command) */
+#define MAX_NR_BIS                 8
 
 /* CCC values of bonded GATT clients att_server keeps in the bond TLV, for
  * all clients together (default 20; the oldest go first, and that client is
@@ -124,11 +129,21 @@
  * Required for LDAC/aptX - BTstack's auto-mode only handles SBC. */
 #define ENABLE_A2DP_EXPLICIT_CONFIG
 
-/* A2DP: 12 stream endpoints (LDAC, aptX HD, aptX, aptX LL, SBC (also SBC XQ), AAC, LHDC V5, FastStream, Opus,
- * Opus 05, aptX Adaptive, SSC).
+/* A2DP: 12 source stream endpoints (LDAC, aptX HD, aptX, aptX LL, SBC (also SBC XQ), AAC, LHDC V5, FastStream,
+ * Opus, Opus 05, aptX Adaptive, SSC), and the A2DP sink tool's (developer mode, only while it is on) for every
+ * codec BlueCaster decodes: SBC, AAC, aptX, aptX HD, aptX LL, FastStream, Opus, Opus 05, SSC.
+ * More headphones (developer mode): another 12 source endpoints for each further headphone
+ * (bt-host outputs.rs, at most 3), created at its first use and listed only while it uses one.
+ * 21 + 3 * 12 = 57 SEIDs, within AVDTP's 62.
  * The pool is static: an endpoint beyond this count fails to register. */
-#define MAX_NR_AVDTP_STREAM_ENDPOINTS  12
-#define MAX_NR_AVDTP_CONNECTIONS       1
-#define MAX_NR_A2DP_SOURCE_CONNECTIONS 1
+#define MAX_NR_AVDTP_STREAM_ENDPOINTS  57
+/* AVDTP connections: a stream to headphones; beside it, the A2DP sink tool's
+ * from a phone (developer mode); and up to 3 further headphones (developer
+ * mode), each opened by BlueCaster. Without the tool a device can open an
+ * AVDTP connection of its own only while none is open: taken as before. */
+#define MAX_NR_AVDTP_CONNECTIONS       5
+/* Not read by BTstack (one A2DP source connection per AVDTP connection):
+ * the stream's headphones and 3 further ones */
+#define MAX_NR_A2DP_SOURCE_CONNECTIONS 4
 
 #endif /* BTSTACK_CONFIG_H */

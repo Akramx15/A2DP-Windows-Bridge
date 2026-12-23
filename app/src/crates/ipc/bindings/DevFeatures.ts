@@ -51,4 +51,47 @@ measure: boolean,
 /**
  * The Services button of a device on Audio Devices
  */
-services: boolean, };
+services: boolean, 
+/**
+ * Developer > Tools > A2DP sink: the PC as a Bluetooth speaker for a
+ * phone or another PC
+ */
+a2dp_sink: boolean, 
+/**
+ * Developer > Tools > More headphones: further headphones play the
+ * stream's audio at the same time
+ */
+multi_output: boolean, 
+/**
+ * The tray icon shows the streaming device's battery level as a
+ * number (issue #807)
+ */
+tray_battery: boolean, 
+/**
+ * A Realtek chip of BTstack's table other than the RTL8761B takes the
+ * patch of the adapter's own Windows driver package when the firmware
+ * folder has no usable file (proven on the RTL8761B only; off: the
+ * folder, else the download offer, as before)
+ */
+realtek_package_patch: boolean, 
+/**
+ * Developer > Tools > PC audio link: another PC's audio plays through
+ * this PC's headphones, sent over the local network
+ */
+pc_link: boolean, 
+/**
+ * Developer > Tools > GAIA: the equalizer and noise control of
+ * headphones with a Qualcomm chip, over their GAIA service
+ */
+gaia: boolean, 
+/**
+ * Developer > Tools > Bit rate test: steps the stream through bit
+ * rates and counts the drops of each (issue #897)
+ */
+rate_test: boolean, 
+/**
+ * Keyboards and mice (developer mode): a Magic Keyboard connected
+ * through BlueCaster shows in Windows as a USB keyboard (usbip-win2),
+ * so Apple's own keyboard drivers work with it
+ */
+virtual_keyboard: boolean, };

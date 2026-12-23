@@ -210,11 +210,57 @@ struct Worker {
     manager_logged: bool,
     /// AUMID -> display name
     names: HashMap<String, String>,
+    /// The last Play or Pause, and whether it went out as the Play/Pause
+    /// media key ([`route`])
+    last: Option<(u8, bool)>,
+}
+
+/// Where a Play or Pause goes
+#[derive(Debug, PartialEq)]
+enum Route {
+    /// Windows' media session
+    Session,
+    /// The Play/Pause media key
+    Key,
+    /// Nowhere: the same command already went out as the key
+    Done,
+}
+
+/// A Pause while Windows' media session does not play goes out as the
+/// Play/Pause media key (a player without a session, VLC 3, plays), and the
+/// Play after it as well. The key toggles, so a Pause or Play that repeats
+/// the last one sent as the key is not sent again (a receiver's own Pause
+/// and its assistant's for it, or both earbuds of a set).
+fn route(last: &mut Option<(u8, bool)>, op: u8, playing: bool) -> Route {
+    let route = match (op, *last) {
+        (OP_PAUSE, _) if playing => Route::Session,
+        (OP_PAUSE, Some((OP_PAUSE, _))) => Route::Done,
+        (OP_PAUSE, _) => Route::Key,
+        (OP_PLAY, Some((OP_PLAY, true))) => Route::Done,
+        (OP_PLAY, Some((OP_PAUSE, true))) if !playing => Route::Key,
+        (OP_PLAY, _) => Route::Session,
+        _ => {
+            *last = None;
+            return Route::Session;
+        }
+    };
+    if route != Route::Done {
+        *last = Some((op, route == Route::Key));
+    }
+    route
 }
 
 impl Worker {
     fn new(shared: Arc<Shared>, changed: ChangedFn) -> Worker {
-        Worker { shared, changed, manager: None, manager_tried: None, manager_logged: false, names: HashMap::new() }
+        Worker {
+            shared,
+            changed,
+            manager: None,
+            manager_tried: None,
+            manager_logged: false,
+            names: HashMap::new(),
+            last: None,
+        }
     }
 
     fn current(&self) -> MediaInfo {
@@ -376,10 +422,28 @@ impl Worker {
             }
             return RESULT_SUCCESS;
         };
+        match route(&mut self.last, op, cur.state == STATE_PLAYING) {
+            Route::Session => {}
+            Route::Done => {
+                tracing::info!("MCP: {} again: already sent as the media key", mcp_model::opcode_name(op));
+                return RESULT_SUCCESS;
+            }
+            Route::Key => {
+            let key = MediaKey::PlayPause;
+            tracing::info!(
+                "MCP: {} -> media key {key:?} (\"{}\" does not play: another player)",
+                mcp_model::opcode_name(op),
+                cur.player
+            );
+            if let Err(e) = win_sys::media_keys::send(key) {
+                tracing::warn!("MCP: media key {key:?}: {e}");
+            }
+            return RESULT_SUCCESS;
+            }
+        }
         let ok: Option<bool> = match op {
             OP_PLAY if cur.state == STATE_PLAYING => Some(true),
             OP_PLAY => wait_result!(s.TryPlayAsync()),
-            OP_PAUSE if cur.state == STATE_PAUSED => Some(true),
             OP_PAUSE => wait_result!(s.TryPauseAsync()),
             OP_STOP => {
                 // MCS: Stop = paused at the start of the track
@@ -527,6 +591,85 @@ fn pin_dll_of<I: windows::core::Interface>(what: &'static str, object: &I) {
     }
 }
 
+/// Sends an AVRCP media key through Windows' current SMTC session first
+/// (works even without `explorer.exe` / with replacement shells), falling
+/// back to `SendInput` (`VK_MEDIA_*`) when no session handles it.
+pub(crate) fn send_media_key(key: super::Key) {
+    use std::sync::OnceLock;
+    use std::sync::mpsc;
+
+    static TX: OnceLock<Option<mpsc::Sender<super::Key>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<super::Key>();
+        std::thread::Builder::new()
+            .name("avrcp-smtc".into())
+            .spawn(move || {
+                let _com = win_sys::audio_policy::ComApartment::init_mta()
+                    .map_err(|e| tracing::warn!("AVRCP SMTC: COM: {e}"))
+                    .ok();
+                let mut manager: Option<Manager> = None;
+                let mut tried: Option<Instant> = None;
+                let mut logged_unavailable = false;
+                while let Ok(key) = rx.recv() {
+                    if manager.is_none() && tried.is_none_or(|t| t.elapsed() >= RETRY_MANAGER) {
+                        tried = Some(Instant::now());
+                        pin_factory_dll::<Manager>("session manager factory");
+                        manager = wait_result!(Manager::RequestAsync());
+                        if let Some(m) = &manager {
+                            pin_dll_of("session manager", m);
+                            logged_unavailable = false;
+                        } else if !logged_unavailable {
+                            tracing::debug!("AVRCP SMTC: session manager unavailable; using media keys");
+                            logged_unavailable = true;
+                        }
+                    }
+                    let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+                    let handled = if let Some(s) = session {
+                        let ok = match key {
+                            super::Key::PlayPause => wait_result!(s.TryTogglePlayPauseAsync()),
+                            super::Key::Stop => wait_result!(s.TryStopAsync()),
+                            super::Key::Next => wait_result!(s.TrySkipNextAsync()),
+                            super::Key::Previous => wait_result!(s.TrySkipPreviousAsync()),
+                        };
+                        match ok {
+                            Some(true) => {
+                                tracing::info!("AVRCP media key {key:?} -> SMTC: done");
+                                true
+                            }
+                            Some(false) => {
+                                tracing::debug!("AVRCP media key {key:?} -> SMTC: refused; falling back to SendInput");
+                                false
+                            }
+                            None => {
+                                tracing::debug!(
+                                    "AVRCP media key {key:?} -> SMTC: no answer; falling back to SendInput"
+                                );
+                                false
+                            }
+                        }
+                    } else {
+                        tracing::debug!("AVRCP media key {key:?} -> SMTC: no session; falling back to SendInput");
+                        false
+                    };
+                    if !handled && let Err(e) = win_sys::media_keys::send(key.into()) {
+                        tracing::warn!("media key {key:?}: {e}");
+                    }
+                }
+            })
+            .map_err(|e| tracing::warn!("AVRCP SMTC: cannot start worker thread: {e}"))
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = tx
+        && tx.send(key).is_ok()
+    {
+        return;
+    }
+    if let Err(e) = win_sys::media_keys::send(key.into()) {
+        tracing::warn!("media key {key:?}: {e}");
+    }
+}
+
 /// Now as a WinRT DateTime (100 ns since 1601-01-01 UTC)
 fn filetime_now() -> i64 {
     const UNIX_TO_1601: i64 = 11_644_473_600 * 10_000_000;
@@ -537,6 +680,24 @@ fn filetime_now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_repeated_pause_does_not_toggle_the_key_back() {
+        // Nothing plays in Windows' session: the key, once
+        let mut last = None;
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Key);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Done);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Key);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Done);
+        // The session plays: it is paused; a second Pause finds it paused
+        let mut last = None;
+        assert_eq!(route(&mut last, OP_PAUSE, true), Route::Session);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Done);
+        assert_eq!(route(&mut last, OP_PLAY, false), Route::Session);
+        // Another command in between: the next Pause is judged afresh
+        assert_eq!(route(&mut last, OP_NEXT_TRACK, false), Route::Session);
+        assert_eq!(route(&mut last, OP_PAUSE, false), Route::Key);
+    }
 
     #[test]
     fn player_names_from_aumids() {
