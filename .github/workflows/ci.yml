@@ -202,22 +202,30 @@ jobs:
       - name: Unit tests
         timeout-minutes: 20
         run: cargo nextest run --workspace $NOT_ON_MACOS --exclude bt-store --locked --profile ci
+      # The steps below run after a failed test too: each shows something
+      # the unit tests do not
       - name: The Keychain test, with its output
+        if: ${{ !cancelled() }}
         # It passes without a keychain it can use, and says so: nextest shows
         # no output of a passing test, so it runs once more here
         run: cargo test -p os-host --locked a_real_keychain -- --nocapture
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
         with:
           python-version: "3.12"
       - name: Bumble environment
+        if: ${{ !cancelled() }}
         run: python tools/emu/setup_env.py
       - name: bluecaster_decode (decoder tool)
+        if: ${{ !cancelled() }}
         run: |
           cmake -S tools/a2dp_decode -B build/a2dp_decode -DCMAKE_BUILD_TYPE=Release
           cmake --build build/a2dp_decode --parallel
       - name: bluecaster-core
+        if: ${{ !cancelled() }}
         run: cargo build --release --locked -p bluecaster-core-exe
       - name: run_test.py --codecs sbc
+        if: ${{ !cancelled() }}
         run: >
           tools/emu/.venv/bin/python tools/emu/run_test.py --codecs sbc
           --bluecaster target/release/bluecaster-core
