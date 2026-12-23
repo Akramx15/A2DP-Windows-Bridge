@@ -147,7 +147,7 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, kodlanmış paketleri `media-queue` üzerinden alır.
 - Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir. Bu trait'i `hci-transport` uygular.
 
-Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini kullanır.
+Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `auracast`, `stack` içindeki `bt-api` crate'ini kullanır.
 
 İşletim sistemini çağıran kod, bundan sorumlu katmanda kalır:
 
@@ -180,6 +180,7 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/codecs` | `a2dp-sink` | A2DP alıcı aracının alma tarafı: bir kaynağın gönderdiklerini paketlerden çıkarır ve çözer |
 | `crates/processing` | `pipeline` | PCM halka arabellekleri, biçim dönüştürme, kanal indirme, kodlama, medya yükleri, gönderim temposu, ABR |
 | `crates/processing` | `media-queue` | Kodlanmış sesi kodlama iş parçacıklarından yığına taşır: medya paketi halkası, LE Audio SDU kuyrukları, bağlantı istatistikleri |
+| `crates/processing` | `le-stream` | Kodlama iş parçacıkları ile LE Audio kodunun ortak kullandığı bölüm: bir akışın yapılandırması (kanallar, codec, zamanlama) ve ikisi arasındaki kodlanmış ses kuyruğu |
 | `crates/processing` | `multi-output` | Tek bir yakalamayı birden çok çıkışa gönderir: çıkışları eşzamanlı tutan gecikmeler, her kulak için bir çıkıştan oluşan çift, bit hızının paylaştırılması |
 | `crates/processing` | `chain-api` | Ses işleme modüllerinin sözleşmesi: ses çıkışlara dağıtılmadan önceki uzamsal işleme için bir trait, tek bir çıkışın işlenmesi için bir trait ve ayarları oynatma sırasında değiştirmenin yolu |
 | `crates/processing` | `spatial-matrix` | Matris karıştırıcısı (geliştirici modu), ilk uzamsal modül: kaynağın kanallarını her çıkış için karıştırır ve çıkışın gecikmesini, polaritesini, ekolayzerini ve crossover filtresini uygular |

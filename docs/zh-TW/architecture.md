@@ -147,7 +147,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它從 `media-queue` 取得編碼後的封包。
 - 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。該 trait 由 `hci-transport` 實作。
 
-其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+其他相依關係尚未依循這個順序。例如，`auracast` 使用 `stack` 中的 `bt-api`。
 
 呼叫作業系統的程式碼留在負責該功能的層中：
 
@@ -180,6 +180,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：將音源傳送的資料拆封並解碼 |
 | `crates/processing` | `pipeline` | PCM 環形緩衝區、格式轉換、降混、編碼、媒體酬載、送出節奏控制、ABR |
 | `crates/processing` | `media-queue` | 將編碼後的音訊從編碼執行緒交給協定堆疊：媒體封包環狀緩衝區、LE Audio SDU 佇列、連結統計 |
+| `crates/processing` | `le-stream` | 編碼執行緒與 LE Audio 程式碼共用的部分：串流的設定（聲道、編解碼器、時序），以及兩者之間傳遞編碼後音訊的佇列 |
 | `crates/processing` | `multi-output` | 將一路擷取傳送到多個輸出：使各輸出保持同步的延遲、左右耳各用一個輸出的配對、各輸出之間的位元率分配 |
 | `crates/processing` | `chain-api` | 音訊處理模組的共用介面：一個 trait 用於音訊分配到各輸出之前的空間處理，一個 trait 用於單一輸出的處理，以及在播放期間變更設定的方式 |
 | `crates/processing` | `spatial-matrix` | 矩陣混音器（開發人員模式），第一個空間處理模組：為每個輸出混合音源的各聲道，並套用該輸出的延遲、極性、等化器與分頻 |
