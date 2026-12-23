@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use codec::{CodecKind, Encoded, Encoder, EncoderError, Pcm, PcmFormat};
 use media_queue::LinkStats;
 use multi_output::{FanOut, Output, Pair};
-use pipeline::channels::PickHandle;
+use pipeline::channels::MapHandle;
 use pipeline::{BufferPreset, CaptureInput, InputFormat, Pipeline, PipelineConfig, SampleType};
 
 const RATE: u32 = 48_000;
@@ -53,7 +53,7 @@ impl Encoder for Recorder {
 struct Played {
     thread: Pipeline,
     stats: Arc<LinkStats>,
-    pick: PickHandle,
+    map: MapHandle,
     kept: Arc<Mutex<Vec<i32>>>,
 }
 
@@ -62,7 +62,7 @@ impl Played {
         let stats = Arc::new(LinkStats::default());
         stats.set_sink_delay(Some(delay_ms * 10));
         let (sink, _packets, _streaming) = media_queue::media::detached_queue(stats.clone());
-        let (kept, pick) = (Arc::new(Mutex::new(Vec::new())), PickHandle::default());
+        let (kept, map) = (Arc::new(Mutex::new(Vec::new())), MapHandle::default());
         let config = PipelineConfig {
             encoder: Box::new(Recorder(kept.clone())),
             input: FORMAT,
@@ -75,12 +75,12 @@ impl Played {
             media_eq: None,
             crossfeed: None,
             swap: None,
-            pick: Some(pick.clone()),
+            map: Some(map.clone()),
             mix: None,
             channel_mask: 0,
         };
         let (thread, input) = Pipeline::start(config, sink, stats.clone());
-        (Played { thread, stats, pick, kept }, input)
+        (Played { thread, stats, map, kept }, input)
     }
 
     /// Waits until the encoder has `samples`
@@ -137,9 +137,9 @@ fn check(what: &str, delays: [u16; 2], pairs: &[Pair]) {
 
     let sound = sound(pairs.len() * 2);
     for (blocks, pair) in sound.as_chunks::<{ 2 * 2 * BLOCK }>().0.iter().zip(pairs) {
-        let (own_pick, added_pick) = pair.picks();
-        own.pick.set(own_pick);
-        added.pick.set(added_pick);
+        let [own_map, added_map] = pair.outputs();
+        own.map.set(own_map);
+        added.map.set(added_map);
         for block in blocks.as_chunks::<{ 2 * BLOCK }>().0 {
             let bytes: Vec<u8> = block.iter().flat_map(|x| x.to_le_bytes()).collect();
             if !fan.primary(&mut own_input, &bytes, 0, FORMAT) {

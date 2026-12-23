@@ -2299,7 +2299,7 @@ fn start_pipeline_from(
             // The profile's Swap L/R, as on LE Audio (one stream at a time)
             swap: Some(crate::le_channels::handle()),
             // More headphones: one side of the sound, or the mix
-            pick: Some(crate::multi_out::primary_pick()),
+            map: Some(crate::multi_out::primary_map()),
             mix,
             channel_mask: mask,
         },

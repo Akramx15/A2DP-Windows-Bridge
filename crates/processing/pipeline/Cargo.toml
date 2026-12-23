@@ -18,6 +18,8 @@ codec = { workspace = true, features = ["lc3"] }
 le-audio.workspace = true
 le-game-codec = { workspace = true, optional = true }
 dsp.workspace = true
+# What an output plays of the sound (the output mapping)
+chain-api.workspace = true
 speaker-layout.workspace = true
 # The matrix mixer
 spatial-matrix.workspace = true

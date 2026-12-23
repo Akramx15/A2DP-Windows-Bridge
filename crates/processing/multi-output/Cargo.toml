@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What each output plays of the sound (the output mapping)
+chain-api.workspace = true
 # The codecs an output lists, and each codec's bit rate within a budget
 codec.workspace = true
 # The end of an output's encode thread that takes the audio, its format, the
@@ -19,10 +21,6 @@ speaker-layout.workspace = true
 # Outputs at another sample rate than the capture's
 dsp.workspace = true
 tracing.workspace = true
-
-[dev-dependencies]
-# A module of the tests
-chain-api.workspace = true
 
 [lints]
 workspace = true

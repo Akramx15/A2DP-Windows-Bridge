@@ -35,10 +35,11 @@ use crate::{BufferPreset, InputFormat, Pipeline, PipelineConfig, SampleType};
 use reference::Reference;
 
 /// How far a sample may be from the reference's where a level, a mono group
-/// or a mute is in force: a few times the rounding of a sample at full
-/// scale (2^-24), since a frame sums up to eight channels at gains above 1
-/// (-120 dBFS)
-const BOUND: f32 = 1e-6;
+/// or a mute is in force: four roundings of a sample at full scale (-126
+/// dBFS). A frame here sums up to eight channels of ±0.5, some of them
+/// louder than they came, and each sum is rounded once more than in the
+/// reference.
+const BOUND: f32 = 4.0 * f32::EPSILON;
 
 const RATE: u32 = 48_000;
 /// Frames of a block, as captured
@@ -442,7 +443,7 @@ fn a2dp(what: &str, part: StereoPart, (channels, mask): (usize, u32), playback: 
             media_eq: Some(own.eq.clone()),
             crossfeed: Some(own.xf.clone()),
             swap: None,
-            pick: None,
+            map: None,
             mix: Some(handle.clone()),
             channel_mask: mask,
         };

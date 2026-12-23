@@ -8,7 +8,7 @@ use std::cell::Cell;
 use chain_api::{SpatialModule, Stage};
 use dsp::EqBand;
 use dsp::eq::EqSettings;
-use spatial_matrix::{MatrixStage, MixHandle, MixSettings, Mixer, Outputs, StereoPost};
+use spatial_matrix::{MatrixStage, MixHandle, MixSettings, Mixer, Outputs, StereoPost, source_matrix};
 use speaker_layout::LANES;
 
 struct Counting;
@@ -73,8 +73,11 @@ fn settings(i: usize) -> MixSettings {
         crossover_hz: 80.0 + f,
         mains_full_range: i.is_multiple_of(3),
         sub_limit_db: Some(-18.0),
+        out_db: [0.0, -f % 5.0, 0.0, 1.5, 0.0, 0.0],
+        mono_rear: i.is_multiple_of(4),
         ..MixSettings::default()
     };
+    s.mute_out[4] = i.is_multiple_of(20);
     s.eq[0] = EqSettings::new(true, &[EqBand::peaking(1000.0 + f, 6.0, 1.0), EqBand::peaking(80.0, -3.0, 0.7)]);
     s
 }
@@ -120,7 +123,7 @@ fn the_mixer_and_its_changes_do_not_allocate() {
             assert!(post.eq_active());
             post.eq_block(&mut stereo);
             // As the spatial slot
-            matrix.set(&settings(i));
+            matrix.set(&source_matrix(6, 0x3f, Outputs::Surround, &settings(i)));
             matrix.process(&input, &mut buf);
         }
     });

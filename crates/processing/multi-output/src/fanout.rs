@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+use chain_api::OutputMap;
 use media_queue::stats::LinkStats;
 use pipeline::{CaptureInput, InputFormat, SampleType};
 
 use crate::LOG_TARGET;
 use crate::align::{DelayLine, added_delays_into, frames_in, ms_text};
-use crate::mapping::OutputMap;
 
 /// The stream's own capture, delayed when an output added plays later
 struct PrimaryLine {
@@ -57,8 +57,8 @@ pub struct Output {
     /// The developer offset (us), as the caller sets it
     offset: Arc<AtomicI32>,
     /// Its mapping, of which the delay is carried out here. Its channels go
-    /// on as captured: which of them it plays is its encode thread's
-    /// [`Pick`](pipeline::channels::Pick).
+    /// on as captured: which of them it plays, with which gains and polarity,
+    /// is its encode thread's [`MapHandle`](pipeline::channels::MapHandle).
     map: OutputMap,
     floats: Vec<f32>,
     bytes: Vec<u8>,

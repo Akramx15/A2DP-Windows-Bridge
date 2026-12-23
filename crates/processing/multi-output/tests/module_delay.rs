@@ -114,7 +114,7 @@ fn start(module: Option<LooksAhead>) -> (Played, CaptureInput) {
         media_eq: None,
         crossfeed: None,
         swap: None,
-        pick: None,
+        map: None,
         mix: None,
         channel_mask: 0,
     };

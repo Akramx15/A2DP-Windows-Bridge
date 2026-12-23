@@ -7,7 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# The slot it fills, and how its settings reach the encode thread
+# The slot it fills, the mapping of its outputs, and how its settings reach
+# the encode thread
 chain-api.workspace = true
 # The outputs' equalizers and the crossover's filters
 dsp.workspace = true
