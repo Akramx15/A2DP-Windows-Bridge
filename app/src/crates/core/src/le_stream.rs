@@ -1420,7 +1420,7 @@ pub(crate) fn run(inner: &Arc<Inner>, req: StreamRequest) {
             && last_recovery.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
         {
             if stats.cis_resync_needed {
-                tracing::warn!("LE Audio: CIS remain out of step after loss, restarting together");
+                tracing::warn!("LE Audio: CIS remain out of step, restarting together");
             } else {
                 tracing::warn!("LE Audio: delivery recovered after heavy loss, restarting the CIS together");
             }
