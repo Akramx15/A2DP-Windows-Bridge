@@ -179,15 +179,13 @@ pub fn send_media_key(key: Key, dry_run: bool) {
     crate::host().send_media_key(key, dry_run)
 }
 
-/// A media key in this process: SendInput, or only logged
+/// A media key in this process: SMTC first, then SendInput fallback (or only logged)
 pub(crate) fn press_key(key: Key, dry_run: bool) {
     if dry_run {
         tracing::info!("media key {key:?}: dry run, not sent");
         return;
     }
-    if let Err(e) = win_sys::media_keys::send(key.into()) {
-        tracing::warn!("media key {key:?}: {e}");
-    }
+    smtc::send_media_key(key);
 }
 
 impl MediaHost for LocalHost {
