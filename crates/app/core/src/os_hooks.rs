@@ -53,7 +53,7 @@ pub(crate) fn os() -> &'static dyn Os {
 /// Run it alone, as the first one installed stays.
 #[cfg(test)]
 pub(crate) fn install_this_pc() {
-    install(Arc::new(os_host::WindowsOs));
+    install(Arc::new(os_host::HostOs {}));
 }
 
 /// The threads that every media packet passes through raise their own

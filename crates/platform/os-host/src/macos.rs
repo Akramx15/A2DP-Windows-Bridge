@@ -1,0 +1,271 @@
+//! os-api's roles on macOS, as far as std and the tools macOS comes with
+//! reach. Each call is one of:
+//!
+//! - answered (names, uptime, power source, running programs, ...);
+//! - nothing to do or to report, as only Windows has such a thing (the
+//!   registry, the services' session): `unix`, shared with other systems;
+//! - not there yet, because it needs a system framework and with it unsafe
+//!   code: an error, None or an empty list, never a made-up answer.
+
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use driver_info::usb::{UsbDevice, UsbNode};
+use os_api::OsError;
+use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
+use os_api::process::ProAudio;
+use os_api::radios::WindowsRadio;
+use os_api::secrets::Scope;
+use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
+use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
+
+use crate::macos_text;
+use crate::unix::{self, NOT_IMPLEMENTED, ask, not_yet};
+
+/// macOS, for the core
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MacOs;
+
+/// IMAGE_FILE_MACHINE_*, as os-api names a processor architecture
+const MACHINE_X64: u16 = 0x8664;
+const MACHINE_ARM64: u16 = 0xAA64;
+
+/// How long ago the kernel's time `name` was, by the clock that shows the
+/// date (macOS moves these times along when that clock is set)
+fn since_kernel_time(name: &str) -> Option<Duration> {
+    let at = macos_text::sysctl_time(&ask("/usr/sbin/sysctl", &["-n", name])?)?;
+    SystemTime::now().duration_since(UNIX_EPOCH + at).ok()
+}
+
+impl os_api::Adapters for MacOs {
+    /// None yet: listing them takes IOKit
+    fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
+        Ok(Vec::new())
+    }
+
+    fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
+        Err(not_yet("reading an adapter's address").text)
+    }
+
+    /// None yet, as [`Self::usb_devices`]
+    fn usb_nodes(&self) -> Vec<UsbNode> {
+        Vec::new()
+    }
+
+    /// macOS keeps no such values for a device
+    fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
+        Vec::new()
+    }
+}
+
+impl os_api::Input for MacOs {
+    /// BlueCaster sends no volume key here
+    fn volume_keys_in_flight(&self) -> bool {
+        false
+    }
+
+    fn software_sas_policy(&self) -> Option<u32> {
+        unix::software_sas_policy()
+    }
+
+    fn send_sas_as_service(&self) -> io::Result<()> {
+        unix::send_sas_as_service()
+    }
+}
+
+impl os_api::Names for MacOs {
+    fn computer_name(&self) -> Option<String> {
+        unix::one_line(&ask("/usr/sbin/scutil", &["--get", "ComputerName"])?)
+    }
+
+    /// No installer asks for one
+    fn setup_language(&self) -> Option<String> {
+        None
+    }
+
+    fn preferred_ui_languages(&self) -> Vec<String> {
+        ask("/usr/bin/defaults", &["read", "-g", "AppleLanguages"])
+            .map(|t| macos_text::defaults_array(&t))
+            .unwrap_or_default()
+    }
+}
+
+impl os_api::Power for MacOs {
+    /// Not there yet: IOKit tells of sleep (IORegisterForSystemPower)
+    fn watch_sleep(&self, _callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
+        Err(not_yet("sleep and resume notifications"))
+    }
+
+    fn power_source(&self) -> PowerSource {
+        const PMSET: &str = "/usr/bin/pmset";
+        let (ac, battery) = ask(PMSET, &["-g", "batt"]).map(|t| macos_text::power_source(&t)).unwrap_or_default();
+        let saver = ask(PMSET, &["-g"]).is_some_and(|t| macos_text::low_power_mode(&t));
+        PowerSource { ac, battery, saver }
+    }
+
+    fn plan_usb(&self) -> PlanUsb {
+        unix::plan_usb()
+    }
+
+    fn sleep_setup(&self) -> SleepSetup {
+        unix::sleep_setup()
+    }
+
+    /// Zero if macOS does not say when it started
+    fn uptime(&self) -> Duration {
+        since_kernel_time("kern.boottime").unwrap_or_default()
+    }
+
+    fn since_last_wake(&self) -> Option<Duration> {
+        since_kernel_time("kern.waketime")
+    }
+}
+
+impl os_api::Process for MacOs {
+    fn steady_moment(&self) -> (Instant, u64) {
+        unix::steady_moment()
+    }
+
+    /// Not there yet. `ps` knows it, but the stream's health log asks while
+    /// audio plays, no time to start a program.
+    fn process_cpu_time(&self) -> Option<Duration> {
+        None
+    }
+
+    /// Not there yet, as [`Self::process_cpu_time`]
+    fn process_threads(&self) -> Option<u32> {
+        None
+    }
+
+    fn timer_resolution(&self) -> Option<Duration> {
+        unix::timer_resolution()
+    }
+
+    /// Not there yet: macOS slows programs down too (App Nap, timer
+    /// coalescing), and opting out takes NSProcessInfo's activities
+    fn run_at_full_speed(&self) -> Result<(), OsError> {
+        Err(not_yet("opting out of App Nap"))
+    }
+
+    /// Not there yet: a thread's time constraint policy is a Mach call
+    fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
+        Err(not_yet("real-time thread priority"))
+    }
+
+    fn in_service_session(&self) -> bool {
+        unix::in_service_session()
+    }
+
+    /// macOS writes a crash report of its own when the process aborts. It
+    /// does not name `reason`: that takes a call into the crash reporter.
+    fn before_fatal_end(&self, _reason: &str) {}
+}
+
+impl os_api::Radios for MacOs {
+    /// Not there yet: IOBluetooth knows the Mac's own radio
+    fn radios(&self) -> Vec<WindowsRadio> {
+        Vec::new()
+    }
+
+    /// Not known yet, as [`Self::radios`]
+    fn radios_switched_on(&self) -> Option<bool> {
+        None
+    }
+}
+
+/// Until the Keychain holds a key for them, no secret is written
+/// ([`unix::write_secret`])
+impl os_api::Secrets for MacOs {
+    fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
+        unix::read_secret(path)
+    }
+
+    fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        unix::write_secret(path, data)
+    }
+
+    fn unprotect(&self, blob: &[u8]) -> io::Result<Vec<u8>> {
+        unix::unprotect(blob)
+    }
+
+    /// There is no service, so no scope of its own
+    fn use_service_scope(&self) {}
+
+    fn secret_scope(&self) -> Scope {
+        Scope::User
+    }
+}
+
+impl os_api::System for MacOs {
+    fn windows_version(&self) -> WindowsVersion {
+        unix::windows_version()
+    }
+
+    fn native_machine(&self) -> Option<u16> {
+        if cfg!(target_arch = "aarch64") {
+            return Some(MACHINE_ARM64);
+        }
+        // An Intel build under Rosetta: only a Mac with Apple silicon has
+        // the value
+        let arm = ask("/usr/sbin/sysctl", &["-n", "hw.optional.arm64"]).is_some_and(|t| t.trim() == "1");
+        Some(if arm { MACHINE_ARM64 } else { MACHINE_X64 })
+    }
+
+    fn reg_key_exists(&self, hive: Hive, key: &str) -> bool {
+        unix::reg_key_exists(hive, key)
+    }
+
+    fn reg_string(&self, hive: Hive, key: &str, name: &str) -> RegValue<()> {
+        unix::reg_string(hive, key, name)
+    }
+
+    fn running_programs(&self) -> Vec<String> {
+        // -c: the program's name alone, without the folders it lies in
+        ask("/bin/ps", &["-A", "-c", "-o", "comm="]).map(|t| macos_text::program_names(&t)).unwrap_or_default()
+    }
+
+    fn security_products(&self) -> Result<Vec<SecurityProduct>, String> {
+        unix::security_products()
+    }
+
+    fn controlled_folder_access(&self) -> RegValue<u32> {
+        unix::controlled_folder_access()
+    }
+
+    fn memory_integrity(&self) -> RegValue<u32> {
+        unix::memory_integrity()
+    }
+}
+
+/// Not there yet: CoreWLAN knows the channels. An error, as an empty
+/// answer would say that the Mac has no Wi-Fi.
+impl os_api::Wifi for MacOs {
+    fn wifi_survey(&self) -> Result<WifiSurvey, OsError> {
+        Err(not_yet("reading the Wi-Fi channels"))
+    }
+
+    fn wifi_scan_24ghz(&self, _wait: Duration) -> Result<Vec<AccessPoint>, ScanError> {
+        Err(ScanError::Failed(NOT_IMPLEMENTED))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use os_api::{Names as _, Os, Power as _, System as _};
+
+    #[test]
+    fn it_has_every_role() {
+        let os: std::sync::Arc<dyn Os> = std::sync::Arc::new(crate::HostOs {});
+        assert_eq!(os.secret_scope(), Scope::User);
+    }
+
+    #[test]
+    fn macos_tools_answer() {
+        assert!(MacOs.computer_name().is_some());
+        assert!(MacOs.uptime() > Duration::ZERO);
+        assert!(MacOs.running_programs().iter().any(|p| p == "launchd"));
+        assert!(MacOs.power_source().ac.is_some());
+    }
+}

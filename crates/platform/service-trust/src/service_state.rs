@@ -16,22 +16,9 @@ use std::path::{Path, PathBuf};
 
 use crate::server::ServiceRecord;
 
+pub use crate::state::ServiceState;
 pub use ipc::service_state::test_instance;
 pub use win_sys::service_files::{CORE_EXE, SERVICE_FOLDER_NAME, same_path, service_folder_in};
-
-/// What an unelevated program can know about the service add-on
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServiceState {
-    NotInstalled,
-    Installed {
-        /// The service folder's core's version ("3.0.3", "3.0.0-beta.4");
-        /// empty when it cannot be read
-        version: String,
-        running: bool,
-        /// The registered program is exactly the service folder's core
-        trusted_path: bool,
-    },
-}
 
 /// `<program_files>\BlueCaster Service\bluecaster-core.exe`
 pub fn service_core_in(program_files: &Path) -> PathBuf {
