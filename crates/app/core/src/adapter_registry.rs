@@ -86,6 +86,21 @@ impl AdapterRegistry {
         let (_, adapter) = s.newest.iter().find(|(r, _)| *r == role)?;
         s.claims.iter().any(|c| c.role == role && c.adapter.eq_ignore_ascii_case(adapter)).then(|| adapter.clone())
     }
+
+    /// The adapters other roles than `role` have, each with its role
+    pub fn of_others(&self, role: Role) -> Vec<(Role, String)> {
+        self.lock().claims.iter().filter(|c| c.role != role).map(|c| (c.role, c.adapter.clone())).collect()
+    }
+}
+
+/// Which of `claimed` (other roles' adapters) a stack leaves alone when it
+/// takes any adapter it finds: all but `chosen`, the one it is meant to open
+/// (empty: none chosen). None of them when no other of `free` (the adapters
+/// it could open) is left: an only adapter goes to whoever opens it first.
+pub fn left_to_others(free: &[&str], chosen: &str, claimed: &[(Role, String)]) -> Vec<(Role, String)> {
+    let left: Vec<_> = claimed.iter().filter(|(_, a)| !a.eq_ignore_ascii_case(chosen.trim())).cloned().collect();
+    let another = free.iter().any(|f| !left.iter().any(|(_, a)| a.eq_ignore_ascii_case(f)));
+    if another { left } else { Vec::new() }
 }
 
 impl Claim {
@@ -152,6 +167,26 @@ mod tests {
         // The one still leaving is not the role's adapter again
         drop(new);
         assert_eq!(r.current(Role::Assistant), None);
+    }
+
+    #[test]
+    fn a_stack_skips_the_adapters_of_the_other_roles() {
+        let r = AdapterRegistry::default();
+        let _own = r.claim(Role::MainStack, B);
+        let assistant = r.claim(Role::Assistant, A);
+        let claimed = r.of_others(Role::MainStack);
+        assert_eq!(claimed, [(Role::Assistant, A.to_string())]);
+        // Any adapter, or one chosen that is not there: not the assistant's
+        let lower = A.to_lowercase();
+        assert_eq!(left_to_others(&[&lower, B], "", &claimed), claimed);
+        assert_eq!(left_to_others(&[A, B], r"USB\VID_8087&PID_0032\3", &claimed), claimed);
+        // The one chosen stays the one to open
+        assert!(left_to_others(&[A, B], &lower, &claimed).is_empty());
+        // The only one there
+        assert!(left_to_others(&[A], "", &claimed).is_empty());
+        assert!(left_to_others(&[], "", &claimed).is_empty());
+        drop(assistant);
+        assert!(r.of_others(Role::MainStack).is_empty());
     }
 
     #[test]

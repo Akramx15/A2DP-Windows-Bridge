@@ -1954,6 +1954,9 @@ impl Inner {
         if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport.config, instance_id) {
             // The link of this adapter, not of the one configure chose
             sel.link = crate::adapter::link_for_instance(&id, self.adapter_filter(), self.own_driver());
+            // Asked for by name: only the A2DP sink tool's stays left out
+            let sink = self.sink.own_adapter();
+            sel.excluded.retain(|x| !x.eq_ignore_ascii_case(&id) || sink.as_ref() == Some(x));
             sel.instance_id = Some(id);
             sel.vid_pid = None;
             sel.preferred = None;
