@@ -44,8 +44,8 @@
 
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
+use crate::status::{BudBattery, EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -1345,7 +1345,7 @@ mod tests {
         p.set_multipoint(true, &mut out);
         p.set_eq_gains(&EQ_GAINS, &mut out);
         assert!(sent(&mut out).is_empty());
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
     }
 
     #[test]
@@ -1413,7 +1413,7 @@ mod tests {
         let probes: Vec<u8> =
             CHANNELS.iter().flat_map(|&(c, ..)| request(c, GET_SOFTWARE_INFO, Vec::new(), PROBE_CALL)).collect();
         watch(&mut p, &mut out, &probes, &buds(21, RESPONSE, PROBE_CALL, GET_SOFTWARE_INFO, ""));
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
 
         // Its mode read, subscriptions, and the answers to them
         let app = [
@@ -1478,7 +1478,7 @@ mod tests {
         };
         p.observe(&frame(address(PEER_CASE, PEER_A), &refused.encode()), true, &mut out);
         p.observe(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 03"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
     }
 
     #[test]
@@ -1514,7 +1514,7 @@ mod tests {
             p.observe(piece, true, &mut out);
             p.observe(piece, false, &mut out);
         }
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // Still read once a well-formed answer comes
         p.observe(&[FLAG], true, &mut out);
         p.observe(&buds(18, RESPONSE, 2, READ_SETTING, "22 02 68 02"), true, &mut out);

@@ -64,8 +64,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::VendorHost;
-use ipc::{BudBattery, BudsStatus, EqStatus, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -101,7 +101,7 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
     for _ in 0..RECORDS_TRIES {
         match host.device_services(addr) {
             Ok(records) => return places_of(Some(&records)),
-            Err(bt_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
+            Err(link_api::ServicesError::Busy) => std::thread::sleep(RECORDS_RETRY),
             Err(e) => {
                 tracing::info!(target: LOG_TARGET, "OPPO's protocol: SDP records not known ({e:?}), OPPO's services only");
                 return places_of(None);
@@ -115,7 +115,7 @@ fn places(host: &dyn VendorHost, addr: [u8; 6]) -> Vec<Place> {
 /// OPPO's two services, then the serial port, but the serial port only when
 /// the records list one of OPPO's services: on other earbuds it may carry
 /// another protocol
-fn places_of(records: Option<&[bt_api::SdpRecord]>) -> Vec<Place> {
+fn places_of(records: Option<&[link_api::SdpRecord]>) -> Vec<Place> {
     let listed = |service: &str| {
         records.is_some_and(|r| r.iter().flat_map(|r| &r.classes).any(|c| c.eq_ignore_ascii_case(service)))
     };
@@ -2563,7 +2563,7 @@ mod tests {
 
     #[test]
     fn the_serial_port_only_after_oppos_service() {
-        let record = |class: &str| bt_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
+        let record = |class: &str| link_api::SdpRecord { classes: vec![class.into()], ..Default::default() };
         let services = |places: Vec<Place>| {
             places
                 .into_iter()

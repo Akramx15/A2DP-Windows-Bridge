@@ -51,6 +51,7 @@ members = [
     "crates/profiles/voice-link",
     "crates/processing/dsp",
     "crates/audio/test-signal",
+    "crates/profiles/link-api",
     "crates/profiles/hid-types",
     "crates/profiles/hid-input",
     "crates/profiles/input-helper",
@@ -87,6 +88,7 @@ publish = false
 [workspace.dependencies]
 btstack-sys = { path = "crates/stack/btstack-sys" }
 bt-api = { path = "crates/stack/bt-api" }
+link-api = { path = "crates/profiles/link-api" }
 bt-hci = { path = "crates/transport/bt-hci" }
 bt-chips = { path = "crates/transport/bt-chips" }
 extern-version = { path = "crates/platform/extern-version" }

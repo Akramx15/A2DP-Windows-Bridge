@@ -1,4 +1,4 @@
-//! A Bluetooth host for the tests, without a stack: bt-api's traits over a
+//! A Bluetooth host for the tests, without a stack: link-api's traits over a
 //! scripted device. RFCOMM channels open to any service and carry what the
 //! device answers to each send; everything else finds nothing.
 
@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
-use bt_api::{
+use link_api::{
     GattClient, HostInfo, L2cap, L2capAccept, L2capError, L2capOpened, L2capReply, L2capSink, LeAddr, LeDeviceId,
     LeDeviceInfo, LeGattService, LeScanResult, Rfcomm, RfcommError, RfcommEvent, RfcommOpened, RfcommReply, RfcommSink,
     Sdp, SdpRecord, ServicesError,
@@ -157,23 +157,23 @@ impl GattClient for FakeHost {
     }
 
     fn le_write(&self, _: LeDeviceId, _: u16, _: Vec<u8>) -> Result<(), u8> {
-        Err(bt_api::LE_NO_ANSWER)
+        Err(link_api::LE_NO_ANSWER)
     }
 
     fn le_write_command(&self, _: LeDeviceId, _: u16, _: Vec<u8>) -> Result<(), u8> {
-        Err(bt_api::LE_NO_ANSWER)
+        Err(link_api::LE_NO_ANSWER)
     }
 
     fn le_watch(&self, _: LeDeviceId, _: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
-        Err(bt_api::LE_NO_ANSWER)
+        Err(link_api::LE_NO_ANSWER)
     }
 
     fn le_watch_any(&self, _: LeDeviceId, _: u16) -> Result<mpsc::Receiver<Vec<u8>>, u8> {
-        Err(bt_api::LE_NO_ANSWER)
+        Err(link_api::LE_NO_ANSWER)
     }
 
     fn le_read(&self, _: LeDeviceId, _: u16) -> Result<Vec<u8>, u8> {
-        Err(bt_api::LE_NO_ANSWER)
+        Err(link_api::LE_NO_ANSWER)
     }
 }
 
@@ -187,4 +187,9 @@ impl HostInfo for FakeHost {
     fn local_address(&self) -> Option<String> {
         None
     }
+}
+
+/// The lowest bud's battery, as the core shows it as the device's
+pub(crate) fn buds_level(b: &crate::status::BudsStatus) -> Option<u8> {
+    [b.left, b.right].iter().flatten().map(|b| b.percent).min()
 }

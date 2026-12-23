@@ -4,7 +4,7 @@
 use std::sync::mpsc;
 use std::time::Instant;
 
-use bt_api::{RefusalReason, RfcommError, RfcommEvent, RfcommOpened, RfcommSink, VendorHost};
+use link_api::{RefusalReason, RfcommError, RfcommEvent, RfcommOpened, RfcommSink, VendorHost};
 
 /// Log target: this module's path in the core, where it was before (the
 /// core's verbose logging covers bluecaster_core targets)
@@ -124,7 +124,7 @@ pub(super) fn open_place(
     sink: RfcommSink,
 ) -> Option<Result<u32, RfcommError>> {
     let opened = match *place {
-        Place::Service(uuid) => host.rfcomm_open(addr, bt_api::parse_uuid(uuid)?, sink),
+        Place::Service(uuid) => host.rfcomm_open(addr, link_api::parse_uuid(uuid)?, sink),
         Place::Uuid(uuid) => host.rfcomm_open(addr, uuid, sink),
         Place::Channel(channel) => host.rfcomm_open_channel(addr, channel, sink),
         Place::Gatt(_) | Place::GattAdvertised(_) => return None,
@@ -228,7 +228,7 @@ mod tests {
     }
 
     fn refused(why: RefusalReason) -> RfcommError {
-        RfcommError::Refused(bt_api::Refusal { why, status: 1 })
+        RfcommError::Refused(link_api::Refusal { why, status: 1 })
     }
 
     #[test]

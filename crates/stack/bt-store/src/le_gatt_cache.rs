@@ -129,7 +129,7 @@ pub fn parse(text: &str) -> Option<Vec<CachedDb>> {
         let f: Vec<&str> = line.split_whitespace().collect();
         match f.as_slice() {
             ["D", addr, kind, hash] => dbs.push(CachedDb {
-                address: bt_hci::parse_addr(addr).map(|a| bt_hci::addr_str(&a).to_uppercase())?,
+                address: bt_api::parse_addr(addr).map(|a| bt_api::addr_str(&a).to_uppercase())?,
                 address_type: u8::from_str_radix(kind, 16).ok()?,
                 hash: if *hash == "-" { None } else { Some(unhex::<16>(hash)?) },
                 services: Vec::new(),

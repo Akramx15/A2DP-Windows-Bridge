@@ -51,8 +51,8 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use bt_api::{LeScanResult, VendorHost};
-use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use crate::status::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use link_api::{LeScanResult, VendorHost};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -854,7 +854,7 @@ impl Protocol for Bw {
 
 #[cfg(test)]
 mod tests {
-    use bt_api::LeAddr;
+    use link_api::LeAddr;
 
     use super::*;
 

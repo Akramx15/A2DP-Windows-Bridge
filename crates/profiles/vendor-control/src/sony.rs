@@ -59,9 +59,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, BudsStatus, EqBand, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{self, Control, Out};

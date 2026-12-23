@@ -68,9 +68,6 @@ EXCEPTIONS = {
     ("media-queue", "le-audio"): "the queues carry LE Audio's SDUs, whose types are there",
     ("pipeline", "le-audio"): "the encode thread packs LE Audio's SDUs, whose layout is there",
     ("auracast", "bt-api"): "reaches the stack only through its neutral API",
-    ("vendor-control", "bt-api"): "reaches the stack only through its neutral API",
-    ("vendor-control", "bt-chips"): "names the company of a headphone's Device ID",
-    ("vendor-control", "ipc"): "reports battery, EQ and noise control as the protocol's types",
     ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
     ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",

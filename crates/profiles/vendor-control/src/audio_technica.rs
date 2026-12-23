@@ -58,9 +58,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -1050,7 +1050,7 @@ mod tests {
         }
     }
 
-    /// The switch over bt-api's RFCOMM calls of a host without a stack: the
+    /// The switch over link-api's RFCOMM calls of a host without a stack: the
     /// channel opens at the first place, the read and the write go out, the
     /// answers come back through the channel's sink, and it closes at the end
     #[test]
@@ -1071,7 +1071,7 @@ mod tests {
         let script = script.lock().unwrap();
         assert_eq!(script.commands(), [vec![0x00, 0x15], vec![0x00, 0x16, LDAC]]);
         assert_eq!(script.sent.iter().filter(|f| f.opcode == ACK).count(), 2);
-        assert_eq!(*host.opened.lock().unwrap(), [(ADDR, bt_api::parse_uuid(REALTEK_SERVICE).unwrap())]);
+        assert_eq!(*host.opened.lock().unwrap(), [(ADDR, link_api::parse_uuid(REALTEK_SERVICE).unwrap())]);
         assert_eq!(*host.closed.lock().unwrap(), [CHANNEL]);
     }
 
@@ -1447,7 +1447,7 @@ mod tests {
         }
         assert!(t.wrong_place());
         assert!(other.sent.iter().all(|f| f.opcode == COMMAND && f.params == [0x00, 0x15]));
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // Refused as an unknown command: this protocol, the next reads go on
         let mut refused = Script::new(|f| if f.opcode == ACK { Vec::new() } else { vec![ack(0x30, f.opcode, 2)] });
         let (t, _) = started(&mut refused);
@@ -1497,7 +1497,7 @@ mod tests {
         // The app's requests tell nothing
         t.observe(&hex("AA 01 05 00 00 08 00 37 01"), false, &mut out);
         t.observe(&hex("AA 02 04 00 00 08 00 36"), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // The headphones' answers do, also in pieces
         t.observe(&hex("AA 11 05 00 00 00 00 08 00 AA 12 06 00 00 88"), true, &mut out);
         t.observe(&hex("00 36 00 01 AA 13 05 00 19 00 02 3C 00"), true, &mut out);

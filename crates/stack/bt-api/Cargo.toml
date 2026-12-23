@@ -7,9 +7,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Addresses as printed ("XX:XX:..."), parsed and shown
-bt-hci.workspace = true
-# sdp.rs: DeviceId and its id sources, kept in the link statistics
+# The roles and types of a connected device's channels (re-exported here)
+link-api.workspace = true
+# The link's statistics and the encode threads' ends of the stack's queues
 media-queue.workspace = true
 # broadcast.rs, unicast.rs: what a stream is configured and planned as
 le-audio.workspace = true

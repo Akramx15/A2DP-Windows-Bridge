@@ -54,7 +54,7 @@
 use std::time::{Duration, Instant};
 
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::{Asked, CodecSwitch};

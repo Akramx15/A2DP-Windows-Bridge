@@ -59,7 +59,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
+use crate::status::{BudBattery, EqBand, EqStatus, NoiseMode};
 
 use super::control::{Control, Out, Protocol};
 use super::safer;
@@ -1651,7 +1651,7 @@ mod tests {
         let mut out = Out::default();
         // The other app's request: nothing shown
         p.observe(&hex("FE DC BA C0 08 00 0D 06 FF 0A 0D 02 40 00 40 00 20 00 20 00 EF"), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // The earbuds' answers and reports, in pieces
         let noise = hex("FE DC BA 00 07 00 0E 00 03 FF 0A 0D 01 40 00 40 00 40 00 40 00 EF");
         p.observe(&noise[..5], true, &mut out);
@@ -1688,7 +1688,7 @@ mod tests {
     }
 
     mod identification {
-        use bt_api::{DeviceId, SdpRecord};
+        use link_api::{DeviceId, SdpRecord};
 
         use super::super::super::{JIELI, UGREEN, probe, vendor};
 

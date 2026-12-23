@@ -38,7 +38,7 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-use ipc::{BudBattery, NoiseMode};
+use crate::status::{BudBattery, NoiseMode};
 
 use super::channel::Place;
 use super::control::{Control, Out, Protocol};
@@ -1242,7 +1242,7 @@ mod tests {
         let mut p = Buds::default();
         let mut out = Out::default();
         p.observe(&hex("FE DC BA C4 08 00 04 09 02 04 02 EF"), false, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         p.observe(&hex("FE DC BA C7 F4 00 06 52 04 00 0B 02 00 EF"), true, &mut out);
         assert_eq!(out.status.noise, Some(NoiseMode::Transparency));
         assert!(out.status.noise_modes.is_empty());
@@ -1260,7 +1260,7 @@ mod tests {
     }
 
     mod identification {
-        use bt_api::DeviceId;
+        use link_api::DeviceId;
 
         use super::super::super::{Claim, XIAOMI, vendor};
 

@@ -90,9 +90,9 @@ use std::collections::VecDeque;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, EqBand, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::{LeAddr, LeDeviceId, LeGattService, LeScanResult, VendorHost};
-use ipc::{BudBattery, EqBand, EqStatus, NoiseMode};
+use link_api::{LeAddr, LeDeviceId, LeGattService, LeScanResult, VendorHost};
 
 use super::channel::Place;
 use super::control::{Out, Protocol};
@@ -1596,7 +1596,7 @@ mod tests {
         for bad in ["FF 05 17 03 01 03", "FF 04 17 03 01 03 02", "17 03 01 03 02", "FF 05 17 02 01 03 02", "FF"] {
             answer(&mut q, &mut out, bad, t);
         }
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         assert!(!q.answered);
     }
 
@@ -1807,7 +1807,7 @@ mod tests {
 
     #[test]
     fn characteristics_of_the_service() {
-        let chr = |uuid16, value_handle: u16, properties| bt_api::LeGattChar {
+        let chr = |uuid16, value_handle: u16, properties| link_api::LeGattChar {
             uuid16,
             uuid128: [0; 16],
             start_handle: value_handle - 1,

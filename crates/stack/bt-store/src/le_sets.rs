@@ -58,7 +58,7 @@ fn parse_stored_line(line: &str) -> Option<Stored> {
         return None;
     }
     let mut it = line.split_whitespace();
-    let addr = bt_hci::parse_addr(it.next()?)?;
+    let addr = bt_api::parse_addr(it.next()?)?;
     let addr_type: u8 = it.next()?.parse().ok()?;
     let sirk = parse_key(it.next()?)?;
     let size: u8 = it.next()?.parse().ok()?;

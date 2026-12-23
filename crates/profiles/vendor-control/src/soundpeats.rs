@@ -92,9 +92,9 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use crate::status::{BudBattery, EqStatus, NoiseMode};
 use a2dp_caps::CodecKind;
-use bt_api::VendorHost;
-use ipc::{BudBattery, EqStatus, NoiseMode};
+use link_api::VendorHost;
 
 use super::channel::{Channel, Place, Received};
 use super::control::{Control, Out, Protocol};
@@ -1995,16 +1995,16 @@ mod tests {
         let mut out = Out::default();
         n.observe(&hex("FF 04 00 05 00 0A 83 09 00 41 42 43 44"), true, &mut out);
         n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01 FF 03 00 02 00 0A 83 06 00 64"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         // No firmware read seen: nothing either
         let mut n = Noise::default();
         n.observe(&hex("FF 04 00 00 00 0A 03 10"), false, &mut out);
         n.observe(&hex("FF 03 00 02 00 0A 83 10 00 01"), true, &mut out);
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         for b in 0..=255u8 {
             n.observe(&[0xFF, b, 0x00, b], b % 2 == 0, &mut out);
         }
-        assert_eq!(out.status, ipc::BudsStatus::default());
+        assert_eq!(out.status, crate::status::BudsStatus::default());
         assert!(out.take_sent().is_empty());
     }
 
@@ -2068,7 +2068,7 @@ mod tests {
         let eq = out.status.eq.clone().unwrap();
         assert!(eq.presets.is_empty());
         assert_eq!(eq.bands.iter().map(|b| b.hz).collect::<Vec<_>>(), [120, 500, 1500, 5000, 12000]);
-        assert_eq!(eq.bands[1], ipc::EqBand { hz: 500, min: -120, max: 120, step: 1 });
+        assert_eq!(eq.bands[1], crate::status::EqBand { hz: 500, min: -120, max: 120, step: 1 });
         // Another preset in force
         assert!(eq.gains.is_empty());
         n.set_eq_gains(&[30, 0, 0, 0, -60], &mut out);

@@ -1031,7 +1031,7 @@ impl Inner {
     fn buds_report(&self) -> crate::vendor::control::BudsReport {
         let events = self.event_sender();
         Box::new(move |buds| {
-            let _ = events.send(ServiceEvent::Buds(buds));
+            let _ = events.send(ServiceEvent::Buds(buds.map(crate::buds::to_ipc)));
         })
     }
 
@@ -2095,7 +2095,7 @@ impl Inner {
         let vendor = crate::vendor::of(d);
         tracing::info!(
             "services: Device ID {} ({})",
-            crate::vendor::device_id_text(d),
+            crate::link::device_id_text(d),
             vendor.map_or("no vendor of BlueCaster's", |v| v.name)
         );
         if vendor.is_some() || !crate::vendor::probe::no_maker(Some(d)) {
@@ -2432,7 +2432,7 @@ impl Inner {
                 return;
             }
             let Some(w) = c.watcher.as_mut() else { return };
-            let status = w.feed(data, from_earbuds);
+            let status = w.feed(data, from_earbuds).map(crate::buds::to_ipc);
             if c.shown == status {
                 return;
             }
@@ -3090,7 +3090,12 @@ impl Service {
     /// Asks the connected earbuds for a listening mode; false: none
     /// connected, or not a mode they offer
     pub fn set_noise_control(&self, mode: ipc::NoiseMode) -> bool {
-        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|s| s.set_noise(mode))
+        self.inner
+            .earbuds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .is_some_and(|s| s.set_noise(crate::buds::mode_from_ipc(mode)))
     }
 
     /// Asks the connected earbuds for an equalizer preset (an index into
@@ -3130,13 +3135,25 @@ impl Service {
     /// A mode's shortcut key: asks the connected earbuds for `mode`, or for
     /// Off while `mode` is in force. None: no earbuds connected that offer it.
     pub fn toggle_noise_control(&self, mode: ipc::NoiseMode) -> Option<ipc::NoiseMode> {
-        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.toggle_noise(mode))
+        self.inner
+            .earbuds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.toggle_noise(crate::buds::mode_from_ipc(mode)))
+            .map(crate::buds::mode_to_ipc)
     }
 
     /// The Next mode key: asks the connected earbuds for the mode after the
     /// one in force. None: no earbuds with noise control connected.
     pub fn cycle_noise_control(&self) -> Option<ipc::NoiseMode> {
-        self.inner.earbuds.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|s| s.cycle_noise())
+        self.inner
+            .earbuds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+            .and_then(|s| s.cycle_noise())
+            .map(crate::buds::mode_to_ipc)
     }
 
     /// Sets the connected Huawei earbuds' low latency; Home shows what they
