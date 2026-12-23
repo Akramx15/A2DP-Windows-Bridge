@@ -97,7 +97,7 @@ where
 /// mask_identifiers: device names in typographic quotes (“...”, how the core
 /// logs them) -> "<device-N>", paths -> "<path>" and the part from the app's
 /// own folder on ("<path>\BlueCaster\logs\x.log") or their last part alone
-/// ("<path>\bluecaster-core.exe"), the Windows user name in a path without a
+/// ("<path>\bluecaster-core.exe"), Linux and macOS paths too, the Windows user name in a path without a
 /// drive ("\Users\<name>\...") -> x's, the user name in Linux home folders
 /// ("/home/<name>/...") -> the same, Windows account SIDs (the IPC pipe's
 /// name) -> "<sid>", Bluetooth addresses "AC:80:0A:12:34:56"
@@ -274,7 +274,9 @@ fn mask_user_paths(text: &str) -> String {
                 j += 1;
             }
             let start = j;
-            while j < b.len() && !name_ends(b[j]) {
+            // Not into the next path: "/home/a and /home/b"
+            let posix = posix_path_at(text, i);
+            while j < b.len() && !(if posix { posix_part_ends(text, start, j) } else { name_ends(b[j]) }) {
                 j += 1;
             }
             let name = &text[start..j];
@@ -309,7 +311,8 @@ fn path_start_at(b: &[u8], i: usize) -> bool {
 /// separators; a part stops at what a file name cannot contain, or at a space
 /// that starts another path, also one in quotes (BTstack's "firmware '<path>'
 /// and config '<path>'", issue #86). -> `<path>` and the part from the app's
-/// own folder on, else from the last part that is not empty.
+/// own folder on, else from the last part that is not empty. A Linux or macOS
+/// path the same way ([`mask_posix_path`]).
 fn mask_drive_paths(text: &str) -> String {
     let b = text.as_bytes();
     // A space at `j` that starts another path
@@ -353,11 +356,179 @@ fn mask_drive_paths(text: &str) -> String {
             i = j;
             continue;
         }
+        if posix_path_at(text, i) {
+            i = mask_posix_path(text, i, &mut out);
+            continue;
+        }
         let c = text[i..].chars().next().expect("at a char boundary");
         out.push(c);
         i += c.len_utf8();
     }
     out
+}
+
+/// The top folders of Linux and macOS systems
+const POSIX_ROOTS: &[&str] = &[
+    "home",
+    "Users",
+    "root",
+    "var",
+    "tmp",
+    "private",
+    "opt",
+    "usr",
+    "etc",
+    "mnt",
+    "media",
+    "run",
+    "Volumes",
+    "Library",
+    "Applications",
+    "System",
+];
+/// A file name with one of these ends a Linux or macOS path at the next space
+const FILE_ENDS: &[&str] = &[
+    "log", "txt", "json", "csv", "md", "xml", "toml", "conf", "cfg", "ini", "plist", "service", "sh", "wav", "pklg",
+    "bin", "dat", "dmp", "zip", "so", "dylib", "exe", "dll", "sys",
+];
+/// What stands before the '/' in a unit ("990 kbit/s", "3 /s")
+const PER_SECOND: &[&str] =
+    &["", "bit", "kbit", "Mbit", "B", "kB", "KB", "MB", "pkt", "pkts", "packets", "frames", "samples"];
+
+/// A Linux or macOS path at `i`. A '/' is no sign of one by itself
+/// ("audio/x-sbc", "3/4", "https://a.b/c", "/UPDATE"), so:
+/// - `~/name` and `/folder/name` count at the start of a word: at the start
+///   of the text, after white space (Rust's and JSON's `\\n` too), an opening
+///   quote or bracket, `=`, `,`, `;`, `|` or `file://`. The folder has no space
+///   and at least one letter.
+/// - below a top folder of the system ([`POSIX_ROOTS`]) `/folder/name` also
+///   counts after any other character that is no part of a path, a URL or an
+///   ASCII word (`path:/home/...`, or a Japanese word).
+///
+/// Not `/rustc/...` (the standard library in a backtrace, on Windows too), nor
+/// the '/' of a drive (`C:/home`), nor `/users/...` in lower case: Windows'
+/// folder without its drive, which [`mask_user_paths`] covers.
+fn posix_path_at(text: &str, i: usize) -> bool {
+    let b = text.as_bytes();
+    let home = b[i..].starts_with(b"~/");
+    let slash = i + usize::from(home);
+    let name_at = |k: usize| b.get(k).is_some_and(|&c| !name_ends(c) && c != b' ');
+    if b.get(slash) != Some(&b'/') || !name_at(slash + 1) {
+        return false;
+    }
+    if i >= 2 && path_start_at(b, i - 2) {
+        return false;
+    }
+    let before = &text[..i];
+    let prev = before.chars().next_back();
+    let starts_word = prev.is_none_or(|c| c.is_whitespace() || "\"'`\u{201C}\u{2018}\u{AB}([{=,;|".contains(c))
+        || ["file://", "\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
+    if home {
+        return starts_word;
+    }
+    let mut end = slash + 1;
+    while name_at(end) {
+        end += 1;
+    }
+    let folder = &text[slash + 1..end];
+    let mut next = end;
+    while b.get(next) == Some(&b'/') {
+        next += 1;
+    }
+    let exempt = folder == "rustc" || (folder != "Users" && folder.eq_ignore_ascii_case("Users"));
+    if next == end || !name_at(next) || exempt {
+        return false;
+    }
+    if POSIX_ROOTS.contains(&folder) {
+        let joins = |c: char| c.is_ascii_alphanumeric() || "/\\._<>)]}~%&?#*$".contains(c);
+        return starts_word || prev.is_some_and(|c| !joins(c));
+    }
+    starts_word && folder.chars().any(char::is_alphabetic)
+}
+
+/// A word with a '/' that is a ratio, a date or a unit ("3/4", "2026/12/23",
+/// "kbit/s"), not a part of a path
+fn ratio_or_unit(word: &str) -> bool {
+    let word = word.trim_matches(|c| "()[],.;:".contains(c));
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit());
+    word.contains('/')
+        && (word.split('/').all(digits) || word.strip_suffix("/s").is_some_and(|unit| PER_SECOND.contains(&unit)))
+}
+
+/// `name` is a file's ([`FILE_ENDS`]), with or without punctuation after it
+fn ends_as_file(name: &str) -> bool {
+    let name = name.trim_end_matches(|c| "'`,;.)]".contains(c));
+    name.rsplit_once('.').is_some_and(|(_, ext)| FILE_ENDS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
+/// Whether the part of a Linux or macOS path that began at `start` ends at
+/// `j`: where a Windows part ends, except at a ':' inside a name
+/// ("smb-share:server=nas"), and at a space after a file name or before
+/// a word with another path (`'/tmp/x'`, `PATH=/usr/bin`), a ratio or a unit
+fn posix_part_ends(text: &str, start: usize, j: usize) -> bool {
+    let b = text.as_bytes();
+    match b[j] {
+        b':' => b.get(j + 1).is_none_or(|&c| name_ends(c) || c.is_ascii_whitespace()),
+        b' ' => {
+            let next = text[j + 1..].split_ascii_whitespace().next().unwrap_or_default();
+            ends_as_file(&text[start..j])
+                || ratio_or_unit(next)
+                || (0..next.len()).any(|k| path_start_at(next.as_bytes(), k) || posix_path_at(next, k))
+        }
+        c => name_ends(c),
+    }
+}
+
+/// The folder at `at` is named after a user or a disk: `/media/<user>`,
+/// `/run/user/<uid>`, `/Volumes/<disk>`, macOS' `/var/folders/<xx>/<id>`
+fn personal_folder(folders: &[&str], at: usize) -> bool {
+    let (folders, at) = match folders {
+        ["private", rest @ ..] if at > 0 => (rest, at - 1),
+        _ => (folders, at),
+    };
+    match folders {
+        ["media" | "Volumes", ..] => at == 1,
+        ["run", "user" | "media", ..] => at == 2,
+        ["var", "folders", ..] => at == 2 || at == 3,
+        _ => false,
+    }
+}
+
+/// The Linux or macOS path at `i` ([`posix_path_at`]) as a drive path:
+/// `<path>` and the part from the app's own folder on, or the last part (as
+/// 'x's if it is a [`personal_folder`]) -> where the path ends
+fn mask_posix_path(text: &str, i: usize, out: &mut String) -> usize {
+    let b = text.as_bytes();
+    // (the '/' before it, the part), as for a drive path
+    let mut parts: Vec<(usize, usize, usize)> = Vec::new();
+    let mut j = i + usize::from(b[i] == b'~');
+    loop {
+        let seps = j;
+        while b.get(j) == Some(&b'/') {
+            j += 1;
+        }
+        let start = j;
+        while j < b.len() && !posix_part_ends(text, start, j) {
+            j += 1;
+        }
+        parts.push((seps, start, j));
+        if b.get(j) != Some(&b'/') {
+            break;
+        }
+    }
+    let names: Vec<&str> = parts.iter().map(|&(_, s, e)| &text[s..e]).collect();
+    let app = names.iter().position(|n| APP_FOLDERS.iter().any(|f| n.eq_ignore_ascii_case(f)));
+    let keep = app.or_else(|| names.iter().rposition(|n| !n.is_empty())).unwrap_or(0);
+    let (seps, start, end) = parts[keep];
+    out.push_str("<path>");
+    if app.is_none() && b[i] == b'/' && personal_folder(&names, keep) {
+        out.push_str(&text[seps..start]);
+        out.extend(std::iter::repeat_n('x', names[keep].encode_utf16().count()));
+        out.push_str(&text[end..j]);
+    } else {
+        out.push_str(&text[seps..j]);
+    }
+    j
 }
 
 /// A SID with a machine part, S-1-5-21-a-b-c-rid (five or more numbers);
@@ -654,43 +825,54 @@ mod tests {
         assert_eq!(m(r"\Users\Public\Desktop and \Users\All Users\y"), r"\Users\Public\Desktop and \Users\All Users\y");
         assert_eq!(m("3 Users, \\Users\\\n"), "3 Users, \\Users\\\n");
         assert_eq!(m("in Users\\taro"), "in Users\\taro");
-        // A macOS home folder
+        // A macOS home folder: a whole path (posix_paths.txt)
         assert_eq!(
             m("settings folder: /Users/taro/Library/Application Support/BlueCaster"),
-            "settings folder: /Users/xxxx/Library/Application Support/BlueCaster"
+            "settings folder: <path>/BlueCaster"
         );
     }
 
     #[test]
     fn masks_the_user_name_in_linux_home_folders() {
-        assert_eq!(m("/home/taro/x.txt"), "/home/xxxx/x.txt");
-        assert_eq!(
-            m("settings folder: /home/taro/.config/bluecaster"),
-            "settings folder: /home/xxxx/.config/bluecaster"
-        );
-        assert_eq!(m("/home/山田太郎/x.txt"), "/home/xxxx/x.txt");
-        // Home folders under /var, a doubled '/', a name that is nobody's
-        // on Windows only
-        assert_eq!(m("/var/home/taro/x"), "/var/home/xxxx/x");
-        assert_eq!(m("/home//taro/x"), "/home//xxxx/x");
-        assert_eq!(m("/home/public/x"), "/home/xxxxxx/x");
-        // The name at the end of the text, a line or a quoted text
-        assert_eq!(m("/home/taro"), "/home/xxxx");
-        assert_eq!(m("dump: /home/taro\nnext"), "dump: /home/xxxx\nnext");
-        assert_eq!(m(r#"{"path":"/home/taro"}"#), r#"{"path":"/home/xxxx"}"#);
-        // Not home folders
-        for text in [
-            "/home",
-            "/home/",
-            "/home/\n",
-            "/homes/x",
-            "/var/home-backup/x",
-            "/Home/x",
-            "at home/office",
-            "/root/.config/bluecaster",
-        ] {
+        // Where the text is not taken for a path: the name as 'x's
+        assert_eq!(m("x/home/taro/x"), "x/home/xxxx/x");
+        assert_eq!(m("x/home//taro/x"), "x/home//xxxx/x");
+        assert_eq!(m("x/home/山田太郎"), "x/home/xxxx");
+        // A name that is nobody's on Windows only
+        assert_eq!(m("x/home/public/x"), "x/home/xxxxxx/x");
+        assert_eq!(m("dump: /home/taro\nnext"), "dump: <path>/xxxx\nnext");
+        for text in ["/home", "/home/", "/home/\n", "x/homes/x", "x/Home/x", "at home/office"] {
             assert_eq!(m(text), text);
         }
+    }
+
+    /// The cases of posix_paths.txt, which the core's masker (diag.rs) reads too
+    #[test]
+    fn masks_linux_and_macos_paths() {
+        let mut cases = 0;
+        let mut input = "";
+        for line in include_str!("posix_paths.txt").lines() {
+            if let Some(text) = line.strip_prefix("= ") {
+                assert_eq!(mask_identifiers(text), text);
+            } else if let Some(text) = line.strip_prefix("< ") {
+                input = text;
+                continue;
+            } else if let Some(want) = line.strip_prefix("> ") {
+                assert_eq!(mask_identifiers(input), want, "{input}");
+                // What is masked stays as it is
+                assert_eq!(mask_identifiers(want), want);
+            } else {
+                assert!(line.is_empty() || line.starts_with('#'), "{line}");
+                continue;
+            }
+            cases += 1;
+        }
+        assert!(cases > 60, "{cases} cases");
+        // Line ends
+        assert_eq!(mask_identifiers("/srv/a/b\n/srv/c/d\r\n"), "<path>/b\n<path>/d\r\n");
+        // Windows paths keep their own rules
+        assert_eq!(mask_identifiers("D:/media/x.wav, D:/home/x/y.wav"), "<path>/x.wav, <path>/y.wav");
+        assert_eq!(mask_identifiers(r"C:\Tools\other.exe /x"), "<path>/x");
     }
 
     #[test]
