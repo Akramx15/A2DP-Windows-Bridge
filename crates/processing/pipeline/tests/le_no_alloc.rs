@@ -16,6 +16,7 @@ use le_audio::sdu_queue::SduQueue;
 use pipeline::eq::{EqHandle, EqSettings};
 use pipeline::le::{LeEncoder, silence_set};
 use pipeline::le_rx::{MicConfig, MicDecoder, MicStats, PcmOut};
+use pipeline::mix::{MixHandle, MixSettings};
 use pipeline::{InputFormat, SampleType};
 
 struct Counting;
@@ -190,6 +191,40 @@ fn le_rounds(eq: Option<EqHandle>) {
     assert!(stats.sets_pushed >= 399, "{stats:?}");
     assert_eq!((stats.underruns, stats.overflows, sent_silence), (0, 0, 0), "{stats:?}");
     assert_eq!(sent_bytes, 394 * 300);
+}
+
+/// A 5.1 broadcast with the matrix mixer: the spatial slot, the outputs'
+/// levels, mono, solo and mute, changed while it runs
+#[test]
+fn le_rounds_with_a_matrix_do_not_allocate() {
+    use ChannelSource::*;
+    let mut plan = plan();
+    let one = plan.cis[1].clone();
+    plan.cis = [Left, Right, RearLeft, RearRight, Center, SubMono]
+        .map(|source| CisPlan { channels: vec![ChannelPlan { allocation: 0, source }], ..one.clone() })
+        .into();
+    let input = InputFormat { sample_rate: 44100, channels: 6, sample: SampleType::F32 };
+    let handle = MixHandle::default();
+    let mut encoder = LeEncoder::new(&plan, input).unwrap().with_channel_mask(0x3f).with_mixer(handle.clone());
+    let queue = Arc::new(Mutex::new(SduQueue::new()));
+    queue.lock().unwrap().configure(2, silence_set(&plan));
+    let blocks: Vec<Vec<u8>> = (0..200).map(|b| capture_block(b * 441)).collect();
+    let mut round = |i: usize| {
+        if i % 10 == 5 {
+            let mut s = MixSettings { out_db: [-(i as f32 % 9.0); 6], mono_rear: i % 20 == 5, ..Default::default() };
+            s.mute_out[i % 6] = true;
+            s.delay_ms[i % 6] = 3.3;
+            s.eq[0] = EqSettings::new(i % 30 == 5, &[EqBand::peaking(1000.0, 3.0, 1.0)]);
+            handle.set(s);
+        }
+        encoder.push(&blocks[i], &queue);
+        let mut q = queue.lock().unwrap();
+        if let Some(set) = q.pop() {
+            q.recycle(set);
+        }
+    };
+    (0..20).for_each(&mut round);
+    assert_eq!(allocations_in(|| (20..200).for_each(&mut round)), 0, "allocations in 180 rounds");
 }
 
 /// Counts samples, keeps the last one (no allocation)

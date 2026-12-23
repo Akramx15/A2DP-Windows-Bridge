@@ -181,6 +181,8 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/processing` | `pipeline` | PCM 环形缓冲区、格式转换、缩混、编码、媒体负载、发送节奏控制、ABR |
 | `crates/processing` | `media-queue` | 把编码后的音频从编码线程交给协议栈：媒体数据包环形缓冲区、LE Audio SDU 队列、链路统计 |
 | `crates/processing` | `multi-output` | 将一路捕获发送到多个输出：使各输出保持同步的延迟、左右耳各用一个输出的配对、各输出之间的比特率分配 |
+| `crates/processing` | `chain-api` | 音频处理模块的公共接口：一个 trait 用于音频分配到各输出之前的空间处理，一个 trait 用于单个输出的处理，以及在播放过程中更改设置的方式 |
+| `crates/processing` | `spatial-matrix` | 矩阵混音器（开发者模式），首个空间处理模块：为每个输出混合音源的各声道，并应用该输出的延迟、极性、均衡器和分频 |
 | `crates/processing` | `dsp`、`speaker-layout` | 均衡器、噪声门和限幅器；各声道对应的扬声器以及立体声缩混 |
 | `crates/profiles` | `le-audio` | LE Audio：不依赖 BTstack 和 Windows 的逻辑（assigned numbers、LTV、PACS / ASCS PDU、预设、CSIP / VCP / MCP / CCP 模型） |
 | `crates/profiles` | `auracast` | Auracast 广播：广播的配置和音量、通过两个适配器发送 5.1、指示接收器播放广播的助手 |

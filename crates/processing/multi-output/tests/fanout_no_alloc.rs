@@ -93,7 +93,7 @@ fn encode_thread(rate: u32, delay_ms: u16) -> (Pipeline, CaptureInput, Arc<LinkS
         media_eq: None,
         crossfeed: None,
         swap: None,
-        pick: None,
+        map: None,
         mix: None,
         channel_mask: 0,
     };

@@ -55,6 +55,10 @@ pub struct LinkStats {
     /// The playout delay the sink last reported (AVDTP Delay Report), in
     /// 100 us units plus one; 0 = none reported for this stream
     pub sink_delay: AtomicU32,
+    /// How much later the audio reaches the encoder because of the modules in
+    /// the encode thread (µs, as the active ones say of themselves). The
+    /// encode thread keeps it up to date.
+    pub stages_delay_us: AtomicU32,
     /// The counters above when the current stream started; stream_starts
     /// changes with every stream (written after them)
     pub start_packets: AtomicU64,

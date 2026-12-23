@@ -79,12 +79,23 @@ pub(crate) fn overlay(first: usize, frames: usize, out_rate: u32, mut put: impl 
     ANY.store(!list.is_empty(), Ordering::Release);
 }
 
+/// Nothing said, for as long as a test holds it (the tests of a process
+/// share the speech)
+#[cfg(test)]
+pub(crate) fn quiet() -> std::sync::MutexGuard<'static, ()> {
+    static TESTS: Mutex<()> = Mutex::new(());
+    let alone = TESTS.lock().unwrap_or_else(|e| e.into_inner());
+    SAYING.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    alone
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn speech_plays_once_on_its_lane_for_each_thread() {
+        let _alone = quiet();
         assert!(say(3, vec![16_384; 4], 48_000));
         let mut got = Vec::new();
         // The front's lanes: nothing

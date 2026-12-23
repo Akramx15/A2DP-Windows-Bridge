@@ -5,8 +5,11 @@
 //!   output's sample rate and as much later as its delay asks ([`FanOut`])
 //! - [`align`]: how much later each output gets the audio, from the delays
 //!   the outputs report ([`added_delays`]), and the line that holds it back
+//! - [`OutputMap`]: what each output gets of the sound: its channels with
+//!   gain and polarity, and its delay (of crate chain-api, as the matrix
+//!   mixer's outputs have one too)
 //! - [`pair`]: two outputs as the left and the right one of a pair
-//!   ([`Pair`])
+//!   ([`Pair`]), a special case of the mapping
 //! - [`budget`]: the bit rate the outputs share on one radio: the codec Auto
 //!   takes for an output ([`auto_codec`]) and when it steps down
 //!   ([`DropWatch`])
@@ -31,6 +34,8 @@ pub mod fanout;
 pub mod pair;
 
 pub use align::added_delays;
+pub use chain_api::{ChannelFeed, OutputMap};
+
 pub use budget::{Budget, DropWatch, auto_codec};
 pub use fanout::{FanOut, Output};
 pub use pair::{MAX_SHIFT_US, Pair};

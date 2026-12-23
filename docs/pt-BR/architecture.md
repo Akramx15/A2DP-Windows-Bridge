@@ -181,6 +181,8 @@ O comando `python tools/check_layers.py` verifica essas regras e também é exec
 | `crates/processing` | `pipeline` | Buffers circulares de PCM, conversão de formato, downmix, codificação, payloads de mídia, cadência de envio, ABR |
 | `crates/processing` | `media-queue` | Leva o áudio codificado das threads de codificação até a pilha: o buffer circular de pacotes de mídia, as filas de SDU do LE Audio, as estatísticas do link |
 | `crates/processing` | `multi-output` | Envia uma captura para várias saídas: os atrasos que mantêm as saídas sincronizadas, um par com uma saída para cada ouvido, a divisão da taxa de bits |
+| `crates/processing` | `chain-api` | O contrato dos módulos de processamento de áudio: um trait para o processamento espacial antes de o áudio ser dividido entre as saídas, outro para o processamento de uma única saída e uma forma de mudar as configurações durante a reprodução |
+| `crates/processing` | `spatial-matrix` | O mixer de matriz (modo de desenvolvedor), o primeiro módulo espacial: mistura os canais da fonte para cada saída e aplica o atraso, a polaridade, o equalizador e o crossover da saída |
 | `crates/processing` | `dsp`, `speaker-layout` | Equalizador, noise gate e limitador; o alto-falante de cada canal e a mixagem para estéreo |
 | `crates/profiles` | `le-audio` | LE Audio: a lógica sem BTstack nem Windows (números atribuídos, LTV, PDUs de PACS / ASCS, predefinições, os modelos CSIP / VCP / MCP / CCP) |
 | `crates/profiles` | `auracast` | Transmissões Auracast: a configuração e o volume de uma transmissão, 5.1 enviado por dois adaptadores, o assistente que instrui os receptores a reproduzir a transmissão |

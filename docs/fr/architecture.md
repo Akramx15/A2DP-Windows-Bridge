@@ -181,6 +181,8 @@ Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation
 | `crates/processing` | `pipeline` | Anneaux PCM, conversion de format, downmix, encodage, charges utiles média, cadencement, ABR |
 | `crates/processing` | `media-queue` | Transmet le son encodé des threads d'encodage à la pile : l'anneau des paquets média, les files de SDU LE Audio, les statistiques de la liaison |
 | `crates/processing` | `multi-output` | Envoie une capture vers plusieurs sorties : les délais qui gardent les sorties synchronisées, une paire avec une sortie par oreille, le partage du débit |
+| `crates/processing` | `chain-api` | Le contrat des modules de traitement audio : un trait pour le traitement spatial avant la répartition de l'audio entre les sorties, un autre pour le traitement d'une seule sortie, et un moyen de changer les réglages pendant la lecture |
+| `crates/processing` | `spatial-matrix` | Le mélangeur matriciel (mode développeur), premier module spatial : mélange les canaux de la source pour chaque sortie et applique le retard, la polarité, l'égaliseur et le crossover de cette sortie |
 | `crates/processing` | `dsp`, `speaker-layout` | Égaliseur, noise gate et limiteur ; le haut-parleur de chaque canal et le mixage en stéréo |
 | `crates/profiles` | `le-audio` | LE Audio : la logique sans BTstack ni Windows (assigned numbers, LTV, PDU PACS / ASCS, préréglages, modèles CSIP / VCP / MCP / CCP) |
 | `crates/profiles` | `auracast` | Diffusions Auracast : la configuration et le volume d'une diffusion, le 5.1 envoyé par deux adaptateurs, l'assistant qui demande aux récepteurs de lire la diffusion |

@@ -241,6 +241,11 @@ is printed in full when that case ends. The keyboard and mouse cases always
 run one at a time. With more than one job, any case that fails runs once
 more on its own after the others. If the rerun passes, the case is listed
 as "Passed only when run again" and does not fail the run.
+
+On Linux and macOS the same commands apply, with a core built there. Cases
+that need a named pipe (the IPC client, the session agent, the input helper)
+are skipped (emu_platform.py). The decoder is expected where a Makefile or
+Ninja build puts it, build/a2dp_decode/bluecaster_decode.
 """
 
 import argparse
@@ -265,10 +270,11 @@ import multi_tests
 import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
+from emu_platform import WINDOWS, decoder_path, exe, needs_windows, venv_python
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
-VENV_PYTHON = os.path.join(HERE, '.venv', 'Scripts', 'python.exe')
+VENV_PYTHON = venv_python()
 if not os.path.exists(VENV_PYTHON) and sys.prefix != sys.base_prefix:
     # No .venv here (e.g. a git worktree): run the sink with the virtual
     # environment this script runs in (one with bumble installed)
@@ -1389,6 +1395,11 @@ def free_port(port):
             if p in _ports_taken:
                 continue
             with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+                if not WINDOWS:
+                    # As the sink's server: a port whose last connection is
+                    # in TIME_WAIT is free (on Windows the option would
+                    # allow a port in use)
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
                 try:
                     s.bind(('127.0.0.1', p))
                 except OSError:
@@ -1442,6 +1453,18 @@ def _run_one(body, index, item, buffered):
                 sys.stdout.real.flush()
 
 
+def skip_windows_only(body, bluecaster_args):
+    """body for run_cases that skips the cases this system cannot run:
+    bluecaster_args(item) are the case's bluecaster-core arguments"""
+    def run(index, item):
+        reason = needs_windows(bluecaster_args(item))
+        if reason is None:
+            return body(index, item)
+        print(f'--- {getattr(item, "name", item)} ...\n    SKIP  {reason}', flush=True)
+        return None
+    return run
+
+
 def run_cases(args, items, body, jobs=None, out_dir=None):
     """body(index, item) for every item, `jobs` (default --jobs) at a time;
     returns its results ((name, failures) or None) in the order of items and
@@ -1486,6 +1509,7 @@ def finish(run, what, args):
     run: run_cases' results ((name, failures) or None for a skipped case)
     and the cases that passed only when run again"""
     results, flaky = run
+    skipped = results.count(None)
     results = [r for r in results if r is not None]
     passed = sum(1 for _, f in results if not f)
     failed = [name for name, f in results if f]
@@ -1497,6 +1521,8 @@ def finish(run, what, args):
         # flaky case stays visible although the step passes
         if os.environ.get('GITHUB_ACTIONS') == 'true':
             print(f'::warning title=Emulator {what}::Passed only when run again: {" ".join(flaky)}')
+    if skipped and not WINDOWS:
+        print(f'\nSkipped: {skipped} {what}')
     print(f'\n{passed}/{len(results)} {what} passed. Details: {args.out}')
     sys.exit(0 if passed == len(results) else 1)
 
@@ -2030,7 +2056,8 @@ def main_le(args):
         print_result(failures, detail)
         return case.name, failures
 
-    finish(run_cases(args, cases, one, out_dir=lambda c: os.path.join(args.out, 'le-' + c.name)),
+    finish(run_cases(args, cases, skip_windows_only(one, lambda c: c.bluecaster_args),
+                     out_dir=lambda c: os.path.join(args.out, 'le-' + c.name)),
            'LE Audio cases', args)
 
 
@@ -3515,7 +3542,8 @@ def main_voice(args):
         print_result(failures, detail)
         return case, failures
 
-    finish(run_cases(args, wanted, one, out_dir=lambda c: os.path.join(args.out, 'voice-' + c)), 'voice cases', args)
+    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: ['--session-agent'] if c in VOICE_AGENT else []),
+                     out_dir=lambda c: os.path.join(args.out, 'voice-' + c)), 'voice cases', args)
 
 
 def main_link(args):
@@ -3529,7 +3557,8 @@ def main_link(args):
         print_result(failures, detail)
         return case, failures
 
-    finish(run_cases(args, wanted, one, out_dir=lambda c: os.path.join(args.out, 'link-' + c)), 'link cases', args)
+    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: LINK_CASES[c][1]),
+                     out_dir=lambda c: os.path.join(args.out, 'link-' + c)), 'link cases', args)
 
 
 HID_ADDRESS = '00:A2:D0:00:00:03'
@@ -4237,7 +4266,9 @@ def main_hid(args):
 
     # One at a time whatever --jobs says: not checked side by side (the
     # input helper cases start a helper process of their own), and not in CI
-    finish(run_cases(args, wanted, one, jobs=1), 'HID cases', args)
+    cli_args = {**HID_CASES, **HID_LE_CASES}   # case -> (device options, core options or None)
+    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: cli_args.get(c, ([], None))[1] or []), jobs=1),
+           'HID cases', args)
 
 
 def main():
@@ -4276,7 +4307,8 @@ def main():
     parser.add_argument('--build-dir', default=os.path.join(REPO, 'build'),
                         help="the decoder tool's CMake builds (cmake -S tools/a2dp_decode -B build/a2dp_decode)")
     parser.add_argument('--config', default='Release', help='build configuration (Release / Debug)')
-    parser.add_argument('--bluecaster', help='BlueCaster core executable to test (default: target/release/bluecaster-core.exe)')
+    parser.add_argument('--bluecaster', help='BlueCaster core executable to test '
+                                             f'(default: target/release/{exe("bluecaster-core")})')
     parser.add_argument('--decoder', help='bluecaster_decode executable (default: <build-dir>/a2dp_decode/<config>)')
     parser.add_argument('--out', default=os.path.join(HERE, 'out'))
     parser.add_argument('--base-port', type=int, default=BASE_PORT,
@@ -4284,8 +4316,8 @@ def main():
     parser.add_argument('--jobs', '-j', type=int, default=1,
                         help='cases to run at a time (default: %(default)s; keyboard and mouse cases: always 1)')
     args = parser.parse_args()
-    args.bluecaster = args.bluecaster or os.path.join(REPO, 'target', args.config.lower(), 'bluecaster-core.exe')
-    args.decoder = args.decoder or os.path.join(args.build_dir, 'a2dp_decode', args.config, 'bluecaster_decode.exe')
+    args.bluecaster = args.bluecaster or os.path.join(REPO, 'target', args.config.lower(), exe('bluecaster-core'))
+    args.decoder = args.decoder or decoder_path(args.build_dir, args.config)
     for path, hint in ((VENV_PYTHON, 'run: python tools/emu/setup_env.py'),
                        (args.bluecaster, 'build BlueCaster'), (args.decoder, 'build bluecaster_decode')):
         voice_decodes = args.voice is not None and any(c.endswith('-roundtrip') for c in args.voice or VOICE_CASES)
@@ -4323,7 +4355,8 @@ def main():
         print_result(failures, detail)
         return codec, failures
 
-    finish(run_cases(args, args.codecs, one, out_dir=lambda c: os.path.join(args.out, c)), 'codecs', args)
+    finish(run_cases(args, args.codecs, skip_windows_only(one, lambda c: NEGOTIATION[c][3] if c in NEGOTIATION else []),
+                     out_dir=lambda c: os.path.join(args.out, c)), 'codecs', args)
 
 
 if __name__ == '__main__':
