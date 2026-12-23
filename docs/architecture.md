@@ -180,6 +180,8 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/processing` | `pipeline` | PCM rings, format conversion, downmix, encoding, media payloads, pacing, ABR |
 | `crates/processing` | `media-queue` | Carries encoded audio from the encode threads to the stack: the media packet ring, the LE Audio SDU queues, the link statistics |
 | `crates/processing` | `multi-output` | Sends one capture to several outputs: the delays that keep the outputs in sync, a pair with one output for each ear, the bit rate the outputs share |
+| `crates/processing` | `chain-api` | The contract for audio processing modules: one trait for spatial processing before the audio is split between the outputs, one for the processing of a single output, and a way to change a module's settings while audio plays |
+| `crates/processing` | `spatial-matrix` | The matrix mixer (developer mode), the first spatial module: mixes the source's channels for each output and applies the output's delay, polarity, EQ and crossover |
 | `crates/processing` | `dsp`, `speaker-layout` | EQ, noise gate and limiter; the speaker of each channel and the stereo downmix |
 | `crates/profiles` | `le-audio` | LE Audio: the logic without BTstack or Windows (assigned numbers, LTV, PACS / ASCS PDUs, presets, the CSIP / VCP / MCP / CCP models) |
 | `crates/profiles` | `auracast` | Auracast broadcasts: a broadcast's configuration and volume, 5.1 sent from two adapters, the assistant that tells receivers to play the broadcast |

@@ -5,11 +5,13 @@
 //! `biquad` and `dynamics` come from Easy-MIC-Booster (same author, MIT OR
 //! Apache-2.0), so its presets sound the same here; `denoise` and `resample`
 //! follow its RNNoise and resampler, `mic` is the microphone's chain and
-//! `mic_live` runs it on a stream whose settings change meanwhile.
+//! `mic_live` runs it on a stream whose settings change meanwhile. `eq` is
+//! the playback EQ of the encode threads.
 
 pub mod biquad;
 pub mod denoise;
 pub mod dynamics;
+pub mod eq;
 pub mod mic;
 pub mod mic_live;
 pub mod resample;

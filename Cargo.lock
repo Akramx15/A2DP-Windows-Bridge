@@ -1222,6 +1222,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "chain-api"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "speaker-layout",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5476,6 +5483,7 @@ dependencies = [
  "dsp",
  "media-queue",
  "pipeline",
+ "speaker-layout",
  "tracing",
 ]
 
@@ -6656,6 +6664,7 @@ dependencies = [
  "media-queue",
  "proptest",
  "rtrb",
+ "spatial-matrix",
  "speaker-layout",
  "tracing",
 ]
@@ -8313,6 +8322,16 @@ dependencies = [
  "hkdf",
  "rand_core 0.6.4",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "spatial-matrix"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "chain-api",
+ "dsp",
+ "speaker-layout",
+ "tracing",
 ]
 
 [[package]]

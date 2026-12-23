@@ -181,6 +181,8 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/processing` | `pipeline` | Búferes circulares de PCM, conversión de formato, mezcla descendente, codificación, cargas útiles multimedia, ritmo de envío, ABR |
 | `crates/processing` | `media-queue` | Lleva el audio codificado de los hilos de codificación a la pila: el búfer circular de paquetes multimedia, las colas de SDU de LE Audio, las estadísticas del enlace |
 | `crates/processing` | `multi-output` | Envía una captura a varias salidas: los retardos que las mantienen sincronizadas, un par con una salida para cada oído, el reparto de la tasa de bits |
+| `crates/processing` | `chain-api` | El contrato de los módulos de procesamiento de audio: un trait para el procesamiento espacial antes de repartir el audio entre las salidas, otro para el procesamiento de una sola salida y una forma de cambiar los ajustes durante la reproducción |
+| `crates/processing` | `spatial-matrix` | El mezclador de matriz (modo de desarrollador), el primer módulo espacial: mezcla los canales de la fuente para cada salida y aplica su retardo, polaridad, ecualizador y filtro de cruce |
 | `crates/processing` | `dsp`, `speaker-layout` | Ecualizador, puerta de ruido y limitador; el altavoz de cada canal y la mezcla a estéreo |
 | `crates/profiles` | `le-audio` | LE Audio: la lógica sin BTstack ni Windows (números asignados, LTV, PDU de PACS / ASCS, preajustes, los modelos CSIP / VCP / MCP / CCP) |
 | `crates/profiles` | `auracast` | Transmisiones Auracast: la configuración y el volumen de una transmisión, 5.1 desde dos adaptadores, el asistente que indica a los receptores que reproduzcan la transmisión |
