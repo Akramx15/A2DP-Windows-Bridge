@@ -3,6 +3,8 @@
 //!
 //! Shared by the encode threads (crate pipeline) and the PC audio link
 //! (crate lan-audio), so that both read a source's channels the same way.
+//! The stages of the processing chain (crate chain-api) say which channels
+//! they take and give as a [`ChannelLayout`].
 //! No dependencies and no allocation.
 
 #![forbid(unsafe_code)]
@@ -56,6 +58,46 @@ pub fn speakers(channels: usize, mask: u32) -> [u32; MAX_INPUT] {
         *o = bit;
     }
     out
+}
+
+/// The channels of interleaved audio, in order: the speaker of each
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChannelLayout {
+    speakers: [u32; MAX_INPUT],
+    channels: usize,
+}
+
+impl ChannelLayout {
+    /// One channel for every speaker, as WASAPI names it
+    pub const MONO: ChannelLayout = ChannelLayout::of(&[speaker::FRONT_CENTER]);
+    pub const STEREO: ChannelLayout = ChannelLayout::of(&[speaker::FRONT_LEFT, speaker::FRONT_RIGHT]);
+
+    /// Channels in an order of their own: the speaker bit of each, 0 for
+    /// one that plays on none (more than [`MAX_INPUT`] are ignored)
+    pub const fn of(speakers: &[u32]) -> ChannelLayout {
+        let mut l = ChannelLayout { speakers: [0; MAX_INPUT], channels: 0 };
+        while l.channels < speakers.len() && l.channels < MAX_INPUT {
+            l.speakers[l.channels] = speakers[l.channels];
+            l.channels += 1;
+        }
+        l
+    }
+
+    /// A source's `channels` with the speakers of `mask`, read as
+    /// [`speakers`] does
+    pub fn from_mask(channels: usize, mask: u32) -> ChannelLayout {
+        ChannelLayout { speakers: speakers(channels, mask), channels: channels.min(MAX_INPUT) }
+    }
+
+    /// Samples of a frame
+    pub const fn channels(&self) -> usize {
+        self.channels
+    }
+
+    /// The speaker bit of each channel (0: none)
+    pub fn speakers(&self) -> &[u32] {
+        &self.speakers[..self.channels]
+    }
 }
 
 /// Gains of each interleaved input channel into the left and right of a
@@ -125,6 +167,18 @@ mod tests {
         assert_eq!(speakers(6, 0x3)[..6], [0x1, 0x2, 0x4, 0x8, 0x10, 0x20]);
         assert_eq!(speakers(2, 0)[..2], [0x1, 0x2]);
         assert_eq!(speakers(8, 0)[6..], [0x200, 0x400]);
+    }
+
+    #[test]
+    fn a_layout_is_the_speakers_in_order() {
+        assert_eq!(ChannelLayout::from_mask(2, 0), ChannelLayout::STEREO);
+        assert_eq!(ChannelLayout::from_mask(1, 0), ChannelLayout::MONO);
+        assert_eq!(ChannelLayout::from_mask(6, 0x60F).speakers(), [0x1, 0x2, 0x4, 0x8, 0x200, 0x400]);
+        // Not in the mask's order, one channel without a speaker
+        let own = ChannelLayout::of(&[0x10, 0, 0x1]);
+        assert_eq!((own.channels(), own.speakers()), (3, &[0x10, 0, 0x1][..]));
+        assert_eq!(ChannelLayout::of(&[1; 9]).channels(), MAX_INPUT);
+        assert_eq!(ChannelLayout::from_mask(10, 0).channels(), MAX_INPUT);
     }
 
     #[test]
