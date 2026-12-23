@@ -468,8 +468,8 @@ pub struct UsbSelector {
     /// modules, e.g. Foxconn 0489:E0D8, #674); MediaTek's own VID needs no
     /// entry
     pub mediatek: Vec<(u16, u16)>,
-    /// Instance IDs never opened: the A2DP sink tool's own adapter while
-    /// another process of BlueCaster has it (developer mode)
+    /// Instance IDs never opened: the adapters other processes of BlueCaster
+    /// have (the A2DP sink tool's, the Auracast assistant's; developer mode)
     pub excluded: Vec<String>,
     /// How the adapter is reached
     pub link: LinkMethod,

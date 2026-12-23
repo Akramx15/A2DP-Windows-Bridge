@@ -5084,12 +5084,20 @@ dependencies = [
 name = "le-audio"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "le-stream",
  "tracing",
 ]
 
 [[package]]
 name = "le-game-codec"
 version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "le-stream"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "tracing",
+]
 
 [[package]]
 name = "lebe"
@@ -5412,7 +5420,7 @@ dependencies = [
 name = "media-queue"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "le-audio",
+ "le-stream",
  "rtrb",
  "tracing",
 ]
@@ -6734,8 +6742,8 @@ dependencies = [
  "chain-api",
  "codec",
  "dsp",
- "le-audio",
  "le-game-codec",
+ "le-stream",
  "media-queue",
  "proptest",
  "rtrb",

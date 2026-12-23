@@ -47,6 +47,7 @@ members = [
     "crates/stack/bt-stack",
     "crates/stack/bt-stack-host",
     "crates/codecs/a2dp-sink",
+    "crates/processing/le-stream",
     "crates/processing/media-queue",
     "crates/processing/pipeline",
     "crates/processing/multi-output",
@@ -128,6 +129,7 @@ a2dp-sink = { path = "crates/codecs/a2dp-sink" }
 media-queue = { path = "crates/processing/media-queue" }
 pipeline = { path = "crates/processing/pipeline", default-features = false }
 multi-output = { path = "crates/processing/multi-output" }
+le-stream = { path = "crates/processing/le-stream" }
 chain-api = { path = "crates/processing/chain-api" }
 spatial-matrix = { path = "crates/processing/spatial-matrix" }
 bluecaster-core = { path = "crates/app/core", default-features = false }

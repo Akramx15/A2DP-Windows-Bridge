@@ -16,6 +16,7 @@ use driver_info::DriverKind;
 use driver_info::usb::UsbDevice;
 use hci_transport::{LinkMethod, TransportConfig};
 
+use crate::adapter_registry::{Role, left_to_others, registry};
 use crate::settings::Settings;
 
 /// A USB Bluetooth adapter as the UI and the stack setup see it
@@ -489,8 +490,28 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
             }
         }
     }
-    // The A2DP sink tool's own adapter (developer mode) is not this stack's:
-    // its chip counts for nothing here
+    // With no adapter named on the command line: those other roles have are
+    // left to them (a child process knows of none, its adapter is named)
+    if let TransportConfig::Usb(sel) = &mut *transport
+        && sel.instance_id.is_none()
+        && sel.vid_pid.is_none()
+    {
+        let excluded = |id: &str| sel.excluded.iter().any(|x| x.eq_ignore_ascii_case(id));
+        let free: Vec<&str> = present
+            .iter()
+            .filter(|a| usable(a, settings.own_driver()) && !a.device.in_use())
+            .map(|a| a.device.instance_id.as_str())
+            .filter(|id| !excluded(id))
+            .collect();
+        let claimed: Vec<(Role, String)> =
+            registry().of_others(Role::MainStack).into_iter().filter(|(_, id)| !excluded(id)).collect();
+        for (role, id) in left_to_others(&free, &settings.adapter_id, &claimed) {
+            tracing::info!("adapter: one is left to another role ({role:?})");
+            sel.excluded.push(id);
+        }
+    }
+    // An adapter of another role (the A2DP sink tool's, developer mode) is
+    // not this stack's: its chip counts for nothing here
     let excluded = match &*transport {
         TransportConfig::Usb(sel) => sel.excluded.clone(),
         _ => Vec::new(),

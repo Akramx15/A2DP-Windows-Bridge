@@ -24,6 +24,10 @@
 //! - [`bass`]: the Broadcast Receive State of a receiver (BASS)
 //! - [`ad`]: advertising data and UUIDs as text (the probes)
 //!
+//! The types of a planned stream, the SDU queue and the replay's frames are
+//! in the le-stream crate, which the encode thread uses too. They are
+//! re-exported here at their old paths.
+//!
 //! The BTstack side (scan, connect, GATT, BAP state machine, ISO sending,
 //! the profile modules) is in bt-host's `le` module; LC3 is in lc3-sys.
 
@@ -42,5 +46,6 @@ pub mod pacs_ascs;
 pub mod plan;
 pub mod presets;
 pub mod replay;
-pub mod sdu_queue;
 pub mod vcp_scale;
+
+pub use le_stream::sdu_queue;

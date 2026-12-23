@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 # le.rs, iso.rs: the LE Audio SDU jitter buffer and the microphone's preset
-le-audio.workspace = true
+le-stream.workspace = true
 tracing.workspace = true
 rtrb.workspace = true
 

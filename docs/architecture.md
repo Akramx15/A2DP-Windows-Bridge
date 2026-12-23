@@ -146,7 +146,7 @@ Audio passes through the layers in this order: audio → codecs → processing �
 - The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` takes encoded packets from `media-queue`.
 - The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`. `hci-transport` implements the trait.
 
-Other dependencies do not follow this order yet. For example, `pipeline` and `media-queue` use `le-audio` from `profiles`.
+Other dependencies do not follow this order yet. For example, `auracast` uses `bt-api` from `stack`.
 
 Code that calls the operating system stays in the layer that owns it:
 
@@ -179,6 +179,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/codecs` | `a2dp-sink` | The A2DP sink tool's receive side: depacketizes and decodes what a source sends |
 | `crates/processing` | `pipeline` | PCM rings, format conversion, downmix, encoding, media payloads, pacing, ABR |
 | `crates/processing` | `media-queue` | Carries encoded audio from the encode threads to the stack: the media packet ring, the LE Audio SDU queues, the link statistics |
+| `crates/processing` | `le-stream` | Shared by the encode threads and the LE Audio code: the configuration of a stream (its channels, codec and timing) and the queue of encoded audio in between |
 | `crates/processing` | `multi-output` | Sends one capture to several outputs: the delays that keep the outputs in sync, a pair with one output for each ear, the bit rate the outputs share |
 | `crates/processing` | `chain-api` | The contract for audio processing modules: one trait for spatial processing before the audio is split between the outputs, one for the processing of a single output, and a way to change a module's settings while audio plays |
 | `crates/processing` | `spatial-matrix` | The matrix mixer (developer mode), the first spatial module: mixes the source's channels for each output and applies the output's delay, polarity, EQ and crossover |

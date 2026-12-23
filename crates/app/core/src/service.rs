@@ -16,6 +16,7 @@ use bt_hci::capture::HciCapture;
 use hci_transport::{Transport, TransportConfig, UsbSelector};
 use media_queue::LinkStats;
 
+use crate::adapter_registry::{Claim, Role, registry};
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
 use crate::report::SessionReport;
@@ -820,6 +821,8 @@ pub(crate) struct Inner {
     /// The adapter the running stack was started for (adapter::adapter_for;
     /// empty: automatic)
     host_adapter: Mutex<String>,
+    /// The adapter the running stack opened, in the registry
+    adapter_claim: Mutex<Option<Claim>>,
     /// The adapter the running broadcast's stack opened (its instance ID):
     /// a broadcast set up again goes on the same one, also when none is
     /// chosen; empty: no broadcast, or none opened yet
@@ -1390,6 +1393,7 @@ impl Inner {
         }
         if let Some(h) = slot.take() {
             tracing::info!("Auracast: the broadcast ended, leaving the Auracast adapter");
+            let _until_closed = self.take_adapter_claim();
             h.shutdown();
             self.adapter_changed(false);
         }
@@ -1534,6 +1538,8 @@ impl Inner {
                     self.streamed.store(false, Ordering::Release);
                     self.note_le_capable(&h);
                     self.pump_events(&h);
+                    *self.adapter_claim.lock().unwrap_or_else(|e| e.into_inner()) =
+                        hci_transport::usb::last_opened_instance().map(|id| registry().claim(Role::MainStack, &id));
                     self.adapter_changed(true);
                     return Ok(h);
                 }
@@ -1579,6 +1585,13 @@ impl Inner {
             m.as_ref().map_or("no more to tell", |m| m.key.as_str())
         );
         m.as_ref().map(crate::adapter_health::core_msg)
+    }
+
+    /// The running stack's claim on its adapter, for whoever shuts the stack
+    /// down: taken before the shutdown (the next stack makes its own right
+    /// after), dropped once the adapter is closed
+    fn take_adapter_claim(&self) -> Option<Claim> {
+        self.adapter_claim.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The state's adapter in use: the one the stack opened (`running`), or
@@ -1792,6 +1805,7 @@ impl Inner {
                 }
                 Some(why) => {
                     tracing::warn!("restarting BTstack: {why}");
+                    let _until_closed = self.take_adapter_claim();
                     h.shutdown();
                     *slot = None;
                     self.hid_stack_stopped();
@@ -1881,6 +1895,7 @@ impl Inner {
         let old = self.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = old {
             tracing::info!("stopping BTstack until the PC resumes");
+            let _until_closed = self.take_adapter_claim();
             h.shutdown_lost();
             self.hid_stack_stopped();
             self.adapter_changed(false);
@@ -1932,6 +1947,7 @@ impl Inner {
     ) -> Result<bt_chips::probe::ProbeReport, Msg> {
         let mut slot = self.host.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = slot.take() {
+            let _until_closed = self.take_adapter_claim();
             h.shutdown();
             self.adapter_changed(false);
         }
@@ -1939,6 +1955,9 @@ impl Inner {
         if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport.config, instance_id) {
             // The link of this adapter, not of the one configure chose
             sel.link = crate::adapter::link_for_instance(&id, self.adapter_filter(), self.own_driver());
+            // Asked for by name: only the A2DP sink tool's stays left out
+            let sink = self.sink.own_adapter();
+            sel.excluded.retain(|x| !x.eq_ignore_ascii_case(&id) || sink.as_ref() == Some(x));
             sel.instance_id = Some(id);
             sel.vid_pid = None;
             sel.preferred = None;
@@ -1954,6 +1973,7 @@ impl Inner {
         let old = self.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = old {
             let t = Instant::now();
+            let _until_closed = self.take_adapter_claim();
             // Also when the session still holds the Arc: the adapter must be
             // free for the next stack
             h.shutdown();
@@ -2823,6 +2843,7 @@ impl Service {
             asha_cli: AtomicBool::new(false),
             broadcast: AtomicBool::new(false),
             host_adapter: Mutex::new(String::new()),
+            adapter_claim: Mutex::new(None),
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
             le_stream: Mutex::new(None),
@@ -3248,11 +3269,21 @@ impl Service {
         r
     }
 
+    /// The USB adapter (instance ID) the running stack has open
+    fn open_adapter(&self) -> Option<String> {
+        self.host().and_then(|_| registry().current(Role::MainStack))
+    }
+
     /// The USB adapters (instance IDs) a stack has open or is about to: the
-    /// core's own, and the A2DP sink tool's
+    /// core's own, the A2DP sink tool's, the Auracast assistants' and the one
+    /// of classic surround's rear core
     pub fn adapters_in_use(&self) -> Vec<String> {
-        let own = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
-        own.into_iter().chain(self.inner.sink.own_adapter()).chain(crate::assist_child::own_adapter()).collect()
+        self.open_adapter()
+            .into_iter()
+            .chain(self.inner.sink.own_adapter())
+            .chain(crate::assist_child::own_adapter())
+            .chain(registry().current(Role::ClassicRear))
+            .collect()
     }
 
     /// The Auracast assistants' own adapter (developer mode,
@@ -3275,11 +3306,7 @@ impl Service {
         // The broadcast's adapter: the one chosen for broadcasts, else the
         // one Bluetooth runs on now (none chosen: the one it opened)
         let broadcast = crate::adapter::adapter_for(&s, true).trim().to_string();
-        let broadcast = if broadcast.is_empty() {
-            self.host().and_then(|_| hci_transport::usb::last_opened_instance()).unwrap_or_default()
-        } else {
-            broadcast
-        };
+        let broadcast = if broadcast.is_empty() { self.open_adapter().unwrap_or_default() } else { broadcast };
         if broadcast.eq_ignore_ascii_case(&id) {
             tracing::warn!("Auracast assistant: its adapter is the broadcast's, the assistants run there");
             return None;
@@ -3314,8 +3341,7 @@ impl Service {
             return Err(Msg::new("error.sink_adapter_unavailable"));
         }
         let headphones = self.settings().adapter_id;
-        // The adapter this core's stack has open (the process's last open)
-        let running = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
+        let running = self.open_adapter();
         if headphones.trim().eq_ignore_ascii_case(id) || running.is_some_and(|r| r.eq_ignore_ascii_case(id)) {
             return Err(Msg::new("error.sink_adapter_in_use"));
         }
@@ -5771,6 +5797,19 @@ mod tests {
         s.set_settings(settings);
         s.inner.on_device_connected(addr);
         assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rear_cores_adapter_is_in_use_while_it_runs() {
+        const REAR: &str = r"USB\VID_0BDA&PID_8771\the_rear_cores_adapter";
+        let dir = std::env::temp_dir().join(format!("bc-rear-in-use-{}", std::process::id()));
+        let service = service_in(dir.clone());
+        let claim = registry().claim(Role::ClassicRear, REAR);
+        assert_eq!(service.adapters_in_use(), [REAR]);
+        drop(claim);
+        assert!(service.adapters_in_use().is_empty());
+        drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
