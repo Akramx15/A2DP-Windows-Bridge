@@ -92,6 +92,16 @@ impl Claim {
     pub fn adapter(&self) -> &str {
         &self.adapter
     }
+
+    /// Another holder of the same role has the same adapter: one before,
+    /// still leaving it
+    pub fn shared(&self) -> bool {
+        let s = self.registry.lock();
+        let role = s.claims.iter().find(|c| c.id == self.id).map(|c| c.role);
+        s.claims
+            .iter()
+            .any(|c| c.id != self.id && Some(c.role) == role && c.adapter.eq_ignore_ascii_case(&self.adapter))
+    }
 }
 
 impl Drop for Claim {
@@ -123,8 +133,11 @@ mod tests {
     fn a_new_holder_on_the_same_adapter_outlasts_the_one_before() {
         let r = AdapterRegistry::default();
         let old = r.claim(Role::Assistant, A);
+        let _another_role = r.claim(Role::ClassicRear, A);
         let new = r.claim(Role::Assistant, &A.to_lowercase());
+        assert!(new.shared());
         drop(old);
+        assert!(!new.shared());
         assert!(r.current(Role::Assistant).is_some_and(|a| a.eq_ignore_ascii_case(A)));
         drop(new);
         assert_eq!(r.current(Role::Assistant), None);
