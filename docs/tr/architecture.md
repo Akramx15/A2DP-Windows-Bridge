@@ -155,7 +155,7 @@ Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `me
 - adaptör bağlantısını sağlayan `hci-transport`
 - `app/src` içindeki programlar
 
-Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılığıyla alır. Uygulamasını, sistemin o bölümünden sorumlu crate sağlar. Hook'ların çoğunu başlangıçta `bluecaster-core` ayarlar (`os_hooks`).
+Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılığıyla alır. Uygulamasını, sistemin o bölümünden sorumlu crate sağlar. Başlangıçta `bluecaster-core.exe`, çekirdeğe bir `os-api` uygulaması verir. Çekirdek de hook'ların çoğunu bununla ayarlar (`os_hooks`).
 
 `python tools/check_layers.py` bu kuralları denetler ve CI'da da çalışır. Betik, her istisnayı gerekçesiyle birlikte listeler.
 
@@ -193,8 +193,10 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
 | `crates/transport` | `bt-chips` | HCI başlatmasından önce denetleyiciyi hazırlama: yonga yükleyicileri (`bringup`), üretici yazılımı arama, yonga yoklaması ve yonga betikleri, yonga algılama |
 | `crates/transport` | `driver-proto` | Uygulama ile BlueCaster'ın kendi USB sürücüsü arasındaki iletiler |
-| `crates/transport` | `driver-info` | Windows'un bir adaptörün sürücüsü hakkında bildikleri, düz veri olarak: sürücü paketlerinin INF dosyaları, Zadig gibi araçların oluşturduğu paketler, yüklü sürücü. `win-sys` bu verileri okur, `bt-chips` kullanır |
+| `crates/transport` | `driver-info` | Windows'un bir USB adaptörü ve sürücüsü hakkında bildikleri, düz veri olarak: kimlikleri ve durumuyla aygıt, sürücü paketlerinin INF dosyaları, Zadig gibi araçların oluşturduğu paketler, yüklü sürücü. `win-sys` bu verileri okur, `bt-chips` ve çekirdek kullanır |
 | `crates/platform` | `win-sys` | Rust kitaplığı olmayan Win32 API'leri: MMCSS, varsayılan ses cihazı (IPolicyConfig), WLAN API (AFH), güç bildirimleri, Run anahtarı, medya tuşları, kanalın DACL'si, yetki yükseltme, WinUSB sürücü ataması (SetupAPI) ve Windows'un kendi Bluetooth'u (radyoları, eşleştirilmiş cihazları ve bağlantı anahtarları) |
+| `crates/platform` | `os-api` | Çekirdeğin Windows'tan ihtiyaç duydukları: her rol için bir trait (şifreli dosyalar, USB adaptörleri, Windows'un kendi Bluetooth'u, Wi-Fi, güç, sistem bilgileri, işlem, giriş, adlar) ve veri türleri |
+| `crates/platform` | `os-host` | `os-api` trait'lerini `win-sys` ile uygular |
 | `crates/platform` | `ipc` | Çekirdek ve pencerenin paylaştığı protokol türleri (serde; TypeScript türleri `ts-rs` ile üretilir) ve kanal çerçeveleme |
 | `crates/platform` | `service-trust` | BlueCaster hizmetinin durumunu Windows'a sorar ve bir kanalın gerçekten hizmete ait olduğunu doğrular |
 | `crates/platform` | `session-host` | Oturuma bağlı işleri (cihaz listeleri, yakalama, çalma) tek bir cephe olan `SessionHost` arkasında, ya çekirdeğin işleminde ya da adlandırılmış kanal üzerinden oturum aracısında (`--session-agent`) çalıştırır |

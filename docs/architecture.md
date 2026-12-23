@@ -154,7 +154,7 @@ Code that calls the operating system stays in the layer that owns it:
 - `hci-transport`, the connection to the adapter
 - the programs in `app/src`
 
-Every other crate takes what it needs from the operating system through a hook or a trait. A crate that owns that part of the system fills it in. `bluecaster-core` sets most of the hooks at start (`os_hooks`).
+Every other crate takes what it needs from the operating system through a hook or a trait. A crate that owns that part of the system fills it in. At start, `bluecaster-core.exe` passes the core an implementation of `os-api`, and the core uses it to set most of the hooks (`os_hooks`).
 
 `python tools/check_layers.py` checks these rules, and CI runs the script. The script lists every exception with its reason.
 
@@ -192,8 +192,10 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
 | `crates/transport` | `driver-proto` | The messages between the app and BlueCaster's own USB driver |
-| `crates/transport` | `driver-info` | What Windows says about an adapter's driver, as plain data: driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it and `bt-chips` uses it |
+| `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
+| `crates/platform` | `os-api` | What the core needs from Windows, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
+| `crates/platform` | `os-host` | Implements the `os-api` traits with `win-sys` |
 | `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`) and the pipe framing |
 | `crates/platform` | `service-trust` | Asks Windows about the BlueCaster service and checks that a pipe really belongs to the service |
 | `crates/platform` | `session-host` | Runs the session-bound work (device lists, capture, playback) behind one facade, `SessionHost`, either in the core's process or in the session agent (`--session-agent`) over a named pipe |

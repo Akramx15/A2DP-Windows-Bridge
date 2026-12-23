@@ -155,7 +155,7 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 - アダプターとの接続を受け持つ `hci-transport`
 - `app/src` のプログラム
 
-それ以外のクレートは、OS の機能が必要なとき、フックまたはトレイトを通して受け取ります。中身を用意するのは、その機能を受け持つクレートです。フックの多くは、`bluecaster-core` が起動時に設定します（`os_hooks`）。
+それ以外のクレートは、OS の機能が必要なとき、フックまたはトレイトを通して受け取ります。中身を用意するのは、その機能を受け持つクレートです。起動時に `bluecaster-core.exe` が `os-api` の実装をコアに渡し、コアはそれを使ってフックの多くを設定します（`os_hooks`）。
 
 これらの決まりは `python tools/check_layers.py` で確認でき、CI でも実行されます。例外とその理由は、すべてこのスクリプトに書かれています。
 
@@ -193,8 +193,10 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/transport` | `hci-transport` | `nusb` による HCI over USB（"H2"）と、仮想コントローラー（`tools/emu`）への H4 over TCP |
 | `crates/transport` | `bt-chips` | HCI の初期化前のコントローラーの準備: チップのローダー（`bringup`）、ファームウェアの検索、チップのプローブとチップスクリプト、チップの検出 |
 | `crates/transport` | `driver-proto` | アプリと BlueCaster 独自の USB ドライバーの間でやり取りするメッセージ |
-| `crates/transport` | `driver-info` | アダプターのドライバーについて Windows が持つ情報を表すデータ: ドライバーパッケージの INF、Zadig などのツールが生成したパッケージ、インストール済みのドライバー。`win-sys` が読み取り、`bt-chips` が使う |
+| `crates/transport` | `driver-info` | USB アダプターとそのドライバーについて Windows が持つ情報を表すデータ: デバイスの ID と状態、ドライバーパッケージの INF、Zadig などのツールが生成したパッケージ、インストール済みのドライバー。`win-sys` が読み取り、`bt-chips` とコアが使う |
 | `crates/platform` | `win-sys` | Rust のライブラリがない Win32 API: MMCSS、既定のオーディオデバイス（IPolicyConfig）、WLAN API（AFH）、電源通知、Run キー、メディアキー、パイプの DACL、昇格、WinUSB ドライバーの割り当て（SetupAPI）、Windows 自身の Bluetooth（その無線、ペアリング済みのデバイス、リンクキー） |
+| `crates/platform` | `os-api` | コアが Windows から必要とする機能。役割ごとのトレイト（暗号化ファイル、USB アダプター、Windows 自身の Bluetooth、Wi-Fi、電源、システム情報、プロセス、入力、名前）とデータ型 |
+| `crates/platform` | `os-host` | `os-api` のトレイトを `win-sys` で実装する |
 | `crates/platform` | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）とパイプのフレーム |
 | `crates/platform` | `service-trust` | BlueCaster サービスの状態を Windows に問い合わせ、パイプが本当にサービスのものかを確認する |
 | `crates/platform` | `session-host` | セッションに結び付いた処理（デバイスの一覧、キャプチャ、再生）を、1 つの窓口 `SessionHost` の裏で動かす。コアのプロセス内か、名前付きパイプでつないだセッションエージェント（`--session-agent`）で動く |
