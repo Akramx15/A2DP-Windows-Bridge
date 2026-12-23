@@ -287,6 +287,7 @@ impl Pipeline {
         // Before the stream info goes out: core never shows the last
         // stream's values for this one
         stats.set_live_codec(config.abr.then(|| live_codec(config.encoder.as_ref())));
+        stats.stages_delay_us.store(0, Ordering::Relaxed);
         tracing::debug!(
             "pipeline: start {kind} at {bitrate_kbps} kbps, input {:?}, sending {} ch, mtu {}, abr {}, buffer {:?}, \
              hold {}: capture ring {ring} bytes ({} ms)",
@@ -541,6 +542,7 @@ fn encode_thread(
         if eq.is_some() || xf.is_some() || mixer.is_some() { vec![0f32; round_frames * out_ch] } else { Vec::new() };
     let mut eq_was_on = false;
     let mut xf_was_on = false;
+    let mut stages_delay = StagesDelay::default();
     let mut packetizer = Packetizer::new(encoder.packet_rules(), mtu, input.sample_rate);
     // How often ABR looks at the queue: every 100 ms (LDAC, v1), or once per
     // packet sent with the queue depth seen before the round (LHDC V5,
@@ -743,10 +745,15 @@ fn encode_thread(
         let xf_now = if xf_on { xf.as_mut() } else { None };
         // A mixer that changes nothing of a stereo stream is left out: the
         // samples are then converted as without it, whatever their format
+        let mut delay_us = 0;
         let mixer_now = mixer.as_mut().and_then(|m| {
             m.refresh();
-            (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then_some(m)
+            (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then(|| {
+                delay_us = m.delay_us();
+                m
+            })
         });
+        stages_delay.publish(delay_us, sink.stats());
         let stages = Stages { mixer: mixer_now, first, xf: xf_now, eq: eq_now };
         let (from16, from32) = (pcm16.len(), pcm32.len());
         convert_round(raw, input.sample, in_ch, out_ch, fmt, stages, &mut eq_buf, &mut pcm16, &mut pcm32);
@@ -870,6 +877,22 @@ fn encode_thread(
     *control.stopped_at.lock().unwrap_or_else(|e| e.into_inner()) = Some(packetizer.continuation(timestamp));
     sink.stats().set_live_codec(None);
     sink
+}
+
+/// The delay of an encode thread's active modules, published when it changes
+/// ([`LinkStats::stages_delay_us`]; 0 when the thread starts), so that
+/// whoever keeps several outputs in step counts it in
+#[derive(Default)]
+pub(crate) struct StagesDelay(u32);
+
+impl StagesDelay {
+    #[inline]
+    pub(crate) fn publish(&mut self, us: u32, stats: &LinkStats) {
+        if us != self.0 {
+            self.0 = us;
+            stats.stages_delay_us.store(us, Ordering::Relaxed);
+        }
+    }
 }
 
 /// What a round goes through between the capture and the encoder (each

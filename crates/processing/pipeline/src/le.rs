@@ -1183,6 +1183,12 @@ impl LeEncoder {
         &self.frame.taken
     }
 
+    /// How much later the audio comes to the encoders because of the modules
+    /// at work (us)
+    fn stages_delay_us(&self) -> u32 {
+        self.mixer.as_ref().map_or(0, crate::mix::Mixer::delay_us)
+    }
+
     /// SDU sets encoded so far
     pub fn sets_encoded(&self) -> u64 {
         self.frame.sets
@@ -1414,6 +1420,7 @@ impl LePipeline {
             "LE pipeline: start, buffer {buffer:?}: capture ring {ring} bytes ({} ms)",
             (ring / input.frame_bytes().max(1)) as u64 * 1000 / u64::from(input.sample_rate.max(1))
         );
+        stats.stages_delay_us.store(0, Ordering::Relaxed);
         let (producer, consumer) = rtrb::RingBuffer::new(ring);
         let control = Control::new();
         let thread = {
@@ -1494,6 +1501,7 @@ fn le_encode_thread(
     let round_frames = (encoder.input.sample_rate as usize / 100).max(128);
     let mut read_buf = vec![0u8; round_frames * frame_bytes];
     let mut overflow_report = Instant::now();
+    let mut stages_delay = crate::StagesDelay::default();
     tracing::debug!(
         "LE encode thread: running, rounds of {round_frames} frames, priority hook {}",
         _priority.is_some()
@@ -1542,6 +1550,7 @@ fn le_encode_thread(
         }
         encoder.push(&read_buf[..bytes], &sink);
         encoder.frame.clock.flush(stats);
+        stages_delay.publish(encoder.stages_delay_us(), stats);
     }
     tracing::debug!(
         "LE encode thread: stopped after {} SDU sets, {} encode errors",

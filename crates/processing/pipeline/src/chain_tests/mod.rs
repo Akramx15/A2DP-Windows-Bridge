@@ -510,3 +510,16 @@ fn both_streams_of_classic_surround_play_what_they_played() {
     a2dp("classic 4.0, rear", StereoPart::PairRear, (6, 0x3f), false);
     a2dp("classic 4.0, rear with EQ", StereoPart::PairRear, (4, 0x33), true);
 }
+
+/// The delay of the modules at work is told when it changes, and gone when
+/// they are left out
+#[test]
+fn an_encode_thread_tells_the_delay_of_its_modules() {
+    let stats = LinkStats::default();
+    let told = || stats.stages_delay_us.load(std::sync::atomic::Ordering::Relaxed);
+    let mut delay = crate::StagesDelay::default();
+    for us in [0, 5_000, 5_000, 2_500, 0] {
+        delay.publish(us, &stats);
+        assert_eq!(told(), us);
+    }
+}

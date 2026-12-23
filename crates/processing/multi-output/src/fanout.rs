@@ -289,9 +289,15 @@ impl FanOut {
         }
     }
 
-    /// Each one's added delay from the reports and offsets now
+    /// Each one's added delay from the modules' delays, the reports and the
+    /// offsets now
     fn align(&mut self) {
-        let us = |s: &LinkStats| s.sink_delay().map_or(0, |d| d.as_micros() as u32);
+        // How long the audio takes from here to the ear, as far as known: the
+        // modules of the output's encode thread, then the delay it reports
+        let us = |s: &LinkStats| {
+            let modules = s.stages_delay_us.load(Ordering::Relaxed);
+            s.sink_delay().map_or(0, |d| d.as_micros() as u32).saturating_add(modules)
+        };
         self.reports.clear();
         for o in &mut self.outs {
             o.map.offset_us = o.offset.load(Ordering::Acquire);

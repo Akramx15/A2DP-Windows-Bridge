@@ -60,7 +60,7 @@ mod matrix;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use chain_api::{ChannelLayout, ParamCell, UNSEEN};
+use chain_api::{ChannelLayout, ParamCell, Stage, UNSEEN};
 use dsp::biquad::{Biquad, Coeffs};
 use dsp::eq::{EqHandle, EqProcessor, EqSettings};
 use speaker_layout::speaker::*;
@@ -859,6 +859,8 @@ pub struct Mixer {
     plain: bool,
     /// The caller left the mixer out of the last round
     bypassed: bool,
+    /// See [`Mixer::delay_us`]
+    delay_us: u32,
 }
 
 /// The samples a lane's equalizer takes at a time
@@ -1019,6 +1021,7 @@ impl Mixer {
             eq_scratch: vec![0.0; EQ_SCRATCH],
             plain: false,
             bypassed: false,
+            delay_us: 0,
         };
         m.refresh();
         m
@@ -1028,6 +1031,7 @@ impl Mixer {
     pub fn refresh(&mut self) {
         let Some(s) = self.handle.changed(&mut self.seen) else { return };
         let m = self.matrix.take(&s);
+        self.delay_us = self.matrix.info().delay_us;
         self.delay_polarity.set(&s);
         self.set_crossover(&s);
         self.limiter.set(s.sub_limit_db.filter(|_| self.outputs.has_sub()), self.rate);
@@ -1153,6 +1157,13 @@ impl Mixer {
                 *x = (*x * g).clamp(-c, c);
             }
         }
+    }
+
+    /// How much later the audio comes out because of its modules (us), as
+    /// they say themselves. The outputs' delays, which the user sets, are
+    /// not in it.
+    pub fn delay_us(&self) -> u32 {
+        self.delay_us
     }
 
     /// What the outputs feed (two: a pair of headphones or earbuds)

@@ -20,5 +20,9 @@ speaker-layout.workspace = true
 dsp.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+# A module of the tests
+chain-api.workspace = true
+
 [lints]
 workspace = true
