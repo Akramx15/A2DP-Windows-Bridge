@@ -191,6 +191,10 @@ jobs:
       - name: Unit tests
         timeout-minutes: 20
         run: cargo nextest run --workspace $NOT_ON_MACOS --exclude bt-store --locked --profile ci
+      - name: The Keychain test, with its output
+        # It passes without a keychain it can use, and says so: nextest shows
+        # no output of a passing test, so it runs once more here
+        run: cargo test -p os-host --locked a_real_keychain -- --nocapture
       - name: The core, type-checked
         # Its Rust code against macOS, without the C libraries: it links
         # BTstack, so it cannot be built here yet
