@@ -11,14 +11,16 @@ use pipeline::{CaptureInput, InputFormat, SampleType};
 
 use crate::LOG_TARGET;
 use crate::align::{DelayLine, added_delays_into, frames_in, ms_text};
+use crate::mapping::OutputMap;
 
 /// The stream's own capture, delayed when an output added plays later
 struct PrimaryLine {
     stats: Arc<LinkStats>,
     line: DelayLine,
     format: Option<InputFormat>,
-    /// us
-    added_us: u32,
+    /// Its mapping, of which only the delay counts here: its encode thread
+    /// takes the capture's channels, however many
+    map: OutputMap,
     /// Silence to feed, and what is due of a block (reused)
     zeros: Vec<u8>,
     due: Vec<u8>,
@@ -26,7 +28,14 @@ struct PrimaryLine {
 
 impl PrimaryLine {
     fn new(stats: Arc<LinkStats>) -> PrimaryLine {
-        PrimaryLine { stats, line: DelayLine::default(), format: None, added_us: 0, zeros: Vec::new(), due: Vec::new() }
+        PrimaryLine {
+            stats,
+            line: DelayLine::default(),
+            format: None,
+            map: OutputMap::through(2),
+            zeros: Vec::new(),
+            due: Vec::new(),
+        }
     }
 }
 
@@ -45,10 +54,12 @@ pub struct Output {
     pending: Vec<f32>,
     line: DelayLine,
     stats: Arc<LinkStats>,
-    /// The developer offset (us)
+    /// The developer offset (us), as the caller sets it
     offset: Arc<AtomicI32>,
-    /// us
-    added_us: u32,
+    /// Its mapping, of which the delay is carried out here. Its channels go
+    /// on as captured: which of them it plays is its encode thread's
+    /// [`Pick`](pipeline::channels::Pick).
+    map: OutputMap,
     floats: Vec<f32>,
     bytes: Vec<u8>,
     due: Vec<u8>,
@@ -93,7 +104,7 @@ impl Output {
             line: DelayLine::default(),
             stats,
             offset,
-            added_us: 0,
+            map: OutputMap::through(channels),
             floats: Vec::new(),
             bytes: Vec::new(),
             due: Vec::new(),
@@ -108,16 +119,16 @@ impl Output {
     }
 
     fn set_added(&mut self, us: u32) {
-        if us.abs_diff(self.added_us) >= 1000 || (us != self.added_us && us.is_multiple_of(1000)) {
+        if us.abs_diff(self.map.delay_us) >= 1000 || (us != self.map.delay_us && us.is_multiple_of(1000)) {
             tracing::info!(
                 target: LOG_TARGET,
                 "more headphones: output {} gets the audio {} later (was {})",
                 self.id + 1,
                 ms_text(us),
-                ms_text(self.added_us)
+                ms_text(self.map.delay_us)
             );
         }
-        self.added_us = us;
+        self.map.delay_us = us;
         self.line.set_target(frames_in(self.to_rate, us) * self.frame_bytes());
     }
 
@@ -232,7 +243,7 @@ impl FanOut {
 
     /// How much later the output `id` gets the audio now (ms)
     pub fn added_ms(&self, id: usize) -> u32 {
-        self.outs.iter().find(|o| o.id == id).map_or(0, |o| o.added_us / 1000)
+        self.outs.iter().find(|o| o.id == id).map_or(0, |o| o.map.delay_us / 1000)
     }
 
     /// Captured audio (`format`), or `silence` frames of it, for the
@@ -244,7 +255,7 @@ impl FanOut {
         if p.format != Some(format) {
             p.format = Some(format);
             p.line = DelayLine::default();
-            p.line.set_target(frames_in(format.sample_rate, p.added_us) * format.frame_bytes());
+            p.line.set_target(frames_in(format.sample_rate, p.map.delay_us) * format.frame_bytes());
         }
         if p.line.idle() {
             return false;
@@ -282,22 +293,25 @@ impl FanOut {
     fn align(&mut self) {
         let us = |s: &LinkStats| s.sink_delay().map_or(0, |d| d.as_micros() as u32);
         self.reports.clear();
-        self.reports.extend(self.outs.iter().map(|o| (us(&o.stats), o.offset.load(Ordering::Acquire))));
+        for o in &mut self.outs {
+            o.map.offset_us = o.offset.load(Ordering::Acquire);
+            self.reports.push((us(&o.stats), o.map.offset_us));
+        }
         let primary = added_delays_into(us(&self.primary.stats), &self.reports, &mut self.delays);
         for (o, &d) in self.outs.iter_mut().zip(&self.delays) {
             o.set_added(d);
         }
-        if primary.abs_diff(self.primary.added_us) >= 1000
-            || (primary != self.primary.added_us && primary.is_multiple_of(1000))
+        if primary.abs_diff(self.primary.map.delay_us) >= 1000
+            || (primary != self.primary.map.delay_us && primary.is_multiple_of(1000))
         {
             tracing::info!(
                 target: LOG_TARGET,
                 "more headphones: the stream's headphones get the audio {} later (was {})",
                 ms_text(primary),
-                ms_text(self.primary.added_us)
+                ms_text(self.primary.map.delay_us)
             );
         }
-        self.primary.added_us = primary;
+        self.primary.map.delay_us = primary;
         if let Some(f) = self.primary.format {
             self.primary.line.set_target(frames_in(f.sample_rate, primary) * f.frame_bytes());
         }

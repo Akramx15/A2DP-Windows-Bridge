@@ -5483,6 +5483,7 @@ dependencies = [
  "dsp",
  "media-queue",
  "pipeline",
+ "speaker-layout",
  "tracing",
 ]
 
