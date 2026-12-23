@@ -33,10 +33,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_api::{Host, SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
-use bt_host::{HostConfig, TransportConfig};
+use bt_host::HostConfig;
+use hci_transport::{Transport, TransportConfig};
 use serde::{Deserialize, Serialize};
 
 use crate::messages::Msg;
+use crate::stack::StackConfig;
 
 /// The child's first argument
 pub const CHILD_ARG: &str = "--sink-host";
@@ -684,7 +686,7 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     let own = sink_dir(&opts.config);
     let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
     let mut settings = crate::settings::Settings::default();
-    let transport = match &opts.transport {
+    let mut transport = match &opts.transport {
         ChildTransport::Tcp(addr) => TransportConfig::Tcp(addr.clone()),
         ChildTransport::Usb(id) => {
             // The main settings' own-driver switch: an adapter on
@@ -701,11 +703,12 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
             })
         }
     };
-    let mut c = HostConfig::new(transport, crate::a2dp_stack::setup());
+    let mut c = HostConfig::new(crate::a2dp_stack::setup());
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
-    crate::adapter::configure(&mut c, &settings, &own);
+    crate::adapter::configure(&mut c, &mut transport, &settings, &own);
     c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
+    let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
     match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {

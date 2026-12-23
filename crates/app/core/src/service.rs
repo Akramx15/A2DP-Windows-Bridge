@@ -12,14 +12,15 @@ use std::time::{Duration, Instant};
 
 use bt_api::{DiscoveredDevice, HeadsetMic, Host, HostEvent, InitFailure, LeDeviceId, LeScanResult};
 use bt_hci::capture::HciCapture;
-use bt_host::{HostConfig, LeConfig, TransportConfig};
-use hci_transport::UsbSelector;
+use bt_host::{HostConfig, LeConfig};
+use hci_transport::{Transport, TransportConfig, UsbSelector};
 use media_queue::LinkStats;
 
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
 use crate::report::SessionReport;
 use crate::settings::Settings;
+use crate::stack::StackConfig;
 use crate::stream::{self, SourceRequest, StreamInfo, StreamRequest, StreamState};
 
 /// [`Service::outputs_add`]'s refusal of the stream's own headphones
@@ -1399,7 +1400,7 @@ impl Inner {
     /// aids, or keyboards and mice, whose LE scans and connections on this
     /// stack the broker would take for Windows'); false for a probe of the
     /// adapter itself
-    fn host_config(&self, le_on: bool, asha_on: bool, shared_radio: bool) -> HostConfig {
+    fn host_config(&self, le_on: bool, asha_on: bool, shared_radio: bool) -> StackConfig {
         let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // The Auracast adapter for a broadcast: configure opens it first
         s.adapter_id = self.wanted_adapter();
@@ -1424,7 +1425,7 @@ impl Inner {
         if shared_radio && sharing.is_none() && s.shared_radio().is_some() && le_in_use {
             tracing::info!("shared radio: skipped while LE Audio, hearing aids or keyboards and mice are on");
         }
-        let transport = match (&self.opts.hci_tcp, sharing) {
+        let mut transport = match (&self.opts.hci_tcp, sharing) {
             (Some(addr), _) => TransportConfig::Tcp(addr.clone()),
             (None, Some((adapter, peers, link))) => TransportConfig::SharedRadio { adapter, peers, link },
             // bt-host adds the adapters it knows to `known`; never the A2DP
@@ -1438,11 +1439,11 @@ impl Inner {
                 TransportConfig::Usb(usb)
             }
         };
-        let mut c = HostConfig::new(transport, crate::a2dp_stack::setup());
+        let mut c = HostConfig::new(crate::a2dp_stack::setup());
         c.link_key_file = Some(crate::paths::link_keys_file(&self.opts.config_dir));
         c.firmware_dir = Some(crate::paths::firmware_dir(&self.opts.config_dir));
         c.capture = self.opts.capture.clone();
-        crate::adapter::configure(&mut c, &s, &self.opts.config_dir);
+        crate::adapter::configure(&mut c, &mut transport, &s, &self.opts.config_dir);
         let cli = self.le_cli.lock().unwrap_or_else(|e| e.into_inner()).clone();
         c.le_audio = le_config(le_on, cli.as_ref(), &self.opts);
         // The LE keys of classic devices do not depend on LE Audio (issue
@@ -1470,15 +1471,16 @@ impl Inner {
             let _ = events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::Loader(p.clone()));
         }));
         // The Adapters screen shows the shared radio's state
-        if matches!(c.transport, TransportConfig::SharedRadio { .. }) {
+        let mut on_shared_radio: Option<hci_transport::shared::SharedRadioHook> = None;
+        if matches!(transport, TransportConfig::SharedRadio { .. }) {
             let events = Mutex::new(self.events.lock().unwrap_or_else(|e| e.into_inner()).clone());
-            c.on_shared_radio = Some(Arc::new(move |s| {
+            on_shared_radio = Some(Arc::new(move |s| {
                 let _ = events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::SharedRadio(s.clone()));
             }));
         }
         tracing::debug!(
             "host config: transport {:?}, firmware dir {:?}, realtek pid {:04x} files {:?}, intel loader {}, mediatek loader {}, qualcomm loader {}, atheros loader {}, realtek driver chip {:04X?}, broadcom ids {}, LE {} (cli {:?})",
-            c.transport,
+            transport,
             c.firmware_dir,
             c.realtek_pid,
             c.realtek_files,
@@ -1491,7 +1493,7 @@ impl Inner {
             c.le_audio.is_some(),
             cli
         );
-        c
+        StackConfig { host: c, transport: Transport { config: transport, on_shared_radio } }
     }
 
     fn start_host(self: &Arc<Self>) -> Result<Arc<dyn Host>, Msg> {
@@ -1925,7 +1927,7 @@ impl Inner {
         &self,
         instance_id: Option<String>,
         what: &str,
-        run: impl FnOnce(HostConfig) -> Result<bt_chips::probe::ProbeReport, InitFailure>,
+        run: impl FnOnce(StackConfig) -> Result<bt_chips::probe::ProbeReport, InitFailure>,
     ) -> Result<bt_chips::probe::ProbeReport, Msg> {
         let mut slot = self.host.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = slot.take() {
@@ -1933,7 +1935,7 @@ impl Inner {
             self.adapter_changed(false);
         }
         let mut c = self.host_config(false, false, false);
-        if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport, instance_id) {
+        if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport.config, instance_id) {
             // The link of this adapter, not of the one configure chose
             sel.link = crate::adapter::link_for_instance(&id, self.adapter_filter(), self.own_driver());
             sel.instance_id = Some(id);

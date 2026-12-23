@@ -13,7 +13,8 @@
 //! here: no BTstack types, constants or behaviour, and no dependency on a
 //! stack crate. Only what HCI, H4 and USB define, the transport contract
 //! itself, and the capture of the packets that go through it ([`capture`]:
-//! the .pklg files and the flight recorder).
+//! the .pklg files and the flight recorder). A stack gets its transport as a
+//! [`TransportSource`] and never names one.
 
 #![forbid(unsafe_code)]
 
@@ -21,6 +22,9 @@ use std::sync::Arc;
 
 pub mod capture;
 pub mod consts;
+pub mod source;
+
+pub use source::{TransportKind, TransportSource, UsbNeeds};
 
 /// An HCI transport, driven by the host stack on its own thread
 pub trait HciBackend: Send {

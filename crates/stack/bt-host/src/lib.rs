@@ -68,9 +68,8 @@ pub use bt_api::tuning::{
     set_cig_overrides, set_fast_realign, set_game_flush_timeout, set_game_mic, set_game_mode,
     set_game_presentation_delay, set_le_side_names, set_mic_game_any_chip, set_realign_off, set_send_lead,
 };
-use bt_hci::HciBackend;
+use bt_hci::{TransportKind, TransportSource, UsbNeeds};
 use btstack_sys::{AclState, Remote, Stack};
-use hci_transport::{LinkMethod, TcpH4, UsbSelector};
 
 use app::{HostApp, Job, Setup};
 pub use btstack_sys::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, expect_transport_loss, set_ctkd};
@@ -197,28 +196,6 @@ pub const CONNECT_ATTEMPTS: u32 = 3;
 /// controller refused our page for it
 const CROSSED_LINK_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// How to reach the controller
-#[derive(Debug, Clone)]
-pub enum TransportConfig {
-    /// A USB adapter; the selector's `link` says how it is reached (WinUSB
-    /// or BlueCaster's driver)
-    Usb(UsbSelector),
-    /// H4 over TCP, "host:port" (tools/emu)
-    Tcp(String),
-    /// Classic audio and BLE peripherals of Windows' on the same USB
-    /// adapter (experimental): this host opens the adapter with a broker in
-    /// front, and gives Windows a virtual controller over USB/IP
-    SharedRadio {
-        /// The adapter, "VID:PID"
-        adapter: String,
-        /// The peripherals Windows may connect to, "XX:XX:XX:XX:XX:XX"
-        peers: Vec<String>,
-        /// How the adapter is reached: WinUSB or BlueCaster's driver, as
-        /// the core picked for it (its firmware loader takes the same link)
-        link: LinkMethod,
-    },
-}
-
 /// Fills the AFH host channel classification from the PC's Wi-Fi (core
 /// implements it with win-sys); called on the BTstack thread every 30 s or
 /// when the policy changes
@@ -238,7 +215,6 @@ pub struct AfhClassification {
 }
 
 pub struct HostConfig {
-    pub transport: TransportConfig,
     /// The link key file, link_keys.txt (None: in memory only)
     pub link_key_file: Option<PathBuf>,
     /// Folder of the firmware files (None: the executable's folder)
@@ -303,9 +279,6 @@ pub struct HostConfig {
     /// Told where a chip loader (Intel's download) is while the adapter
     /// starts, for the Adapters screen
     pub on_loader: Option<bringup::LoaderHook>,
-    /// Told where the shared radio is ([`TransportConfig::SharedRadio`]),
-    /// for the Adapters screen
-    pub on_shared_radio: Option<hci_transport::shared::SharedRadioHook>,
     /// The adapter's Bluetooth name, as headphones show it ([`local_name`])
     pub local_name: String,
     /// USB VID:PID of the adapter a firmware loader runs for: its driver
@@ -349,9 +322,8 @@ pub fn local_name(computer: &str) -> String {
 }
 
 impl HostConfig {
-    pub fn new(transport: TransportConfig, a2dp: A2dpSetup) -> HostConfig {
+    pub fn new(a2dp: A2dpSetup) -> HostConfig {
         HostConfig {
-            transport,
             link_key_file: None,
             firmware_dir: None,
             realtek_pid: 0,
@@ -375,7 +347,6 @@ impl HostConfig {
             battery: false,
             voice: false,
             on_loader: None,
-            on_shared_radio: None,
             local_name: APP_LOCAL_NAME.into(),
             firmware_adapter: None,
             a2dp,
@@ -541,32 +512,15 @@ fn shared_radio_loader(vid: u16, pid: u16) -> Option<SharedRadioLoader> {
     }
 }
 
-/// The transport; `voice` (HostConfig::voice): USB carries SCO over
-/// interface 1 (an H2 transport), otherwise it has no SCO path at all
-fn backend(
-    transport: &TransportConfig,
-    voice: bool,
-    on_shared_radio: Option<hci_transport::shared::SharedRadioHook>,
-) -> Box<dyn HciBackend> {
-    match transport {
-        TransportConfig::Tcp(addr) => Box::new(TcpH4::new(addr.clone())),
-        TransportConfig::SharedRadio { adapter, peers, link } => Box::new(
-            hci_transport::shared::SharedRadio::new(adapter, peers, on_shared_radio)
-                .with_mediatek(chips::mediatek_usb_ids().collect())
-                .with_link(*link),
-        ),
-        TransportConfig::Usb(sel) => {
-            let mut sel = sel.clone();
-            // Realtek controllers BTstack's driver knows, and a few others
-            // that do not identify as Bluetooth class
-            sel.known.extend(btstack_sys::realtek_usb_ids());
-            sel.known.extend([(0x0A12, 0x0001), (0x8087, 0x0029), (0x8087, 0x0032)]);
-            // MediaTek modules under their maker's VID: the MediaTek path
-            // for ISO data (#674)
-            sel.mediatek.extend(chips::mediatek_usb_ids());
-            hci_transport::usb_backend(sel, voice)
-        }
-    }
+/// What this stack tells a USB transport; `voice` (HostConfig::voice): USB
+/// carries SCO over interface 1 (an H2 transport), otherwise it has no SCO
+/// path at all
+fn usb_needs(voice: bool) -> UsbNeeds {
+    // Realtek controllers BTstack's driver knows, and a few others that do
+    // not identify as Bluetooth class
+    let mut known: Vec<(u16, u16)> = btstack_sys::realtek_usb_ids().into_iter().collect();
+    known.extend([(0x0A12, 0x0001), (0x8087, 0x0029), (0x8087, 0x0032)]);
+    UsbNeeds { sco: voice, known, mediatek: chips::mediatek_usb_ids().collect() }
 }
 
 /// BTstack's Realtek firmware table: VID, PID, firmware name ("rtl8852bu_fw").
@@ -604,9 +558,13 @@ fn exe_dir() -> PathBuf {
 }
 
 impl BtHost {
-    /// Starts BTstack and waits until HCI works
-    pub fn start(config: HostConfig, stats: Arc<LinkStats>) -> Result<BtHost, InitFailure> {
-        let host = BtHost::launch(config, stats, None)?;
+    /// Starts BTstack on `transport` and waits until HCI works
+    pub fn start(
+        config: HostConfig,
+        transport: Box<dyn TransportSource>,
+        stats: Arc<LinkStats>,
+    ) -> Result<BtHost, InitFailure> {
+        let host = BtHost::launch(config, transport, stats, None)?;
         match host.wait_init() {
             Ok(()) => Ok(host),
             Err(f) => {
@@ -616,21 +574,27 @@ impl BtHost {
         }
     }
 
-    /// The chip probe (crate::probe) on the adapter `config` opens, in place
-    /// of HCI init: read commands only. The stack is shut down afterwards,
-    /// releasing the adapter. Err only when no stack could run at all.
-    pub fn probe(config: HostConfig) -> Result<probe::ProbeReport, InitFailure> {
-        BtHost::run_tool(config, Box::new(|_| Box::new(probe::Probe::new())), PROBE_TIMEOUT)
+    /// The chip probe (crate::probe) on the adapter `transport` opens, in
+    /// place of HCI init: read commands only. The stack is shut down
+    /// afterwards, releasing the adapter. Err only when no stack could run
+    /// at all.
+    pub fn probe(config: HostConfig, transport: Box<dyn TransportSource>) -> Result<probe::ProbeReport, InitFailure> {
+        BtHost::run_tool(config, transport, Box::new(|_| Box::new(probe::Probe::new())), PROBE_TIMEOUT)
     }
 
-    /// A chip script (crate::script) on the adapter `config` opens, in place
-    /// of HCI init; its uploads read the firmware folder. Whether the script
-    /// may run (writes, denied opcodes) is the caller's to decide. The stack
-    /// is shut down afterwards.
-    pub fn run_script(config: HostConfig, script: script::Script) -> Result<probe::ProbeReport, InitFailure> {
+    /// A chip script (crate::script) on the adapter `transport` opens, in
+    /// place of HCI init; its uploads read the firmware folder. Whether the
+    /// script may run (writes, denied opcodes) is the caller's to decide.
+    /// The stack is shut down afterwards.
+    pub fn run_script(
+        config: HostConfig,
+        transport: Box<dyn TransportSource>,
+        script: script::Script,
+    ) -> Result<probe::ProbeReport, InitFailure> {
         let timeout = script_timeout(&script);
         BtHost::run_tool(
             config,
+            transport,
             Box::new(move |dir| {
                 let dir = dir.to_path_buf();
                 let reader = Box::new(move |name: &str| std::fs::read(dir.join(name)).ok());
@@ -640,9 +604,14 @@ impl BtHost {
         )
     }
 
-    fn run_tool(config: HostConfig, tool: ToolLoader, timeout: Duration) -> Result<probe::ProbeReport, InitFailure> {
+    fn run_tool(
+        config: HostConfig,
+        transport: Box<dyn TransportSource>,
+        tool: ToolLoader,
+        timeout: Duration,
+    ) -> Result<probe::ProbeReport, InitFailure> {
         let (tx, rx) = mpsc::channel();
-        let host = BtHost::launch(config, Arc::new(LinkStats::default()), Some((tx, tool)))?;
+        let host = BtHost::launch(config, transport, Arc::new(LinkStats::default()), Some((tx, tool)))?;
         let report = rx.recv_timeout(timeout).unwrap_or_else(|_| probe::ProbeReport {
             error: Some("it did not finish in time".into()),
             ..probe::ProbeReport::default()
@@ -656,6 +625,7 @@ impl BtHost {
     /// script), its report to the sender
     fn launch(
         mut config: HostConfig,
+        transport: Box<dyn TransportSource>,
         stats: Arc<LinkStats>,
         tool: Option<(mpsc::Sender<probe::ProbeReport>, ToolLoader)>,
     ) -> Result<BtHost, InitFailure> {
@@ -679,11 +649,11 @@ impl BtHost {
         let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
         let (events_tx, events_rx) = mpsc::channel::<HostEvent>();
         let (remote_tx, remote_rx) = mpsc::channel::<(Remote, MediaSink)>();
-        let shared_radio = matches!(config.transport, TransportConfig::SharedRadio { .. });
-        let tcp = matches!(config.transport, TransportConfig::Tcp(_));
+        let shared_radio = transport.kind() == TransportKind::SharedRadio;
+        let tcp = transport.kind() == TransportKind::Tcp;
         // No adapter of our own to set up: the emulator's controller, or the
         // shared radio's (an Intel adapter's firmware loads first, below)
-        let virtual_controller = !matches!(config.transport, TransportConfig::Usb(_));
+        let virtual_controller = transport.kind() != TransportKind::Usb;
         let capture = config.capture.clone();
         let le_on = config.le_audio.is_some();
         let voice_on = config.voice;
@@ -704,7 +674,7 @@ impl BtHost {
         let le_shared = Arc::new(le::core::LeShared::default());
         tracing::debug!(
             "host start: transport {:?}, realtek pid 0x{:04X} files {:?}, intel loader {}, mediatek loader {}, qualcomm loader {}, atheros loader {}, realtek driver chip {:04X?}, broadcom {:04X?}, payload limit {}, le audio {}, battery {}",
-            config.transport,
+            transport,
             config.realtek_pid,
             config.realtek_files,
             config.intel_loader,
@@ -728,7 +698,6 @@ impl BtHost {
                 .spawn(move || {
                     let _priority = RUNLOOP_PRIORITY_HOOK.get().map(|h| h());
                     let HostConfig {
-                        transport,
                         link_key_file,
                         firmware_dir,
                         realtek_pid,
@@ -752,7 +721,6 @@ impl BtHost {
                         battery,
                         voice,
                         on_loader,
-                        on_shared_radio,
                         local_name,
                         firmware_adapter,
                         a2dp,
@@ -863,24 +831,22 @@ impl BtHost {
                         // What this start's loader reads (the Adapters page)
                         driver_files::reset_loaded();
                         set_firmware_failure(None);
-                        let backend = backend(&transport, voice, on_shared_radio);
+                        let backend = transport.backend(usb_needs(voice));
                         if let Some(make) = tool {
                             // A tool, no HCI init (also over TCP: the
                             // emulator's controller)
                             stack.install_transport(backend);
                             app.start_tool(stack, make);
-                        } else if let TransportConfig::SharedRadio { adapter, link, .. } = &transport
-                            && let Ok(mut selector) = UsbSelector::from_arg(adapter)
-                            && let Some(loader) = selector.vid_pid.and_then(|(vid, pid)| shared_radio_loader(vid, pid))
+                        } else if let Some(loader) =
+                            transport.shared_adapter().and_then(|(vid, pid)| shared_radio_loader(vid, pid))
+                            && let Some(adapter) = transport.shared_adapter_backend(usb_needs(false))
                         {
                             // The shared radio on an Intel or MediaTek
                             // adapter: its firmware loads first, through the
                             // adapter's link, then the shared radio opens it
                             // again (after_loader)
                             app.after_loader = Some(backend);
-                            selector.mediatek.extend(chips::mediatek_usb_ids());
-                            selector.link = *link;
-                            stack.install_transport(hci_transport::usb_backend(selector, false));
+                            stack.install_transport(adapter);
                             match loader {
                                 SharedRadioLoader::Intel => app.start_intel_loader(stack),
                                 SharedRadioLoader::MediaTek => app.start_mediatek_loader(stack),
@@ -2406,8 +2372,8 @@ impl BtHost {
     }
 
     /// Shows the connected classic keyboard `addr` to Windows as a virtual
-    /// USB keyboard (developer mode; None: none). Only for a model
-    /// [`hci_transport::usb_hid::serves`] names; see
+    /// USB keyboard ([`HidConfig::virtual_keyboard`]; None: none). Only for
+    /// a model that keyboard can stand for; see
     /// `HidHost::virtual_keyboard`.
     pub fn hid_virtual_keyboard(&self, addr: Option<[u8; 6]>) {
         if self.hid_on {

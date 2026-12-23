@@ -462,7 +462,8 @@ impl HostApp {
         afh: Option<Box<dyn crate::AfhSource>>,
         le: Option<LeCore>,
     ) -> HostApp {
-        let hid = crate::hid::HidHost::new(setup.hid_engine.clone());
+        let hid =
+            crate::hid::HidHost::new(setup.hid_engine.clone(), setup.hid.as_ref().and_then(|h| h.virtual_keyboard));
         HostApp {
             shared,
             controls,

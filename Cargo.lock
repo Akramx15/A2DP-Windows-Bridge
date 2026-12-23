@@ -989,7 +989,6 @@ dependencies = [
  "bt-hci",
  "bt-store",
  "btstack-sys",
- "hci-transport",
  "hid-input",
  "le-audio",
  "media-queue",

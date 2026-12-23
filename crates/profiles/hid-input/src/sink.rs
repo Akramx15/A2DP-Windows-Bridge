@@ -13,4 +13,5 @@
 
 pub use hid_types::{
     Delivery, DeliveryLog, DryRunSink, HidCounters, InputSink, SELF_TEST_INPUT, SelfTest, SelfTestFailure,
+    StartVirtualKeyboard, VirtualKeyboard,
 };

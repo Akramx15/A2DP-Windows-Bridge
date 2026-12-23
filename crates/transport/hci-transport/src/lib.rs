@@ -8,6 +8,9 @@
 //!   peripherals (experimental), wrapping [`usb::UsbTransport`] on the
 //!   adapter's link
 //!
+//! [`source::Transport`] makes the one a [`TransportConfig`] names, for a
+//! stack that knows them only as [`bt_hci::TransportSource`].
+//!
 //! Both deliver whole HCI packets: they reassemble events and ACL packets
 //! that arrive split over several transfers or reads.
 
@@ -16,11 +19,13 @@
 pub mod iso_intr;
 pub mod reassembly;
 pub mod shared;
+pub mod source;
 pub mod tcp;
 pub mod usb;
 pub mod usb_hid;
 pub mod usb_link;
 
+pub use source::{Transport, TransportConfig};
 pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};
 pub use usb_link::LinkMethod;

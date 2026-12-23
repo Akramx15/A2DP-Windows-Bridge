@@ -2,7 +2,7 @@
 """Checks the layers of the workspace (docs/architecture.md, Crate Structure).
 
 A crate's layer is its folder: crates/<layer>/<crate>, or app/src/<program>
-for the programs. Two rules hold for every crate's own dependencies
+for the programs. Three rules hold for every crate's own dependencies
 ([dependencies], with those for one target only; not dev- or
 build-dependencies):
 
@@ -10,6 +10,8 @@ build-dependencies):
 2. Only the crates that own a part of the operating system (OS_LAYERS,
    OS_CRATES) depend on win-sys, windows or wasapi. Any other crate takes what
    it needs through a hook or a trait that such a crate fills in.
+3. No crate of the OS_FREE_LAYERS reaches one of those crates, also not
+   through others. There are no exceptions to this rule.
 
 A dependency that breaks a rule fails the check, unless EXCEPTIONS lists it
 with its reason. An exception that nothing uses any more fails too, so the
@@ -72,6 +74,10 @@ OS_CRATES = {
     "ui-host",
 }
 
+# Their crates get the adapter, input and audio handed over as traits, by the
+# program that starts them
+OS_FREE_LAYERS = {"stack"}
+
 # (crate, dependency): why it is allowed
 EXCEPTIONS = {
     # --- Against the order of the layers
@@ -93,6 +99,20 @@ def layer(package, root):
     return parts[1] if parts[0] == "crates" else parts[0]
 
 
+def os_path(name, dependencies):
+    """The way from a crate to an operating system API through workspace
+    crates, None without one"""
+    paths, seen = [[name]], {name}
+    for path in paths:
+        for dependency in sorted(dependencies.get(path[-1], ())):
+            if dependency in OS_APIS:
+                return path + [dependency]
+            if dependency not in seen:
+                seen.add(dependency)
+                paths.append(path + [dependency])
+    return None
+
+
 def main():
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--no-deps"],
@@ -100,6 +120,9 @@ def main():
     ).stdout
     meta = json.loads(out)
     layers = {p["name"]: layer(p, meta["workspace_root"]) for p in meta["packages"]}
+    dependencies = {
+        p["name"]: {d["name"] for d in p["dependencies"] if d["kind"] is None} for p in meta["packages"]
+    }
     errors = []
     used = set()
     checked = 0
@@ -109,7 +132,10 @@ def main():
         name, own = package["name"], layers[package["name"]]
         if own not in ALLOWED:
             continue
-        for dependency in sorted({d["name"] for d in package["dependencies"] if d["kind"] is None}):
+        path = os_path(name, dependencies) if own in OS_FREE_LAYERS else None
+        if path and len(path) > 2:
+            errors.append(f"{' -> '.join(path)}: the {own} layer may not reach the operating system")
+        for dependency in sorted(dependencies[name]):
             checked += 1
             broken = None
             if dependency in OS_APIS:
