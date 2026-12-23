@@ -1159,14 +1159,19 @@ impl IsoSender {
     fn arm_alignment(&mut self) {
         self.reset_feedback();
         self.align_armed = true;
-        self.align_in_line = 0;
         self.align_previous = None;
         self.align_settle = 1;
-        self.align_suspect = None;
         self.pacing.rebase();
     }
 
     fn reset_feedback(&mut self) {
+        // Never combine confirmation windows from different queue depths.
+        self.align_in_line = 0;
+        self.align_suspect = None;
+        for cis in &mut self.cis {
+            cis.align_ms.clear();
+            cis.align_late = cis.late;
+        }
         self.feedback = AlignmentFeedback::default();
         self.tx_sync.take();
         self.tx_windows_left = 0;
@@ -2004,13 +2009,7 @@ impl IsoSender {
         if self.fast_realign != fast {
             self.fast_realign = fast;
             self.reset_feedback();
-            self.align_in_line = 0;
             self.last_align_ms = now;
-            self.align_suspect = None;
-            for cis in &mut self.cis {
-                cis.align_ms.clear();
-                cis.align_late = cis.late;
-            }
         }
         let interval = if fast { FAST_ALIGN_WINDOW_MS } else { ALIGN_WINDOW_MS };
         if now.wrapping_sub(self.last_align_ms) >= interval {
@@ -3040,6 +3039,46 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_backlog_trim_restarts_alignment_confirmation() {
+        for fast in [true, false] {
+            let mut s = started_iso_sender();
+            s.check_windows(0, fast);
+            s.align_settle = 0;
+            s.trim_settle = 0;
+            let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+
+            for _ in 0..ALIGN_CONFIRM - 1 {
+                fill_align_samples(&mut s, [10, 20], samples);
+                s.check_alignment();
+            }
+            assert_eq!(s.align_suspect, Some((0x61, ALIGN_CONFIRM - 1)));
+
+            // Queue the same SDUs on both CIS so the trim removes real data.
+            s.produced = 107;
+            for cis in &mut s.cis {
+                for seq in 100..107 {
+                    cis.pending.push_back(Pending { seq, sdu: vec![0xEE], deadline_ms: 1000 });
+                }
+            }
+            let mut now = 10;
+            backlog_trim_once(&mut s, &mut now);
+            for cis in &mut s.cis {
+                let pending: Vec<_> = cis.pending.iter().map(|p| p.seq).collect();
+                assert_eq!(pending, [103, 104, 105, 106]);
+                assert!(cis.align_ms.is_empty());
+            }
+
+            for window in 1..=ALIGN_CONFIRM {
+                fill_align_samples(&mut s, [10, 20], samples);
+                s.check_alignment();
+                assert_eq!(s.realigns, u32::from(window == ALIGN_CONFIRM), "fast {fast}, window {window}");
+                assert_eq!(s.cis[0].skip, 0);
+                assert_eq!(s.cis[1].skip, u8::from(window == ALIGN_CONFIRM));
+            }
+        }
+    }
+
+    #[test]
     fn backlog_trim_burst_rearms_after_drain_and_loss_gated_saturation() {
         let mut s = started_iso_sender();
         s.trim_settle = 0;
@@ -3244,14 +3283,17 @@ mod tests {
     #[test]
     fn tx_sync_disagreement_vetoes_alignment_correction() {
         for fast in [true, false] {
-            for disagree in [0, 10_000] {
+            for disagree in [0_i32, 10_000, 1_040, -1_040, 100, -100] {
                 let (mut s, out) = tx_feedback_sender(10_000, fast);
                 let samples = if fast { FAST_ALIGN_MIN_SAMPLES } else { ALIGN_MIN_SAMPLES };
+                report_tx_sync(&mut s, &out, disagree);
+                let expected = if disagree.unsigned_abs() < s.frame_us / 2 { 0 } else { disagree };
+                assert_eq!(s.tx_sync.take(), Some(expected));
                 for _ in 0..ALIGN_CONFIRM {
                     report_tx_sync(&mut s, &out, disagree);
                     fill_align_samples(&mut s, [10, 20], samples);
                     s.check_alignment();
-                    assert_eq!((s.realigns, s.cis[1].skip), (0, 0));
+                    assert_eq!((s.realigns, s.cis[1].skip), (0, 0), "fast {fast}, TX lag {disagree}");
                 }
                 for _ in 0..ALIGN_CONFIRM {
                     report_tx_sync(&mut s, &out, -10_000);

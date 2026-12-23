@@ -150,6 +150,25 @@ fn reader_waits_for_commands_and_consumes_each_result_once() {
 }
 
 #[test]
+fn reader_waits_for_the_next_window_when_command_budget_is_insufficient() {
+    for start in [0u32, u32::MAX - 250] {
+        let out = SyncOut::new();
+        let mut reader = Reader::new([0x60, 0x61], 10_000);
+        reader.begin(start, 100);
+        out.ready.set(false);
+        reader.poll(&out, start.wrapping_add(200));
+        out.ready.set(true);
+        reader.poll(&out, start.wrapping_add(490));
+        assert!(out.sent.borrow().is_empty());
+
+        assert_eq!(reader.take(), None);
+        reader.begin(start.wrapping_add(500), 150);
+        reader.poll(&out, start.wrapping_add(700));
+        assert_eq!(&*out.sent.borrow(), &[0x60]);
+    }
+}
+
+#[test]
 fn reader_reports_negative_lag_and_discards_ambiguous_results() {
     for (event_us, first_stamp, second_stamp, expected) in
         [(10_000, 1_100_000, 1_110_000, Some(-10_000)), (30_000, 1_120_000, 1_100_000, None)]

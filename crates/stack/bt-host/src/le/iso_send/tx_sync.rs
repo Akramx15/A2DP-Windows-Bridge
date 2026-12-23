@@ -94,6 +94,12 @@ impl Reader {
         if self.expired(now) || self.pending.is_some() || now.wrapping_sub(start) < READ_AFTER_MS {
             return;
         }
+        // Leave time for both replies even in the shortest window. If the
+        // buffer stays busy, skip this pair without disabling future reads.
+        if self.started.is_none() && now.wrapping_sub(start) >= super::FAST_ALIGN_WINDOW_MS - PAIR_TIMEOUT_MS {
+            self.take();
+            return;
+        }
         if !out.can_send_command() {
             return;
         }
@@ -168,7 +174,14 @@ impl Reader {
         );
         self.take();
         self.same_group = same_group;
-        self.result = lag.filter(|&us| us != 0 || self.event_us == frame_us);
+        self.result = if self.event_us == frame_us {
+            // Individual CIS anchors can differ slightly even when the
+            // SDUs belong to the same interval. Use the same half-frame
+            // tolerance as the completion check.
+            lag.map(|us| if us.unsigned_abs() < frame_us / 2 { 0 } else { us })
+        } else {
+            lag.filter(|&us| us != 0)
+        };
     }
 
     /// Never carry a reading across a window or correction. A missing

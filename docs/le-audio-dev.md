@@ -1673,9 +1673,10 @@ hold the LE keys of classic devices (issue #86).
   duration from the difference in controller time stamps. Several unframed
   SDUs can share a reference point. Their positions within an event can
   explain up to one ISO interval less one frame of the difference. Only
-  the remaining lag counts. An equal schedule with one frame per event or a clear
-  lag on the opposite side breaks confirmation. TX Sync describes the
-  controller's schedule. It cannot measure playback inside an earbud.
+  the remaining lag counts. With one frame per event, a difference of
+  less than half a frame counts as in line and breaks confirmation.
+  A clear lag on the opposite side also breaks confirmation. TX Sync
+  describes the controller's schedule, not playback inside an earbud.
 - With multiple frames per event, a single pair of matching sequence
   numbers cannot resolve a one-frame difference. If two consecutive
   pairs report matching sequences less than half a frame apart while
@@ -1713,6 +1714,7 @@ hold the LE keys of classic devices (issue #86).
 - A window with late or failed SDUs breaks the run of confirmations.
   When trimming a standing queue, start at the newest queue head so a
   slower CIS still sends the frames already sent to the other earbud.
+  After a trim, start confirmation again with fresh completion samples.
 - With automatic reconnection enabled, a multi-CIS stream can recover
   from heavy loss even when both controller queues report similar delays.
   The sender reports once a second. After three reports in a row in which
