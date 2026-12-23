@@ -541,6 +541,9 @@ struct FrameEncoder {
     /// Game Mode (experimental): one encoder per channel slot, each a
     /// joint-stereo frame of its sides or an earbud's one-channel frame
     game: Vec<crate::game::Encoder>,
+    /// The lanes as they came, for the tests (chain_tests)
+    #[cfg(test)]
+    taken: Vec<[f32; LANES]>,
 }
 
 /// The audio of an output that plays `source` (`mono`: the mono mix,
@@ -764,6 +767,8 @@ impl SideDelay {
 impl FrameEncoder {
     #[inline]
     fn add(&mut self, s: &[f32; LANES], sink: &dyn SduSink) {
+        #[cfg(test)]
+        self.taken.push(*s);
         let delayed;
         let s = match self.side_delay.as_mut() {
             Some(d) => {
@@ -1043,6 +1048,8 @@ impl LeEncoder {
                 side_delay: None,
                 replay,
                 game,
+                #[cfg(test)]
+                taken: Vec::new(),
             },
             eq: None,
             eq_buf: Vec::new(),
@@ -1168,6 +1175,12 @@ impl LeEncoder {
     /// running pipeline
     pub fn set_alone(&self, on: bool) {
         self.frame.alone.store(on, Ordering::Relaxed);
+    }
+
+    /// The lanes handed to the channels' encoders so far
+    #[cfg(test)]
+    pub(crate) fn taken_lanes(&self) -> &[[f32; LANES]] {
+        &self.frame.taken
     }
 
     /// SDU sets encoded so far

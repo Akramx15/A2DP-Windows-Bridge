@@ -12,6 +12,8 @@
 #![forbid(unsafe_code)]
 
 pub mod asha;
+#[cfg(test)]
+mod chain_tests;
 pub mod channels;
 pub mod clicks;
 pub mod convert;
