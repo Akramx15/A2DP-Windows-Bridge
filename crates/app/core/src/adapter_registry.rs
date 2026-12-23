@@ -1,0 +1,155 @@
+//! Which adapter (USB instance ID) is taken by which role of the app: the
+//! core's own stack, or one of the child processes that run a stack on an
+//! adapter of their own. Each holder keeps a [`Claim`] while it has the
+//! adapter open or is about to open it, and everyone who asks "who has which
+//! adapter" asks here.
+//!
+//! The registry holds what this process and its children claimed, nothing
+//! else: plain data behind a lock. Never add I/O, calls to the operating
+//! system or to a stack, a check whether a holder still lives (the holder
+//! drops its claim), or a rule which adapter a role should use: roles are
+//! bound to adapters by the settings, no adapter belongs to a role.
+//! `hci_transport::usb::last_opened_instance` stays what it is, the device
+//! this process opened last; the core's stack makes its claim from it.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+/// Who takes an adapter
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The core's own stack (headphones, or a broadcast)
+    MainStack,
+    /// The A2DP sink tool's process ([`crate::sink_child`])
+    SinkTool,
+    /// The Auracast assistants' process, also with the rear of a 5.1
+    /// broadcast ([`crate::assist_child`])
+    Assistant,
+    /// The core of classic surround's rear pair
+    ClassicRear,
+}
+
+#[derive(Debug)]
+struct Entry {
+    id: u64,
+    role: Role,
+    adapter: String,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    next_id: u64,
+    claims: Vec<Entry>,
+    /// The adapter each role claimed last, also once that claim ended
+    newest: Vec<(Role, String)>,
+}
+
+/// See the module's comment. A clone is the same registry.
+#[derive(Debug, Clone, Default)]
+pub struct AdapterRegistry(Arc<Mutex<State>>);
+
+/// An adapter taken by a role until this drops
+#[derive(Debug)]
+pub struct Claim {
+    registry: AdapterRegistry,
+    id: u64,
+    adapter: String,
+}
+
+/// The process's registry: its USB devices are the process's too
+pub fn registry() -> &'static AdapterRegistry {
+    static REGISTRY: std::sync::LazyLock<AdapterRegistry> = std::sync::LazyLock::new(AdapterRegistry::default);
+    &REGISTRY
+}
+
+impl AdapterRegistry {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `role` takes `adapter` until the claim drops. Refuses nothing: a role
+    /// may wait for an adapter another one still has.
+    #[must_use = "the claim ends when it is dropped"]
+    pub fn claim(&self, role: Role, adapter: &str) -> Claim {
+        let mut s = self.lock();
+        let id = s.next_id;
+        s.next_id += 1;
+        s.claims.push(Entry { id, role, adapter: adapter.to_string() });
+        s.newest.retain(|(r, _)| *r != role);
+        s.newest.push((role, adapter.to_string()));
+        Claim { registry: self.clone(), id, adapter: adapter.to_string() }
+    }
+
+    /// The adapter `role` has: the one it claimed last, while a claim of the
+    /// role on it lasts (a holder before may still be leaving the same one)
+    pub fn current(&self, role: Role) -> Option<String> {
+        let s = self.lock();
+        let (_, adapter) = s.newest.iter().find(|(r, _)| *r == role)?;
+        s.claims.iter().any(|c| c.role == role && c.adapter.eq_ignore_ascii_case(adapter)).then(|| adapter.clone())
+    }
+}
+
+impl Claim {
+    pub fn adapter(&self) -> &str {
+        &self.adapter
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.registry.lock().claims.retain(|c| c.id != self.id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: &str = r"USB\VID_0BDA&PID_8771\1";
+    const B: &str = r"USB\VID_0A12&PID_0001\2";
+
+    #[test]
+    fn a_claim_lasts_until_it_drops() {
+        let r = AdapterRegistry::default();
+        assert_eq!(r.current(Role::SinkTool), None);
+        let claim = r.claim(Role::SinkTool, A);
+        assert_eq!(claim.adapter(), A);
+        assert_eq!(r.current(Role::SinkTool).as_deref(), Some(A));
+        assert_eq!(r.current(Role::MainStack), None);
+        drop(claim);
+        assert_eq!(r.current(Role::SinkTool), None);
+    }
+
+    #[test]
+    fn a_new_holder_on_the_same_adapter_outlasts_the_one_before() {
+        let r = AdapterRegistry::default();
+        let old = r.claim(Role::Assistant, A);
+        let new = r.claim(Role::Assistant, &A.to_lowercase());
+        drop(old);
+        assert!(r.current(Role::Assistant).is_some_and(|a| a.eq_ignore_ascii_case(A)));
+        drop(new);
+        assert_eq!(r.current(Role::Assistant), None);
+    }
+
+    #[test]
+    fn the_last_adapter_claimed_is_the_current_one() {
+        let r = AdapterRegistry::default();
+        let _leaving = r.claim(Role::Assistant, A);
+        let new = r.claim(Role::Assistant, B);
+        assert_eq!(r.current(Role::Assistant).as_deref(), Some(B));
+        // The one still leaving is not the role's adapter again
+        drop(new);
+        assert_eq!(r.current(Role::Assistant), None);
+    }
+
+    #[test]
+    fn a_claim_ends_with_a_panicking_holder() {
+        let r = AdapterRegistry::default();
+        let claim = r.claim(Role::ClassicRear, A);
+        let _ = std::thread::spawn(move || {
+            let _claim = claim;
+            panic!("the holder's thread");
+        })
+        .join();
+        assert_eq!(r.current(Role::ClassicRear), None);
+    }
+}
