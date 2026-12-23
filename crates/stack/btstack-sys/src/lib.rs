@@ -39,6 +39,10 @@ mod ffi;
 mod le;
 mod le_bonds;
 mod stack;
+#[cfg(windows)]
+mod timer_resolution;
+#[cfg(not(windows))]
+#[path = "timer_resolution_other.rs"]
 mod timer_resolution;
 mod transport;
 

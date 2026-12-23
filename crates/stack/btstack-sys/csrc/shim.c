@@ -21,14 +21,25 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <stdatomic.h>
+/* wake_pending, the one flag shared between threads, in C11 terms */
+typedef atomic_int LONG;
+#define InterlockedExchange(target, value) atomic_exchange((target), (value))
+#endif
 
 #include "bluetooth.h"
 #include "btstack_debug.h"
 #include "btstack_defines.h"
 #include "btstack_memory.h"
 #include "btstack_run_loop.h"
+#ifdef _WIN32
 #include "btstack_run_loop_windows.h"
+#else
+#include "btstack_run_loop_posix.h"
+#endif
 #include "gap.h"
 #include "hci.h"
 #include "hci_cmd.h"
@@ -123,7 +134,11 @@ static void wake_callback(void *context) {
 }
 
 void bluecaster_runloop_init(void) {
+#ifdef _WIN32
     btstack_run_loop_init(btstack_run_loop_windows_get_instance());
+#else
+    btstack_run_loop_init(btstack_run_loop_posix_get_instance());
+#endif
     memset(&wake_registration, 0, sizeof(wake_registration));
     wake_registration.callback = &wake_callback;
     InterlockedExchange(&wake_pending, 0);

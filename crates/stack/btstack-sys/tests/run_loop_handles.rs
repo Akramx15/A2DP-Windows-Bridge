@@ -1,7 +1,10 @@
 //! Stack starts do not leak handles: BTstack's Windows run loop made a new
 //! mutex and two events at each init and never closed them, and the core
 //! inits it at every stack start (build.rs, patched_run_loop_windows). Its
-//! own test binary: other tests' threads would move the count.
+//! own test binary: other tests' threads would move the count. The POSIX run
+//! loop's pipes: run_loop_fds.rs.
+
+#![cfg(windows)]
 
 use std::ffi::c_void;
 use std::sync::mpsc;
