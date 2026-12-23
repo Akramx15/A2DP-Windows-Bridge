@@ -92,6 +92,7 @@ pub const OWN_TARGETS: &[&str] = &[
     "pipeline",
     "media_queue",
     "multi_output",
+    "spatial_matrix",
     "win_sys",
     "ipc",
     "voice_link",
