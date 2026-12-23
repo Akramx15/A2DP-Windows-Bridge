@@ -1244,7 +1244,8 @@ pub struct Environment {
     /// Local "YYYY-MM-DD hh:mm:ss"
     pub generated: String,
     pub app_version: String,
-    pub windows_build: u32,
+    /// None on another system than Windows
+    pub windows_build: Option<u32>,
     pub arch: &'static str,
 }
 
@@ -1262,7 +1263,10 @@ impl Environment {
                 now.second()
             ),
             app_version: env!("CARGO_PKG_VERSION").into(),
-            windows_build: audio_capture::windows_build(),
+            #[cfg(windows)]
+            windows_build: Some(audio_capture::windows_build()),
+            #[cfg(not(windows))]
+            windows_build: None,
             arch: std::env::consts::ARCH,
         }
     }
@@ -1673,7 +1677,10 @@ pub fn diag_text(d: &DiagInput<'_>) -> String {
     out.push_str("```text\n");
     let _ = writeln!(out, "BlueCaster diagnostics - {}", d.env.generated);
     let _ = writeln!(out, "Version      : {}", d.env.app_version);
-    let _ = writeln!(out, "OS           : Windows build {} ({})", d.env.windows_build, d.env.arch);
+    let _ = match d.env.windows_build {
+        Some(build) => writeln!(out, "OS           : Windows build {build} ({})", d.env.arch),
+        None => writeln!(out, "OS           : {} ({})", std::env::consts::OS, d.env.arch),
+    };
     let _ = writeln!(out, "Language     : {}, theme {}", s.language, s.theme);
     let _ = writeln!(
         out,
@@ -2687,7 +2694,7 @@ mod tests {
             env: Environment {
                 generated: "2026-10-17 10:00:00".into(),
                 app_version: "2.0.0-alpha.1".into(),
-                windows_build: 26200,
+                windows_build: Some(26200),
                 arch: "x86_64",
             },
             settings: &settings,

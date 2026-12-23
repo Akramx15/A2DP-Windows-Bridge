@@ -18,8 +18,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+#[cfg(windows)]
 use hci_transport::usb_hid::UsbHidBridge;
-use hid_input::sink::{InputSink, VirtualKeyboard};
+use hid_input::sink::InputSink;
+#[cfg(windows)]
+use hid_input::sink::VirtualKeyboard;
 use input_helper::guard::{HeldGuard, HeldSection};
 use input_helper::local::LocalSink;
 
@@ -357,9 +360,12 @@ fn new_code() -> String {
     format!("{:06}", h.finish() % 1_000_000)
 }
 
-/// The virtual USB keyboard as the stack takes it
+/// The virtual USB keyboard as the stack takes it (Windows only, as the USB
+/// driver behind it)
+#[cfg(windows)]
 struct UsbKeyboard(UsbHidBridge);
 
+#[cfg(windows)]
 impl VirtualKeyboard for UsbKeyboard {
     fn live(&self) -> bool {
         self.0.live()
@@ -374,16 +380,29 @@ impl VirtualKeyboard for UsbKeyboard {
     }
 }
 
+#[cfg(windows)]
 fn start_virtual_keyboard() -> Option<Box<dyn VirtualKeyboard>> {
     let mut bridge = UsbHidBridge::start()?;
     bridge.attach();
     Some(Box::new(UsbKeyboard(bridge)))
 }
 
+/// Whether the virtual USB keyboard can stand for a keyboard of this Device ID
+#[cfg(windows)]
+fn virtual_keyboard_serves(source: u16, vendor: u16, product: u16) -> bool {
+    hci_transport::usb_hid::serves(source, vendor, product)
+}
+
+#[cfg(not(windows))]
+fn virtual_keyboard_serves(_source: u16, _vendor: u16, _product: u16) -> bool {
+    false
+}
+
 impl Inner {
     /// What the next stack runs HID with: None, no HID at all
     pub(crate) fn hid_config(&self) -> Option<bt_host::HidConfig> {
         let mut config = self.hid_config_base();
+        #[cfg(windows)]
         if let Some(c) = &mut config {
             c.virtual_keyboard = Some(start_virtual_keyboard);
         }
@@ -531,7 +550,7 @@ impl Inner {
         let Ok(Some(host)) = self.host.try_lock().map(|h| h.clone()) else { return };
         let _ = std::thread::Builder::new().name("hid-usb-keyboard".into()).spawn(move || {
             let id = host.device_services(addr).ok().and_then(|r| bt_api::device_id(&r));
-            if id.is_some_and(|i| hci_transport::usb_hid::serves(i.source, i.vendor, i.product)) {
+            if id.is_some_and(|i| virtual_keyboard_serves(i.source, i.vendor, i.product)) {
                 tracing::info!("keyboards and mice: a Magic Keyboard shows in Windows as a USB keyboard");
                 host.hid_virtual_keyboard(Some(addr));
             } else {

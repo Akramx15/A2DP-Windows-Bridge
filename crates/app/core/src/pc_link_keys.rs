@@ -382,6 +382,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Windows only: elsewhere an open file does not keep others from reading
+    #[cfg(windows)]
     #[test]
     fn a_file_held_open_by_another_process_is_unreadable_not_gone() {
         use std::os::windows::fs::OpenOptionsExt;

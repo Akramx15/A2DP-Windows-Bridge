@@ -53,6 +53,7 @@ const MAX_FRAME: usize = 1 << 20;
 /// Media packets waiting for the pipe in the child
 const QUEUE_PACKETS: usize = 512;
 /// No console window for the child (the core has none)
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FRAME_READY: u8 = 1;
@@ -257,7 +258,6 @@ impl SinkChild {
         media: SyncSender<SinkPacket>,
         changed: Box<dyn Fn() + Send>,
     ) -> Result<SinkChild, Msg> {
-        use std::os::windows::process::CommandExt;
         let exe = std::env::current_exe().map_err(|e| {
             tracing::warn!("A2DP sink: the core's own program was not found: {e}");
             Msg::new(UNAVAILABLE)
@@ -276,8 +276,9 @@ impl SinkChild {
         cmd.env("BLUECASTER_INSTANCE", child_instance(&ipc::instance_suffix()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
         let mut child = cmd.spawn().map_err(|e| {
             tracing::warn!("A2DP sink: the process for the second adapter did not start: {e}");
             Msg::new(UNAVAILABLE)
