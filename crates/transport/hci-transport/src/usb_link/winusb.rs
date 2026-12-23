@@ -3,31 +3,15 @@
 //! on nusb's WinUSB handle.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDescriptor};
-use nusb::transfer::{Buffer, BulkOrInterrupt, Completion, ControlIn, ControlOut, EndpointDirection, TransferError};
-use nusb::transfer::{Bulk, In, Interrupt, Out};
+use nusb::transfer::{Bulk, ControlIn, ControlOut, In, Interrupt, Out, TransferError};
 use nusb::{Device, DeviceInfo, Endpoint, Interface, MaybeFuture, Speed};
 use win_sys::usb_isoch::{self, IsochIn, IsochOut, PipeInfo, WaitHandle, Win32Error};
 
-use super::{
-    FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe, UsbLink,
-};
+use super::{FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, UsbLink};
 use crate::usb::UsbCandidate;
-
-impl From<nusb::Error> for LinkError {
-    fn from(e: nusb::Error) -> LinkError {
-        LinkError {
-            refusal: e.kind().into(),
-            code: e.os_error(),
-            mismatch: None,
-            message: e.to_string(),
-            detail: format!("{e:?}"),
-        }
-    }
-}
 
 /// Threads of the private completion pool ([`set_completion_pool`])
 const COMPLETION_THREADS: u32 = 2;
@@ -220,40 +204,6 @@ impl LinkInterface for Interface {
 
     fn isoch_out(&self, pipe: u8, slots: usize, slot_len: usize) -> Result<IsochOut, Win32Error> {
         IsochOut::new(self, pipe, slots, slot_len)
-    }
-}
-
-impl<T: BulkOrInterrupt + Send + 'static, D: EndpointDirection + Send + 'static> LinkPipe for Endpoint<T, D> {
-    fn address(&self) -> u8 {
-        self.endpoint_address()
-    }
-
-    fn max_packet_size(&self) -> usize {
-        Endpoint::max_packet_size(self)
-    }
-
-    fn pending(&self) -> usize {
-        Endpoint::pending(self)
-    }
-
-    fn submit(&mut self, buffer: Buffer) {
-        Endpoint::submit(self, buffer)
-    }
-
-    fn cancel_all(&mut self) {
-        Endpoint::cancel_all(self)
-    }
-
-    fn wait_next_complete(&mut self, timeout: Duration) -> Option<Completion> {
-        Endpoint::wait_next_complete(self, timeout)
-    }
-
-    fn poll_next_complete(&mut self, cx: &mut Context<'_>) -> Poll<Completion> {
-        Endpoint::poll_next_complete(self, cx)
-    }
-
-    fn clear_halt(&mut self) -> Result<(), LinkError> {
-        Ok(Endpoint::clear_halt(self).wait()?)
     }
 }
 

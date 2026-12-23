@@ -6,6 +6,8 @@ use std::path::Path;
 
 use win_sys::pipe_peer::{ADMINISTRATORS_SID, SYSTEM_SID, ServerProcess};
 
+pub use crate::state::ServiceRecord;
+
 /// Whether the process serving the service-mode pipe is the core a client
 /// expects: its program is `expected` (for the real service the service
 /// folder's core, never the one beside the client: see
@@ -28,21 +30,6 @@ pub fn server_trusted(
         return Err("the pipe's server is not a service");
     }
     Ok(())
-}
-
-/// What the service control manager says of [`ipc::access::SERVICE_NAME`] (read-only
-/// queries, win_sys::service_query)
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ServiceRecord {
-    NotInstalled,
-    /// Installed, but its configuration or state may not be read
-    Unreadable,
-    Installed {
-        /// The configured command line
-        command_line: String,
-        /// Its process while it runs
-        pid: Option<u32>,
-    },
 }
 
 /// The program of a service's command line: the quoted part, or (not

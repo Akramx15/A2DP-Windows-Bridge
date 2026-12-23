@@ -33,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_api::{Host, SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
-use bt_host::HostConfig;
+use bt_config::HostConfig;
 use hci_transport::{Transport, TransportConfig};
 use serde::{Deserialize, Serialize};
 
@@ -53,6 +53,7 @@ const MAX_FRAME: usize = 1 << 20;
 /// Media packets waiting for the pipe in the child
 const QUEUE_PACKETS: usize = 512;
 /// No console window for the child (the core has none)
+#[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FRAME_READY: u8 = 1;
@@ -207,6 +208,7 @@ pub(crate) fn known_key(key: &str) -> &'static str {
     match key {
         "error.btstack_init" => "error.btstack_init",
         "error.btstack_no_answer" => "error.btstack_no_answer",
+        "error.btstack_not_supported" => "error.btstack_not_supported",
         "error.firmware_missing" => "error.firmware_missing",
         "error.firmware_driver_missing" => "error.firmware_driver_missing",
         "error.firmware_not_in_driver" => "error.firmware_not_in_driver",
@@ -257,7 +259,6 @@ impl SinkChild {
         media: SyncSender<SinkPacket>,
         changed: Box<dyn Fn() + Send>,
     ) -> Result<SinkChild, Msg> {
-        use std::os::windows::process::CommandExt;
         let exe = std::env::current_exe().map_err(|e| {
             tracing::warn!("A2DP sink: the core's own program was not found: {e}");
             Msg::new(UNAVAILABLE)
@@ -276,8 +277,12 @@ impl SinkChild {
         cmd.env("BLUECASTER_INSTANCE", child_instance(&ipc::instance_suffix()))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+        // A terminal's Ctrl+C goes to the core alone, which stops the child
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd.spawn().map_err(|e| {
             tracing::warn!("A2DP sink: the process for the second adapter did not start: {e}");
             Msg::new(UNAVAILABLE)
@@ -707,13 +712,13 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &mut transport, &settings, &own);
-    c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
+    c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
     let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
     match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
         Ok(h) => Ok(h),
         Err(f) => {
             tracing::warn!("sink host: the stack did not start ({f:?})");
-            Err(crate::service::start_failure_message(f, bt_host::firmware_failure()))
+            Err(crate::service::start_failure_message(f, crate::stack::firmware_failure()))
         }
     }
 }

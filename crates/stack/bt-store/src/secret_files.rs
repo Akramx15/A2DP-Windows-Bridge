@@ -4,11 +4,17 @@
 //! `bluecaster_core::os_hooks` for BlueCaster).
 //!
 //! Without it every read and write fails. Keys are never written as plain
-//! text because a program forgot to set it.
+//! text because a program forgot to set it. On a Linux system without a
+//! keystore for the encryption's key, the platform layer saves them as
+//! plain files only the user can read. macOS without a usable Keychain
+//! saves nothing.
 
 use std::io;
 use std::path::Path;
 use std::sync::OnceLock;
+
+#[cfg(test)]
+pub(crate) mod for_tests;
 
 /// The platform layer's two calls
 #[derive(Clone, Copy)]
@@ -29,9 +35,8 @@ pub fn set(files: SecretFiles) {
 }
 
 fn get() -> io::Result<SecretFiles> {
-    // This crate's unit tests run on the real encryption
     #[cfg(test)]
-    set(SecretFiles { read: win_sys::dpapi::read_secret, write: win_sys::dpapi::write_secret });
+    set(SecretFiles { read: for_tests::read_secret, write: for_tests::write_secret });
     SECRET_FILES.get().copied().ok_or_else(|| {
         // A mistake in the program, never a user's setup
         tracing::error!("pairing files: not read or written, their encryption was not set at start");

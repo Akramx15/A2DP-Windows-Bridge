@@ -71,6 +71,7 @@ pub use service::{
     IdleListen, LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange,
     is_start_error, preflight_remedy,
 };
+pub use stack::realtek_usb_firmware;
 pub use stream::{
     AacDetails, AacDeviceCaps, AptxAdaptiveDetails, CodecDetails, CodecDeviceCaps, KnownCodecs, SbcDetails,
     SbcDeviceCaps, SourceInfo, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,

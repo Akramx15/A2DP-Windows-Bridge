@@ -43,7 +43,7 @@ pub trait Endpoint {
         false
     }
     /// Shows Windows' volume indicator, which is the default output's, with
-    /// a volume key ([`win_sys::volume_indicator`]): Volume Up if `up`.
+    /// a volume key (`win_sys::volume_indicator`): Volume Up if `up`.
     /// False if it was not shown.
     fn show_indicator(&self, _up: bool) -> bool {
         false
@@ -87,7 +87,7 @@ impl Endpoint for EndpointVolume {
     }
 
     fn show_indicator(&self, up: bool) -> bool {
-        win_sys::volume_indicator::show(up).is_ok()
+        crate::system::show_volume_indicator(up)
     }
 }
 

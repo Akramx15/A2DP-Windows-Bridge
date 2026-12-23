@@ -26,7 +26,6 @@
 //! at the console, no helper runs and input is dropped.
 
 use std::io;
-use std::os::windows::io::AsHandle;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -35,9 +34,11 @@ use std::time::{Duration, Instant};
 use hid_input::sink::{Delivery, DeliveryLog, HidCounters, InputSink, SELF_TEST_INPUT};
 pub use hid_input::sink::{SelfTest, SelfTestFailure};
 use tokio::io::AsyncWriteExt;
-use win_sys::input_inject::Inject;
 
 use crate::helper::{HELPER_ARG, PIPE_PREFIX, RECORD_ARG};
+use crate::input::Inject;
+pub use crate::os::SessionLauncher;
+use crate::os::pipe;
 use crate::protocol::{self, DesktopState, ToCore, ToHelper};
 use crate::queue::{Origin, SendQueue, UNCONFIRMED_MAX};
 
@@ -62,53 +63,12 @@ pub trait HelperProcess: Send {
     fn kill(&self);
 }
 
-impl HelperProcess for win_sys::session_launch::Child {
-    fn pid(&self) -> u32 {
-        win_sys::session_launch::Child::pid(self)
-    }
-
-    fn exited(&self) -> bool {
-        !matches!(self.try_wait(), Ok(None))
-    }
-
-    fn kill(&self) {
-        let _ = win_sys::session_launch::Child::kill(self);
-    }
-}
-
 /// Starts helpers, and says in which session one belongs
 pub trait Launcher: Send + Sync + 'static {
     /// The session a helper must run in now; None: none (nobody at the
     /// console)
     fn session(&self) -> Option<u32>;
     fn launch(&self, exe: &Path, args: Vec<String>, session: u32) -> io::Result<Box<dyn HelperProcess>>;
-}
-
-/// The real one: win_sys::session_launch with [`Identity::System`]. In a
-/// service, the console session; as an ordinary process, its own session
-/// (the helper is then a plain child running as this user).
-///
-/// [`Identity::System`]: win_sys::session_launch::Identity::System
-pub struct SessionLauncher;
-
-impl Launcher for SessionLauncher {
-    fn session(&self) -> Option<u32> {
-        if win_sys::session_launch::in_service_session() {
-            win_sys::session_launch::active_session()
-        } else {
-            win_sys::session_launch::own_session()
-        }
-    }
-
-    fn launch(&self, exe: &Path, args: Vec<String>, session: u32) -> io::Result<Box<dyn HelperProcess>> {
-        let l = win_sys::session_launch::Launch {
-            exe: exe.to_path_buf(),
-            args,
-            session,
-            identity: win_sys::session_launch::Identity::System,
-        };
-        Ok(Box::new(win_sys::session_launch::launch(&l)?))
-    }
 }
 
 /// What the sink starts
@@ -462,7 +422,7 @@ fn sender(shared: &Arc<Shared>, config: &HelperConfig, launcher: &dyn Launcher) 
         while !shared.stop.load(Ordering::Acquire) {
             let Some(session) = launcher.session() else {
                 if !std::mem::replace(&mut no_session_logged, true) {
-                    tracing::info!("input helper: nobody at the console, input is dropped");
+                    tracing::info!("input helper: {}, input is dropped", crate::os::NO_SESSION);
                 }
                 wait(shared, BACKOFF_FIRST).await;
                 continue;
@@ -519,9 +479,9 @@ async fn connect_and_serve(
     launcher: &dyn Launcher,
     session: u32,
 ) -> Result<End, End> {
-    let name = format!("{PIPE_PREFIX}{}", win_sys::pipe_peer::random_hex(16)?);
+    let name = format!("{PIPE_PREFIX}{}", pipe::random_hex(16)?);
     // This user and SYSTEM only, the first instance: nobody else serves it
-    let server = win_sys::pipe::create_server(&name, true)?;
+    let server = pipe::create_server(&name, true)?;
     let mut args = vec![HELPER_ARG.to_string(), name];
     if let Some(h) = config.record.filter(|_| crate::helper::RECORD_AVAILABLE) {
         args.extend([RECORD_ARG.to_string(), h.to_string()]);
@@ -537,14 +497,14 @@ async fn connect_and_serve(
         }
     };
     tokio::select! {
-        r = tokio::time::timeout(CONNECT_WAIT, server.connect()) => {
+        r = tokio::time::timeout(CONNECT_WAIT, pipe::connected(&server)) => {
             r.map_err(|_| End::Failed("it did not connect"))??;
         }
         _ = exited => return Err(End::Failed("it exited before it connected")),
     }
     // The process at the other end is the one just started, as Windows
     // says (a client this user's other processes started is refused)
-    if win_sys::pipe::client_process_id(server.as_handle())? != pid {
+    if pipe::client_process_id(&server)? != pid {
         return Err(End::Failed("another process connected to its pipe"));
     }
     let (mut rd, mut wr) = tokio::io::split(server);
@@ -755,6 +715,7 @@ mod tests {
 
     /// A launcher whose "helper" is a process that never connects: the
     /// core gives up on it, kills it and tries again later
+    #[cfg(windows)]
     #[test]
     fn a_helper_that_never_connects_is_killed() {
         struct Ping(Arc<AtomicU64>);

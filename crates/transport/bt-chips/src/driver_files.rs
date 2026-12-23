@@ -18,7 +18,7 @@ const LOG_TARGET: &str = "bt_host::driver_files";
 
 /// The file names to look for
 pub(crate) enum Names<'a> {
-    /// These names (Windows ignores their case)
+    /// These names, whatever their case
     Exact(&'a [String]),
     /// Every file whose lower-case name passes this test
     Matching(&'a dyn Fn(&str) -> bool),
@@ -51,7 +51,7 @@ pub(crate) fn find(windows: &Path, names: Names, package: &dyn Fn(&str) -> bool,
 
 fn in_folder(folder: &Path, names: &Names) -> Vec<PathBuf> {
     match names {
-        Names::Exact(list) => list.iter().map(|n| folder.join(n)).filter(|p| p.is_file()).collect(),
+        Names::Exact(list) => list.iter().filter_map(|n| named(folder, n)).collect(),
         Names::Matching(test) => std::fs::read_dir(folder)
             .map(|entries| {
                 entries
@@ -63,6 +63,23 @@ fn in_folder(folder: &Path, names: &Names) -> Vec<PathBuf> {
             })
             .unwrap_or_default(),
     }
+}
+
+/// The file `name` of `folder`, whatever the case of its name: file systems
+/// elsewhere than on Windows may tell the two apart
+fn named(folder: &Path, name: &str) -> Option<PathBuf> {
+    let path = folder.join(name);
+    if path.is_file() {
+        return Some(path);
+    }
+    if cfg!(windows) {
+        return None;
+    }
+    let mut entries = std::fs::read_dir(folder).ok()?.flatten();
+    entries
+        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name))
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
 }
 
 /// Any package of the driver store (OEM packages name their INF differently)

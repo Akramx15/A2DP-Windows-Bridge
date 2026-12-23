@@ -1,17 +1,19 @@
 [package]
 name = "audio-devices"
-description = "Windows audio devices for BlueCaster: the device lists, the default device, the endpoint volume, the microphone's recorders and the per-app volume (Volume Mixer)"
+description = "Audio devices for BlueCaster: the device lists, the default device, the endpoint volume, the microphone's recorders and the per-app volume (Volume Mixer)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
-wasapi = "0.26.0"
-win-sys.workspace = true
 serde.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 tracing.workspace = true
+wasapi = "0.26.0"
+win-sys.workspace = true
 
 [lints]
 workspace = true

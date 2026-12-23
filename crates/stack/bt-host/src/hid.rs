@@ -41,35 +41,7 @@ mod pairing;
 pub use pairing::Passkey;
 pub(crate) use pairing::{Pairing, next_pairing_generation};
 
-/// See [`crate::HostConfig::hid`]
-#[derive(Debug, Clone, Default)]
-pub struct HidConfig {
-    /// The classic keyboards and mice the user added: only these may connect
-    pub devices: Vec<[u8; 6]>,
-    /// The LE ones (HID over GATT), with their address type: only these are
-    /// connected to, in the background whenever they advertise
-    pub le_devices: Vec<LeAddr>,
-    /// Input is decoded and counted, not passed to Windows (the emulator
-    /// test, which must not type into the machine it runs on)
-    pub dry_run: bool,
-    /// Where each device's report descriptor is kept ([`descriptor_file`]),
-    /// so that input decodes from the first report of the next connection;
-    /// None: not kept
-    pub descriptor_dir: Option<PathBuf>,
-    /// Test hook: the keyboard lights sent to every keyboard (a mask of
-    /// `hid_input::leds`) instead of Windows' Num, Caps and Scroll Lock
-    /// state. Used in dry run only; in dry run without it no lights are
-    /// sent.
-    pub leds: Option<u8>,
-    /// Where the input goes: the core gives this process's own sink or the
-    /// input helper's. None: [`DryRunSink`], which only counts. A sink given
-    /// here is used in dry run too: only one that never passes input to
-    /// Windows may be given with `dry_run`.
-    pub sink: Option<Arc<dyn InputSink>>,
-    /// Starts the virtual USB keyboard (developer mode,
-    /// [`crate::BtHost::hid_virtual_keyboard`]); None: there is none
-    pub virtual_keyboard: Option<StartVirtualKeyboard>,
-}
+pub use bt_config::HidConfig;
 
 /// How often Windows' Num, Caps and Scroll Lock state is read, and the
 /// keyboard lights brought up to date

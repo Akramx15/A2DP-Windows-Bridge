@@ -98,6 +98,7 @@
   "error.firmware_invalid": "请删除或替换固件文件夹中的 %s，然后重新连接。该文件不是有效的固件。",
   "error.firmware_load_failed": "无法加载适配器的固件。请拔下适配器后重新插入（内置适配器：按住 Shift 键并选择“关机”），然后重试。",
   "error.btstack_no_answer": "蓝牙适配器无响应。请拔下后重新插入（内置适配器：按住 Shift 键并选择“关机”），然后重试。",
+  "error.btstack_not_supported": "此系统尚不支持该蓝牙适配器。",
   "error.btstack_crash_stream": "蓝牙意外停止。请重启 BlueCaster。",
   "status.connecting_retry": "连接失败，正在重试（%d/%d）...",
   "status.asking_codec": "正在请求耳机启用 %s...",

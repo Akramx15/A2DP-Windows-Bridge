@@ -137,7 +137,7 @@ mod tests {
         p.bond.ediv = 1;
         add(&file, p);
         let all = load(&file);
-        let encrypted = win_sys::dpapi::is_encrypted(&std::fs::read(&file).unwrap());
+        let encrypted = crate::secret_files::for_tests::is_encrypted(&std::fs::read(&file).unwrap());
         let _ = std::fs::remove_file(&file);
         assert!(encrypted);
         assert_eq!(all, vec![p]);

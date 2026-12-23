@@ -6,15 +6,13 @@
 
 use std::collections::BTreeMap;
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
+pub use bt_config::SDP_SERVICES_DEADLINE as DEADLINE;
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, Stack};
 
 use crate::events::{addr_str, event_type, le16, u8_at};
-
-/// A query is answered within this time (a late result is dropped)
-pub const DEADLINE: Duration = Duration::from_secs(15);
 
 const ATTR_SERVICE_CLASS_ID_LIST: u16 = 0x0001;
 const ATTR_PROTOCOL_DESCRIPTOR_LIST: u16 = 0x0004;

@@ -199,6 +199,10 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
         OpenFailure::LinkUnavailable { reason: Unavailable::NeedsService, .. } => {
             Some(msg("error.own_driver_needs_service"))
         }
+        // No link to USB adapters on this system: every message here advises
+        // on Windows drivers, so the general one stays
+        #[cfg(not(windows))]
+        OpenFailure::LinkUnavailable { reason: Unavailable::NotSupported, .. } => None,
         OpenFailure::DriverMismatch { .. } => Some(msg("error.own_driver_version")),
     }
 }

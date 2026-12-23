@@ -9,6 +9,8 @@ publish.workspace = true
 [dependencies]
 # The service's name and the test instance
 ipc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
 # The service manager's record, Program Files, file versions, the pipe's server
 win-sys.workspace = true
 

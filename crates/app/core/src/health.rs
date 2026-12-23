@@ -113,6 +113,13 @@ struct DriverReads {
 }
 
 impl DriverReads {
+    /// The own driver is a Windows driver: no timed reads elsewhere
+    #[cfg(not(windows))]
+    fn take() -> DriverReads {
+        DriverReads::default()
+    }
+
+    #[cfg(windows)]
     fn take() -> DriverReads {
         let (events, acl) = hci_transport::usb_link::driver::take_read_timing();
         let mut r = DriverReads::default();

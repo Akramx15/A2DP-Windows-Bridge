@@ -20,6 +20,8 @@
 #include "classic/btstack_sbc.h"
 #include "classic/btstack_sbc_bluedroid.h"
 #include "classic/btstack_cvsd_plc.h"
+#include "btstack_debug.h"
+#include "btstack_util.h"
 #include "hci_dump.h"
 
 /* ---- Without BTstack ----
@@ -34,7 +36,13 @@
  * no log lines (there is no HCI dump to write them to), abort() on a failed
  * check, and the same minimum. MSVC's /ALTERNATENAME picks a default only
  * when no other object or library defines the symbol, so the two never
- * clash. */
+ * clash.
+ *
+ * Only Windows has crate btstack-sys: elsewhere the functions are defined
+ * here outright, and a program that links BTstack too fails to link instead
+ * of getting one or the other by chance. */
+
+#if defined(_WIN32)
 
 void bluecaster_codec_log_default(int log_level, const char *format, ...) {
     (void)log_level;
@@ -64,6 +72,29 @@ uint32_t bluecaster_codec_min_default(uint32_t a, uint32_t b) {
 int bluecaster_codec_btstack_linked(void) {
     return (void *)&hci_dump_log != (void *)&bluecaster_codec_log_default;
 }
+
+#else /* not Windows */
+
+void hci_dump_log(int log_level, const char *format, ...) {
+    (void)log_level;
+    (void)format;
+}
+
+void btstack_assert_failed(const char *file, uint16_t line_nr) {
+    (void)file;
+    (void)line_nr;
+    abort();
+}
+
+uint32_t btstack_min(uint32_t a, uint32_t b) {
+    return a < b ? a : b;
+}
+
+int bluecaster_codec_btstack_linked(void) {
+    return 0;
+}
+
+#endif
 
 /* mSBC: 120 samples at 16 kHz per 57-byte frame */
 #define VOICE_MSBC_SAMPLES 120

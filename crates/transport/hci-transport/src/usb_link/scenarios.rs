@@ -306,6 +306,23 @@ fn shared_radio_opens_its_adapter_through_the_link<H: Harness>() {
     wait_logged(&state, "command [03, 0c, 00]");
 }
 
+/// As on macOS: voice was asked for, but interface 1 is left alone and
+/// never reported ready, and everything else works
+#[test]
+fn a_link_without_isochronous_streams_offers_no_sco() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut link = FakeLink::new(vec![adapter::<Fake>(0x0A12, 0x0001, false)]);
+    link.isochronous = false;
+    let state = link.state.clone();
+    let mut usb = UsbTransport::with_link(link, UsbSelector::default()).with_sco(true);
+    usb.open(Upstream::for_test(Arc::new(Received::default()))).expect("open");
+    usb.set_sco_config(0x0060, 1);
+    assert!(!usb.sco_ready());
+    assert!(!usb.can_send(bt_hci::consts::HCI_SCO_DATA_PACKET));
+    assert_eq!(state.log(), strings(&["open 0A12:0001", "claim 0", "clear 0x81", "clear 0x82", "clear 0x02"]));
+    usb.close();
+}
+
 // ---- The driver link only ----
 
 fn open_driver(port: FakeDriverPort) -> (Result<(), String>, Arc<FakeState>) {

@@ -11,8 +11,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bt_api::{DiscoveredDevice, HeadsetMic, Host, HostEvent, InitFailure, LeDeviceId, LeScanResult};
+use bt_config::{HostConfig, LeConfig};
 use bt_hci::capture::HciCapture;
-use bt_host::{HostConfig, LeConfig};
 use hci_transport::{Transport, TransportConfig, UsbSelector};
 use media_queue::LinkStats;
 
@@ -1452,7 +1452,7 @@ impl Inner {
         c.le_audio = le_config(le_on, cli.as_ref(), &self.opts);
         // The LE keys of classic devices do not depend on LE Audio (issue
         // #86: Windows and Linux get them of headphones without it)
-        c.le_keys = Some(bt_host::LeKeysConfig {
+        c.le_keys = Some(bt_config::LeKeysConfig {
             bonds_file: crate::paths::le_bonds_file(&self.opts.config_dir),
             imported_bonds_file: Some(crate::paths::windows_le_keys_file(&self.opts.config_dir)),
         });
@@ -1466,7 +1466,7 @@ impl Inner {
             || self.voice_offered.load(Ordering::Acquire)
             || self.mic_test.needs_voice();
         // The computer's name, as Windows' own Bluetooth (issue #86)
-        c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
+        c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
         // The Adapters screen shows a loader's progress while the adapter
         // starts (the stack's handle comes only after)
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1513,6 +1513,7 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
+        crate::os_hooks::unlock_secrets(&self.opts.config_dir);
         for attempt in 1..=attempts {
             if attempt > 1 {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
@@ -1552,7 +1553,7 @@ impl Inner {
             }
         }
         let usb = self.opts.hci_tcp.is_none();
-        Err(start_error(last, bt_host::firmware_failure(), || usb.then(|| self.start_diagnosis()).flatten()))
+        Err(start_error(last, crate::stack::firmware_failure(), || usb.then(|| self.start_diagnosis()).flatten()))
     }
 
     /// Why the USB adapter did not open (crate::adapter_health)
@@ -1911,7 +1912,7 @@ impl Inner {
             if ticks == RESUME_WAIT_TICKS {
                 tracing::warn!("no resume notification after going to sleep");
                 self.power.end_suspend();
-                bt_host::expect_transport_loss(false);
+                crate::stack::expect_transport_loss(false);
                 break;
             }
             self.wait_tick(RESUME_TICK);
@@ -1964,7 +1965,7 @@ impl Inner {
         tracing::info!("{what}: transport {:?}", c.transport);
         run(c).map_err(|f| {
             tracing::error!("{what}: no stack could run ({f:?})");
-            Msg::new("error.btstack_init")
+            start_failure_message(f, None)
         })
     }
 
@@ -2664,6 +2665,7 @@ pub fn start_failure_message(last: InitFailure, firmware: Option<bt_api::Firmwar
         },
         (InitFailure::FirmwareFailed, None) => Msg::new("error.firmware_load_failed"),
         (InitFailure::NoAnswer | InitFailure::NeedsReplug, _) => Msg::new("error.btstack_no_answer"),
+        (InitFailure::NotSupported, _) => Msg::new("error.btstack_not_supported"),
         _ => Msg::new("error.btstack_init"),
     }
 }
@@ -2705,7 +2707,7 @@ pub fn preflight_remedy(
 /// The saved AFH policy, as a stack runs it: the experimental "blend-*"
 /// only in developer mode (the CLI's --afh is taken as given)
 fn afh_policy(settings: &Settings) -> &str {
-    bt_host::afh::effective_policy(&settings.afh, settings.afh_blend())
+    bt_config::afh::effective_policy(&settings.afh, settings.afh_blend())
 }
 
 /// The names of both forms of Game Mode's preset start so (le-audio's
@@ -2719,7 +2721,7 @@ const GAME_PRESET: &str = "game_48";
 fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
-    bt_host::set_ctkd(true);
+    crate::stack::set_ctkd(true);
     let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
     codec::dev::set_overrides(dev);
     // Those of them the stack reads: it knows no codec
@@ -2742,19 +2744,20 @@ fn apply_dev_overrides(settings: &Settings) {
     });
     // WinUSB completions on audio-priority threads: always outside developer
     // mode; read when the adapter opens next
+    #[cfg(windows)]
     hci_transport::usb_link::winusb::set_completion_pool(!debug.usb_priority_completions_off);
-    let command = bt_host::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
+    let command = crate::stack::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: command not sent: {e}");
         None
     });
-    bt_host::debug_command::set(command);
-    bt_host::debug_command::set_iso_queue(debug.mtk_iso_queue);
-    bt_host::debug_command::set_before_reset(debug.mtk_command_before_reset);
-    let register = bt_host::debug_command::parse_register(&debug.mtk_register).unwrap_or_else(|e| {
+    crate::stack::debug_command::set(command);
+    crate::stack::debug_command::set_iso_queue(debug.mtk_iso_queue);
+    crate::stack::debug_command::set_before_reset(debug.mtk_command_before_reset);
+    let register = crate::stack::debug_command::parse_register(&debug.mtk_register).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: register write not sent: {e}");
         None
     });
-    bt_host::debug_command::set_register(register);
+    crate::stack::debug_command::set_register(register);
     // LE Audio, read when the next stream is set up
     bt_api::tuning::set_cig_overrides(bt_api::tuning::CigOverrides {
         latency_c_to_p_ms: debug.le_latency_c_to_p_ms,
@@ -2876,7 +2879,7 @@ impl Service {
                     if inner.power.suspend() {
                         tracing::info!("the PC is going to sleep");
                         // The USB transfers get cancelled now: not an error
-                        bt_host::expect_transport_loss(true);
+                        crate::stack::expect_transport_loss(true);
                     } else {
                         tracing::debug!("power: repeated suspend notification ignored");
                     }
@@ -2888,7 +2891,7 @@ impl Service {
                     } else {
                         tracing::debug!("power: second resume notification ignored");
                     }
-                    bt_host::expect_transport_loss(false);
+                    crate::stack::expect_transport_loss(false);
                     inner.wake_tick();
                 }
             }
@@ -5730,8 +5733,8 @@ mod tests {
         assert!(le_config(false, None, &opts).is_none());
         let cli = LeCliOptions { mcp_dry_run: true, ccp_sim: Some("1:incoming x".into()), ccp_console: true };
         let c = le_config(true, Some(&cli), &opts).unwrap();
-        assert_eq!(c.bond_dir.as_deref(), Some(std::path::Path::new(r"cfg\pairing")));
-        assert_eq!(c.bonds_file.as_deref(), Some(std::path::Path::new(r"cfg\pairing\le_audio_bonds.tlv")));
+        assert_eq!(c.bond_dir.as_deref(), Some(std::path::Path::new("cfg/pairing")));
+        assert_eq!(c.bonds_file.as_deref(), Some(std::path::Path::new("cfg/pairing/le_audio_bonds.tlv")));
         assert!(c.media.is_none());
         assert_eq!(c.ccp_sim.as_deref(), Some("1:incoming x"));
         assert!(c.ccp_console);

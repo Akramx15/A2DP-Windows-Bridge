@@ -142,7 +142,7 @@ Audio passes through the layers in this order: audio → codecs → processing �
 - The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
 - The processing crates do not depend on the stack either.
 - `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which `bt-host` implements.
-- `bluecaster-core` also calls the running stack only through `bt-api`. It uses `bt-host` directly only to configure and start the stack. The key files come from `bt-store` and the HCI capture from `bt-hci`.
+- `bluecaster-core` also calls the running stack only through `bt-api`. `bt-config` holds the configuration that a stack starts with. Only `stack.rs` names a stack: `bt-host` on Windows, or BlueCaster's own `bt-stack-host`. The key files come from `bt-store` and the HCI capture from `bt-hci`.
 - The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` takes encoded packets from `media-queue`.
 - The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`. `hci-transport` implements the trait.
 
@@ -193,6 +193,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/profiles` | `vendor-control` | The headphone makers' own control protocols (noise control, EQ, multipoint, battery, codec settings) over RFCOMM, classic L2CAP and GATT |
 | `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
 | `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, LE Audio (`le/`) |
+| `crates/stack` | `bt-config` | What a stack is started with, without the stack: `HostConfig`, the adapter's name, the AFH channel policy, the media flush timeout |
 | `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
 | `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
 | `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |

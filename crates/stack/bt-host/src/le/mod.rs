@@ -44,36 +44,10 @@ pub mod module;
 pub mod modules;
 mod stream_roles;
 
-use std::path::PathBuf;
-
-use le_audio::mcp_model::MediaBackend;
-
 // The device types are bt-api's: what code above the stack programs against
 pub use bt_api::le::{HearingAidAdvert, LeAddr, LeAdvertType, LeDeviceId, LeDeviceInfo, LeScanResult};
-
-/// Turns LE Audio on for a BtHost ([`crate::HostConfig::le_audio`]): SM (LE
-/// Secure Connections, Just Works, bonding), the GATT client, the PC's GATT
-/// server and the profile modules are set up with the stack. Nothing is
-/// advertised.
-#[derive(Default)]
-pub struct LeConfig {
-    /// The LE bonds and GATT server CCC values, le_audio_bonds.tlv (None: a
-    /// file in the temp folder)
-    pub bonds_file: Option<PathBuf>,
-    /// LE keys taken from Windows that wait for LE ([`crate::le_import`]),
-    /// added once the bonds file is open
-    pub imported_bonds_file: Option<PathBuf>,
-    /// Folder of le_audio_csip.txt (CSIP sets); None: in memory only
-    pub bond_dir: Option<PathBuf>,
-    /// MCP: the Windows side of the media control server (core, win-sys).
-    /// None: dry run (`--mcp-dry-run`, implied by `--hci-tcp`): a simulated
-    /// player, commands only logged
-    pub media: Option<Box<dyn MediaBackend>>,
-    /// CCP: `--ccp-sim "<t>:<cmd>;..."` script
-    pub ccp_sim: Option<String>,
-    /// CCP: `--ccp-console`, simulation commands from stdin (CLI)
-    pub ccp_console: bool,
-}
+/// Turns LE Audio on for a BtHost ([`crate::HostConfig::le_audio`])
+pub use bt_config::LeConfig;
 
 // The streams' types are bt-api's
 pub use bt_api::broadcast::LeReconfigureError;

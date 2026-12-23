@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use bt_chips::chips::{self, ChipVendor};
 use bt_chips::driver_package;
-use bt_host::afh;
-use bt_host::{AfhClassification, AfhSource, HostConfig};
+use bt_config::afh;
+use bt_config::{AfhClassification, AfhSource, HostConfig};
 use driver_info::DriverKind;
 use driver_info::usb::UsbDevice;
 use hci_transport::{LinkMethod, TransportConfig};
@@ -90,7 +90,7 @@ pub fn adapters(probe_winusb: bool, filter: bool) -> Vec<Adapter> {
 /// `adapters`, and how many USB devices Windows could not read at all
 /// (`UsbDevice::unreadable`): one may be an adapter whose chip hung
 pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
-    let ids = bt_host::realtek_usb_firmware();
+    let ids = crate::stack::realtek_usb_firmware();
     let devices = match crate::os_hooks::os().usb_devices(probe_winusb) {
         Ok(d) => d,
         Err(e) => {
@@ -470,6 +470,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
     // Adapters on BlueCaster's own driver, while it is on: probed through
     // that driver as WinUSB ones are above (whether another program holds
     // one, and a vendor-class interface 0)
+    #[cfg(windows)]
     if settings.own_driver() {
         for a in present.iter_mut().filter(|a| a.device.driver_kind == DriverKind::OwnDriver) {
             a.device.probe = Some(hci_transport::usb_link::probe::probe_own_driver(&a.device.instance_id));
@@ -1204,6 +1205,18 @@ fn answers_from_rom(a: &Adapter, company: Option<u16>) -> bool {
         && matches!(vendor, ChipVendor::Unknown | ChipVendor::Csr | ChipVendor::Barrot | ChipVendor::Actions)
 }
 
+/// The address of an adapter on BlueCaster's own driver, asked through it
+#[cfg(windows)]
+fn own_driver_address(instance_id: &str) -> Result<[u8; 6], String> {
+    hci_transport::usb_link::probe::read_bd_addr_own_driver(instance_id, ADDRESS_ANSWER)
+}
+
+/// The own driver is a Windows driver: no adapter is on it elsewhere
+#[cfg(not(windows))]
+fn own_driver_address(_instance_id: &str) -> Result<[u8; 6], String> {
+    Err(hci_transport::usb_link::Unavailable::NotSupported.to_string())
+}
+
 /// Asks each adapter on WinUSB (or the own driver) that nothing has open for its Bluetooth
 /// address, once after it appeared, and remembers the address for its USB
 /// device: two adapters of one model then show their own (issue #786).
@@ -1239,7 +1252,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String], own
     for a in free {
         let (vid, pid) = (a.device.vid, a.device.pid);
         let read = if a.device.driver_kind == DriverKind::OwnDriver {
-            hci_transport::usb_link::probe::read_bd_addr_own_driver(&a.device.instance_id, ADDRESS_ANSWER)
+            own_driver_address(&a.device.instance_id)
         } else {
             crate::os_hooks::os().read_bd_addr(&a.device.device_path, ADDRESS_ANSWER)
         };
@@ -1359,7 +1372,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&windows);
 
         let adapter = |vid, pid| {
-            let realtek_pid = chips::resolve_realtek_pid(vid, pid, bt_host::realtek_usb_firmware());
+            let realtek_pid = chips::resolve_realtek_pid(vid, pid, crate::stack::realtek_usb_firmware());
             let vendor = chips::vendor_for_usb(vid, pid, realtek_pid);
             let mut a = Adapter {
                 device: device(vid, pid, None),

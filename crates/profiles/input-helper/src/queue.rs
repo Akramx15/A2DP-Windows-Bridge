@@ -24,9 +24,8 @@
 
 use std::collections::VecDeque;
 
-use win_sys::hid_guard::HeldSet;
-use win_sys::input_inject::Inject;
-
+use crate::input::Inject;
+use crate::os::HeldSet;
 use crate::protocol::{self, MAX_RECORDS, ToHelper};
 
 /// Items queued at most
@@ -274,7 +273,7 @@ impl SendQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use win_sys::input_inject::MouseButton;
+    use crate::input::MouseButton;
 
     fn key(scan: u16, up: bool) -> Inject {
         Inject::Key { scan, extended: false, up }

@@ -5,7 +5,9 @@
 use audio_capture::{CaptureError, DeviceInfo, MixFormat};
 use serde::{Deserialize, Serialize};
 
-use crate::{LocalHost, RemoteHost};
+use crate::LocalHost;
+#[cfg(windows)]
+use crate::RemoteHost;
 
 pub const GROUP: &str = "devices";
 
@@ -57,6 +59,7 @@ impl DevicesHost for LocalHost {
 
 /// A failed request as a capture error: the agent's own error when it sent
 /// one, else what went wrong with the agent
+#[cfg(windows)]
 pub(crate) fn capture_error(e: crate::HostError) -> CaptureError {
     match &e {
         crate::HostError::Remote(w) => match w.detail_as::<audio_capture::CaptureWireError>() {
@@ -67,6 +70,7 @@ pub(crate) fn capture_error(e: crate::HostError) -> CaptureError {
     }
 }
 
+#[cfg(windows)]
 impl DevicesHost for RemoteHost {
     fn render_devices(&self) -> Result<Vec<DeviceInfo>, CaptureError> {
         self.call(GROUP, &Request::RenderDevices).map_err(capture_error)
