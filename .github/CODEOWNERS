@@ -16,6 +16,7 @@
 /crates/profiles/le-audio/
 /crates/profiles/auracast/
 /crates/processing/multi-output/
+/crates/processing/chain-api/src/mapping.rs
 /crates/processing/spatial-matrix/
 /crates/codecs/le-game-codec/
 /crates/stack/bt-host/src/le/broadcast.rs
