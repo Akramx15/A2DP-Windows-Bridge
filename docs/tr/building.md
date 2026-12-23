@@ -88,7 +88,7 @@ BlueCaster/
 │   ├── audio/              audio-capture, audio-render, audio-devices, pcm-link, test-signal
 │   ├── codecs/             codec, codec-api, codec-sbc … codec-g722, a2dp-caps, a2dp-sink, aptx-adaptive (aptX Adaptive encoder), le-game-codec,
 │   │                       sbc-voice-sys and the encoders' -sys crates
-│   ├── processing/         pipeline, media-queue, multi-output, dsp, speaker-layout
+│   ├── processing/         pipeline, media-queue, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
 │   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info

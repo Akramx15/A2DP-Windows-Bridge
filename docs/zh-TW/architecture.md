@@ -181,6 +181,8 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/processing` | `pipeline` | PCM 環形緩衝區、格式轉換、降混、編碼、媒體酬載、送出節奏控制、ABR |
 | `crates/processing` | `media-queue` | 將編碼後的音訊從編碼執行緒交給協定堆疊：媒體封包環狀緩衝區、LE Audio SDU 佇列、連結統計 |
 | `crates/processing` | `multi-output` | 將一路擷取傳送到多個輸出：使各輸出保持同步的延遲、左右耳各用一個輸出的配對、各輸出之間的位元率分配 |
+| `crates/processing` | `chain-api` | 音訊處理模組的共用介面：一個 trait 用於音訊分配到各輸出之前的空間處理，一個 trait 用於單一輸出的處理，以及在播放期間變更設定的方式 |
+| `crates/processing` | `spatial-matrix` | 矩陣混音器（開發人員模式），第一個空間處理模組：為每個輸出混合音源的各聲道，並套用該輸出的延遲、極性、等化器與分頻 |
 | `crates/processing` | `dsp`、`speaker-layout` | 等化器、雜訊閘與限幅器；各聲道對應的喇叭以及立體聲降混 |
 | `crates/profiles` | `le-audio` | LE Audio：不依賴 BTstack 或 Windows 的邏輯（assigned numbers、LTV、PACS / ASCS PDU、預設組合、CSIP / VCP / MCP / CCP 模型） |
 | `crates/profiles` | `auracast` | Auracast 廣播：廣播的設定與音量、透過兩張介面卡傳送 5.1、指示接收器播放廣播的助理 |
