@@ -1,7 +1,7 @@
 //! The matrix mixer (crate spatial-matrix) under the name it has here, and
 //! which outputs it has for the channels of an LE Audio stream.
 
-use le_audio::plan::ChannelSource;
+use le_stream::plan::ChannelSource;
 
 pub use spatial_matrix::*;
 

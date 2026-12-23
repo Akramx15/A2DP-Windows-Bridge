@@ -147,7 +147,7 @@ Le son traverse les couches dans cet ordre : audio → codecs → processing →
 - La pile ne dépend d'aucun encodeur et ne connaît aucun codec. `bt-host` reçoit ses stream endpoints et chaque configuration par `bt-api`, sous forme d'informations de codec brutes, et transmet de la même façon les capacités d'un appareil. `bt-host` reçoit les paquets encodés de `media-queue`.
 - La pile ne dépend d'aucune crate qui appelle le système d'exploitation, même indirectement. Au démarrage, le cœur fournit à `bt-host` son transport sous la forme du trait `TransportSource` de `bt-hci`. `hci-transport` implémente ce trait.
 
-D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `pipeline` et `media-queue` utilisent `le-audio`, de `profiles`.
+D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `auracast` utilise `bt-api`, de `stack`.
 
 Le code qui appelle le système d'exploitation reste dans la couche dont il relève :
 
@@ -180,6 +180,7 @@ Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation
 | `crates/codecs` | `a2dp-sink` | La partie réception de l'outil récepteur A2DP : dépaquette et décode ce qu'envoie une source |
 | `crates/processing` | `pipeline` | Anneaux PCM, conversion de format, downmix, encodage, charges utiles média, cadencement, ABR |
 | `crates/processing` | `media-queue` | Transmet le son encodé des threads d'encodage à la pile : l'anneau des paquets média, les files de SDU LE Audio, les statistiques de la liaison |
+| `crates/processing` | `le-stream` | Ce que partagent les threads d'encodage et le code LE Audio : la configuration d'un flux (canaux, codec et timing) et la file du son encodé entre les deux |
 | `crates/processing` | `multi-output` | Envoie une capture vers plusieurs sorties : les délais qui gardent les sorties synchronisées, une paire avec une sortie par oreille, le partage du débit |
 | `crates/processing` | `chain-api` | Le contrat des modules de traitement audio : un trait pour le traitement spatial avant la répartition de l'audio entre les sorties, un autre pour le traitement d'une seule sortie, et un moyen de changer les réglages pendant la lecture |
 | `crates/processing` | `spatial-matrix` | Le mélangeur matriciel (mode développeur), premier module spatial : mélange les canaux de la source pour chaque sortie et applique le retard, la polarité, l'égaliseur et le crossover de cette sortie |

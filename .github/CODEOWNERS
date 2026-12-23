@@ -14,6 +14,7 @@
 
 # LE Audio, Auracast and multi-speaker playback
 /crates/profiles/le-audio/
+/crates/processing/le-stream/
 /crates/profiles/auracast/
 /crates/processing/multi-output/
 /crates/processing/chain-api/src/mapping.rs

@@ -9,10 +9,10 @@ use std::cell::Cell;
 use std::sync::{Arc, Mutex};
 
 use dsp::EqBand;
-use le_audio::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
-use le_audio::plan::{ChannelPlan, ChannelSource, CisPlan, StreamPlan};
-use le_audio::presets::StreamPreset;
-use le_audio::sdu_queue::SduQueue;
+use le_stream::defs::{LOCATION_FRONT_LEFT, LOCATION_FRONT_RIGHT};
+use le_stream::plan::{ChannelPlan, ChannelSource, CisPlan, StreamPlan};
+use le_stream::presets::StreamPreset;
+use le_stream::sdu_queue::SduQueue;
 use pipeline::eq::{EqHandle, EqSettings};
 use pipeline::le::{LeEncoder, silence_set};
 use pipeline::le_rx::{MicConfig, MicDecoder, MicStats, PcmOut};

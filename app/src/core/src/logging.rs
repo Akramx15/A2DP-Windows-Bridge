@@ -88,6 +88,7 @@ pub const OWN_TARGETS: &[&str] = &[
     "audio_render",
     "audio_devices",
     "le_audio",
+    "le_stream",
     "auracast",
     "pipeline",
     "media_queue",

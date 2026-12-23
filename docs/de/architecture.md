@@ -147,7 +147,7 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 - Der Stack hängt von keinem Encoder ab und kennt keinen Codec. `bt-host` erhält seine Stream-Endpunkte und jede Konfiguration über `bt-api` als rohe Codec-Informationen und gibt die Fähigkeiten eines Geräts genauso nach oben weiter. Die kodierten Pakete übernimmt `bt-host` aus `media-queue`.
 - Der Stack hängt von keinem Crate ab, das das Betriebssystem aufruft, auch nicht indirekt. Der Kern übergibt `bt-host` beim Start den Transport als Trait `TransportSource` aus `bt-hci`. `hci-transport` implementiert diesen Trait.
 
-Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzen `pipeline` und `media-queue` das Crate `le-audio` aus `profiles`.
+Andere Abhängigkeiten folgen der Reihenfolge noch nicht. So nutzt `auracast` das Crate `bt-api` aus `stack`.
 
 Code, der das Betriebssystem aufruft, bleibt in der Schicht, zu der er gehört:
 
@@ -180,6 +180,7 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/codecs` | `a2dp-sink` | Die Empfangsseite des A2DP-Sink-Werkzeugs: entpackt und dekodiert, was eine Quelle sendet |
 | `crates/processing` | `pipeline` | PCM-Ringpuffer, Formatumwandlung, Downmix, Kodierung, Mediennutzdaten, Taktung, ABR |
 | `crates/processing` | `media-queue` | Bringt den kodierten Ton von den Encoder-Threads zum Stack: der Ringpuffer der Medienpakete, die SDU-Warteschlangen von LE Audio, die Verbindungsstatistik |
+| `crates/processing` | `le-stream` | Gemeinsam genutzt von den Encoder-Threads und dem LE-Audio-Code: die Konfiguration eines Streams (Kanäle, Codec, Timing) und die Warteschlange mit dem kodierten Ton dazwischen |
 | `crates/processing` | `multi-output` | Verteilt eine Aufnahme auf mehrere Ausgaben: die Verzögerungen, die alle Ausgaben synchron halten, ein Paar mit je einer Ausgabe pro Ohr, die Aufteilung der Bitrate |
 | `crates/processing` | `chain-api` | Der Vertrag der Module zur Audioverarbeitung: ein Trait für die räumliche Verarbeitung vor der Aufteilung auf die Ausgaben, einer für die Verarbeitung einer einzelnen Ausgabe und ein Weg, Einstellungen während der Wiedergabe zu ändern |
 | `crates/processing` | `spatial-matrix` | Der Matrix-Mixer (Entwicklermodus), das erste räumliche Modul: mischt die Kanäle der Quelle für jede Ausgabe und wendet deren Verzögerung, Polarität, EQ und Frequenzweiche an |

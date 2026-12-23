@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use chain_api::{ChannelFeed, OutputMap, ParamCell, UNSEEN};
-use le_audio::plan::ChannelSource;
+use le_stream::plan::ChannelSource;
 
 /// What an earbud plays while the other one of its set is gone
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

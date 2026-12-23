@@ -2,10 +2,10 @@
 
 use std::sync::{Arc, Mutex};
 
-use le_audio::sdu_queue::{SduQueue, SduSet};
+use le_stream::sdu_queue::{SduQueue, SduSet};
 
 /// The encode thread's end of the stream's SDU jitter buffer
-/// ([`le_audio::sdu_queue`]); the stack thread pops from the same queue
+/// ([`le_stream::sdu_queue`]); the stack thread pops from the same queue
 #[derive(Clone)]
 pub struct LeSduSink {
     queue: Arc<Mutex<SduQueue>>,

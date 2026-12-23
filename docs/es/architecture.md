@@ -147,7 +147,7 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 - La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` recibe los paquetes codificados de `media-queue`.
 - La pila no depende de ningún crate que llame al sistema operativo, ni siquiera de forma indirecta. Al iniciarse, el núcleo entrega a `bt-host` su transporte como el trait `TransportSource` de `bt-hci`. `hci-transport` implementa ese trait.
 
-Otras dependencias todavía no siguen este orden. Por ejemplo, `pipeline` y `media-queue` usan `le-audio`, de `profiles`.
+Otras dependencias todavía no siguen este orden. Por ejemplo, `auracast` usa `bt-api`, de `stack`.
 
 El código que llama al sistema operativo se queda en la capa a la que pertenece:
 
@@ -180,6 +180,7 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/codecs` | `a2dp-sink` | La parte receptora de la herramienta de receptor A2DP: desempaqueta y decodifica lo que envía una fuente |
 | `crates/processing` | `pipeline` | Búferes circulares de PCM, conversión de formato, mezcla descendente, codificación, cargas útiles multimedia, ritmo de envío, ABR |
 | `crates/processing` | `media-queue` | Lleva el audio codificado de los hilos de codificación a la pila: el búfer circular de paquetes multimedia, las colas de SDU de LE Audio, las estadísticas del enlace |
+| `crates/processing` | `le-stream` | Lo que comparten los hilos de codificación y el código de LE Audio: la configuración de un flujo (canales, códec y tiempos) y la cola de audio codificado entre ambos |
 | `crates/processing` | `multi-output` | Envía una captura a varias salidas: los retardos que las mantienen sincronizadas, un par con una salida para cada oído, el reparto de la tasa de bits |
 | `crates/processing` | `chain-api` | El contrato de los módulos de procesamiento de audio: un trait para el procesamiento espacial antes de repartir el audio entre las salidas, otro para el procesamiento de una sola salida y una forma de cambiar los ajustes durante la reproducción |
 | `crates/processing` | `spatial-matrix` | El mezclador de matriz (modo de desarrollador), el primer módulo espacial: mezcla los canales de la fuente para cada salida y aplica su retardo, polaridad, ecualizador y filtro de cruce |
