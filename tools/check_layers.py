@@ -36,7 +36,7 @@ ALLOWED = {
     "codecs": {"audio"},
     "processing": {"audio", "codecs"},
     "profiles": {"audio", "codecs", "processing"},
-    # Not the codecs: the stack knows none (see the exception below)
+    # Not the codecs: the stack knows none
     "stack": {"audio", "processing", "profiles", "transport"},
     "transport": set(),
     # Runs the audio devices in the user's session (session-host)
@@ -68,7 +68,6 @@ EXCEPTIONS = {
     ("media-queue", "le-audio"): "the queues carry LE Audio's SDUs, whose types are there",
     ("pipeline", "le-audio"): "the encode thread packs LE Audio's SDUs, whose layout is there",
     ("auracast", "bt-api"): "reaches the stack only through its neutral API",
-    ("bt-host", "a2dp-caps"): "the developer overrides only",
     # --- The platform layer uses plain data of other layers
     ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",
     ("os-api", "driver-info"): "its USB devices and their drivers are that data",

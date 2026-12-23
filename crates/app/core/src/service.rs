@@ -2698,7 +2698,15 @@ fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
     bt_host::set_ctkd(true);
-    codec::dev::set_overrides(if settings.debug_mode { settings.dev_overrides } else { Default::default() });
+    let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
+    codec::dev::set_overrides(dev);
+    // Those of them the stack reads: it knows no codec
+    bt_api::media_tuning::set(bt_api::media_tuning::MediaTuning {
+        keep_bitrate_on_slow_link: dev.keep_bitrate_on_slow_link,
+        controller_media_max: dev.controller_media_max,
+        packet_dump: dev.packet_dump,
+        media_flush_off: dev.media_flush_off,
+    });
     crate::vendor::set_overrides(if settings.debug_mode { settings.dev_vendors.clone() } else { Default::default() });
     crate::health::set_every_interval(settings.log().health_every_interval);
     // Developer > Debug, read when the adapter opens next

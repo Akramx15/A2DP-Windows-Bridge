@@ -16,10 +16,10 @@ pub const MEDIA_FLUSH_MS: u16 = 100;
 /// The flush timeout the next ACL link gets: [`MEDIA_FLUSH_MS`], or the
 /// environment variable BLUECASTER_MEDIA_FLUSH_MS (ms, up to 1279; 0 turns
 /// media flush off, read once); 0 while developer mode turns it off
-/// (a2dp_caps::dev::DevOverrides::media_flush_off, #897)
+/// ([`bt_api::media_tuning`], #897)
 pub fn configured_media_flush_ms() -> u16 {
     static MS: std::sync::OnceLock<u16> = std::sync::OnceLock::new();
-    if a2dp_caps::dev::overrides().media_flush_off {
+    if bt_api::media_tuning::media_flush_off() {
         return 0;
     }
     *MS.get_or_init(|| {

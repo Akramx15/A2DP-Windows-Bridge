@@ -18,6 +18,7 @@
 //! - [`host`]: several roles together: [`HearingAidHost`] and [`Host`]
 //! - [`le_stream`]: what LE Audio streams and broadcasts share
 //! - [`link`]: classic links with devices, role [`Links`]
+//! - [`media_tuning`]: developer mode's switches of the A2DP media path
 //! - [`on_air`]: the state of the process's broadcast, for its receivers
 //! - [`outputs`]: more headphones beside the stream's, role [`Outputs`]
 //! - [`pairing`]: link keys and LE bonds, role [`Pairing`]
@@ -56,6 +57,7 @@ pub mod hid;
 pub mod host;
 pub mod le_stream;
 pub mod link;
+pub mod media_tuning;
 pub mod on_air;
 pub mod outputs;
 pub mod pairing;

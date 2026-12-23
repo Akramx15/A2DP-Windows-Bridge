@@ -1388,7 +1388,7 @@ impl HostApp {
     /// out of a voice link slow
     fn esco_tick(&mut self, stack: &Stack) {
         let Some(acl) = self.esco.watching() else { return };
-        let keep = a2dp_caps::dev::overrides().keep_bitrate_on_slow_link;
+        let keep = bt_api::media_tuning::keep_bitrate_on_slow_link();
         if keep && self.esco.is_lowered() {
             tracing::info!("stream after the voice link: the full bit rate again (developer mode keeps it)");
             self.stop_esco_watch(stack);
@@ -1467,7 +1467,7 @@ impl HostApp {
     /// Developer mode's limit on the media link's ACL packets in the
     /// controller is reached: the next packet waits for a completed one
     fn controller_full(&self, stack: &Stack) -> bool {
-        let max = u32::from(a2dp_caps::dev::overrides().controller_media_max);
+        let max = u32::from(bt_api::media_tuning::controller_media_max());
         max != 0 && self.media_acl.and_then(|h| stack.acl_packets_in_controller(h)).is_some_and(|n| n >= max)
     }
 
@@ -1500,7 +1500,7 @@ impl HostApp {
                 .a2dp_max_media_payload_size(self.a2dp_cid, self.local_seid)
                 .map(|m| if packet.rtp { m as usize } else { m as usize + RTP_HEADER_SIZE });
             let payload = packet.payload();
-            if a2dp_caps::dev::overrides().packet_dump && packet.rtp {
+            if bt_api::media_tuning::packet_dump() && packet.rtp {
                 static DUMPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
                 if DUMPED.fetch_add(1, Ordering::Relaxed) < 6 {
                     let head: Vec<String> = payload.iter().take(24).map(|b| format!("{b:02X}")).collect();
@@ -2994,7 +2994,7 @@ impl HostApp {
         crate::stats::set_media_flush_applied(flush_ms);
         if flush_ms > 0 {
             tracing::info!("A2DP media: the controller drops audio it could not deliver within {flush_ms} ms");
-        } else if a2dp_caps::dev::overrides().media_flush_off {
+        } else if bt_api::media_tuning::media_flush_off() {
             tracing::info!("A2DP media: controller flush off (developer mode)");
         } else {
             tracing::info!("A2DP media: controller flush off (BLUECASTER_MEDIA_FLUSH_MS=0)");
