@@ -236,6 +236,31 @@ fn a_device_that_ends_the_link_is_paged_again_only_on_an_old_one() {
 }
 
 #[test]
+fn a_device_that_refuses_on_its_own_link_may_open_a2dp_itself() {
+    let (fake, host) = start(Behaviour { refuses_a2dp: 1, ..paired() });
+    let events = host.take_events().unwrap();
+    fake.world().connects();
+    assert_eq!(events.recv_timeout(Duration::from_secs(5)), Ok(HostEvent::DeviceConnected(HEADPHONES)));
+    assert_eq!(connect(&*host), (Err(ConnectFailure::Refused), 0));
+    assert!(fake.world().has_link());
+    fake.world().opens_signaling();
+    assert_eq!(events.recv_timeout(Duration::from_secs(5)), Ok(HostEvent::DeviceConnected(HEADPHONES)));
+    assert!(connect(&*host).0.is_ok());
+    assert_eq!(fake.world().pages, 0);
+    // The channel taken and closed: the link is dropped and a new one tried
+    let (fake, host) = start(Behaviour { closes_a2dp: 1, ..paired() });
+    fake.world().connects();
+    until("the device's link", || host.link_age(HEADPHONES).is_some());
+    let (result, retries) = connect(&*host);
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!((retries, fake.world().pages), (1, 1));
+    // Refused on a link of ours: it ends
+    let (fake, host) = start(Behaviour { refuses_a2dp: 1, ..paired() });
+    assert_eq!(connect(&*host), (Err(ConnectFailure::Refused), 0));
+    until("the link is gone", || !fake.world().has_link());
+}
+
+#[test]
 fn a_device_that_goes_silent_is_tried_again() {
     let (fake, host) = start(Behaviour { stays_silent: 1, ..paired() });
     let (result, retries) = connect(&*host);

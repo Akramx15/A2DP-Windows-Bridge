@@ -635,6 +635,10 @@ fn the_device_connects_and_plays_by_itself() {
     assert_eq!(s.take(), []);
     s.event(0x08, &[0, H as u8, 0, 1]);
     s.run();
+    // It is asked nothing at once: it may not listen yet
+    assert_eq!((s.take(), s.signals.len()), (vec![], 0));
+    s.wait();
+    assert_eq!(s.now, 100 * MS);
     let events = s.take();
     assert!(matches!(&events[..], [Event::Connected { by_device: true, endpoints, .. }] if endpoints.len() == 1));
     s.commands(signal::SET_CONFIGURATION, &[4, 4, 1, 0, 7, 6, 0, 0, 0x21, 0x15, 2, 53]);

@@ -1,4 +1,4 @@
-//! What the core takes from Windows (os-api), handed in from os-host
+//! What the core takes from the system (os-api), handed in from os-host
 
 use std::sync::Arc;
 
@@ -8,7 +8,7 @@ pub(crate) fn install() {
     bluecaster_core::os_hooks::install(Arc::new(os_host::HostOs {}));
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     /// Both cores of classic surround compare these times
     #[test]

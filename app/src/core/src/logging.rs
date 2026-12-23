@@ -32,6 +32,10 @@
 
 // Until main.rs calls init() and the server subscribes; remove then
 
+#[cfg_attr(windows, path = "windows/logging.rs")]
+#[cfg_attr(not(windows), path = "portable/logging.rs")]
+mod system;
+
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI32, AtomicU64, AtomicUsize, Ordering};
@@ -300,9 +304,9 @@ pub fn init(opts: &LogOptions) -> LogGuard {
             .with_writer(std::io::stderr)
             .with_target(false)
             .with_timer(timer)
-            .with_filter(tracing_subscriber::filter::filter_fn(move |_| !agent || !session_host::agent::forwarding()))
+            .with_filter(tracing_subscriber::filter::filter_fn(move |_| !agent || !system::forwarding()))
     });
-    let forward_layer = opts.agent.then_some(session_host::LogForwardLayer);
+    let forward_layer = opts.agent.then(system::forward_layer);
 
     let hub = hub();
     hub.set_clock(offset);
@@ -335,16 +339,16 @@ pub fn init(opts: &LogOptions) -> LogGuard {
 /// diagnostic info
 fn log_header(verbose: Option<VerboseState>, dev: &DevLog) {
     tracing::info!(
-        "bluecaster-core {} ({}) starting: pid {}, Windows build {}, {}",
+        "bluecaster-core {} ({}) starting: pid {}, {}, {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::ARCH,
         std::process::id(),
-        audio_capture::windows_build(),
+        system::system_text(),
         // The service's log names no path
         if bluecaster_core::paths::service_mode() {
             "service".to_string()
         } else {
-            std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default()
+            std::env::current_exe().map(|p| system::program_text(&p)).unwrap_or_default()
         }
     );
     if let Ok(env) = std::env::var("BLUECASTER_LOG") {
@@ -436,14 +440,14 @@ pub fn mark(note: &str) -> u64 {
 /// Panics: logged, and a crash report with the backtrace. Native crashes:
 /// a crash report (win_sys::crash).
 fn install_crash_reports(dir: &Path) {
-    win_sys::crash::install(dir, "bluecaster-core", &format!("bluecaster-core {}", env!("CARGO_PKG_VERSION")));
+    system::install_crash_reports(dir);
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let thread = std::thread::current();
         let reason = format!("panic in thread {}: {info}", thread.name().unwrap_or("unnamed"));
         tracing::error!(target: "bluecaster_core::crash", "{reason}");
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
-        if let Some(p) = win_sys::crash::write(&reason, &backtrace) {
+        if let Some(p) = system::write_crash_report(&reason, &backtrace) {
             tracing::error!(target: "bluecaster_core::crash", "crash report written: {}", p.display());
         }
         default_hook(info);

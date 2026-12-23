@@ -280,6 +280,9 @@ impl SinkChild {
             .stderr(Stdio::piped());
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+        // A terminal's Ctrl+C goes to the core alone, which stops the child
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = cmd.spawn().map_err(|e| {
             tracing::warn!("A2DP sink: the process for the second adapter did not start: {e}");
             Msg::new(UNAVAILABLE)

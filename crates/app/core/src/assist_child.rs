@@ -498,6 +498,9 @@ fn run_core_side(
         .stderr(Stdio::piped());
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
+    // A terminal's Ctrl+C goes to the core alone, which stops the child
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     // The core's stack leaves this adapter for the broadcast's (it was the
     // headphones'), and a broadcast's child before takes its sources off:
     // the child opens it once both closed it

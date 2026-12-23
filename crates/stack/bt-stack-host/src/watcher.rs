@@ -58,11 +58,13 @@ impl Watcher {
             addr,
             since: Instant::now(),
             from_device: by_device,
+            by_device,
             // Whoever pages is the central, until the roles are switched
             central: !by_device,
             role_changes: 0,
             key_size: None,
             encrypted: false,
+            a2dp_by_device: false,
             endpoints: None,
             wants_central: false,
         };
@@ -113,10 +115,11 @@ impl Watcher {
     fn on_signaling(&self, addr: Addr, handle: u16, cid: u16) {
         tracing::info!("signaling connection established (cid 0x{cid:04x}, handle 0x{handle:04x})");
         let after_failure = self.shared.update(|s| {
-            !s.connecting
-                && !s.connected
-                && !s.streaming
-                && s.last_failure.is_some_and(|f| f != ConnectFailure::Cancelled)
+            let by_device = !s.connecting;
+            if let Some(l) = s.link(addr) {
+                l.a2dp_by_device = by_device;
+            }
+            by_device && !s.connected && !s.streaming && s.last_failure.is_some_and(|f| f != ConnectFailure::Cancelled)
         });
         if after_failure {
             tracing::info!("the device opened A2DP itself after the connect failed");

@@ -27,6 +27,10 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const LEAVE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The device closed the signaling channel: it may end the link itself
 const RELEASED_TIMEOUT: Duration = Duration::from_secs(1);
+/// A device that opened the signaling channel itself is asked for its
+/// endpoints this much later: it may not listen yet when the channel opens,
+/// and often asks for ours first
+const DEVICE_FIRST: Duration = Duration::from_millis(100);
 /// Audio still on its way when the stream is to stop
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -123,6 +127,10 @@ struct Peer {
     /// The device's signaling channel while ours is opening too: the first
     /// one open is used
     second: Option<u16>,
+    /// Which of the two the device opened
+    theirs: Option<u16>,
+    /// When its endpoints are asked for ([`DEVICE_FIRST`])
+    discover_at: Option<Time>,
     media: Option<u16>,
     session: Option<Session>,
     endpoints: Vec<RemoteEndpoint>,
@@ -169,6 +177,8 @@ impl A2dp {
             deadline,
             signaling: None,
             second: None,
+            theirs: None,
+            discover_at: None,
             media: None,
             session: None,
             endpoints: Vec::new(),
@@ -387,8 +397,12 @@ impl A2dp {
                 core.sdp.cancel(now, &mut core.l2cap, Client::A2dp, handle);
                 p.phase = Phase::Signaling;
                 p.signaling = Some(cid);
+                p.theirs = Some(cid);
             }
-            None if p.second.is_none() => p.second = Some(cid),
+            None if p.second.is_none() => {
+                p.second = Some(cid);
+                p.theirs = Some(cid);
+            }
             None => return core.l2cap.refuse(cid, connection_result::NO_RESOURCES),
         }
         core.l2cap.accept(now, cid);
@@ -407,8 +421,12 @@ impl A2dp {
             p.signaling = Some(cid);
             p.phase = Phase::Discover;
             let mut session = Session::new(self.local.clone(), mtu);
-            // A device older than AVDTP 1.3 refuses it once
-            session.discover(now, true);
+            if p.theirs == Some(cid) {
+                p.discover_at = Some(now + DEVICE_FIRST);
+            } else {
+                // A device older than AVDTP 1.3 refuses it once
+                session.discover(now, true);
+            }
             p.session = Some(session);
             self.out.push_back(A2dpEvent::Signaling { addr: p.addr, handle, cid });
             if let Some(other) = other {
@@ -437,13 +455,23 @@ impl A2dp {
                 return;
             }
             p.session = None;
-            match p.phase {
-                Phase::Leaving => self.leave(now, core, i),
+            p.discover_at = None;
+            match (p.phase, reason) {
+                (Phase::Leaving, _) => self.leave(now, core, i),
                 // Nothing can be asked of it any more. Headphones turned off
                 // end the link next, with a reason that says so.
-                Phase::Up => {
+                (Phase::Up, _) => {
                     p.phase = Phase::Leaving;
                     p.deadline = Some(now + RELEASED_TIMEOUT);
+                }
+                // The device's own link stays: it may open A2DP there itself
+                // a moment later (issue #671)
+                (Phase::Signaling, CloseReason::Refused(_)) if core.links.is_by_device(handle) => {
+                    let p = self.peers.remove(i);
+                    if p.wanted {
+                        let failure = ConnectFailure::Refused;
+                        self.out.push_back(A2dpEvent::ConnectFailed { addr: p.addr, failure });
+                    }
                 }
                 _ => {
                     let failure = match reason {
@@ -602,17 +630,22 @@ impl A2dp {
     // ---- time ----
 
     pub fn next_timeout(&self) -> Option<Time> {
-        let peers = self
-            .peers
-            .iter()
-            .flat_map(|p| [p.deadline, p.after_media.map(|a| a.1), p.session.as_ref().and_then(Session::next_timeout)]);
+        let peers = self.peers.iter().flat_map(|p| {
+            let session = p.session.as_ref().and_then(Session::next_timeout);
+            [p.deadline, p.discover_at, p.after_media.map(|a| a.1), session]
+        });
         peers.flatten().min()
     }
 
     pub fn on_timeout(&mut self, now: Time, core: &mut Core) {
         for i in 0..self.peers.len() {
-            if let Some(s) = self.peers[i].session.as_mut() {
+            let p = &mut self.peers[i];
+            let discover = p.discover_at.take_if(|t| *t <= now).is_some();
+            if let Some(s) = p.session.as_mut() {
                 s.on_timeout(now);
+                if discover {
+                    s.discover(now, true);
+                }
                 self.run_session(now, core, i);
             }
         }

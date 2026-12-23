@@ -5,7 +5,8 @@
 //! What bt-host waits for between two attempts and the engine does within
 //! one is not here: a link that crossed ours is used once it is up, and an
 //! encryption the device started at the same moment is waited for. A failed
-//! attempt always ends with the link down.
+//! attempt ends with the link down, except for a link of the device's on which
+//! it refused A2DP: it may open A2DP there itself.
 
 use std::time::Duration;
 
@@ -18,6 +19,9 @@ use crate::state::{Addr, lock};
 /// Attempts of a connect, those not counted that a key or a link of the
 /// device's makes necessary
 const ATTEMPTS: u32 = 3;
+
+/// How often, every 10 ms, a refused link is looked at before it counts as kept
+const KEPT_LINK_CHECKS: u32 = 30;
 
 /// The device authenticated at the same moment: its key is fine
 fn auth_collision(s: u8) -> bool {
@@ -102,7 +106,7 @@ impl StackHost {
 
     /// The device's own A2DP connection is up: a connect goes over it
     fn has_devices_stream(&self, addr: Addr) -> bool {
-        self.shared.update(|s| !s.connected && s.link(addr).is_some_and(|l| l.endpoints.is_some()))
+        self.shared.update(|s| !s.connected && s.link(addr).is_some_and(|l| l.a2dp_by_device || l.endpoints.is_some()))
     }
 
     pub(crate) fn connect_once(&self, addr: Addr) -> Result<RemoteSeps, ConnectFailure> {
@@ -121,6 +125,19 @@ impl StackHost {
             tracing::info!("{} connected A2DP itself, connecting over it", addr_str(&addr));
         }
         self.attempt(addr)
+    }
+
+    /// Whether the device's own link stays up after it refused A2DP there. A
+    /// link the engine drops instead goes within moments.
+    fn kept_link(&self, addr: Addr) -> bool {
+        let up = || self.shared.update(|s| s.link(addr).is_some_and(|l| l.by_device));
+        for _ in 0..KEPT_LINK_CHECKS {
+            if !up() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        up()
     }
 
     /// A moment for both controllers before the next page. False: cancelled.
@@ -231,7 +248,7 @@ impl StackHost {
                     continue;
                 }
                 on_retry(attempt + 1, ATTEMPTS);
-            } else if err == ConnectFailure::Refused && reused && !paged_again {
+            } else if err == ConnectFailure::Refused && reused && !paged_again && !self.kept_link(addr) {
                 // Sennheiser MOMENTUM headphones ended a link kept from the
                 // stream before as the new connection began (#671)
                 paged_again = true;

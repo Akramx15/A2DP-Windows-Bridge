@@ -111,6 +111,8 @@ enum Security {
 struct Link {
     handle: u16,
     addr: BdAddr,
+    /// The device paged this side
+    by_device: bool,
     role: Role,
     /// Encryption is on and its key is long enough
     encrypted: bool,
@@ -197,6 +199,11 @@ impl Links {
 
     pub fn is_up(&self, handle: u16) -> bool {
         self.links.iter().any(|l| l.handle == handle && l.closing.is_none())
+    }
+
+    /// The device opened the link, not this side
+    pub fn is_by_device(&self, handle: u16) -> bool {
+        self.links.iter().any(|l| l.handle == handle && l.by_device)
     }
 
     pub fn addr(&self, handle: u16) -> Option<BdAddr> {
@@ -491,6 +498,7 @@ impl Links {
         self.links.push(Link {
             handle,
             addr,
+            by_device: incoming,
             role,
             encrypted: false,
             checking: false,

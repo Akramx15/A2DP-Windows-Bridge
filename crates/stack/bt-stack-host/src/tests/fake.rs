@@ -37,6 +37,10 @@ pub struct Behaviour {
     pub ends_link: u32,
     /// They accept the next so many AVDTP connections and never go on
     pub stays_silent: u32,
+    /// They refuse the next so many AVDTP connections and keep the link
+    pub refuses_a2dp: u32,
+    /// They take the next so many AVDTP connections and close them at once
+    pub closes_a2dp: u32,
     pub refuses_config: bool,
     pub key_size: u8,
 }
@@ -353,6 +357,10 @@ impl World {
                     self.how.ends_link -= 1;
                     return self.link_down(status::REMOTE_USER_TERMINATED);
                 }
+                if psm == AVDTP && self.how.refuses_a2dp > 0 {
+                    self.how.refuses_a2dp -= 1;
+                    return self.signal(id, Signal::ConnectionResponse { dcid: 0, scid, result: 4, status: 0 });
+                }
                 let own = self.add_channel(psm, scid);
                 self.signal(id, Signal::ConnectionResponse { dcid: own, scid, result: 0, status: 0 });
                 if psm == AVDTP && self.how.stays_silent > 0 {
@@ -361,6 +369,10 @@ impl World {
                     self.channels.last_mut().unwrap().psm = 0;
                 } else {
                     self.configure_request(scid);
+                }
+                if psm == AVDTP && self.how.closes_a2dp > 0 {
+                    self.how.closes_a2dp -= 1;
+                    self.closes_signaling();
                 }
             }
             Signal::ConnectionResponse { dcid, scid, result: 0, .. } => {

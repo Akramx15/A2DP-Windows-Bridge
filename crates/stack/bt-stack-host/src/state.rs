@@ -23,12 +23,16 @@ pub struct Link {
     pub since: Instant,
     /// The device opened it, and nobody has taken it yet
     pub from_device: bool,
+    /// The device opened it
+    pub by_device: bool,
     /// This side is the central
     pub central: bool,
     pub role_changes: u32,
     pub key_size: Option<u8>,
     /// The stored or a new key encrypted it
     pub encrypted: bool,
+    /// The device opened A2DP on it, without a connect of ours under way
+    pub a2dp_by_device: bool,
     /// Its A2DP connection is up: the device's audio sinks
     pub endpoints: Option<Vec<RemoteEndpoint>>,
     /// Its stream may follow the link's clock, which the central sets
