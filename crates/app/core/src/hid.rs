@@ -210,10 +210,10 @@ impl HidState {
 /// once). This never changes the policy.
 fn secure_attention() {
     static REFUSED_LOGGED: AtomicBool = AtomicBool::new(false);
-    let service = crate::paths::service_mode() && win_sys::session_launch::in_service_session();
-    let policy = win_sys::input_desktop::software_sas_policy();
+    let service = crate::paths::service_mode() && crate::os_hooks::os().in_service_session();
+    let policy = crate::os_hooks::os().software_sas_policy();
     if service && matches!(policy, Some(1 | 3)) {
-        match win_sys::input_desktop::send_sas_as_service() {
+        match crate::os_hooks::os().send_sas_as_service() {
             Ok(()) => tracing::info!("keyboards and mice: Ctrl+Alt+Del passed to Windows"),
             Err(e) => tracing::warn!("keyboards and mice: Ctrl+Alt+Del was not passed on ({})", e.kind()),
         }

@@ -847,7 +847,7 @@ impl Masker {
     /// A masker that knows this PC's name ([`Masker::know_computer`])
     pub fn for_this_pc() -> Masker {
         let mut m = Masker::new();
-        if let Some(name) = win_sys::computer::computer_name() {
+        if let Some(name) = crate::os_hooks::os().computer_name() {
             m.know_computer(&name);
         }
         m
@@ -1375,8 +1375,8 @@ fn bitrate_note(i: &StreamInfo) -> &'static str {
 /// The driver in the two names the Adapters screen uses (issue #86):
 /// "WinUSB driver", or the "original driver" it replaces with its service
 /// ("original driver (BTHUSB)")
-pub fn driver_name(kind: win_sys::driver::DriverKind, service: &str) -> String {
-    use win_sys::driver::DriverKind;
+pub fn driver_name(kind: driver_info::DriverKind, service: &str) -> String {
+    use driver_info::DriverKind;
     match kind {
         DriverKind::WinUsb => "WinUSB driver".to_string(),
         DriverKind::OwnDriver => "BlueCaster's driver".to_string(),
@@ -1460,7 +1460,7 @@ fn vendor_firmware_text(note: Option<&str>) -> &'static str {
 /// they install for it (`packages`: bt_chips::driver_package, None when not
 /// read)
 pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_chips::driver_package::Index>) -> String {
-    use win_sys::driver::DriverKind;
+    use driver_info::DriverKind;
     let d = &a.device;
     let mut s =
         format!("{} [{:04X}:{:04X}], {}", a.display_name, d.vid, d.pid, driver_name(d.driver_kind, &d.driver.service));
@@ -1917,8 +1917,8 @@ mod tests {
 
     #[test]
     fn an_adapter_line_tells_its_driver_and_filters() {
-        use win_sys::driver::{DriverInfo, DriverKind};
-        let device = win_sys::usb_adapters::UsbDevice {
+        use driver_info::{DriverInfo, DriverKind};
+        let device = driver_info::usb::UsbDevice {
             instance_id: r"USB\VID_1234&PID_0001\00E04C000001".into(),
             device_path: String::new(),
             vid: 0x1234,
@@ -1969,6 +1969,7 @@ mod tests {
     #[test]
     #[ignore = "reads this PC's adapters and driver store"]
     fn this_pcs_adapter_lines() {
+        crate::os_hooks::install_this_pc();
         let packages = bt_chips::driver_package::this_pc();
         for a in crate::adapter::adapters(false, true) {
             println!("{}", adapter_line(&a, packages.as_deref()));
@@ -2100,7 +2101,7 @@ mod tests {
 
     #[test]
     fn driver_in_the_adapters_screens_two_names() {
-        use win_sys::driver::DriverKind;
+        use driver_info::DriverKind;
         assert_eq!(driver_name(DriverKind::WinUsb, "WINUSB"), "WinUSB driver");
         assert_eq!(driver_name(DriverKind::OwnDriver, "BlueCasterUsb"), "BlueCaster's driver");
         assert_eq!(driver_name(DriverKind::Bluetooth, "BTHUSB"), "original driver (BTHUSB)");

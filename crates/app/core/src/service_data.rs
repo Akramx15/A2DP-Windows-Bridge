@@ -26,7 +26,7 @@
 //! (session_host::migration) in the user's folder and decrypts the keys;
 //! the core treats each file as untrusted (a user-level process could send
 //! anything), checks its size and format, rebuilds what it can, encrypts
-//! the secrets for its own account (win_sys::dpapi's service scope) and
+//! the secrets for its own account (os_api::secrets, the service scope) and
 //! writes only files the service's folder does not have yet. The user's
 //! files are left as they are. Each adapter's LE bonds file
 //! (`le_audio_bonds_<address>.tlv`) comes the same way, in a second answer:
@@ -381,7 +381,7 @@ pub fn item_path(root: &Path, item: Item) -> PathBuf {
 
 fn write(path: &Path, secret: bool, data: &[u8]) -> std::io::Result<()> {
     if secret {
-        return win_sys::dpapi::write_secret(path, data);
+        return crate::os_hooks::os().write_secret(path, data);
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
@@ -642,7 +642,7 @@ mod tests {
 
     #[test]
     fn the_move_checks_encrypts_and_records() {
-        crate::os_hooks::install();
+        crate::os_hooks::os();
         let t = TempDir::new("move");
         let root = &t.0;
         let out = migrate(root, || Ok(sample())).unwrap();
@@ -658,10 +658,10 @@ mod tests {
         assert!(s.get("dev_debug").is_none());
         // Secrets encrypted for this process's scope, readable by the stack
         let on_disk = std::fs::read(paths::link_keys_file(root)).unwrap();
-        assert!(win_sys::dpapi::is_encrypted(&on_disk));
+        assert!(os_api::secrets::is_encrypted(&on_disk));
         let keys = bt_store::link_keys::FileLinkKeyStore::open(&paths::link_keys_file(root));
         assert_eq!(keys.entries().len(), 1);
-        assert!(win_sys::dpapi::is_encrypted(&std::fs::read(paths::le_bonds_file(root)).unwrap()));
+        assert!(os_api::secrets::is_encrypted(&std::fs::read(paths::le_bonds_file(root)).unwrap()));
         assert!(root.join(MARKER).is_file());
         // Never twice: the agent is not even asked
         let again = migrate(root, || -> Result<Vec<Entry>, String> { panic!("asked again") }).unwrap();
@@ -782,7 +782,7 @@ mod tests {
         for item in Item::ALL.iter().filter(|i| **i != Item::WindowsLeKeys) {
             assert!(!item_path(root, *item).exists(), "{item:?}");
         }
-        assert_eq!(win_sys::dpapi::read_secret(&paths::windows_le_keys_file(root)).unwrap(), b"ok\n");
+        assert_eq!(crate::os_hooks::os().read_secret(&paths::windows_le_keys_file(root)).unwrap(), b"ok\n");
         assert!(root.join(MARKER).is_file());
     }
 
@@ -819,8 +819,8 @@ mod tests {
         assert_eq!((out.taken, out.refused), (5 + 2, 4));
         for adapter in [[0xA1, 0xB2, 0xC3, 0xD4, 0xE5, 0xF6], [0x00, 0x11, 0x22, 0x33, 0x44, 0xFF]] {
             let path = adapter_path(root, adapter);
-            assert!(win_sys::dpapi::is_encrypted(&std::fs::read(&path).unwrap()));
-            assert_eq!(win_sys::dpapi::read_secret(&path).unwrap(), BONDS);
+            assert!(os_api::secrets::is_encrypted(&std::fs::read(&path).unwrap()));
+            assert_eq!(crate::os_hooks::os().read_secret(&path).unwrap(), BONDS);
         }
         let files = bt_store::le_bond_file::adapter_files(&paths::le_bonds_file(root));
         assert_eq!(files.len(), 2, "{files:?}");
@@ -843,18 +843,18 @@ mod tests {
         let t = TempDir::new("adapter-defaults");
         let root = &t.0;
         let (admins, services) = ([0x0A; 6], [0x0B; 6]);
-        win_sys::dpapi::write_secret(&adapter_path(root, admins), b"BTstack\0").unwrap();
+        crate::os_hooks::os().write_secret(&adapter_path(root, admins), b"BTstack\0").unwrap();
         note_pending(root).unwrap();
-        win_sys::dpapi::write_secret(&adapter_path(root, services), b"BTstack\0").unwrap();
+        crate::os_hooks::os().write_secret(&adapter_path(root, services), b"BTstack\0").unwrap();
         let bonds = vec![adapter_bonds("0A0A0A0A0A0A", BONDS), adapter_bonds("0B0B0B0B0B0B", BONDS)];
         let out = migrate(root, || Ok(Collected { entries: Vec::new(), adapter_le_bonds: bonds })).unwrap();
         assert_eq!((out.taken, out.kept, out.replaced), (1, 1, 1));
-        assert_eq!(win_sys::dpapi::read_secret(&adapter_path(root, admins)).unwrap(), b"BTstack\0");
-        assert_eq!(win_sys::dpapi::read_secret(&adapter_path(root, services)).unwrap(), BONDS);
+        assert_eq!(crate::os_hooks::os().read_secret(&adapter_path(root, admins)).unwrap(), b"BTstack\0");
+        assert_eq!(crate::os_hooks::os().read_secret(&adapter_path(root, services)).unwrap(), BONDS);
         // Without the record (a folder from before it) every file is kept
         let t = TempDir::new("adapter-kept");
         let root = &t.0;
-        win_sys::dpapi::write_secret(&adapter_path(root, services), b"BTstack\0").unwrap();
+        crate::os_hooks::os().write_secret(&adapter_path(root, services), b"BTstack\0").unwrap();
         let bonds = vec![adapter_bonds("0B0B0B0B0B0B", BONDS)];
         let out = migrate(root, || Ok(Collected { entries: Vec::new(), adapter_le_bonds: bonds })).unwrap();
         assert_eq!((out.taken, out.kept), (0, 1));

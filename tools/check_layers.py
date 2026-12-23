@@ -82,7 +82,6 @@ EXCEPTIONS = {
     ("pcm-link", "win-sys"): "is shared memory and a wake event between two processes",
     ("hid-input", "win-sys"): "passes keys and mouse moves to Windows (LocalSink)",
     ("input-helper", "win-sys"): "is a process of its own that passes input to Windows",
-    ("bluecaster-core", "win-sys"): "the application: adapters, power, Wi-Fi, diagnostics; fills in the hooks",
     ("ui-host", "win-sys"): "the window's process: pipes, single instance, updates",
 }
 

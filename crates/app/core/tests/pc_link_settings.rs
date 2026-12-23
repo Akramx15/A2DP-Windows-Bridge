@@ -15,6 +15,7 @@ fn folder(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("bluecaster-pc-link-settings-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
+    bluecaster_core::os_hooks::install(Arc::new(os_api::fake::FakeOs::default()));
     d
 }
 

@@ -1009,6 +1009,7 @@ mod tests {
 
     #[test]
     fn the_own_driver_needs_developer_mode_and_the_confirmation() {
+        crate::os::install();
         use bluecaster_core::settings::Settings;
         let code = |s: &Settings, m| method_allowed(s, m).err().map(|e| e.code);
         let off = Settings::default();

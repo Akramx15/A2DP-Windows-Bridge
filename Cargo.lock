@@ -811,6 +811,7 @@ dependencies = [
  "bt-host",
  "bt-store",
  "codec",
+ "driver-info",
  "driver-proto",
  "dsp",
  "hci-transport",
@@ -822,6 +823,8 @@ dependencies = [
  "le-audio",
  "media-queue",
  "multi-output",
+ "os-api",
+ "os-host",
  "pipeline",
  "rtrb",
  "semver",
@@ -836,7 +839,6 @@ dependencies = [
  "ureq",
  "vendor-control",
  "voice-link",
- "win-sys",
  "zeroize",
 ]
 
@@ -864,6 +866,7 @@ dependencies = [
  "lan-audio",
  "le-audio",
  "media-queue",
+ "os-host",
  "pipeline",
  "serde",
  "serde_json",

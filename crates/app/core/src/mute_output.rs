@@ -86,7 +86,7 @@ fn key_pressed<E: Endpoint>(endpoint: &E, watched: &mut Watched, silence: &Atomi
         tracing::warn!("output mute: unmuted in Windows and cannot be muted again");
         return;
     }
-    if win_sys::volume_indicator::keys_in_flight() {
+    if crate::os_hooks::os().volume_keys_in_flight() {
         // The keys that showed Windows' volume indicator, not the user's
         return;
     }

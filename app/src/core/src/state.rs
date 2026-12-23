@@ -9400,6 +9400,7 @@ mod tests {
 
     #[test]
     fn a_chosen_realtek_chip_is_not_checked_on_other_vendors_adapters() {
+        crate::os::install();
         // RTL8761BU chosen by hand, a Realtek and a MediaTek adapter (issue #86)
         let s = CoreSettings { bt_chip_pid: 0x8771, ..CoreSettings::default() };
         assert_eq!(adapter_chip(ChipVendor::Realtek, Some(0x8771), &s), (0x8771, ""));
@@ -9614,6 +9615,7 @@ mod tests {
 
     #[test]
     fn a_connection_is_announced_once_with_its_negotiated_codec() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-announce-{}", std::process::id()));
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
@@ -9893,6 +9895,7 @@ mod tests {
 
     #[test]
     fn a_devices_equalizers_switched_off_round_trip() {
+        crate::os::install();
         let base = CoreSettings::default();
         let mut s = to_ipc_settings(&base);
         s.device_modes.insert("aa:bb:cc:dd:ee:ff".into(), ipc::DeviceModes { eq_off: true, ..Default::default() });
@@ -10077,6 +10080,7 @@ mod tests {
 
     #[test]
     fn the_codec_that_stopped_the_stream_reaches_its_status() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-codec-stop-{}", std::process::id()));
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
@@ -10369,6 +10373,7 @@ mod tests {
 
     #[test]
     fn vb_cable_installed_after_the_hifi_cable_takes_the_microphone() {
+        crate::os::install();
         // issue #86: the Hi-Fi Cable alone at first, VB-CABLE installed later
         // (its setup makes it the Windows default output): the sound ended
         // up on VB-CABLE and the microphone on the Hi-Fi Cable
@@ -10418,6 +10423,7 @@ mod tests {
 
     #[test]
     fn a_cable_installed_after_the_setup_takes_the_microphone() {
+        crate::os::install();
         // issue #86: set up with a monitor's HDMI alone; VB-CABLE installed
         // later became the sound, with no microphone
         let dir = std::env::temp_dir().join(format!("bluecaster-state-cable-later-{}", std::process::id()));
@@ -10496,6 +10502,7 @@ mod tests {
 
     #[test]
     fn every_cable_coming_or_going_ends_as_a_new_device_would_start() {
+        crate::os::install();
         // issue #86: each set of outputs, each cable installed or removed,
         // whichever output is Windows' default after it. The table is
         // printed (--nocapture)
@@ -10694,6 +10701,7 @@ mod tests {
 
     #[test]
     fn switching_profiles_keeps_the_new_profile() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-switch-{}", std::process::id()));
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
@@ -10720,6 +10728,7 @@ mod tests {
 
     #[test]
     fn a_microphone_that_opens_drops_why_it_did_not_before() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-micnote-{}", std::process::id()));
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
@@ -10869,6 +10878,7 @@ mod tests {
 
     #[test]
     fn live_codec_updates_only_a_streaming_snapshot() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-live-{}", std::process::id()));
         let (tx, _rx) = std::sync::mpsc::channel();
         let options = bluecaster_core::ServiceOptions {
@@ -11043,6 +11053,7 @@ mod tests {
 
     #[test]
     fn autostart_follows_both_settings() {
+        crate::os::install();
         let off = CoreSettings::default();
         let on = CoreSettings { start_with_windows: true, ..CoreSettings::default() };
         let on_min = CoreSettings { start_minimized: true, ..on.clone() };
@@ -11128,6 +11139,7 @@ mod tests {
 
     #[test]
     fn chip_changes_need_new_firmware() {
+        crate::os::install();
         let a = CoreSettings::default();
         assert!(!chip_changed(&a, &a.clone()));
         assert!(chip_changed(&a, &CoreSettings { bt_chip_pid: 0x8771, ..a.clone() }));
@@ -11191,6 +11203,7 @@ mod tests {
 
     #[test]
     fn the_tray_battery_needs_its_developer_switch() {
+        crate::os::install();
         // Off by default (issue #807): the icon stays the app's own
         let mut c = CoreSettings::default();
         assert!(!c.dev_features.tray_battery);
@@ -11443,6 +11456,7 @@ mod tests {
 
     #[test]
     fn le_audio_profiles_and_settings_map_both_ways() {
+        crate::os::install();
         let core = CoreProfile {
             name: "Buds LE Audio".into(),
             device_address: "C0:11:22:33:44:55".into(),
@@ -11632,6 +11646,7 @@ mod tests {
     /// A removed device stayed on Home and Codecs for a while
     #[test]
     fn forgetting_takes_a_device_off_the_lists_at_once() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-forget-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -11719,6 +11734,7 @@ mod tests {
     /// volume move there, and with its classic side it is one device
     #[test]
     fn an_le_device_moved_to_its_identity_takes_its_profile_and_volume() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-identity-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
@@ -11759,6 +11775,7 @@ mod tests {
     /// (set known from before) or once a connection learns the set
     #[test]
     fn earbuds_of_one_set_become_one_saved_device() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-sets-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
@@ -11822,6 +11839,7 @@ mod tests {
     /// device's
     #[test]
     fn a_profile_for_another_member_goes_to_the_saved_device() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-set-profile-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
@@ -11919,6 +11937,7 @@ mod tests {
     /// mode off turns them off for good (issue #413)
     #[test]
     fn settings_set_never_turns_the_own_driver_on() {
+        crate::os::install();
         let off = CoreSettings { debug_mode: true, own_driver: false, ..CoreSettings::default() };
         let mut ui = to_ipc_settings(&off);
         ui.own_driver = true;
@@ -11938,6 +11957,7 @@ mod tests {
 
     #[test]
     fn settings_set_never_turns_the_hid_host_on() {
+        crate::os::install();
         let off = CoreSettings { debug_mode: true, hid_host: false, ..CoreSettings::default() };
         let mut ui = to_ipc_settings(&off);
         ui.hid_host = true;
@@ -11952,6 +11972,7 @@ mod tests {
 
     #[test]
     fn the_pc_links_role_target_and_microphone_output_need_an_administrator() {
+        crate::os::install();
         let base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
         let ui = to_ipc_settings(&base);
         assert!(!admin_settings_change(&base, &ui));
@@ -11976,6 +11997,7 @@ mod tests {
 
     #[test]
     fn settings_set_keeps_the_cores_paired_pcs() {
+        crate::os::install();
         let pc = |n: &str| ipc::PcLinkPaired { id: n.repeat(32), name: format!("PC {n}") };
         let mut base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
         base.pc_link.paired = vec![pc("a"), pc("b")];
@@ -11994,6 +12016,7 @@ mod tests {
 
     #[test]
     fn idle_suspend_defaults_off_and_round_trips_in_seconds() {
+        crate::os::install();
         let base = CoreSettings { debug_mode: true, ..CoreSettings::default() };
         let mut ui = to_ipc_settings(&base);
         assert_eq!(ui.dev_overrides.idle_suspend_secs, 0);
@@ -12004,6 +12027,7 @@ mod tests {
 
     #[test]
     fn developer_mode_off_turns_the_hid_host_off_for_good() {
+        crate::os::install();
         let on = CoreSettings { debug_mode: true, hid_host: true, ..CoreSettings::default() };
         let mut ui = to_ipc_settings(&on);
         ui.developer_mode = false;
@@ -12019,6 +12043,7 @@ mod tests {
 
     #[test]
     fn adapter_and_button_events_reach_the_clients() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-adapter-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -12139,6 +12164,7 @@ mod tests {
     /// not (Refs #671)
     #[test]
     fn tools_are_refused_without_their_feature() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-feature-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -12175,6 +12201,7 @@ mod tests {
     /// stream's info, held to 100 ms
     #[test]
     fn the_channel_shift_is_the_playing_le_streams() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-shift-{}", std::process::id()));
         let state = state_in(&dir);
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
@@ -12227,6 +12254,7 @@ mod tests {
     /// microphone's
     #[test]
     fn tool_changes_save_the_profile() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-tool-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
@@ -12283,6 +12311,7 @@ mod tests {
     /// not turned on there mutes it; a profile changed since stays.
     #[test]
     fn measure_mic_puts_the_profile_back() {
+        crate::os::install();
         let dir = std::env::temp_dir().join(format!("bluecaster-state-measure-mic-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
@@ -12365,6 +12394,7 @@ mod tests {
 
     #[test]
     fn the_session_running_at_shutdown_resumes_at_start() {
+        crate::os::install();
         let settings = CoreSettings {
             setup_done: true,
             auto_reconnect: true,
@@ -12394,6 +12424,7 @@ mod tests {
 
     #[test]
     fn connect_at_startup_connects_after_disconnect_too() {
+        crate::os::install();
         // Discussion #834: the last device on every start, also after
         // Disconnect or Exit and with reconnecting off
         let settings = CoreSettings {
@@ -12420,6 +12451,7 @@ mod tests {
 
     #[test]
     fn idle_listen_and_device_back_gating() {
+        crate::os::install();
         let mut settings = CoreSettings { setup_done: true, auto_reconnect: true, ..CoreSettings::default() };
         settings.last_profile = "Bose | SBC XQ".into();
         let classic = CoreProfile {

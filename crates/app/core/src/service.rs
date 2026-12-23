@@ -732,14 +732,15 @@ fn save_repairs(file: &std::path::Path, kept: &[RepairBackup]) {
         return;
     }
     let text: String = kept.iter().map(|b| format!("{} {}\n", u8::from(b.due), b.keys.to_line())).collect();
-    if let Err(e) = win_sys::dpapi::write_secret(file, text.as_bytes()) {
+    if let Err(e) = crate::os_hooks::os().write_secret(file, text.as_bytes()) {
         tracing::error!("re-pair: cannot write the backup file: {e}");
     }
 }
 
 /// The re-pair backups a run before left in their file
 fn load_repairs(file: &std::path::Path) -> Vec<RepairBackup> {
-    let kept: Vec<RepairBackup> = win_sys::dpapi::read_secret(file)
+    let kept: Vec<RepairBackup> = crate::os_hooks::os()
+        .read_secret(file)
         .map(|bytes| {
             String::from_utf8_lossy(&bytes)
                 .lines()
@@ -1460,7 +1461,7 @@ impl Inner {
             || self.voice_offered.load(Ordering::Acquire)
             || self.mic_test.needs_voice();
         // The computer's name, as Windows' own Bluetooth (issue #86)
-        c.local_name = bt_host::local_name(&win_sys::computer::computer_name().unwrap_or_default());
+        c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
         // The Adapters screen shows a loader's progress while the adapter
         // starts (the stack's handle comes only after)
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1554,7 +1555,7 @@ impl Inner {
             (s.adapter_filter_on(), s.own_driver())
         };
         let adapters = crate::adapter::adapters(false, filter);
-        let radios = win_sys::bt_radios::radios();
+        let radios = crate::os_hooks::os().radios();
         let listed: Vec<crate::adapter_health::Listed> = adapters
             .iter()
             .map(|a| {
@@ -2590,7 +2591,7 @@ pub struct Service {
     /// What the last session was started with: a Bluetooth restart
     /// connects it again (issue #86)
     last_request: Mutex<Option<StreamRequest>>,
-    _power: Option<win_sys::power::PowerNotifier>,
+    _power: Option<Box<dyn os_api::power::SleepWatch>>,
 }
 
 /// The error of a stack that did not start, by one path per failure: an
@@ -2763,7 +2764,8 @@ fn apply_dev_overrides(settings: &Settings) {
 
 impl Service {
     pub fn new(opts: ServiceOptions, events: Sender<ServiceEvent>) -> Service {
-        crate::os_hooks::install();
+        // Handed in by the program at start: everything below may need it
+        let os = crate::os_hooks::os();
         // A folder v1 used is backed up and brought to v2's schema first
         tracing::debug!(
             "service: config dir {}, hci tcp {:?}, usb {:?}, afh override {:?}",
@@ -2836,10 +2838,10 @@ impl Service {
         });
         // Without a window, also while only the tray runs
         let weak = Arc::downgrade(&inner);
-        let power = win_sys::power::PowerNotifier::new(move |e| {
+        let power = os.watch_sleep(Box::new(move |e| {
             let Some(inner) = weak.upgrade() else { return };
             match e {
-                win_sys::power::PowerEvent::Suspend => {
+                os_api::power::PowerEvent::Suspend => {
                     if inner.power.suspend() {
                         tracing::info!("the PC is going to sleep");
                         // The USB transfers get cancelled now: not an error
@@ -2848,7 +2850,7 @@ impl Service {
                         tracing::debug!("power: repeated suspend notification ignored");
                     }
                 }
-                win_sys::power::PowerEvent::Resume => {
+                os_api::power::PowerEvent::Resume => {
                     // Both resume kinds may come for one resume
                     if inner.power.resume() {
                         tracing::info!("the PC resumed from sleep, Bluetooth will be restarted");
@@ -2859,7 +2861,7 @@ impl Service {
                     inner.wake_tick();
                 }
             }
-        });
+        }));
         let power = match power {
             Ok(p) => Some(p),
             Err(e) => {
@@ -4246,7 +4248,7 @@ impl Service {
         let saved_le =
             if audio_le || aids_le { crate::devices::load_le(&self.inner.opts.config_dir) } else { Vec::new() };
         let (own, sets) = if audio_le {
-            let own: Vec<String> = win_sys::bt_radios::radios().into_iter().filter_map(|r| r.address).collect();
+            let own: Vec<String> = crate::os_hooks::os().radios().into_iter().filter_map(|r| r.address).collect();
             (own, self.inner.known_le_sets(Some(&*host)))
         } else {
             (Vec::new(), Default::default())
@@ -4826,7 +4828,7 @@ mod tests {
         assert_eq!(kept(&s), [(x, true)]);
         // In its file too: the app's next run has it
         let file = crate::paths::repair_backup_file(&s.inner.opts.config_dir);
-        assert!(win_sys::dpapi::is_encrypted(&std::fs::read(&file).unwrap()));
+        assert!(os_api::secrets::is_encrypted(&std::fs::read(&file).unwrap()));
         let read: Vec<([u8; 6], bool)> = load_repairs(&file).iter().map(|b| (b.keys.addr, b.due)).collect();
         assert_eq!(read, [(x, true)]);
         // It streams: the pairing anew worked, the old keys are dropped

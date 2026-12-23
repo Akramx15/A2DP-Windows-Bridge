@@ -5,16 +5,16 @@
 //! what Windows will put the adapter on after "Restore original driver".
 //! Then what a restore's result means against that prediction.
 //!
-//! Rules on plain values (bt_chips::driver_package's index, win-sys's
+//! Rules on plain values (bt_chips::driver_package's index, driver-info's
 //! DriverInfo, the assignment record as read), tested without a device.
 //! The index is read by bt_chips::driver_package, once; nothing here scans
 //! the driver store again.
 
 use bt_chips::driver_facts::{self, FilterKind, VendorDriver};
 use bt_chips::driver_package::Index;
+use driver_info::DriverInfo;
+use driver_info::generated_package::{InfUser, Refusal};
 use ipc::{AdapterDriverPackages, FilterDriver, GeneratedPackage, Msg, RestoreOutlook};
-use win_sys::driver::DriverInfo;
-use win_sys::generated_package::{InfUser, Refusal};
 
 /// The driver an adapter had before BlueCaster assigned WinUSB, as its
 /// record names it, with whether its INF is still installed
@@ -38,7 +38,7 @@ impl RecordFacts {
             && !self.inf_name.is_empty()
             && self.inf_present
             && !self.service.eq_ignore_ascii_case("WinUSB")
-            && !self.service.eq_ignore_ascii_case(win_sys::driver::OWN_DRIVER_SERVICE)
+            && !self.service.eq_ignore_ascii_case(driver_info::binding::OWN_DRIVER_SERVICE)
     }
 
     /// From an assignment record's JSON (the helper's `assign` result);

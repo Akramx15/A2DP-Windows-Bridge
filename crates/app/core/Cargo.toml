@@ -44,7 +44,11 @@ audio-capture.workspace = true
 session-host.workspace = true
 # voice.rs: headset mode's voice link (codecs, microphone render, uplink)
 voice-link.workspace = true
-win-sys.workspace = true
+# os_hooks.rs: what the core takes from Windows (os-host implements it, and
+# the program hands it in)
+os-api.workspace = true
+# adapter.rs: USB devices and their drivers, as data
+driver-info.workspace = true
 input-helper.workspace = true
 hid-input.workspace = true
 # compat.rs: the 2.0.x pipe and mutex names (defined next to the new ones)
@@ -70,6 +74,10 @@ vendor-control.workspace = true
 zeroize = "1"
 
 [dev-dependencies]
+# The tests run on the stand-in
+os-api = { workspace = true, features = ["fake"] }
+# The real one, for the tests run by hand that read this PC (ignored)
+os-host.workspace = true
 # adapter_health tests: the driver link's refusal of a driver version
 driver-proto.workspace = true
 # le_stream.rs tests: a microphone ring without a stack

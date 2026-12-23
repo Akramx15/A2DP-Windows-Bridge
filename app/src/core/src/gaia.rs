@@ -1230,6 +1230,7 @@ mod tests {
 
     #[test]
     fn gains_are_written_in_the_scale_the_headphones_answer_in() {
+        crate::os::install();
         // 1/60 dB: written as read
         let (mut s, raw) = eq_session(None, vec![60, 0]);
         s.command(Cmd::Gains(vec![30, -20]));
@@ -1251,6 +1252,7 @@ mod tests {
 
     #[test]
     fn calibration_waits_for_written_gains_to_show() {
+        crate::os::install();
         // Xiaomi Buds 5: right after a write, the old gains are read
         let curve = vec![120, -45];
         let (mut s, raw) = eq_session_lagging(Some(curve), vec![120 + 90, -45], 2);
@@ -1262,6 +1264,7 @@ mod tests {
 
     #[test]
     fn lagging_reads_do_not_hide_a_written_gain() {
+        crate::os::install();
         let (mut s, raw) = eq_session_lagging(Some(vec![120, -45]), vec![120 + 90, -45], 2);
         s.command(Cmd::Gains(vec![30, -20]));
         assert_eq!(s.gs.bands.iter().map(|b| b.gain).collect::<Vec<_>>(), [30, -20]);
@@ -1271,6 +1274,7 @@ mod tests {
 
     #[test]
     fn writes_that_never_show_end_calibration_on_the_second_try() {
+        crate::os::install();
         let (mut s, _) = eq_session_lagging(Some(vec![120, -45]), vec![120 + 90, -45], usize::MAX);
         s.command(Cmd::Gains(vec![30, -20]));
         assert_eq!(s.scale, Scale::Unknown);

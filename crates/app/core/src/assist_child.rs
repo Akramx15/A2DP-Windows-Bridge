@@ -487,7 +487,7 @@ fn run_core_side(
         ChildTransport::Tcp(addr) => cmd.arg("--hci-tcp").arg(addr),
     };
     cmd.arg("--config").arg(&spec.config_dir);
-    if win_sys::dpapi::scope() == win_sys::dpapi::Scope::Service {
+    if crate::os_hooks::os().secret_scope() == os_api::secrets::Scope::Service {
         cmd.arg("--service-scope");
     }
     cmd.env("BLUECASTER_INSTANCE", crate::sink_child::tagged_instance(&ipc::instance_suffix(), "assist"))
@@ -747,9 +747,9 @@ pub fn run_child(args: &[String]) -> i32 {
         }
     };
     if opts.service_scope {
-        win_sys::dpapi::use_service_scope();
+        crate::os_hooks::os().use_service_scope();
     }
-    if let Err(e) = win_sys::qos::run_at_full_speed() {
+    if let Err(e) = crate::os_hooks::os().run_at_full_speed() {
         tracing::warn!("power throttling could not be turned off: {e}");
     }
     let core = ToCore(Arc::new(Mutex::new(io::stdout())));
@@ -934,7 +934,7 @@ fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
     c.link_key_file = Some(crate::paths::link_keys_file(&own));
     c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
     crate::adapter::configure(&mut c, &settings, &own);
-    c.local_name = bt_host::local_name(&win_sys::computer::computer_name().unwrap_or_default());
+    c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
     // LE for the receivers; the PC's player is the core's (a dry run here:
     // a receiver's media buttons are only logged)
     c.le_audio = Some(bt_host::LeConfig {
