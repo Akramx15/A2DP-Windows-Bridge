@@ -809,7 +809,7 @@ impl VoiceLink {
     /// never does: its tap stays on the raw samples
     fn wire_processing(&self, out: &mut PcmProducer, rate: u32) {
         if self.target != MicTarget::Test {
-            out.set_processing(self.dsp.clone(), rate);
+            out.set_processing(voice_link::mic_processing(self.dsp.clone(), rate));
         }
     }
 

@@ -64,7 +64,6 @@ OS_CRATES = {
 # (crate, dependency): why it is allowed
 EXCEPTIONS = {
     # --- Against the order of the layers
-    ("audio-render", "dsp"): "the microphone's noise gate and limiter run where it is played",
     ("media-queue", "le-audio"): "the queues carry LE Audio's SDUs, whose types are there",
     ("pipeline", "le-audio"): "the encode thread packs LE Audio's SDUs, whose layout is there",
     ("auracast", "bt-api"): "reaches the stack only through its neutral API",

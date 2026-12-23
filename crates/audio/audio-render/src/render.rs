@@ -11,7 +11,7 @@
 //! right ([`upmix`]). It writes silence
 //! until the queue holds the prefill, silence on an underrun (and primes
 //! again), and a slow drift control keeps the queue near the prefill. The
-//! microphone's processing ([`crate::MicDsp`]) runs there too, on what is
+//! microphone's processing ([`Processing`]) runs there too, on what is
 //! written.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -23,7 +23,6 @@ use wasapi::{AudioClient, AudioRenderClient, DeviceEnumerator, Direction, Handle
 use win_sys::audio_policy::ComApartment;
 
 use crate::drift::{Primed, pop_into, push_from};
-use crate::process::Processor;
 
 /// The log target this module had in voice-link, which log filters match on
 const LOG_TARGET: &str = "voice_link::render";
@@ -148,6 +147,11 @@ pub struct PcmProducer {
 /// What [`PcmProducer::set_copy`] takes
 pub type PcmCopy = Box<dyn FnMut(&[i16]) + Send>;
 
+/// What [`PcmProducer::set_processing`] takes: changes a block in place,
+/// where the queue is read (which must not wait: it neither blocks nor
+/// allocates)
+pub type Processing = Box<dyn FnMut(&mut [i16]) + Send>;
+
 impl PcmProducer {
     /// Everything pushed from now on is also handed to `copy`, raw, on the
     /// pushing thread (which must not wait: `copy` neither blocks nor
@@ -165,14 +169,13 @@ impl PcmProducer {
         }
     }
 
-    /// What is pushed (at `rate` Hz) goes through the processing `settings`
-    /// ask for, which may change at any time (everything off: untouched),
-    /// and then to the tap. Both run where the queue is read (the render
+    /// What is pushed goes through `processing` and then to the tap. Both
+    /// run where the queue is read (the render
     /// thread, the WAV writer), not on the pushing thread; a queue nobody
     /// reads gets neither.
-    pub fn set_processing(&mut self, settings: crate::MicDsp, rate: u32) {
+    pub fn set_processing(&mut self, processing: Processing) {
         self.downstream = true;
-        self.shared.handoff.give(Some(Processor::new(settings, rate)), self.tap.clone());
+        self.shared.handoff.give(Some(processing), self.tap.clone());
     }
 
     /// Queues as much of `mono_i16` as fits; returns the frames accepted
@@ -198,12 +201,12 @@ impl PcmProducer {
 #[derive(Default)]
 struct Handoff {
     given: AtomicBool,
-    processor: Mutex<Option<Processor>>,
+    processor: Mutex<Option<Processing>>,
     tap: Mutex<Option<(crate::MicTap, u32)>>,
 }
 
 impl Handoff {
-    fn give(&self, processor: Option<Processor>, tap: Option<(crate::MicTap, u32)>) {
+    fn give(&self, processor: Option<Processing>, tap: Option<(crate::MicTap, u32)>) {
         if let Some(p) = processor {
             *self.processor.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
         }
@@ -215,7 +218,7 @@ impl Handoff {
 
     /// What was given since the last call, without waiting (a lock held
     /// right now: the next call)
-    fn take(&self, processor: &mut Option<Processor>, tap: &mut Option<(crate::MicTap, u32)>) {
+    fn take(&self, processor: &mut Option<Processing>, tap: &mut Option<(crate::MicTap, u32)>) {
         if !self.given.swap(false, Ordering::AcqRel) {
             return;
         }
@@ -250,7 +253,7 @@ pub struct PcmConsumer {
     queue: rtrb::Consumer<i16>,
     shared: Arc<Shared>,
     /// The producer's processing and tap, run on what is read
-    processor: Option<Processor>,
+    processor: Option<Processing>,
     tap: Option<(crate::MicTap, u32)>,
 }
 
@@ -267,7 +270,7 @@ impl PcmConsumer {
     fn finish(&mut self, pcm: &mut [i16]) {
         self.shared.handoff.take(&mut self.processor, &mut self.tap);
         if let Some(p) = self.processor.as_mut() {
-            p.process(pcm);
+            p(pcm);
         }
         if let Some((tap, rate)) = &self.tap {
             tap.feed(*rate, pcm);
@@ -884,8 +887,8 @@ pub(crate) struct Played {
 }
 
 /// The A2DP sink tool's playout: silence until `prefill` frames are queued,
-/// then the queue through a [`dsp::drift::FractionalResampler`] whose step
-/// a [`dsp::drift::LevelControl`] takes from the queue level, so that the
+/// then the queue through a [`crate::clock::FractionalResampler`] whose step
+/// a [`crate::clock::LevelControl`] takes from the queue level, so that the
 /// level holds the prefill over a clock offset without dropping or
 /// repeating a sample (each of which is an audible click). A burst over the
 /// prefill when it primes is cut before anything plays (not counted). Only
@@ -894,8 +897,8 @@ pub(crate) struct Played {
 pub(crate) struct StereoPlayout {
     prefill: usize,
     primed: bool,
-    resampler: dsp::drift::FractionalResampler<2>,
-    control: dsp::drift::LevelControl,
+    resampler: crate::clock::FractionalResampler<2>,
+    control: crate::clock::LevelControl,
 }
 
 impl StereoPlayout {
@@ -904,8 +907,8 @@ impl StereoPlayout {
         StereoPlayout {
             prefill,
             primed: false,
-            resampler: dsp::drift::FractionalResampler::new(),
-            control: dsp::drift::LevelControl::new(rate, prefill, STEREO_MAX_PPM),
+            resampler: crate::clock::FractionalResampler::new(),
+            control: crate::clock::LevelControl::new(rate, prefill, STEREO_MAX_PPM),
         }
     }
 
@@ -1087,7 +1090,17 @@ fn stereo_thread(
 
 #[cfg(test)]
 mod tests {
+    use dsp::mic_live::{MicDsp, MicSettings, Processor};
+
     use super::*;
+
+    /// The microphone's chain at 16 kHz, as voice-link hands it over
+    fn mic(settings: &MicDsp) -> Processing {
+        let mut p = Processor::new(settings.clone(), 16_000);
+        Box::new(move |pcm| {
+            p.process(pcm);
+        })
+    }
 
     /// A device that takes `period` frames per event at `speed` times the
     /// producer's clock, with a producer pushing `packet` frames on its
@@ -1417,7 +1430,7 @@ mod tests {
     #[test]
     fn a_copy_gets_what_is_pushed_raw_even_what_does_not_fit() {
         let (mut p, mut c) = pcm_channel(2);
-        p.set_processing(crate::MicDsp::new(), 16_000);
+        p.set_processing(mic(&MicDsp::new()));
         let copied = Arc::new(Mutex::new(Vec::new()));
         let into = copied.clone();
         p.set_copy(Box::new(move |pcm| into.lock().unwrap().extend_from_slice(pcm)));
@@ -1431,11 +1444,11 @@ mod tests {
     fn the_render_thread_processes_what_it_writes_and_taps_it() {
         // 16 kHz, 10 ms device period, 7.5 ms link packets of a full-scale ramp
         let (mut producer, mut consumer) = pcm_channel(4000);
-        let settings = crate::MicDsp::new();
-        settings.set(crate::MicSettings { gain_db: -6.0, ..Default::default() });
+        let settings = MicDsp::new();
+        settings.set(MicSettings { gain_db: -6.0, ..Default::default() });
         let tap = crate::MicTap::new();
         producer.set_tap(tap.clone(), 16_000);
-        producer.set_processing(settings, 16_000);
+        producer.set_processing(mic(&settings));
         let mut dev = FakeDevice {
             period: 160,
             speed: 1.0,
@@ -1462,7 +1475,7 @@ mod tests {
     #[test]
     fn processing_off_is_bit_identical() {
         let (mut p, mut c) = pcm_channel(4000);
-        p.set_processing(crate::MicDsp::new(), 16_000);
+        p.set_processing(mic(&MicDsp::new()));
         let input: Vec<i16> = (0..3000).map(|n| ((n * 7919) % 65_536 - 32_768) as i16).collect();
         for chunk in input.chunks(120) {
             assert_eq!(p.push(chunk), chunk.len());
@@ -1475,9 +1488,9 @@ mod tests {
     #[test]
     fn processing_reaches_the_queue_and_the_tap_and_follows_changes() {
         let (mut p, mut c) = pcm_channel(16_000);
-        let settings = crate::MicDsp::new();
+        let settings = MicDsp::new();
         let tap = crate::MicTap::new();
-        p.set_processing(settings.clone(), 16_000);
+        p.set_processing(mic(&settings));
         p.set_tap(tap.clone(), 16_000);
         let tone: Vec<i16> = (0..1600)
             .map(|n| (2000.0 * (2.0 * std::f32::consts::PI * 300.0 * n as f32 / 16_000.0).sin()) as i16)
@@ -1485,7 +1498,7 @@ mod tests {
         let peak = |x: &[i16]| x.iter().map(|&s| i32::from(s).abs()).max().unwrap_or(0);
         let mut out = vec![0; tone.len()];
         for gain_db in [0.0, 12.0, -6.0] {
-            settings.set(crate::MicSettings { gain_db, ..Default::default() });
+            settings.set(MicSettings { gain_db, ..Default::default() });
             // Twice: the first settles the gain ramp and the limiter's delay
             for _ in 0..2 {
                 tap.take_level();

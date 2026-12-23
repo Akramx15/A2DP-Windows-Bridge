@@ -1,9 +1,11 @@
 //! The microphone's processing (gain, noise suppression, noise gate,
-//! compressor, limiter; `dsp::mic`) on the PCM as it leaves the render queue.
+//! compressor, limiter; [`crate::mic`]) on the PCM as it leaves the render
+//! queue.
 //!
 //! [`MicDsp`] holds the settings: the core changes them at any time and the
 //! next samples use them (live, no reconnect). [`Processor`] runs the chain
-//! where the queue is read: the render thread ("voice-render", MMCSS) or the
+//! where the queue is read (audio-render's `PcmProducer::set_processing`
+//! takes it as a call per block): the render thread ("voice-render", MMCSS) or the
 //! WAV writer, never the BTstack thread that pushes (the SCO sends wait on
 //! it; noise suppression there cost about 2 % of the packets sent in the
 //! emulator). With everything off the samples pass by untouched.
@@ -11,8 +13,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use dsp::mic::MicChain;
-pub use dsp::mic::MicSettings;
+use crate::mic::MicChain;
+pub use crate::mic::MicSettings;
 
 #[derive(Debug)]
 struct Shared {
@@ -72,7 +74,7 @@ impl MicDsp {
 const CHUNK: usize = 1024;
 
 /// The chain at one rate with its buffer
-pub(crate) struct Processor {
+pub struct Processor {
     settings: MicDsp,
     chain: Box<MicChain>,
     float: Vec<f32>,

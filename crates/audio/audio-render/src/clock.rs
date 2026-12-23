@@ -9,7 +9,7 @@
 //! - [`LevelControl`]: a slow PI control of the step from the queue level,
 //!   low-pass filtered so that bursty input (a radio link, a ring read every
 //!   20 ms) does not make the pitch wobble. The step stays within
-//!   [`LevelControl::max_ppm`] of 1.
+//!   a limit around 1.
 
 /// Reads interleaved `C`-channel i16 frames at a variable step
 #[derive(Debug, Clone)]
@@ -162,14 +162,6 @@ impl LevelControl {
     /// faster than real time (the input's clock runs fast)
     pub fn ppm(&self) -> f64 {
         self.ppm
-    }
-
-    pub fn max_ppm(&self) -> f64 {
-        self.max * 1e6
-    }
-
-    pub fn target(&self) -> usize {
-        self.target as usize
     }
 }
 
