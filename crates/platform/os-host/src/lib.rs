@@ -10,8 +10,12 @@
 //!   system framework is not there yet, and says so.
 //! - `macos_text`: reads what those tools print. Its tests run on every
 //!   system.
-//! - `unix`: what is the same on every system but Windows, for `MacOs` and
-//!   the types of further systems to call.
+//! - `linux`: `LinuxOs`, on std and the files in /proc. What is not there yet
+//!   says so, too.
+//! - `linux_text`: reads those files and the language variables. Its tests
+//!   run on every system.
+//! - `unix`: what is the same on every system but Windows, for `MacOs`,
+//!   `LinuxOs` and the types of further systems to call.
 //!
 //! A system without a type here has no [`HostOs`]: the crate builds, but the
 //! program does not.
@@ -21,18 +25,25 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(target_os = "linux", test))]
+mod linux_text;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
-// A system without a type of its own calls none of it yet, nor does Windows,
-// where only the tests build it
+// Only macOS calls all of it. Linux asks no tools and writes its secrets
+// itself, a system without a type of its own calls none of it yet, and on
+// Windows only the tests build it.
 #[cfg(any(not(windows), test))]
-#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "no type here calls it yet"))]
+#[cfg_attr(not(target_os = "macos"), expect(dead_code, reason = "not all of it is called on this system"))]
 mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(target_os = "linux")]
+pub use linux::LinuxOs;
 #[cfg(target_os = "macos")]
 pub use macos::MacOs;
 #[cfg(windows)]
@@ -46,3 +57,7 @@ pub type HostOs = WindowsOs;
 /// `HostOs {}`, on every system.
 #[cfg(target_os = "macos")]
 pub type HostOs = MacOs;
+/// The operating system this program was built for. Its value is
+/// `HostOs {}`, on every system.
+#[cfg(target_os = "linux")]
+pub type HostOs = LinuxOs;

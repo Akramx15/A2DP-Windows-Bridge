@@ -1,6 +1,6 @@
 [package]
 name = "os-host"
-description = "Implements os-api's roles for each operating system: what the core takes from Windows (on win-sys) or macOS"
+description = "Implements os-api's roles for each operating system: what the core takes from Windows (on win-sys), macOS or Linux"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
