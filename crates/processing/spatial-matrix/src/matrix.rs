@@ -1,17 +1,15 @@
 //! The matrix alone: the module of the spatial slot. It knows the source's
-//! speakers and those it makes, and none of the outputs' delays, polarity,
-//! equalizers or crossover.
+//! speakers and those it makes, and none of the outputs' levels, delays,
+//! polarity, equalizers or crossover.
 
 use chain_api::{ChannelLayout, SpatialModule, Stage, StageInfo};
 use speaker_layout::{LANES, MAX_INPUT, MINUS_3DB};
 
-use crate::{
-    Matrix, MixSettings, Outputs, back_center_inputs, effective_matrix, heard_matrix, input_columns, shaped_matrix,
-};
+use crate::lane_map::LaneMap;
+use crate::{Matrix, Outputs, back_center_inputs, input_columns};
 
-/// The matrix for one source format and the lanes it makes. Of
-/// [`MixSettings`] it reads what makes the matrix ([`effective_matrix`],
-/// [`shaped_matrix`], [`heard_matrix`]).
+/// The matrix for one source format and the lanes it makes. Its parameters
+/// are the coefficients ([`crate::source_matrix`]).
 pub struct MatrixStage {
     channels: usize,
     mask: u32,
@@ -25,7 +23,7 @@ pub struct MatrixStage {
 
 impl MatrixStage {
     /// For a source of `channels` with the speakers of `mask`. Silent until
-    /// its first settings.
+    /// its first coefficients.
     pub fn new(channels: usize, mask: u32, outputs: Outputs) -> MatrixStage {
         MatrixStage {
             channels,
@@ -37,37 +35,25 @@ impl MatrixStage {
         }
     }
 
-    /// Takes the settings; the matrix they make (for the log)
-    pub(crate) fn take(&mut self, s: &MixSettings) -> Matrix {
-        let m = effective_matrix(self.channels, self.mask, self.outputs, s);
-        let m = heard_matrix(&shaped_matrix(&m, self.outputs, s), s);
-        for (lane, row) in self.gains.iter_mut().zip(&m) {
-            for ((g, col), back_center) in lane.iter_mut().zip(&self.columns).zip(self.back_center) {
-                *g = if back_center { MINUS_3DB * (row[4] + row[5]) } else { col.map_or(0.0, |c| row[c]) };
-            }
-        }
-        m
-    }
-
     /// The first lane is the first input and the second the second (a mono
-    /// source's only one)
-    pub(crate) fn keeps_the_fronts(&self) -> bool {
+    /// source's only one), after the outputs' gains (`map`)
+    pub(crate) fn keeps_the_fronts(&self, map: &LaneMap) -> bool {
         let right = 1.min(self.channels.saturating_sub(1));
         [0, right]
             .iter()
-            .zip(&self.gains)
+            .zip(&map.over(&self.gains))
             .all(|(&from, lane)| lane.iter().enumerate().all(|(i, &g)| g == if i == from { 1.0 } else { 0.0 }))
     }
 
     /// The lanes of one input frame (its channels, interleaved order)
     #[inline]
-    pub fn frame(&self, ch: &[f32]) -> [f32; LANES] {
+    pub(crate) fn frame(&self, ch: &[f32]) -> [f32; LANES] {
         std::array::from_fn(|lane| ch.iter().zip(&self.gains[lane]).map(|(x, g)| x * g).sum())
     }
 }
 
 impl Stage for MatrixStage {
-    type Params = MixSettings;
+    type Params = Matrix;
 
     fn info(&self) -> StageInfo {
         StageInfo {
@@ -77,8 +63,12 @@ impl Stage for MatrixStage {
         }
     }
 
-    fn set(&mut self, settings: &MixSettings) {
-        self.take(settings);
+    fn set(&mut self, m: &Matrix) {
+        for (lane, row) in self.gains.iter_mut().zip(m) {
+            for ((g, col), back_center) in lane.iter_mut().zip(&self.columns).zip(self.back_center) {
+                *g = if back_center { MINUS_3DB * (row[4] + row[5]) } else { col.map_or(0.0, |c| row[c]) };
+            }
+        }
     }
 
     /// It holds no audio
@@ -97,13 +87,14 @@ impl SpatialModule for MatrixStage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{MixHandle, Mixer};
+    use crate::{MixHandle, MixSettings, Mixer, source_matrix};
 
     #[test]
     fn the_slot_gets_what_the_mixer_makes_frame_by_frame() {
-        let s = MixSettings { surround_db: -2.0, out_db: [1.0, 0.0, -3.0, 0.0, 0.0, 0.0], ..MixSettings::default() };
+        let mut s = MixSettings { surround_db: -2.0, ..MixSettings::default() };
+        s.mute_in[1] = true;
         let mut stage = MatrixStage::new(6, 0x60f, Outputs::Surround);
-        stage.set(&s);
+        stage.set(&source_matrix(6, 0x60f, Outputs::Surround, &s));
         let handle = MixHandle::default();
         handle.set(s);
         let mixer = Mixer::new(handle, 6, 0x60f, Outputs::Surround, 48_000);

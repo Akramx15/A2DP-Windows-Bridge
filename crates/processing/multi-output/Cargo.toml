@@ -7,6 +7,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# What each output plays of the sound (the output mapping)
+chain-api.workspace = true
 # The codecs an output lists, and each codec's bit rate within a budget
 codec.workspace = true
 # The end of an output's encode thread that takes the audio, its format, the

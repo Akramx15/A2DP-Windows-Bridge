@@ -2,6 +2,7 @@
 //! by block as the encode threads do, against values written down before
 //! the mixer moved out of the crate pipeline.
 
+use chain_api::SpatialModule;
 use dsp::EqBand;
 use dsp::eq::EqSettings;
 use spatial_matrix::{INPUTS, MixHandle, MixSettings, Mixer, Outputs, StereoPost};
@@ -39,7 +40,7 @@ fn run(channels: usize, mask: u32, outputs: Outputs, first: MixSettings, then: M
     handle.set(first);
     let mut mixer = Mixer::new(handle.clone(), channels, mask, outputs, 48_000);
     let mut noise = Noise(1);
-    let mut ch = vec![0.0f32; channels];
+    let mut sound = vec![0.0f32; BLOCK * channels];
     let mut buf = vec![0.0f32; BLOCK * LANES];
     let mut all = Vec::new();
     for b in 0..BLOCKS {
@@ -48,9 +49,10 @@ fn run(channels: usize, mask: u32, outputs: Outputs, first: MixSettings, then: M
         }
         mixer.refresh();
         let eq = mixer.eq_active();
+        sound.iter_mut().for_each(|v| *v = noise.next());
+        mixer.spatial().process(&sound, &mut buf);
         for out in buf.as_chunks_mut::<LANES>().0 {
-            ch.iter_mut().for_each(|v| *v = noise.next());
-            *out = mixer.apply(&ch);
+            mixer.map_outputs(out);
         }
         if eq {
             mixer.eq_block(&mut buf, LANES);

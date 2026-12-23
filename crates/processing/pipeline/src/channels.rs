@@ -7,6 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
+use chain_api::{ChannelFeed, OutputMap, ParamCell, UNSEEN};
 use le_audio::plan::ChannelSource;
 
 /// What an earbud plays while the other one of its set is gone
@@ -143,13 +144,11 @@ impl Pick {
         }
     }
 
-    fn from_bits(b: u8) -> Pick {
-        match b {
-            1 => Pick::Left,
-            2 => Pick::Right,
-            3 => Pick::Mono,
-            _ => Pick::Stereo,
-        }
+    /// The one that plays the channels of `map`; None: no pick does
+    pub fn of(map: &OutputMap) -> Option<Pick> {
+        [Pick::Stereo, Pick::Left, Pick::Right, Pick::Mono]
+            .into_iter()
+            .find(|&p| OutputMap::from(p).feeds() == map.feeds())
     }
 
     /// Applies it to interleaved stereo frames
@@ -167,7 +166,7 @@ impl Pick {
     }
 }
 
-/// A sample from the mean of two of its kind
+/// A sample from a mix of its kind, held to its range
 pub trait FromMix {
     fn from_mix(v: f64) -> Self;
 }
@@ -184,17 +183,80 @@ impl FromMix for i32 {
     }
 }
 
-/// A [`Pick`] shared with the encode thread, followed from the next round
-#[derive(Clone, Debug, Default)]
-pub struct PickHandle(Arc<AtomicU8>);
+/// A stereo output that plays `pick` of a stereo sound
+impl From<Pick> for OutputMap {
+    fn from(pick: Pick) -> OutputMap {
+        let both = |feed| OutputMap::new(&[feed, feed]);
+        match pick {
+            Pick::Stereo => OutputMap::through(2),
+            Pick::Left => both(ChannelFeed::of(0)),
+            Pick::Right => both(ChannelFeed::of(1)),
+            Pick::Mono => both(ChannelFeed::mix(&[(0, 0.5), (1, 0.5)])),
+        }
+    }
+}
 
-impl PickHandle {
-    pub fn set(&self, p: Pick) {
-        self.0.store(p as u8, Ordering::Relaxed);
+/// What a stereo output plays of a stereo sound, shared with its encode
+/// thread and followed from the next round: the channels, gains and polarity
+/// of an [`OutputMap`]. Its delay is the fan-out's to carry out.
+#[derive(Clone, Debug)]
+pub struct MapHandle(Arc<ParamCell<OutputMap>>);
+
+/// Both channels as they are
+impl Default for MapHandle {
+    fn default() -> MapHandle {
+        MapHandle(Arc::new(ParamCell::new(Pick::Stereo.into())))
+    }
+}
+
+impl MapHandle {
+    pub fn set(&self, map: impl Into<OutputMap>) {
+        self.0.set(map.into());
     }
 
-    pub fn get(&self) -> Pick {
-        Pick::from_bits(self.0.load(Ordering::Relaxed))
+    /// Control side: the mapping in force
+    pub fn get(&self) -> OutputMap {
+        self.0.get()
+    }
+}
+
+/// The encode thread's side of a [`MapHandle`]
+pub(crate) struct Mapped {
+    handle: MapHandle,
+    seen: u64,
+    map: OutputMap,
+    /// The pick that does the same, if one does
+    pick: Option<Pick>,
+}
+
+impl Mapped {
+    pub(crate) fn new(handle: MapHandle) -> Mapped {
+        let map = handle.get();
+        Mapped { handle, seen: UNSEEN, map, pick: Pick::of(&map) }
+    }
+
+    /// Takes a changed mapping (unless the control side holds it now)
+    pub(crate) fn refresh(&mut self) {
+        if let Some(map) = self.handle.0.changed(&mut self.seen) {
+            (self.map, self.pick) = (map, Pick::of(&map));
+        }
+    }
+
+    /// Applies it to interleaved stereo frames
+    pub(crate) fn apply<T: Copy + Into<f64> + FromMix>(&self, frames: &mut [T]) {
+        if let Some(pick) = self.pick {
+            return pick.apply(frames);
+        }
+        let feed = |side: usize| self.map.feeds().get(side).copied().unwrap_or(ChannelFeed::SILENT);
+        let gains = [0, 1].map(|side| {
+            let f = feed(side);
+            let sign = if f.inverted { -1.0 } else { 1.0 };
+            [f64::from(f.gains[0]) * sign, f64::from(f.gains[1]) * sign]
+        });
+        for f in frames.as_chunks_mut::<2>().0 {
+            let (l, r) = (f[0].into(), f[1].into());
+            *f = gains.map(|[a, b]| T::from_mix(l * a + r * b));
+        }
     }
 }
 
@@ -224,6 +286,46 @@ impl ChannelsHandle {
 mod tests {
     use super::*;
     use ChannelSource::*;
+
+    /// What an encode thread makes of `frames` with `map`
+    fn mapped<T: Copy + Into<f64> + FromMix>(map: impl Into<OutputMap>, mut frames: Vec<T>) -> Vec<T> {
+        let handle = MapHandle::default();
+        let mut m = Mapped::new(handle.clone());
+        handle.set(map);
+        m.refresh();
+        m.apply(&mut frames);
+        frames
+    }
+
+    #[test]
+    fn a_pick_is_a_mapping_and_back() {
+        let played = [
+            (Pick::Stereo, [1000, -301]),
+            (Pick::Left, [1000, 1000]),
+            (Pick::Right, [-301, -301]),
+            (Pick::Mono, [350, 350]),
+        ];
+        for (pick, want) in played {
+            assert_eq!(Pick::of(&OutputMap::from(pick).with_offset_us(500)), Some(pick));
+            assert_eq!(mapped(pick, vec![1000i32, -301]), want, "{pick:?}");
+            assert_eq!(mapped(pick, vec![1000i16, -301]), want.map(|v| v as i16), "{pick:?}");
+        }
+    }
+
+    /// Gains and polarity are carried out where no pick does it, and held to
+    /// the sample's range
+    #[test]
+    fn any_mapping_is_played() {
+        let swapped = OutputMap::new(&[ChannelFeed::of(1), ChannelFeed::of(0)]);
+        assert_eq!((Pick::of(&swapped), Pick::of(&OutputMap::through(6))), (None, None));
+        assert_eq!(mapped(swapped, vec![1000i32, -300]), [-300, 1000]);
+        let inverted = ChannelFeed { inverted: true, ..ChannelFeed::of(0) };
+        let map = OutputMap::new(&[inverted, ChannelFeed::mix(&[(0, 0.5), (1, 2.0)])]);
+        assert_eq!(Pick::of(&map), None);
+        assert_eq!(mapped(map, vec![1000i16, -300, i16::MIN, i16::MAX]), [-1000, -100, i16::MAX, i16::MAX]);
+        // One channel: the other side is silent
+        assert_eq!(mapped(OutputMap::through(1), vec![1000i32, -300]), [1000, 0]);
+    }
 
     #[test]
     fn swapping_exchanges_the_sides_and_leaves_mono() {
@@ -263,10 +365,10 @@ mod tests {
         let mut big = vec![i32::MAX, i32::MAX];
         Pick::Mono.apply(&mut big);
         assert_eq!(big, [i32::MAX, i32::MAX]);
-        let h = PickHandle::default();
+        let h = MapHandle::default();
         for p in [Pick::Left, Pick::Right, Pick::Mono, Pick::Stereo] {
             h.set(p);
-            assert_eq!(h.get(), p);
+            assert_eq!(Pick::of(&h.get()), Some(p));
             assert_eq!(Pick::from_key(p.key()), Some(p));
         }
     }

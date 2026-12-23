@@ -9,7 +9,7 @@
 //! and can be inverted. Auto sends the LFE to the outputs marked full range
 //! (the fronts unless set). Solo and mute, per input and per output, are
 //! for listening tests: the matrix stays as set, only what is heard
-//! changes ([`heard_matrix`]).
+//! changes.
 //!
 //! A 2.1 broadcast ([`Outputs::Sub`]) sends the third and fourth outputs
 //! to a subwoofer: auto gives them what the fronts get, and a crossover
@@ -33,18 +33,22 @@
 //! chain-api), each a part of its own:
 //!
 //! - [`MatrixStage`], the matrix: the module of the spatial slot
-//!   ([`chain_api::SpatialModule`])
-//! - the outputs' delays and polarity (`delay_polarity`): **these move to
-//!   the output mapping later** (crate multi-output). A spatial module knows
-//!   no outputs
+//!   ([`chain_api::SpatialModule`]). Its coefficients ([`source_matrix`]) say
+//!   nothing of the outputs' levels, solo or mute
+//! - the output mapping ([`output_map`]): the outputs' levels, mono groups,
+//!   solo, mute and polarity
+//! - the outputs' delays (`delay`), a part of the output mapping too, but
+//!   per lane and to a fraction of a sample, which the mapping's delay is
+//!   not
 //! - the outputs' equalizers, the crossover and the subwoofer's limiter:
 //!   the outputs' calibration, which comes after the fan-out in the chain
 //! - the stereo width, over a pair of lanes after the equalizers
 //!
 //! [`Mixer`] runs them in the order they have always had, on the encode
-//! thread of each stream. The encode threads (crate pipeline) call it
-//! directly, a frame at a time, since the crossfeed and the playback EQ
-//! work between its parts.
+//! thread of each stream. The encode threads (crate pipeline) call its parts
+//! themselves, since the crossfeed and the playback EQ work between them: the
+//! module a block at a time, as any module of the slot, the others a frame
+//! at a time.
 //!
 //! No settings file, no preset and no IPC type belongs here (they are the
 //! core's, `matrix_mix`), and no LE Audio type: which outputs a stream has
@@ -54,19 +58,22 @@
 
 #![forbid(unsafe_code)]
 
-mod delay_polarity;
+mod delay;
+mod lane_map;
 mod matrix;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
-use chain_api::{ChannelLayout, ParamCell, UNSEEN};
+use chain_api::{ChannelLayout, OutputMap, ParamCell, SpatialModule, Stage, UNSEEN};
 use dsp::biquad::{Biquad, Coeffs};
 use dsp::eq::{EqHandle, EqProcessor, EqSettings};
 use speaker_layout::speaker::*;
 use speaker_layout::{CENTER_LANE, LANES, MAX_INPUT, MINUS_3DB, SUB_LANE, speakers};
 
-use delay_polarity::DelayPolarity;
+use delay::Delays;
+use lane_map::LaneMap;
+pub use lane_map::output_map;
 pub use matrix::MatrixStage;
 
 /// The log target this code had in the pipeline's mix.rs, which log filters
@@ -452,44 +459,6 @@ fn heard(solo: &[bool], mute: &[bool], i: usize) -> bool {
     soloed && !mute.get(i).copied().unwrap_or(false)
 }
 
-/// The matrix with the outputs' mono and levels: a mono group's rows are
-/// their mean (all four FL FR RL RR, or the rear's two only when the
-/// outputs have them), then each row at its level
-pub fn shaped_matrix(m: &Matrix, outputs: Outputs, s: &MixSettings) -> Matrix {
-    let mut m = *m;
-    let mean_of = |m: &mut Matrix, rows: std::ops::Range<usize>| {
-        let n = rows.len() as f32;
-        let mean: [f32; INPUTS] = std::array::from_fn(|c| rows.clone().map(|r| m[r][c]).sum::<f32>() / n);
-        for r in rows {
-            m[r] = mean;
-        }
-    };
-    let four = outputs.has_rear();
-    if s.mono_all {
-        mean_of(&mut m, if four { 0..4 } else { 0..2 });
-    } else {
-        if s.mono_front {
-            mean_of(&mut m, 0..2);
-        }
-        if s.mono_rear && four {
-            mean_of(&mut m, 2..4);
-        }
-    }
-    for (row, db) in m.iter_mut().zip(s.out_db) {
-        if db != 0.0 {
-            let g = 10f32.powf(db / 20.0);
-            row.iter_mut().for_each(|x| *x *= g);
-        }
-    }
-    m
-}
-
-/// The matrix as heard: the cells of inputs and outputs not heard (solo,
-/// mute) at 0
-pub fn heard_matrix(m: &Matrix, s: &MixSettings) -> Matrix {
-    std::array::from_fn(|l| std::array::from_fn(|c| if s.output_heard(l) && s.input_heard(c) { m[l][c] } else { 0.0 }))
-}
-
 /// The lowest ceiling of the subwoofer's limiter (dBFS)
 pub const SUB_LIMIT_MIN_DB: f32 = -30.0;
 /// The limiter's attack and release
@@ -744,6 +713,13 @@ pub fn effective_matrix(channels: usize, mask: u32, outputs: Outputs, s: &MixSet
     m
 }
 
+/// The coefficients of [`MatrixStage`]: [`effective_matrix`] with the inputs
+/// that are not heard (solo, mute) at 0
+pub fn source_matrix(channels: usize, mask: u32, outputs: Outputs, s: &MixSettings) -> Matrix {
+    let m = effective_matrix(channels, mask, outputs, s);
+    m.map(|row| std::array::from_fn(|c| if s.input_heard(c) { row[c] } else { 0.0 }))
+}
+
 struct Shared {
     settings: ParamCell<MixSettings>,
     /// Feeds a broadcast of 5.1 on two adapters: 5.1's outputs, whatever
@@ -838,10 +814,13 @@ impl MixHandle {
 pub struct Mixer {
     handle: MixHandle,
     seen: u64,
+    channels: usize,
+    mask: u32,
     outputs: Outputs,
     rate: f32,
     matrix: MatrixStage,
-    delay_polarity: DelayPolarity,
+    map: LaneMap,
+    delays: Delays,
     /// 2.1: per lane, the crossover's two sections (none: the lane as it is)
     crossover: [Option<[Biquad; 2]>; LANES],
     /// Stereo width (see [`Width`])
@@ -859,6 +838,8 @@ pub struct Mixer {
     plain: bool,
     /// The caller left the mixer out of the last round
     bypassed: bool,
+    /// See [`Mixer::delay_us`]
+    delay_us: u32,
 }
 
 /// The samples a lane's equalizer takes at a time
@@ -1002,10 +983,13 @@ impl Mixer {
         let mut m = Mixer {
             handle,
             seen: UNSEEN,
+            channels,
+            mask,
             outputs,
             rate: rate.max(1) as f32,
             matrix: MatrixStage::new(channels, mask, outputs),
-            delay_polarity: DelayPolarity::new(rate),
+            map: LaneMap::of(&OutputMap::through(LANES)),
+            delays: Delays::new(rate),
             crossover: [None; LANES],
             width: Width { w: [[1.0; 2]; 2], gain: [1.0; 2], a: [0.0; 2], low: [0.0; 2], pairs: 1 },
             limiter: Limiter::default(),
@@ -1019,6 +1003,7 @@ impl Mixer {
             eq_scratch: vec![0.0; EQ_SCRATCH],
             plain: false,
             bypassed: false,
+            delay_us: 0,
         };
         m.refresh();
         m
@@ -1027,8 +1012,11 @@ impl Mixer {
     /// Takes changed settings (unless the control side holds them now)
     pub fn refresh(&mut self) {
         let Some(s) = self.handle.changed(&mut self.seen) else { return };
-        let m = self.matrix.take(&s);
-        self.delay_polarity.set(&s);
+        let m = source_matrix(self.channels, self.mask, self.outputs, &s);
+        self.matrix.set(&m);
+        self.map = LaneMap::of(&output_map(self.outputs, &s));
+        self.delay_us = self.matrix.info().delay_us;
+        self.delays.set(&s);
         self.set_crossover(&s);
         self.limiter.set(s.sub_limit_db.filter(|_| self.outputs.has_sub()), self.rate);
         self.width.set(&s, self.rate, self.outputs);
@@ -1038,15 +1026,16 @@ impl Mixer {
         // The first output is the first input and the second the second
         // (a mono source's only one), neither delayed, inverted or widened
         self.plain = self.outputs == Outputs::Front
-            && self.matrix.keeps_the_fronts()
-            && self.delay_polarity.keeps_the_fronts()
+            && self.matrix.keeps_the_fronts(&self.map)
+            && self.map.keeps_the_fronts_polarity()
+            && self.delays.keeps_the_fronts()
             && self.width.w[0] == [1.0; 2];
         tracing::debug!(
             target: LOG_TARGET,
             "{}: {} matrix {:?}{}, delays {:?} ms, inverted {:?}{}{}",
             self.handle.name(),
             if s.auto { "auto" } else { "manual" },
-            m,
+            self.map.over(&m),
             if s.monitoring() {
                 format!(" (solo in {:?} out {:?}, mute in {:?} out {:?})", s.solo_in, s.solo_out, s.mute_in, s.mute_out)
             } else {
@@ -1121,10 +1110,27 @@ impl Mixer {
         }
     }
 
-    /// The lanes of one input frame (its channels, interleaved order)
+    /// The module of the spatial slot: the lanes of a block of the source.
+    /// [`Mixer::map_outputs`] comes next.
     #[inline]
-    pub fn apply(&self, ch: &[f32]) -> [f32; LANES] {
-        self.matrix.frame(ch)
+    pub fn spatial(&mut self) -> &mut impl SpatialModule {
+        &mut self.matrix
+    }
+
+    /// The outputs' levels, mono groups, solo and mute over one frame of
+    /// lanes, in place (their polarity comes in [`Mixer::post`])
+    #[inline]
+    pub fn map_outputs(&self, s: &mut [f32; LANES]) {
+        self.map.mix(s);
+    }
+
+    /// The slot and the outputs' levels for one input frame (its channels,
+    /// interleaved order)
+    #[cfg(test)]
+    fn apply(&self, ch: &[f32]) -> [f32; LANES] {
+        let mut s = self.matrix.frame(ch);
+        self.map.mix(&mut s);
+        s
     }
 
     /// Stereo width, delay, crossover and polarity of one frame of lanes, in
@@ -1132,13 +1138,13 @@ impl Mixer {
     #[inline]
     pub fn post(&mut self, s: &mut [f32; LANES]) {
         self.width.apply(s);
-        self.delay_polarity.delay(s);
+        self.delays.apply(s);
         for (x, sections) in s.iter_mut().zip(&mut self.crossover) {
             if let Some([a, b]) = sections {
                 *x = b.process(a.process(f64::from(*x))) as f32;
             }
         }
-        self.delay_polarity.polarity(s);
+        self.map.polarity(s);
     }
 
     /// The subwoofer's limiter over a block of outputs, after the
@@ -1153,6 +1159,13 @@ impl Mixer {
                 *x = (*x * g).clamp(-c, c);
             }
         }
+    }
+
+    /// How much later the audio comes out because of its modules (us), as
+    /// they say themselves. The outputs' delays, which the user sets, are
+    /// not in it.
+    pub fn delay_us(&self) -> u32 {
+        self.delay_us
     }
 
     /// What the outputs feed (two: a pair of headphones or earbuds)
@@ -1218,7 +1231,7 @@ impl Mixer {
 
     /// Drops the delayed audio (an old stream's)
     pub fn reset(&mut self) {
-        self.delay_polarity.reset();
+        self.delays.reset();
         for b in self.crossover.iter_mut().flatten().flatten() {
             b.reset();
         }
@@ -1259,28 +1272,6 @@ mod tests {
                 s
             })
             .collect()
-    }
-
-    #[test]
-    fn mono_groups_and_levels_shape_the_rows() {
-        let mut m: Matrix = [[0.0; INPUTS]; LANES];
-        for (l, row) in m.iter_mut().enumerate().take(4) {
-            row[l] = 1.0;
-        }
-        let s = MixSettings {
-            mono_rear: true,
-            out_db: [-6.0, 0.0, 0.0, 0.0, 0.0, 0.0][..LANES].try_into().unwrap(),
-            ..MixSettings::default()
-        };
-        let x = shaped_matrix(&m, Outputs::Rear, &s);
-        assert!((x[0][0] - 0.501).abs() < 0.01);
-        assert_eq!(x[1][1], 1.0);
-        assert_eq!((x[2][2], x[2][3], x[3][2], x[3][3]), (0.5, 0.5, 0.5, 0.5));
-        let all = shaped_matrix(&m, Outputs::Rear, &MixSettings { mono_all: true, ..MixSettings::default() });
-        assert!(all[..4].iter().all(|r| r[..4] == [0.25; 4]));
-        // Two outputs: all of them is the front pair
-        let two = shaped_matrix(&m, Outputs::Front, &MixSettings { mono_all: true, ..MixSettings::default() });
-        assert_eq!((two[0][0], two[0][1], two[2][2]), (0.5, 0.5, 1.0));
     }
 
     #[test]
@@ -1513,14 +1504,18 @@ mod tests {
     fn solo_and_mute_change_what_is_heard_only() {
         let s = MixSettings::default();
         let m = effective_matrix(6, 0x3F, Outputs::Rear, &s);
-        assert_eq!(heard_matrix(&m, &s), m);
+        // The matrix with the inputs' part, then the outputs' mapping
+        let heard = |s: &MixSettings| {
+            LaneMap::of(&output_map(Outputs::Rear, s)).over(&source_matrix(6, 0x3F, Outputs::Rear, s))
+        };
+        assert_eq!(heard(&s), m);
         assert!(!s.monitoring());
         // The centre soloed: only its column; the rear right muted
         let mut t = s;
         t.solo_in[2] = true;
         t.mute_out[3] = true;
         assert!(t.monitoring());
-        let h = heard_matrix(&m, &t);
+        let h = heard(&t);
         for (l, row) in h.iter().enumerate() {
             for (c, g) in row.iter().enumerate() {
                 let want = if c == 2 && l != 3 { m[l][c] } else { 0.0 };
@@ -1531,7 +1526,7 @@ mod tests {
         let mut u = s;
         u.solo_out = [true, true, false, false, false, false];
         u.mute_out[1] = true;
-        let h = heard_matrix(&m, &u);
+        let h = heard(&u);
         assert_eq!((h[0], h[1], h[2]), (m[0], [0.0; INPUTS], [0.0; INPUTS]));
         // As saved: without them
         assert!(!t.unmonitored().monitoring());

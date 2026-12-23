@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
+use chain_api::OutputMap;
 use media_queue::stats::LinkStats;
 use pipeline::{CaptureInput, InputFormat, SampleType};
 
 use crate::LOG_TARGET;
 use crate::align::{DelayLine, added_delays_into, frames_in, ms_text};
-use crate::mapping::OutputMap;
 
 /// The stream's own capture, delayed when an output added plays later
 struct PrimaryLine {
@@ -57,8 +57,8 @@ pub struct Output {
     /// The developer offset (us), as the caller sets it
     offset: Arc<AtomicI32>,
     /// Its mapping, of which the delay is carried out here. Its channels go
-    /// on as captured: which of them it plays is its encode thread's
-    /// [`Pick`](pipeline::channels::Pick).
+    /// on as captured: which of them it plays, with which gains and polarity,
+    /// is its encode thread's [`MapHandle`](pipeline::channels::MapHandle).
     map: OutputMap,
     floats: Vec<f32>,
     bytes: Vec<u8>,
@@ -289,9 +289,15 @@ impl FanOut {
         }
     }
 
-    /// Each one's added delay from the reports and offsets now
+    /// Each one's added delay from the modules' delays, the reports and the
+    /// offsets now
     fn align(&mut self) {
-        let us = |s: &LinkStats| s.sink_delay().map_or(0, |d| d.as_micros() as u32);
+        // How long the audio takes from here to the ear, as far as known: the
+        // modules of the output's encode thread, then the delay it reports
+        let us = |s: &LinkStats| {
+            let modules = s.stages_delay_us.load(Ordering::Relaxed);
+            s.sink_delay().map_or(0, |d| d.as_micros() as u32).saturating_add(modules)
+        };
         self.reports.clear();
         for o in &mut self.outs {
             o.map.offset_us = o.offset.load(Ordering::Acquire);

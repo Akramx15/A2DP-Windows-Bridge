@@ -5,9 +5,9 @@
 //!
 //! 1. the capture, in the source's channel layout
 //! 2. the **spatial slot** ([`SpatialModule`]): once, before the fan-out
-//! 3. the output mapping (`multi_output::mapping`): which channels make up
-//!    each output, with gain, polarity and the delay that keeps the outputs
-//!    in step
+//! 3. the output mapping ([`OutputMap`]): which channels make up each
+//!    output, with gain, polarity and the delay that keeps the outputs in
+//!    step
 //! 4. the fan-out: a branch per output
 //! 5. the output's calibration (crossover, equalizer, limiter): built in
 //! 6. the **output slot** ([`OutputModule`]): per output, before its encoder
@@ -46,8 +46,10 @@
 
 #![forbid(unsafe_code)]
 
+mod mapping;
 mod param;
 
+pub use mapping::{ChannelFeed, OutputMap};
 pub use param::{ParamCell, UNSEEN};
 pub use speaker_layout::ChannelLayout;
 
