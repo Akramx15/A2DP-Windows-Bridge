@@ -157,18 +157,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: python3 tools/check_layers.py
 
-  # The crates that build on macOS today, built and tested there. Left out:
-  # the Windows API crate, BTstack (not ported: the stack off Windows will be
-  # the Rust one) and what needs either. A new crate is included unless it is
-  # added to the list
+  # Everything but the Windows-only packages and BTstack (not ported: the
+  # stack off Windows is the Rust one), then the core program itself: one
+  # stream from its command line to the emulated headphones. A new crate is
+  # included unless it is added to the list
   macos:
     name: Check (macOS)
     runs-on: macos-15
+    timeout-minutes: 40
     env:
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
       NOT_ON_MACOS: >-
         --exclude win-sys --exclude btstack-sys --exclude bt-host
-        --exclude bluecaster-core --exclude bluecaster-core-exe
         --exclude bluecaster-driver --exclude bluecaster-ui
         --exclude ui-host --exclude sign-update
     steps:
@@ -195,12 +195,27 @@ jobs:
         # It passes without a keychain it can use, and says so: nextest shows
         # no output of a passing test, so it runs once more here
         run: cargo test -p os-host --locked a_real_keychain -- --nocapture
-      - name: The core, type-checked
-        # Its Rust code against macOS, without the C libraries: it links
-        # BTstack, so it cannot be built here yet
-        env:
-          BLUECASTER_CHECK_ONLY: "1"
-        run: cargo clippy -p bluecaster-core --all-targets --locked -- -D warnings
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Bumble environment
+        run: python tools/emu/setup_env.py
+      - name: bluecaster_decode (decoder tool)
+        run: |
+          cmake -S tools/a2dp_decode -B build/a2dp_decode -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/a2dp_decode --parallel
+      - name: bluecaster-core
+        run: cargo build --release --locked -p bluecaster-core-exe
+      - name: run_test.py --codecs sbc
+        run: >
+          tools/emu/.venv/bin/python tools/emu/run_test.py --codecs sbc
+          --bluecaster target/release/bluecaster-core
+          --out emu-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: emu-out-macos
+          path: emu-out
 
   # Everything but the Windows-only packages, then the core program itself:
   # one stream from its command line to the emulated headphones
