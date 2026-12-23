@@ -2,8 +2,6 @@
 //! line, then ends the process (issue #899). Runs itself as a child process,
 //! as the check ends the process it fails in.
 
-#![cfg(windows)]
-
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 

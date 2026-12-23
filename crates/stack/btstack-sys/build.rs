@@ -1,8 +1,7 @@
 //! Builds BTstack (classic: HCI, L2CAP, SDP, AVDTP / A2DP source, AVRCP; LE:
-//! SM, ATT / GATT, LE device DB in a TLV file, ISO), the run loop of the
-//! target system (Windows, or POSIX everywhere else), micro-ecc, the chipset
-//! drivers and the C glue in csrc/shim.c with the compiler found by `cc`
-//! (MSVC on Windows, clang or gcc elsewhere).
+//! SM, ATT / GATT, LE device DB in a TLV file, ISO), the Windows run loop and
+//! TLV store, micro-ecc, the chipset drivers and the C glue in csrc/shim.c
+//! with the MSVC compiler found by `cc`.
 //!
 //! The BTstack sources come from the git submodule extern/btstack of the
 //! repository (override with the BTSTACK_DIR environment variable).
@@ -80,38 +79,28 @@ fn main() {
     );
     extern_version::check(&manifest, "btstack", &btstack);
     let csrc = manifest.join("csrc");
-    // The target's system, not the one this script runs on
-    let windows = env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows";
 
     let mut build = cc::Build::new();
-    build.include(&csrc).include(btstack.join("src"));
-    if windows {
-        build.include(btstack.join("platform/windows"));
-    }
     build
+        .include(&csrc)
+        .include(btstack.join("src"))
+        .include(btstack.join("platform/windows"))
         .include(btstack.join("platform/posix"))
         .include(btstack.join("chipset/realtek"))
         .include(btstack.join("chipset/bcm"))
         .include(btstack.join("3rd-party/tinydir"))
         .include(btstack.join("3rd-party/rijndael"))
-        .include(btstack.join("3rd-party/micro-ecc"));
-    // A function called without a declaration (C4013) links against nothing
-    // when it is a static inline of a header: an error
-    if windows {
-        build
-            .define("_WIN32_WINNT", "0x0A00")
-            .define("NOMINMAX", None)
-            .define("WIN32_LEAN_AND_MEAN", None)
-            .define("_CRT_SECURE_NO_WARNINGS", None)
-            .warnings(false)
-            .flag_if_supported("/utf-8")
-            .flag_if_supported("/W1")
-            .flag_if_supported("/we4013");
-    } else {
-        // Not warnings(false): it passes -w, and gcc then drops the error too.
-        // -Wno-all takes back the -Wall that `cc` passes instead.
-        build.warnings(true).extra_warnings(false).flag("-Wno-all").flag("-Werror=implicit-function-declaration");
-    }
+        .include(btstack.join("3rd-party/micro-ecc"))
+        .define("_WIN32_WINNT", "0x0A00")
+        .define("NOMINMAX", None)
+        .define("WIN32_LEAN_AND_MEAN", None)
+        .define("_CRT_SECURE_NO_WARNINGS", None)
+        .warnings(false)
+        .flag_if_supported("/utf-8")
+        .flag_if_supported("/W1")
+        // A function called without a declaration (C4013) links against
+        // nothing when it is a static inline of a header: an error
+        .flag_if_supported("/we4013");
 
     // The Realtek driver prints why it loads which firmware ("Realtek:
     // Using firmware ...", "Firmware already exists") with printf, to a
@@ -159,7 +148,7 @@ fn main() {
         "hfp_ag.c" => patched_hfp_ag(&btstack),
         f => btstack.join("src/classic").join(f),
     }));
-    build.file(if windows { patched_run_loop_windows(&btstack) } else { patched_run_loop_posix(&btstack) });
+    build.file(patched_run_loop_windows(&btstack));
     // Software P-256 for LE Secure Connections (ENABLE_MICRO_ECC_P256)
     build.file(btstack.join("3rd-party/micro-ecc/uECC.c"));
     build.file(btstack.join("chipset/bcm/btstack_chipset_bcm.c"));
@@ -171,10 +160,8 @@ fn main() {
 
     build.compile("btstack");
 
-    if windows {
-        for lib in ["setupapi", "winusb", "ws2_32", "advapi32", "user32"] {
-            println!("cargo:rustc-link-lib={lib}");
-        }
+    for lib in ["setupapi", "winusb", "ws2_32", "advapi32", "user32"] {
+        println!("cargo:rustc-link-lib={lib}");
     }
     println!("cargo:rerun-if-changed=csrc");
     println!("cargo:rerun-if-env-changed=BTSTACK_DIR");
@@ -868,59 +855,6 @@ fn patched_run_loop_windows(btstack: &Path) -> PathBuf {
          \x20   if (bluecaster_poll_data_sources_event == NULL)\n\
          \x20       bluecaster_poll_data_sources_event = CreateEvent(NULL, FALSE, FALSE, NULL);\n\
          \x20   btstack_run_loop_windows_poll_data_sources_ds.source.handle = bluecaster_poll_data_sources_event;\n",
-    );
-    let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
-    std::fs::write(&path, source).unwrap();
-    path
-}
-
-/// platform/posix/btstack_run_loop_posix.c (every system but Windows) with
-/// the two changes of [`patched_run_loop_windows`], written to OUT_DIR.
-///
-/// Its time comes from CLOCK_MONOTONIC, whose rate the time service adjusts.
-/// The LE Audio sender needs the steady rate of the hardware counter:
-/// CLOCK_MONOTONIC_RAW. Apple's headers hide it from a file that defines
-/// _POSIX_C_SOURCE unless it defines _DARWIN_C_SOURCE too.
-///
-/// Each init makes two pipes and never closes them, and BlueCaster inits the
-/// run loop at every stack start (four file descriptors per start). Made once
-/// and kept. A byte left in one by the previous run only wakes the next run
-/// once for nothing.
-fn patched_run_loop_posix(btstack: &Path) -> PathBuf {
-    const FILE: &str = "btstack_run_loop_posix.c";
-    let mut source = std::fs::read_to_string(btstack.join("platform/posix").join(FILE)).unwrap().replace("\r\n", "\n");
-    let posix = "#define _POSIX_C_SOURCE 200809\n";
-    replace_once(
-        &mut source,
-        FILE,
-        posix,
-        &format!(
-            "{posix}/* BlueCaster: patched by btstack-sys build.rs (patched_run_loop_posix) */\n\
-             #ifdef __APPLE__\n\
-             #define _DARWIN_C_SOURCE\n\
-             #endif\n"
-        ),
-    );
-    for time in ["now_ts", "init_ts"] {
-        replace_once(
-            &mut source,
-            FILE,
-            &format!("clock_gettime(CLOCK_MONOTONIC, &{time});"),
-            &format!("clock_gettime(CLOCK_MONOTONIC_RAW, &{time}); /* BlueCaster */"),
-        );
-    }
-    replace_once(
-        &mut source,
-        FILE,
-        "    int fildes[2]; // 0 = read,  1 = write\n\
-         \x20   int status = pipe(fildes);\n",
-        "    /* BlueCaster: patched by btstack-sys build.rs (patched_run_loop_posix) */\n\
-         \x20   static int bluecaster_pipes[2][2];\n\
-         \x20   static bool bluecaster_pipe_made[2];\n\
-         \x20   int bluecaster_index = (data_source == &btstack_run_loop_posix_poll_data_sources_ds) ? 1 : 0;\n\
-         \x20   int * fildes = bluecaster_pipes[bluecaster_index]; // 0 = read,  1 = write\n\
-         \x20   int status = bluecaster_pipe_made[bluecaster_index] ? 0 : pipe(fildes);\n\
-         \x20   bluecaster_pipe_made[bluecaster_index] = status == 0;\n",
     );
     let path = PathBuf::from(env::var("OUT_DIR").unwrap()).join(FILE);
     std::fs::write(&path, source).unwrap();
