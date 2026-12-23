@@ -142,18 +142,21 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 
 - transport의 크레이트는 스택(`btstack-sys`, `bt-host`)에 의존하지 않습니다.
 - processing의 크레이트도 스택에 의존하지 않습니다.
-- `vendor-control`도 스택에 의존하지 않습니다. Bluetooth 스택은 `bt-api`를 통해서만 사용하며, `bt-host`가 이를 구현합니다.
+- `vendor-control`도 스택에 의존하지 않습니다. 연결된 장치와는 `link-api`의 트레이트를 통해서만 통신하며, `bt-host`가 이 트레이트를 구현합니다.
 - `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. `bt-host`는 스택의 구성과 시작에만 직접 사용합니다. 키 파일은 `bt-store`에, HCI 캡처는 `bt-hci`에 있습니다.
-- 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다. `a2dp-caps`는 개발자 모드 설정에만 사용하며, 인코딩된 패킷은 `media-queue`에서 받습니다.
+- 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다. 인코딩된 패킷은 `media-queue`에서 받습니다.
+- 스택은 운영 체제를 호출하는 크레이트에 직접적으로도 간접적으로도 의존하지 않습니다. 시작할 때 코어가 `bt-hci`의 `TransportSource` 트레이트로 `bt-host`에 전송 계층을 전달합니다. 이 트레이트는 `hci-transport`가 구현합니다.
 
-다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `pipeline`과 `media-queue`는 `profiles`의 `le-audio`를 사용하고, `audio-render`는 `processing`의 `dsp`를 사용합니다.
+다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `pipeline`과 `media-queue`는 `profiles`의 `le-audio`를 사용합니다.
 
 운영 체제를 호출하는 코드는 해당 기능을 담당하는 계층에 둡니다.
 
 - platform 계층
 - audio 계층의 장치 크레이트(`audio-capture`, `audio-render`, `audio-devices`)
+- 두 프로세스가 오디오용으로 공유하는 메모리를 담당하는 `pcm-link`
 - 어댑터 연결을 담당하는 `hci-transport`
-- `app/src`의 프로그램
+- 키보드와 마우스 입력을 Windows에 전달하는 `input-helper`
+- `app/src`의 프로그램과, 창 프로그램의 일부인 `ui-host`
 
 그 밖의 크레이트는 운영 체제의 기능이 필요하면 훅이나 트레이트를 통해 받습니다. 구현은 해당 기능을 담당하는 크레이트가 제공합니다. 시작할 때 `bluecaster-core.exe`가 `os-api`의 구현을 코어에 전달하고, 코어는 이를 사용해 대부분의 훅을 설정합니다(`os_hooks`).
 
@@ -184,6 +187,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/profiles` | `voice-link` | 헤드셋 마이크의 오디오(개발자 모드): 업링크용 캡처 다운믹스, SCO 페이로드로 전송하는 음성 코덱 CVSD / mSBC / LC3-SWB. 마이크 재생은 `audio-render`가 담당 |
 | `crates/profiles` | `lan-audio` | PC 오디오 링크: 로컬 네트워크를 통해 한 PC에서 다른 PC로 PCM 전송. 페어링과 암호화 포함 |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | 키보드와 마우스: HID 보고서를 키와 마우스 이벤트로 디코딩. 사용자 세션의 도우미 프로세스가 이를 Windows에 전달. `hid-types`는 `bt-api`가 사용하는 입력 타입 |
+| `crates/profiles` | `link-api` | 스택 위의 코드가 연결된 장치와 통신하는 데 사용하는 API: RFCOMM, L2CAP, GATT, SDP 각각의 트레이트와 그 데이터 타입. `bt-api`에도 모두 포함됨 |
 | `crates/profiles` | `vendor-control` | 헤드폰 제조사 고유의 제어 프로토콜(노이즈 컨트롤, EQ, 멀티포인트, 배터리, 코덱 설정). RFCOMM, 클래식 L2CAP, GATT 사용 |
 | `crates/stack` | `btstack-sys` | `cc`(MSVC)로 BTstack 빌드, 직접 작성한 FFI 선언과 안전한 래퍼, `btstack_config.h`. BTstack은 자체 run loop 스레드에서만 호출할 수 있으며, `!Send`인 `Stack` 토큰이 이를 강제함 |
 | `crates/stack` | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 장치의 SDP 서비스, AFH, `bt-chips`의 칩 로더, 칩 프로브, 칩 스크립트 실행, LE Audio(`le/`) |

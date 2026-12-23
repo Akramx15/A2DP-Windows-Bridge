@@ -142,18 +142,21 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 
 - transport crate'leri yığına (`btstack-sys`, `bt-host`) bağlı değildir.
 - processing crate'leri de yığına bağlı değildir.
-- `vendor-control` da yığına bağlı değildir. Bluetooth yığınını yalnızca `bt-host`'un uyguladığı `bt-api` üzerinden kullanır.
+- `vendor-control` da yığına bağlı değildir. Bağlı bir cihazla yalnızca `link-api` içindeki trait'ler üzerinden iletişim kurar. Bu trait'leri `bt-host` uygular.
 - `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. `bt-host`'u doğrudan yalnızca yığını yapılandırıp başlatmak için kullanır. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
-- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, `a2dp-caps` crate'ini yalnızca geliştirici modu ayarları için kullanır ve kodlanmış paketleri `media-queue` üzerinden alır.
+- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, kodlanmış paketleri `media-queue` üzerinden alır.
+- Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir. Bu trait'i `hci-transport` uygular.
 
-Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini, `audio-render` ise `processing` içindeki `dsp` crate'ini kullanır.
+Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `pipeline` ve `media-queue`, `profiles` içindeki `le-audio` crate'ini kullanır.
 
 İşletim sistemini çağıran kod, bundan sorumlu katmanda kalır:
 
 - `platform` katmanı
 - `audio` katmanının cihaz crate'leri (`audio-capture`, `audio-render`, `audio-devices`)
+- iki işlemin ses için paylaştığı belleği sağlayan `pcm-link`
 - adaptör bağlantısını sağlayan `hci-transport`
-- `app/src` içindeki programlar
+- klavye ve fare girişini Windows'a ileten `input-helper`
+- `app/src` içindeki programlar ve pencere programının parçası olan `ui-host`
 
 Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılığıyla alır. Uygulamasını, sistemin o bölümünden sorumlu crate sağlar. Başlangıçta `bluecaster-core.exe`, çekirdeğe bir `os-api` uygulaması verir. Çekirdek de hook'ların çoğunu bununla ayarlar (`os_hooks`).
 
@@ -184,6 +187,7 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/profiles` | `voice-link` | Kulaklık seti mikrofonunun sesi (geliştirici modu): yukarı bağlantı için monoya indirilen yakalama ve SCO yükleri üzerinden CVSD / mSBC / LC3-SWB ses codec'leri. Mikrofon sesini seçilen çıkış cihazında `audio-render` çalar |
 | `crates/profiles` | `lan-audio` | PC ses bağlantısı: yerel ağ üzerinden bir PC'den diğerine PCM, eşleştirilmiş ve şifreli |
 | `crates/profiles` | `hid-types`, `hid-input`, `input-helper` | Klavyeler ve fareler: HID raporları tuş ve fare olaylarına çözülür. Kullanıcının oturumundaki bir yardımcı işlem bunları Windows'a iletir. `hid-types`, `bt-api`'nin kullandığı giriş türlerini içerir |
+| `crates/profiles` | `link-api` | Yığının üstündeki kodun bağlı bir cihazla iletişim kurmak için kullandığı API: RFCOMM, L2CAP, GATT ve SDP için birer trait ve veri türleri. Bunların tümü `bt-api` içinde de bulunur |
 | `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
 | `crates/stack` | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
 | `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, LE Audio (`le/`) |

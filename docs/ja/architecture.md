@@ -142,18 +142,21 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 
 - transport のクレートは、スタック（`btstack-sys`、`bt-host`）に依存しません。
 - processing のクレートも、スタックに依存しません。
-- `vendor-control` も、スタックに依存しません。Bluetooth スタックは `bt-api` を通してだけ使い、`bt-host` がそれを実装します。
+- `vendor-control` も、スタックに依存しません。接続中のデバイスとは `link-api` のトレイトを通してだけ通信し、`bt-host` がそのトレイトを実装します。
 - `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。`bt-host` を直接使うのは、スタックの構成と起動だけです。キーファイルは `bt-store`、HCI キャプチャは `bt-hci` にあります。
-- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。`a2dp-caps` は開発者モードの設定にだけ使い、エンコード済みのパケットは `media-queue` から受け取ります。
+- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。エンコード済みのパケットは `media-queue` から受け取ります。
+- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとして `bt-host` に渡します。このトレイトは `hci-transport` が実装します。
 
-ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使い、`audio-render` は `processing` の `dsp` を使います。
+ほかの依存関係は、まだこの順序に沿っていません。たとえば `pipeline` と `media-queue` は、`profiles` の `le-audio` を使います。
 
 OS を呼び出すコードは、その機能を受け持つ層に置きます。
 
 - platform 層
 - audio 層のデバイス用クレート（`audio-capture`、`audio-render`、`audio-devices`）
+- 2 つのプロセスが音声用に共有するメモリを受け持つ `pcm-link`
 - アダプターとの接続を受け持つ `hci-transport`
-- `app/src` のプログラム
+- キーボードとマウスの入力を Windows に渡す `input-helper`
+- `app/src` のプログラムと、ウィンドウのプログラムの一部である `ui-host`
 
 それ以外のクレートは、OS の機能が必要なとき、フックまたはトレイトを通して受け取ります。中身を用意するのは、その機能を受け持つクレートです。起動時に `bluecaster-core.exe` が `os-api` の実装をコアに渡し、コアはそれを使ってフックの多くを設定します（`os_hooks`）。
 
@@ -184,6 +187,7 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
 | `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
 | `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す。`hid-types` は `bt-api` が使う入力の型 |
+| `crates/profiles` | `link-api` | スタックの上のコードが、接続中のデバイスと通信するための API。RFCOMM、L2CAP、GATT、SDP それぞれのトレイトと、そのデータ型。`bt-api` にもすべて含まれる |
 | `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
 | `crates/stack` | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
 | `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、LE Audio（`le/`） |

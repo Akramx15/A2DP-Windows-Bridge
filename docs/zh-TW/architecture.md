@@ -142,18 +142,21 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 
 - transport 中的 crate 不依賴協定堆疊（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依賴協定堆疊。
-- `vendor-control` 也不依賴協定堆疊。它只透過 `bt-api` 使用藍牙協定堆疊，`bt-api` 由 `bt-host` 實作。
+- `vendor-control` 也不依賴協定堆疊。它只透過 `link-api` 中的 trait 與已連線的裝置通訊，這些 trait 由 `bt-host` 實作。
 - `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊時直接使用 `bt-host`。金鑰檔案由 `bt-store` 處理，HCI 擷取由 `bt-hci` 處理。
-- 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它只為開發人員模式設定使用 `a2dp-caps`，並從 `media-queue` 取得編碼後的封包。
+- 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它從 `media-queue` 取得編碼後的封包。
+- 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。該 trait 由 `hci-transport` 實作。
 
-其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`，`audio-render` 使用 `processing` 中的 `dsp`。
+其他相依關係尚未依循這個順序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
 
 呼叫作業系統的程式碼留在負責該功能的層中：
 
 - platform 層
 - audio 層的裝置 crate（`audio-capture`、`audio-render`、`audio-devices`）
+- `pcm-link`，也就是兩個處理程序共用的音訊記憶體
 - 負責連接介面卡的 `hci-transport`
-- `app/src` 中的程式
+- 將鍵盤與滑鼠輸入傳給 Windows 的 `input-helper`
+- `app/src` 中的程式，以及屬於視窗程式的 `ui-host`
 
 其他 crate 需要作業系統的功能時，透過掛鉤或 trait 取得，由負責該功能的 crate 提供實作。啟動時，`bluecaster-core.exe` 會將 `os-api` 的實作傳給核心，核心再用它設定大多數掛鉤（`os_hooks`）。
 
@@ -184,6 +187,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/profiles` | `voice-link` | 耳機麥克風的音訊（開發人員模式）：將擷取的音訊降混為單聲道供上行使用，以及透過 SCO 酬載傳送的 CVSD / mSBC / LC3-SWB 語音編解碼器。麥克風的播放由 `audio-render` 負責 |
 | `crates/profiles` | `lan-audio` | PC 音訊連結：透過區域網路將 PCM 從一台 PC 傳到另一台 PC，經過配對與加密 |
 | `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | 鍵盤與滑鼠：將 HID 報告解碼為按鍵與滑鼠事件，再由使用者工作階段中的協助程式傳給 Windows。`hid-types` 提供 `bt-api` 使用的輸入型別 |
+| `crates/profiles` | `link-api` | 協定堆疊之上的程式碼與已連線裝置通訊所用的 API：RFCOMM、L2CAP、GATT 與 SDP 各一個 trait，以及其資料型別。`bt-api` 也包含這些內容 |
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
 | `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、LE Audio（`le/`） |
