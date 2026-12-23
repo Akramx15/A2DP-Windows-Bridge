@@ -1509,6 +1509,7 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
+        crate::os_hooks::unlock_secrets(&self.opts.config_dir);
         for attempt in 1..=attempts {
             if attempt > 1 {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");

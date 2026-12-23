@@ -7,9 +7,10 @@
 //!   calls that knows no trait, and this crate only passes calls on: the
 //!   arguments, the results and the errors as os-api has them.
 //! - `macos`: `MacOs`, on std and the tools macOS comes with. What needs a
-//!   system framework is not there yet, and says so.
+//!   system framework is not there yet, and says so, except for the Keychain.
 //! - `macos_text`: reads what those tools print. Its tests run on every
 //!   system.
+//! - `macos_keystore`: the key of the secret files in the Keychain.
 //! - `linux`: `LinuxOs`, on std and the files in /proc. What is not there yet
 //!   says so, too.
 //! - `linux_text`: reads those files and the language variables. Its tests
@@ -37,6 +38,8 @@ mod linux_keystore;
 mod linux_text;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_keystore;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
 #[cfg(not(windows))]

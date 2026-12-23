@@ -5,9 +5,10 @@
 //! settings keep only the list the user sees (`PcLinkSettings::paired`).
 //!
 //! The file's text: `id <32 hex digits>` once, then `key <32 hex digits>
-//! <64 hex digits>` per paired PC (its install id, the key). Only an
-//! encrypted file is taken (no plain-text file of an older version can
-//! exist). A file that reads but cannot be decrypted, or is not ours,
+//! <64 hex digits>` per paired PC (its install id, the key). On Windows only
+//! an encrypted file is taken (no plain-text file of an older version can
+//! exist). Elsewhere a plain one is taken too: builds without a keystore
+//! write it. A file that reads but cannot be decrypted, or is not ours,
 //! counts as none: its pairings are gone (the PCs pair again; a file that
 //! does not decrypt is kept as `.undecryptable`), and a new id is made when
 //! one is needed. Lines that do not parse are dropped. A file that cannot
@@ -44,7 +45,7 @@ impl std::fmt::Debug for KeyStore {
 
 /// The file's plain text: Ok(None) when there is none, or none that counts
 /// (not encrypted, or not for this Windows user: set aside); Err when it
-/// cannot be read now
+/// cannot be read now, as while another system's keystore is locked
 fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
     let bytes = match std::fs::read(path) {
         Ok(b) => b,
@@ -52,6 +53,15 @@ fn read(path: &Path) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
         Err(e) => return Err(e),
     };
     let Some(blob) = bytes.strip_prefix(os_api::secrets::MAGIC.as_slice()) else {
+        // The formats of the other systems, and what to do with each, are
+        // os-host's
+        if cfg!(not(windows)) {
+            return match crate::os_hooks::os().read_secret(path) {
+                Ok(text) => Ok(Some(Zeroizing::new(text))),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            };
+        }
         tracing::warn!("PC audio link: the paired PCs' file is not encrypted, none kept");
         return Ok(None);
     };
@@ -346,6 +356,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Windows only: elsewhere such a file is read
+    #[cfg(windows)]
     #[test]
     fn a_plain_text_file_is_not_taken() {
         let d = dir("plain");

@@ -5,8 +5,8 @@ use std::path::Path;
 
 /// Encrypts for the account the process runs as, in the process's [`Scope`].
 /// Off Windows the key for it is in the system's keystore. A Linux system
-/// without one, and macOS until BlueCaster uses the Keychain, save them as
-/// plain files only the user can read.
+/// without one saves them as plain files only the user can read. macOS
+/// without a usable Keychain saves nothing.
 pub trait Secrets: Send + Sync {
     /// The content of the secret file `path`. A plain-text file is returned
     /// as it is and rewritten encrypted. NotFound when there is no file, or

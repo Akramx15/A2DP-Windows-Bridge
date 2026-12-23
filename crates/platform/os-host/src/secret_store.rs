@@ -69,10 +69,8 @@ pub(crate) enum KeystoreError {
     /// does not work.
     Missing,
     /// It is locked, and the user did not unlock it
-    #[cfg_attr(target_os = "macos", allow(dead_code, reason = "for the Keychain"))]
     Locked,
     /// It did not answer in time
-    #[cfg_attr(target_os = "macos", allow(dead_code, reason = "for the Keychain"))]
     NoAnswer,
     /// Anything else. The text goes to the log: an error's name or code,
     /// nothing that could hold a path or a user's name.
@@ -162,7 +160,6 @@ impl FileKey {
     }
 
     /// The key a keystore gave back; None if that is no key of ours
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code, reason = "for the Keychain"))]
     pub(crate) fn from_bytes(bytes: &[u8]) -> Option<FileKey> {
         let mut key = Zeroizing::new([0; KEY_LEN]);
         if bytes.len() != KEY_LEN {
@@ -173,7 +170,6 @@ impl FileKey {
     }
 
     /// For the keystore to keep
-    #[cfg_attr(all(target_os = "macos", not(test)), allow(dead_code, reason = "for the Keychain"))]
     pub(crate) fn as_bytes(&self) -> &[u8] {
         self.0.as_slice()
     }
@@ -374,10 +370,11 @@ impl SecretStore {
             }
             let key = FileKey::random().map_err(|_| KeystoreError::Failed("no random numbers".to_owned()))?;
             s.keystore.store(&s.name, &key)?;
-            // Read back: it is really there, and if another process stored
-            // one at the same time, both see the two and use the same one
+            // Read back: one is really there, and if another process stored
+            // its own at the same time, both use the same one. A keystore
+            // with room for one key (the Keychain) has only the other's then
             let keys = s.keystore.keys(&s.name)?;
-            if keys.contains(&key) { Ok(keys) } else { Err(KeystoreError::Failed("the key was not kept".to_owned())) }
+            if keys.is_empty() { Err(KeystoreError::Failed("the key was not kept".to_owned())) } else { Ok(keys) }
         })?;
         keys.first().cloned().ok_or_else(|| KeystoreError::Failed("no key".to_owned()))
     }
@@ -783,6 +780,27 @@ pub(crate) mod tests {
         keystore.store(&ItemName::new("", SCOPE), &other).unwrap();
         fs::write(&file, seal(&other, SCOPE, b"two").unwrap()).unwrap();
         assert_eq!(one.read_secret(&file).unwrap(), b"two");
+    }
+
+    /// The same where the keystore has room for one key: the first one stays
+    #[test]
+    fn a_key_another_process_stored_first_is_used() {
+        struct Taken(FileKey, AtomicBool);
+        impl Keystore for Taken {
+            fn keys(&self, _name: &ItemName) -> Result<Vec<FileKey>, KeystoreError> {
+                Ok(if self.1.load(Ordering::Relaxed) { vec![self.0.clone()] } else { Vec::new() })
+            }
+
+            /// The other process was faster
+            fn store(&self, _name: &ItemName, _key: &FileKey) -> Result<(), KeystoreError> {
+                self.1.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+        }
+        let (dir, other) = (Folder::new("taken"), FileKey::random().unwrap());
+        let s = store(Taken(other.clone(), AtomicBool::new(false)), WithoutKeystore::Refuse, "");
+        s.write_secret(&dir.file(), b"key").unwrap();
+        assert_eq!(open(&other, SCOPE, &fs::read(dir.file()).unwrap()[8..]).unwrap(), b"key");
     }
 
     #[test]

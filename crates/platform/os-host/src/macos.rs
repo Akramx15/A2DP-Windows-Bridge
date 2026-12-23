@@ -21,8 +21,9 @@ use os_api::secrets::Scope;
 use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
+use crate::macos_keystore::Keychain;
 use crate::macos_text;
-use crate::secret_store::{Keystore, NoKeystore, SecretStore, WithoutKeystore};
+use crate::secret_store::{Keystore, SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
 /// macOS, for the core
@@ -172,15 +173,14 @@ impl os_api::Radios for MacOs {
     }
 }
 
-/// Where the key of the secret files is kept. None until the Keychain is
-/// used: only this function's body changes then, and [`WITHOUT_KEYSTORE`].
+/// Where the key of the secret files is kept
 fn keystore() -> Box<dyn Keystore> {
-    Box::new(NoKeystore)
+    Box::new(Keychain::default())
 }
 
-/// Plain files only the user can read, as long as [`keystore`] has none.
-/// `Refuse` once it returns the Keychain: every Mac has one.
-const WITHOUT_KEYSTORE: WithoutKeystore = WithoutKeystore::PlainFiles;
+/// Every Mac has a Keychain. If it cannot be used, nothing is saved rather
+/// than saved in plain text.
+const WITHOUT_KEYSTORE: WithoutKeystore = WithoutKeystore::Refuse;
 
 static SECRETS: LazyLock<SecretStore> = LazyLock::new(|| SecretStore::new(keystore(), WITHOUT_KEYSTORE));
 
