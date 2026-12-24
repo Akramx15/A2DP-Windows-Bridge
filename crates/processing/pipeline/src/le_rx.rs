@@ -534,8 +534,7 @@ impl LeRxPipeline {
         let stop = Arc::new(AtomicBool::new(false));
         let s = stop.clone();
         let st = stats.clone();
-        let thread = std::thread::Builder::new()
-            .name("le-decode".into())
+        let thread = crate::path_thread::builder("le-decode")
             .spawn(move || run(rx.consumer, decoder, out, dump, &s, &st))
             .map_err(|e| format!("le-decode thread: {e}"))?;
         *RUNNING.lock().unwrap_or_else(|e| e.into_inner()) = Some(stats.clone());

@@ -1441,8 +1441,7 @@ impl LePipeline {
         let thread = {
             let control = control.clone();
             let stats = stats.clone();
-            std::thread::Builder::new()
-                .name("le-encode".into())
+            crate::path_thread::builder("le-encode")
                 .spawn(move || le_encode_thread(encoder, consumer, sink, &stats, &control))
                 .map_err(|e| format!("spawning the LE encode thread: {e}"))?
         };

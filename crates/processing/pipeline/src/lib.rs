@@ -29,6 +29,7 @@ pub mod measure;
 pub mod mic_monitor;
 pub mod mix;
 pub mod packetizer;
+pub mod path_thread;
 pub mod say;
 mod spatial;
 
@@ -302,8 +303,7 @@ impl Pipeline {
         );
         let thread = {
             let control = control.clone();
-            std::thread::Builder::new()
-                .name("encode".into())
+            path_thread::builder("encode")
                 .spawn(move || encode_thread(config, consumer, sink, &control, from))
                 .expect("spawning the encode thread")
         };
