@@ -88,6 +88,7 @@ static LOSS_EXPECTED: AtomicBool = AtomicBool::new(false);
 /// The controller's answer to Read Local Supported Commands of this run, as
 /// it sent it: 0 not seen, 1 without, 2 with the isochronous commands
 static CONTROLLER_ISO: AtomicU8 = AtomicU8::new(0);
+static ISO_TX_SYNC: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static BACKEND: RefCell<Option<Box<dyn HciBackend>>> = const { RefCell::new(None) };
@@ -200,11 +201,19 @@ pub const ISO_COMMAND_BIT: (usize, u8) = (41, 5);
 /// Whether a successful Read Local Supported Commands answer lists the
 /// isochronous commands; None for every other packet
 pub fn iso_commands_in(packet: &[u8]) -> Option<bool> {
+    supported_command(packet, ISO_COMMAND_BIT)
+}
+
+/// LE Read ISO TX Sync, Core Vol 4 Part E, Supported Commands.
+fn iso_tx_sync_in(packet: &[u8]) -> Option<bool> {
+    supported_command(packet, (41, 6))
+}
+
+fn supported_command(packet: &[u8], (octet, bit): (usize, u8)) -> Option<bool> {
     if packet.len() < 6 + 64 || packet[0] != HCI_EVENT_COMMAND_COMPLETE || packet[5] != 0 {
         return None;
     }
     let opcode = u16::from_le_bytes([packet[3], packet[4]]);
-    let (octet, bit) = ISO_COMMAND_BIT;
     (opcode == HCI_OPCODE_READ_LOCAL_SUPPORTED_COMMANDS).then(|| packet[6 + octet] & (1 << bit) != 0)
 }
 
@@ -310,6 +319,10 @@ pub(crate) fn controller_iso() -> Option<bool> {
     }
 }
 
+pub(crate) fn supports_iso_tx_sync() -> bool {
+    ISO_TX_SYNC.load(Ordering::Acquire)
+}
+
 /// BTstack's receiving side of one run ([`HostSink`]): received packets
 /// are queued and the run loop is woken; they reach BTstack there
 /// ([`pump`]). After the run it was made for has stopped, it does nothing.
@@ -382,6 +395,7 @@ pub(crate) fn reset() {
     SENT.store(0, Ordering::Release);
     FAILED.store(false, Ordering::Release);
     CONTROLLER_ISO.store(0, Ordering::Release);
+    ISO_TX_SYNC.store(false, Ordering::Release);
     CONTROLLER_RESOLUTION.store(0, Ordering::Release);
     LE_HIDDEN.with(|h| h.set(true));
     SCO_HIDDEN.with(|h| h.set(true));
@@ -731,6 +745,10 @@ fn deliver(packet_type: u8, buf: &mut [u8], hidden: bool) {
             CONTROLLER_ISO.store(if iso { 2 } else { 1 }, Ordering::Release);
         }
         patch_broken_commands(buf, BROKEN.with(|b| b.get()));
+        if let Some(tx_sync) = iso_tx_sync_in(buf) {
+            tracing::info!(target: "hci", "LE Read ISO TX Sync supported: {tx_sync}");
+            ISO_TX_SYNC.store(tx_sync, Ordering::Release);
+        }
         // After the broken ones: an adapter that lists it wrongly does not
         // count as resolving
         if let Some(resolves) = address_resolution_in(buf) {
@@ -862,6 +880,38 @@ mod tests {
         failed[5] = 1;
         assert_eq!(iso_commands_in(&failed), None);
         assert_eq!(iso_commands_in(&command_complete(0x1002, &[0xFF; 8])), None);
+    }
+
+    #[test]
+    fn iso_tx_sync_uses_its_own_supported_command_bit() {
+        let mut commands = [0u8; 64];
+        for (bits, supported) in [(0, false), (1 << 5, false), (1 << 6, true), ((1 << 5) | (1 << 6), true)] {
+            commands[41] = bits;
+            assert_eq!(iso_tx_sync_in(&command_complete(0x1002, &commands)), Some(supported));
+        }
+
+        let packet = command_complete(0x1002, &commands);
+        for len in 0..packet.len() {
+            assert_eq!(iso_tx_sync_in(&packet[..len]), None, "length {len}");
+        }
+        let mut failed = packet.clone();
+        failed[5] = 1;
+        assert_eq!(iso_tx_sync_in(&failed), None);
+        assert_eq!(iso_tx_sync_in(&command_complete(0x1003, &commands)), None);
+        let mut other_event = packet;
+        other_event[0] = 0x0f;
+        assert_eq!(iso_tx_sync_in(&other_event), None);
+    }
+
+    #[test]
+    fn iso_tx_sync_reflects_patched_supported_commands() {
+        let mut commands = [0u8; 64];
+        commands[41] = (1 << 5) | (1 << 6);
+        let mut packet = command_complete(0x1002, &commands);
+        patch_broken_commands(&mut packet, &[(41, 5)]);
+        assert_eq!(iso_tx_sync_in(&packet), Some(true));
+        patch_broken_commands(&mut packet, &[(41, 6)]);
+        assert_eq!(iso_tx_sync_in(&packet), Some(false));
     }
 
     #[test]

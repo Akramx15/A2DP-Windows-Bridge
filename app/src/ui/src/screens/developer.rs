@@ -20,25 +20,29 @@
 
 use std::collections::{BTreeMap, HashMap};
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, AsyncApp, Context, Div, Entity, Focusable as _, FontWeight, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, AsyncApp, Context, Div, Entity, Focusable as _, FontWeight,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    WeakEntity, Window, div, px,
 };
-use ipc::{KeysComparison, LogLevel, Method, Profile, Settings as CoreSettings, Snapshot, VendorOverride};
+use ipc::{
+    KeysComparison, LogLevel, Method, ProcessPriority, Profile, Settings as CoreSettings, Snapshot, VendorOverride,
+};
 use ui_model::codecs::{PACKET_DEFAULT, PACKET_MAX, PACKET_MIN};
 use ui_model::i18n::t;
 use ui_model::profile::{audio_entries, normalize_profile, profiles_of};
 use ui_model::t;
 use ui_model::view::developer::{
-    FeatureItem, FeatureSwitch, Tool, VENDOR_MODES, adapter_debug_changed, adapter_switches, all_default,
-    commit_day_cap, commit_iso_queue, commit_keep_days, commit_pad, commit_queue_wait, default_log,
-    developer_codecs_switch, feature_groups, hex_text, key_count_args, le_debug_changed, le_number, log_changed,
-    overrides_changed, packet_commit, packet_valid, pairing_keys_switch, reset_all, search_hit, search_texts,
-    search_words, services_switch, tool_switches, tools, value_names, vendor_mode_key, vendor_of, vendor_with_mode,
-    vendor_with_option, vendors_active, zero_empty,
+    FeatureItem, FeatureSwitch, PROCESS_PRIORITIES, Tool, VENDOR_MODES, adapter_debug_changed, adapter_switches,
+    all_default, commit_day_cap, commit_iso_queue, commit_keep_days, commit_pad, commit_queue_wait, default_log,
+    developer_codecs_switch, feature_groups, granted_priority_key, hex_text, key_count_args, le_debug_changed,
+    le_number, log_changed, overrides_changed, packet_commit, packet_valid, pairing_keys_switch, process_priority_key,
+    reset_all, search_hit, search_texts, search_words, services_switch, tool_switches, tools, value_names,
+    vendor_mode_key, vendor_of, vendor_with_mode, vendor_with_option, vendors_active, zero_empty,
 };
 
 use crate::app;
@@ -230,6 +234,8 @@ enum Row {
     Mark,
     /// Debug: features shown as supported (the window's own, not saved)
     AssumeSupported,
+    /// Debug: the core's process priority
+    ProcessPriority,
     /// Debug: BlueCaster's pairing keys against Windows'
     KeysCompare,
     /// A saved device's max media packet size: its entry's key, address
@@ -275,6 +281,7 @@ impl Row {
             }
             Row::Mark => ["ui.dev.mark_note", "ui.dev.mark_hint", "ui.dev.mark_add"].map(str::to_owned).into(),
             Row::AssumeSupported => vec!["ui.dev.assume_supported".to_owned()],
+            Row::ProcessPriority => vec!["ui.dev.core_priority".to_owned()],
             Row::KeysCompare => ["ui.dev.keys_compare", "ui.dev.keys_adapter"].map(str::to_owned).into(),
             Row::Packet { label, .. } => return vec![label.clone()],
             Row::VendorMode(_) => vec!["ui.dev.vendor_mode".to_owned()],
@@ -640,6 +647,7 @@ impl Developer {
                 },
                 cx,
             ),
+            Row::ProcessPriority => process_priority_line(s, cx),
             Row::KeysCompare => div().flex().flex_col().gap(theme::S3).children(self.keys_compare(snap, cx)),
             Row::Packet { key, address, label } => self.packet_line(key, address, label, cx),
             Row::VendorMode(id) => vendor_mode_line(&s.dev_vendors, id, cx),
@@ -1250,6 +1258,38 @@ fn vendor_mode_line(value: &BTreeMap<String, VendorOverride>, id: &str, cx: &App
     )
 }
 
+/// The core's process priority, the class Windows gave it, and the warning
+/// while Realtime is chosen
+fn process_priority_line(s: &CoreSettings, cx: &App) -> Div {
+    let chosen = s.dev_debug.process_priority;
+    let choices = PROCESS_PRIORITIES.iter().map(|p| Choice::new(*p, t(process_priority_key(*p)))).collect();
+    div()
+        .flex()
+        .flex_col()
+        .gap(theme::S3)
+        .child(ui::field(
+            t("ui.dev.core_priority"),
+            granted_priority_key(s).map(|key| t!("ui.dev.core_priority_now", t(key)).into()),
+            None,
+            ui::select("dev-core-priority", &chosen, choices, false, |p, _, cx| {
+                let p = *p;
+                app::save_settings(move |s| s.dev_debug.process_priority = p, cx);
+            }),
+            cx,
+        ))
+        .when(chosen == ProcessPriority::Realtime, |d| {
+            let warning = t("ui.dev.core_priority_realtime_warn").into();
+            d.child(div().id("dev-core-priority-warn").test_support().child(ui::banner(
+                BannerKind::Warn,
+                Some(warning),
+                None,
+                None,
+                None,
+                cx,
+            )))
+        })
+}
+
 /// One of a vendor's own options
 fn vendor_option_line(value: &BTreeMap<String, VendorOverride>, id: &str, option: &str, cx: &App) -> Div {
     let (id, option, all) = (id.to_owned(), option.to_owned(), value.clone());
@@ -1597,7 +1637,7 @@ fn debug_sections() -> Vec<Section> {
             title: None,
             title_texts: Vec::new(),
             hint: None,
-            rows: vec![Row::Switch(services_switch(), enabled)],
+            rows: vec![Row::Switch(services_switch(), enabled), Row::ProcessPriority],
         },
         Section::keyed(
             "keys",

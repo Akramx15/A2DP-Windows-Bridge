@@ -14,10 +14,102 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    ABOVE_NORMAL_PRIORITY_CLASS, BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, GetPriorityClass, HIGH_PRIORITY_CLASS,
+    IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, OpenProcess, PROCESS_CREATION_FLAGS, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, REALTIME_PRIORITY_CLASS,
+    SetPriorityClass, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR, s, w};
+
+fn current_class() -> PROCESS_CREATION_FLAGS {
+    // SAFETY: the current process pseudo-handle is always valid.
+    PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(GetCurrentProcess()) })
+}
+
+/// The process's priority class by its name in Task Manager, including any
+/// limit imposed by the OS
+pub fn priority_class() -> &'static str {
+    match current_class() {
+        REALTIME_PRIORITY_CLASS => "Realtime",
+        HIGH_PRIORITY_CLASS => "High",
+        ABOVE_NORMAL_PRIORITY_CLASS => "Above normal",
+        NORMAL_PRIORITY_CLASS => "Normal",
+        BELOW_NORMAL_PRIORITY_CLASS => "Below normal",
+        IDLE_PRIORITY_CLASS => "Low",
+        _ => "Unknown",
+    }
+}
+
+/// The classes in their order (their values are not)
+fn rank(class: PROCESS_CREATION_FLAGS) -> u8 {
+    match class {
+        REALTIME_PRIORITY_CLASS => 5,
+        HIGH_PRIORITY_CLASS => 4,
+        ABOVE_NORMAL_PRIORITY_CLASS => 3,
+        BELOW_NORMAL_PRIORITY_CLASS => 1,
+        IDLE_PRIORITY_CLASS => 0,
+        _ => 2,
+    }
+}
+
+/// A priority class to ask Windows for
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boost {
+    High,
+    /// Windows grants High instead without the privilege
+    Realtime,
+}
+
+/// This process's raised priority. Remembers the original class across
+/// changes, to put it back.
+#[derive(Default)]
+pub struct PriorityBoost(Option<(Boost, PROCESS_CREATION_FLAGS)>);
+
+impl PriorityBoost {
+    pub fn boost(&self) -> Option<Boost> {
+        self.0.map(|(boost, _)| boost)
+    }
+
+    /// Raises the priority as far as Windows allows, or puts the original
+    /// class back (None). An original class as high as asked for stays.
+    pub fn set(&mut self, boost: Option<Boost>) -> std::io::Result<()> {
+        if boost == self.boost() {
+            return Ok(());
+        }
+        let original = self.0.map_or_else(current_class, |(_, class)| class);
+        if original.0 == 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        // SAFETY: this pseudo-handle needs no cleanup.
+        let process = unsafe { GetCurrentProcess() };
+        // SAFETY: a valid priority class and the current process.
+        let ask = |class| unsafe { SetPriorityClass(process, class) };
+        let classes: &[_] = match boost {
+            None => &[],
+            Some(Boost::High) => &[HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS],
+            Some(Boost::Realtime) => &[REALTIME_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS],
+        };
+        let mut raised = false;
+        for &class in classes.iter().take_while(|&&class| rank(class) > rank(original)) {
+            let _ = ask(class);
+            let now = current_class();
+            // Asked for Realtime, Windows may say yes and grant High
+            if now == class || (class == REALTIME_PRIORITY_CLASS && now == HIGH_PRIORITY_CLASS) {
+                raised = true;
+                break;
+            }
+        }
+        if !raised && current_class() != original {
+            ask(original).map_err(std::io::Error::other)?;
+            if current_class() != original {
+                return Err(std::io::Error::other("could not restore the original priority class"));
+            }
+        }
+        self.0 = boost.map(|boost| (boost, original));
+        tracing::info!("core: priority boost {boost:?}, process priority {}", priority_class());
+        Ok(())
+    }
+}
 
 /// One running process, from a Toolhelp snapshot
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -893,6 +893,12 @@ impl Stack {
         status
     }
 
+    /// LE Read ISO TX Sync for one CIS, answered by Command Complete.
+    pub fn cmd_le_read_iso_tx_sync(&self, cis_handle: u16) -> u8 {
+        // SAFETY: called on the BTstack thread.
+        unsafe { ffi::bluecaster_cmd_le_read_iso_tx_sync(cis_handle) }
+    }
+
     /// LE Read ISO Link Quality of a CIS (answered by Command Complete)
     pub fn cmd_le_read_iso_link_quality(&self, cis_handle: u16) -> u8 {
         // SAFETY: on the BTstack thread.

@@ -44,7 +44,7 @@ pub struct LeStreamStats {
     /// SDUs dropped unsent: their CIS had no room in the controller in
     /// time (or the send failed)
     pub late_sdus: u64,
-    /// Persistent multi-frame skew after loss and local recovery attempts.
+    /// Persistent stereo skew after local recovery attempts.
     pub cis_resync_needed: bool,
     /// CIS that are up but had no SDU completed for 2 s (the others play)
     pub cis_stalled: u32,

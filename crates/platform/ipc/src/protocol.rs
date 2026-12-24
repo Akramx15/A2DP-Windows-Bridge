@@ -2412,6 +2412,18 @@ pub struct VendorInfo {
     pub options: Vec<String>,
 }
 
+/// The core process's priority class while developer mode is on
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum ProcessPriority {
+    /// As Windows started it
+    #[default]
+    Normal,
+    High,
+    /// What Windows grants of it: High unless the core runs elevated
+    Realtime,
+}
+
 /// Developer > Debug (bluecaster_core::settings::DevDebug)
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(default)]
@@ -2514,6 +2526,10 @@ pub struct DevDebug {
     /// headphones take; 0: the preset's (10 ms, 13 for true wireless)
     #[serde(default)]
     pub le_game_presentation_ms: u8,
+    /// The priority class the core asks Windows for (Settings.core_priority:
+    /// the one it has)
+    #[serde(default)]
+    pub process_priority: ProcessPriority,
 }
 
 /// Game Mode's flush timeout when [`DevDebug::le_game_flush_timeout`] is 0,
@@ -2959,6 +2975,11 @@ pub struct Settings {
     /// developer mode off turns it off for good.
     #[serde(default)]
     pub own_driver: bool,
+    /// The priority class Windows gave the core, by its name in Task Manager
+    /// ("Realtime", "High", "Above normal", "Normal", ...). Read only:
+    /// dev_debug.process_priority asks for one
+    #[serde(default)]
+    pub core_priority: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS, Default)]

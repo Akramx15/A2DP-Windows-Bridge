@@ -139,6 +139,52 @@ impl LossRecovery {
         false
     }
 }
+
+/// At least this long between two joint restarts of the CIS
+const RESTART_COOLDOWN: Duration = Duration::from_secs(60);
+/// Doublings of the wait at most: 32 minutes
+const RESYNC_MAX_DOUBLINGS: u32 = 5;
+/// No request for a resync for this long: the last one helped. One that did
+/// not is usually asked for again within half a minute (`IsoSender`'s windows).
+const RESYNC_HELPED: Duration = Duration::from_secs(300);
+
+/// When the CIS may be restarted together. A restart cuts the sound, and a
+/// controller or link that keeps one CIS late asks for one again and again:
+/// each resync that did not help doubles the wait for the next.
+#[derive(Default)]
+struct RestartBackoff {
+    last: Option<Instant>,
+    /// Resyncs since the CIS last stayed in line
+    resyncs: u32,
+    /// When a resync was last asked for
+    asked: Option<Instant>,
+    /// Logged that the request at hand has to wait
+    held: bool,
+}
+
+impl RestartBackoff {
+    /// How long a restart has to wait yet, for this look at the stream.
+    /// One after heavy loss (`recovered`) waits the plain cooldown.
+    fn wait(&mut self, now: Instant, recovered: bool, resync: bool) -> Duration {
+        if self.asked.is_none_or(|at| now.duration_since(at) >= RESYNC_HELPED) {
+            self.resyncs = 0;
+            self.held = false;
+        }
+        if resync {
+            self.asked = Some(now);
+        }
+        let doublings = if recovered { 0 } else { self.resyncs.saturating_sub(1).min(RESYNC_MAX_DOUBLINGS) };
+        self.last
+            .map_or(Duration::ZERO, |at| (RESTART_COOLDOWN * (1 << doublings)).saturating_sub(now.duration_since(at)))
+    }
+
+    fn restarted(&mut self, now: Instant, resync: bool) {
+        self.last = Some(now);
+        self.resyncs = self.resyncs.saturating_add(u32::from(resync));
+        self.held = false;
+    }
+}
+
 /// A member that left this recently may still advertise on its way off
 const JUST_LEFT: Duration = Duration::from_secs(5);
 /// How long the rest of a set is looked for when its last earbud left,
@@ -1324,7 +1370,7 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
     let mut rebuild = false;
     let mut rebuilt = false;
     let mut recovery = LossRecovery::default();
-    let mut last_recovery: Option<Instant> = None;
+    let mut restarts = RestartBackoff::default();
     // The set-up asked for is the one after heavy loss
     let mut recovering = false;
     // Another LC3 choice waits to be set up on the same links
@@ -1423,23 +1469,28 @@ fn run_session(inner: &Arc<Inner>, req: StreamRequest, wait_first: bool) -> bool
         }
         let sinks = started.status.plan.cis.iter().filter(|c| !c.channels.is_empty()).count();
         let recovered = recovery.observe(stats.sets_sent, stats.late_sdus, sinks);
-        if (recovered || (sinks == 2 && stats.cis_resync_needed))
-            && !lost
-            && stalled == 0
-            && dropped.is_empty()
-            && joining.is_none()
-            && !codec_switch
-            && inner.auto_reconnect()
-            && last_recovery.is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
-        {
-            if stats.cis_resync_needed {
-                tracing::warn!("LE Audio: CIS remain out of step after loss, restarting together");
-            } else {
-                tracing::warn!("LE Audio: delivery recovered after heavy loss, restarting the CIS together");
+        let resync = sinks == 2 && stats.cis_resync_needed;
+        let wait = restarts.wait(Instant::now(), recovered, resync);
+        if (recovered || resync) && !lost && stalled == 0 && dropped.is_empty() && joining.is_none() && !codec_switch {
+            if inner.auto_reconnect() && wait.is_zero() {
+                if resync {
+                    tracing::warn!("LE Audio: CIS remain out of step, restarting together");
+                } else {
+                    tracing::warn!("LE Audio: delivery recovered after heavy loss, restarting the CIS together");
+                }
+                restarts.restarted(Instant::now(), resync);
+                rebuild = true;
+                recovering = true;
+            } else if resync && !std::mem::replace(&mut restarts.held, true) {
+                if inner.auto_reconnect() {
+                    tracing::info!(
+                        "LE Audio: CIS remain out of step, next restart in {} s at the earliest",
+                        wait.as_secs()
+                    );
+                } else {
+                    tracing::info!("LE Audio: CIS remain out of step, not restarted: automatic reconnection is off");
+                }
             }
-            last_recovery = Some(Instant::now());
-            rebuild = true;
-            recovering = true;
         }
         if let Some(v) = volume.as_mut() {
             v.tick(sync_volume, &crate::volume_sync::LeHeadphones(&*host));
@@ -2962,6 +3013,56 @@ mod tests {
             assert!(!recovery.observe(sets + 100, late, 2));
             assert!(!recovery.observe(sets + 200, late, 2));
         }
+    }
+
+    #[test]
+    fn a_resync_that_does_not_help_doubles_the_wait() {
+        let mut restarts = RestartBackoff::default();
+        let start = Instant::now();
+        let mut at = Vec::new();
+        // Asked for again 5 s after each restart, looked at every second
+        for s in 0..4 * 3600 {
+            let now = start + Duration::from_secs(s);
+            let resync = at.last().is_none_or(|&last| s >= last + 5);
+            if restarts.wait(now, false, resync).is_zero() && resync {
+                restarts.restarted(now, true);
+                at.push(s);
+            }
+        }
+        let gaps: Vec<u64> = at.windows(2).map(|w| (w[1] - w[0]) / 60).collect();
+        assert_eq!(gaps, [1, 2, 4, 8, 16, 32, 32, 32, 32, 32, 32]);
+    }
+
+    #[test]
+    fn a_resync_that_helped_ends_the_backoff() {
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let mut restarts = RestartBackoff::default();
+        for s in [0, 60, 180] {
+            assert!(restarts.wait(after(s), false, true).is_zero());
+            restarts.restarted(after(s), true);
+        }
+        assert_eq!(restarts.wait(after(200), false, true), Duration::from_secs(220));
+        // A short pause in the requests (a window with loss) is no recovery
+        assert_eq!(restarts.wait(after(300), false, false), Duration::from_secs(120));
+        // In line for five minutes: the plain cooldown again
+        assert!(restarts.wait(after(500), false, false).is_zero());
+        restarts.restarted(after(500), true);
+        assert_eq!(restarts.wait(after(510), false, true), Duration::from_secs(50));
+    }
+
+    #[test]
+    fn heavy_loss_keeps_the_plain_cooldown() {
+        let start = Instant::now();
+        let after = |s| start + Duration::from_secs(s);
+        let mut restarts = RestartBackoff::default();
+        for s in [0, 60, 180] {
+            restarts.wait(after(s), false, true);
+            restarts.restarted(after(s), true);
+        }
+        assert_eq!(restarts.wait(after(210), true, false), Duration::from_secs(30));
+        assert!(restarts.wait(after(240), true, false).is_zero());
+        assert!(!restarts.wait(after(240), false, true).is_zero());
     }
 
     #[test]
