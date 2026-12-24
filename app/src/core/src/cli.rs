@@ -83,7 +83,8 @@ Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
                         --a2dp-sink: what the sink receives; in place of --test-tone),
                         pc_link (what another PC sends over the PC audio link, on
                         --pc-link-port; in place of --test-tone)
-  --audio-device <id>   render device for -m virtual
+  --audio-device <id>   render device for -m virtual (default on Linux:
+                        BlueCaster's own output device)
   --app <exe>           executable for -m app
   --rate <hz>           capture sample rate (default: 48 kHz, or the best the device lists)
   --bits <16|24>        bit depth (default: 24 where the codec carries it)
@@ -1516,11 +1517,10 @@ fn run_command(args: &[String]) -> i32 {
         SourceRequest::TestTone
     } else {
         match a.mode.as_str() {
-            "virtual" => SourceRequest::VirtualDevice {
-                id: a.audio_device.clone(),
-                name: a.audio_device.clone(),
-                auto_switch: true,
-            },
+            "virtual" => {
+                let id = virtual_device(&a.audio_device);
+                SourceRequest::VirtualDevice { name: id.clone(), id, auto_switch: true }
+            }
             "app" => SourceRequest::Application { exe: a.app.clone() },
             _ => SourceRequest::SystemLoopback,
         }
@@ -2931,6 +2931,15 @@ fn le_setup_ten_ms(
     let ids = le_connect_group(&OnStack(host), devices, &mut std::io::stdout()).ok_or_else(String::new)?;
     let ten = bt_api::LeStreamRequest { short_frames_refused: true, ..request.clone() };
     host.le_start_stream(ids, ten, &bluecaster_core::le_silence_set)
+}
+
+/// The device of `-m virtual`. On Linux BlueCaster has one of its own.
+fn virtual_device(chosen: &str) -> String {
+    #[cfg(target_os = "linux")]
+    if chosen.is_empty() {
+        return audio_capture::OWN_DEVICE.to_owned();
+    }
+    chosen.to_owned()
 }
 
 /// The LE Audio source of the command line: the test tone, a virtual

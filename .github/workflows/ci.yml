@@ -184,6 +184,13 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Tags of extern/opus
         run: git -C extern/opus fetch --depth 1 --tags origin
+      - name: PipeWire
+        # The library to build with (its crate also needs libclang), and the
+        # daemons for the tests that capture sound
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libpipewire-0.3-dev libclang-dev pipewire pipewire-bin wireplumber
       - name: Clippy
         # bt-store without its tests: they encrypt with Windows' own API
         run: |
@@ -198,6 +205,12 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Audio capture (PipeWire)
+        # In a session of their own; the tests share its default device
+        timeout-minutes: 10
+        run: >
+          python tools/emu/pipewire_session.py
+          cargo test --locked -p audio-capture --test pipewire -- --test-threads 1
       - name: Bumble environment
         run: python tools/emu/setup_env.py
       - name: bluecaster_decode (decoder tool)
@@ -206,9 +219,10 @@ jobs:
           cmake --build build/a2dp_decode --parallel
       - name: bluecaster-core
         run: cargo build --release --locked -p bluecaster-core-exe
-      - name: run_test.py --codecs sbc
+      - name: run_test.py --codecs
         run: >
-          tools/emu/.venv/bin/python tools/emu/run_test.py --codecs sbc
+          tools/emu/.venv/bin/python tools/emu/run_test.py
+          --codecs sbc sbc-system-sound sbc-own-device
           --bluecaster target/release/bluecaster-core
           --out emu-out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

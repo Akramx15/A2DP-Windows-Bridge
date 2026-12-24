@@ -84,6 +84,8 @@
   "error.no_compatible_codec": "The device has no compatible codec",
   "error.wasapi_init": "Could not start audio capture",
   "error.no_output_device": "Windows has no sound output device. Install VB-CABLE on the Audio Devices screen, or turn on an output device in Windows Sound settings.",
+  "error.no_output_device_linux": "No sound output device was found. Check the output device in your system's sound settings.",
+  "error.no_audio_server": "BlueCaster cannot capture sound because PipeWire is not running. Install or start PipeWire, then connect again.",
   "error.codec_configure": "Could not set up the codec",
   "error.codec_unsupported_refused": "The audio device does not support %s. Choose another codec or turn on Auto-select.",
   "error.codec_unlisted_refused": "The audio device does not support these %s settings. In the codec settings, show only the supported options.",

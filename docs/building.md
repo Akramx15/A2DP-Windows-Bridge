@@ -63,6 +63,23 @@ Keep all three programs in the same folder.
 cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 ```
 
+## Building on Linux {#linux}
+
+On Linux, you can build only the command-line program, `bluecaster-core`. On Ubuntu 24.04 or Debian, install the required packages, then build:
+
+```bash
+sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
+cargo build --release -p bluecaster-core-exe
+```
+
+The tests that capture sound also need the packages `pipewire`, `pipewire-bin` and `wireplumber`. The tests run in their own PipeWire session, separate from your desktop's:
+
+```bash
+python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewire -- --test-threads 1
+```
+
+Start the program with `target/release/bluecaster-core --cli`. The [setup guide](setup#linux) explains how to set up adapter access and choose what to send.
+
 ## If You Already Cloned Without `--recursive`
 
 ```bash

@@ -854,7 +854,7 @@ const FIRMWARE_ERRORS: [&str; 4] = [
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 48] = [
+const USER_SIDE_ERRORS: [&str; 50] = [
     "error.le_audio_pairing_refused",
     "error.firmware_missing",
     "error.firmware_driver_missing",
@@ -879,6 +879,8 @@ const USER_SIDE_ERRORS: [&str; 48] = [
     "error.le_audio_capture",
     "error.no_virtual_device_selected",
     "error.no_app_selected",
+    "error.no_audio_server",
+    "error.no_output_device_linux",
     "error.app_capture_unsupported",
     "error.uac_cancelled",
     // The adapter's state and a driver change Windows refused: each with
