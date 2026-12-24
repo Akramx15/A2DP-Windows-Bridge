@@ -27,7 +27,7 @@ fn type_channels(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, a
     h.on(cx, w, |window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
     // Select all and delete, then what the box shows is told before it draws
     cx.update_window(w, |_, window, cx| {
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.dispatch_keystroke(gpui_kit::Keystroke::parse("backspace").unwrap(), cx);
     })
     .unwrap();
@@ -75,7 +75,7 @@ fn the_box_being_typed_into_is_never_put_back(cx: &mut TestAppContext) {
     let input = cx.read(|cx| a.read(cx).afh_input.clone());
     let shown = |cx: &TestAppContext| cx.read(|cx| input.read(cx).value().to_string());
     h.on(cx, w, |window, cx| input.update(cx, |s, cx| s.focus(window, cx)));
-    h.on(cx, w, |window, cx| window.press("ctrl-a", cx));
+    h.on(cx, w, |window, cx| window.press("secondary-a", cx));
     h.on(cx, w, |window, cx| window.press("backspace", cx));
     assert_eq!(shown(cx), "");
     h.on(cx, w, |window, cx| window.input("11", cx));
