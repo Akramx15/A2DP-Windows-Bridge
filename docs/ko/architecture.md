@@ -187,6 +187,7 @@ BlueCaster 자체 스택(`bt-stack-host`)도 같은 USB 전송 계층을 사용�
 | `crates/audio` | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백). Linux에서는 PipeWire 캡처(`pipewire` 크레이트): 기본 출력 장치, BlueCaster 자체 출력 장치. 앱 목록, 테스트 톤, 멈춘 소스 다시 열기(`supervise`) |
 | `crates/audio` | `audio-render` | Windows로 내보내는 오디오: 헤드셋 마이크와 A2DP 싱크 도구의 음악을 출력 장치에서 재생(WASAPI), WAV 파일, 두 번째 출력의 테스트 신호 |
 | `crates/audio` | `audio-devices` | 시스템의 오디오 장치: 장치 목록, 기본 장치, 출력 볼륨, 앱별 볼륨(볼륨 믹서, Windows 전용) |
+| `crates/audio` | `audio-driver-proto` | 앱과 BlueCaster 자체 가상 오디오 드라이버 사이의 메시지 |
 | `crates/audio` | `pcm-link` | 두 프로세스 사이의 PCM: 공유 메모리의 lock-free 링 버퍼와 깨우기 이벤트 |
 | `crates/audio` | `test-signal` | 측정용 테스트 신호(톤, 스윕, 노이즈, 클릭)와 그 WAV 파일 |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C 인코더를 빌드하여 제공. 라이브러리마다 크레이트 하나씩이므로 각 라이선스가 분리됨 |

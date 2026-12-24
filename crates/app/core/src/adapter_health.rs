@@ -29,6 +29,13 @@ const IN_USE_ERROR: u32 = 5;
 pub const START_FAILED: &str = if cfg!(windows) { "error.btstack_init" } else { NO_ACCESS };
 const NO_ACCESS: &str = "error.adapter_no_access";
 
+/// The advice for an adapter that something else holds. macOS' own Bluetooth
+/// takes USB adapters, and a program cannot take one from it. On Linux the
+/// transport takes the adapter from the system's driver, so only another
+/// program can hold it.
+const HELD: &str = if cfg!(target_os = "macos") { HELD_BY_SYSTEM } else { "error.adapter_in_use" };
+const HELD_BY_SYSTEM: &str = "error.adapter_system_busy";
+
 /// What the rules look at of one adapter
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Facts {
@@ -173,19 +180,21 @@ pub struct Listed<'a> {
 /// (hci-transport) and the adapters' state now: the message to show in
 /// place of [`START_FAILED`], None when neither tells more
 pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
-    if cfg!(windows) { with_drivers(failure, adapters) } else { without_drivers(failure, adapters) }
+    if cfg!(windows) { with_drivers(failure, adapters) } else { without_drivers(failure, adapters, HELD) }
 }
 
 /// [`diagnose_start`] where adapters need no driver of BlueCaster's: no
-/// advice on Windows drivers
-fn without_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
+/// advice on Windows drivers. `busy`: the message for an adapter that is
+/// held, [`HELD`].
+fn without_drivers(failure: Option<&OpenFailure>, adapters: &[Listed], busy: &str) -> Option<Msg> {
     if let Some(OpenFailure::Open { refusal, .. } | OpenFailure::Claim { refusal, .. }) = failure
         && *refusal == OpenRefusal::PermissionDenied
     {
         return Some(msg(NO_ACCESS));
     }
     with_drivers(failure, adapters).and_then(|m| match m.key.as_str() {
-        "error.adapter_none" | "error.adapter_in_use" | "error.adapter_gone" => Some(m),
+        "error.adapter_in_use" => Some(msg(busy)),
+        "error.adapter_none" | "error.adapter_gone" => Some(m),
         // The devices listed are no adapters
         "error.adapter_not_winusb" => Some(msg("error.adapter_none")),
         _ => None,
@@ -499,7 +508,9 @@ mod tests {
     fn without_windows_drivers_no_message_names_one() {
         let ok = listed(facts(DriverKind::WinUsb, running()));
         let other = listed(facts(DriverKind::Other, running()));
-        let told = |f: OpenFailure, adapters: &[Listed]| without_drivers(Some(&f), adapters).map(|m| m.key);
+        let told = |f: OpenFailure, adapters: &[Listed]| {
+            without_drivers(Some(&f), adapters, "error.adapter_in_use").map(|m| m.key)
+        };
         let open = |refusal, code| OpenFailure::Open { instance_id: ID.into(), refusal, code };
         let claim = |refusal, code| OpenFailure::Claim { instance_id: ID.into(), refusal, code };
         // errno EACCES of the open, EPERM of the claim
@@ -511,7 +522,11 @@ mod tests {
         // Windows' advice (restart it, restore the driver) is left out
         assert_eq!(told(claim(OpenRefusal::Other, Some(22)), &ok), None);
         assert_eq!(told(OpenFailure::NoHciEndpoints { instance_id: ID.into() }, &ok), None);
-        assert_eq!(without_drivers(None, &ok), None);
+        assert_eq!(without_drivers(None, &ok, HELD_BY_SYSTEM), None);
+        // macOS: kIOReturnExclusiveAccess of the claim
+        let held = claim(OpenRefusal::Busy, Some(0xE000_02C5));
+        let told = without_drivers(Some(&held), &ok, HELD_BY_SYSTEM).map(|m| m.key);
+        assert_eq!(told.as_deref(), Some("error.adapter_system_busy"));
     }
 
     #[test]

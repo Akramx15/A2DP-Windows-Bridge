@@ -1,7 +1,7 @@
 //! os-api's roles on macOS, as far as std, the tools macOS comes with and
 //! mac-sys reach. Each call is one of:
 //!
-//! - answered (names, uptime, power source, running programs, ...);
+//! - answered (names, USB devices, sleep, the process's cost, ...);
 //! - nothing to do or to report, as only Windows has such a thing (the
 //!   registry, the services' session): `unix`, shared with other systems;
 //! - not there yet, because it needs a system framework and with it unsafe
@@ -23,7 +23,9 @@ use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::macos_keystore::Keychain;
+use crate::macos_power;
 use crate::macos_text;
+use crate::macos_usb;
 use crate::secret_store::{Keystore, SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
@@ -41,19 +43,31 @@ fn since_kernel_time(name: &str) -> Option<Duration> {
     SystemTime::now().duration_since(UNIX_EPOCH + at).ok()
 }
 
+fn mac_error(e: mac_sys::Error) -> OsError {
+    OsError { code: e.code.cast_unsigned(), text: e.to_string() }
+}
+
+/// E_FAIL, for an error without a code
+const FAILED: u32 = 0x8000_4005;
+
+fn usb_error(e: nusb::Error) -> OsError {
+    OsError { code: e.os_error().unwrap_or(FAILED), text: e.to_string() }
+}
+
 impl os_api::Adapters for MacOs {
-    /// None yet: listing them takes IOKit
+    /// No device is opened, so none is probed
     fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
-        Ok(Vec::new())
+        macos_usb::list().map(macos_usb::devices).map_err(usb_error)
     }
 
+    /// Not there: it would take the adapter from macOS' Bluetooth. No listed
+    /// device has the path that is asked for here.
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
         Err(not_yet("reading an adapter's address").text)
     }
 
-    /// None yet, as [`Self::usb_devices`]
     fn usb_nodes(&self) -> Vec<UsbNode> {
-        Vec::new()
+        macos_usb::list().map(macos_usb::nodes).unwrap_or_default()
     }
 
     /// macOS keeps no such values for a device
@@ -103,17 +117,29 @@ impl os_api::Names for MacOs {
     }
 }
 
+/// Ends when it is dropped
+struct Watch(#[expect(dead_code, reason = "held for its Drop")] mac_sys::power::SleepWatch);
+
+impl SleepWatch for Watch {}
+
 impl os_api::Power for MacOs {
-    /// Not there yet: IOKit tells of sleep (IORegisterForSystemPower)
-    fn watch_sleep(&self, _callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
-        Err(not_yet("sleep and resume notifications"))
+    /// The Mac goes to sleep once the callback has returned from a Suspend
+    fn watch_sleep(&self, callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
+        let on_message = move |message| {
+            if let Some(event) = macos_power::sleep_event(message) {
+                callback(event);
+            }
+        };
+        Ok(Box::new(Watch(mac_sys::power::SleepWatch::new(on_message).map_err(mac_error)?)))
     }
 
     fn power_source(&self) -> PowerSource {
-        const PMSET: &str = "/usr/bin/pmset";
-        let (ac, battery) = ask(PMSET, &["-g", "batt"]).map(|t| macos_text::power_source(&t)).unwrap_or_default();
-        let saver = ask(PMSET, &["-g"]).is_some_and(|t| macos_text::low_power_mode(&t));
-        PowerSource { ac, battery, saver }
+        let sources = mac_sys::power::power_sources();
+        PowerSource {
+            ac: sources.as_ref().and_then(|s| macos_power::on_mains(&s.providing)),
+            battery: sources.map(|s| s.internal_battery),
+            saver: ask("/usr/bin/pmset", &["-g"]).is_some_and(|t| macos_text::low_power_mode(&t)),
+        }
     }
 
     fn plan_usb(&self) -> PlanUsb {
@@ -139,15 +165,12 @@ impl os_api::Process for MacOs {
         mac_sys::clock::steady_moment()
     }
 
-    /// Not there yet. `ps` knows it, but the stream's health log asks while
-    /// audio plays, no time to start a program.
     fn process_cpu_time(&self) -> Option<Duration> {
-        None
+        mac_sys::process::cpu_time()
     }
 
-    /// Not there yet, as [`Self::process_cpu_time`]
     fn process_threads(&self) -> Option<u32> {
-        None
+        mac_sys::process::threads()
     }
 
     fn timer_resolution(&self) -> Option<Duration> {
@@ -166,8 +189,7 @@ impl os_api::Process for MacOs {
     /// A quality of service class would not do: its threads still wait for
     /// others on a busy Mac.
     fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
-        let guard =
-            RealTimeGuard::for_audio().map_err(|e| OsError { code: e.code.cast_unsigned(), text: e.to_string() })?;
+        let guard = RealTimeGuard::for_audio().map_err(mac_error)?;
         Ok(ProAudio { task: 0, guard: Box::new(guard) })
     }
 
@@ -221,6 +243,14 @@ impl os_api::Secrets for MacOs {
 
     fn secret_scope(&self) -> Scope {
         Scope::User
+    }
+
+    fn may_ask_user(&self) -> bool {
+        true
+    }
+
+    fn unlock(&self, folder: &Path) -> io::Result<()> {
+        SECRETS.unlock(folder)
     }
 }
 
@@ -280,7 +310,7 @@ impl os_api::Wifi for MacOs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use os_api::{Names as _, Os, Power as _, System as _};
+    use os_api::{Names as _, Os, Power as _, Process as _, System as _};
 
     #[test]
     fn it_has_every_role() {
@@ -290,7 +320,6 @@ mod tests {
 
     #[test]
     fn a_threads_priority_is_given_back_on_its_thread() {
-        use os_api::Process as _;
         std::thread::spawn(|| {
             let raised = MacOs.raise_to_pro_audio().unwrap();
             assert!(raised.guard.is::<RealTimeGuard>());
@@ -304,10 +333,24 @@ mod tests {
     /// little.
     #[test]
     fn the_moment_is_read_from_the_steady_clock() {
-        use os_api::Process as _;
         let (at, us) = MacOs.steady_moment();
         let shown = unix::instant_us(&format!("{at:?}")).unwrap();
         assert!(shown.abs_diff(us) < 1_000, "{shown} us, {us} us");
+    }
+
+    /// Whatever this Mac has, maybe nothing: only the counts are compared,
+    /// as the devices themselves are the owner's
+    #[test]
+    fn usb_devices_are_listed_without_an_adapter() {
+        use os_api::Adapters as _;
+        let devices = MacOs.usb_devices(true).unwrap().len();
+        println!("{devices} USB devices, {} nodes", MacOs.usb_nodes().len());
+    }
+
+    /// Without a sleep: the watch starts, and ends when it is dropped
+    #[test]
+    fn sleep_can_be_watched() {
+        drop(MacOs.watch_sleep(Box::new(|_| {})).unwrap());
     }
 
     #[test]
@@ -318,5 +361,7 @@ mod tests {
         assert!(MacOs.uptime() > Duration::ZERO);
         assert!(MacOs.running_programs().iter().any(|p| p == "launchd"));
         assert!(MacOs.power_source().ac.is_some());
+        assert!(MacOs.process_cpu_time().is_some());
+        assert!(MacOs.process_threads().is_some_and(|n| n >= 1));
     }
 }

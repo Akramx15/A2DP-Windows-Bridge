@@ -1,9 +1,8 @@
 //! BlueCasterAudio: BlueCaster's virtual audio device, a KMDF driver built
 //! on Microsoft's Audio Class Extensions (ACX).
 //!
-//! A skeleton: it builds, and no Windows has loaded it yet (README.md,
-//! "Status"). It describes one speaker with one format, whose streams run
-//! on the PC's clock and discard their audio. The microphone and the
+//! One speaker with one format, whose streams run on the PC's clock, and a
+//! private device that hands their audio to the app. README.md, "Status", says what was tested. The microphone and the
 //! connection to the app come in later stages
 //! (docs/virtual-audio-driver-dev.md).
 //!
@@ -11,6 +10,7 @@
 //! - [`device`]: device add, hardware prepare and release
 //! - [`speaker`]: the render circuit: its pins, its format, new streams
 //! - [`stream`]: a stream's buffer, state and packet timer
+//! - [`reader`]: the private device the app reads the audio from
 //! - [`format`]: audio formats and kernel streaming GUIDs
 //! - [`acx`], [`wdf`]: the two frameworks from Rust
 
@@ -33,6 +33,7 @@ use wdk_sys::{
 mod acx;
 mod device;
 mod format;
+mod reader;
 mod speaker;
 mod stream;
 mod wdf;

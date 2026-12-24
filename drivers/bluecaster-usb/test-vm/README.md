@@ -1,4 +1,4 @@
-# Testing BlueCasterUsb in a VMware VM
+# Testing BlueCaster's drivers in a VMware VM
 
 A test-signed kernel driver needs test-signing mode, and test-signing mode
 needs Secure Boot off. These scripts keep both inside a VMware Workstation VM,
@@ -8,6 +8,10 @@ and a snapshot brings it back in seconds.
 Everything after the one-time setup runs from the host with `vm.ps1`: power,
 snapshots, signing, deploying, Driver Verifier and crash dumps. The script
 never loads a driver on the host. Every driver step runs in the guest over SSH.
+
+The scripts serve both drivers. This page describes the USB driver, which is
+the default. Add `-Driver audio` to a command to work on the
+[audio driver](../../bluecaster-audio/README.md#testing-in-the-vm) instead.
 
 > [!NOTE]
 > USB passthrough changes timing. Isochronous transfers (SCO voice) and link
@@ -109,8 +113,9 @@ never loads a driver on the host. Every driver step runs in the guest over SSH.
 | `snapshot [name]`, `revert [name]` | Shuts the VM down and takes a snapshot; restores one and starts the VM |
 | `sign` | Signs the package's `.sys` and `.cat` with the test certificate, into `out\pkg` |
 | `deploy` | `sign`, copies the package (and `AppFiles`) to `C:\bc-test\app`, runs `pnputil /add-driver` |
+| `install`, `remove` | Audio driver only: `deploy`, then create the device; remove the device and its package |
 | `run <command>` | Runs a PowerShell command in the guest and returns its exit code |
-| `verifier on\|off\|query` | Driver Verifier (standard checks, I/O verification included) on `bluecasterusb.sys` |
+| `verifier on\|off\|query` | Driver Verifier (standard checks, I/O verification included) on the driver |
 | `dump` | Fetches `MEMORY.DMP` and minidumps into `out\dumps\<time>`, runs `!analyze -v` with kd |
 | `kd` | Live kernel debugging over KDNET |
 

@@ -1,4 +1,4 @@
-//! The audio format the speaker offers, and the kernel streaming GUIDs.
+//! The audio formats the speaker offers, and the kernel streaming GUIDs.
 
 use core::mem::size_of;
 
@@ -41,10 +41,24 @@ struct Pcm {
     container_bits: u16,
 }
 
-/// The one format of this stage. 24 bits in 32-bit samples, so that a 24-bit
-/// source keeps all of its bits.
-pub static SPEAKER: KSDATAFORMAT_WAVEFORMATEXTENSIBLE =
-    Pcm { rate: 48_000, valid_bits: 24, container_bits: 32 }.ks_format();
+/// The rates Bluetooth codecs use; 48 kHz first, as the default
+const RATES: [u32; 4] = [48_000, 44_100, 88_200, 96_000];
+/// Valid and container bits; the default first. 24 bits in 32-bit samples, so
+/// that a 24-bit source keeps all of its bits.
+const SAMPLES: [(u16, u16); 3] = [(24, 32), (16, 16), (32, 32)];
+
+/// What the speaker offers. The first one is the default.
+pub static SPEAKER: [KSDATAFORMAT_WAVEFORMATEXTENSIBLE; RATES.len() * SAMPLES.len()] = {
+    let mut formats =
+        [Pcm { rate: RATES[0], valid_bits: 24, container_bits: 32 }.ks_format(); RATES.len() * SAMPLES.len()];
+    let mut i = 0;
+    while i < formats.len() {
+        let (valid_bits, container_bits) = SAMPLES[i % SAMPLES.len()];
+        formats[i] = Pcm { rate: RATES[i / SAMPLES.len()], valid_bits, container_bits }.ks_format();
+        i += 1;
+    }
+    formats
+};
 
 const CHANNELS: u16 = 2;
 

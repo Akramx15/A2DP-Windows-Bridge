@@ -149,7 +149,8 @@ pub(crate) fn diag_text(state: &state::CoreState, mask: bool, env: &bluecaster_c
             let id = a.device.instance_id.as_str();
             let info = s.adapter.adapters.iter().find(|i| i.instance_id.eq_ignore_ascii_case(id));
             let radio = env.radios.usb.iter().find(|r| r.instance_id.eq_ignore_ascii_case(id));
-            diag::adapter_block(a, packages.as_deref(), info, radio)
+            let driver = bluecaster_core::driver_facts::of(id);
+            diag::adapter_block(a, packages.as_deref(), info, radio, driver.as_ref())
         })
         .collect();
     let settings = state.service.settings();

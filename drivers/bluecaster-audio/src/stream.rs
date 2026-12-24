@@ -1,14 +1,17 @@
 //! A render stream: the buffer Windows writes, the state callbacks, and the
 //! timer that plays the role of the hardware interrupt.
 //!
-//! The samples go nowhere yet. The stream only keeps time, so that apps
-//! play at the right speed. [`evt_set_render_packet`] is where a later stage
-//! hands a new packet to the app.
+//! The stream hands every packet to the app as soon as Windows has written
+//! it ([`evt_set_render_packet`]); no real speaker has to play it first.
+//! Timer-driven streams have one packet and do not announce what they write.
+//! There the stream reads a little ahead of the playing position, as a sound
+//! card would ([`StreamContext::follow`]).
 
 use core::cell::UnsafeCell;
 use core::mem::{size_of, zeroed};
-use core::ptr::null_mut;
+use core::ptr::{null, null_mut};
 
+use audio_driver_proto::{FLAG_END, FLAG_PROTECTED, Format, PacketHeader, check};
 use packet_clock::{PacketClock, PacketWrite, check_write};
 use wdk_sys::ntddk::{
     ExAllocatePool2, ExFreePoolWithTag, IoAllocateMdl, IoFreeMdl, KeQueryPerformanceCounter, MmBuildMdlForNonPagedPool,
@@ -22,9 +25,11 @@ use wdk_sys::{
 
 use crate::acx::{
     ACX_RT_STREAM_CALLBACKS, ACX_RTPACKET, ACX_STREAM_CALLBACKS, ACXCIRCUIT, ACXDATAFORMAT, ACXSTREAM, PACX_RTPACKET,
-    PACXSTREAM_INIT, acx_call,
+    PACXDRMRIGHTS, PACXSTREAM_INIT, acx_call,
 };
-use crate::wdf::{attributes_parent, attributes_with, check, context, locked, status};
+use crate::device;
+use crate::reader::{Read, Reader};
+use crate::wdf::{self, attributes_parent, attributes_with, context, locked, status};
 
 const POOL_TAG: ULONG = u32::from_le_bytes(*b"BCau");
 /// POOL_FLAG_NON_PAGED (wdm.h; a 64-bit constant bindgen leaves out). The
@@ -32,6 +37,11 @@ const POOL_TAG: ULONG = u32::from_le_bytes(*b"BCau");
 const POOL_FLAG_NON_PAGED: u64 = 0x40;
 /// Far above any real packet; keeps sizes away from the 32-bit limit
 const MAX_PACKET_BYTES: ULONG = 16 * 1024 * 1024;
+/// How often a timer-driven stream looks for new audio, in 100 ns units
+const FOLLOW_EVERY: u64 = 30_000;
+/// How far ahead of the playing position it reads, in ms: enough for a late
+/// timer
+const LEAD: u64 = 15;
 /// KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM (ks.h)
 const FLAG_END_OF_STREAM: ULONG = 0x200;
 
@@ -40,11 +50,14 @@ struct StreamContext {
     lock: WDFSPINLOCK,
     /// One-shot, set to the end of the packet being played
     timer: WDFTIMER,
+    /// The app's reads; part of the device's context, which outlives the
+    /// device's streams
+    reader: *const Reader,
+    /// Identifies the stream to the app
+    number: u32,
     /// Performance counter ticks per second
     frequency: u64,
-    sample_rate: u32,
-    /// Bytes per audio frame
-    block: u32,
+    format: Format,
     state: UnsafeCell<State>,
 }
 context!(StreamContext, STREAM_CONTEXT_INFO, stream_context);
@@ -53,13 +66,27 @@ struct State {
     /// None while the stream has no buffer
     clock: Option<PacketClock>,
     packet_bytes: u32,
+    /// The packets' addresses; the second is null for a timer-driven stream.
+    /// Null while the stream has no buffer.
+    packets: [*const u8; 2],
     /// Packets reported complete
     completed: u64,
     /// Windows announced the last packet
     ended: bool,
+    /// Where the audio the app was not offered yet starts, in bytes
+    sent: u64,
+    /// Copy-protected audio: the app gets silence
+    protected: bool,
 }
 
-const IDLE: State = State { clock: None, packet_bytes: 0, completed: 0, ended: false };
+const IDLE: State =
+    State { clock: None, packet_bytes: 0, packets: [null(); 2], completed: 0, ended: false, sent: 0, protected: false };
+
+impl State {
+    fn timer_driven(&self) -> bool {
+        self.packets[1].is_null()
+    }
+}
 
 impl StreamContext {
     /// Runs `f` on the state, under the lock.
@@ -70,15 +97,108 @@ impl StreamContext {
         unsafe { locked(self.lock, || f(&mut *self.state.get())) }
     }
 
-    /// Sets the timer to the end of the packet being played; nothing while
-    /// the stream is paused. Called under the lock, so that a pause either
+    /// Sets the timer to the end of the packet being played, or to the next
+    /// look at a timer-driven stream; nothing while the stream is paused. Called under the lock, so that a pause either
     /// comes first or stops this timer.
     fn arm(&self, state: &State, now: u64) {
-        let Some(wait) = state.clock.and_then(|clock| clock.until_packet_end(now)) else { return };
+        let Some(mut wait) = state.clock.and_then(|clock| clock.until_packet_end(now)) else { return };
+        if state.timer_driven() {
+            wait = wait.min(FOLLOW_EVERY);
+        }
         // SAFETY: the timer lives as long as the stream; a negative time is
         // relative. WdfTimerStart may be called at DISPATCH_LEVEL. It returns
         // whether the timer was already set, which makes no difference.
         let _ = unsafe { call_unsafe_wdf_function_binding!(WdfTimerStart, self.timer, -wait.cast_signed()) };
+    }
+}
+
+impl StreamContext {
+    /// Offers the app the stream's bytes from `from` to `to`, which Windows
+    /// has written. What finds no pending read is dropped.
+    fn offer(&self, mut from: u64, to: u64) {
+        let written = now();
+        // SAFETY: the device's context outlives its streams.
+        let reader = unsafe { &*self.reader };
+        while from < to {
+            let Some(read) = reader.take() else { return };
+            // One read's worth per turn, so that the lock is held briefly
+            let header = self.with(|state| {
+                let bytes = self.copy(state, &read, from, to - from);
+                self.header(state, from, written, bytes)
+            });
+            let bytes = header.bytes;
+            read.finish(&header);
+            if bytes == 0 {
+                // The buffer is gone: the stream is closing
+                return;
+            }
+            from += u64::from(bytes);
+        }
+    }
+
+    /// Copies up to `left` bytes from stream position `from` into a read and
+    /// returns how many. The app of the other side can write the source at
+    /// any time; the driver only passes the bytes on.
+    fn copy(&self, state: &State, read: &Read, from: u64, left: u64) -> u32 {
+        if state.packets[0].is_null() {
+            return 0;
+        }
+        let packet_bytes = u64::from(state.packet_bytes);
+        let offset = from % packet_bytes;
+        let source = if state.timer_driven() { 0 } else { (from / packet_bytes % 2) as usize };
+        let left = left.min(packet_bytes - offset) as usize;
+        let bytes = check::portion(read.length, left, self.format.block());
+        // SAFETY: the packet holds `packet_bytes` bytes, offset + bytes is at
+        // most that, and the lock keeps evt_free_packets from freeing it. The
+        // read has room for `bytes` bytes behind its header.
+        unsafe {
+            if state.protected {
+                read.audio().write_bytes(0, bytes);
+            } else {
+                read.audio().copy_from_nonoverlapping(state.packets[source].add(offset as usize), bytes);
+            }
+        }
+        bytes as u32
+    }
+
+    fn header(&self, state: &State, from: u64, written: u64, bytes: u32) -> PacketHeader {
+        PacketHeader {
+            position: from / self.format.block() as u64,
+            written,
+            stream: self.number,
+            flags: if state.protected { FLAG_PROTECTED } else { 0 },
+            format: self.format,
+            bytes,
+        }
+    }
+
+    /// Offers what Windows has written without telling: a timer-driven
+    /// stream's audio up to [`LEAD`] ahead of the playing position, as Windows
+    /// may write over everything behind it, and the first packet of the
+    /// others, which is written before the stream starts.
+    fn follow(&self, now: u64) {
+        let part = self.with(|state| {
+            let clock = state.clock?;
+            let packet = u64::from(state.packet_bytes);
+            let (from, to) = if state.timer_driven() {
+                let played = clock.position(now);
+                let block = self.format.block() as u64;
+                let lead = clock.position(now + LEAD * self.frequency / 1000) - played;
+                let half = packet / 2 / block * block;
+                // A late timer may still find the audio behind the position;
+                // after a longer stall it is lost
+                (state.sent.max(played.saturating_sub(half)), played + lead.min(half))
+            } else if state.sent == 0 {
+                (0, packet)
+            } else {
+                return None;
+            };
+            state.sent = state.sent.max(to);
+            Some((from, to))
+        });
+        if let Some((from, to)) = part {
+            self.offer(from, to);
+        }
     }
 }
 
@@ -112,6 +232,7 @@ pub unsafe fn create(
         EvtAcxStreamReleaseHardware: Some(evt_release_hardware),
         EvtAcxStreamRun: Some(evt_run),
         EvtAcxStreamPause: Some(evt_pause),
+        EvtAcxStreamAssignDrmContentId: Some(evt_assign_drm_content),
         ..ACX_STREAM_CALLBACKS::init()
     };
     let mut rt_callbacks = ACX_RT_STREAM_CALLBACKS {
@@ -128,24 +249,33 @@ pub unsafe fn create(
     // SAFETY: init is valid until AcxRtStreamCreate takes it over; ACX
     // copies the callbacks.
     unsafe {
-        check(acx_call!(AcxStreamInitAssignAcxStreamCallbacks(init, &mut callbacks)))?;
-        check(acx_call!(AcxStreamInitAssignAcxRtStreamCallbacks(init, &mut rt_callbacks)))?;
+        wdf::check(acx_call!(AcxStreamInitAssignAcxStreamCallbacks(init, &mut callbacks)))?;
+        wdf::check(acx_call!(AcxStreamInitAssignAcxRtStreamCallbacks(init, &mut rt_callbacks)))?;
         // Event-driven clients: they wait for AcxRtStreamNotifyPacketComplete
         acx_call!(AcxStreamInitSetAcxRtStreamSupportsNotifications(init));
-        check(acx_call!(AcxRtStreamCreate(device, circuit, &mut attributes, &mut init, &mut stream)))?;
+        wdf::check(acx_call!(AcxRtStreamCreate(device, circuit, &mut attributes, &mut init, &mut stream)))?;
     }
 
     // SAFETY: the format object is live during this call.
-    let (sample_rate, block) =
-        unsafe { (acx_call!(AcxDataFormatGetSampleRate(format)), acx_call!(AcxDataFormatGetBlockAlign(format))) };
+    let format = unsafe {
+        Format {
+            sample_rate: acx_call!(AcxDataFormatGetSampleRate(format)),
+            channels: acx_call!(AcxDataFormatGetChannelsCount(format)),
+            container_bits: acx_call!(AcxDataFormatGetBitsPerSample(format)) as u16,
+            valid_bits: acx_call!(AcxDataFormatGetValidBitsPerSample(format)) as u16,
+        }
+    };
+    // SAFETY: the device is live, and add_device has filled in its context.
+    let reader = unsafe { device::reader(device) };
     // SAFETY: the stream exists.
     let context = unsafe {
         StreamContext {
             lock: create_lock(stream)?,
             timer: create_timer(stream)?,
+            reader,
+            number: reader.next_stream(),
             frequency: frequency(),
-            sample_rate,
-            block,
+            format,
             state: UnsafeCell::new(IDLE),
         }
     };
@@ -161,7 +291,7 @@ unsafe fn create_lock(stream: ACXSTREAM) -> Result<WDFSPINLOCK, NTSTATUS> {
     let mut attributes = attributes_parent(stream.cast());
     let mut lock: WDFSPINLOCK = null_mut();
     // SAFETY: all pointers are valid for the call.
-    check(unsafe { call_unsafe_wdf_function_binding!(WdfSpinLockCreate, &mut attributes, &mut lock) })?;
+    wdf::check(unsafe { call_unsafe_wdf_function_binding!(WdfSpinLockCreate, &mut attributes, &mut lock) })?;
     Ok(lock)
 }
 
@@ -178,7 +308,7 @@ unsafe fn create_timer(stream: ACXSTREAM) -> Result<WDFTIMER, NTSTATUS> {
     let mut attributes = attributes_parent(stream.cast());
     let mut timer: WDFTIMER = null_mut();
     // SAFETY: all pointers are valid for the call.
-    check(unsafe { call_unsafe_wdf_function_binding!(WdfTimerCreate, &mut config, &mut attributes, &mut timer) })?;
+    wdf::check(unsafe { call_unsafe_wdf_function_binding!(WdfTimerCreate, &mut config, &mut attributes, &mut timer) })?;
     Ok(timer)
 }
 
@@ -208,20 +338,38 @@ unsafe extern "C" fn evt_release_hardware(stream: ACXSTREAM) -> NTSTATUS {
         }
         state.completed = 0;
         state.ended = false;
+        state.sent = 0;
     });
+    // SAFETY: as in offer().
+    if let Some(read) = unsafe { &*stream.reader }.take() {
+        let header = stream.with(|state| stream.header(state, 0, now(), 0));
+        read.finish(&PacketHeader { flags: header.flags | FLAG_END, ..header });
+    }
+    STATUS_SUCCESS
+}
+
+/// Windows says what the driver may do with the audio. The app is no
+/// protected output, so protected audio stays here.
+unsafe extern "C" fn evt_assign_drm_content(stream: ACXSTREAM, _content: ULONG, rights: PACXDRMRIGHTS) -> NTSTATUS {
+    // SAFETY: ACX passes the live stream and valid rights.
+    let (stream, rights) = unsafe { (of(stream), rights.read()) };
+    stream.with(|state| state.protected = rights.CopyProtect != 0 || rights.DigitalOutputDisable != 0);
     STATUS_SUCCESS
 }
 
 unsafe extern "C" fn evt_run(stream: ACXSTREAM) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
     let stream = unsafe { of(stream) };
-    stream.with(|state| {
+    // The same instant for both, so that no frame is played in between
+    let now = now();
+    let started = stream.with(|state| {
         let Some(clock) = &mut state.clock else { return STATUS_INVALID_DEVICE_STATE };
-        let now = now();
         clock.run(now);
         stream.arm(state, now);
         STATUS_SUCCESS
-    })
+    });
+    stream.follow(now);
+    started
 }
 
 unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
@@ -239,16 +387,19 @@ unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
     STATUS_SUCCESS
 }
 
-/// A packet has ended
+/// A packet has ended, or a timer-driven stream has moved on. The timer is set again only at the end: if this
+/// processor stalls for a whole packet, a timer set earlier would run this
+/// function on another one meanwhile, and ACX would get the packets out of
+/// order.
 unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     // SAFETY: create_timer() made the stream the timer's parent.
     let handle: ACXSTREAM = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) }.cast();
     // SAFETY: the timer is deleted before its parent.
     let stream = unsafe { of(handle) };
+    stream.follow(now());
     let ended = stream.with(|state| {
         let clock = state.clock?;
         let now = now();
-        stream.arm(state, now);
         let playing = clock.packet(now);
         if !clock.running() || playing <= state.completed {
             return None;
@@ -263,6 +414,7 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
         // means the stream is being torn down.
         let _ = unsafe { acx_call!(AcxRtStreamNotifyPacketComplete(handle, packet, time)) };
     }
+    stream.with(|state| stream.arm(state, now()));
 }
 
 // ---- Position ----
@@ -306,24 +458,30 @@ unsafe extern "C" fn evt_set_render_packet(
     end_length: ULONG,
 ) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
-    unsafe { of(stream) }.with(|state| {
-        let Some(clock) = state.clock else { return STATUS_INVALID_DEVICE_STATE };
+    let stream = unsafe { of(stream) };
+    let accepted = stream.with(|state| {
+        let Some(clock) = state.clock else { return Err(STATUS_INVALID_DEVICE_STATE) };
         if state.ended {
-            return STATUS_INVALID_DEVICE_STATE;
+            return Err(STATUS_INVALID_DEVICE_STATE);
         }
         let last = flags & FLAG_END_OF_STREAM != 0;
         if flags & !FLAG_END_OF_STREAM != 0 || (last && end_length > state.packet_bytes) {
-            return STATUS_INVALID_PARAMETER;
+            return Err(STATUS_INVALID_PARAMETER);
         }
-        match check_write(packet, clock.packet(now()) as u32, clock.running()) {
+        let current = clock.packet(now());
+        match check_write(packet, current as u32, clock.running()) {
             PacketWrite::Accepted => {
                 state.ended = last;
-                STATUS_SUCCESS
+                let from = (current + u64::from(clock.running())) * u64::from(state.packet_bytes);
+                let to = from + u64::from(if last { end_length } else { state.packet_bytes });
+                state.sent = to;
+                Ok((from, to))
             }
-            PacketWrite::Late => STATUS_DATA_LATE_ERROR,
-            PacketWrite::TooEarly => STATUS_DATA_OVERRUN,
+            PacketWrite::Late => Err(STATUS_DATA_LATE_ERROR),
+            PacketWrite::TooEarly => Err(STATUS_DATA_OVERRUN),
         }
-    })
+    });
+    status(accepted.map(|(from, to)| stream.offer(from, to)))
 }
 
 // ---- The buffer Windows shares with the driver ----
@@ -339,12 +497,22 @@ unsafe extern "C" fn evt_allocate_packets(
     if bytes > MAX_PACKET_BYTES {
         return STATUS_INVALID_PARAMETER;
     }
-    let Some(clock) = PacketClock::new(stream.frequency, stream.sample_rate, stream.block, bytes) else {
+    let Some(clock) =
+        PacketClock::new(stream.frequency, stream.format.sample_rate, stream.format.block() as u32, bytes)
+    else {
         return STATUS_INVALID_PARAMETER;
     };
     // SAFETY: called at PASSIVE_LEVEL.
     status(unsafe { allocate(count, bytes) }.map(|array| {
-        stream.with(|state| *state = State { clock: Some(clock), packet_bytes: bytes, ..IDLE });
+        let mut addresses = [null(); 2];
+        for (i, address) in addresses.iter_mut().enumerate().take(count as usize) {
+            // SAFETY: the array has `count` entries, at most 2, all filled in.
+            *address = unsafe { packet_address(&*array.add(i)) };
+        }
+        stream.with(|state| {
+            let protected = state.protected;
+            *state = State { clock: Some(clock), packet_bytes: bytes, packets: addresses, protected, ..IDLE };
+        });
         // SAFETY: ACX passes a valid pointer. It hands the array back to
         // evt_free_packets.
         unsafe { packets.write(array) };
@@ -353,7 +521,7 @@ unsafe extern "C" fn evt_allocate_packets(
 
 unsafe extern "C" fn evt_free_packets(stream: ACXSTREAM, packets: PACX_RTPACKET, count: ULONG) {
     // SAFETY: the stream comes from ACX.
-    unsafe { of(stream) }.with(|state| *state = IDLE);
+    unsafe { of(stream) }.with(|state| *state = State { protected: state.protected, ..IDLE });
     // SAFETY: the array comes from allocate(), with the same count.
     unsafe { free(packets, count) };
 }
@@ -425,6 +593,19 @@ unsafe fn allocate_pages(bytes: ULONG) -> Option<WDF_MEMORY_DESCRIPTOR> {
         descriptor.u.MdlType.Mdl = mdl;
         descriptor.u.MdlType.BufferLength = bytes;
         Some(descriptor)
+    }
+}
+
+/// Where a packet starts. The MDL of non-paged pool carries the buffer's
+/// address (MmGetMdlVirtualAddress).
+///
+/// # Safety
+/// `packet` comes from allocate() and is not freed.
+unsafe fn packet_address(packet: &ACX_RTPACKET) -> *const u8 {
+    // SAFETY: guaranteed by the caller.
+    unsafe {
+        let mdl = packet.RtPacketBuffer.u.MdlType.Mdl;
+        (*mdl).StartVa.cast::<u8>().add((*mdl).ByteOffset as usize + packet.RtPacketOffset as usize)
     }
 }
 

@@ -24,6 +24,7 @@ pub mod compat;
 pub mod crossfeed;
 pub mod default_input;
 pub mod devices;
+pub mod driver_facts;
 pub mod driver_packages;
 pub mod environment;
 mod health;

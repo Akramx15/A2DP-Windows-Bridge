@@ -27,6 +27,21 @@ pub trait Secrets: Send + Sync {
     fn use_service_scope(&self);
     /// The scope this process uses
     fn secret_scope(&self) -> Scope;
+    /// Whether this system may ask the user before the secrets can be read
+    /// or written. The calls above may then wait for the user, until the
+    /// first [`Secrets::unlock`] has ended.
+    fn may_ask_user(&self) -> bool {
+        false
+    }
+    /// Gets the key of the secret files ready, and makes it if there is none
+    /// yet. The user may be asked meanwhile, so it can take minutes: call it
+    /// on a thread that may wait, before a stack starts. From then on the
+    /// calls above answer from memory and never wait. `folder` holds the
+    /// files to be read with the key. An error: until a later call succeeds,
+    /// the encrypted files cannot be read, or nothing can be saved.
+    fn unlock(&self, _folder: &Path) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// Start of a file encrypted on Windows, with DPAPI (none of the plain-text
