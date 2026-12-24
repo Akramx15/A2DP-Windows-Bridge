@@ -1,6 +1,6 @@
-//! Group `endpoints`: Windows' audio endpoints changing (one came, went, or
-//! a default device changed), and the apps that have an audio session (the
-//! Application source's list).
+//! Group `endpoints`: the system's audio endpoints changing (one came, went,
+//! or a default device changed; Windows and macOS), and the apps that have an
+//! audio session (the Application source's list).
 //!
 //! The watch runs where the endpoints are: in this process
 //! ([`LocalHost`]) or in the agent, which sends each change as an
@@ -8,9 +8,9 @@
 //! through it again and takes it as a change (one may have come while no
 //! agent watched).
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::sync::mpsc;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::thread::JoinHandle;
 
 use audio_capture::AudioApp;
@@ -88,9 +88,10 @@ impl Drop for EndpointsWatch {
 pub type Changed = Box<dyn Fn() + Send + Sync>;
 
 pub trait EndpointsHost {
-    /// Calls `changed` for each change of Windows' audio endpoints, on a
+    /// Calls `changed` for each change of the system's audio endpoints, on a
     /// thread of its own (it may block; changes meanwhile wait), until the
-    /// watch is dropped. One watch per process.
+    /// watch is dropped. One watch per process. Fails where BlueCaster is
+    /// not told of such changes.
     fn watch_endpoints(&self, changed: Changed) -> Result<EndpointsWatch, String>;
     /// Apps with an audio session, one per executable, sorted by name
     /// (without this process). Blocks: not for an audio thread.
@@ -98,14 +99,14 @@ pub trait EndpointsHost {
 }
 
 /// What a watch's thread is told
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) enum Msg {
     Changed,
     Stop,
 }
 
 /// Joins `thread` after `tx` said stop
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) fn stopper(tx: mpsc::Sender<Msg>, thread: JoinHandle<()>) -> Box<dyn FnOnce() + Send> {
     Box::new(move || {
         let _ = tx.send(Msg::Stop);
@@ -145,11 +146,14 @@ mod tests {
         assert_eq!(AudioApp::from(App::from(app.clone())), app);
     }
 
-    /// Registers with Windows and stops (nothing changes on this PC)
-    #[cfg(windows)]
+    /// Registers with the system and stops, twice (nothing changes on this
+    /// computer)
+    #[cfg(any(windows, target_os = "macos"))]
     #[test]
     fn the_local_watch_starts_and_stops() {
-        let watch = LocalHost.watch_endpoints(Box::new(|| {})).unwrap();
-        drop(watch);
+        for _ in 0..2 {
+            let watch = LocalHost.watch_endpoints(Box::new(|| {})).unwrap();
+            drop(watch);
+        }
     }
 }

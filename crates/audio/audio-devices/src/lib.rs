@@ -37,6 +37,10 @@ mod mixer_app;
 #[cfg_attr(target_os = "macos", path = "macos/volume.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "portable/volume.rs")]
 mod volume;
+// Plain logic, so its tests run everywhere
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/own_change.rs"]
+mod own_change;
 #[cfg(windows)]
 #[path = "windows/wasapi_error.rs"]
 mod wasapi_error;

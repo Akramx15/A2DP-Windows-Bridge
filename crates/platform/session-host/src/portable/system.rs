@@ -6,11 +6,15 @@
 use std::convert::Infallible;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
+use std::sync::mpsc;
 
 use le_audio::mcp_model::{ChangedFn, DoneFn, MediaBackend, MediaInfo, RESULT_MEDIA_PLAYER_INACTIVE};
 
 use crate::elevation::ElevatedError;
 use crate::endpoints::{Changed, EndpointsWatch};
+#[cfg(target_os = "macos")]
+use crate::endpoints::{Msg, stopper};
 use crate::media::Key;
 
 fn unsupported() -> Error {
@@ -96,7 +100,44 @@ impl Recorders {
     }
 }
 
-/// Changes of the audio devices are not reported yet
+/// [`crate::endpoints::EndpointsHost::watch_endpoints`] in this process
+#[cfg(target_os = "macos")]
+pub(crate) fn watch_endpoints(changed: Changed) -> Result<EndpointsWatch, String> {
+    let (tx, rx) = mpsc::channel::<Msg>();
+    let (started_tx, started) = mpsc::sync_channel::<Result<(), String>>(1);
+    let from_core_audio = tx.clone();
+    // `changed` may block, which Core Audio's callback must not
+    let thread = std::thread::Builder::new()
+        .name("audio-endpoints-watch".into())
+        .spawn(move || {
+            let watch = mac_sys::audio_notify::DeviceWatch::new(move || {
+                let _ = from_core_audio.send(Msg::Changed);
+            });
+            let _watch = match watch {
+                Ok(w) => w,
+                Err(e) => {
+                    let _ = started_tx.send(Err(e.to_string()));
+                    return;
+                }
+            };
+            let _ = started_tx.send(Ok(()));
+            while let Ok(Msg::Changed) = rx.recv() {
+                changed();
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    match started.recv() {
+        Ok(Ok(())) => Ok(EndpointsWatch { stop: Some(stopper(tx, thread)) }),
+        Ok(Err(e)) => {
+            let _ = thread.join();
+            Err(e)
+        }
+        Err(_) => Err("the watch thread ended".into()),
+    }
+}
+
+/// Changes of the audio devices are not reported here
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn watch_endpoints(_changed: Changed) -> Result<EndpointsWatch, String> {
     Err(unsupported().to_string())
 }
@@ -118,6 +159,7 @@ mod tests {
         assert!(LocalHost.autostart_set("BlueCaster", "x").is_err());
         assert_eq!(LocalHost.autostart_remove("BlueCaster"), Ok(false));
         assert!(matches!(LocalHost.run_setup(Path::new("x"), &[]), Err(ElevatedError::Failed(_))));
+        #[cfg(not(target_os = "macos"))]
         assert!(LocalHost.watch_endpoints(Box::new(|| {})).is_err());
         assert!(LocalHost.watch_recording("x", std::time::Duration::from_millis(50)).is_err());
     }

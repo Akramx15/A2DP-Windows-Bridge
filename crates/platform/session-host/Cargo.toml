@@ -33,5 +33,9 @@ windows = { version = "0.62", features = ["Foundation", "ApplicationModel", "Med
 # handover: the local time in the names of the files given to the user
 time = { version = "0.3", features = ["local-offset"] }
 
+# The audio devices changing
+[target.'cfg(target_os = "macos")'.dependencies]
+mac-sys.workspace = true
+
 [lints]
 workspace = true

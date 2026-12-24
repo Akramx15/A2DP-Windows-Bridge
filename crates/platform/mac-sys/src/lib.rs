@@ -4,6 +4,8 @@
 //!
 //! - [`audio`]: what Core Audio knows about a device and cpal does not tell,
 //!   the device volume and the default device.
+//! - [`audio_notify`]: the audio devices, the default device or a volume
+//!   changing.
 //! - [`clock`]: the clock every process shares, as a number.
 //! - [`power`]: sleep and wake, and what powers the Mac.
 //! - [`process`]: the CPU time and the threads of this process.
@@ -15,6 +17,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod audio;
+pub mod audio_notify;
 pub mod clock;
 pub mod power;
 pub mod process;
