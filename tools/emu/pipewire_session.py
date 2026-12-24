@@ -12,7 +12,7 @@ A daemon that ends is started again, so a test can end one (its process ID is
 in $XDG_RUNTIME_DIR/<name>.pid) to see what a restart does.
 
 Needs the packages pipewire (with pw-cli, pw-cat and pw-metadata) and
-wireplumber. Standard library only.
+wireplumber, and dbus-daemon where no desktop runs. Standard library only.
 """
 # SPDX-License-Identifier: Apache-2.0 OR MIT
 
@@ -62,7 +62,9 @@ class PipeWireSession:
         for name in ('CONFIG', 'STATE', 'CACHE'):
             self.env[f'XDG_{name}_HOME'] = os.path.join(self.dir, name.lower())
         self.threads = [threading.Thread(target=self._keep, args=(d,), daemon=True) for d in DAEMONS]
+        self.bus = None
         try:
+            self._start_bus()
             for thread in self.threads:
                 thread.start()
             self._wait('the default settings', lambda: 'clock.rate' in self._run('pw-metadata', '-n', 'settings'))
@@ -82,7 +84,21 @@ class PipeWireSession:
                 child.terminate()
         for thread in self.threads:
             thread.join(10)
+        if self.bus:
+            self.bus.terminate()
         shutil.rmtree(self.dir, ignore_errors=True)
+
+    def _start_bus(self):
+        """A message bus of the session's own: the session manager ends
+        without one, and a machine without a desktop has none"""
+        if not shutil.which('dbus-daemon'):
+            return
+        path = os.path.join(self.dir, 'bus')
+        address = f'unix:path={path}'
+        self.bus = subprocess.Popen(['dbus-daemon', '--session', '--nofork', f'--address={address}'], env=self.env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.env['DBUS_SESSION_BUS_ADDRESS'] = address
+        self._wait('the message bus', lambda: os.path.exists(path) or self.bus.poll() is not None)
 
     def _keep(self, name):
         log = open(os.path.join(self.logs, f'{name}.log'), 'ab') if self.logs else subprocess.DEVNULL

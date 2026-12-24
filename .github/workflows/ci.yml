@@ -190,7 +190,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libpipewire-0.3-dev libclang-dev pipewire pipewire-bin wireplumber
+            libpipewire-0.3-dev libclang-dev pipewire pipewire-bin wireplumber \
+            dbus-daemon dbus-session-bus-common
       - name: Clippy
         # bt-store without its tests: they encrypt with Windows' own API
         run: |
