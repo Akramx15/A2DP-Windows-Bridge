@@ -88,11 +88,11 @@ BlueCaster は、**LDAC@96 kHz**、**LHDC V5@192 kHz**、**aptX Adaptive** な�
 
 | モード | BlueCaster が送る音 | 用途 |
 |:-------|:-----|:-----|
-| **既定のデバイス** | 既定の再生デバイスのすべての音 | シンプルな構成。すべての音をヘッドホンに送る |
+| **既定のデバイス** | 既定の再生デバイスのすべての音 | シンプルな構成。PC のスピーカーからも音が出続ける |
 | **仮想デバイス** | VB-CABLE や VoiceMeeter などの仮想オーディオデバイス | 一部のアプリだけを Bluetooth に送り、ほかの音はスピーカーから出す |
 | **アプリ** | 1 つのアプリの音（Windows 11 / Windows 10 2004 以降） | 1 つのアプリ、またはイコライザーアプリの出力を送る |
 
-**既定のデバイス** では、PC のスピーカーからも音が出続けます。詳しくは[キャプチャモード](usage#capture-modes)を参照してください。
+詳しくは[キャプチャモード](usage#capture-modes)を参照してください。
 
 ## 主な機能
 
@@ -117,14 +117,12 @@ config:
     rankSpacing: 30
 ---
 flowchart TD
-    s1["システムループバック"]
+    s1["既定のデバイス"]
     s2["仮想デバイス"]
-    s3["アプリ（プロセスループバック）"]
-    s1 & s2 & s3 --> cap["WASAPI ループバックキャプチャ (PCM)"]
-    cap --> enc["オーディオエンコーダー:<br>LDAC / aptX 系 / LHDC V5 / Opus / AAC / SBC"]
-    enc --> bt["BTstack: A2DP Source → AVDTP → L2CAP → HCI"]
-    bt --> usb["WinUSB → USB Bluetooth アダプター"]
-    usb -.-> hp["ヘッドホン"]
+    s3["アプリ"]
+    s1 & s2 & s3 --> app["BlueCaster: 音声を取り込み、<br>LDAC / LHDC V5 / aptX などに変換"]
+    app -->|WinUSB| ad["USB Bluetooth アダプター"]
+    ad -. Bluetooth .-> hp["ヘッドホン"]
 ```
 
 BlueCaster は Windows の Bluetooth スタックを使いません。[BTstack](https://github.com/bluekitchen/btstack) が WinUSB を通して USB アダプターを直接制御します。ウィンドウを閉じても音は止まりません（[アーキテクチャ](architecture)）。

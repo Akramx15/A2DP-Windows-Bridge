@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["트레이 메뉴 / IPC 서버 /<br>CLI (--cli)"] --> svc["코어 서비스:<br>연결 상태 머신, 코덱 선택,<br>프로필, 다시 연결"]
         svc --> cap["WASAPI 캡처"]
-        cap -- PCM --> enc["인코더 파이프라인:<br>LDAC / aptX 계열 / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack:<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["인코더 파이프라인"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"사용자별 named pipe"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["USB Bluetooth 어댑터<br>(WinUSB 드라이버)"]
     usb -. Bluetooth .-> hp["헤드폰 / 스피커"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe (관리자 권한):<br>WinUSB 할당 / 복원,<br>Windows 링크 키 읽기"]
+    svc -->|UAC| drv["bluecaster-driver.exe (관리자 권한):<br>WinUSB 할당 / 복원,<br>Windows 링크 키 읽기"]
+    drv -->|SetupAPI| usb
 ```
 
 - **코어는 Windows 서비스가 아닙니다.**
@@ -94,11 +95,6 @@ BlueCaster는 Windows Bluetooth 스택을 전혀 거치지 않고 USB Bluetooth 
 **작동 방식**:
 1. 앱(**어댑터 > WinUSB 드라이버로 교체**, [드라이버 할당](#driver-assignment) 참고) 또는 Zadig로 USB Bluetooth 어댑터에 WinUSB를 할당
 2. `hci-transport` 크레이트가 `nusb`로 WinUSB를 통해 어댑터를 열고, BTstack의 HCI 전송으로 연결
-3. BTstack이 HCI 명령을 보내 Bluetooth 컨트롤러를 초기화
-4. Realtek, Intel, Broadcom 어댑터는 필요하면 BlueCaster가 펌웨어를 업로드
-5. BTstack이 ACL 연결을 설정하고 L2CAP 채널(PSM 0x0019)을 엶
-6. AVDTP 시그널링으로 원격 SEP를 검색하고 코덱을 협상
-7. 인코딩된 오디오를 L2CAP를 통해 AVDTP 미디어 패킷으로 전송
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as USB 어댑터
     participant Sink as 헤드폰
     App->>Ad: WinUSB로 열기, HCI reset / 초기화
-    opt Realtek, Intel, Broadcom
+    opt 펌웨어가 필요한 어댑터
         App->>Ad: 펌웨어 업로드
     end
     App->>Sink: ACL 연결
@@ -164,8 +160,19 @@ BlueCaster 자체 스택(`bt-stack-host`)도 같은 USB 전송 계층을 사용�
 - processing의 크레이트도 스택에 의존하지 않습니다.
 - `vendor-control`도 스택에 의존하지 않습니다. 연결된 장치와는 `link-api`의 트레이트를 통해서만 통신하며, `bt-host`가 이 트레이트를 구현합니다.
 - `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. 스택이 시작할 때 쓰는 구성은 `bt-config`에 있습니다. 스택의 이름을 직접 쓰는 곳은 `stack.rs`뿐입니다. Windows의 `bt-host` 또는 BlueCaster 자체 스택 `bt-stack-host`입니다. 키 파일은 `bt-store`에, HCI 캡처는 `bt-hci`에 있습니다.
-- 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다. 인코딩된 패킷은 `media-queue`에서 받습니다.
-- 스택은 운영 체제를 호출하는 크레이트에 직접적으로도 간접적으로도 의존하지 않습니다. 시작할 때 코어가 `bt-hci`의 `TransportSource` 트레이트로 `bt-host`에 전송 계층을 전달합니다. 이 트레이트는 `hci-transport`가 구현합니다.
+- 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다.
+- 스택은 운영 체제를 호출하는 크레이트에 직접적으로도 간접적으로도 의존하지 않습니다. 시작할 때 코어가 `bt-hci`의 `TransportSource` 트레이트로 `bt-host`에 전송 계층을 전달합니다.
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"사용"| api["bt-api / link-api<br>(트레이트)"]
+    vendor["vendor-control"] -->|"사용"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"구현"| api
+    host -->|"사용"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"구현"| hci
+    host -->|"사용"| mq["media-queue"]
+    pipe["pipeline"] -->|"사용"| mq
+```
 
 다른 의존 관계는 아직 이 순서를 따르지 않습니다. 예를 들어 `auracast`는 `stack`의 `bt-api`를 사용합니다.
 
@@ -278,17 +285,14 @@ flowchart TD
 
 ### 연결 순서
 
-1. 창이 `hello { protocol, client }`를 보냅니다.
-   - 프로토콜 버전이 다른 코어는 `reject`로 응답합니다. 그러면 창에 두 프로그램의 버전이 다르다고 표시됩니다.
-   - 버전이 같으면 코어는 `welcome { protocol, server, features }`로 응답합니다. `features`는 프로토콜에 추가된 기능(`rfcomm`)을 나타냅니다.
-2. 코어가 `snapshot`을 보냅니다. 전체 상태(어댑터, 장치, 스트림, 프로필, 설정, 업데이트)와 리비전 번호가 담겨 있습니다.
-3. 그 뒤로 코어는 변경 사항을 `event`로 보냅니다. 리비전이 빠지면 창은 새 스냅샷을 가져옵니다.
-4. 작업은 `request { id, method, params }`로 요청하고 `response { id, result | error }`로 응답받습니다. 메서드 그룹은 `state.*`, `stream.*`, `device.*`, `profile.*`, `settings.*`, `adapter.*`, `audio.*`, `diag.*`, `receiver.*`, `rfcomm.*`, `app.*`입니다.
+창은 다른 클라이언트와 같은 방식으로 연결합니다. 핸드셰이크, 이벤트, 요청은 [연동 (IPC)](integration#handshake)을 참고하세요.
+
+- 코어가 `reject`로 응답하면 창에 두 프로그램의 버전이 다르다고 표시됩니다.
+- 리비전이 빠지면 창은 새 스냅샷을 가져옵니다.
 
 ### 오류, 구독, 다른 클라이언트
 
 - **다른 프로그램**도 같은 파이프를 사용합니다. [연동 (IPC)](integration)을 참고하세요.
-- **이전 파이프 이름**: 3.0.0 이전 버전의 파이프 이름은 `\\.\pipe\a2dpwb-<user SID>`였습니다. 코어는 3.0.0 이후 최소 6개월 동안 이 이름으로도 연결을 받습니다.
 - **오류**는 텍스트가 아니라 매개변수가 붙은 코드(예: `adapter.driver_missing`)입니다. 창이 코드를 번역하고, 메시지 옆에 해결 방법을 보여 줍니다.
 - **자주 갱신되는 데이터**(연결 품질, 로그)는 화면이 구독하는 동안에만 보냅니다.
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: 연결 끊김
     Reconnecting --> Streaming: 다시 연결됨
     Reconnecting --> Error: 다시 연결 실패
+    Reconnecting --> Idle: 중지
     Streaming --> Idle: 중지
     Error --> Connecting: 다시 시작
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps`는 원격 장치가 제공하는 내용을 읽고, 어떤 코덱, 샘플링 속도, 음질로 스트리밍할지 정합니다.
 
+```mermaid
+flowchart TD
+    mode{"프로필의 코덱"} -->|"자동"| pick["자동이 고른 코덱으로 스트리밍"]
+    mode -->|"특정 코덱"| offers{"장치가 그 코덱을<br>제공하는가?"}
+    offers -->|"예"| use["선택한 코덱으로 스트리밍"]
+    offers -->|"아니요"| forced{"그래도 카드에서 선택했는가?<br>(codec_forced)"}
+    forced -->|"예"| use
+    forced -->|"아니요 (프로필 또는 --fallback)"| pick
+    forced -->|"아니요 (명령줄)"| err["오류 표시"]
+```
+
 - **원격 장치의 기능**: 표준 SBC·AAC 요소와 벤더 코덱을 해석합니다.
   - aptX LL은 두 벤더 ID 모두로 인식합니다.
   - aptX Adaptive는 R1·R2 싱크에서 인식하며, 48 kHz 스테레오에서만 사용할 수 있습니다.
 - **코덱 고르기**: 자동은 원격 장치가 제공하는 코덱 중 음질이 가장 높은 코덱을 고릅니다.
-  - 요청한 코덱을 원격 장치가 제공하지 않으면 자동이 고를 코덱으로 대체합니다. 프로필은 항상 이렇게 대체합니다(issue #86 이후). 명령줄은 `--fallback`을 지정했을 때만 대체하고, 그렇지 않으면 오류를 알립니다.
   - 원격 장치가 제공하지 않는데 카드에서 선택한 코덱(프로필의 `codec_forced`)은 대체 없이 그대로 요청합니다(`RemoteCaps::forcing`).
   - 원격 장치가 알리는 것보다 많은 옵션을 카드에서 제공하는 코덱(`unlisted_options`)은 `RemoteCaps::unlisted`로 구성합니다.
 - **자동 선택 설정**(`auto_codec`, **코덱 > 지원하는 코덱 중 음질이 가장 높은 코덱 자동 선택**): 이 설정이 켜져 있으면 모든 A2DP 프로필을 자동과 자동의 기본 설정으로 스트리밍합니다.
@@ -429,7 +444,7 @@ sequenceDiagram
 
 ### 오디오 캡처 (`audio-capture`)
 
-오디오를 실시간으로 캡처합니다. Windows에서는 `audio-capture`가 Windows Audio Session API를 사용합니다.
+Windows에서는 `audio-capture`가 Windows Audio Session API를 사용합니다.
 
 - **소스**: 기본 출력 장치의 시스템 루프백, 선택한 (가상) 장치의 루프백, 또는 한 응용 프로그램과 그 하위 프로세스의 프로세스 루프백(Windows 10 빌드 19041 이상)
 - **형식**: 장치의 공유 모드 믹스 형식(보통 float32)을 그대로 넘깁니다. 파이프라인이 인코더용으로 변환합니다.
@@ -593,7 +608,6 @@ AAC와 SBC는 A2DP 사양에 정의된 표준 A2DP 코덱 ID를 사용합니다.
 - SSRC = 싱크의 지연 모드(HQ 0x000000A3, LL 0x000000A1)
 - 페이로드는 16비트 워드 단위로 바이트 순서를 바꿉니다.
 - HQ 패킷은 656바이트(12 ms), LL 패킷은 348바이트(10 ms)입니다.
-- 자동 선택에서는 기본 aptX, Opus, AAC보다 앞서고 LHDC V5와 LDAC보다는 뒤입니다(issue #86의 순서).
 
 ## 설정과 파일 {#settings-and-files}
 
@@ -639,7 +653,6 @@ AAC와 SBC는 A2DP 사양에 정의된 표준 A2DP 코덱 ID를 사용합니다.
 - 프로그램은 **Cargo**로 빌드하며 CMake가 필요 없습니다.
   - 각 `-sys` 크레이트는 `build.rs`에서 `extern/`의 git 서브모듈에 있는 C 라이브러리를 MSVC로 컴파일합니다.
   - CMake로 빌드하는 것은 개발자 도구 `tools/a2dp_decode`뿐입니다.
-- **창**도 다른 부분처럼 Rust로 작성되어 있어, Cargo만으로 `bluecaster.exe`를 빌드합니다.
 - **타사 도구용 TypeScript 타입**: `cargo test -p ipc export_bindings`가 Rust 타입에서 IPC 프로토콜의 TypeScript 타입을 생성해 `crates/platform/ipc/bindings`에 둡니다.
 - **언어 파일**(`app/lang/*.json`): 창과 코어의 트레이 메뉴가 함께 씁니다.
 - **릴리스**: `installer/build-release.ps1`이 설치 프로그램(Inno Setup, `installer/BlueCaster.iss`), 포터블 zip, 업데이터 매니페스트를 만듭니다. [빌드](building)를 참고하세요.
@@ -650,9 +663,6 @@ AAC와 SBC는 A2DP 사양에 정의된 표준 A2DP 코덱 ID를 사용합니다.
   - Realtek 어댑터와 부트로더 모드의 Intel 어댑터는 시작 시 펌웨어 업로드가 필요합니다.
   - 일부 어댑터는 펌웨어 때문에 낼 수 있는 비트레이트가 제한됩니다.
   - USB Bluetooth 5.0 이상 어댑터는 일반적으로 LDAC에서 잘 작동합니다.
-- **페어링**: SSP Just Works와 General Bonding을 사용합니다. 링크 키는 로컬 파일에 저장하거나, 해당 어댑터용으로 Windows의 Bluetooth에 저장된 키를 가져옵니다.
 - **두 번째 어댑터 권장**: 내장 Bluetooth는 Windows용으로 유지하고, BlueCaster에는 전용 USB 어댑터를 사용하세요.
 - **자동 코덱 선택 우선순위**(음질 순, issue #86): LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC.
   - FastStream, Opus 05, SSC는 직접 선택한 경우에만 사용합니다.
-  - 선택한 코덱을 장치가 더 이상 제공하지 않으면, 장치의 코덱 순서에서 장치가 제공하는 첫 코덱으로 대체합니다.
-  - 장치가 제공하지 않는데 카드에서 선택한 코덱은 그대로 요청합니다(`codec_forced`, 대체 없음).

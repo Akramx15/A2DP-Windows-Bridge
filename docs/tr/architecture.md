@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["Bildirim alanı menüsü /<br>IPC sunucusu / CLI (--cli)"] --> svc["Çekirdek hizmeti:<br>bağlantı durum makinesi,<br>codec seçimi, profiller,<br>yeniden bağlanma"]
         svc --> cap["WASAPI yakalama"]
-        cap -- PCM --> enc["Kodlama hattı:<br>LDAC / aptX ailesi / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack:<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["Kodlama hattı"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"kullanıcıya özel<br>adlandırılmış kanal"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["USB Bluetooth bağdaştırıcısı<br>(WinUSB sürücüsü)"]
     usb -. Bluetooth .-> hp["Kulaklık / hoparlör"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe<br>(yönetici haklarıyla):<br>WinUSB atama / geri yükleme,<br>Windows bağlantı anahtarlarını okuma"]
+    svc -->|UAC| drv["bluecaster-driver.exe<br>(yönetici haklarıyla):<br>WinUSB atama / geri yükleme,<br>Windows bağlantı anahtarlarını okuma"]
+    drv -->|SetupAPI| usb
 ```
 
 - **Çekirdek bir Windows hizmeti değildir.**
@@ -94,11 +95,6 @@ BlueCaster, Windows Bluetooth yığınını hiç kullanmaz ve doğrudan bir USB 
 **Nasıl çalışır**:
 1. Kullanıcı bir USB Bluetooth bağdaştırıcısına uygulamada (**Bağdaştırıcılar > WinUSB sürücüsüyle değiştir**, bkz. [Sürücü atama](#driver-assignment)) veya Zadig ile WinUSB atar
 2. `hci-transport` crate'i, bağdaştırıcıyı `nusb` ile WinUSB üzerinden açar ve HCI aktarımı olarak BTstack'e bağlar
-3. BTstack, Bluetooth denetleyicisini başlatmak için HCI komutları gönderir
-4. Realtek, Intel ve Broadcom bağdaştırıcılarına BlueCaster gerekirse üretici yazılımı yükler
-5. BTstack bir ACL bağlantısı kurar ve L2CAP kanallarını açar (PSM 0x0019)
-6. AVDTP sinyalleşmesi uzak cihazın SEP'lerini keşfeder ve codec üzerinde anlaşır
-7. Kodlanmış ses, L2CAP üzerinden AVDTP medya paketleri olarak gönderilir
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as USB bağdaştırıcısı
     participant Sink as Kulaklık
     App->>Ad: WinUSB üzerinden açma,<br>HCI Reset / başlatma
-    opt Realtek, Intel, Broadcom
+    opt Bağdaştırıcıya üretici yazılımı gerekiyor
         App->>Ad: Üretici yazılımı yükleme
     end
     App->>Sink: ACL bağlantısı
@@ -164,8 +160,19 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - processing crate'leri de yığına bağlı değildir.
 - `vendor-control` da yığına bağlı değildir. Bağlı bir cihazla yalnızca `link-api` içindeki trait'ler üzerinden iletişim kurar. Bu trait'leri `bt-host` uygular.
 - `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. Bir yığının başlatıldığı yapılandırma `bt-config`'dedir. Belirli bir yığının adı yalnızca `stack.rs` içinde geçer: Windows'ta `bt-host` veya BlueCaster'ın kendi `bt-stack-host` yığını. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
-- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, kodlanmış paketleri `media-queue` üzerinden alır.
-- Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir. Bu trait'i `hci-transport` uygular.
+- Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir.
+- Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir.
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"kullanır"| api["bt-api / link-api<br>(trait'ler)"]
+    vendor["vendor-control"] -->|"kullanır"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"uygular"| api
+    host -->|"kullanır"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"uygular"| hci
+    host -->|"kullanır"| mq["media-queue"]
+    pipe["pipeline"] -->|"kullanır"| mq
+```
 
 Diğer bağımlılıklar bu sırayı henüz izlemez. Örneğin `auracast`, `stack` içindeki `bt-api` crate'ini kullanır.
 
@@ -278,17 +285,14 @@ Pencere, çekirdekle kullanıcının `\\.\pipe\bluecaster-<user SID>` adlandır�
 
 ### Bağlantı sırası
 
-1. Pencere `hello { protocol, client }` gönderir.
-   - Farklı bir protokol sürümüne sahip çekirdek `reject` ile yanıt verir. Pencere bu durumda iki programın farklı sürümlerden olduğunu bildirir.
-   - Aksi hâlde çekirdek `welcome { protocol, server, features }` ile yanıt verir. `features`, protokole yapılan eklemeleri listeler (`rfcomm`).
-2. Çekirdek bir `snapshot` gönderir: tüm durumu (bağdaştırıcı, cihazlar, akış, profiller, ayarlar, güncelleştirme) ve bir revizyon numarası.
-3. Bundan sonra çekirdek değişiklikleri içeren `event` iletileri gönderir. Pencere bir revizyonu kaçırırsa yeni bir anlık görüntü ister.
-4. Her eylem bir `request { id, method, params }` iletisidir ve `response { id, result | error }` ile yanıtlanır. Yöntem grupları şunlardır: `state.*`, `stream.*`, `device.*`, `profile.*`, `settings.*`, `adapter.*`, `audio.*`, `diag.*`, `receiver.*`, `rfcomm.*` ve `app.*`.
+Pencere, diğer istemciler gibi bağlanır. El sıkışma, olaylar ve istekler için bkz. [Entegrasyon (IPC)](integration).
+
+- Çekirdek `reject` ile yanıt verirse pencere iki programın farklı sürümlerden olduğunu bildirir.
+- Pencere bir revizyonu kaçırırsa yeni bir anlık görüntü ister.
 
 ### Hatalar, abonelikler ve diğer istemciler
 
 - **Diğer programlar** aynı kanalı kullanır; bkz. [Entegrasyon (IPC)](integration).
-- **Eski kanal adı**: 3.0.0 öncesi sürümlerde kanalın adı `\\.\pipe\a2dpwb-<user SID>` idi. Çekirdek, 3.0.0'dan sonra en az 6 ay boyunca bu ada da hizmet verir.
 - **Hatalar** metin değil, parametreli kodlardır (örneğin `adapter.driver_missing`). Pencere hataları çevirir ve çözümü iletinin yanında gösterir.
 - **Yüksek hızlı veriler** (bağlantı kalitesi, günlük) yalnızca bir ekran bu verilere abone olduğu sürece gönderilir.
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: bağlantı koptu
     Reconnecting --> Streaming: yeniden bağlandı
     Reconnecting --> Error: yeniden bağlanma<br>başarısız
+    Reconnecting --> Idle: Durdur
     Streaming --> Idle: Durdur
     Error --> Connecting: Yeniden başlat
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps`, uzak cihazın ne sunduğunu okur ve hangi codec, örnekleme hızı ve kaliteyle akış yapılacağına karar verir.
 
+```mermaid
+flowchart TD
+    mode{"Profildeki codec"} -->|"Otomatik"| pick["Otomatik'in seçtiği<br>codec ile akış"]
+    mode -->|"Belirli bir codec"| offers{"Cihaz bu codec'i<br>sunuyor mu?"}
+    offers -->|"Evet"| use["Seçilen codec ile akış"]
+    offers -->|"Hayır"| forced{"Yine de kartında seçildi mi?<br>(codec_forced)"}
+    forced -->|"Evet"| use
+    forced -->|"Hayır (profil veya --fallback)"| pick
+    forced -->|"Hayır (komut satırı)"| err["Hata bildirilir"]
+```
+
 - **Uzak cihazın yetenekleri**: standart SBC ve AAC öğelerini ve üretici codec'lerini ayrıştırır.
   - aptX LL her iki üretici kimliğiyle de tanınır.
   - aptX Adaptive, R1 ve R2 alıcılarında tanınır ve yalnızca 48 kHz stereo ile kullanılabilir.
 - **Codec seçimi**: Otomatik, uzak cihazın sunduğu codec'ler arasından ses kalitesi en yüksek olanı seçer.
-  - Uzak cihaz istenen bir codec'i sunmuyorsa yerine Otomatik'in seçeceği codec geçer. Profiller her zaman bu şekilde geri döner (issue #86'dan beri). Komut satırı yalnızca `--fallback` ile geri döner, aksi hâlde hata bildirir.
   - Uzak cihaz sunmadığı hâlde kendi kartında seçilen bir codec (profilin `codec_forced` değeri) geri dönüş olmadan yine de istenir (`RemoteCaps::forcing`).
   - Kartı, uzak cihazın listelediğinden fazlasını sunan bir codec (`unlisted_options`), `RemoteCaps::unlisted` üzerinden yapılandırılır.
 - **Otomatik seçim ayarı** (`auto_codec`, Codec'ler > En yüksek kaliteli codec'i otomatik seç): ayar açıkken her A2DP profili, Otomatik'in varsayılan ayarlarıyla Otomatik olarak akış yapar.
@@ -429,7 +444,7 @@ sequenceDiagram
 
 ### Ses yakalama (`audio-capture`)
 
-Sesi gerçek zamanlı olarak yakalar. Windows'ta `audio-capture`, Windows Audio Session API'yi kullanır:
+Windows'ta `audio-capture`, Windows Audio Session API'yi kullanır:
 
 - **Kaynaklar**: varsayılan çıkış cihazının sistem geri döngüsü, seçilen (sanal) bir cihazın geri döngüsü veya tek bir uygulama ile alt işlemlerinin işlem geri döngüsü (Windows 10 derleme 19041 veya sonrası)
 - **Biçim**: cihazın paylaşılan moddaki karıştırma biçimini (genellikle float32) verir. Kodlama hattı bu biçimi kodlayıcı için dönüştürür.
@@ -593,7 +608,6 @@ Codec Information öğelerinin boyutları (6 baytlık üretici / codec kimliği 
 - SSRC = alıcının gecikme modu (0x000000A3 HQ, 0x000000A1 LL)
 - Yükün bayt sırası 16 bitlik sözcükler içinde ters çevrilir.
 - HQ paketleri 656 bayt (12 ms), LL paketleri 348 bayttır (10 ms).
-- Otomatik, aptX Adaptive'i klasik aptX, Opus ve AAC'nin üstünde, LHDC V5 ve LDAC'ın altında sıralar (issue #86'daki sıra).
 
 ## Ayarlar ve dosyalar {#settings-and-files}
 
@@ -639,7 +653,6 @@ Her şey ayarlar klasöründe (`%APPDATA%\BlueCaster`) veya `BLUECASTER_CONFIG_D
 - Programları **Cargo** derler; programlar için CMake gerekmez.
   - Her `-sys` crate'i, kendi C kitaplığını `extern/` içindeki git alt modülünden `build.rs` içinde MSVC ile derler.
   - CMake ile yalnızca geliştirici aracı `tools/a2dp_decode` derlenir.
-- **Pencere** de geri kalan kod gibi Rust ile yazılmıştır, bu nedenle `bluecaster.exe` dosyasını tek başına Cargo derler.
 - Üçüncü taraf araçlar için **TypeScript türleri**: `cargo test -p ipc export_bindings`, IPC protokolünün TypeScript türlerini Rust türlerinden `crates/platform/ipc/bindings` içine üretir.
 - **Dil dosyalarını** (`app/lang/*.json`) hem pencere hem de çekirdeğin bildirim alanı menüsü kullanır.
 - **Sürüm**: `installer/build-release.ps1`, kurulum programını (Inno Setup, `installer/BlueCaster.iss`), taşınabilir zip dosyasını ve güncelleştirici bildirimini oluşturur. Bkz. [Derleme](building).
@@ -650,9 +663,6 @@ Her şey ayarlar klasöründe (`%APPDATA%\BlueCaster`) veya `BLUECASTER_CONFIG_D
   - Realtek bağdaştırıcıları ve önyükleyici modundaki Intel bağdaştırıcıları başlangıçta üretici yazılımı yüklemesi gerektirir.
   - Bazı bağdaştırıcıların üretici yazılımı ulaşılabilecek bit hızını sınırlar.
   - USB Bluetooth 5.0+ bağdaştırıcıları LDAC ile genellikle iyi çalışır.
-- **Eşleştirme**: BlueCaster, General Bonding ile SSP Just Works kullanır. Bağlantı anahtarları yerel bir dosyaya kaydedilir veya bağdaştırıcı için Windows Bluetooth'undan içe aktarılır.
 - **İkinci bağdaştırıcı önerilir**: Yerleşik Bluetooth'u Windows için bırakın ve BlueCaster için ayrı bir USB bağdaştırıcısı kullanın.
 - **Otomatik codec seçimi önceliği** (ses kalitesine göre, issue #86): LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC.
   - FastStream, Opus 05 ve SSC yalnızca seçildiklerinde kullanılır.
-  - Cihazın artık sunmadığı seçili bir codec'in yerine, cihazın sırasında cihazın sunduğu ilk codec geçer.
-  - Cihaz sunmadığı hâlde kendi kartında seçilen bir codec yine de istenir (`codec_forced`, geri dönüş yok).

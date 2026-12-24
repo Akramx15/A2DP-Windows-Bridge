@@ -36,7 +36,7 @@ pwsh ./build.ps1
 
 Or double-click `build.bat` in Explorer. `build.bat` runs `build.ps1` and waits for a key press at the end. `build.bat -Test` passes switches through.
 
-`build.ps1` first checks that Rust and the submodules are present. Then the script builds the three programs into `target/release/`:
+`build.ps1` builds the three programs into `target/release/`:
 
 | Program | Role |
 |:--------|:-----|
@@ -97,7 +97,8 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: resident core, tray, IPC server, --cli
 │   │   ├── ui/             bluecaster.exe: the window and the tray flyout (GPUI)
-│   │   └── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   ├── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   └── hci-open/       bluecaster-hci-open: takes over a controller from the kernel (Linux)
 │   ├── lang/               Localization (en.json is the source; tools/check_lang.py checks the others)
 │   └── resources/          Icon and manifest
 ├── crates/                 Libraries, one folder per layer
@@ -106,9 +107,9 @@ BlueCaster/
 │   │                       sbc-voice-sys and the encoders' -sys crates
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
-│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
-│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── stack/              bt-api, bt-config, bt-store, bt-host, btstack-sys, bt-stack-host, bt-stack, bt-engine, bt-proto
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info, hci-open-proto, hci-socket-sys
+│   ├── platform/           win-sys, mac-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
@@ -173,7 +174,6 @@ The script writes these files to `target/dist`:
 `tools/emu` streams every codec from BlueCaster to a virtual Bluetooth sink on the same PC, with no adapter or headphones.
 
 - Runs on Windows only.
-- Needs **Python 3.11 or later**.
 - Needs **CMake** (bundled with Visual Studio) for the decoder tool.
 
 ```bash
@@ -187,9 +187,18 @@ python tools/emu/run_test.py --jobs 8               # same, but 8 cases at a tim
 
 ### How it works
 
+```mermaid
+flowchart LR
+    subgraph emu["emu_sink.py (Bumble)"]
+        c1["Virtual controller 1"] <-->|"in-process link"| c2["Virtual controller 2"]
+        c2 <--> sink["A2DP sink"]
+    end
+    core["bluecaster-core.exe<br>--cli"] <-->|"H4 over TCP<br>(127.0.0.1)"| c1
+    core -->|"bluecaster.pklg"| dec["bluecaster_decode"]
+    sink -->|"sink.pklg"| dec
+```
+
 1. `emu_sink.py` runs two [Bumble](https://github.com/google/bumble) virtual controllers on an in-process link.
-   - BlueCaster connects to one controller as H4 over TCP (`127.0.0.1`).
-   - A Bumble A2DP sink uses the other controller and records its HCI traffic.
    - The sink offers SBC (SBC XQ capable), AAC, aptX, aptX HD, aptX LL, LDAC, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive and SSC.
 2. `run_test.py` runs `bluecaster-core.exe --cli` for each codec with development options:
    - `--hci-tcp`: virtual controller instead of WinUSB
@@ -247,8 +256,7 @@ The Bumble packages are test tooling only and are not part of BlueCaster (see TH
 
 ## Dependencies
 
-- The C libraries are git submodules.
-- Cargo fetches the Rust crates. Their versions are pinned in `Cargo.lock`, and `cargo deny check` checks their licenses.
+Cargo fetches the Rust crates. Their versions are pinned in `Cargo.lock`, and `cargo deny check` checks their licenses.
 
 | Library | Method | Pinned version | License |
 |:--------|:-------|:---------------|:--------|

@@ -8,7 +8,7 @@ nav_order: 1.5
 # Önceki sürümlerden yükseltme
 {: .no_toc }
 
-Bu sayfa, eski bir sürümden yükseltirken nelerin değiştiğini ve önceki sürümlerin nasıl davrandığını açıklar. Yeni kullanıcılar bu sayfayı atlayabilir.
+Yeni kullanıcılar bu sayfayı atlayabilir.
 
 ## İçindekiler
 {: .no_toc .text-delta }
@@ -24,7 +24,6 @@ Kurulum programını v1'in üzerine çalıştırın. Profiller, kulaklık eşle�
 
 - Kurulum programının **Kurulmaya hazır** sayfası, önce kaldıracağı önceki sürümleri (v1 veya herhangi bir 2.0.x) listeler.
 - v1 çalışıyorsa kurulum programı v1'i kapatmanızı ister.
-- Kurulum programı v1'i kaldırır, ancak ayarlar klasörünü korur.
 - Zadig ile zaten WinUSB atanmış bir bağdaştırıcı bu sürücüyü korur.
 - **Windows ile başlat** açıktıysa Windows artık yeni sürümü başlatır.
 - v2 ilk başlatmada v1 ayarlarını okumadan önce `%APPDATA%\BlueCaster\backup\v1\` klasörüne kopyalar.
@@ -106,8 +105,6 @@ Hepsi geçerli sürümde düzeltildi:
 - 2.0.2'den önce Bağlantıyı kes bağlantıyı açık tuttuğu için kulaklık bir telefona bağlanamıyordu.
 
 ### Bildirimlerin asıl nedenleri {#reports}
-
-Şimdiye kadarki tüm kablosuz bağlantı bildirimleri, sonunda bulunan nedene göre gruplandırılmıştır.
 
 | Neden | Bildirimler | Örnekler |
 |:--|:--|:--|

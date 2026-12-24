@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["系統匣選單 / IPC 伺服器 /<br>CLI (--cli)"] --> svc["核心服務:<br>連線狀態機、編解碼器選擇、<br>設定檔、重新連線"]
         svc --> cap["WASAPI 擷取"]
-        cap -- PCM --> enc["編碼器管線:<br>LDAC / aptX 系列 / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack:<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["編碼器管線"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"每位使用者專屬的具名管道"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["USB 藍牙介面卡<br>(WinUSB 驅動程式)"]
     usb -. 藍牙 .-> hp["耳機 / 喇叭"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe (提高權限):<br>指派 / 還原 WinUSB、<br>讀取 Windows 的連結金鑰"]
+    svc -->|UAC| drv["bluecaster-driver.exe (提高權限):<br>指派 / 還原 WinUSB、<br>讀取 Windows 的連結金鑰"]
+    drv -->|SetupAPI| usb
 ```
 
 - **核心不是 Windows 服務。**
@@ -94,11 +95,6 @@ BlueCaster 完全不經過 Windows 藍牙堆疊，而是直接與 USB 藍牙介�
 **運作方式**：
 1. 使用者在應用程式中（**介面卡 > 替換為 WinUSB 驅動程式**，請參閱 [驅動程式指派](#driver-assignment)）或透過 Zadig，為 USB 藍牙介面卡指派 WinUSB
 2. `hci-transport` crate 以 `nusb` 透過 WinUSB 開啟介面卡，並將介面卡作為 HCI 傳輸層接到 BTstack
-3. BTstack 傳送 HCI 命令以初始化藍牙控制器
-4. 對於 Realtek、Intel 與 Broadcom 介面卡，BlueCaster 會視需要上傳韌體
-5. BTstack 建立 ACL 連線並開啟 L2CAP 通道（PSM 0x0019）
-6. AVDTP 信令探索遠端 SEP 並協商編解碼器
-7. 編碼後的音訊以 AVDTP 媒體封包的形式透過 L2CAP 傳送
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as USB 介面卡
     participant Sink as 耳機
     App->>Ad: 透過 WinUSB 開啟，<br>HCI reset / 初始化
-    opt Realtek、Intel、Broadcom
+    opt 介面卡需要韌體
         App->>Ad: 上傳韌體
     end
     App->>Sink: ACL 連線
@@ -164,8 +160,19 @@ BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸�
 - processing 中的 crate 也不依賴協定堆疊。
 - `vendor-control` 也不依賴協定堆疊。它只透過 `link-api` 中的 trait 與已連線的裝置通訊，這些 trait 由 `bt-host` 實作。
 - `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。`bt-config` 保存協定堆疊啟動時使用的設定。只有 `stack.rs` 會指明是哪一個協定堆疊：Windows 上的 `bt-host`，或 BlueCaster 自有的 `bt-stack-host`。金鑰檔案來自 `bt-store`，HCI 擷取來自 `bt-hci`。
-- 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它從 `media-queue` 取得編碼後的封包。
-- 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。該 trait 由 `hci-transport` 實作。
+- 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。
+- 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"使用"| api["bt-api / link-api<br>(trait)"]
+    vendor["vendor-control"] -->|"使用"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"實作"| api
+    host -->|"使用"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"實作"| hci
+    host -->|"使用"| mq["media-queue"]
+    pipe["pipeline"] -->|"使用"| mq
+```
 
 其他相依關係尚未依循這個順序。例如，`auracast` 使用 `stack` 中的 `bt-api`。
 
@@ -278,17 +285,14 @@ flowchart TD
 
 ### 連線順序 {#connection-sequence}
 
-1. 視窗傳送 `hello { protocol, client }`。
-   - 通訊協定版本不同的核心會回應 `reject`。視窗接著會告知兩個程式的版本不同。
-   - 否則核心會回應 `welcome { protocol, server, features }`。`features` 列出通訊協定的新增功能（`rfcomm`）。
-2. 核心傳送 `snapshot`：包含完整狀態（介面卡、裝置、串流、設定檔、設定、更新）與修訂編號。
-3. 之後核心會以 `event` 傳送變更。如果視窗漏掉了某個修訂編號，視窗會重新取得快照。
-4. 每項操作以 `request { id, method, params }` 送出，並以 `response { id, result | error }` 回應。方法群組有 `state.*`、`stream.*`、`device.*`、`profile.*`、`settings.*`、`adapter.*`、`audio.*`、`diag.*`、`receiver.*`、`rfcomm.*` 與 `app.*`。
+視窗的連線方式與其他用戶端相同。交握、事件與要求請參閱[整合 (IPC)](integration#handshake)。
+
+- 如果核心回應 `reject`，視窗會告知兩個程式的版本不同。
+- 如果視窗漏掉了某個修訂編號，視窗會重新取得快照。
 
 ### 錯誤、訂閱與其他用戶端 {#errors-subscriptions-and-other-clients}
 
 - **其他程式** 也使用同一條管道，請參閱 [整合 (IPC)](integration)。
-- **舊的管道名稱**：3.0.0 之前的版本將管道命名為 `\\.\pipe\a2dpwb-<user SID>`。在 3.0.0 推出後至少 6 個月內，核心也會繼續提供這個名稱。
 - **錯誤** 是附有參數的代碼（例如 `adapter.driver_missing`），而不是文字。視窗會將代碼翻譯，並在訊息旁顯示解決方法。
 - **高頻率的資料**（連線品質、記錄）只會在某個畫面訂閱時才傳送。
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: 連線中斷
     Reconnecting --> Streaming: 已重新連線
     Reconnecting --> Error: 重新連線失敗
+    Reconnecting --> Idle: 停止
     Streaming --> Idle: 停止
     Error --> Connecting: 再次開始
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps` 會讀取遠端提供的內容，決定要以哪種編解碼器、取樣率與品質串流。
 
+```mermaid
+flowchart TD
+    mode{"設定檔中的編解碼器"} -->|"自動"| pick["以「自動」選擇的<br>編解碼器串流"]
+    mode -->|"指定的編解碼器"| offers{"裝置是否提供<br>該編解碼器？"}
+    offers -->|"是"| use["以所選的編解碼器串流"]
+    offers -->|"否"| forced{"仍在卡片上選擇了它？<br>（codec_forced）"}
+    forced -->|"是"| use
+    forced -->|"否（設定檔或 --fallback）"| pick
+    forced -->|"否（命令列）"| err["回報錯誤"]
+```
+
 - **遠端的能力**：解析標準的 SBC 與 AAC 元素，以及廠商編解碼器。
   - 兩種 Vendor ID 下的 aptX LL 都能辨識。
   - aptX Adaptive 可辨識 R1 與 R2 接收端，且僅在支援 48 kHz 立體聲時可用。
 - **選擇編解碼器**：「自動」會選用遠端提供的編解碼器中音質最高的一個。
-  - 如果遠端沒有提供所要求的編解碼器，會改用「自動」會選擇的編解碼器。設定檔一律如此（自 issue #86 起）。命令列只有加上 `--fallback` 時才會改用，否則回報錯誤。
   - 遠端未提供、但仍在卡片上選擇的編解碼器（設定檔的 `codec_forced`）仍會照樣要求，不改用其他編解碼器（`RemoteCaps::forcing`）。
   - 卡片提供的選項多於遠端所列的編解碼器（`unlisted_options`），則依 `RemoteCaps::unlisted` 設定。
 - **自動選擇設定**（`auto_codec`，**編解碼器 > 自動選擇支援的音質最高的編解碼器**）：開啟此設定時，每個 A2DP 設定檔都以「自動」及其預設設定串流。
@@ -429,7 +444,7 @@ sequenceDiagram
 
 ### 音訊擷取 (`audio-capture`) {#audio-capture-audio-capture}
 
-即時擷取音訊。在 Windows 上，`audio-capture` 使用 Windows Audio Session API：
+在 Windows 上，`audio-capture` 使用 Windows Audio Session API：
 
 - **來源**：預設輸出裝置的系統回送、所選（虛擬）裝置的回送，或單一應用程式及其子處理程序的處理程序回送（Windows 10 組建 19041 以上）
 - **格式**：提供裝置共用模式的混音格式（通常為 float32）。管線會將這個格式轉換為編碼器所需的格式。
@@ -593,7 +608,6 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
 - SSRC = 接收端的延遲模式（HQ 0x000000A3、LL 0x000000A1）
 - 酬載以 16 位元字組為單位交換位元組順序。
 - HQ 封包為 656 位元組（12 ms），LL 封包為 348 位元組（10 ms）。
-- 「自動」將 aptX Adaptive 排在傳統 aptX、Opus 與 AAC 之前，但在 LHDC V5 與 LDAC 之後（issue #86 的順序）。
 
 ## 設定與檔案 {#settings-and-files}
 
@@ -639,7 +653,6 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
 - 程式由 **Cargo** 建置，不需要 CMake。
   - 每個 `-sys` crate 會在 `build.rs` 中以 MSVC 編譯 `extern/` 內 git 子模組的 C 程式庫。
   - 只有開發者工具 `tools/a2dp_decode` 以 CMake 建置。
-- **視窗** 與其他部分一樣以 Rust 撰寫，因此只靠 Cargo 就能建置 `bluecaster.exe`。
 - **供第三方工具使用的 TypeScript 型別**：`cargo test -p ipc export_bindings` 會從 Rust 型別產生 IPC 通訊協定的 TypeScript 型別，輸出到 `crates/platform/ipc/bindings`。
 - **語言檔**（`app/lang/*.json`）：由視窗與核心的系統匣選單共同使用。
 - **發行**：`installer/build-release.ps1` 會產生安裝程式（Inno Setup，`installer/BlueCaster.iss`）、免安裝版 zip 與更新程式資訊清單。請參閱 [建置](building)。
@@ -650,9 +663,6 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
   - Realtek 介面卡，以及處於 bootloader 模式的 Intel 介面卡，啟動時需要上傳韌體。
   - 部分介面卡的韌體會限制可達到的位元率。
   - 支援藍牙 5.0 以上的 USB 介面卡，通常很適合 LDAC。
-- **配對**：BlueCaster 使用 SSP Just Works 搭配 General Bonding。連結金鑰保存在本機檔案中，或從該介面卡的 Windows 藍牙匯入。
 - **建議使用第二個介面卡**：內建藍牙留給 Windows 使用，BlueCaster 則使用專用的 USB 介面卡。
 - **「自動」選擇編解碼器的優先順序**（依音質，issue #86）：LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC。
   - FastStream、Opus 05 與 SSC 只在明確選擇時使用。
-  - 所選的編解碼器若裝置已不再提供，會改用裝置順序中第一個裝置有提供的編解碼器。
-  - 裝置未提供、但仍在卡片上選擇的編解碼器會照樣要求（`codec_forced`，不改用其他編解碼器）。

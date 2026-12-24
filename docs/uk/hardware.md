@@ -10,12 +10,7 @@ nav_order: 2.5
 
 Адаптери й навушники, з якими працював BlueCaster, за тестами супровідника та звітами користувачів.
 
-| Позначка | Значення |
-|:--|:--|
-| ✅ | Працює |
-| ⚠️ | Працює з обмеженням або частково |
-| ❌ | Не працює |
-| ❓ | Не підтверджено |
+✅ Працює · ⚠️ Працює з обмеженням або частково · ❌ Не працює · ❓ Не підтверджено
 
 {: .note }
 Пробували BlueCaster з іншим обладнанням? Напишіть нам в [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) (або в [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11), якщо йдеться про кодеки). Додайте текст із **Діагностика > Копіювати діагностику**.
@@ -47,7 +42,7 @@ nav_order: 2.5
 | Адаптер «MA530» | Не вказано | – | USB-донгл | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3), [#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | Донгли UGREEN Bluetooth 5.4 і 6.0 | Не вказано | – | USB-донгл | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-Поки BlueCaster користується вбудованим адаптером, у Windows немає Bluetooth. Про адаптери Qualcomm звітів поки немає. Див. [Рекомендовані адаптери](setup#adapters).
+Про адаптери Qualcomm звітів поки немає. Див. [Рекомендовані адаптери](setup#adapters).
 
 ## Навушники {#headphones}
 

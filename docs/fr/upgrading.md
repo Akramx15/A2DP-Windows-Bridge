@@ -8,7 +8,7 @@ nav_order: 1.5
 # Mise à niveau depuis une version précédente
 {: .no_toc }
 
-Ce qui change lors d'une mise à niveau depuis une ancienne version, et comment se comportaient les versions précédentes. Les nouveaux utilisateurs peuvent ignorer cette page.
+Les nouveaux utilisateurs peuvent ignorer cette page.
 
 ## Table des matières
 {: .no_toc .text-delta }
@@ -24,7 +24,6 @@ Lancez le programme d'installation par-dessus la v1. Les profils, les associatio
 
 - La page **Prêt à installer** du programme d'installation indique les versions antérieures qu'il désinstallera d'abord (la v1, ou toute 2.0.x).
 - Si la v1 est en cours d'exécution, le programme d'installation vous demande de la fermer.
-- Le programme d'installation désinstalle la v1, mais conserve le dossier des paramètres.
 - Un adaptateur qui a déjà WinUSB (installé avec Zadig) le conserve.
 - Si **Démarrer avec Windows** était activé, Windows démarre désormais la nouvelle version.
 - À son premier démarrage, la v2 copie les paramètres de la v1 dans `%APPDATA%\BlueCaster\backup\v1\` avant de les lire.
@@ -106,8 +105,6 @@ Tous sont corrigés dans la version actuelle :
 - Avant la 2.0.2, Déconnecter conservait la liaison : le casque ne pouvait donc pas se connecter à un téléphone.
 
 ### Ce que les rapports se sont avérés être {#reports}
-
-Tous les rapports liés au sans-fil reçus jusqu'ici, regroupés selon leur cause réelle.
 
 | Cause | Rapports | Exemples |
 |:--|:--|:--|

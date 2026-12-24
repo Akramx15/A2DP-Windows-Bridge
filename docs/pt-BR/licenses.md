@@ -22,7 +22,6 @@ O `bluecaster-core.exe` distribuído inclui o [BTstack](https://github.com/bluek
 
 O **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** lista todos os componentes de terceiros.
 
-- **Componentes**: BTstack, libldac, libopenaptx, fdk-aac, o codificador LHDC V5, libopus, o codificador SSC, o codificador aptX Adaptive, os crates do Rust, GPUI e outros.
 - **Para cada componente**: a versão fixada, a licença, as obrigações e as observações sobre patentes, marcas registradas e certificação.
 
 Onde encontrar o arquivo e os textos das licenças:

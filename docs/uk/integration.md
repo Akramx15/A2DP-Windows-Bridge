@@ -18,7 +18,7 @@ nav_order: 2.7
 Інструменти, які це вміють, перелічено на сторінці [Сумісні програми](works-with).
 
 {: .warning }
-> Протокол ще може змінюватися між версіями. Джерелом істини є [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) і згенеровані з нього типи TypeScript у [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Ця сторінка пояснює, як ними користуватися, але не перелічує всіх полів.
+> Протокол ще може змінюватися між версіями. Джерелом істини є [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) і згенеровані з нього типи TypeScript у [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings).
 
 ## Зміст
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ nav_order: 2.7
 - `<user SID>` — рядок SID користувача, що ввійшов у систему (`S-1-5-21-...`), наприклад із виводу `whoami /user`.
 - Кожен користувач має власне ядро й канал. DACL каналу пускає лише цього користувача, а віддаленим клієнтам відмовлено.
 - Канал працює в байтовому режимі.
-- Одночасно можуть бути підключені кілька клієнтів (вікно BlueCaster — один із них). Кожен клієнт отримує той самий стан і ті самі події.
+- Одночасно можуть бути підключені кілька клієнтів (вікно BlueCaster — один із них).
 - Щоб перевірити, чи працює ядро, шукайте канал, а не м'ютекс ядра. Якщо каналу немає, ядро не запущене.
 - Збірки для розробки, запущені з `BLUECASTER_INSTANCE=<name>`, натомість очікують підключень на `\\.\pipe\bluecaster-<SID>-<name>`, щоб працювати поруч зі встановленою версією.
 
@@ -256,6 +256,23 @@ sequenceDiagram
 
 Доступний, якщо `welcome.features` містить `"rfcomm"` (2.0.2-beta.10 і новіші). Наскрізний канал дає інструменту доступ до власних служб RFCOMM навушників (програми керування від виробників: заряд, шумоподавлення, еквалайзер) через уже наявне з'єднання BlueCaster. Сама Windows не бачить навушників, підключених через BlueCaster.
 
+```mermaid
+sequenceDiagram
+    participant C as Клієнт
+    participant B as bluecaster-core
+    participant H as Навушники
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: Відкрити канал RFCOMM
+    B-->>C: channel_id, mtu
+    loop Поки канал відкритий
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Дані, щонайбільше mtu на кадр
+        H-->>B: Дані
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Відкриття каналу {#opening-a-channel}
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ sequenceDiagram
   - Ігноруйте невідомі поля й не відхиляйте через них повідомлення.
   - Нові типи подій додаються так само: пропускайте подію з невідомим `kind`.
 - **Перейменування в 3.0.0** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - Канал стає `\\.\pipe\bluecaster-<SID>`. Спершу пробуйте `bluecaster-<SID>`, а в разі невдачі — `a2dpwb-<SID>`.
   - Ядро й далі очікує підключень також на `\\.\pipe\a2dpwb-<SID>` з тим самим протоколом щонайменше 6 місяців після 3.0.0. Про припинення підтримки буде заздалегідь оголошено в примітках до випуску.
   - М'ютекс ядра стає `Local\BlueCaster_Core`. Протягом того самого періоду ядро утримує також `Local\A2DPWB_v2_Core`, і про вилучення обох буде оголошено разом.
 

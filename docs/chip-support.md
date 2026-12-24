@@ -15,9 +15,7 @@ BlueCaster drives the Bluetooth adapter directly (WinUSB). So BlueCaster must do
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | The other (older) MediaTek chips |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-The "not tested" chips have a loader, but nobody has tried it on a real adapter yet.
-
-The chips without a loader do not work yet, because nobody has written one. For another MediaTek chip, start from the MT79xx loader in `crates/transport/bt-chips/src/mediatek.rs`.
+For another MediaTek chip, start from the MT79xx loader in `crates/transport/bt-chips/src/mediatek.rs`.
 
 ### Realtek chips on Linux
 
@@ -33,8 +31,6 @@ Most distributions include the firmware files in `/lib/firmware/rtl_bt`. If your
 If a file ends in `.zst` or `.xz`, decompress it into `~/.config/bluecaster/firmware`.
 
 ### Adding a loader
-
-This page explains how to add a loader.
 
 - You need an adapter with the chip you want to support. The maintainers do not have one.
 - You can help even if you do not write code: steps 1 and 2 produce the report a contributor needs.
@@ -67,11 +63,8 @@ While the adapter uses WinUSB, Windows' own Bluetooth cannot use the adapter. On
 
 ## Step 2: Read what the chip says (chip probe)
 
-The chip probe saves a report of what the chip says about itself.
-
-1. In the **Firmware** section of the adapter's card, click **Read chip info**.
-2. The Bluetooth stack stops for a moment while the probe runs.
-3. Explorer opens the report: `probe-<date>_<time>.json` in `logs\probe\` in the settings folder (`%APPDATA%\BlueCaster`). The newest 10 reports are kept.
+1. In the **Firmware** section of the adapter's card, click **Read chip info**. The Bluetooth stack stops for a moment while the probe runs.
+2. Explorer opens the report: `probe-<date>_<time>.json` in `logs\probe\` in the settings folder (`%APPDATA%\BlueCaster`). The newest 10 reports are kept.
 
 ### What the probe reads
 
@@ -111,7 +104,6 @@ After **Read chip info**, the adapter's card shows what was read and a **Report 
 
 If the report is too long for the issue, the **Probe report** field stays empty and Explorer shows the file instead. Drag the file into that field; GitHub won't create the issue without it.
 
-- The reports are in `%APPDATA%\BlueCaster\logs\probe`. The newest one has the latest date in its name.
 - A report contains the adapter's Bluetooth address and name. A report contains nothing about your headphones.
 - A **diagnostic bundle** (Diagnostics screen) with HCI captures included also contains the probe reports, under `probe/`.
 
@@ -159,7 +151,7 @@ Before writing a loader, try the captured sequence on the adapter with a **chip 
 1. In developer mode, open **Tools > Choose tools** and turn on **Chip tools and unsupported adapters**. Then open **Tools > Chip**.
 2. Choose the adapter (on WinUSB).
 3. Type the script or open a file.
-4. Click **Run**. Each line's answer appears below.
+4. Click **Run**.
 5. **Show Report** opens `script-<date>_<time>.json` in `logs\probe\`. The report includes the script.
 
 From the command line: `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -211,9 +203,22 @@ The last two both have "core" in their name. `cargo -p` takes the package names 
 
 A loader is a state machine with no I/O of its own:
 
-- The loader receives the controller's events, the results of its USB requests and its timer.
-- The loader returns **actions** for the app to carry out.
-- So the loader can be tested without the chip, and USB and threading details stay out of it.
+```mermaid
+sequenceDiagram
+    participant L as Loader
+    participant A as App
+    participant C as Chip
+    A->>L: start()
+    loop Until Done
+        L-->>A: Actions<br>(Command, UsbControl, Timer)
+        A->>C: HCI command or USB request
+        C-->>A: Event or USB result
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+So the loader can be tested without the chip, and USB and threading details stay out of it.
 
 1. Copy `crates/transport/bt-chips/src/bringup/sample.rs` to `crates/transport/bt-chips/src/<vendor>.rs` (for example `mediatek.rs`). The sample is a complete loader for a made-up chip, with its tests.
 2. Add `pub mod <vendor>;` to `crates/transport/bt-chips/src/lib.rs`, in alphabetical order with the other modules. Then add `<vendor>` to the `pub use bt_chips::{...}` list in `crates/stack/bt-host/src/lib.rs`. Other code uses the module through that list, as `bt_host::<vendor>`.

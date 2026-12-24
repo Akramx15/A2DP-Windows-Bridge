@@ -25,8 +25,12 @@ on a real adapter or a second PC yet.
 
 ## Testing Share with Windows
 
-```
-device  <->  emulated adapter  <->  BlueCaster (broker)  <->  virtual controller  <->  stand-in for Windows
+```mermaid
+flowchart LR
+    dev["Device<br>(debug peer)"] <--> ad["Emulated<br>adapter"]
+    ad <--> core["BlueCaster<br>(broker)"]
+    core <--> vc["Virtual<br>controller"]
+    vc <--> win["Stand-in for Windows<br>(debug peer)"]
 ```
 
 Set up the Python environment once with `python tools/emu/setup_env.py`. You

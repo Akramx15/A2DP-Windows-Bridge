@@ -16,9 +16,7 @@ BlueCaster pilote directement l'adaptateur Bluetooth (WinUSB). BlueCaster doit d
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Les autres puces MediaTek (plus anciennes) |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-Les puces « pas encore testées » ont un chargeur, mais personne ne l'a encore essayé sur un vrai adaptateur.
-
-Les puces sans chargeur ne fonctionnent pas encore, car personne n'en a écrit. Pour une autre puce MediaTek, partez du chargeur des MT79xx dans `crates/transport/bt-chips/src/mediatek.rs`.
+Pour une autre puce MediaTek, partez du chargeur des MT79xx dans `crates/transport/bt-chips/src/mediatek.rs`.
 
 ### Puces Realtek sous Linux {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ La plupart des distributions fournissent les fichiers de firmware dans `/lib/fir
 Si le nom d'un fichier se termine par `.zst` ou `.xz`, décompressez ce fichier dans `~/.config/bluecaster/firmware`.
 
 ### Ajouter un chargeur
-
-Cette page explique comment ajouter un chargeur.
 
 - Il vous faut un adaptateur équipé de la puce que vous voulez prendre en charge. Les mainteneurs n'en ont pas.
 - Même sans écrire de code, vous pouvez aider : les étapes 1 et 2 produisent le rapport dont un contributeur a besoin.
@@ -68,11 +64,8 @@ Tant que l'adaptateur utilise WinUSB, le Bluetooth de Windows ne peut pas s'en s
 
 ## Étape 2 : lire ce que dit la puce (sonde de la puce)
 
-La sonde enregistre un rapport de ce que la puce indique sur elle-même.
-
-1. Dans la section **Firmware** de la carte de l'adaptateur, cliquez sur **Lire les infos de la puce**.
-2. La pile Bluetooth s'arrête un instant pendant la sonde.
-3. L'Explorateur affiche le rapport : `probe-<date>_<time>.json` dans `logs\probe\`, dans le dossier des paramètres (`%APPDATA%\BlueCaster`). Les 10 rapports les plus récents sont conservés.
+1. Dans la section **Firmware** de la carte de l'adaptateur, cliquez sur **Lire les infos de la puce**. La pile Bluetooth s'arrête un instant pendant la sonde.
+2. L'Explorateur affiche le rapport : `probe-<date>_<time>.json` dans `logs\probe\`, dans le dossier des paramètres (`%APPDATA%\BlueCaster`). Les 10 rapports les plus récents sont conservés.
 
 ### Ce que lit la sonde
 
@@ -112,7 +105,6 @@ Après **Lire les infos de la puce**, la carte de l'adaptateur affiche ce qui a 
 
 Si le rapport est trop long pour l'issue, le champ **Probe report** reste vide et l'Explorateur affiche le fichier à la place. Faites glisser le fichier dans ce champ : GitHub ne crée pas l'issue sans ce fichier.
 
-- Les rapports se trouvent dans `%APPDATA%\BlueCaster\logs\probe`. Le plus récent porte la date la plus récente dans son nom.
 - Un rapport contient l'adresse Bluetooth et le nom de l'adaptateur. Il ne contient rien sur votre casque.
 - Un **Paquet de diagnostic** (écran **Diagnostic**) avec les captures HCI contient aussi les rapports de sonde, sous `probe/`.
 
@@ -160,7 +152,7 @@ Avant d'écrire un chargeur, essayez la séquence capturée sur l'adaptateur à 
 1. En mode développeur, ouvrez **Outils > Choisir les outils** et activez **Outils de la puce et adaptateurs non pris en charge**. Ouvrez ensuite **Outils > Puce**.
 2. Choisissez l'adaptateur (sous WinUSB).
 3. Saisissez le script ou ouvrez un fichier.
-4. Cliquez sur **Exécuter**. La réponse à chaque ligne s'affiche en dessous.
+4. Cliquez sur **Exécuter**.
 5. **Afficher le rapport** ouvre `script-<date>_<time>.json` dans `logs\probe\`. Le rapport contient le script.
 
 En ligne de commande : `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -212,9 +204,22 @@ Les deux derniers ont tous deux « core » dans leur nom. `cargo -p` attend les 
 
 Un chargeur est une machine à états sans E/S propre :
 
-- Le chargeur reçoit les événements du contrôleur, les résultats de ses requêtes USB et son minuteur.
-- Le chargeur renvoie des **actions** que l'application exécute.
-- Le chargeur peut ainsi être testé sans la puce, et les détails liés à l'USB et aux threads restent en dehors de son code.
+```mermaid
+sequenceDiagram
+    participant L as Chargeur
+    participant A as Application
+    participant C as Puce
+    A->>L: start()
+    loop Jusqu'à Done
+        L-->>A: Actions<br>(Command, UsbControl, Timer)
+        A->>C: Commande HCI ou requête USB
+        C-->>A: Événement ou résultat USB
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+Le chargeur peut ainsi être testé sans la puce, et les détails liés à l'USB et aux threads restent en dehors de son code.
 
 1. Copiez `crates/transport/bt-chips/src/bringup/sample.rs` vers `crates/transport/bt-chips/src/<vendor>.rs` (par exemple `mediatek.rs`). L'exemple est un chargeur complet pour une puce imaginaire, avec ses tests.
 2. Ajoutez `pub mod <vendor>;` à `crates/transport/bt-chips/src/lib.rs`, dans l'ordre alphabétique avec les autres modules. Ajoutez ensuite `<vendor>` à la liste `pub use bt_chips::{...}` de `crates/stack/bt-host/src/lib.rs`. Le reste du code accède au module par cette liste, sous le nom `bt_host::<vendor>`.

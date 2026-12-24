@@ -37,13 +37,13 @@ Aşağıdakiler için ilgili ayarı da açmanız gerekir:
 
 ## Geliştirici {#developer}
 
-**Geliştirici** ekranı, cihazları test etmek ve sorun gidermek içindir. Ekrandaki bazı ayarlar yalnızca belirli cihazlarla çalışır. Ekranda dört sekme bulunur: **Özellikler**, **Akış**, **Günlük kaydı** ve **Hata ayıklama**. Bağdaştırıcı ayarları **Bağdaştırıcılar** sayfasındadır.
+**Geliştirici** ekranı, cihazları test etmek ve sorun gidermek içindir. Ekrandaki bazı ayarlar yalnızca belirli cihazlarla çalışır.
 
-Geliştirici modunda menüde **Araçlar** ekranı da görünür. Bu ekranda hangi araçların bulunacağını **Araçlar > Araçları seçin** bölümünden belirleyebilirsiniz.
+**Araçlar** ekranında, **Araçlar > Araçları seçin** bölümünde açtığınız araçlar görünür.
 
 ### Özellikler {#developer-app-settings}
 
-**Özellikler** sekmesindeki ayarlar **Ses**, **Görünüm** ve **Güncelleştirmeler** grupları altında toplanır. Kapalı bir özellik gizlenir ve kullanılmaz.
+Kapalı bir özellik gizlenir ve kullanılmaz.
 
 | Ayar | Ne yapar | Varsayılan |
 |:-----|:---------|:-----------|
@@ -86,7 +86,7 @@ Sekmede ayrıca **Crossfeed** (bkz. [Crossfeed](#crossfeed)) ve **Bildirim alan�
 - Bir bit hızı ayarlamak LHDC V5'in ABR'sini kapatır.
 - Bazı kulaklıklar, Android'in hiç kullanmadığı bit hızlarında sessiz kalır.
 
-Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başladığında etkinleşir. Herhangi bir anahtar açıkken bunu bildiren bir başlık görünür. **Tümünü kapat** tüm anahtarları sıfırlar.
+Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başladığında etkinleşir.
 
 ### Üreticiler {#developer-vendors}
 
@@ -98,16 +98,24 @@ Bu ayarların tümü varsayılan olarak kapalıdır ve bir sonraki akış başla
   - **Hiçbir zaman**
 - OPPO'da ayrıca **Her bağlantıda Hi-Res iste (her seferinde yeniden bağlanır)** ayarı bulunur.
 - vivo'da ayrıca **Her bağlantıda LE Audio'yu denetle** ayarı bulunur.
-- Sony: LDAC'ı seçtiğinizde BlueCaster kulaklığın ses kalitesi modunu açar. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
-- Nothing (ve CMF): LDAC veya LHDC V5'i seçtiğinizde BlueCaster kulaklığın yüksek çözünürlüklü codec ayarında bu codec'i seçer. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
-- Soundcore: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
-- EarFun: LDAC'ı veya bir aptX codec'ini seçtiğinizde BlueCaster kulak içi kulaklığın codec ayarını buna göre değiştirir. Üreticisi olarak EarFun'ı bildirmeyen kulak içi kulaklıklar için **Her zaman**'ı seçin. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
-- Technics, Edifier, Audio-Technica, UGREEN ve Cambridge Audio: LDAC'ı seçtiğinizde BlueCaster kulaklığın LDAC ayarını açar. Audio-Technica'da yalnızca bazı modeller desteklenir. Bu henüz gerçek kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
-- FiiO alıcıları (BTR serisi): LDAC, aptX, aptX HD veya AAC'yi seçtiğinizde alıcı bu codec'i sunmuyorsa BlueCaster codec'i alıcıda açar. FiiO Control, işaretlenmemiş her codec'i kapatır. BlueCaster hiçbir codec'i kapatmaz. Codec yine de görünmezse BlueCaster önceki codec listesini geri yükler. Yalnızca BlueCaster'ın tanıdığı modeller değiştirilir. Bu henüz gerçek alıcılarla denenmediği için yalnızca geliştirici modunda çalışır.
-- SoundPEATS, QCY ve Moondrop: LDAC'ı seçtiğinizde BlueCaster kulak içi kulaklığın LDAC ayarını açar. BlueCaster bu kulak içi kulaklıkları üreticisine göre tanıyamaz, bu nedenle **Otomatik** bunu hiçbir zaman kullanmaz. Bunun yerine o üretici için **Her zaman**'ı seçin. BlueCaster bu durumda yalnızca o üreticinin kulaklıkları gibi yanıt veren kulak içi kulaklıkları değiştirir, diğer cihazlara dokunmaz. SoundPEATS kulak içi kulaklıklarda Multipoint açıkken hiçbir şey değiştirilmez. QCY için LE Audio veya işitme cihazları açık olmalıdır, çünkü BlueCaster QCY kulak içi kulaklıklarını Bluetooth LE üzerinden bulur. Bu henüz gerçek kulak içi kulaklıklarla denenmediği için yalnızca geliştirici modunda çalışır.
+
+Bu codec'lerden birini seçtiğinizde BlueCaster cihazın kendi ayarını da değiştirir. Bu henüz gerçek cihazlarla denenmediği için yalnızca geliştirici modunda çalışır:
+
+| Üretici | Seçilen codec | BlueCaster'ın cihazda yaptığı değişiklik |
+|:--|:--|:--|
+| Sony | LDAC | Ses kalitesi modunu açar |
+| Nothing, CMF | LDAC veya LHDC V5 | Yüksek çözünürlüklü codec ayarında bu codec'i seçer |
+| Soundcore, Technics, Edifier, UGREEN, Cambridge Audio, Audio-Technica (yalnızca bazı modeller) | LDAC | LDAC ayarını açar |
+| EarFun | LDAC veya bir aptX codec'i | Codec ayarını buna göre değiştirir |
+| FiiO alıcıları (BTR serisi) | LDAC, aptX, aptX HD veya AAC | Alıcı codec'i sunmuyorsa codec'i açar |
+| SoundPEATS, QCY, Moondrop | LDAC | LDAC ayarını açar, yalnızca **Her zaman** seçiliyken |
+
+- EarFun: Üreticisi olarak EarFun'ı bildirmeyen kulak içi kulaklıklar için **Her zaman**'ı seçin.
+- FiiO alıcıları (BTR serisi): FiiO Control, işaretlenmemiş her codec'i kapatır. BlueCaster hiçbir codec'i kapatmaz. Codec yine de görünmezse BlueCaster önceki codec listesini geri yükler. Yalnızca BlueCaster'ın tanıdığı modeller değiştirilir.
+- SoundPEATS, QCY ve Moondrop: BlueCaster bu kulak içi kulaklıkları üreticisine göre tanıyamaz, bu nedenle **Otomatik** bunu hiçbir zaman kullanmaz. Bunun yerine o üretici için **Her zaman**'ı seçin. BlueCaster bu durumda yalnızca o üreticinin kulaklıkları gibi yanıt veren kulak içi kulaklıkları değiştirir, diğer cihazlara dokunmaz. SoundPEATS kulak içi kulaklıklarda Multipoint açıkken hiçbir şey değiştirilmez. QCY için LE Audio veya işitme cihazları açık olmalıdır, çünkü BlueCaster QCY kulak içi kulaklıklarını Bluetooth LE üzerinden bulur.
 - SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus ve Haylou: Gürültü denetimi için **Otomatik** ayarı bu kulak içi kulaklıkları verdikleri yanıttan tanıyabilir. Gürültü denetimi görünmezse üretici için **Her zaman**'ı seçin, ardından kulak içi kulaklığı yeniden bağlayın.
 - Birden fazla üretici için **Her zaman**'ı seçerseniz BlueCaster gürültü denetimi için bu üreticileri sırayla dener. Kulak içi kulaklığın kendi bildirdiği üretici önce denenir.
-- Değişiklikler bir sonraki akış başladığında etkinleşir. Değiştirilmiş bir ayar olduğu sürece bunu bildiren bir başlık görünür; **Tümünü kapat** ayarları sıfırlar.
+- Değişiklikler bir sonraki akış başladığında etkinleşir.
 - Geliştirici modu kapalıyken bu ayarlar kullanılmaz.
 
 ### Bağdaştırıcılar {#developer-adapters}
@@ -133,7 +141,7 @@ Geliştirici modu kapatıldığında varsayılanlar geri yüklenir.
 
 ### Eş alıcı testi {#developer-receiver}
 
-Bu aracı kullanmak için **Araçlar > Araçları seçin** bölümünde **Eş alıcı testi** ayarını açın. Araç, başka bir bilgisayardaki ölçüm alıcısına akış yapar ve gönderilenle ulaşanı karşılaştırır (bkz. [Eş alıcı testi](#receiver)).
+Araç, başka bir bilgisayardaki ölçüm alıcısına akış yapar ve gönderilenle ulaşanı karşılaştırır (bkz. [Eş alıcı testi](#receiver)).
 
 ### Yonga {#developer-chip}
 
@@ -196,7 +204,6 @@ Opus 05, PipeWire'ın kendi A2DP Opus üretici codec'idir (vendor ID 0x000005F1,
 - BlueCaster yalnızca stereo müzik gönderir (5.1 / 7.1 yok, dönüş kanalı yok).
 - 48 kHz, 10 ms çerçeveler (alıcı yalnızca bunu destekliyorsa 20 ms).
 - Opus ile aynı libopus kodlayıcısı ve bit hızları kullanılır; bit hızı alıcının sınırını aşmaz.
-- Otomatik bu codec'i hiçbir zaman seçmez. **Codec'ler** ekranında (**Opus (PipeWire) codec'i** ayarı açıkken) veya `-c opus05` ile seçin.
 - Opus 05, PipeWire'ın yeteneklerini sunan sanal bir alıcıya karşı uçtan uca testi geçer, ancak gerçek bir PipeWire alıcısıyla henüz denenmemiştir.
 
 | Ubuntu | PipeWire | Çözdüğü codec'ler |
@@ -223,7 +230,7 @@ PipeWire, A2DP alıcısı olarak Opus 05'i 0.3.57 sürümünden, Android'in Opus
 - 44,1 ve 48 kHz'de, kulak içi kulaklıklar 192 kbps bildirmiyorsa SSC 128 kbps'de çalışır.
 - **ABR**, bağlantı tıkandığında bit hızını düşürür ve bağlantı düzeldiğinde yeniden yükseltir. Galaxy telefonlar da aynısını yapar.
 - Komut satırında `-c ssc` kullanın. 96 kHz için `--rate 96000` ekleyin.
-- 44,1 ve 48 kHz'de en yüksek bit hızı 192 kbps'dir. Yalnızca 96 kHz modu daha yükseğe çıkar ve bu modu yalnızca o modu bildiren kulak içi kulaklıklar kullanabilir.
+- 96 kHz modu yalnızca bu modu bildiren kulak içi kulaklıklarla kullanılabilir.
 - Galaxy Buds 2, 16 bitte 44,1 ve 48 kHz'i, 24 bitte 48 kHz'i bildirir, ancak 96 kHz modu bildirmez. Bu nedenle SSC bu kulak içi kulaklıklarda 48 kHz, 24 bit ve 192 kbps'de çalışır.
 - BlueCaster'ın Samsung ile bir bağlantısı yoktur ve Samsung, BlueCaster'ın SSC desteğini onaylamamıştır.
 
@@ -290,7 +297,7 @@ BlueCaster beklenmedik şekilde kapanırsa cihaz sessiz kalır. Sesi Windows'tan
 
 ## En büyük medya paketi boyutu (cihaz başına) {#max-packet}
 
-**En büyük medya paketi boyutu**, her Bluetooth paketindeki ses verisinin üst sınırını 679 ile 1679 bayt arasında belirler. Farklı bir değer gerektiren ses cihazlarına ayrı değer verebilirsiniz.
+**En büyük medya paketi boyutu**, her Bluetooth paketindeki ses verisinin üst sınırını 679 ile 1679 bayt arasında belirler.
 
 - Değeri **Geliştirici > Akış > Codec ayarları** bölümünde, kayıtlı her cihaz için bir alanda veya CLI modunda `--max-packet <bytes>` ile ayarlayın.
 - Ses cihazının kendi sınırı (MTU) da her zaman geçerlidir ve BlueCaster ikisinden küçük olanı kullanır.
@@ -307,14 +314,32 @@ BlueCaster beklenmedik şekilde kapanırsa cihaz sessiz kalır. Sesi Windows'tan
 
 **Geliştirici > Akış > Codec ayarları > Gönderim kuyruğu sınırı**, bir medya paketinin atılmadan önce gönderim kuyruğunda ne kadar bekleyebileceğini belirler: 50 ile 2000 ms arası (boş = 100 ms).
 
-- Sınırın kendisi gecikme eklemez ve iyi bir bağlantıda hiçbir paket sınıra yaklaşmaz. Sınır, iyi bir bağlantıda gecikmeyi azaltmaz (bkz. [Gecikme](usage#latency)).
+- İyi bir bağlantıda sınır hiçbir şeyi değiştirmez: Hiçbir paket sınıra yaklaşmaz ve gecikme aynı kalır (bkz. [Gecikme](usage#latency)).
 - Sınır yalnızca radyo bağlantısı takıldığında önem kazanır. Bu durumda daha kısa bir sınır, seste bir boşluk karşılığında sonrasında daha az gecikme sağlar.
 
 ## Eskimiş ses ve akışın yeniden başlatılması {#stale-audio}
 
-- Bağdaştırıcı, 100 ms içinde iletemediği medya paketini atar. Yalnızca ses atılır: Denetim iletileri, AVRCP ve aramalar her zaman ulaşır. Bu özelliği olmayan bir bağdaştırıcı tüm paketleri tutar.
-- `BLUECASTER_MEDIA_FLUSH_MS` ortam değişkeni, 1279 ms'ye kadar farklı bir sınır belirler. `0` atmayı kapatır ve gönderim kuyruğu sınırı 350 ms'ye döner (LHDC V5 düşük gecikmede 100 ms).
-- 10 saniye içinde sesin %40'ı veya daha fazlası kaybolursa, bağlantı 5 saniye boyunca kayıpsız çalıştığında akış otomatik olarak yeniden başlar. Yeniden başlatma en fazla 30 saniyede bir yapılır. `BLUECASTER_RESYNC_LOSS_PCT` farklı bir eşik belirler, `0` ise yeniden başlatmayı kapatır.
+Radyo bağlantısı takıldığında, gecikmenin büyümeye devam etmemesi için geciken ses atılır:
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    q{"Paket, gönderim kuyruğu sınırı<br>(100 ms) içinde bağdaştırıcıya<br>aktarıldı mı?"}
+    q -->|"Evet"| a{"Bağdaştırıcı 100 ms<br>içinde iletti mi?"}
+    q -->|"Hayır"| drop["Atılır"]
+    a -->|"Evet"| play["Kulaklıkta çalınır"]
+    a -->|"Hayır"| drop
+    drop -->|"10 saniye içinde sesin<br>%40'ı veya daha fazlası kayıp"| rs["Bağlantı 5 saniye kayıpsız<br>çalışınca akış yeniden başlar"]
+```
+
+- Yalnızca ses atılır: Denetim iletileri, AVRCP ve aramalar her zaman ulaşır. Geciken paketleri atamayan bir bağdaştırıcı tüm paketleri tutar.
+- `BLUECASTER_MEDIA_FLUSH_MS` ortam değişkeni, bağdaştırıcı için 1279 ms'ye kadar farklı bir sınır belirler. `0` atmayı kapatır ve gönderim kuyruğu sınırı 350 ms'ye döner (LHDC V5 düşük gecikmede 100 ms).
+- Akış en fazla 30 saniyede bir otomatik olarak yeniden başlar. `BLUECASTER_RESYNC_LOSS_PCT` farklı bir eşik belirler, `0` ise yeniden başlatmayı kapatır.
 - **Tanılama > Bağlantı kalitesi** ekranındaki **Atılan paketler**, bağdaştırıcının attığı paketleri de içerir.
 
 ## Medya akışını doğrulama (bluecaster_decode) {#verify-stream}
@@ -330,9 +355,7 @@ BlueCaster beklenmedik şekilde kapanırsa cihaz sessiz kalır. Sesi Windows'tan
 - **Tanılama paketini kaydet**, maskelenmiş yakalamaları içerir.
 - Sesi `bluecaster_decode` için korumak üzere, yakalamayı başlatmadan önce **Geliştirici > Günlük kaydı > HCI yakalamalarında sesi koru** seçeneğini açın. CLI modunda `--hci-capture-keep audio` ekleyin.
 - **HCI yakalamalarında adresleri, anahtarları ve girişleri koru** cihaz adlarını da korur. Bu iki seçenekten biri açıkken kaydedilen yakalama tanılama paketine eklenmez.
-- Yakalamayı bağlanmadan önce veya akış sürerken başlatabilirsiniz.
 - Yakalamayı bir bağlantı sırasında başlatırsanız BlueCaster önce hatırladığı bağlantı kurulum paketlerini yazar (L2CAP kanal kurulumu ve codec anlaşması dahil AVDTP sinyalleşmesi). Böylece dosya yine de çözümlenebilir.
-- Tanılama, kayıt sırasında ve kayıt durduktan sonra dosya yolunu gösterir.
 
 {: .warning }
 LDAC 990 kbps'de bir yakalama saatte yaklaşık 0,5 GB büyür. Yalnızca gerektiği kadar yakalayın.

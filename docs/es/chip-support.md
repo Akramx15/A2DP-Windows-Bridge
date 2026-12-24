@@ -16,9 +16,7 @@ BlueCaster controla directamente el adaptador Bluetooth (WinUSB). Por eso, BlueC
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Los demás chips de MediaTek (los más antiguos) |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-Los chips "sin probar" tienen cargador, pero nadie lo ha probado todavía en un adaptador real.
-
-Los chips sin cargador todavía no funcionan porque nadie ha escrito uno. Para otro chip de MediaTek, parta del cargador de los MT79xx en `crates/transport/bt-chips/src/mediatek.rs`.
+Para otro chip de MediaTek, parta del cargador de los MT79xx en `crates/transport/bt-chips/src/mediatek.rs`.
 
 ### Chips Realtek en Linux {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ La mayoría de las distribuciones incluyen los archivos de firmware en `/lib/fir
 Si un archivo termina en `.zst` o `.xz`, descomprímalo en `~/.config/bluecaster/firmware`.
 
 ### Añadir un cargador {#adding-a-loader}
-
-Esta página explica cómo añadir un cargador.
 
 - Necesita un adaptador con el chip que quiere añadir. Los mantenedores no lo tienen.
 - Aunque no escriba código, puede ayudar: los pasos 1 y 2 generan el informe que necesita quien vaya a escribirlo.
@@ -68,11 +64,8 @@ Mientras el adaptador use WinUSB, el Bluetooth de Windows no puede usar el adapt
 
 ## Paso 2: Leer lo que dice el chip (sondeo del chip) {#step-2-read-what-the-chip-says-chip-probe}
 
-El sondeo del chip guarda un informe de lo que el chip dice de sí mismo.
-
-1. En la sección **Firmware** de la tarjeta del adaptador, haga clic en **Leer datos del chip**.
-2. La pila Bluetooth se detiene un momento mientras se ejecuta el sondeo.
-3. El Explorador de archivos abre el informe: `probe-<date>_<time>.json` en `logs\probe\` de la carpeta de configuración (`%APPDATA%\BlueCaster`). Se conservan los 10 informes más recientes.
+1. En la sección **Firmware** de la tarjeta del adaptador, haga clic en **Leer datos del chip**. La pila Bluetooth se detiene un momento mientras se ejecuta el sondeo.
+2. El Explorador de archivos abre el informe: `probe-<date>_<time>.json` en `logs\probe\` de la carpeta de configuración (`%APPDATA%\BlueCaster`). Se conservan los 10 informes más recientes.
 
 ### Qué lee el sondeo {#what-the-probe-reads}
 
@@ -112,7 +105,6 @@ Después de **Leer datos del chip**, la tarjeta del adaptador muestra lo que se 
 
 Si el informe es demasiado largo para el issue, el campo **Probe report** queda vacío y el Explorador de archivos muestra el archivo. Arrastre el archivo a ese campo; GitHub no creará el issue sin él.
 
-- Los informes están en `%APPDATA%\BlueCaster\logs\probe`. El más nuevo es el que lleva la fecha más reciente en el nombre.
 - Un informe contiene la dirección Bluetooth y el nombre del adaptador. Un informe no contiene nada sobre sus auriculares.
 - Un **Paquete de diagnóstico** (pantalla **Diagnóstico**) con las capturas HCI incluidas también lleva los informes de sondeo, en `probe/`.
 
@@ -160,7 +152,7 @@ Antes de escribir un cargador, pruebe en el adaptador la secuencia capturada con
 1. En modo de desarrollador, abra **Herramientas > Elegir herramientas** y active **Herramientas del chip y adaptadores no compatibles**. Después, abra **Herramientas > Chip**.
 2. Elija el adaptador (con WinUSB).
 3. Escriba el script o abra un archivo.
-4. Haga clic en **Ejecutar**. La respuesta a cada línea aparece debajo.
+4. Haga clic en **Ejecutar**.
 5. **Mostrar informe** abre `script-<date>_<time>.json` en `logs\probe\`. El informe incluye el script.
 
 Desde la línea de comandos: `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -212,9 +204,22 @@ Los dos últimos llevan «core» en el nombre. `cargo -p` acepta los nombres de 
 
 Un cargador es una máquina de estados sin E/S propia:
 
-- El cargador recibe los eventos del controlador Bluetooth, los resultados de sus solicitudes USB y su temporizador.
-- El cargador devuelve **acciones** que ejecuta la aplicación.
-- Así, el cargador se puede probar sin el chip, y los detalles de USB y de hilos quedan fuera de él.
+```mermaid
+sequenceDiagram
+    participant L as Cargador
+    participant A as Aplicación
+    participant C as Chip
+    A->>L: start()
+    loop Hasta Done
+        L-->>A: Acciones<br>(Command, UsbControl, Timer)
+        A->>C: Comando HCI o solicitud USB
+        C-->>A: Evento o resultado USB
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+Así, el cargador se puede probar sin el chip, y los detalles de USB y de hilos quedan fuera de él.
 
 1. Copie `crates/transport/bt-chips/src/bringup/sample.rs` a `crates/transport/bt-chips/src/<vendor>.rs` (por ejemplo `mediatek.rs`). El ejemplo es un cargador completo para un chip inventado, con sus pruebas.
 2. Añada `pub mod <vendor>;` a `crates/transport/bt-chips/src/lib.rs`, en orden alfabético con los demás módulos. Después, añada `<vendor>` a la lista `pub use bt_chips::{...}` de `crates/stack/bt-host/src/lib.rs`. El resto del código accede al módulo desde esa lista, como `bt_host::<vendor>`.

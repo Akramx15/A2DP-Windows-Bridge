@@ -8,7 +8,7 @@ nav_order: 1.5
 # Actualizar desde versiones anteriores
 {: .no_toc }
 
-Qué cambia al actualizar desde una versión anterior y cómo se comportaban las versiones anteriores. Si es un usuario nuevo, puede saltarse esta página.
+Si es un usuario nuevo, puede saltarse esta página.
 
 ## Contenido
 {: .no_toc .text-delta }
@@ -24,7 +24,6 @@ Ejecute el instalador sobre la v1. Los perfiles, los emparejamientos con los aur
 
 - La página **Listo para Instalar** del instalador indica qué versiones anteriores desinstalará primero (la v1, o cualquier 2.0.x).
 - Si la v1 está en ejecución, el instalador le pide que la cierre.
-- El instalador desinstala la v1, pero conserva la carpeta de configuración.
 - Un adaptador que ya tiene WinUSB (instalado con Zadig) lo conserva.
 - Si **Iniciar con Windows** estaba activado, Windows inicia ahora la versión nueva.
 - En su primer inicio, la v2 copia la configuración de la v1 en `%APPDATA%\BlueCaster\backup\v1\` antes de leerla.
@@ -106,8 +105,6 @@ Todos están corregidos en la versión actual:
 - Antes de la 2.0.2, Desconectar mantenía el enlace, así que los auriculares no podían conectarse a un teléfono.
 
 ### Qué resultaron ser los informes {#reports}
-
-Todos los informes sobre el lado inalámbrico recibidos hasta ahora, agrupados según su causa final.
 
 | Causa | Informes | Ejemplos |
 |:--|:--|:--|

@@ -16,9 +16,7 @@ BlueCaster, Bluetooth bağdaştırıcısını doğrudan (WinUSB üzerinden) yön
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Diğer (eski) MediaTek yongaları |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-"Test edilmedi" sütunundaki yongaların yükleyicisi var, ancak yükleyici henüz gerçek bir bağdaştırıcıda denenmedi.
-
-Yükleyicisi olmayan yongalar henüz çalışmaz, çünkü kimse bu yongalar için yükleyici yazmadı. Başka bir MediaTek yongası için `crates/transport/bt-chips/src/mediatek.rs` dosyasındaki MT79xx yükleyicisinden başlayın.
+Başka bir MediaTek yongası için `crates/transport/bt-chips/src/mediatek.rs` dosyasındaki MT79xx yükleyicisinden başlayın.
 
 ### Linux'ta Realtek yongaları {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ Linux'ta BlueCaster, Realtek üretici yazılımını farklı bir yükleyiciyle y
 Bir dosyanın adı `.zst` veya `.xz` ile bitiyorsa dosyanın sıkıştırmasını `~/.config/bluecaster/firmware` klasörüne açın.
 
 ### Yükleyici ekleme
-
-Bu sayfada yükleyicinin nasıl ekleneceği açıklanır.
 
 - Desteklemek istediğiniz yongaya sahip bir bağdaştırıcınız olmalıdır. Proje geliştiricilerinde böyle bir bağdaştırıcı yok.
 - Kod yazmasanız da yardımcı olabilirsiniz: 1. ve 2. adımlar, katkıda bulunacak kişinin ihtiyaç duyduğu raporu oluşturur.
@@ -68,11 +64,8 @@ Bağdaştırıcı WinUSB kullandığı sürece Windows'un kendi Bluetooth'u bu b
 
 ## Adım 2: Yonganın bildirdiklerini okuyun (yonga yoklaması)
 
-Yonga yoklaması, yonganın kendisi hakkında bildirdiklerini bir rapora kaydeder.
-
-1. Bağdaştırıcı kartının **Üretici yazılımı** bölümünde **Yonga bilgilerini oku** düğmesine tıklayın.
-2. Yoklama çalışırken Bluetooth yığını kısa bir süre durur.
-3. Dosya Gezgini raporu açar: ayarlar klasöründeki (`%APPDATA%\BlueCaster`) `logs\probe\` içinde `probe-<date>_<time>.json`. En yeni 10 rapor saklanır.
+1. Bağdaştırıcı kartının **Üretici yazılımı** bölümünde **Yonga bilgilerini oku** düğmesine tıklayın. Yoklama çalışırken Bluetooth yığını kısa bir süre durur.
+2. Dosya Gezgini raporu açar: ayarlar klasöründeki (`%APPDATA%\BlueCaster`) `logs\probe\` içinde `probe-<date>_<time>.json`. En yeni 10 rapor saklanır.
 
 ### Yoklamanın okudukları
 
@@ -112,7 +105,6 @@ Bağdaştırıcının VID:PID değerini veya örnek kimliğini kullanın (ikisi 
 
 Rapor issue için fazla uzunsa **Probe report** alanı boş kalır ve Dosya Gezgini rapor dosyasını gösterir. Dosyayı bu alana sürükleyin; dosya olmadan GitHub issue'yu oluşturmaz.
 
-- Raporlar `%APPDATA%\BlueCaster\logs\probe` klasöründedir. En yeni raporun adında en son tarih bulunur.
 - Rapor, bağdaştırıcının Bluetooth adresini ve adını içerir. Rapor, kulaklıklarınız hakkında hiçbir bilgi içermez.
 - HCI kayıtlarını içeren bir **tanılama paketi** (**Tanılama** ekranı), yoklama raporlarını da `probe/` altında içerir.
 
@@ -160,7 +152,7 @@ Yükleyiciyi yazmadan önce, kaydedilen diziyi bir **yonga betiği** ile bağda�
 1. Geliştirici modunda **Araçlar > Araçları seçin** bölümünde **Yonga araçları ve desteklenmeyen bağdaştırıcılar** ayarını açın. Ardından **Araçlar > Yonga** aracını açın.
 2. WinUSB kullanan bağdaştırıcıyı seçin.
 3. Betiği yazın veya bir dosya açın.
-4. **Çalıştır** düğmesine tıklayın. Her satırın yanıtı aşağıda görünür.
+4. **Çalıştır** düğmesine tıklayın.
 5. **Raporu göster**, `logs\probe\` içindeki `script-<date>_<time>.json` dosyasını açar. Rapor, betiği de içerir.
 
 Komut satırından: `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -212,9 +204,22 @@ Son ikisinin adında "core" geçer. `cargo -p`, yukarıdaki paket adlarını al�
 
 Yükleyici, kendi G/Ç işlemi olmayan bir durum makinesidir:
 
-- Yükleyici, denetleyicinin olaylarını, kendi USB isteklerinin sonuçlarını ve zamanlayıcısını alır.
-- Yükleyici, uygulamanın yürüteceği **eylemler** döndürür.
-- Böylece yükleyici yonga olmadan test edilebilir ve USB ile iş parçacığı ayrıntıları yükleyicinin dışında kalır.
+```mermaid
+sequenceDiagram
+    participant L as Yükleyici
+    participant A as Uygulama
+    participant C as Yonga
+    A->>L: start()
+    loop Done gelene kadar
+        L-->>A: Eylemler<br>(Command, UsbControl, Timer)
+        A->>C: HCI komutu veya USB isteği
+        C-->>A: Olay veya USB sonucu
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+Böylece yükleyici yonga olmadan test edilebilir ve USB ile iş parçacığı ayrıntıları yükleyicinin dışında kalır.
 
 1. `crates/transport/bt-chips/src/bringup/sample.rs` dosyasını `crates/transport/bt-chips/src/<vendor>.rs` olarak kopyalayın (örneğin `mediatek.rs`). Örnek dosya, uydurma bir yonga için testleriyle birlikte eksiksiz bir yükleyicidir.
 2. `crates/transport/bt-chips/src/lib.rs` dosyasına, diğer modüllerle alfabetik sırada `pub mod <vendor>;` ekleyin. Ardından `crates/stack/bt-host/src/lib.rs` dosyasındaki `pub use bt_chips::{...}` listesine `<vendor>` ekleyin. Kodun geri kalanı modüle bu liste üzerinden `bt_host::<vendor>` olarak erişir.

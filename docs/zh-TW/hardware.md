@@ -10,12 +10,7 @@ nav_order: 2.5
 
 以下是曾與 BlueCaster 搭配使用的介面卡與耳機，資料來自維護者的測試與使用者的回報。
 
-| 標記 | 意義 |
-|:--|:--|
-| ✅ | 可用 |
-| ⚠️ | 可用但有限制，或部分可用 |
-| ❌ | 無法使用 |
-| ❓ | 尚未確認 |
+✅ 可用 · ⚠️ 可用但有限制，或部分可用 · ❌ 無法使用 · ❓ 尚未確認
 
 {: .note }
 您在其他硬體上試過 BlueCaster 嗎？請開一個 [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) 告訴我們（編解碼器相關請回報到 [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11)），並附上 **診斷 > 複製診斷資訊** 複製的文字。
@@ -47,7 +42,7 @@ nav_order: 2.5
 | 「MA530」介面卡 | 未提供 | – | USB 接收器 | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3)、[#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN 藍牙 5.4 與 6.0 接收器 | 未提供 | – | USB 接收器 | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-BlueCaster 使用內建介面卡時，Windows 無法使用藍牙。Qualcomm 介面卡目前還沒有回報。請參閱 [建議的介面卡](setup#adapters)。
+Qualcomm 介面卡目前還沒有回報。請參閱 [建議的介面卡](setup#adapters)。
 
 ## 耳機 {#headphones}
 

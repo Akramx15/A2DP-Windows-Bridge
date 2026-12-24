@@ -7,8 +7,7 @@ english_only: true
 
 # BlueCaster driver method (developer note)
 
-BlueCaster can talk to a USB Bluetooth adapter in two ways. For now, both
-are available side by side:
+BlueCaster can talk to a USB Bluetooth adapter in two ways:
 
 - **WinUSB** (the default for everyone): Windows' own generic USB driver.
   Microsoft signs it, so BlueCaster ships no driver.
@@ -49,6 +48,9 @@ config:
   flowchart:
     wrappingWidth: 480
     rankSpacing: 30
+    subGraphTitleMargin:
+      top: 4
+      bottom: 16
 ---
 flowchart TB
     subgraph common["Common to both methods"]
@@ -209,6 +211,18 @@ adapter on BlueCaster driver, the app can reset the USB port instead, which
 Windows handles as a replug. The reset needs no administrator rights and no
 signed-in user, so it also works in the service. The rules are in
 `crates/app/core/src/port_cycle.rs`.
+
+```mermaid
+flowchart TD
+    fail["The start failed, and<br>a replug may help"] --> limit{"Already reset in the<br>last 5 minutes?"}
+    limit -->|no| cycle["CYCLE_PORT"]
+    cycle --> back{"Adapter gone within 3 s<br>and back within 10 s?"}
+    back -->|yes| again["Start the stack<br>once more"]
+    again --> ok["Adapter works"]
+    again -->|fails| msg["The user sees<br>the usual message"]
+    limit -->|yes| msg
+    back -->|no| msg
+```
 
 - **After a failed start.** The core resets the port when the controller did
   not answer, a firmware download stopped part way, or a firmware loader

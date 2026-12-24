@@ -16,9 +16,7 @@ BlueCaster는 Bluetooth 어댑터를 WinUSB로 직접 다룹니다. 그래서 �
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | 그 밖의 (이전) MediaTek 칩 |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-"테스트하지 않음" 칩에는 로더가 있지만, 아직 실제 어댑터에서 시험해 본 사람이 없습니다.
-
-로더가 없는 칩은 아직 작동하지 않습니다. 아직 아무도 로더를 작성하지 않았기 때문입니다. 다른 MediaTek 칩을 지원하려면 `crates/transport/bt-chips/src/mediatek.rs`의 MT79xx 로더에서 시작하세요.
+다른 MediaTek 칩을 지원하려면 `crates/transport/bt-chips/src/mediatek.rs`의 MT79xx 로더에서 시작하세요.
 
 ### Linux의 Realtek 칩 {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ Linux에서는 BlueCaster가 다른 로더로 Realtek 펌웨어를 로드합니�
 파일 이름이 `.zst`나 `.xz`로 끝나면 `~/.config/bluecaster/firmware`에 압축을 풀어 넣으세요.
 
 ### 로더 추가하기
-
-이 페이지에서는 로더를 추가하는 방법을 설명합니다.
 
 - 지원하려는 칩이 들어간 어댑터가 필요합니다. 메인테이너에게는 이런 어댑터가 없습니다.
 - 코드를 쓰지 않더라도 도울 수 있습니다. 1단계와 2단계를 따르면 기여자에게 필요한 보고서가 만들어집니다.
@@ -68,11 +64,8 @@ Linux에서는 BlueCaster가 다른 로더로 Realtek 펌웨어를 로드합니�
 
 ## 2단계: 칩의 응답 읽기(칩 프로브)
 
-칩 프로브는 칩이 스스로 알려 주는 내용을 보고서로 저장합니다.
-
-1. 어댑터 카드의 **펌웨어** 부분에서 **칩 정보 읽기**를 클릭합니다.
-2. 프로브가 실행되는 동안 Bluetooth 스택이 잠시 멈춥니다.
-3. 탐색기에 보고서가 표시됩니다. 보고서는 설정 폴더(`%APPDATA%\BlueCaster`)의 `logs\probe\`에 `probe-<date>_<time>.json`으로 저장되며, 최근 10개가 보관됩니다.
+1. 어댑터 카드의 **펌웨어** 부분에서 **칩 정보 읽기**를 클릭합니다. 프로브가 실행되는 동안 Bluetooth 스택이 잠시 멈춥니다.
+2. 탐색기에 보고서가 표시됩니다. 보고서는 설정 폴더(`%APPDATA%\BlueCaster`)의 `logs\probe\`에 `probe-<date>_<time>.json`으로 저장되며, 최근 10개가 보관됩니다.
 
 ### 프로브가 읽는 내용
 
@@ -112,7 +105,6 @@ Linux에서는 BlueCaster가 다른 로더로 Realtek 펌웨어를 로드합니�
 
 보고서가 너무 길어 이슈에 들어가지 않으면 **Probe report** 칸이 비어 있고, 대신 탐색기에 파일이 표시됩니다. 파일을 이 칸에 끌어다 놓으세요. 파일이 없으면 GitHub에서 이슈를 만들 수 없습니다.
 
-- 보고서는 `%APPDATA%\BlueCaster\logs\probe`에 있습니다. 이름의 날짜가 가장 최근인 파일이 최신 보고서입니다.
 - 보고서에는 어댑터의 Bluetooth 주소와 이름이 들어 있습니다. 헤드폰에 관한 정보는 들어 있지 않습니다.
 - HCI 캡처를 포함한 **진단 패키지**(**진단** 화면)에도 프로브 보고서가 `probe/` 아래에 들어 있습니다.
 
@@ -160,7 +152,7 @@ Linux에서는 BlueCaster가 다른 로더로 Realtek 펌웨어를 로드합니�
 1. 개발자 모드에서 **도구 > 도구 선택**을 열고 **칩 도구 및 미지원 어댑터**를 켭니다. 그런 다음 **도구 > 칩**을 엽니다.
 2. 어댑터(WinUSB 할당)를 고릅니다.
 3. 스크립트를 입력하거나 파일을 엽니다.
-4. **실행**을 클릭합니다. 각 줄의 응답이 아래에 표시됩니다.
+4. **실행**을 클릭합니다.
 5. **보고서 보기**를 누르면 `logs\probe\`의 `script-<date>_<time>.json`이 열립니다. 보고서에는 스크립트도 들어 있습니다.
 
 명령줄에서는 `bluecaster-core --cli -u <adapter> --script <file>`을 실행합니다.
@@ -212,9 +204,22 @@ upload-bulk patch.bin fc09 01      # 같은 것을 bulk OUT 파이프로
 
 로더는 직접 I/O를 하지 않는 상태 머신입니다.
 
-- 로더는 컨트롤러의 이벤트, USB 요청의 결과, 타이머를 입력으로 받습니다.
-- 로더는 앱이 실행할 **동작(action)**을 돌려줍니다.
-- 그래서 칩 없이도 로더를 테스트할 수 있고, USB와 스레드 처리는 로더 밖에 둘 수 있습니다.
+```mermaid
+sequenceDiagram
+    participant L as 로더
+    participant A as 앱
+    participant C as 칩
+    A->>L: start()
+    loop Done까지
+        L-->>A: 동작<br>(Command, UsbControl, Timer)
+        A->>C: HCI 명령 또는 USB 요청
+        C-->>A: 이벤트 또는 USB 결과
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+그래서 칩 없이도 로더를 테스트할 수 있고, USB와 스레드 처리는 로더 밖에 둘 수 있습니다.
 
 1. `crates/transport/bt-chips/src/bringup/sample.rs`를 `crates/transport/bt-chips/src/<vendor>.rs`(예: `mediatek.rs`)로 복사합니다. 샘플은 가상의 칩용 완전한 로더이며 테스트도 들어 있습니다.
 2. `crates/transport/bt-chips/src/lib.rs`에 `pub mod <vendor>;`를 다른 모듈과 알파벳 순서에 맞춰 추가합니다. 이어서 `crates/stack/bt-host/src/lib.rs`의 `pub use bt_chips::{...}` 목록에 `<vendor>`를 추가합니다. 나머지 코드는 이 목록을 통해 `bt_host::<vendor>`로 모듈을 사용합니다.

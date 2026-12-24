@@ -10,12 +10,7 @@ nav_order: 2.5
 
 BlueCaster ile kullanılan bağdaştırıcılar ve kulaklıklar. Liste, geliştiricinin testlerine ve kullanıcı bildirimlerine dayanır.
 
-| İşaret | Anlamı |
-|:--|:--|
-| ✅ | Çalışıyor |
-| ⚠️ | Kısıtlamalarla veya kısmen çalışıyor |
-| ❌ | Çalışmıyor |
-| ❓ | Doğrulanmadı |
+✅ Çalışıyor · ⚠️ Kısıtlamalarla veya kısmen çalışıyor · ❌ Çalışmıyor · ❓ Doğrulanmadı
 
 {: .note }
 Başka bir donanım denediniz mi? Lütfen bir [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) açarak (codec'ler için [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11) numaralı konuya yazarak) bize bildirin ve **Tanılama > Tanılamayı kopyala** ile kopyalanan metni ekleyin.
@@ -47,7 +42,7 @@ Başka bir donanım denediniz mi? Lütfen bir [issue](https://github.com/SeiyaFu
 | "MA530" bağdaştırıcı | Belirtilmedi | – | USB bağdaştırıcı | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3), [#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN Bluetooth 5.4 ve 6.0 bağdaştırıcılar | Belirtilmedi | – | USB bağdaştırıcı | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-BlueCaster yerleşik bir bağdaştırıcıyı kullanırken Windows'ta Bluetooth kullanılamaz. Qualcomm bağdaştırıcıları için henüz bildirim yok. Bkz. [Önerilen bağdaştırıcılar](setup#adapters).
+Qualcomm bağdaştırıcıları için henüz bildirim yok. Bkz. [Önerilen bağdaştırıcılar](setup#adapters).
 
 ## Kulaklıklar {#headphones}
 

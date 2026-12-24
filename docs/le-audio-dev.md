@@ -249,6 +249,31 @@ Hooks that modules implement are in bold.
 8. **Stack deinit** (run loop stopped): **`on_stack_deinit`**, no BTstack
    calls. Device ids restart from 0 with the next BtHost.
 
+Steps 5 and 6 on the wire:
+
+```mermaid
+sequenceDiagram
+    participant D as LE Audio device
+    participant B as BlueCaster
+    participant C as Adapter
+    B->>D: Config Codec
+    B->>C: LE Set CIG Parameters
+    B->>D: Config QoS
+    B->>D: Enable (contexts, CCID list)
+    B->>C: LE Create CIS (all CIS at once)
+    opt With the microphone
+        B->>D: Receiver Start Ready
+    end
+    Note over D,C: Streaming
+    B->>D: Disable
+    opt With the microphone
+        B->>D: Receiver Stop Ready
+    end
+    B->>C: HCI_Disconnect of the CIS
+    B->>D: Release
+    B->>C: LE Remove CIG
+```
+
 ## Module hooks (`le/module.rs`)
 
 A module file has `pub fn create(setup: &mut LeModuleSetup) -> LeModuleEntry`.
@@ -544,6 +569,17 @@ Status and profile:
 - Changing them restarts the LE stream.
 
 ## Audio path
+
+```mermaid
+flowchart LR
+    cap["Capture"] --> enc["LE encode thread:<br>downmix, resampling,<br>LC3 per channel"]
+    enc --> q["SduQueue<br>(jitter buffer)"]
+    q --> snd["IsoSender<br>(BTstack thread)"]
+    snd --> dev["Headset"]
+    mic["Headset<br>microphone"] --> rx["IsoRx<br>(ring)"]
+    rx --> dec["le-decode thread:<br>jitter buffer, LC3,<br>mono mix"]
+    dec --> out["Renderer or<br>WAV file"]
+```
 
 ### Encoding
 
@@ -1126,8 +1162,7 @@ The layout (`le_audio::broadcast::BroadcastLayout`) is set by
 `--auracast-layout`, the Auracast tab's channel choice, or
 `stream.start_broadcast`'s `layout`. Values: stereo, mono, split and
 `matrix_<front>_<rear>`. Some of those have older names: quad, front_rear,
-pairs, rear_subgroups, subgroups. Split comes first below, then the matrix
-layouts built on it.
+pairs, rear_subgroups, subgroups.
 
 | Layout | Broadcasts | BIGs |
 |--------|------------|------|
@@ -1371,8 +1406,6 @@ Why a separate choice: adapters differ here.
 - Some cannot broadcast: on the Intel AX211 the broadcast setup timed out.
 - Some only broadcast, with no classic Bluetooth, but run more BIGs than the
   others: an nRF5340 DK runs four, the ASUS BT600 two.
-- So the adapter for everything else and the one for Auracast are chosen
-  apart.
 
 Empty, **Use the current adapter**: the adapter everything else uses.
 

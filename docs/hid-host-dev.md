@@ -151,6 +151,15 @@ device again that is already on the list starts no check.
 
 #### Countdown
 
+```mermaid
+stateDiagram-v2
+    [*] --> Unconfirmed: hid.add
+    Unconfirmed --> Countdown: ready for input
+    Unconfirmed --> Removed: not ready<br>within 120 s
+    Countdown --> Confirmed: input from this<br>device delivered
+    Countdown --> Removed: 30 s without input,<br>or the device stays away
+```
+
 - The countdown of 30 seconds starts when the device is ready for input
   (`HidEvent::Ready`). Pairing with a number comes first.
   - **Classic Bluetooth**: ready once its channels are open and its report
@@ -378,14 +387,14 @@ UAC prompts and administrator windows.
 
 ### Stage 1: capture agent
 
-Stage 1 is done. With `--capture-agent`, a second process captures the audio
+With `--capture-agent`, a second process captures the audio
 and passes it to the core through shared memory (`crates/audio/pcm-link`,
 `audio-capture/src/remote.rs`, `win-sys/src/shm.rs`). This second process is
 the agent (`bluecaster-core.exe --agent`).
 
 ### Stage 2: session host
 
-The foundation of stage 2 is done too: `crates/platform/session-host`.
+The code is in `crates/platform/session-host`.
 
 - With `--session-agent`, the core serves the agent pipe
   `\\.\pipe\bluecaster-agent-<user SID><instance>`. `--capture-agent` still works.
@@ -414,7 +423,7 @@ The facade:
 - Stage 3 checks the connecting agent in one place: `authorize` (hub.rs).
 - Stage 4 starts the agent in the user's session in one place: `launch_agent` (hub.rs).
 
-Stage 2 is done. Every group of user-session work goes through the facade:
+Every group of user-session work goes through the facade:
 
 | Group | What runs in the agent |
 | --- | --- |
@@ -539,6 +548,21 @@ The tests simulate an elevated client, which only the test build allows.
 `bluecaster-core.exe --service` is the service's entry point. Windows'
 service control manager starts it.
 
+```mermaid
+flowchart LR
+    subgraph s0["Session 0"]
+        svc["bluecaster-core.exe<br>--service<br>(LocalSystem)"]
+    end
+    subgraph con["Console session"]
+        ui["bluecaster.exe<br>(the window)"]
+        agent["Agent<br>(as the user)"]
+        helper["Input helper<br>(as SYSTEM)"]
+    end
+    svc <-->|"bluecaster-service"| ui
+    svc <-->|"bluecaster-service-agent"| agent
+    svc <-->|"pipe with a<br>random name"| helper
+```
+
 - The service runs the headless core in service mode, with the data folder
   `%ProgramData%\BlueCaster` (`core/src/service_host.rs`, `win-sys/src/service.rs`).
 - The service reports start and stop progress.
@@ -593,7 +617,7 @@ service control manager starts it.
 
 ### What the user gets in service mode (stage 4)
 
-The signed-in user cannot open the service's folder. Service mode handles that as follows.
+The signed-in user cannot open the service's folder.
 
 #### Files the user asked for
 
@@ -921,7 +945,7 @@ build) copies without checking.
 
 #### Checking the state
 
-These commands show the service's state without changing it:
+Read-only commands:
 
 ```
 sc qc BlueCaster
@@ -952,8 +976,7 @@ The user's own folder is not affected.
 
 ### Test plan
 
-This is the shortest sequence that covers everything not yet run. Each
-step says what to look at and how to undo it.
+The shortest sequence that covers everything not yet run.
 
 {: .note }
 Step 9 needs two builds with different versions: install the older one in

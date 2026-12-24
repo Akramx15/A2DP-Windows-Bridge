@@ -22,7 +22,6 @@ Dağıtılan `bluecaster-core.exe`, [BTstack](https://github.com/bluekitchen/bts
 
 **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** dosyası tüm üçüncü taraf bileşenleri listeler.
 
-- **Bileşenler**: BTstack, libldac, libopenaptx, fdk-aac, LHDC V5 kodlayıcısı, libopus, SSC kodlayıcısı, aptX Adaptive kodlayıcısı, Rust crate'leri, GPUI ve diğerleri.
 - **Her bileşen için**: sabitlenen sürüm, lisans, yükümlülükler ve patent, ticari marka ve sertifika notları.
 
 Dosyayı ve lisans metinlerini nerede bulabilirsiniz:

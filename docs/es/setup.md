@@ -90,17 +90,25 @@ Ambos cables son donationware de VB-Audio ([vb-cable.com](https://vb-cable.com/)
 
 ### 4. Configuración general {#4-general-settings}
 
-Elija el tema y las opciones de inicio, notificaciones y actualizaciones, igual que en Configuración. La primera configuración activa **Iniciar con Windows** e **Iniciar en la bandeja**.
+Las mismas opciones están en Configuración. La primera configuración activa **Iniciar con Windows** e **Iniciar en la bandeja**.
 
 ## Paso 2: Asignar WinUSB al adaptador {#winusb}
 
-BlueCaster controla el adaptador directamente mediante WinUSB, el controlador USB genérico incluido en Windows. Con un **adaptador dedicado**, el Bluetooth integrado sigue funcionando en Windows.
+BlueCaster controla el adaptador directamente mediante WinUSB, el controlador USB genérico incluido en Windows.
 
-**Preparar este adaptador**, en el asistente, lo hace por usted. Para hacerlo a mano:
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 60
+---
+flowchart LR
+    win["Controlador de Windows<br>El adaptador funciona en Windows"] -->|"Preparar este adaptador"| usb["WinUSB<br>El adaptador funciona en BlueCaster"]
+    usb -->|"Restaurar el controlador original"| win
+```
 
-1. Abra la pantalla **Adaptador**.
-2. Haga clic en **Reemplazar por el controlador WinUSB** y confirme la solicitud de permisos de administrador.
-3. La línea del controlador indica ahora **WinUSB**.
+**Preparar este adaptador**, en el asistente, lo hace por usted. Para hacerlo a mano, haga clic en **Reemplazar por el controlador WinUSB** en la pantalla **Adaptador**.
 
 Si la línea del controlador muestra **Reconecte o reinicie Windows**, desconecte el adaptador y vuelva a conectarlo (si es un adaptador integrado, reinicie Windows). Hasta entonces, la conexión falla con `failed to initialize WinUSB (error 50)`.
 
@@ -121,8 +129,7 @@ Mientras el adaptador tiene WinUSB, el Bluetooth de Windows no puede usarlo. Si 
 |:--|:--|:--|
 | **Restaurar el controlador Bluetooth original** | Restaura cada adaptador al que BlueCaster asignó WinUSB | Activada |
 | **Eliminar los datos de usuario** | Elimina la configuración, los códecs, los emparejamientos y el firmware de `%APPDATA%\BlueCaster` | Activada |
-| **Quitar VB-CABLE** | Aparece cuando VB-CABLE está instalado | Desactivada, porque otras aplicaciones pueden usarlo |
-| **Quitar Hi-Fi Cable** | Aparece cuando el Hi-Fi Cable está instalado | Desactivada, porque otras aplicaciones pueden usarlo |
+| **Quitar VB-CABLE**, **Quitar Hi-Fi Cable** | Desinstala el cable virtual | Desactivada, porque otras aplicaciones pueden usarlo |
 
 - Para los adaptadores configurados con Zadig, **Restaurar el controlador Bluetooth original** está desactivada de forma predeterminada. Si la activa, Windows elige su controlador.
 - Las actualizaciones y una desinstalación silenciosa (`/S`) conservan WinUSB y los datos de usuario.
@@ -168,10 +175,9 @@ Para ver la dirección de unos auriculares emparejados con Windows, abra **Confi
 Los auriculares que Windows emparejó a través de este adaptador pueden conservar ese emparejamiento.
 
 - **Importar emparejamientos de Windows**, en el asistente, los muestra. Los dispositivos importados se conectan sin modo de emparejamiento.
-- Windows solicita permiso de administrador.
 - **Añadir de todos modos** vuelve a emparejar un dispositivo así como dispositivo nuevo.
 
-Los auriculares nuevos empiezan con el códec en **Automático** y el audio del sistema como origen. Consulte [Uso](usage) para todo lo demás.
+Consulte [Uso](usage) para todo lo demás.
 
 ---
 
@@ -184,13 +190,7 @@ Sin el firmware, un adaptador Realtek se abre igualmente y parece estar bien, pe
 
 ### En la aplicación (descarga guiada) {#in-the-app-guided-download}
 
-La pantalla **Adaptador** y el asistente muestran el estado del firmware:
-
-| Estado | Significado |
-|:--|:--|
-| **Firmware correcto** | Los archivos de firmware están en su sitio |
-| **No necesita archivos de Realtek** | El chip está en **No Realtek** |
-| **Firmware no encontrado** | Faltan archivos. El estado indica sus nombres |
+La pantalla **Adaptador** y el asistente muestran el estado del firmware. **Firmware no encontrado** indica también qué archivos faltan. **No necesita archivos de Realtek** significa que el chip está en **No Realtek**.
 
 **Descargar firmware** descarga los archivos de linux-firmware (kernel.org), los comprueba y los guarda en la carpeta de firmware. Los archivos no forman parte de BlueCaster y solo se descargan cuando usted lo pide.
 
@@ -331,7 +331,7 @@ Mientras BlueCaster usa un adaptador, el Bluetooth del sistema no puede usar ese
 - **Permisos:** El programa auxiliar abre el adaptador para BlueCaster, así que puede ejecutar BlueCaster sin `sudo`. Todos los usuarios de este equipo pueden usar el programa auxiliar.
 - **Actualizaciones:** Vuelva a ejecutar el script de instalación después de actualizar BlueCaster.
 - **Adaptador en uso:** Si BlueCaster indica que el adaptador está en uso, desactive el Bluetooth en la configuración del sistema e inténtelo de nuevo.
-- **Devolver el adaptador al sistema:** Cierre BlueCaster. Después, el sistema puede volver a usar el adaptador. Si el Bluetooth sigue desactivado, actívelo en la configuración del sistema.
+- **Devolver el adaptador al sistema:** Cierre BlueCaster. Si el Bluetooth sigue desactivado, actívelo en la configuración del sistema.
 
 ### Usar el adaptador directamente {#linux-direct}
 

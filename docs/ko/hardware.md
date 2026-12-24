@@ -10,12 +10,7 @@ nav_order: 2.5
 
 BlueCaster에서 사용해 본 어댑터와 헤드폰입니다. 관리자의 테스트 결과와 사용자 보고를 정리했습니다.
 
-| 표시 | 의미 |
-|:--|:--|
-| ✅ | 작동 |
-| ⚠️ | 제한이 있거나 일부만 작동 |
-| ❌ | 작동하지 않음 |
-| ❓ | 확인되지 않음 |
+✅ 작동 · ⚠️ 제한이 있거나 일부만 작동 · ❌ 작동하지 않음 · ❓ 확인되지 않음
 
 {: .note }
 다른 하드웨어를 사용해 보셨나요? [이슈](https://github.com/SeiyaFunaokaJP/BlueCaster/issues)(코덱은 [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11))로 알려 주세요. **진단 > 진단 정보 복사**로 복사한 텍스트도 붙여 주세요.
@@ -47,7 +42,7 @@ BlueCaster에서 사용해 본 어댑터와 헤드폰입니다. 관리자의 테
 | "MA530" 어댑터 | 알 수 없음 | – | USB 동글 | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3), [#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN Bluetooth 5.4 및 6.0 동글 | 알 수 없음 | – | USB 동글 | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-BlueCaster가 내장 어댑터를 사용하는 동안에는 Windows에서 Bluetooth를 쓸 수 없습니다. Qualcomm 어댑터는 아직 보고가 없습니다. [권장 어댑터](setup#adapters)를 참고하세요.
+Qualcomm 어댑터는 아직 보고가 없습니다. [권장 어댑터](setup#adapters)를 참고하세요.
 
 ## 헤드폰 {#headphones}
 

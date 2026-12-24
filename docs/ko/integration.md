@@ -18,7 +18,7 @@ nav_order: 2.7
 이런 기능을 쓰는 도구는 [함께 쓰는 도구](works-with)에 정리되어 있습니다.
 
 {: .warning }
-> 프로토콜은 버전에 따라 아직 바뀔 수 있습니다. 정확한 정의는 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)와, 여기서 생성한 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings)의 TypeScript 타입을 기준으로 합니다. 이 페이지는 사용법을 설명할 뿐, 모든 필드를 나열하지는 않습니다.
+> 프로토콜은 버전에 따라 아직 바뀔 수 있습니다. 정확한 정의는 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)와, 여기서 생성한 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings)의 TypeScript 타입을 기준으로 합니다.
 
 ## 목차
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ nav_order: 2.7
 - `<user SID>`는 로그온한 사용자의 SID 문자열(`S-1-5-21-...`)이며, `whoami /user` 등으로 확인할 수 있습니다.
 - 사용자마다 코어와 파이프가 따로 있습니다. 파이프의 DACL은 해당 사용자만 허용하며, 원격 클라이언트는 거부합니다.
 - 파이프는 바이트 모드입니다.
-- 여러 클라이언트가 동시에 연결할 수 있습니다(BlueCaster 창도 그중 하나). 모든 클라이언트가 같은 상태와 이벤트를 받습니다.
+- 여러 클라이언트가 동시에 연결할 수 있습니다(BlueCaster 창도 그중 하나).
 - 코어가 실행 중인지 확인하려면 코어의 뮤텍스가 아니라 파이프를 보세요. 파이프가 없으면 코어가 실행되지 않은 것입니다.
 - `BLUECASTER_INSTANCE=<name>`으로 시작한 개발 빌드는 대신 `\\.\pipe\bluecaster-<SID>-<name>`에서 대기하므로, 설치된 버전과 나란히 실행할 수 있습니다.
 
@@ -256,6 +256,23 @@ BlueCaster 창이 쓰는 다음 메서드는 도구에서 주의해서 써야 �
 
 `welcome.features`에 `"rfcomm"`이 있을 때 사용할 수 있습니다(2.0.2-beta.10 이상). 도구가 BlueCaster의 기존 연결을 통해 헤드폰 자체의 RFCOMM 서비스(제조사 제어 앱의 배터리, 노이즈 컨트롤, EQ 등)에 접근할 수 있습니다. BlueCaster로 연결된 헤드폰은 Windows에서 보이지 않습니다.
 
+```mermaid
+sequenceDiagram
+    participant C as 클라이언트
+    participant B as bluecaster-core
+    participant H as 헤드폰
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: RFCOMM 채널 열기
+    B-->>C: channel_id, mtu
+    loop 채널이 열려 있는 동안
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: 데이터 (프레임당 최대 mtu)
+        H-->>B: 데이터
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### 채널 열기
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ BlueCaster 창이 쓰는 다음 메서드는 도구에서 주의해서 써야 �
   - 모르는 필드는 무시하고, 그 때문에 메시지를 거부하지 마세요.
   - 이벤트 종류도 같은 방식으로 추가됩니다. 모르는 `kind`의 이벤트는 건너뛰세요.
 - **3.0.0의 이름 변경**([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - 파이프 이름이 `\\.\pipe\bluecaster-<SID>`로 바뀝니다. 먼저 `bluecaster-<SID>`에 연결해 보고, 실패하면 `a2dpwb-<SID>`로 연결하세요.
   - 코어는 3.0.0 이후 최소 6개월 동안 같은 프로토콜로 `\\.\pipe\a2dpwb-<SID>`에서도 계속 대기합니다. 이 이름을 없앨 때는 먼저 릴리스 노트로 알립니다.
   - 코어의 뮤텍스 이름은 `Local\BlueCaster_Core`로 바뀝니다. 같은 기간 동안 `Local\A2DPWB_v2_Core`도 계속 유지하며, 두 이전 이름의 제거는 함께 공지합니다.
 

@@ -144,13 +144,12 @@ ends keep the last rate until someone changes it in the sound settings.
 
 **Copy-protected audio** is recorded as silence, as on the private device.
 
-**The microphone and the private device work at the same time.** A program can read the private device while
-others record from the microphone. The private device delivers audio when
-an app writes it, the microphone when it plays.
+**The microphone and the private device work at the same time.** The private
+device delivers audio when an app writes it, the microphone when it plays.
 
 ### Delay through the cable
 
-This is the arithmetic. `P` is the period.
+Calculated, with `P` as the period:
 
 | Player | From the app's write to the recorded packet |
 |---|---|

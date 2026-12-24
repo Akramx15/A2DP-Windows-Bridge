@@ -22,7 +22,6 @@ BlueCaster は **Apache License 2.0** と **MIT License** のデュアルライ�
 
 サードパーティのコンポーネントは、すべて **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** にまとめてあります。
 
-- **コンポーネント**: BTstack、libldac、libopenaptx、fdk-aac、LHDC V5 エンコーダー、libopus、SSC エンコーダー、aptX Adaptive エンコーダー、Rust のクレート、GPUI など。
 - **各コンポーネントの記載内容**: 固定バージョン、ライセンス、義務、特許・商標・認証についての注意。
 
 ファイルとライセンス文の場所:

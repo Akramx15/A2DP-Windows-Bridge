@@ -16,9 +16,7 @@ BlueCaster は Bluetooth アダプターを（WinUSB を通して）直接動か
 | MediaTek | MT7925、MT7921 | MT7927、MT7922、MT7902、MT7663 | ほかの（古い）MediaTek チップ |
 | Qualcomm | | QCA61x4、QCA9377、WCN6855、WCN785x、AR30xx | QCA6290 |
 
-「実機では未検証」のチップにはローダーがありますが、実際のアダプターではまだ誰も試していません。
-
-ローダーのないチップは、まだ誰もローダーを書いていないため使えません。ほかの MediaTek チップに取り組むときは、`crates/transport/bt-chips/src/mediatek.rs` にある MT79xx 用のローダーを土台にしてください。
+ほかの MediaTek チップに取り組むときは、`crates/transport/bt-chips/src/mediatek.rs` にある MT79xx 用のローダーを土台にしてください。
 
 ### Linux での Realtek チップ {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ Linux では、BlueCaster は別のローダーで Realtek のファームウェ
 ファイル名が `.zst` または `.xz` で終わるファイルは、`~/.config/bluecaster/firmware` に展開してください。
 
 ### ローダーを追加する
-
-このページでは、ローダーを追加する手順を説明します。
 
 - 作業には、対応させたいチップを積んだアダプターが必要です。メンテナーは持っていません。
 - コードを書かなくても協力できます。手順 1 と 2 を行えば、コントリビューターに必要なレポートを作成できます。
@@ -68,11 +64,8 @@ Linux では、BlueCaster は別のローダーで Realtek のファームウェ
 
 ## 手順 2: チップの応答を読む（チッププローブ）
 
-チッププローブは、チップが自分自身について返す情報をレポートに保存します。
-
-1. アダプターのカードの **ファームウェア** 欄で **チップ情報を読む** をクリックします。
-2. プローブの実行中は、Bluetooth スタックが少しの間停止します。
-3. エクスプローラーでレポートが開きます。レポートは設定フォルダー（`%APPDATA%\BlueCaster`）の `logs\probe\` にある `probe-<date>_<time>.json` で、最新の 10 個が保存されます。
+1. アダプターのカードの **ファームウェア** 欄で **チップ情報を読む** をクリックします。プローブの実行中は、Bluetooth スタックが少しの間停止します。
+2. エクスプローラーでレポートが開きます。レポートは設定フォルダー（`%APPDATA%\BlueCaster`）の `logs\probe\` にある `probe-<date>_<time>.json` で、最新の 10 個が保存されます。
 
 ### プローブが読み取るもの
 
@@ -112,7 +105,6 @@ Linux では、BlueCaster は別のローダーで Realtek のファームウェ
 
 レポートが長すぎて issue に入りきらない場合は、**Probe report** 欄が空のままになり、代わりにエクスプローラーにファイルが表示されます。そのファイルをこの欄にドラッグしてください。ファイルがないと GitHub は issue を作成しません。
 
-- レポートは `%APPDATA%\BlueCaster\logs\probe` にあります。ファイル名の日付がいちばん新しいものが最新のレポートです。
 - レポートにはアダプターの Bluetooth アドレスと名前が含まれます。ヘッドホンの情報は含まれません。
 - HCI キャプチャを含めた **診断パッケージ**（診断画面）にも、プローブのレポートが `probe/` に入ります。
 
@@ -160,7 +152,7 @@ Linux では、BlueCaster は別のローダーで Realtek のファームウェ
 1. 開発者モードで **ツール > ツールの選択** を開き、**チップツールと非対応アダプター** をオンにします。続けて **ツール > チップ** を開きます。
 2. アダプター（WinUSB のもの）を選びます。
 3. スクリプトを入力するか、ファイルを開きます。
-4. **実行** をクリックします。各行の応答が下に表示されます。
+4. **実行** をクリックします。
 5. **レポートを表示** を押すと、`logs\probe\` の `script-<date>_<time>.json` が開きます。レポートにはスクリプトも含まれます。
 
 コマンドラインでは `bluecaster-core --cli -u <adapter> --script <file>` を使います。
@@ -212,9 +204,22 @@ upload-bulk patch.bin fc09 01      # 同じものを Bulk OUT パイプで
 
 ローダーは、自身では I/O を行わないステートマシンです。
 
-- ローダーは、コントローラーのイベント、自分が出した USB 要求の結果、タイマーを受け取ります。
-- ローダーは、アプリが実行する **アクション** を返します。
-- そのため、チップがなくてもテストでき、USB やスレッドの細かい処理をローダーに書く必要もありません。
+```mermaid
+sequenceDiagram
+    participant L as ローダー
+    participant A as アプリ
+    participant C as チップ
+    A->>L: start()
+    loop Done まで
+        L-->>A: アクション<br>（Command、UsbControl、Timer）
+        A->>C: HCI コマンドまたは USB 要求
+        C-->>A: イベントまたは USB の結果
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+そのため、チップがなくてもテストでき、USB やスレッドの細かい処理をローダーに書く必要もありません。
 
 1. `crates/transport/bt-chips/src/bringup/sample.rs` を、`crates/transport/bt-chips/src/<vendor>.rs`（例: `mediatek.rs`）にコピーします。サンプルは、架空のチップ用の完全なローダーとそのテストです。
 2. `crates/transport/bt-chips/src/lib.rs` に、ほかのモジュールとアルファベット順になる位置で `pub mod <vendor>;` を追加します。続けて、`crates/stack/bt-host/src/lib.rs` の `pub use bt_chips::{...}` の一覧に `<vendor>` を追加します。ほかのコードは、この一覧を通じて `bt_host::<vendor>` としてモジュールを使います。

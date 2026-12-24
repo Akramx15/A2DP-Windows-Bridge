@@ -18,7 +18,7 @@ Una herramienta de terceros puede comunicarse con el núcleo de BlueCaster para:
 Las herramientas que lo hacen aparecen en [Funciona con](works-with).
 
 {: .warning }
-> El protocolo aún puede cambiar entre versiones. La fuente de referencia es [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) y los tipos de TypeScript generados a partir de él en [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Esta página explica cómo usarlos; no enumera todos los campos.
+> El protocolo aún puede cambiar entre versiones. La fuente de referencia es [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) y los tipos de TypeScript generados a partir de él en [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings).
 
 ## Contenido
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ El núcleo (`bluecaster-core.exe`) se ejecuta siempre que BlueCaster está en ej
 - `<user SID>` es la cadena del SID del usuario que ha iniciado sesión (`S-1-5-21-...`), que puede obtener por ejemplo con `whoami /user`.
 - Cada usuario tiene su propio núcleo y su propia canalización. La DACL de la canalización solo admite a ese usuario, y los clientes remotos se rechazan.
 - La canalización está en modo de bytes.
-- Pueden conectarse varios clientes a la vez (la ventana de BlueCaster es uno de ellos). Todos los clientes reciben el mismo estado y los mismos eventos.
+- Pueden conectarse varios clientes a la vez (la ventana de BlueCaster es uno de ellos).
 - Para saber si el núcleo está en ejecución, busque la canalización, no el mutex del núcleo. Si la canalización no existe, el núcleo no está en ejecución.
 - Las compilaciones de desarrollo iniciadas con `BLUECASTER_INSTANCE=<name>` escuchan en `\\.\pipe\bluecaster-<SID>-<name>`, para poder ejecutarse junto a la versión instalada.
 
@@ -256,6 +256,23 @@ La lista completa con parámetros y resultados es el enum `Method` de `protocol.
 
 Disponible cuando `welcome.features` contiene `"rfcomm"` (2.0.2-beta.10 y posteriores). El paso directo permite a una herramienta acceder a los servicios RFCOMM propios de los auriculares (apps de control del fabricante: batería, control de ruido, EQ) a través del enlace que BlueCaster ya tiene abierto. Windows no ve los auriculares conectados mediante BlueCaster.
 
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant B as bluecaster-core
+    participant H as Auriculares
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: Abrir el canal RFCOMM
+    B-->>C: channel_id, mtu
+    loop Mientras el canal está abierto
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Datos, como máximo mtu por trama
+        H-->>B: Datos
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Abrir un canal {#opening-a-channel}
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ Disponibles cuando `welcome.features` contiene `"tool_controls"`. Cada método c
   - Ignore los campos que no conozca; no rechace un mensaje por ellos.
   - También se añaden tipos de evento nuevos: omita los eventos cuyo `kind` no conozca.
 - **Cambio de nombre en 3.0.0** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - La canalización pasa a ser `\\.\pipe\bluecaster-<SID>`. Pruebe primero `bluecaster-<SID>` y, si no existe, `a2dpwb-<SID>`.
   - El núcleo sigue escuchando también en `\\.\pipe\a2dpwb-<SID>`, con el mismo protocolo, durante al menos 6 meses después de la 3.0.0. Su retirada se anunciará antes en las notas de la versión.
   - El mutex del núcleo pasa a ser `Local\BlueCaster_Core`. Durante el mismo periodo, el núcleo mantiene también `Local\A2DPWB_v2_Core`, y ambas retiradas se anunciarán juntas.
 

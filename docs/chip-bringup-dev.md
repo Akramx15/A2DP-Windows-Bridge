@@ -44,8 +44,30 @@ tools, not the vendor code:
 
 ## 1. Common loader interface
 
-A new loader implements one trait; the runner does all I/O.
+A new loader implements one trait, `ChipLoader`. The runner does all I/O.
 The trait and the loaders are in `bt-chips`, which has no Bluetooth stack in it. The runner is in `bt-host`.
+
+```mermaid
+sequenceDiagram
+    participant A as Adapter
+    participant R as Runner (bt-host)
+    participant L as ChipLoader
+    R->>L: start()
+    L-->>R: actions
+    loop Until Action::Done
+        alt The controller sends an event
+            A-->>R: HCI event
+            R->>L: on_event()
+        else The action was UsbControl
+            R->>A: control transfer
+            R->>L: on_control(), before the next action
+        else The loader's timer fires
+            R->>L: on_timeout()
+        end
+        L-->>R: actions
+        R->>A: commands
+    end
+```
 
 | Piece | Where | What it does |
 |:--|:--|:--|
@@ -58,7 +80,6 @@ The trait and the loaders are in `bt-chips`, which has no Bluetooth stack in it.
 
 ### USB control transfers
 
-- A loader does no I/O itself.
 - `Action::UsbControl` is the only action with an immediate result. The runner
   performs the transfer (`HciBackend::control`, nusb on the USB transport; H4
   refuses it) and passes the result to `on_control` before the next action.

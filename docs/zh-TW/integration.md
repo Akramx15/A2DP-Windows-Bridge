@@ -18,7 +18,7 @@ nav_order: 2.7
 有這類功能的工具列在 [搭配使用的工具](works-with)。
 
 {: .warning }
-> 通訊協定在不同版本之間仍可能變更。以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)，以及由它產生、位於 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 型別為準。本頁說明如何使用，不會列出每個欄位。
+> 通訊協定在不同版本之間仍可能變更。以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs)，以及由它產生、位於 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 型別為準。
 
 ## 目錄
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ nav_order: 2.7
 - `<user SID>` 是已登入使用者的 SID 字串（`S-1-5-21-...`），例如可用 `whoami /user` 查詢。
 - 每位使用者都有自己的核心與管道。管道的 DACL 只允許該使用者存取，並拒絕遠端用戶端。
 - 管道使用位元組模式。
-- 可同時連線多個用戶端（BlueCaster 視窗就是其中之一）。每個用戶端都會收到相同的狀態與事件。
+- 可同時連線多個用戶端（BlueCaster 視窗就是其中之一）。
 - 要檢查核心是否在執行，請查看管道，而不是核心的 mutex。管道不存在，就表示核心沒有執行。
 - 以 `BLUECASTER_INSTANCE=<name>` 啟動的開發版本，會改在 `\\.\pipe\bluecaster-<SID>-<name>` 上接聽，因此可以與已安裝的版本同時執行。
 
@@ -256,6 +256,23 @@ sequenceDiagram
 
 `welcome.features` 包含 `"rfcomm"` 時可用（2.0.2-beta.10 以上）。工具可以透過 BlueCaster 既有的連結，存取耳機本身的 RFCOMM 服務（廠商控制 App 使用的電量、降噪、EQ 等）。Windows 本身看不到透過 BlueCaster 連線的耳機。
 
+```mermaid
+sequenceDiagram
+    participant C as 用戶端
+    participant B as bluecaster-core
+    participant H as 耳機
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: 開啟 RFCOMM 通道
+    B-->>C: channel_id, mtu
+    loop 通道開啟期間
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: 資料（每個訊框最多 mtu）
+        H-->>B: 資料
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### 開啟通道 {#opening-a-channel}
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ sequenceDiagram
   - 請忽略不認得的欄位，不要因此拒絕訊息。
   - 事件種類也會以同樣的方式增加：遇到不認得的 `kind` 時，請略過該事件。
 - **3.0.0 的更名**（[#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)）：
-  - 管道改為 `\\.\pipe\bluecaster-<SID>`。請先嘗試 `bluecaster-<SID>`，失敗時再改用 `a2dpwb-<SID>`。
   - 在 3.0.0 推出後至少 6 個月內，核心也會繼續以相同的通訊協定在 `\\.\pipe\a2dpwb-<SID>` 上接聽。移除前會先在發行說明中公告。
   - 核心的 mutex 改為 `Local\BlueCaster_Core`。同一期間內，核心也會繼續持有 `Local\A2DPWB_v2_Core`，兩者的移除會一併公告。
 

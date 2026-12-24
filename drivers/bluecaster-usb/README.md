@@ -419,9 +419,9 @@ rest need a high-speed adapter, a physical PC or the app.
     its own, and disabling the device with a handle open only asks for a
     restart. `CYCLE_PORT` covered the surprise-removal path instead. On
     2026-12-21, with Driver Verifier on, the host lost the adapter's hub
-    while the service held the adapter open. The pending reads failed with
-    Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
-    voice link was up at the time. When the adapter came back, the core
+    while the service held the adapter open (see "Adapter lost with Driver
+    Verifier" under [Headphones](#headphones)). No voice link was up at the
+    time. When the adapter came back, the core
     found it only at its next 5-minute check, 79 s after Windows had
     registered it. Since then the core asks Windows to notify it when an
     adapter arrives or leaves, on both the driver and WinUSB

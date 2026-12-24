@@ -7,7 +7,7 @@ nav_order: 2.5
 # Upgrading from Earlier Versions
 {: .no_toc }
 
-What changes when you upgrade from an older version, and how earlier versions behaved. New users can skip this page.
+New users can skip this page.
 
 ## Table of contents
 {: .no_toc .text-delta }
@@ -23,7 +23,6 @@ Run the installer over v1. Profiles, headphone pairings and firmware files carry
 
 - The installer's **Ready** page lists the earlier versions it will uninstall first (v1, or any 2.0.x).
 - If v1 is running, the installer asks you to close it.
-- The installer uninstalls v1 but keeps the settings folder.
 - An adapter that already has WinUSB (from Zadig) keeps it.
 - If **Start with Windows** was on, Windows now starts the new version.
 - On first start, v2 copies the v1 settings to `%APPDATA%\BlueCaster\backup\v1\` before reading them.
@@ -105,8 +104,6 @@ All are fixed in the current release:
 - Before 2.0.2, Disconnect kept the link, so the headphones could not connect to a phone.
 
 ### What the reports turned out to be {#reports}
-
-Every wireless-related report so far, grouped by its eventual cause.
 
 | Cause | Reports | Examples |
 |:--|:--|:--|

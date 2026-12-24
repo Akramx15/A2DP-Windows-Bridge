@@ -50,14 +50,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["Tray menu / IPC server /<br>CLI (--cli)"] --> svc["Core service: connection<br>state machine, codec selection,<br>profiles, reconnect"]
         svc --> cap["WASAPI capture"]
-        cap -- PCM --> enc["Encoder pipeline:<br>LDAC / aptX family / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack:<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["Encoder pipeline"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"per-user named pipe"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["USB Bluetooth adapter<br>(WinUSB driver)"]
     usb -. Bluetooth .-> hp["Headphones / speakers"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe (elevated):<br>assign / restore WinUSB,<br>read Windows' link keys"]
+    svc -->|UAC| drv["bluecaster-driver.exe (elevated):<br>assign / restore WinUSB,<br>read Windows' link keys"]
+    drv -->|SetupAPI| usb
 ```
 
 - **The core is not a Windows service.**
@@ -97,11 +98,6 @@ BlueCaster bypasses the Windows Bluetooth stack entirely and talks directly to a
 **How it works**:
 1. The user assigns WinUSB to a USB Bluetooth adapter, in the app (**Adapter > Replace with WinUSB driver**, see [Driver Assignment](#driver-assignment)) or with Zadig
 2. The `hci-transport` crate opens the adapter through WinUSB with `nusb` and connects it to BTstack as its HCI transport
-3. BTstack sends HCI commands to initialize the Bluetooth controller
-4. For Realtek, Intel and Broadcom adapters, BlueCaster uploads firmware if needed
-5. BTstack establishes an ACL connection and opens L2CAP channels (PSM 0x0019)
-6. AVDTP signaling discovers remote SEPs and negotiates codecs
-7. Encoded audio is sent as AVDTP media packets over L2CAP
 
 ```mermaid
 sequenceDiagram
@@ -109,7 +105,7 @@ sequenceDiagram
     participant Ad as USB adapter
     participant Sink as Headphones
     App->>Ad: Open via WinUSB, HCI reset / init
-    opt Realtek, Intel, Broadcom
+    opt Adapter needs firmware
         App->>Ad: Firmware upload
     end
     App->>Sink: ACL connection
@@ -177,8 +173,19 @@ Audio passes through the layers in this order: audio → codecs → processing �
 - The processing crates do not depend on the stack either.
 - `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which `bt-host` implements.
 - `bluecaster-core` also calls the running stack only through `bt-api`. `bt-config` holds the configuration that a stack starts with. Only `stack.rs` names a stack: `bt-host` on Windows, or BlueCaster's own `bt-stack-host`. The key files come from `bt-store` and the HCI capture from `bt-hci`.
-- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way. `bt-host` takes encoded packets from `media-queue`.
-- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`. `hci-transport` implements the trait.
+- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way.
+- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`.
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"uses"| api["bt-api / link-api<br>(traits)"]
+    vendor["vendor-control"] -->|"uses"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"implements"| api
+    host -->|"uses"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"implements"| hci
+    host -->|"uses"| mq["media-queue"]
+    pipe["pipeline"] -->|"uses"| mq
+```
 
 Other dependencies do not follow this order yet. For example, `auracast` uses `bt-api` from `stack`.
 
@@ -295,17 +302,14 @@ On Linux and macOS, the core serves the same messages over a Unix domain socket 
 
 ### Connection sequence
 
-1. The window sends `hello { protocol, client }`.
-   - A core with another protocol version answers `reject`. The window then reports that the two programs are from different versions.
-   - Otherwise the core answers `welcome { protocol, server, features }`. `features` names additions to the protocol (`rfcomm`).
-2. The core sends a `snapshot`: its whole state (adapter, devices, stream, profiles, settings, update) and a revision number.
-3. From then on the core sends `event`s with the changes. If the window misses a revision, the window fetches a new snapshot.
-4. Each action is a `request { id, method, params }`, answered with a `response { id, result | error }`. The method groups are `state.*`, `stream.*`, `device.*`, `profile.*`, `settings.*`, `adapter.*`, `audio.*`, `diag.*`, `receiver.*`, `rfcomm.*` and `app.*`.
+The window connects like any other client. See [Integration (IPC)](integration#handshake) for the handshake, events and requests.
+
+- If the core answers `reject`, the window reports that the two programs are from different versions.
+- If the window misses a revision, the window fetches a new snapshot.
 
 ### Errors, subscriptions and other clients
 
 - **Other programs** use the same pipe or socket; see [Integration (IPC)](integration).
-- **Old pipe name**: versions before 3.0.0 named the pipe `\\.\pipe\a2dpwb-<user SID>`. The core also serves that name for at least 6 months after 3.0.0.
 - **Errors** are codes with parameters (for example `adapter.driver_missing`), not text. The window translates them and shows the fix next to the message.
 - **High-rate data** (link quality, the log) is sent only while a screen subscribes to it.
 
@@ -321,6 +325,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: connection lost
     Reconnecting --> Streaming: reconnected
     Reconnecting --> Error: reconnect failed
+    Reconnecting --> Idle: Stop
     Streaming --> Idle: Stop
     Error --> Connecting: Start again
 ```
@@ -374,11 +379,21 @@ sequenceDiagram
 
 `codec::caps` reads what the remote offers and decides which codec, sample rate and quality to stream.
 
+```mermaid
+flowchart TD
+    mode{"Codec in the profile"} -->|"Auto"| pick["Stream with Auto's pick"]
+    mode -->|"One codec"| offers{"Does the device<br>offer the codec?"}
+    offers -->|"Yes"| use["Stream with the chosen codec"]
+    offers -->|"No"| forced{"Chosen on its card anyway?<br>(codec_forced)"}
+    forced -->|"Yes"| use
+    forced -->|"No (profile or --fallback)"| pick
+    forced -->|"No (command line)"| err["Report an error"]
+```
+
 - **Remote capabilities**: parses the standard SBC and AAC elements and the vendor codecs.
   - aptX LL is recognized under both vendor IDs.
   - aptX Adaptive is recognized for R1 and R2 sinks, and is usable only with 48 kHz stereo.
 - **Picking the codec**: Auto takes the codec with the highest sound quality that the remote offers.
-  - If the remote does not offer a requested codec, the codec Auto would take replaces it. Profiles always fall back this way (since issue #86). The command line falls back only with `--fallback` and otherwise reports an error.
   - A codec chosen on its card although the remote does not offer it (the profile's `codec_forced`) is requested anyway, with no fallback (`RemoteCaps::forcing`).
   - A codec whose card offers more than the remote lists (`unlisted_options`) is configured from `RemoteCaps::unlisted`.
 - **Auto-select setting** (`auto_codec`, Codecs > Auto-select the codec with the highest quality): while the setting is on, every A2DP profile streams as Auto with Auto's default settings.
@@ -446,7 +461,7 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
 
 ### Audio capture (`audio-capture`)
 
-Captures audio in real time. On Windows, `audio-capture` uses the Windows Audio Session API:
+On Windows, `audio-capture` uses the Windows Audio Session API:
 
 - **Sources**: system loopback of the default output device, loopback of a chosen (virtual) device, or process loopback of one application and its child processes (Windows 10 build 19041 or later)
 - **Format**: delivers the device's shared-mode mix format (usually float32). The pipeline converts it for the encoder.
@@ -461,26 +476,43 @@ Captures audio in real time. On Windows, `audio-capture` uses the Windows Audio 
 
 ### Vendor protocols (`bluecaster-core::vendor`)
 
-Some earbuds offer a codec or bit rate only after the vendor's app switches on a mode through the earbuds' own RFCOMM service. Each vendor module does the same over BlueCaster's link and recognizes the earbuds by the maker's ID in their Device ID record. Earbuds without that record count as the vendor's when they list a service that only that vendor's earbuds offer. Some earbuds put their chip maker's ID in the record instead, so for vivo, Sony, Nothing, Soundcore and Edifier that service counts whatever maker the Device ID names (`Vendor::service_over_device_id`, `Vendor::claim`). OPPO goes by the Device ID whenever there is one. Detection never uses the device name, because the user can change it. FiiO, SoundPEATS, QCY and Moondrop have no known ID, so only **Always** on Developer > Stream > Vendors claims a device for them. Their modules then check the device's own answers before any write. The core logs the Device ID on every connection (`vendor::device_id_text`, which marks a chip maker's ID), along with the makers whose own services the device lists (`vendor::makers_by_service`), and developer mode shows it on the Radio tab's device card (`RemoteChip.device_id`), so that users can report IDs that are not known yet.
+Some earbuds offer a codec or bit rate only after the vendor's app switches on a mode through the earbuds' own RFCOMM service. Each vendor module does the same over BlueCaster's link.
+
+How a module recognizes its earbuds:
+
+- **Device ID record**: the maker's ID in the record decides.
+- **No record**: earbuds count as the vendor's when they list a service that only that vendor's earbuds offer.
+- **Chip maker's ID in the record**: for vivo, Sony, Nothing, Soundcore and Edifier, the vendor's own service counts whatever maker the Device ID names (`Vendor::service_over_device_id`, `Vendor::claim`). OPPO goes by the Device ID whenever there is one.
+- **No known ID**: only **Always** on Developer > Stream > Vendors claims a device for FiiO, SoundPEATS, QCY and Moondrop. Their modules then check the device's own answers before any write.
+- **Never the device name**, because the user can change it.
+
+The core logs the Device ID on every connection (`vendor::device_id_text`, which marks a chip maker's ID), along with the makers whose own services the device lists (`vendor::makers_by_service`). Developer mode shows the Device ID on the Radio tab's device card (`RemoteChip.device_id`), so that users can report IDs that are not known yet.
+
+Every module from Sony down in the table:
+
+- runs only in developer mode, and has not been tried with real headphones
+- uses the generic codec switch described below the table
+
+These modules and Huawei's run only for a codec chosen in the profile, never for Auto.
 
 | Vendor | Runs when | What the module does |
 |:-------|:----------|:---------------------|
-| **Huawei / Honor** | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Turns on the earbuds' "sound quality first" mode and connects again. If LDAC still does not appear, the module turns the mode off again on earbuds that had it off |
+| **Huawei / Honor** | A profile asks for LDAC and the earbuds do not list it | Turns on the earbuds' "sound quality first" mode and connects again. If LDAC still does not appear, the module turns the mode off again on earbuds that had it off |
 | **OPPO** | LHDC V5 streams (chosen or by Auto) | Asks the earbuds for Hi-Res once and reconnects once to read what they then list. The result is recorded with the device's codecs (`device_codecs.json`) until `device.forget_codecs` clears it |
 | **vivo / iQOO** | Once per device, on a classic connection, when the adapter can stream LE Audio. vivo's own service counts even when the Device ID names another maker (the TWS 5 Pro's names its chip maker, Bestechnic) | Turns on game mode, then checks whether the earbuds advertise LE Audio or list PACS / ASCS / CAS in their GATT services. If not, the module turns game mode off again on earbuds that had it off. A device that turns out not to be vivo's is not checked again. Both results (checked, not a vivo device) are recorded in `device_codecs.json` |
-| **Sony** (developer mode only, not tried with real headphones) | A profile asks for LDAC and the headphones do not list it. Never for Auto | Sets the connection mode to sound quality priority and connects again, for up to 15 s, as headphones may restart for the change. If LDAC still does not appear, the module sets the earlier mode back. Generic codec switch: see below |
-| **Nothing / CMF** (developer mode only, not tried with real earbuds) | A profile asks for LDAC or LHDC V5 and the earbuds do not list it. Never for Auto | Sets the hi-res codec setting to that codec and connects again, for up to 15 s, as the earbuds may restart for the change. Models known to lack the codec are left alone. If the codec still does not appear, the module sets the earlier value back. Generic codec switch: see below |
-| **Soundcore** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Turns on the earbuds' LDAC setting and reconnects, like the Sony module. If LDAC still does not appear, the module turns the setting off again. The last digits of the service UUID differ per model, so the module matches only the UUID prefix and opens the UUID listed in the earbuds' SDP records. Generic codec switch |
-| **EarFun** (developer mode only, not tried with real earbuds) | A profile asks for LDAC, aptX, aptX HD or aptX Adaptive and the earbuds do not list it. Never for Auto | Reads the earbuds' codec setting over their serial port service and writes the value that makes them offer that codec (LDAC, or the aptX family). The earbuds restart for the change. As for Sony, the stream connects again, and the module sets the earlier value back if the codec still does not appear. Many devices have a serial port service, so a device that does not answer the read in EarFun's format gets no write |
-| **Technics** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Reads the model the earbuds report and continues only for known Technics models. The control service belongs to their chip maker, and other makers' earbuds use the same commands for other things. Then sets the connection mode to one with LDAC. The multipoint setting is only read: with three devices allowed, the module writes nothing. Generic codec switch |
-| **Edifier** (developer mode only, not tried with real headphones) | A profile asks for LDAC and the headphones do not list it. Never for Auto | Turns on the LDAC setting over Edifier's own service (or the serial port service), in either of Edifier's two packet formats. The headphones may then accept only LDAC, so the module turns the setting off again if LDAC does not appear. Generic codec switch |
-| **Audio-Technica** (developer mode only, not tried with real headphones) | A profile asks for LDAC and the headphones do not list it. Never for Auto | Sets the codec preference to LDAC on models built on a Realtek chip. If LDAC still does not appear, the module restores the earlier preference. On models with other chips, the module only reads. Generic codec switch |
-| **UGREEN** (developer mode only, not tried with real headphones) | A profile asks for LDAC and the headphones do not list it. Never for Auto | Turns on the Hi-Res setting over the serial port service, but only after a state read with a valid checksum. When the module sets the setting back, it turns dual connection and game mode on again if the headphones turned them off |
-| **Cambridge Audio** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. Never for Auto | Adds LDAC to the earbuds' list of enabled codecs under Cambridge Audio's own GAIA vendor id, after reading the list. Never removes a codec. Turning LDAC on turns multipoint off on these earbuds; the module does not write multipoint. When LDAC does not appear, the module removes only LDAC again. Generic codec switch |
-| **FiiO** (developer mode only, not tried with real receivers) | A profile asks for LDAC, aptX, aptX HD or AAC and the receiver does not list it. Never for Auto | FiiO Control turns off every codec that is not ticked, so the module adds the codec to the receiver's codec list. It never removes a codec, and puts the earlier list back if the codec still does not appear. Only receivers whose device type the module knows are changed; others are only read. Generic codec switch |
-| **SoundPEATS** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only | Turns on the LDAC setting over the serial port service, but only when the firmware string the earbuds report has SoundPEATS' form. With multipoint on, the module writes nothing. Generic codec switch |
-| **QCY** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only. Needs the adapter's LE side (LE Audio or hearing aids on) | Finds the earbuds by their LE advertisement, which carries their classic address, and turns on the LDAC setting over GATT. Generic codec switch |
-| **Moondrop** (developer mode only, not tried with real earbuds) | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only | Turns on LDAC with the app's codec setting, but only when the earbuds' feature list has Moondrop's codec feature. Generic codec switch |
+| **Sony** | A profile asks for LDAC and the headphones do not list it | Sets the connection mode to sound quality priority and connects again, for up to 15 s, as headphones may restart for the change. If LDAC still does not appear, the module sets the earlier mode back |
+| **Nothing / CMF** | A profile asks for LDAC or LHDC V5 and the earbuds do not list it | Sets the hi-res codec setting to that codec and connects again, for up to 15 s, as the earbuds may restart for the change. Models known to lack the codec are left alone. If the codec still does not appear, the module sets the earlier value back |
+| **Soundcore** | A profile asks for LDAC and the earbuds do not list it | Turns on the earbuds' LDAC setting and reconnects, like the Sony module. If LDAC still does not appear, the module turns the setting off again. The last digits of the service UUID differ per model, so the module matches only the UUID prefix and opens the UUID listed in the earbuds' SDP records |
+| **EarFun** | A profile asks for LDAC, aptX, aptX HD or aptX Adaptive and the earbuds do not list it | Reads the earbuds' codec setting over their serial port service and writes the value that makes them offer that codec (LDAC, or the aptX family). The earbuds restart for the change. As for Sony, the stream connects again, and the module sets the earlier value back if the codec still does not appear. Many devices have a serial port service, so a device that does not answer the read in EarFun's format gets no write |
+| **Technics** | A profile asks for LDAC and the earbuds do not list it | Reads the model the earbuds report and continues only for known Technics models. The control service belongs to their chip maker, and other makers' earbuds use the same commands for other things. Then sets the connection mode to one with LDAC. The multipoint setting is only read: with three devices allowed, the module writes nothing |
+| **Edifier** | A profile asks for LDAC and the headphones do not list it | Turns on the LDAC setting over Edifier's own service (or the serial port service), in either of Edifier's two packet formats. The headphones may then accept only LDAC, so the module turns the setting off again if LDAC does not appear |
+| **Audio-Technica** | A profile asks for LDAC and the headphones do not list it | Sets the codec preference to LDAC on models built on a Realtek chip. If LDAC still does not appear, the module restores the earlier preference. On models with other chips, the module only reads |
+| **UGREEN** | A profile asks for LDAC and the headphones do not list it | Turns on the Hi-Res setting over the serial port service, but only after a state read with a valid checksum. When the module sets the setting back, it turns dual connection and game mode on again if the headphones turned them off |
+| **Cambridge Audio** | A profile asks for LDAC and the earbuds do not list it | Adds LDAC to the earbuds' list of enabled codecs under Cambridge Audio's own GAIA vendor id, after reading the list. Never removes a codec. Turning LDAC on turns multipoint off on these earbuds; the module does not write multipoint. When LDAC does not appear, the module removes only LDAC again |
+| **FiiO** | A profile asks for LDAC, aptX, aptX HD or AAC and the receiver does not list it | FiiO Control turns off every codec that is not ticked, so the module adds the codec to the receiver's codec list. It never removes a codec, and puts the earlier list back if the codec still does not appear. Only receivers whose device type the module knows are changed; others are only read |
+| **SoundPEATS** | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only | Turns on the LDAC setting over the serial port service, but only when the firmware string the earbuds report has SoundPEATS' form. With multipoint on, the module writes nothing |
+| **QCY** | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only. Needs the adapter's LE side (LE Audio or hearing aids on) | Finds the earbuds by their LE advertisement, which carries their classic address, and turns on the LDAC setting over GATT |
+| **Moondrop** | A profile asks for LDAC and the earbuds do not list it. No known ID: **Always** only | Turns on LDAC with the app's codec setting, but only when the earbuds' feature list has Moondrop's codec feature |
 
 Developer > Stream > Vendors sets when each module runs (Auto, Always, Never) and offers the vendor's own options.
 
@@ -628,7 +660,6 @@ Codec information element sizes (including the 6-byte vendor/codec ID):
 - SSRC = the sink's latency mode (0x000000A3 HQ, 0x000000A1 LL)
 - The payload is byte-swapped in 16-bit words.
 - HQ packets are 656 bytes (12 ms), LL packets 348 bytes (10 ms).
-- Auto ranks aptX Adaptive above classic aptX, Opus and AAC and below LHDC V5 and LDAC (issue #86's order).
 
 ## Settings and Files
 
@@ -674,7 +705,6 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
 - **Cargo** builds the programs; they need no CMake.
   - Each `-sys` crate compiles its C library from the git submodule in `extern/` with MSVC in `build.rs`.
   - Only the developer tool `tools/a2dp_decode` is built with CMake.
-- **The window** is written in Rust like the rest, so Cargo alone builds `bluecaster.exe`.
 - **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `crates/platform/ipc/bindings`.
 - **Language files** (`app/lang/*.json`): the window and the core's tray menu both use them.
 - **Release**: `installer/build-release.ps1` makes the installer (Inno Setup, `installer/BlueCaster.iss`), the portable zip and the updater manifest. See [Building](building).
@@ -685,9 +715,6 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
   - Realtek adapters, and Intel adapters in bootloader mode, need a firmware upload at startup.
   - The firmware of some adapters limits the achievable bit rate.
   - USB Bluetooth 5.0+ adapters generally work well for LDAC.
-- **Pairing**: BlueCaster uses SSP Just Works with General Bonding. Link keys are saved to a local file or imported from Windows' Bluetooth for the adapter.
 - **Second adapter recommended**: Keep the built-in Bluetooth for Windows and use a dedicated USB adapter for BlueCaster.
 - **Auto codec selection priority** (by sound quality, issue #86): LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC.
   - FastStream, Opus 05 and SSC are used only when chosen.
-  - A chosen codec that the device no longer offers falls back to the first codec in the device's order that the device offers.
-  - A codec chosen on its card although the device does not offer it is requested anyway (`codec_forced`, no fallback).

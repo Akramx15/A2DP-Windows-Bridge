@@ -65,8 +65,8 @@ cable, a new name or rate only takes effect after Windows restarts.
 settings and in your apps. Windows then treats its speaker and microphone as new
 devices.
 
-Other programs can use the
-same functions through the library `audio-cables`, in `cables/`.
+Other programs can use the same functions through the library `audio-cables`,
+in `cables/`.
 
 ## Before you load it: read this
 

@@ -22,10 +22,32 @@ Attach all of them to the GitHub release `v<ver>` (`gh release create v<ver> ...
 pre-release). The version comes from `version` in `Cargo.toml` (`[workspace.package]`), and
 the tag must be `v` + that version.
 
+Prerequisites:
+
+- Rust via rustup. The first build installs the Rust version and the x64 and ARM64 targets set in `rust-toolchain.toml`.
+- The submodules (`git submodule update --init --recursive`).
+- cargo-about (`cargo install cargo-about`).
+- Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`). The script looks
+  for Inno Setup in its default folders, on PATH and in `$env:ISCC`.
+
+Build from a clean checkout of the release commit. `licenses\README.txt` in the package names the
+commit and notes any local changes.
+
 ### Building on GitHub Actions
 
 The `release` workflow (`.github/workflows/release.yml`) builds the same files on GitHub, except
 the `.sig` files and `latest.json`. The updater's private key stays on the release machine.
+
+```mermaid
+flowchart LR
+    subgraph gha["GitHub Actions"]
+        prog["Step Programs"] --> sign["Code signing<br>(optional)"] --> pack["Step Package"]
+    end
+    subgraph rel["Release machine"]
+        upd["Step Updater:<br>.sig files, latest.json"]
+    end
+    pack -->|"gh run download"| upd --> gh["GitHub release"]
+```
 
 1. In **Actions > release > Run workflow**, pick the release branch. Each architecture runs
    `build-release.ps1 -Step Programs`, then `-Step Package`. A code signing service fits between
@@ -67,21 +89,6 @@ VirusTotal). Who is offered it:
 The beta channel reads the newest 100 releases (3.0.0-beta.2 and older: 20). Delete old alphas
 (`gh release delete <tag> --cleanup-tag`) before they push the betas out of the newest 20, or old
 beta copies stop finding the next beta.
-
-Prerequisites:
-
-- Rust via rustup. The first build installs the Rust version and the x64 and ARM64 targets set in `rust-toolchain.toml`.
-- The submodules (`git submodule update --init --recursive`).
-- cargo-about (`cargo install cargo-about`).
-- Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`). The script looks
-  for Inno Setup in its default folders, on PATH and in `$env:ISCC`.
-
-Node.js, pnpm and WebView2 are no longer needed. The window (`bluecaster.exe`, package
-`bluecaster-ui`) is a Rust program, built by the same `cargo build` as the core and the driver
-helper.
-
-Build from a clean checkout of the release commit. `licenses\README.txt` in the package names the
-commit and notes any local changes.
 
 ## Updater signing keys
 
@@ -133,8 +140,7 @@ cargo run -p sign-update -- verify --app-version 3.0.5 target\dist\BlueCaster-3.
 `verify` takes the public key from `BLUECASTER_UPDATER_PUBKEY`, or from `--pubkey <path or
 content>`.
 
-A new key pair is only needed if the old one is lost. Every installed copy then needs a manual
-reinstall. To make one:
+A new key pair is only needed if the old one is lost. To make one:
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<new password>'
@@ -250,6 +256,23 @@ package is missing.
   store that carries the same Microsoft signature.
 
 ## How updates find a release
+
+```mermaid
+sequenceDiagram
+    participant G as GitHub
+    participant C as Core
+    participant W as Window
+    participant S as Setup
+    C->>G: Check for a release, once a day
+    C->>W: Release and manifest URL
+    Note over W: The user clicks "Update now"
+    W->>G: Download the manifest and the installer
+    W->>W: Check the signature
+    W->>C: app.quit_for_update
+    W->>S: Start, then exit
+    S->>W: Start again
+    W->>C: Start
+```
 
 - The resident core checks GitHub once a day (`crates/app/core/src/update.rs`): the latest release,
   or with "include pre-releases" the highest version of the last 20 releases. It reports the

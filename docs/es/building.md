@@ -37,7 +37,7 @@ pwsh ./build.ps1
 
 O haga doble clic en `build.bat` en el Explorador de archivos. `build.bat` ejecuta `build.ps1` y espera a que pulse una tecla al final. `build.bat -Test` le pasa las opciones.
 
-`build.ps1` comprueba primero que Rust y los submódulos estén presentes. Después, el script compila los tres programas en `target/release/`:
+`build.ps1` compila los tres programas en `target/release/`:
 
 | Programa | Función |
 |:--------|:-----|
@@ -98,7 +98,8 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: núcleo residente, bandeja, servidor IPC, --cli
 │   │   ├── ui/             bluecaster.exe: la ventana y el panel desplegable de la bandeja (GPUI)
-│   │   └── driver/         bluecaster-driver.exe: asignar / restaurar WinUSB (elevado)
+│   │   ├── driver/         bluecaster-driver.exe: asignar / restaurar WinUSB (elevado)
+│   │   └── hci-open/       bluecaster-hci-open: toma el control de un controlador Bluetooth del kernel (Linux)
 │   ├── lang/               Localización (en.json es el original; tools/check_lang.py comprueba los demás)
 │   └── resources/          Icono y manifiesto
 ├── crates/                 Bibliotecas, una carpeta por capa
@@ -107,9 +108,9 @@ BlueCaster/
 │   │                       sbc-voice-sys y los crates -sys de los codificadores
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
-│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
-│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── stack/              bt-api, bt-config, bt-store, bt-host, btstack-sys, bt-stack-host, bt-stack, bt-engine, bt-proto
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info, hci-open-proto, hci-socket-sys
+│   ├── platform/           win-sys, mac-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model y ui-host (la lógica de la ventana)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceros con cambios)
 ├── Cargo.toml              Workspace de Cargo
@@ -174,7 +175,6 @@ El script genera estos archivos en `target/dist`:
 `tools/emu` transmite todos los códecs desde BlueCaster a un receptor Bluetooth virtual en el mismo PC, sin adaptador ni auriculares.
 
 - Solo funciona en Windows.
-- Necesita **Python 3.11 o posterior**.
 - Necesita **CMake** (incluido con Visual Studio) para la herramienta de decodificación.
 
 ```bash
@@ -188,9 +188,18 @@ python tools/emu/run_test.py --jobs 8               # lo mismo, pero 8 casos a l
 
 ### Cómo funciona {#how-it-works}
 
+```mermaid
+flowchart LR
+    subgraph emu["emu_sink.py (Bumble)"]
+        c1["Controlador virtual 1"] <-->|"enlace dentro<br>del proceso"| c2["Controlador virtual 2"]
+        c2 <--> sink["Receptor A2DP"]
+    end
+    core["bluecaster-core.exe<br>--cli"] <-->|"H4 over TCP<br>(127.0.0.1)"| c1
+    core -->|"bluecaster.pklg"| dec["bluecaster_decode"]
+    sink -->|"sink.pklg"| dec
+```
+
 1. `emu_sink.py` ejecuta dos controladores virtuales de [Bumble](https://github.com/google/bumble) sobre un enlace dentro del proceso.
-   - BlueCaster se conecta a uno de los controladores como H4 por TCP (`127.0.0.1`).
-   - Un receptor A2DP de Bumble usa el otro controlador y registra su tráfico HCI.
    - El receptor ofrece SBC (compatible con SBC XQ), AAC, aptX, aptX HD, aptX LL, LDAC, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive y SSC.
 2. `run_test.py` ejecuta `bluecaster-core.exe --cli` para cada códec con opciones de desarrollo:
    - `--hci-tcp`: controlador virtual en lugar de WinUSB
@@ -247,8 +256,7 @@ Los paquetes de Bumble son solo herramientas de prueba y no forman parte de Blue
 
 ## Dependencias {#dependencies}
 
-- Las bibliotecas en C son submódulos de git.
-- Cargo descarga los crates de Rust. Sus versiones están fijadas en `Cargo.lock`, y `cargo deny check` comprueba sus licencias.
+Cargo descarga los crates de Rust. Sus versiones están fijadas en `Cargo.lock`, y `cargo deny check` comprueba sus licencias.
 
 | Biblioteca | Método | Versión fijada | Licencia |
 |:--------|:-------|:---------------|:--------|

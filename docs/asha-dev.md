@@ -77,8 +77,6 @@ Changes to either setting take effect immediately, even while the device is stre
 
 ### Status line
 
-The status line shows what the hearing aid is doing:
-
 - **Connected. Connecting to the hearing aid...**
 - **Connected. The hearing aid is playing too.**
 - **Connected. The hearing aid was not found.** BlueCaster keeps searching
@@ -153,6 +151,22 @@ The window and the command line start the same sessions.
 The steps follow Android's
 [ASHA specification](https://source.android.com/docs/core/connect/bluetooth/asha).
 Where the specification leaves a choice, BlueCaster follows what Android itself sends.
+
+```mermaid
+sequenceDiagram
+    participant B as BlueCaster
+    participant H as Hearing aid
+    B->>H: Connect at a 20 ms interval, pair,<br>read the GATT services
+    B->>H: Request the 2M PHY and<br>167-byte packets
+    B->>H: Read ReadOnlyProperties and LE_PSM_OUT
+    B->>H: Open the audio channel on that PSM
+    B->>H: Status 2 (new interval)
+    B->>H: AudioControlPoint: Start
+    H-->>B: AudioStatus
+    loop Every 20 ms
+        B->>H: SDU: counter and 160 bytes of G.722
+    end
+```
 
 1. Connect with the parameters ASHA streams on (20 ms interval, latency 10,
    supervision timeout 1 s), pair the hearing aid, then read its GATT

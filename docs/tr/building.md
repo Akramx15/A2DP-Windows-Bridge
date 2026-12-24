@@ -37,7 +37,7 @@ pwsh ./build.ps1
 
 Ya da Dosya Gezgini'nde `build.bat` dosyasına çift tıklayın. `build.bat`, `build.ps1` betiğini çalıştırır ve sonunda bir tuşa basılmasını bekler. Anahtarlar betiğe aktarılır, örneğin `build.bat -Test`.
 
-`build.ps1` önce Rust'ın ve alt modüllerin mevcut olduğunu denetler. Ardından betik üç programı `target/release/` klasörüne derler:
+`build.ps1`, üç programı `target/release/` klasörüne derler:
 
 | Program | Görevi |
 |:--------|:-----|
@@ -98,7 +98,8 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: resident core, tray, IPC server, --cli
 │   │   ├── ui/             bluecaster.exe: the window and the tray flyout (GPUI)
-│   │   └── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   ├── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   └── hci-open/       bluecaster-hci-open: takes over a controller from the kernel (Linux)
 │   ├── lang/               Localization (en.json is the source; tools/check_lang.py checks the others)
 │   └── resources/          Icon and manifest
 ├── crates/                 Libraries, one folder per layer
@@ -107,9 +108,9 @@ BlueCaster/
 │   │                       sbc-voice-sys and the encoders' -sys crates
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
-│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
-│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── stack/              bt-api, bt-config, bt-store, bt-host, btstack-sys, bt-stack-host, bt-stack, bt-engine, bt-proto
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info, hci-open-proto, hci-socket-sys
+│   ├── platform/           win-sys, mac-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
@@ -174,7 +175,6 @@ Uygulama içi güncelleştirmelerin imzalanması ve diğer ayrıntılar `install
 `tools/emu`, BlueCaster'dan her codec ile aynı bilgisayardaki sanal bir Bluetooth alıcısına akış yapar. Bağdaştırıcı veya kulaklık gerekmez.
 
 - Yalnızca Windows'da çalışır.
-- **Python 3.11 veya üzeri** gerekir.
 - Kod çözücü aracı için **CMake** gerekir (Visual Studio ile birlikte gelir).
 
 ```bash
@@ -188,9 +188,18 @@ python tools/emu/run_test.py --jobs 8               # same, but 8 cases at a tim
 
 ### Nasıl çalışır
 
+```mermaid
+flowchart LR
+    subgraph emu["emu_sink.py (Bumble)"]
+        c1["Sanal denetleyici 1"] <-->|"işlem içi<br>bağlantı"| c2["Sanal denetleyici 2"]
+        c2 <--> sink["A2DP alıcısı"]
+    end
+    core["bluecaster-core.exe<br>--cli"] <-->|"H4 over TCP<br>(127.0.0.1)"| c1
+    core -->|"bluecaster.pklg"| dec["bluecaster_decode"]
+    sink -->|"sink.pklg"| dec
+```
+
 1. `emu_sink.py`, aynı işlem içinde birbirine bağlı iki [Bumble](https://github.com/google/bumble) sanal denetleyicisi çalıştırır.
-   - BlueCaster, denetleyicilerden birine TCP (`127.0.0.1`) üzerinden H4 olarak bağlanır.
-   - Bumble tabanlı bir A2DP alıcısı diğer denetleyiciyi kullanır ve kendi HCI trafiğini kaydeder.
    - Alıcı SBC (SBC XQ destekli), AAC, aptX, aptX HD, aptX LL, LDAC, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive ve SSC sunar.
 2. `run_test.py`, her codec için `bluecaster-core.exe --cli` programını geliştirme seçenekleriyle çalıştırır:
    - `--hci-tcp`: WinUSB yerine sanal denetleyici
@@ -247,8 +256,7 @@ Bumble paketleri yalnızca test araçlarıdır ve BlueCaster'ın parçası deği
 
 ## Bağımlılıklar {#dependencies}
 
-- C kitaplıkları git alt modülleridir.
-- Rust crate'lerini Cargo indirir. Crate sürümleri `Cargo.lock` içinde sabitlenir ve `cargo deny check` lisanslarını denetler.
+Rust crate'lerini Cargo indirir. Crate sürümleri `Cargo.lock` içinde sabitlenir ve `cargo deny check` lisanslarını denetler.
 
 | Kitaplık | Yöntem | Sabitlenen sürüm | Lisans |
 |:--------|:-------|:---------------|:--------|

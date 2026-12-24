@@ -37,13 +37,13 @@ Für Folgendes muss zusätzlich ein eigener Schalter eingeschaltet sein:
 
 ## Entwickler {#developer}
 
-Die Seite **Entwickler** dient zum Testen von Geräten und zur Fehlersuche. Manche ihrer Einstellungen funktionieren nur mit bestimmten Geräten. Die Seite hat vier Registerkarten: **Funktionen**, **Stream**, **Protokollierung** und **Debug**. Die Adaptereinstellungen finden Sie auf der Seite **Adapter**.
+Die Seite **Entwickler** dient zum Testen von Geräten und zur Fehlersuche. Manche ihrer Einstellungen funktionieren nur mit bestimmten Geräten.
 
-Im Entwicklermodus zeigt das Menü außerdem die Seite **Tools**. Welche Tools sie anbietet, wählen Sie unter **Tools > Tools auswählen**.
+Die Seite **Tools** zeigt die Tools, die Sie unter **Tools > Tools auswählen** einschalten.
 
 ### Funktionen {#developer-app-settings}
 
-Unter **Funktionen** sind die Schalter in **Audio**, **Anzeige** und **Updates** gruppiert. Eine ausgeschaltete Funktion ist ausgeblendet und wird nicht verwendet.
+Eine ausgeschaltete Funktion ist ausgeblendet und wird nicht verwendet.
 
 | Einstellung | Funktion | Standard |
 |:------------|:---------|:---------|
@@ -86,7 +86,7 @@ Unter **Codecs** haben die Einstellungen von AAC, LHDC V5, Opus und Opus (PipeWi
 - Eine eingestellte Bitrate schaltet ABR für LHDC V5 aus.
 - Manche Kopfhörer verstummen bei Bitraten, die Android nie verwendet.
 
-Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streamstart. Solange einer eingeschaltet ist, weist ein Banner darauf hin. **Alle ausschalten** setzt sie zurück.
+Alle diese Schalter sind standardmäßig aus und gelten ab dem nächsten Streamstart.
 
 ### Hersteller {#developer-vendors}
 
@@ -98,16 +98,24 @@ Auf der Registerkarte **Stream** legen Sie unter **Hersteller** fest, ob BlueCas
   - **Nie**
 - OPPO hat außerdem **Bei jeder Verbindung Hi-Res anfordern (verbindet jedes Mal neu)**.
 - vivo hat außerdem **Bei jeder Verbindung auf LE Audio prüfen**.
-- Sony: Wenn Sie LDAC wählen, schaltet BlueCaster den Klangqualitätsmodus der Kopfhörer ein. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
-- Nothing (und CMF): Wenn Sie LDAC oder LHDC V5 wählen, stellt BlueCaster die Hi-Res-Codec-Einstellung der Ohrhörer auf diesen Codec um. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
-- Soundcore: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Ohrhörer ein. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
-- EarFun: Wenn Sie LDAC oder einen aptX-Codec wählen, stellt BlueCaster die Codec-Einstellung der Ohrhörer passend um. Für Ohrhörer, die sich nicht als EarFun-Geräte melden, wählen Sie **Immer**. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
-- Technics, Edifier, Audio-Technica, UGREEN und Cambridge Audio: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Kopfhörer ein. Bei Audio-Technica unterstützen das nur einige Modelle. Das wurde noch nicht mit echten Kopfhörern getestet und funktioniert daher nur im Entwicklermodus.
-- FiiO-Empfänger (BTR-Serie): Wenn Sie LDAC, aptX, aptX HD oder AAC wählen und der Empfänger diesen Codec nicht anbietet, schaltet BlueCaster den Codec im Empfänger ein. FiiO Control schaltet jeden Codec aus, der dort nicht angehakt ist. BlueCaster schaltet nie einen Codec aus. Erscheint der Codec trotzdem nicht, stellt BlueCaster die vorherige Codec-Liste wieder her. Geändert werden nur Modelle, die BlueCaster kennt. Das wurde noch nicht mit echten Empfängern getestet und funktioniert daher nur im Entwicklermodus.
-- SoundPEATS, QCY und Moondrop: Wenn Sie LDAC wählen, schaltet BlueCaster die LDAC-Einstellung der Ohrhörer ein. BlueCaster kann diese Ohrhörer nicht am Hersteller erkennen, daher greift **Automatisch** hier nie. Wählen Sie stattdessen für diesen Hersteller **Immer**. BlueCaster ändert dann nur Ohrhörer, die wie die Geräte dieses Herstellers antworten, und lässt andere Geräte unverändert. Bei SoundPEATS-Ohrhörern ändert BlueCaster nichts, solange Multipoint eingeschaltet ist. Für QCY muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein, weil BlueCaster QCY-Ohrhörer über Bluetooth LE findet. Das wurde noch nicht mit echten Ohrhörern getestet und funktioniert daher nur im Entwicklermodus.
+
+Wenn Sie einen dieser Codecs wählen, ändert BlueCaster auch die Einstellung im Gerät selbst. Das wurde noch nicht mit echten Geräten getestet und funktioniert daher nur im Entwicklermodus:
+
+| Hersteller | Gewählter Codec | Was BlueCaster im Gerät ändert |
+|:--|:--|:--|
+| Sony | LDAC | Schaltet den Klangqualitätsmodus ein |
+| Nothing, CMF | LDAC oder LHDC V5 | Stellt die Hi-Res-Codec-Einstellung auf diesen Codec um |
+| Soundcore, Technics, Edifier, UGREEN, Cambridge Audio, Audio-Technica (nur einige Modelle) | LDAC | Schaltet die LDAC-Einstellung ein |
+| EarFun | LDAC oder ein aptX-Codec | Stellt die Codec-Einstellung passend um |
+| FiiO-Empfänger (BTR-Serie) | LDAC, aptX, aptX HD oder AAC | Schaltet den Codec ein, wenn der Empfänger ihn nicht anbietet |
+| SoundPEATS, QCY, Moondrop | LDAC | Schaltet die LDAC-Einstellung ein, nur mit **Immer** |
+
+- EarFun: Für Ohrhörer, die sich nicht als EarFun-Geräte melden, wählen Sie **Immer**.
+- FiiO-Empfänger (BTR-Serie): FiiO Control schaltet jeden Codec aus, der dort nicht angehakt ist. BlueCaster schaltet nie einen Codec aus. Erscheint der Codec trotzdem nicht, stellt BlueCaster die vorherige Codec-Liste wieder her. Geändert werden nur Modelle, die BlueCaster kennt.
+- SoundPEATS, QCY und Moondrop: BlueCaster kann diese Ohrhörer nicht am Hersteller erkennen, daher greift **Automatisch** hier nie. Wählen Sie stattdessen für diesen Hersteller **Immer**. BlueCaster ändert dann nur Ohrhörer, die wie die Geräte dieses Herstellers antworten, und lässt andere Geräte unverändert. Bei SoundPEATS-Ohrhörern ändert BlueCaster nichts, solange Multipoint eingeschaltet ist. Für QCY muss LE Audio oder die Hörgeräte-Funktion eingeschaltet sein, weil BlueCaster QCY-Ohrhörer über Bluetooth LE findet.
 - SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus und Haylou: Mit **Automatisch** kann BlueCaster diese Ohrhörer für die Geräuschkontrolle an ihrem Antwortverhalten erkennen. Wenn die Geräuschkontrolle nicht erscheint, wählen Sie beim Hersteller **Immer**, und verbinden Sie die Ohrhörer dann neu.
 - Wenn Sie bei mehreren Herstellern **Immer** wählen, probiert BlueCaster für die Geräuschkontrolle einen Hersteller nach dem anderen aus. Zuerst kommt der Hersteller, den die Ohrhörer selbst melden.
-- Änderungen gelten ab dem nächsten Streamstart. Solange eine Einstellung geändert ist, weist ein Banner darauf hin, und **Alle ausschalten** setzt sie zurück.
+- Änderungen gelten ab dem nächsten Streamstart.
 - Ohne Entwicklermodus werden diese Einstellungen nicht verwendet.
 
 ### Adapter {#developer-adapters}
@@ -133,7 +141,7 @@ Wird der Entwicklermodus ausgeschaltet, gelten wieder die Standardwerte.
 
 ### Peer-Empfängertest {#developer-receiver}
 
-Um dieses Tool zu verwenden, schalten Sie **Peer-Empfängertest** unter **Tools > Tools auswählen** ein. Das Tool streamt an den messenden Empfänger auf einem anderen PC und vergleicht, was gesendet wurde, mit dem, was ankam (siehe [Peer-Empfängertest](#receiver)).
+Das Tool streamt an den messenden Empfänger auf einem anderen PC und vergleicht, was gesendet wurde, mit dem, was ankam (siehe [Peer-Empfängertest](#receiver)).
 
 ### Chip {#developer-chip}
 
@@ -196,7 +204,6 @@ Opus 05 ist der eigene A2DP-Opus-Herstellercodec von PipeWire (Vendor ID 0x00000
 - BlueCaster sendet nur Stereomusik (kein 5.1 / 7.1, kein Rückkanal).
 - 48 kHz, Frames von 10 ms (20 ms, wenn die Senke nur das unterstützt).
 - Derselbe libopus-Encoder und dieselben Bitraten wie bei Opus, begrenzt auf das Limit der Senke.
-- Die automatische Auswahl nimmt ihn nie. Wählen Sie ihn unter **Codecs** (bei eingeschaltetem Schalter) oder mit `-c opus05`.
 - Opus 05 besteht den End-to-End-Test gegen eine virtuelle Senke mit den Fähigkeiten von PipeWire, wurde aber noch nicht mit einem echten PipeWire-Empfänger ausprobiert.
 
 | Ubuntu | PipeWire | Dekodiert |
@@ -223,7 +230,7 @@ Als A2DP-Senke dekodiert PipeWire Opus 05 seit 0.3.57 und das Opus von Android (
 - Bei 44,1 und 48 kHz läuft SSC mit 128 kbps, wenn die Ohrhörer 192 kbps nicht aufführen.
 - **ABR** senkt die Bitrate, wenn die Verbindung überlastet ist, und erhöht sie wieder, sobald sich die Verbindung erholt. Galaxy-Smartphones machen es genauso.
 - In der Befehlszeile wählen Sie SSC mit `-c ssc`. Für 96 kHz fügen Sie `--rate 96000` hinzu.
-- 192 kbps ist die höchste Bitrate bei 44,1 und 48 kHz. Höher geht nur der 96-kHz-Modus, und nur mit Ohrhörern, die diesen Modus aufführen.
+- Den 96-kHz-Modus gibt es nur mit Ohrhörern, die ihn aufführen.
 - Galaxy Buds 2 führen 44,1 und 48 kHz mit 16 Bit und 48 kHz mit 24 Bit auf, aber keinen 96-kHz-Modus. SSC läuft mit diesen Ohrhörern deshalb mit 48 kHz, 24 Bit und 192 kbps.
 - BlueCaster steht in keiner Verbindung zu Samsung, und Samsung hat die SSC-Unterstützung von BlueCaster nicht zertifiziert.
 
@@ -290,7 +297,7 @@ Beendet sich BlueCaster unerwartet, bleibt das Gerät stumm. Heben Sie die Stumm
 
 ## Max. Mediapaketgröße (pro Gerät) {#max-packet}
 
-Die **Max. Mediapaketgröße** legt die Obergrenze für die Audiodaten in jedem Bluetooth-Paket fest, von 679 bis 1679 Bytes. Audiogeräte, die einen anderen Wert brauchen, können jeweils ihren eigenen erhalten.
+Die **Max. Mediapaketgröße** legt die Obergrenze für die Audiodaten in jedem Bluetooth-Paket fest, von 679 bis 1679 Bytes.
 
 - Stellen Sie den Wert unter **Entwickler > Stream > Codec-Einstellungen** ein, ein Feld pro gespeichertem Gerät, oder im CLI-Modus mit `--max-packet <bytes>`.
 - Zusätzlich gilt immer die eigene Grenze des Audiogeräts (MTU), und BlueCaster verwendet den kleineren der beiden Werte.
@@ -307,14 +314,32 @@ Die **Max. Mediapaketgröße** legt die Obergrenze für die Audiodaten in jedem 
 
 **Entwickler > Stream > Codec-Einstellungen > Limit der Sendewarteschlange** legt fest, wie lange ein Medienpaket in der Sendewarteschlange warten darf, bevor es verworfen wird: 50 bis 2000 ms (leer = 100 ms).
 
-- Das Limit fügt selbst keine Verzögerung hinzu, und bei guter Verbindung kommt kein Paket auch nur in seine Nähe. Bei guter Verbindung verringert das Limit die Verzögerung nicht (siehe [Latenz](usage#latency)).
+- Bei guter Verbindung ändert das Limit nichts: Kein Paket kommt auch nur in seine Nähe, und die Verzögerung bleibt gleich (siehe [Latenz](usage#latency)).
 - Das Limit zählt nur, wenn der Funk stockt. Dann tauscht ein kürzeres Limit eine Lücke im Ton gegen weniger Verzögerung danach.
 
 ## Veraltetes Audio und Neustarts des Streams {#stale-audio}
 
-- Der Adapter verwirft ein Medienpaket, das er nicht innerhalb von 100 ms zustellen konnte. Verworfen wird nur Audio: Steuernachrichten, AVRCP und Anrufe kommen immer an. Ein Adapter ohne diese Funktion behält jedes Paket.
-- Die Umgebungsvariable `BLUECASTER_MEDIA_FLUSH_MS` legt ein anderes Limit fest, bis 1279 ms. `0` schaltet das Verwerfen aus, und das Limit der Sendewarteschlange liegt wieder bei 350 ms (100 ms bei LHDC V5 mit niedriger Latenz).
-- Gehen innerhalb von 10 s 40% oder mehr des Audios verloren, startet der Stream automatisch neu, sobald die Verbindung 5 s lang verlustfrei war. Das geschieht höchstens einmal alle 30 s. `BLUECASTER_RESYNC_LOSS_PCT` legt eine andere Schwelle fest, `0` schaltet den Neustart aus.
+Stockt der Funk, wird verspätetes Audio verworfen, damit die Verzögerung nicht weiter wächst:
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    q{"Paket innerhalb des Limits<br>der Sendewarteschlange (100 ms)<br>an den Adapter übergeben?"}
+    q -->|"Ja"| a{"Vom Adapter innerhalb<br>von 100 ms zugestellt?"}
+    q -->|"Nein"| drop["Verworfen"]
+    a -->|"Ja"| play["Kopfhörer spielen es ab"]
+    a -->|"Nein"| drop
+    drop -->|"40 % oder mehr des Audios<br>innerhalb von 10 s verloren"| rs["Stream startet neu, sobald die<br>Verbindung 5 s verlustfrei war"]
+```
+
+- Verworfen wird nur Audio: Steuernachrichten, AVRCP und Anrufe kommen immer an. Ein Adapter, der verspätete Pakete nicht verwerfen kann, behält jedes Paket.
+- Die Umgebungsvariable `BLUECASTER_MEDIA_FLUSH_MS` legt für den Adapter ein anderes Limit fest, bis 1279 ms. `0` schaltet das Verwerfen aus, und das Limit der Sendewarteschlange liegt wieder bei 350 ms (100 ms bei LHDC V5 mit niedriger Latenz).
+- Der Stream startet höchstens einmal alle 30 s automatisch neu. `BLUECASTER_RESYNC_LOSS_PCT` legt eine andere Schwelle fest, `0` schaltet den Neustart aus.
 - **Verworfene Pakete** unter **Diagnose > Verbindungsqualität** enthält auch die Pakete, die der Adapter verworfen hat.
 
 ## Den Medienstream prüfen (bluecaster_decode) {#verify-stream}
@@ -330,9 +355,7 @@ Die meisten Kopfhörer können nicht anzeigen, welcher Codec verwendet wird. Mit
 - **Diagnosepaket speichern** enthält auch maskierte Aufzeichnungen.
 - Um das Audio für `bluecaster_decode` zu behalten, schalten Sie vor dem Start der Aufzeichnung **Entwickler > Protokollierung > Audio in HCI-Aufzeichnungen behalten** ein. Im CLI-Modus fügen Sie `--hci-capture-keep audio` hinzu.
 - **Adressen, Schlüssel und Eingaben in HCI-Aufzeichnungen behalten** behält auch die Gerätenamen. Eine Aufzeichnung, die mit einem der beiden Schalter erstellt wurde, kommt nicht in das Diagnosepaket.
-- Sie können eine Aufzeichnung vor dem Verbinden oder während des Streamings starten.
 - Starten Sie die Aufzeichnung während einer Verbindung, schreibt BlueCaster zuerst die gemerkten Pakete des Verbindungsaufbaus (L2CAP-Kanalaufbau und AVDTP-Signalisierung, einschließlich der Codec-Aushandlung). So lässt sich die Datei trotzdem auswerten.
-- Die Diagnose zeigt den Dateipfad während der Aufzeichnung und nach dem Beenden.
 
 {: .warning }
 Bei LDAC mit 990 kbps wächst eine Aufzeichnung um etwa 0,5 GB pro Stunde. Zeichnen Sie nur so lange auf wie nötig.

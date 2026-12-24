@@ -55,7 +55,7 @@ for USB audio interfaces and does not help with Bluetooth headphones.
 
 ## Licence
 
-This section separates facts from our reading. It is not legal advice.
+This is not legal advice.
 
 **Facts** (Steinberg's SDK 2.3.4 of October 2025):
 

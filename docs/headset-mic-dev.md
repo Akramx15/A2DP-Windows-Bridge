@@ -7,8 +7,6 @@ english_only: true
 
 # Headset microphone (developer note)
 
-These notes cover headset mode for classic (HFP) and LE Audio devices.
-
 - **Status**: available to all users since `feat/headset-mic-for-all`. It
   used to require developer mode.
 - **Verified**: classic HFP (mSBC, Auto) on real hardware; LE Audio only on
@@ -51,9 +49,17 @@ sends the PC's audio to the headphones over the same voice link.
   - Playback quality does not change.
 
 The microphone audio is **rendered** to a Windows output device the user
-picks, such as a virtual audio cable (VB-CABLE's "CABLE Input").
-Applications then see the cable's capture side ("CABLE Output") as a
-microphone.
+picks, such as a virtual audio cable (VB-CABLE). Applications record from the
+cable's capture side:
+
+```mermaid
+flowchart LR
+    hs["Headphones"] -->|"microphone"| core["BlueCaster"]
+    pc["PC audio"] --> core
+    core -->|"playback"| hs
+    core -->|"microphone"| cin["CABLE Input"]
+    cin --> cout["CABLE Output"] --> app["Recording app"]
+```
 
 {: .note }
 BlueCaster has no audio driver. Without a signed kernel driver, rendering to
@@ -114,9 +120,6 @@ these hold:
 - the microphone is not muted (`mic_muted`);
 - `mic_device_id` is not empty.
 
-Developer mode is no longer required (it was until
-`feat/headset-mic-for-all`).
-
 - `state.rs` `start_profile` then sets `StreamRequest::headset_mic` (the
   mode) / `mic_output = Some(mic_device_id)`.
 - For an LE Audio entry, it sets the same in `LeRequest::headset_mic` /
@@ -176,7 +179,7 @@ In `app/src/core/src/cli.rs`, "Headset microphone":
 
 ### Language keys
 
-In all 8 files. Hints stay under 120 characters.
+In all 12 language files. Hints stay under 120 characters.
 
 | Key | Text |
 |-----|------|
@@ -270,6 +273,24 @@ Profile fields, both `#[serde(default)]` and written only when set:
 the microphone output. Otherwise the stream plays at full quality: A2DP on
 classic devices, the media configuration on LE Audio devices.
 
+On a classic device:
+
+```mermaid
+stateDiagram-v2
+    state "A2DP" as media
+    state "Voice link" as voice
+    state "Closed until recording stops" as hung
+    state "Held off" as held
+    [*] --> media
+    media --> voice: an app records
+    voice --> media: no recording<br>for 500 ms
+    voice --> hung: headphones<br>hang up
+    hung --> media: recording stopped
+    media --> held: voice link<br>fails or is refused
+    voice --> held: failure
+    held --> media: mode or output<br>changed
+```
+
 - **What pairs**: `win_sys::audio_policy::capture_sessions_active(render_id)
   -> windows::core::Result<Option<bool>>`, through
   `audio_capture::mic_capture_active(id) -> Result<Option<bool>,
@@ -315,9 +336,9 @@ classic devices, the media configuration on LE Audio devices.
 - **Hysteresis**: the first poll that sees a recording turns the voice link
   on. The stream returns to A2DP only after the polls have seen no recording
   for 500 ms (`AUTO_IDLE`).
-  - Previously 2 s, then 1 s, until issue #86 asked for switching back to be
-    as fast as switching to the microphone.
-  - So an app that reopens the device does not bounce the link.
+  - The pause keeps the link from bouncing when an app reopens the device.
+  - The pause was 2 s, then 1 s, until issue #86 asked for switching back to
+    be as fast as switching to the microphone.
   - When Auto closes the link, the status returns to plain Streaming (no
     message). `StreamStatus.voice` is None while Auto is idle.
 - **A slow stream after a voice link** (`bt_host::esco_watch`): the bit rate
@@ -978,7 +999,7 @@ negotiation, and a busy controller once blocked it permanently (issue #944).
 
 ### On the emulator
 
-On the emulator only, 2026-11-08 (W6, after the integration).
+2026-11-08 (W6, after the integration).
 
 `cargo test --workspace` covers the output resolution, the LE microphone
 through `WavSink`, the profile's LE request and the drift control. With the
@@ -1280,11 +1301,11 @@ Home's device card and the flyout's state line (`headset_chip` in
 ## Volume on the voice link (bt-host `app.rs`, `voice.rs`)
 
 Headphones play the voice link at their HFP speaker gain (0..15). A2DP's
-AVRCP absolute volume does not affect that gain. Before this change, a
-classic device played the call link at whatever gain it last had (often
-low), and the volume keys had no effect on it.
+AVRCP absolute volume does not affect that gain. Without the sync below, a
+classic device plays the call link at whatever gain it last had (often low),
+and the volume keys have no effect on it.
 
-Now, while an audio connection is open (`Voice::audio_acl`):
+While an audio connection is open (`Voice::audio_acl`):
 
 - **Volume to gain**: `HostApp::sync_speaker_gain` sends `+VGS`
   (`hfp_ag_set_speaker_gain`, shim `bluecaster_hfp_ag_set_speaker_gain`) for

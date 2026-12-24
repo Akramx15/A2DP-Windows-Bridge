@@ -37,7 +37,7 @@ pwsh ./build.ps1
 
 탐색기에서 `build.bat`을 더블클릭해도 됩니다. `build.bat`은 `build.ps1`을 실행하고, 끝나면 키 입력을 기다립니다. `build.bat -Test`처럼 스위치도 그대로 전달됩니다.
 
-`build.ps1`은 먼저 Rust와 서브모듈이 있는지 확인합니다. 그다음 세 프로그램을 `target/release/`에 만듭니다.
+`build.ps1`은 세 프로그램을 `target/release/`에 만듭니다.
 
 | 프로그램 | 역할 |
 |:---------|:-----|
@@ -98,7 +98,8 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: resident core, tray, IPC server, --cli
 │   │   ├── ui/             bluecaster.exe: the window and the tray flyout (GPUI)
-│   │   └── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   ├── driver/         bluecaster-driver.exe: WinUSB assign / restore (elevated)
+│   │   └── hci-open/       bluecaster-hci-open: takes over a controller from the kernel (Linux)
 │   ├── lang/               Localization (en.json is the source; tools/check_lang.py checks the others)
 │   └── resources/          Icon and manifest
 ├── crates/                 Libraries, one folder per layer
@@ -107,9 +108,9 @@ BlueCaster/
 │   │                       sbc-voice-sys and the encoders' -sys crates
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
-│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
-│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── stack/              bt-api, bt-config, bt-store, bt-host, btstack-sys, bt-stack-host, bt-stack, bt-engine, bt-proto
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info, hci-open-proto, hci-socket-sys
+│   ├── platform/           win-sys, mac-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
@@ -174,7 +175,6 @@ pwsh installer/build-release.ps1 -Arch x64
 `tools/emu`는 어댑터나 헤드폰 없이 같은 PC의 가상 Bluetooth 싱크로 BlueCaster의 모든 코덱을 스트리밍합니다.
 
 - Windows에서만 실행됩니다.
-- **Python 3.11 이상**이 필요합니다.
 - 디코더 도구용 **CMake**(Visual Studio에 포함)가 필요합니다.
 
 ```bash
@@ -188,9 +188,18 @@ python tools/emu/run_test.py --jobs 8               # same, but 8 cases at a tim
 
 ### 작동 방식
 
+```mermaid
+flowchart LR
+    subgraph emu["emu_sink.py (Bumble)"]
+        c1["가상 컨트롤러 1"] <-->|"프로세스 내부 링크"| c2["가상 컨트롤러 2"]
+        c2 <--> sink["A2DP 싱크"]
+    end
+    core["bluecaster-core.exe<br>--cli"] <-->|"H4 over TCP<br>(127.0.0.1)"| c1
+    core -->|"bluecaster.pklg"| dec["bluecaster_decode"]
+    sink -->|"sink.pklg"| dec
+```
+
 1. `emu_sink.py`는 프로세스 내부 링크로 이어진 [Bumble](https://github.com/google/bumble) 가상 컨트롤러 두 개를 실행합니다.
-   - BlueCaster는 그중 하나에 TCP(`127.0.0.1`)를 통한 H4로 연결합니다.
-   - 다른 하나는 Bumble A2DP 싱크가 사용하며, 이 싱크가 HCI 트래픽을 기록합니다.
    - 싱크는 SBC(SBC XQ 가능), AAC, aptX, aptX HD, aptX LL, LDAC, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive, SSC를 제공합니다.
 2. `run_test.py`는 각 코덱에 대해 개발용 옵션과 함께 `bluecaster-core.exe --cli`를 실행합니다.
    - `--hci-tcp`: WinUSB 대신 가상 컨트롤러
@@ -247,8 +256,7 @@ Bumble 패키지는 테스트 도구일 뿐 BlueCaster에 포함되지 않습니
 
 ## 종속성 {#dependencies}
 
-- C 라이브러리는 git 서브모듈로 가져옵니다.
-- Rust 크레이트는 Cargo가 내려받습니다. 버전은 `Cargo.lock`에 고정되어 있고, 라이선스는 `cargo deny check`로 검사합니다.
+Rust 크레이트는 Cargo가 내려받습니다. 버전은 `Cargo.lock`에 고정되어 있고, 라이선스는 `cargo deny check`로 검사합니다.
 
 | 라이브러리 | 방식 | 고정 버전 | 라이선스 |
 |:-----------|:-----|:----------|:---------|

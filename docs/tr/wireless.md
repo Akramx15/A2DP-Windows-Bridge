@@ -18,10 +18,26 @@ Ses kesiliyor veya duruyor, bağlantı kurulamıyor ya da bit hızı beklenenden
 
 ## Önce bunları denetleyin {#checklist}
 
-Şimdiye kadarki "zayıf bağlantı" bildirimlerinin çoğu bu nedenlerden birine dayanıyordu. Bluetooth, 2,4 GHz bandını Wi-Fi ve diğer kablosuz cihazlarla paylaşır ve kulak içi kulaklıkların antenleri çok küçüktür.
+Bluetooth, 2,4 GHz bandını Wi-Fi ve diğer kablosuz cihazlarla paylaşır ve kulak içi kulaklıkların antenleri çok küçüktür.
 
 {: .note }
-Denetimleri tek tek deneyin ve her denetimden sonra birkaç dakika dinleyin. Ses kesintileri durursa nedeni buldunuz demektir. Hata raporu formunda her denetim için bir onay kutusu vardır.
+Denetimleri tek tek deneyin ve her denetimden sonra birkaç dakika dinleyin.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    drop["Ses kesiliyor"] --> busy{"Giriş ekranında<br>‘Bilgisayar meşgul’ yazıyor mu?"}
+    busy -->|"Evet"| pc["Bilgisayar sesi geç iletiyor:<br>yükü, yakalama cihazını ve<br>sanal kabloları denetleyin"]
+    busy -->|"Hayır"| low{"SBC veya AAC ile de<br>kesiliyor mu?"}
+    low -->|"Evet"| radio["Neden bit hızı değil:<br>1–4. adımları deneyin"]
+    low -->|"Hayır"| rate["Bağlantı bu bit hızını taşıyamıyor:<br>önce 5., sonra 1–4. adımları deneyin"]
+    radio & rate --> rep["Hâlâ kesiliyor mu?<br>Güncelleyin (6. adım), sonra bildirin"]
+```
 
 ### 1. Bu bilgisayardaki diğer Bluetooth bağdaştırıcılarını kapatın
 
@@ -74,7 +90,7 @@ Radyo sorunu gibi görünen birkaç takılma aslında uygulama hatasıydı ve ge
 
 ## Bağlantı kalitesini okuma {#link-quality}
 
-**Tanılama > Bağlantı kalitesi** (ve Giriş ekranındaki grafik), sorunun radyoda mı, bilgisayarda mı yoksa uygulamada mı olduğunu gösterir. Sorun sırasında alınmış bir ekran görüntüsünü raporunuza ekleyin.
+**Tanılama > Bağlantı kalitesi** (ve Giriş ekranındaki grafik), sorunun radyoda mı, bilgisayarda mı yoksa uygulamada mı olduğunu gösterir.
 
 | Gördüğünüz | Anlamı | İşaret ettiği |
 |:--|:--|:--|
@@ -98,7 +114,7 @@ Kulaklık, hangi codec'leri ve bit hızlarını kabul ettiğini BlueCaster'a bil
 
 ## Bağlantı kurulamıyor {#connecting}
 
-Giriş ekranındaki hata ne olduğunu söyler. Her ileti [Bağlantı zaman aşımları](usage#connection-timeouts) bölümünde açıklanır. Radyoyla ilgili iletiler:
+Giriş ekranında görünen hatalar [Bağlantı zaman aşımları](usage#connection-timeouts) bölümünde açıklanır. Radyoyla ilgili olanlar şunlardır:
 
 | İleti | Neden | Yapılacaklar |
 |:--|:--|:--|
@@ -126,4 +142,3 @@ Denetimler nedeni bulamadıysa bir [hata raporu](https://github.com/SeiyaFunaoka
 2. **Tanılama paketi**: **HCI yakalamalarını ekle** açıkken **Tanılama paketi > Kaydet…**, ardından **GitHub'da bildir**.
 3. Sorun sırasında alınmış bir **Bağlantı kalitesi ekran görüntüsü**.
 4. Sorunun **SBC veya AAC** ile ve **daha düşük bir bit hızında** da oluşup oluşmadığı.
-5. Formdaki çift bağlantı, diğer Bluetooth bağdaştırıcıları ve Wi-Fi sorularına verdiğiniz yanıtlar.

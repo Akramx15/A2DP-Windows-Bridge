@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["トレイのメニュー /<br>IPC サーバー / CLI (--cli)"] --> svc["コアサービス:<br>接続の状態機械、コーデック選択、<br>プロファイル、再接続"]
         svc --> cap["WASAPI キャプチャ"]
-        cap -- PCM --> enc["エンコード経路:<br>LDAC / aptX 系 / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack:<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["エンコード経路"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"ユーザーごとの<br>名前付きパイプ"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["USB Bluetooth アダプター<br>（WinUSB ドライバー）"]
     usb -. Bluetooth .-> hp["ヘッドホン / スピーカー"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe（昇格）:<br>WinUSB の割り当て / 復元、<br>Windows のリンクキーの読み取り"]
+    svc -->|UAC| drv["bluecaster-driver.exe（昇格）:<br>WinUSB の割り当て / 復元、<br>Windows のリンクキーの読み取り"]
+    drv -->|SetupAPI| usb
 ```
 
 - **コアは Windows サービスではありません。**
@@ -94,11 +95,6 @@ BlueCaster は Windows の Bluetooth スタックをまったく使わず、USB 
 **動作の流れ**:
 1. ユーザーが USB Bluetooth アダプターに WinUSB を割り当てる。アプリで（**アダプター > WinUSB ドライバーに置き換える**、[ドライバーの割り当て](#driver-assignment)を参照）、または Zadig で
 2. `hci-transport` クレートが `nusb` を使い WinUSB 経由でアダプターを開いて、BTstack の HCI トランスポートとして接続する
-3. BTstack が HCI コマンドを送って Bluetooth コントローラーを初期化する
-4. Realtek、Intel、Broadcom のアダプターでは、必要に応じて BlueCaster がファームウェアをアップロードする
-5. BTstack が ACL 接続を確立し、L2CAP チャネル（PSM 0x0019）を開く
-6. AVDTP シグナリングでリモートの SEP を検出し、コーデックをネゴシエーションする
-7. エンコードした音声を、L2CAP 上の AVDTP メディアパケットとして送る
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as USB アダプター
     participant Sink as ヘッドホン
     App->>Ad: WinUSB で開く、<br>HCI リセット / 初期化
-    opt Realtek、Intel、Broadcom
+    opt ファームウェアが必要なアダプター
         App->>Ad: ファームウェアのアップロード
     end
     App->>Sink: ACL 接続
@@ -164,8 +160,19 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 - processing のクレートも、スタックに依存しません。
 - `vendor-control` も、スタックに依存しません。接続中のデバイスとは `link-api` のトレイトを通してだけ通信し、`bt-host` がそのトレイトを実装します。
 - `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。スタックの起動時の構成は `bt-config` にあります。スタックを名指しするのは `stack.rs` だけで、Windows の `bt-host` か、BlueCaster 独自の `bt-stack-host` を選びます。キーファイルは `bt-store`、HCI キャプチャは `bt-hci` にあります。
-- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。エンコード済みのパケットは `media-queue` から受け取ります。
-- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとして `bt-host` に渡します。このトレイトは `hci-transport` が実装します。
+- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。
+- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとして `bt-host` に渡します。
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"使用"| api["bt-api / link-api<br>(トレイト)"]
+    vendor["vendor-control"] -->|"使用"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"実装"| api
+    host -->|"使用"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"実装"| hci
+    host -->|"使用"| mq["media-queue"]
+    pipe["pipeline"] -->|"使用"| mq
+```
 
 ほかの依存関係は、まだこの順序に沿っていません。たとえば `auracast` は、`stack` の `bt-api` を使います。
 
@@ -278,17 +285,14 @@ flowchart TD
 
 ### 接続の流れ {#connection-sequence}
 
-1. ウィンドウが `hello { protocol, client }` を送ります。
-   - プロトコルのバージョンが違う場合、コアは `reject` で応答します。ウィンドウは、2 つのプログラムのバージョンが異なることを表示します。
-   - それ以外の場合、コアは `welcome { protocol, server, features }` で応答します。`features` は、プロトコルへの追加（`rfcomm`）を示します。
-2. コアが `snapshot` を送ります。状態全体（アダプター、デバイス、ストリーム、プロファイル、設定、更新）とリビジョン番号です。
-3. 以降、コアは変化を `event` で送ります。リビジョンを取りこぼした場合、ウィンドウはスナップショットを取得し直します。
-4. 操作は `request { id, method, params }` で送り、`response { id, result | error }` が返ります。メソッドのグループは `state.*`、`stream.*`、`device.*`、`profile.*`、`settings.*`、`adapter.*`、`audio.*`、`diag.*`、`receiver.*`、`rfcomm.*`、`app.*` です。
+ウィンドウは、ほかのクライアントと同じ方法で接続します。ハンドシェイク、イベント、リクエストについては、[連携（IPC）](integration#handshake)を参照してください。
+
+- コアが `reject` で応答した場合、ウィンドウは 2 つのプログラムのバージョンが異なることを表示します。
+- リビジョンを取りこぼした場合、ウィンドウはスナップショットを取得し直します。
 
 ### エラー、購読、ほかのクライアント {#errors-subscriptions-and-other-clients}
 
 - **ほかのプログラム**も同じパイプを使います。[連携（IPC）](integration)を参照してください。
-- **古いパイプ名**: 3.0.0 より前のバージョンでは、パイプの名前は `\\.\pipe\a2dpwb-<user SID>` でした。コアは 3.0.0 のリリース後も少なくとも 6 か月は、その名前でも待ち受けます。
 - **エラー**は文章ではなく、パラメーター付きのコード（例: `adapter.driver_missing`）で返します。ウィンドウがそれを翻訳し、メッセージの横に対処方法を表示します。
 - **高頻度のデータ**（通信品質、ログ）は、画面が購読している間だけ送ります。
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: 接続断
     Reconnecting --> Streaming: 再接続成功
     Reconnecting --> Error: 再接続失敗
+    Reconnecting --> Idle: 停止
     Streaming --> Idle: 停止
     Error --> Connecting: 再度開始
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps` は、リモートが提示する内容を読み、どのコーデック、サンプルレート、音質で配信するかを決めます。
 
+```mermaid
+flowchart TD
+    mode{"プロファイルのコーデック"} -->|"自動"| pick["自動が選ぶコーデックで配信"]
+    mode -->|"特定のコーデック"| offers{"デバイスがその<br>コーデックを提示するか"}
+    offers -->|"はい"| use["選んだコーデックで配信"]
+    offers -->|"いいえ"| forced{"それでもカードで選んだか<br>（codec_forced）"}
+    forced -->|"はい"| use
+    forced -->|"いいえ（プロファイル、<br>または --fallback）"| pick
+    forced -->|"いいえ（コマンドライン）"| err["エラーを表示"]
+```
+
 - **リモートの能力**: 標準の SBC と AAC の要素、ベンダーコーデックを解析します。
   - aptX LL は、両方の Vendor ID で認識します。
   - aptX Adaptive は R1 と R2 のシンクで認識し、48 kHz ステレオでのみ使えます。
 - **コーデックの選択**: 自動では、リモートが提示するコーデックのうち最も音質の高いものを選びます。
-  - 要求したコーデックをリモートが提示しない場合は、自動で選ばれるコーデックに置き換えます。プロファイルでは（issue #86 以降）常にこのフォールバックを行います。コマンドラインでは `--fallback` のときだけフォールバックし、それ以外はエラーにします。
   - リモートが提示していないのにカードで選んだコーデック（プロファイルの `codec_forced`）は、フォールバックなしでそのまま要求します（`RemoteCaps::forcing`）。
   - リモートの通知より多くの選択肢をカードに表示しているコーデック（`unlisted_options`）は、`RemoteCaps::unlisted` から設定します。
 - **自動選択の設定**（`auto_codec`、**コーデック > 対応するコーデックのうち最も音質の高いものを自動で選ぶ**）: この設定がオンの間、すべての A2DP プロファイルを、自動の既定の設定を使って自動として配信します。
@@ -429,7 +444,7 @@ sequenceDiagram
 
 ### 音声の取り込み（`audio-capture`） {#audio-capture-audio-capture}
 
-音声をリアルタイムに取り込みます。Windows では、`audio-capture` は Windows Audio Session API（WASAPI）を使います。
+Windows では、`audio-capture` は Windows Audio Session API（WASAPI）を使います。
 
 - **ソース**: 既定の出力デバイスのシステムループバック、選んだ（仮想）デバイスのループバック、またはアプリとその子プロセスのプロセスループバック（Windows 10 build 19041 以降）
 - **形式**: デバイスの共有モードのミックスフォーマット（通常は float32）で渡します。エンコーダー向けの変換は pipeline が行います。
@@ -593,7 +608,6 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
 - SSRC = シンクの遅延モード（HQ 0x000000A3、LL 0x000000A1）
 - ペイロードは 16 ビット単位でバイトを入れ替えます。
 - HQ のパケットは 656 バイト（12 ms）、LL のパケットは 348 バイト（10 ms）です。
-- 自動選択では、クラシック aptX、Opus、AAC よりも優先し、LHDC V5 と LDAC の次に選びます（issue #86 の順番）。
 
 ## 設定とファイル {#settings-and-files}
 
@@ -639,7 +653,6 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
 - **Cargo** でプログラムをビルドします。CMake は不要です。
   - 各 `-sys` クレートが、`build.rs` で `extern/` の git サブモジュールにある C ライブラリを MSVC でコンパイルします。
   - CMake でビルドするのは、開発者向けツールの `tools/a2dp_decode` だけです。
-- **ウィンドウ**もほかの部分と同じく Rust で書かれているので、`bluecaster.exe` は Cargo だけでビルドできます。
 - **TypeScript の型**（サードパーティのツール向け）: `cargo test -p ipc export_bindings` が Rust の型から IPC プロトコルの TypeScript の型を生成し、`crates/platform/ipc/bindings` に出力します。
 - **言語ファイル**（`app/lang/*.json`）: ウィンドウとコアのトレイメニューの両方で使います。
 - **リリース**: `installer/build-release.ps1` が、インストーラー（Inno Setup、`installer/BlueCaster.iss`）、ポータブル zip、更新用のマニフェストを作成します。[ビルド](building)を参照してください。
@@ -650,9 +663,6 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
   - Realtek のアダプターと、ブートローダーモードの Intel のアダプターは、起動時にファームウェアのアップロードが必要です。
   - 一部のアダプターは、ファームウェアによって出せるビットレートが制限されます。
   - Bluetooth 5.0 以上の USB アダプターは、一般に LDAC で安定して動作します。
-- **ペアリング**: BlueCaster は SSP Just Works と General Bonding を使います。リンクキーはローカルのファイルに保存するか、そのアダプターについて Windows の Bluetooth から取り込みます。
 - **2 つ目のアダプターを推奨**: Windows には内蔵の Bluetooth を残し、BlueCaster には専用の USB アダプターを使います。
 - **自動のコーデック選択の優先順位**（音質順、issue #86）: LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC。
   - FastStream、Opus 05、SSC は、選んだときだけ使います。
-  - 選んだコーデックをデバイスがもう提示しない場合は、デバイスごとの順番で、デバイスが提示する最初のコーデックにフォールバックします。
-  - デバイスが提示していないのにカードで選んだコーデックは、そのまま要求します（`codec_forced`、フォールバックなし）。

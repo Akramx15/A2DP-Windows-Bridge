@@ -18,10 +18,26 @@ Der Ton setzt aus oder bricht ab, eine Verbindung kommt nicht zustande, oder die
 
 ## Zuerst prüfen {#checklist}
 
-Die meisten Berichte über eine „schlechte Verbindung“ gingen bisher auf eine dieser Ursachen zurück. Bluetooth teilt sich das 2,4-GHz-Band mit WLAN und anderen Funkgeräten, und Ohrhörer haben winzige Antennen.
+Bluetooth teilt sich das 2,4-GHz-Band mit WLAN und anderen Funkgeräten, und Ohrhörer haben winzige Antennen.
 
 {: .note }
-Prüfen Sie einen Punkt nach dem anderen und hören Sie dazwischen jeweils einige Minuten zu. Hören die Aussetzer auf, haben Sie die Ursache gefunden. Im Formular für Fehlerberichte gibt es zu jedem Punkt ein Kontrollkästchen.
+Prüfen Sie einen Punkt nach dem anderen und hören Sie dazwischen jeweils einige Minuten zu.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    drop["Der Ton setzt aus"] --> busy{"Meldet Start<br>„PC ausgelastet“?"}
+    busy -->|"Ja"| pc["Der PC liefert das Audio zu spät:<br>Auslastung, Aufnahmegerät und<br>virtuelle Kabel prüfen"]
+    busy -->|"Nein"| low{"Setzt der Ton auch mit<br>SBC oder AAC aus?"}
+    low -->|"Ja"| radio["Die Bitrate ist nicht die Ursache:<br>Punkte 1 bis 4 prüfen"]
+    low -->|"Nein"| rate["Die Bitrate ist zu hoch für die Verbindung:<br>erst Punkt 5, dann 1 bis 4 prüfen"]
+    radio & rate --> rep["Immer noch Aussetzer?<br>Aktualisieren (Punkt 6), dann melden"]
+```
 
 ### 1. Die anderen Bluetooth-Adapter in diesem PC ausschalten
 
@@ -74,7 +90,7 @@ Mehrere Ruckler, die nach Funkproblemen klangen, waren Fehler in der App und sin
 
 ## Die Verbindungsqualität lesen {#link-quality}
 
-**Diagnose > Verbindungsqualität** (und das Diagramm auf Start) zeigt, ob das Problem beim Funk, beim PC oder bei der App liegt. Machen Sie einen Screenshot, während das Problem auftritt, und hängen Sie ihn an Ihren Bericht an.
+**Diagnose > Verbindungsqualität** (und das Diagramm auf Start) zeigt, ob das Problem beim Funk, beim PC oder bei der App liegt.
 
 | Was Sie sehen | Was es bedeutet | Deutet auf |
 |:--|:--|:--|
@@ -98,7 +114,7 @@ Die Kopfhörer teilen BlueCaster mit, welche Codecs und Bitraten sie akzeptieren
 
 ## Verbinden schlägt fehl {#connecting}
 
-Die Fehlermeldung auf Start sagt, was passiert ist. [Zeitüberschreitungen beim Verbinden](usage#connection-timeouts) erklärt jede Meldung. Die Meldungen, die mit dem Funk zu tun haben:
+[Zeitüberschreitungen beim Verbinden](usage#connection-timeouts) erklärt die Fehlermeldungen auf Start. Diese haben mit dem Funk zu tun:
 
 | Meldung | Ursache | Was Sie tun können |
 |:--|:--|:--|
@@ -126,4 +142,3 @@ Haben die Prüfungen die Ursache nicht gefunden, öffnen Sie einen [Fehlerberich
 2. Das **Diagnosepaket**: **Diagnosepaket > Speichern…** mit eingeschaltetem **HCI-Mitschnitte einschließen**, dann **Auf GitHub melden**.
 3. Ein **Screenshot der Verbindungsqualität**, während das Problem auftritt.
 4. Ob es auch mit **SBC oder AAC** und bei einer **niedrigeren Bitrate** auftritt.
-5. Ihre Antworten auf die Fragen im Formular zu Doppelverbindung, weiteren Bluetooth-Adaptern und WLAN.

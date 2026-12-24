@@ -16,9 +16,7 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 | MediaTek | MT7925、MT7921 | MT7927、MT7922、MT7902、MT7663 | 其他（较早的）MediaTek 芯片 |
 | Qualcomm | | QCA61x4、QCA9377、WCN6855、WCN785x、AR30xx | QCA6290 |
 
-“尚未在实际硬件上测试”的芯片已有加载程序，但还没有人在真实的适配器上试过。
-
-没有加载程序的芯片目前还不能使用，因为还没有人编写。要支持其他 MediaTek 芯片，可以从 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 加载程序入手。
+要支持其他 MediaTek 芯片，可以从 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 加载程序入手。
 
 ### Linux 上的 Realtek 芯片 {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 如果文件名以 `.zst` 或 `.xz` 结尾，请把文件解压到 `~/.config/bluecaster/firmware`。
 
 ### 添加加载程序
-
-本页介绍如何添加加载程序。
 
 - 你需要一个使用目标芯片的适配器，维护者手上没有。
 - 即使不写代码也能帮忙：完成第 1 步和第 2 步，就能得到贡献者所需的报告。
@@ -68,11 +64,8 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 
 ## 第 2 步：读取芯片信息（芯片探测）
 
-芯片探测会保存一份报告，记录芯片对自身的描述。
-
-1. 在适配器卡片的**固件**部分单击**读取芯片信息**。
-2. 探测运行期间，蓝牙协议栈会短暂停止。
-3. 资源管理器会打开报告，即设置文件夹（`%APPDATA%\BlueCaster`）中 `logs\probe\` 下的 `probe-<date>_<time>.json`。只保留最新的 10 份。
+1. 在适配器卡片的**固件**部分单击**读取芯片信息**。探测运行期间，蓝牙协议栈会短暂停止。
+2. 资源管理器会打开报告，即设置文件夹（`%APPDATA%\BlueCaster`）中 `logs\probe\` 下的 `probe-<date>_<time>.json`。只保留最新的 10 份。
 
 ### 探测读取的内容
 
@@ -112,7 +105,6 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 
 如果报告太长，无法填入 issue，**Probe report** 一栏会留空，资源管理器会显示报告文件。请把该文件拖到这一栏中；没有这个文件，GitHub 不会创建 issue。
 
-- 报告保存在 `%APPDATA%\BlueCaster\logs\probe` 中。文件名中日期最新的就是最新的报告。
 - 报告中包含适配器的蓝牙地址和名称，不包含任何与你的耳机有关的信息。
 - 包含 HCI 抓包的**诊断包**（**诊断**页面）也会在 `probe/` 下附带探测报告。
 
@@ -160,7 +152,7 @@ BlueCaster 直接驱动蓝牙适配器（通过 WinUSB），因此必须自己�
 1. 在开发者模式下，打开**工具 > 选择工具**并开启**芯片工具和不支持的适配器**。然后打开**工具 > 芯片**。
 2. 选择适配器（需使用 WinUSB）。
 3. 输入脚本或打开文件。
-4. 单击**运行**。每一行的应答显示在下方。
+4. 单击**运行**。
 5. **显示报告**会打开 `logs\probe\` 中的 `script-<date>_<time>.json`。报告中包含脚本本身。
 
 在命令行中：`bluecaster-core --cli -u <adapter> --script <file>`。
@@ -212,9 +204,22 @@ upload-bulk patch.bin fc09 01      # 同上，但在 bulk OUT 管道上发送
 
 加载程序是一个自身不做 I/O 的状态机：
 
-- 加载程序接收控制器的事件、自己发出的 USB 请求的结果以及计时器。
-- 加载程序返回由应用执行的**动作（action）**。
-- 这样不需要芯片也能测试加载程序，USB 和线程方面的细节也不会混入其中。
+```mermaid
+sequenceDiagram
+    participant L as 加载程序
+    participant A as 应用
+    participant C as 芯片
+    A->>L: start()
+    loop 直到 Done
+        L-->>A: 动作<br>（Command、UsbControl、Timer）
+        A->>C: HCI 命令或 USB 请求
+        C-->>A: 事件或 USB 结果
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+这样不需要芯片也能测试加载程序，USB 和线程方面的细节也不会混入其中。
 
 1. 把 `crates/transport/bt-chips/src/bringup/sample.rs` 复制为 `crates/transport/bt-chips/src/<vendor>.rs`（例如 `mediatek.rs`）。该示例是一个针对虚构芯片的完整加载程序，附带测试。
 2. 在 `crates/transport/bt-chips/src/lib.rs` 中添加 `pub mod <vendor>;`，与其他模块一起按字母顺序排列。然后在 `crates/stack/bt-host/src/lib.rs` 的 `pub use bt_chips::{...}` 列表中加入 `<vendor>`。其余代码通过这个列表以 `bt_host::<vendor>` 使用该模块。

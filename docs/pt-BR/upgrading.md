@@ -8,7 +8,7 @@ nav_order: 1.5
 # Atualizar de versões anteriores
 {: .no_toc }
 
-O que muda ao atualizar de uma versão mais antiga e como as versões anteriores se comportavam. Se você é um usuário novo, pode pular esta página.
+Se você é um usuário novo, pode pular esta página.
 
 ## Conteúdo
 {: .no_toc .text-delta }
@@ -24,7 +24,6 @@ Execute o instalador sobre a v1. O instalador mantém perfis, pareamentos de fon
 
 - A página **Pronto pra Instalar** do instalador lista as versões anteriores que ele vai desinstalar primeiro (a v1 ou qualquer 2.0.x).
 - Se a v1 estiver em execução, o instalador pede que você a feche.
-- O instalador desinstala a v1, mas mantém a pasta de configurações.
 - Um adaptador que já tem o WinUSB (instalado pelo Zadig) continua com ele.
 - Se **Iniciar com o Windows** estava ativado, o Windows passa a iniciar a nova versão.
 - Na primeira inicialização, a v2 copia as configurações da v1 para `%APPDATA%\BlueCaster\backup\v1\` antes de lê-las.
@@ -106,8 +105,6 @@ Todos foram corrigidos na versão atual:
 - Antes da 2.0.2, Desconectar mantinha o link, então os fones não conseguiam se conectar a um celular.
 
 ### O que os relatos acabaram sendo {#reports}
-
-Todos os relatos relacionados à conexão sem fio até agora, agrupados pela causa encontrada no fim.
 
 | Causa | Relatos | Exemplos |
 |:--|:--|:--|

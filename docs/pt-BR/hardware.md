@@ -10,12 +10,7 @@ nav_order: 2.5
 
 Adaptadores e fones de ouvido usados com o BlueCaster, com base nos testes do mantenedor e nos relatos de usuários.
 
-| Símbolo | Significado |
-|:--|:--|
-| ✅ | Funciona |
-| ⚠️ | Funciona parcialmente ou com limitações |
-| ❌ | Não funciona |
-| ❓ | Não confirmado |
+✅ Funciona · ⚠️ Funciona parcialmente ou com limitações · ❌ Não funciona · ❓ Não confirmado
 
 {: .note }
 Testou outro hardware? Conte para nós em uma [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) (ou na [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11), no caso de codecs) e inclua o texto de **Diagnóstico > Copiar diagnóstico**.
@@ -47,7 +42,7 @@ Testou outro hardware? Conte para nós em uma [issue](https://github.com/SeiyaFu
 | Adaptador "MA530" | Não informado | – | Dongle USB | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3), [#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | Dongles UGREEN Bluetooth 5.4 e 6.0 | Não informado | – | Dongle USB | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-Enquanto o BlueCaster usa um adaptador integrado, o Windows fica sem Bluetooth. Ainda não há relatos sobre adaptadores Qualcomm. Consulte [Adaptadores recomendados](setup#adapters).
+Ainda não há relatos sobre adaptadores Qualcomm. Consulte [Adaptadores recomendados](setup#adapters).
 
 ## Fones de ouvido {#headphones}
 

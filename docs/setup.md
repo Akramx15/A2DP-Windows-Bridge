@@ -89,17 +89,25 @@ Both cables are donationware by VB-Audio ([vb-cable.com](https://vb-cable.com/))
 
 ### 4. General Settings
 
-Choose the theme, startup, notification and update options, as in Settings. The first setup turns on **Start with Windows** and **Start in the tray**.
+The same options are in Settings. The first setup turns on **Start with Windows** and **Start in the tray**.
 
 ## Step 2: Assign WinUSB to the Adapter {#winusb}
 
-BlueCaster controls the adapter directly through WinUSB, the generic USB driver included in Windows. A **dedicated adapter** keeps your built-in Bluetooth working in Windows.
+BlueCaster controls the adapter directly through WinUSB, the generic USB driver included in Windows.
 
-The wizard's **Set up this adapter** does this for you. To do it by hand:
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 60
+---
+flowchart LR
+    win["Windows driver<br>The adapter works in Windows"] -->|"Set up this adapter"| usb["WinUSB<br>The adapter works in BlueCaster"]
+    usb -->|"Restore original driver"| win
+```
 
-1. Open the **Adapters** screen.
-2. Click **Replace with WinUSB driver** and confirm the administrator prompt.
-3. The driver line now shows **WinUSB**.
+The wizard's **Set up this adapter** does this for you. To do it by hand, click **Replace with WinUSB driver** on the **Adapters** screen.
 
 If the driver line shows **Replug or restart Windows**, unplug the adapter and plug it back in (for a built-in adapter, restart Windows). Until then, connecting fails with `failed to initialize WinUSB (error 50)`.
 
@@ -120,8 +128,7 @@ While the adapter has WinUSB, Windows' own Bluetooth cannot use it. If you give 
 |:--|:--|:--|
 | **Restore the original Bluetooth driver** | Restores every adapter BlueCaster put on WinUSB | On |
 | **Delete user data** | Deletes settings, codecs, pairings and firmware in `%APPDATA%\BlueCaster` | On |
-| **Remove VB-CABLE** | Shown when VB-CABLE is installed | Off, because other apps may use it |
-| **Remove Hi-Fi Cable** | Shown when the Hi-Fi Cable is installed | Off, because other apps may use it |
+| **Remove VB-CABLE**, **Remove Hi-Fi Cable** | Uninstalls the virtual cable | Off, because other apps may use it |
 
 - For adapters set up with Zadig, **Restore the original Bluetooth driver** is off by default. If you turn it on, Windows picks a driver for them.
 - Updates and a silent uninstall (`/S`) keep WinUSB and your user data.
@@ -167,10 +174,9 @@ To find the address of headphones paired with Windows, open **Settings > Bluetoo
 Headphones that Windows paired through this adapter can keep that pairing.
 
 - **Import pairings from Windows** in the wizard lists them. Imported devices connect without pairing mode.
-- Windows asks for administrator permission.
 - **Add anyway** pairs such a device again as a new device.
 
-New headphones start with the codec set to **Auto** and the system audio as the source. See [Usage](usage) for everything else.
+See [Usage](usage) for everything else.
 
 ---
 
@@ -183,13 +189,7 @@ Without the firmware, a Realtek adapter still opens and looks fine, but connecti
 
 ### In the App (Guided Download)
 
-The **Adapters** screen and the wizard show the firmware status:
-
-| Status | Meaning |
-|:--|:--|
-| **Firmware OK** | The firmware files are in place |
-| **No Realtek files needed** | The chip is set to **Not Realtek** |
-| **Firmware not found** | Files are missing. The status lists their names |
+The **Adapters** screen and the wizard show the firmware status. **Firmware not found** also lists the missing files. **No Realtek files needed** means that the chip is set to **Not Realtek**.
 
 **Download Firmware** downloads the files from linux-firmware (kernel.org), checks them and saves them in the firmware folder. The files are not part of BlueCaster and are downloaded only when you ask.
 
@@ -326,7 +326,7 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 - **Permission:** The helper opens the adapter for BlueCaster, so you can run BlueCaster without `sudo`. Every user of this computer can use the helper.
 - **Updates:** Run the install script again after you update BlueCaster.
 - **Adapter in use:** If BlueCaster reports that the adapter is in use, turn off Bluetooth in your system settings and try again.
-- **Returning the adapter to the system:** Quit BlueCaster. The system can then use the adapter again. If Bluetooth stays off, turn on Bluetooth in your system settings.
+- **Returning the adapter to the system:** Quit BlueCaster. If Bluetooth stays off, turn on Bluetooth in your system settings.
 
 ### Using the adapter directly {#linux-direct}
 

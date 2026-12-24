@@ -90,17 +90,25 @@ Yeni cihazlar, yüklüyse **Hi-Fi Cable** kablosunu, değilse VB-CABLE kablosunu
 
 ### 4. Genel ayarlar
 
-Tema, başlangıç, bildirim ve güncelleştirme seçeneklerini Ayarlar'daki gibi belirleyin. İlk kurulum **Windows ile başlat** ve **Bildirim alanında başlat** seçeneklerini açar.
+Aynı seçenekler Ayarlar'da da bulunur. İlk kurulum **Windows ile başlat** ve **Bildirim alanında başlat** seçeneklerini açar.
 
 ## Adım 2: Bağdaştırıcıya WinUSB atama {#winusb}
 
-BlueCaster, bağdaştırıcıyı Windows'la birlikte gelen genel USB sürücüsü WinUSB üzerinden doğrudan denetler. **Ayrı bir bağdaştırıcı** kullanırsanız yerleşik Bluetooth Windows'ta çalışmaya devam eder.
+BlueCaster, bağdaştırıcıyı Windows'la birlikte gelen genel USB sürücüsü WinUSB üzerinden doğrudan denetler.
 
-Sihirbazdaki **Bu bağdaştırıcıyı kur** düğmesi bu işlemi sizin için yapar. İşlemi el ile yapmak için:
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 60
+---
+flowchart LR
+    win["Windows sürücüsü<br>Bağdaştırıcı Windows'ta çalışır"] -->|"Bu bağdaştırıcıyı kur"| usb["WinUSB<br>Bağdaştırıcı BlueCaster'da çalışır"]
+    usb -->|"Orijinal sürücüyü geri yükle"| win
+```
 
-1. **Bağdaştırıcılar** ekranını açın.
-2. **WinUSB sürücüsüyle değiştir** düğmesine tıklayın ve yönetici izni istemini onaylayın.
-3. Sürücü satırında artık **WinUSB** yazar.
+Sihirbazdaki **Bu bağdaştırıcıyı kur** düğmesi bu işlemi sizin için yapar. İşlemi el ile yapmak için **Bağdaştırıcılar** ekranında **WinUSB sürücüsüyle değiştir** düğmesine tıklayın.
 
 Sürücü satırında **Yeniden takın veya Windows'u yeniden başlatın** yazıyorsa bağdaştırıcıyı çıkarıp yeniden takın (yerleşik bağdaştırıcıda Windows'u yeniden başlatın). Bu yapılana kadar bağlantı `failed to initialize WinUSB (error 50)` hatasıyla başarısız olur.
 
@@ -121,8 +129,7 @@ Bağdaştırıcıya WinUSB atanmışken Windows'un kendi Bluetooth'u bu bağdaş
 |:--|:--|:--|
 | **Orijinal Bluetooth sürücüsünü geri yükle** | BlueCaster'ın WinUSB'ye geçirdiği her bağdaştırıcının sürücüsünü geri yükler | Açık |
 | **Kullanıcı verilerini sil** | `%APPDATA%\BlueCaster` içindeki ayarları, codec'leri, eşleştirmeleri ve üretici yazılımını siler | Açık |
-| **Kaldır: VB-CABLE** | VB-CABLE yüklüyse gösterilir | Kapalı, çünkü başka uygulamalar da kabloyu kullanıyor olabilir |
-| **Kaldır: Hi-Fi Cable** | Hi-Fi Cable yüklüyse gösterilir | Kapalı, çünkü başka uygulamalar da kabloyu kullanıyor olabilir |
+| **Kaldır: VB-CABLE**, **Kaldır: Hi-Fi Cable** | Sanal kabloyu kaldırır | Kapalı, çünkü başka uygulamalar da kabloyu kullanıyor olabilir |
 
 - Zadig ile kurulan bağdaştırıcılarda **Orijinal Bluetooth sürücüsünü geri yükle** varsayılan olarak kapalıdır. Bu seçeneği açarsanız bu bağdaştırıcıların sürücüsünü Windows seçer.
 - Güncelleştirmeler ve sessiz kaldırma (`/S`), WinUSB'yi ve kullanıcı verilerinizi korur.
@@ -168,10 +175,9 @@ Windows ile eşleştirilmiş bir kulaklığın adresini bulmak için **Ayarlar >
 Windows'un bu bağdaştırıcı üzerinden eşleştirdiği kulaklıklar bu eşleştirmeyi koruyabilir.
 
 - Sihirbazdaki **Eşleştirmeleri Windows'tan içe aktar** bu kulaklıkları listeler. İçe aktarılan cihazlar eşleştirme modu olmadan bağlanır.
-- Windows yönetici izni ister.
 - **Yine de ekle**, böyle bir cihazı yeni bir cihaz olarak yeniden eşleştirir.
 
-Yeni kulaklıklarda codec **Otomatik**, kaynak ise sistem sesidir. Diğer her şey için [Kullanım](usage) sayfasına bakın.
+Diğer her şey için [Kullanım](usage) sayfasına bakın.
 
 ---
 
@@ -184,13 +190,7 @@ Realtek bağdaştırıcısı üretici yazılımı olmadan da açılır ve soruns
 
 ### Uygulamada (adım adım indirme)
 
-**Bağdaştırıcılar** ekranı ve sihirbaz, üretici yazılımının durumunu gösterir:
-
-| Durum | Anlamı |
-|:--|:--|
-| **Üretici yazılımı hazır** | Üretici yazılımı dosyaları yerinde |
-| **Realtek dosyası gerekmez** | Yonga **Realtek değil** olarak ayarlanmış |
-| **Üretici yazılımı bulunamadı** | Dosyalar eksik. Durum satırı eksik dosyaların adlarını listeler |
+**Bağdaştırıcılar** ekranı ve sihirbaz, üretici yazılımının durumunu gösterir. **Üretici yazılımı bulunamadı** durumunda eksik dosyaların adları da listelenir. **Realtek dosyası gerekmez**, yonganın **Realtek değil** olarak ayarlandığı anlamına gelir.
 
 **Üretici yazılımını indir**, dosyaları linux-firmware'den (kernel.org) indirir, denetler ve üretici yazılımı klasörüne kaydeder. Bu dosyalar BlueCaster'ın parçası değildir ve yalnızca siz istediğinizde indirilir.
 
@@ -331,7 +331,7 @@ BlueCaster bir bağdaştırıcıyı kullanırken sistemin kendi Bluetooth'u o ba
 - **İzin:** Yardımcı program bağdaştırıcıyı BlueCaster için açar. Bu nedenle BlueCaster'ı `sudo` olmadan çalıştırabilirsiniz. Bu bilgisayarın tüm kullanıcıları yardımcı programı kullanabilir.
 - **Güncelleştirmeler:** BlueCaster'ı güncelleştirdikten sonra yükleme betiğini yeniden çalıştırın.
 - **Bağdaştırıcı kullanımda:** BlueCaster bağdaştırıcının kullanımda olduğunu bildirirse sistem ayarlarından Bluetooth'u kapatın ve yeniden deneyin.
-- **Bağdaştırıcıyı sisteme geri verme:** BlueCaster'dan çıkın. Ardından sistem bağdaştırıcıyı yeniden kullanabilir. Bluetooth kapalı kalırsa sistem ayarlarından Bluetooth'u açın.
+- **Bağdaştırıcıyı sisteme geri verme:** BlueCaster'dan çıkın. Bluetooth kapalı kalırsa sistem ayarlarından Bluetooth'u açın.
 
 ### Bağdaştırıcıyı doğrudan kullanma {#linux-direct}
 

@@ -37,13 +37,13 @@ Estos elementos necesitan además su propio interruptor:
 
 ## Desarrollador {#developer}
 
-La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos. La pantalla tiene cuatro pestañas: **Funciones**, **Transmisión**, **Registro** y **Depuración**. Los ajustes del adaptador están en la página **Adaptador**.
+La pantalla **Desarrollador** sirve para probar dispositivos y resolver problemas. Algunos de sus ajustes solo funcionan con ciertos dispositivos.
 
-En el modo de desarrollador, el menú muestra además la pantalla **Herramientas**. Las herramientas que ofrece se eligen en **Herramientas > Elegir herramientas**.
+La pantalla **Herramientas** muestra las herramientas que active en **Herramientas > Elegir herramientas**.
 
 ### Funciones {#developer-app-settings}
 
-La pestaña **Funciones** agrupa sus interruptores en **Audio**, **Visualización** y **Actualizaciones**. Una función desactivada queda oculta y no se usa.
+Una función desactivada queda oculta y no se usa.
 
 | Ajuste | Qué hace | Predeterminado |
 |:-------|:---------|:---------------|
@@ -86,7 +86,7 @@ En **Códecs**, la configuración de AAC, LHDC V5, Opus y Opus (PipeWire) incluy
 - Al fijar una tasa de bits, se desactiva el ABR de LHDC V5.
 - Algunos auriculares se quedan en silencio con tasas de bits que Android nunca usa.
 
-Todos estos ajustes están desactivados de forma predeterminada y se aplican al iniciarse la siguiente transmisión. Mientras alguno está activado, un aviso lo indica. **Desactivar todo** los restablece.
+Todos estos ajustes están desactivados de forma predeterminada y se aplican al iniciarse la siguiente transmisión.
 
 ### Fabricantes {#developer-vendors}
 
@@ -98,16 +98,24 @@ En la pestaña **Transmisión**, **Fabricantes** define si BlueCaster usa los pr
   - **Nunca**
 - OPPO tiene además **Pedir Hi-Res en cada conexión (se reconecta cada vez)**.
 - vivo tiene además **Comprobar LE Audio en cada conexión**.
-- Sony: al elegir LDAC, BlueCaster activa el modo de calidad de sonido de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- Nothing (y CMF): al elegir LDAC o LHDC V5, BlueCaster selecciona ese códec en el ajuste de alta resolución de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- Soundcore: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- EarFun: al elegir LDAC o un códec aptX, BlueCaster adapta el ajuste de códec de los auriculares. Si los auriculares no indican EarFun como fabricante, elija **Siempre**. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- Technics, Edifier, Audio-Technica, UGREEN y Cambridge Audio: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. De Audio-Technica, solo algunos modelos lo admiten. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
-- Receptores FiiO (serie BTR): al elegir LDAC, aptX, aptX HD o AAC, si el receptor no ofrece ese códec, BlueCaster lo activa en el receptor. FiiO Control desactiva todos los códecs que no estén marcados. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce. Todavía no se ha probado con receptores reales, así que solo funciona en el modo de desarrollador.
-- SoundPEATS, QCY y Moondrop: al elegir LDAC, BlueCaster activa el ajuste LDAC de los auriculares. BlueCaster no puede reconocer estos auriculares por su fabricante, así que **Automático** nunca lo aplica. En su lugar, elija **Siempre** para ese fabricante. Así, BlueCaster solo modifica los auriculares que responden como los de ese fabricante y no toca los demás dispositivos. En los auriculares SoundPEATS no se cambia nada mientras la conexión multipunto está activada. Para QCY, LE Audio o los audífonos deben estar activados, porque BlueCaster encuentra los auriculares QCY mediante Bluetooth LE. Todavía no se ha probado con auriculares reales, así que solo funciona en el modo de desarrollador.
+
+Al elegir uno de estos códecs, BlueCaster cambia también el ajuste del propio dispositivo. Todavía no se ha probado con dispositivos reales, así que solo funciona en el modo de desarrollador:
+
+| Fabricante | Códec elegido | Qué cambia BlueCaster en el dispositivo |
+|:--|:--|:--|
+| Sony | LDAC | Activa el modo de calidad de sonido |
+| Nothing, CMF | LDAC o LHDC V5 | Selecciona ese códec en el ajuste de alta resolución |
+| Soundcore, Technics, Edifier, UGREEN, Cambridge Audio, Audio-Technica (solo algunos modelos) | LDAC | Activa el ajuste LDAC |
+| EarFun | LDAC o un códec aptX | Adapta el ajuste de códec |
+| Receptores FiiO (serie BTR) | LDAC, aptX, aptX HD o AAC | Activa el códec si el receptor no lo ofrece |
+| SoundPEATS, QCY, Moondrop | LDAC | Activa el ajuste LDAC, solo con **Siempre** |
+
+- EarFun: si los auriculares no indican EarFun como fabricante, elija **Siempre**.
+- Receptores FiiO (serie BTR): FiiO Control desactiva todos los códecs que no estén marcados. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce.
+- SoundPEATS, QCY y Moondrop: BlueCaster no puede reconocer estos auriculares por su fabricante, así que **Automático** nunca lo aplica. En su lugar, elija **Siempre** para ese fabricante. Así, BlueCaster solo modifica los auriculares que responden como los de ese fabricante y no toca los demás dispositivos. En los auriculares SoundPEATS no se cambia nada mientras la conexión multipunto está activada. Para QCY, LE Audio o los audífonos deben estar activados, porque BlueCaster encuentra los auriculares QCY mediante Bluetooth LE.
 - SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus y Haylou: con **Automático**, BlueCaster puede reconocer estos auriculares por su forma de responder para el control de ruido. Si el control de ruido no aparece, elija **Siempre** para el fabricante y vuelva a conectar los auriculares.
 - Si elige **Siempre** para varios fabricantes, BlueCaster los prueba uno tras otro para el control de ruido, empezando por el fabricante que indican los propios auriculares.
-- Los cambios se aplican al iniciarse la siguiente transmisión. Mientras haya algún ajuste cambiado, un aviso lo indica, y **Desactivar todo** los restablece.
+- Los cambios se aplican al iniciarse la siguiente transmisión.
 - Estos ajustes no se usan mientras el modo de desarrollador está desactivado.
 
 ### Adaptador {#developer-adapters}
@@ -133,7 +141,7 @@ Al desactivar el modo de desarrollador se restablecen los valores predeterminado
 
 ### Prueba con receptor par {#developer-receiver}
 
-Para usar esta herramienta, active **Prueba con receptor par** en **Herramientas > Elegir herramientas**. La herramienta transmite al receptor de medición de otro PC y compara lo que se envió con lo que llegó (consulte [Prueba con receptor par](#receiver)).
+La herramienta transmite al receptor de medición de otro PC y compara lo que se envió con lo que llegó (consulte [Prueba con receptor par](#receiver)).
 
 ### Chip {#developer-chip}
 
@@ -196,7 +204,6 @@ Opus 05 es el códec de fabricante Opus A2DP propio de PipeWire (ID de fabricant
 - BlueCaster solo envía música estéreo (sin 5.1 / 7.1 ni canal de retorno).
 - 48 kHz, tramas de 10 ms (20 ms si el receptor solo admite esas).
 - El mismo codificador libopus y las mismas tasas de bits que Opus, limitadas al máximo del receptor.
-- La selección automática nunca lo elige. Elíjalo en **Códecs** (con el interruptor activado) o con `-c opus05`.
 - Opus 05 supera la prueba de extremo a extremo con un receptor virtual que ofrece las capacidades de PipeWire, pero no se ha probado con un receptor PipeWire real.
 
 | Ubuntu | PipeWire | Decodifica |
@@ -223,7 +230,7 @@ Como receptor A2DP, PipeWire decodifica Opus 05 desde la 0.3.57 y el Opus de And
 - A 44,1 y 48 kHz, SSC funciona a 128 kbps si los auriculares no anuncian 192 kbps.
 - **ABR** baja la tasa de bits cuando el enlace está congestionado y la vuelve a subir cuando el enlace se recupera. Los teléfonos Galaxy hacen lo mismo.
 - En la línea de comandos, use `-c ssc`. Añada `--rate 96000` para 96 kHz.
-- 192 kbps es la tasa de bits más alta a 44,1 y 48 kHz. Solo el modo de 96 kHz la supera, y solo con auriculares que anuncian ese modo.
+- El modo de 96 kHz solo está disponible con auriculares que lo anuncian.
 - Los Galaxy Buds 2 anuncian 44,1 y 48 kHz a 16 bits y 48 kHz a 24 bits, pero ningún modo de 96 kHz. Por eso, con estos auriculares SSC funciona a 48 kHz, 24 bits y 192 kbps.
 - BlueCaster no está afiliado a Samsung, y Samsung no ha certificado la compatibilidad de BlueCaster con SSC.
 
@@ -290,7 +297,7 @@ Si BlueCaster se cierra de forma inesperada, el dispositivo queda silenciado. Qu
 
 ## Tamaño máximo del paquete multimedia (por dispositivo) {#max-packet}
 
-**Tamaño máx. de paquete multimedia** fija el límite de datos de audio de cada paquete Bluetooth, de 679 a 1679 bytes. Los dispositivos de audio que necesitan otro valor pueden tener cada uno el suyo.
+**Tamaño máx. de paquete multimedia** fija el límite de datos de audio de cada paquete Bluetooth, de 679 a 1679 bytes.
 
 - Se ajusta en **Desarrollador > Transmisión > Ajustes de códec**, con un campo por dispositivo guardado, o con `--max-packet <bytes>` en el modo CLI.
 - El límite propio del dispositivo de audio (MTU) también se aplica siempre, y BlueCaster usa el menor de los dos.
@@ -307,14 +314,32 @@ Si BlueCaster se cierra de forma inesperada, el dispositivo queda silenciado. Qu
 
 **Desarrollador > Transmisión > Ajustes de códec > Límite de la cola de envío** define cuánto tiempo puede esperar un paquete multimedia en la cola de envío antes de descartarse: de 50 a 2000 ms (vacío = 100 ms).
 
-- El límite no añade retardo por sí mismo, y con un buen enlace ningún paquete se acerca a él. Tampoco reduce el retardo con un buen enlace (consulte [Latencia](usage#latency)).
+- Con un buen enlace, el límite no cambia nada: ningún paquete se acerca a él y el retardo es el mismo (consulte [Latencia](usage#latency)).
 - El límite solo importa cuando la radio se detiene. Entonces, un límite más corto cambia un corte en el sonido por menos retardo después.
 
 ## Audio obsoleto y reinicios del flujo {#stale-audio}
 
-- El adaptador descarta un paquete multimedia que no pudo entregar en 100 ms. Solo se descarta el audio: los mensajes de control, AVRCP y las llamadas siempre llegan. Un adaptador sin esta función conserva todos los paquetes.
-- La variable de entorno `BLUECASTER_MEDIA_FLUSH_MS` define otro límite, de hasta 1279 ms. `0` desactiva el descarte, y el límite de la cola de envío vuelve a 350 ms (100 ms con baja latencia de LHDC V5).
-- Si se pierde el 40% o más del audio en 10 s, el flujo se reinicia automáticamente en cuanto el enlace lleva 5 s sin pérdidas. Esto ocurre como máximo una vez cada 30 s. `BLUECASTER_RESYNC_LOSS_PCT` define otro umbral, y `0` desactiva el reinicio.
+Cuando la radio se detiene, el audio atrasado se descarta para que el retardo no siga creciendo:
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    q{"¿Pasa el paquete al adaptador<br>dentro del límite de la cola<br>de envío (100 ms)?"}
+    q -->|"Sí"| a{"¿Lo entrega el adaptador<br>en 100 ms?"}
+    q -->|"No"| drop["Descartado"]
+    a -->|"Sí"| play["Suena en los auriculares"]
+    a -->|"No"| drop
+    drop -->|"40 % o más del audio<br>perdido en 10 s"| rs["El flujo se reinicia cuando el enlace<br>lleva 5 s sin pérdidas"]
+```
+
+- Solo se descarta el audio: los mensajes de control, AVRCP y las llamadas siempre llegan. Un adaptador que no puede descartar paquetes atrasados los conserva todos.
+- La variable de entorno `BLUECASTER_MEDIA_FLUSH_MS` define otro límite para el adaptador, de hasta 1279 ms. `0` desactiva el descarte, y el límite de la cola de envío vuelve a 350 ms (100 ms con baja latencia de LHDC V5).
+- El flujo se reinicia automáticamente como máximo una vez cada 30 s. `BLUECASTER_RESYNC_LOSS_PCT` define otro umbral, y `0` desactiva el reinicio.
 - **Paquetes descartados** en **Diagnóstico > Calidad del enlace** incluye los paquetes que descartó el adaptador.
 
 ## Verificar el flujo multimedia (bluecaster_decode) {#verify-stream}
@@ -330,9 +355,7 @@ La mayoría de los auriculares no pueden mostrar qué códec está en uso. Una c
 - **Guardar paquete de diagnóstico** incluye las capturas enmascaradas.
 - Para conservar el audio para `bluecaster_decode`, active **Desarrollador > Registro > Conservar el audio en las capturas HCI** antes de iniciar la captura. En el modo CLI, añada `--hci-capture-keep audio`.
 - **Conservar direcciones, claves y entradas en las capturas HCI** conserva también los nombres de dispositivos. Una captura grabada con cualquiera de los dos interruptores activado no se incluye en el paquete de diagnóstico.
-- Puede iniciar una captura antes de conectar o durante la transmisión.
 - Si la inicia durante una conexión, BlueCaster escribe primero los paquetes de establecimiento de la conexión que tiene guardados (establecimiento del canal L2CAP y señalización AVDTP, incluida la negociación del códec). Así, el archivo se puede analizar igualmente.
-- Diagnóstico muestra la ruta del archivo mientras graba y después de detener la captura.
 
 {: .warning }
 Con LDAC a 990 kbps, una captura crece unos 0,5 GB por hora. Capture solo el tiempo que necesite.

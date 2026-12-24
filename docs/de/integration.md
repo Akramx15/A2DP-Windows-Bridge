@@ -18,7 +18,7 @@ Ein Werkzeug eines anderen Anbieters kann mit dem Kern von BlueCaster kommunizie
 Werkzeuge, die das nutzen, stehen unter [Funktioniert mit](works-with).
 
 {: .warning }
-> Das Protokoll kann sich zwischen Versionen noch ändern. Maßgeblich sind [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) und die daraus erzeugten TypeScript-Typen in [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Diese Seite erklärt, wie Sie sie verwenden. Sie führt nicht jedes Feld auf.
+> Das Protokoll kann sich zwischen Versionen noch ändern. Maßgeblich sind [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) und die daraus erzeugten TypeScript-Typen in [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings).
 
 ## Inhalt
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ Der Kern (`bluecaster-core.exe`) läuft, solange BlueCaster läuft, mit oder ohn
 - `<user SID>` ist die SID-Zeichenfolge des angemeldeten Benutzers (`S-1-5-21-...`), zum Beispiel aus `whoami /user`.
 - Jeder Benutzer hat einen eigenen Kern und eine eigene Pipe. Die DACL der Pipe lässt nur diesen Benutzer zu, und Remote-Clients werden abgewiesen.
 - Die Pipe arbeitet im Byte-Modus.
-- Mehrere Clients können gleichzeitig verbunden sein (das BlueCaster-Fenster ist einer davon). Jeder Client erhält denselben Zustand und dieselben Events.
+- Mehrere Clients können gleichzeitig verbunden sein (das BlueCaster-Fenster ist einer davon).
 - Ob der Kern läuft, prüfen Sie anhand der Pipe, nicht anhand des Mutex des Kerns. Existiert die Pipe nicht, läuft der Kern nicht.
 - Mit `BLUECASTER_INSTANCE=<name>` gestartete Entwicklungsbuilds warten stattdessen auf `\\.\pipe\bluecaster-<SID>-<name>`. So können sie neben der installierten Version laufen.
 
@@ -256,6 +256,23 @@ Die vollständige Liste mit Parametern und Ergebnissen ist das Enum `Method` in 
 
 Verfügbar, wenn `welcome.features` `"rfcomm"` enthält (2.0.2-beta.10 und neuer). Mit dem Passthrough erreicht ein Werkzeug die RFCOMM-Dienste der Kopfhörer (Steuer-Apps der Hersteller: Akku, Geräuschunterdrückung, EQ) über die bestehende Verbindung von BlueCaster. Windows selbst sieht Kopfhörer, die über BlueCaster verbunden sind, nicht.
 
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant B as bluecaster-core
+    participant H as Kopfhörer
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: RFCOMM-Kanal öffnen
+    B-->>C: channel_id, mtu
+    loop Solange der Kanal offen ist
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Daten, höchstens mtu pro Frame
+        H-->>B: Daten
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Einen Kanal öffnen
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ Verfügbar, wenn `welcome.features` den Eintrag `"tool_controls"` enthält. Jede
   - Ignorieren Sie unbekannte Felder und weisen Sie eine Nachricht nicht deswegen zurück.
   - Ebenso kommen neue Event-Arten hinzu: Überspringen Sie ein Event, dessen `kind` Sie nicht kennen.
 - **Umbenennung in 3.0.0** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - Die Pipe wird zu `\\.\pipe\bluecaster-<SID>`. Versuchen Sie zuerst `bluecaster-<SID>` und weichen Sie auf `a2dpwb-<SID>` aus.
   - Der Kern wartet mit demselben Protokoll mindestens 6 Monate nach 3.0.0 weiterhin auch auf `\\.\pipe\a2dpwb-<SID>`. Bevor dieser Name entfernt wird, kündigen die Release Notes das an.
   - Der Mutex des Kerns heißt dann `Local\BlueCaster_Core`. Für denselben Zeitraum hält der Kern zusätzlich `Local\A2DPWB_v2_Core`, und beide Entfernungen werden gemeinsam angekündigt.
 

@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["托盘菜单 / IPC 服务器 /<br>CLI（--cli）"] --> svc["核心服务：<br>连接状态机、编解码器选择、<br>配置文件、重新连接"]
         svc --> cap["WASAPI 捕获"]
-        cap -- PCM --> enc["编码器流水线：<br>LDAC / aptX 系列 / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack：<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["编码器流水线"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"每个用户的命名管道"| ctl
     src --> cap
     bt -->|"WinUSB（nusb）"| usb["USB 蓝牙适配器<br>（WinUSB 驱动程序）"]
     usb -. 蓝牙 .-> hp["耳机 / 音箱"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe（提升权限）：<br>分配 / 恢复 WinUSB，<br>读取 Windows 的链接密钥"]
+    svc -->|UAC| drv["bluecaster-driver.exe（提升权限）：<br>分配 / 恢复 WinUSB，<br>读取 Windows 的链接密钥"]
+    drv -->|SetupAPI| usb
 ```
 
 - **核心不是 Windows 服务。**
@@ -94,11 +95,6 @@ BlueCaster 完全绕过 Windows 的蓝牙堆栈，直接与 USB 蓝牙适配器�
 **工作原理**：
 1. 用户在应用中（**适配器 > 替换为 WinUSB 驱动程序**，请参阅[驱动程序分配](#driver-assignment)）或用 Zadig 为 USB 蓝牙适配器分配 WinUSB
 2. `hci-transport` crate 通过 WinUSB 使用 `nusb` 打开适配器，并将其作为 HCI 传输连接到 BTstack
-3. BTstack 发送 HCI 命令初始化蓝牙控制器
-4. 对于 Realtek、Intel 和 Broadcom 适配器，BlueCaster 会根据需要上传固件
-5. BTstack 建立 ACL 连接并打开 L2CAP 信道（PSM 0x0019）
-6. AVDTP 信令发现远端 SEP 并协商编解码器
-7. 编码后的音频作为 AVDTP 媒体数据包通过 L2CAP 发送
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as USB 适配器
     participant Sink as 耳机
     App->>Ad: 通过 WinUSB 打开，<br>HCI reset / 初始化
-    opt Realtek、Intel、Broadcom
+    opt 适配器需要固件
         App->>Ad: 上传固件
     end
     App->>Sink: ACL 连接
@@ -164,8 +160,19 @@ BlueCaster 自有的协议栈（`bt-stack-host`）使用同一个 USB 传输层�
 - processing 中的 crate 也不依赖协议栈。
 - `vendor-control` 也不依赖协议栈。它只通过 `link-api` 中的 trait 与已连接的设备通信，这些 trait 由 `bt-host` 实现。
 - `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。`bt-config` 保存协议栈启动时使用的配置。只有 `stack.rs` 会指明具体的协议栈：Windows 上的 `bt-host`，或 BlueCaster 自有的 `bt-stack-host`。密钥文件来自 `bt-store`，HCI 捕获来自 `bt-hci`。
-- 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它从 `media-queue` 取得编码后的数据包。
-- 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。该 trait 由 `hci-transport` 实现。
+- 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。
+- 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"使用"| api["bt-api / link-api<br>(trait)"]
+    vendor["vendor-control"] -->|"使用"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"实现"| api
+    host -->|"使用"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"实现"| hci
+    host -->|"使用"| mq["media-queue"]
+    pipe["pipeline"] -->|"使用"| mq
+```
 
 其他依赖关系尚未遵循这一顺序。例如，`auracast` 使用 `stack` 中的 `bt-api`。
 
@@ -278,17 +285,14 @@ flowchart TD
 
 ### 连接过程
 
-1. 窗口发送 `hello { protocol, client }`。
-   - 如果核心的协议版本不同，核心会以 `reject` 应答。窗口随即提示这两个程序版本不一致。
-   - 否则核心以 `welcome { protocol, server, features }` 应答。`features` 列出协议的新增内容（`rfcomm`）。
-2. 核心发送 `snapshot`：包含其全部状态（适配器、设备、流、配置文件、设置、更新）和一个修订号。
-3. 此后核心以 `event` 发送变更。如果窗口漏掉了某个修订号，窗口会重新获取快照。
-4. 每个操作以 `request { id, method, params }` 发送，并以 `response { id, result | error }` 应答。方法分组为 `state.*`、`stream.*`、`device.*`、`profile.*`、`settings.*`、`adapter.*`、`audio.*`、`diag.*`、`receiver.*`、`rfcomm.*` 和 `app.*`。
+窗口的连接方式与其他客户端相同。握手、事件和请求请参阅[集成（IPC）](integration#handshake)。
+
+- 如果核心以 `reject` 应答，窗口会提示这两个程序版本不一致。
+- 如果窗口漏掉了某个修订号，窗口会重新获取快照。
 
 ### 错误、订阅和其他客户端
 
 - **其他程序**也使用同一个管道，请参阅[集成（IPC）](integration)。
-- **旧的管道名称**：3.0.0 之前的版本将该管道命名为 `\\.\pipe\a2dpwb-<user SID>`。在 3.0.0 之后至少 6 个月内，核心也会在该名称上提供服务。
 - **错误**是带参数的代码（例如 `adapter.driver_missing`），而不是文本。窗口会翻译这些代码，并在消息旁边显示解决方法。
 - **高频数据**（链路质量、日志）只在有页面订阅时才会发送。
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: 连接断开
     Reconnecting --> Streaming: 已重新连接
     Reconnecting --> Error: 重新连接失败
+    Reconnecting --> Idle: 停止
     Streaming --> Idle: 停止
     Error --> Connecting: 再次开始
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps` 读取远端提供的内容，决定串流使用哪种编解码器、采样率和音质。
 
+```mermaid
+flowchart TD
+    mode{"配置文件中的编解码器"} -->|"自动"| pick["用“自动”选择的<br>编解码器串流"]
+    mode -->|"指定的编解码器"| offers{"设备是否提供<br>该编解码器？"}
+    offers -->|"是"| use["用所选的编解码器串流"]
+    offers -->|"否"| forced{"仍在其卡片上选择了它？<br>（codec_forced）"}
+    forced -->|"是"| use
+    forced -->|"否（配置文件或 --fallback）"| pick
+    forced -->|"否（命令行）"| err["报告错误"]
+```
+
 - **远端的能力**：解析标准的 SBC 和 AAC 元素以及厂商编解码器。
   - aptX LL 在两种厂商 ID 下都能识别。
   - aptX Adaptive 可识别 R1 和 R2 接收端，仅在支持 48 kHz 立体声时可用。
 - **选择编解码器**：“自动”会选择远端提供的音质最高的编解码器。
-  - 如果远端不提供所请求的编解码器，就改用“自动”会选择的编解码器。配置文件始终这样回退（自 issue #86 起）。命令行仅在使用 `--fallback` 时回退，否则报告错误。
   - 如果远端不提供某个编解码器，但用户仍在其卡片上选择了它（配置文件的 `codec_forced`），则照样请求，不回退（`RemoteCaps::forcing`）。
   - 如果某个编解码器的卡片提供的选项多于远端列出的内容（`unlisted_options`），则按 `RemoteCaps::unlisted` 配置。
 - **自动选择设置**（`auto_codec`，**编解码器 > 自动选择支持的音质最高的编解码器**）：该设置开启时，每个 A2DP 配置文件都以“自动”及其默认设置串流。
@@ -429,7 +444,7 @@ sequenceDiagram
 
 ### 音频捕获（`audio-capture`）
 
-实时捕获音频。在 Windows 上，`audio-capture` 使用 Windows 音频会话 API：
+在 Windows 上，`audio-capture` 使用 Windows 音频会话 API：
 
 - **来源**：默认输出设备的系统环回、所选（虚拟）设备的环回，或单个应用及其子进程的进程环回（Windows 10 内部版本 19041 或更高版本）
 - **格式**：提供设备在共享模式下的混音格式（通常为 float32）。由流水线为编码器转换。
@@ -593,7 +608,6 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
 - SSRC = 接收端的延迟模式（0x000000A3 HQ、0x000000A1 LL）
 - 负载按 16 位字进行字节交换。
 - HQ 数据包为 656 字节（12 ms），LL 数据包为 348 字节（10 ms）。
-- “自动”将 aptX Adaptive 排在经典 aptX、Opus 和 AAC 之前，LHDC V5 和 LDAC 之后（issue #86 的顺序）。
 
 ## 设置与文件 {#settings-and-files}
 
@@ -639,7 +653,6 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
 - 程序由 **Cargo** 构建，不需要 CMake。
   - 每个 `-sys` crate 在 `build.rs` 中用 MSVC 从 `extern/` 中的 git 子模块编译其 C 库。
   - 只有开发者工具 `tools/a2dp_decode` 使用 CMake 构建。
-- **窗口**与其他部分一样用 Rust 编写，因此只用 Cargo 即可构建 `bluecaster.exe`。
 - 供第三方工具使用的 **TypeScript 类型**：`cargo test -p ipc export_bindings` 会根据 Rust 类型生成 IPC 协议的 TypeScript 类型，输出到 `crates/platform/ipc/bindings`。
 - **语言文件**（`app/lang/*.json`）：窗口和核心的托盘菜单都使用这些文件。
 - **发布**：`installer/build-release.ps1` 生成安装程序（Inno Setup，`installer/BlueCaster.iss`）、便携版 zip 和更新程序清单。请参阅[构建](building)。
@@ -650,9 +663,6 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
   - Realtek 适配器需要在启动时上传固件，处于 bootloader 模式的 Intel 适配器也是如此。
   - 某些适配器的固件会限制可达到的比特率。
   - USB 蓝牙 5.0+ 适配器通常能很好地支持 LDAC。
-- **配对**：BlueCaster 使用 SSP Just Works 和 General Bonding。链接密钥保存到本地文件，或从 Windows 蓝牙中导入该适配器的密钥。
 - **建议使用第二个适配器**：内置蓝牙留给 Windows 使用，BlueCaster 使用专用的 USB 适配器。
 - **自动选择编解码器的优先级**（按音质，issue #86）：LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC。
   - FastStream、Opus 05 和 SSC 仅在明确选择时使用。
-  - 如果设备不再提供所选的编解码器，则回退到设备编解码器顺序中设备提供的第一个编解码器。
-  - 如果设备不提供某个编解码器，但用户仍在其卡片上选择了它，则照样请求（`codec_forced`，不回退）。

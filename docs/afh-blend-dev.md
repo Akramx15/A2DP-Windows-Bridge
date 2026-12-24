@@ -12,7 +12,7 @@ channels that Wi-Fi scans and the controller's own AFH map point at.
 
 - Available only in developer mode: `blend-mild`, `blend-medium`, `blend-strong`.
 - Without developer mode the core runs a saved `blend-*` as `auto`.
-- What users see is described in [Blend](advanced#afh-blend).
+- User documentation: [Blend](advanced#afh-blend).
 
 {: .warning }
 Blend is not the default. Blend must not become the default until the measurements below show that it helps.

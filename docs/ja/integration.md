@@ -18,7 +18,7 @@ nav_order: 2.7
 こうしたツールは[連携するツール](works-with)に載せています。
 
 {: .warning }
-> プロトコルは、バージョン間で変わる可能性があります。仕様の正となるのは [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) と、そこから生成した [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) の TypeScript の型です。このページではその使い方を説明しており、すべてのフィールドは挙げていません。
+> プロトコルは、バージョン間で変わる可能性があります。仕様の正となるのは [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) と、そこから生成した [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) の TypeScript の型です。
 
 ## 目次
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ nav_order: 2.7
 - `<user SID>` はログオンしているユーザーの SID 文字列（`S-1-5-21-...`）で、`whoami /user` などで確認できます。
 - コアとパイプはユーザーごとにあります。パイプの DACL はそのユーザーだけを許可し、リモートのクライアントは拒否します。
 - パイプはバイトモードです。
-- 複数のクライアントが同時に接続できます（BlueCaster のウィンドウもその 1 つです）。どのクライアントも同じ状態とイベントを受け取ります。
+- 複数のクライアントが同時に接続できます（BlueCaster のウィンドウもその 1 つです）。
 - コアが動いているかどうかは、コアの mutex ではなくパイプで確認してください。パイプがなければ、コアは動いていません。
 - `BLUECASTER_INSTANCE=<name>` を付けて起動した開発ビルドは、代わりに `\\.\pipe\bluecaster-<SID>-<name>` で待ち受けます。そのため、インストール済みの BlueCaster と同時に動かせます。
 
@@ -256,6 +256,23 @@ BlueCaster のウィンドウが使う次のメソッドは、ツールでは注
 
 `welcome.features` に `"rfcomm"` があるとき（2.0.2-beta.10 以降）に使えます。RFCOMM パススルーを使うと、ツールは BlueCaster の既存のリンクを通して、ヘッドホン自身の RFCOMM サービス（メーカーの操作アプリ: バッテリー、ノイズコントロール、EQ）を利用できます。BlueCaster 経由で接続したヘッドホンは、Windows 自身からは見えません。
 
+```mermaid
+sequenceDiagram
+    participant C as クライアント
+    participant B as bluecaster-core
+    participant H as ヘッドホン
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: RFCOMM チャネルを開く
+    B-->>C: channel_id, mtu
+    loop チャネルが開いている間
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: データ（1 フレーム最大 mtu）
+        H-->>B: データ
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### チャネルを開く {#opening-a-channel}
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ BlueCaster のウィンドウが使う次のメソッドは、ツールでは注
   - 不明なフィールドは無視し、それを理由にメッセージを拒否しないでください。
   - イベントの種類も同じように追加されます。知らない `kind` のイベントは読み飛ばしてください。
 - **3.0.0 での名前の変更**（[#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)）:
-  - パイプは `\\.\pipe\bluecaster-<SID>` になります。まず `bluecaster-<SID>` を試し、見つからなければ `a2dpwb-<SID>` を使ってください。
   - コアは 3.0.0 のリリース後も少なくとも 6 か月は、同じプロトコルで `\\.\pipe\a2dpwb-<SID>` でも待ち受けます。廃止する際は、事前にリリースノートで告知します。
   - コアの mutex は `Local\BlueCaster_Core` になります。同じ期間は `Local\A2DPWB_v2_Core` も保持し、両方の廃止は同時に告知します。
 

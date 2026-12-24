@@ -10,12 +10,7 @@ nav_order: 2.5
 
 在 BlueCaster 上用过的适配器和耳机，信息来自维护者自己的测试和用户报告。
 
-| 标记 | 含义 |
-|:--|:--|
-| ✅ | 可用 |
-| ⚠️ | 可用但有限制，或部分可用 |
-| ❌ | 不可用 |
-| ❓ | 未确认 |
+✅ 可用 · ⚠️ 可用但有限制，或部分可用 · ❌ 不可用 · ❓ 未确认
 
 {: .note }
 在其他硬件上试过？请在 [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) 中告诉我们（编解码器相关请在 [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11) 中），并附上**诊断 > 复制诊断信息**的文本。
@@ -47,7 +42,7 @@ nav_order: 2.5
 | “MA530”适配器 | 未提供 | – | USB 适配器 | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3)、[#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN Bluetooth 5.4 和 6.0 适配器 | 未提供 | – | USB 适配器 | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-BlueCaster 使用内置适配器期间，Windows 没有蓝牙可用。Qualcomm 适配器尚无报告。请参阅[推荐适配器](setup#adapters)。
+Qualcomm 适配器尚无报告。请参阅[推荐适配器](setup#adapters)。
 
 ## 耳机 {#headphones}
 

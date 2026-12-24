@@ -18,10 +18,26 @@ Le son se coupe ou s'arrête, la connexion échoue, ou le débit est plus bas qu
 
 ## À vérifier d'abord {#checklist}
 
-La plupart des rapports de « mauvaise connexion » reçus jusqu'ici venaient de l'une de ces causes. Le Bluetooth partage la bande des 2,4 GHz avec le Wi-Fi et d'autres appareils sans fil, et les écouteurs ont de toutes petites antennes.
+Le Bluetooth partage la bande des 2,4 GHz avec le Wi-Fi et d'autres appareils sans fil, et les écouteurs ont de toutes petites antennes.
 
 {: .note }
-Testez une vérification à la fois et écoutez quelques minutes entre deux. Si les coupures cessent, vous avez trouvé la cause. Le formulaire de rapport de bogue a une case pour chaque vérification.
+Testez une vérification à la fois et écoutez quelques minutes entre deux.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    drop["Le son se coupe"] --> busy{"L'Accueil indique-t-il<br>« PC occupé » ?"}
+    busy -->|"Oui"| pc["Le PC livre l'audio trop tard :<br>vérifiez sa charge, le périphérique<br>de capture et les câbles virtuels"]
+    busy -->|"Non"| low{"Le son se coupe-t-il aussi<br>en SBC ou AAC ?"}
+    low -->|"Oui"| radio["Le débit n'est pas en cause :<br>essayez les points 1 à 4"]
+    low -->|"Non"| rate["La liaison ne supporte pas ce débit :<br>essayez le point 5, puis 1 à 4"]
+    radio & rate --> rep["Encore des coupures ?<br>Mettez à jour (point 6), puis signalez le problème"]
+```
 
 ### 1. Désactivez les autres adaptateurs Bluetooth de ce PC
 
@@ -74,7 +90,7 @@ Plusieurs saccades qui semblaient venir de la radio étaient des bogues de l'app
 
 ## Lire la Qualité de liaison {#link-quality}
 
-**Diagnostic > Qualité de liaison** (et le graphique de l'Accueil) indique si le problème vient de la radio, du PC ou de l'application. Joignez à votre rapport une capture d'écran prise pendant le problème.
+**Diagnostic > Qualité de liaison** (et le graphique de l'Accueil) indique si le problème vient de la radio, du PC ou de l'application.
 
 | Ce que vous voyez | Ce que cela signifie | Cause probable |
 |:--|:--|:--|
@@ -98,7 +114,7 @@ Le casque indique à BlueCaster les codecs et les débits qu'il accepte, et Blue
 
 ## La connexion échoue {#connecting}
 
-L'erreur affichée sur l'Accueil indique ce qui s'est passé. [Délais de connexion dépassés](usage#connection-timeouts) explique chaque message. Les messages liés à la radio :
+[Délais de connexion dépassés](usage#connection-timeouts) explique les erreurs affichées sur l'Accueil. Voici celles qui sont liées à la radio :
 
 | Message | Cause | Que faire |
 |:--|:--|:--|
@@ -126,4 +142,3 @@ Si les vérifications n'ont pas permis de trouver la cause, ouvrez un [rapport d
 2. Le **paquet de diagnostic** : **Paquet de diagnostic > Enregistrer…** avec **Inclure les captures HCI** activé, puis **Signaler sur GitHub**.
 3. Une **capture d'écran de Qualité de liaison** prise pendant le problème.
 4. Si le problème se produit aussi en **SBC ou AAC**, et à un **débit plus bas**.
-5. Vos réponses aux questions du formulaire sur la double connexion, les autres adaptateurs Bluetooth et le Wi-Fi.

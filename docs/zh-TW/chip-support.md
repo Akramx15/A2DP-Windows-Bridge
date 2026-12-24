@@ -16,9 +16,7 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 | MediaTek | MT7925、MT7921 | MT7927、MT7922、MT7902、MT7663 | 其他（較舊的）MediaTek 晶片 |
 | Qualcomm | | QCA61x4、QCA9377、WCN6855、WCN785x、AR30xx | QCA6290 |
 
-「尚未在實際硬體上測試」的晶片已有載入程式，但還沒有人在實際的介面卡上試過。
-
-沒有載入程式的晶片目前還無法使用，因為還沒有人為它們撰寫。若要支援其他 MediaTek 晶片，請從 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 載入程式著手。
+若要支援其他 MediaTek 晶片，請從 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 載入程式著手。
 
 ### Linux 上的 Realtek 晶片 {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 如果檔名結尾是 `.zst` 或 `.xz`，請把檔案解壓縮到 `~/.config/bluecaster/firmware`。
 
 ### 加入載入程式
-
-本頁說明如何加入載入程式。
 
 - 您需要一張採用目標晶片的介面卡。維護者手上沒有這些介面卡。
 - 即使不寫程式，您也能幫忙：步驟 1 與 2 可以產生貢獻者所需的回報。
@@ -68,11 +64,8 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 
 ## 步驟 2：讀取晶片的回應（晶片探測）
 
-晶片探測會把晶片回報的自身資訊存成一份報告。
-
-1. 在介面卡卡片的 **韌體** 區段按 **讀取晶片資訊**。
-2. 探測執行期間，藍牙堆疊會短暫停止。
-3. 檔案總管會開啟報告：設定資料夾（`%APPDATA%\BlueCaster`）內 `logs\probe\` 中的 `probe-<date>_<time>.json`。最多保留最新的 10 份。
+1. 在介面卡卡片的 **韌體** 區段按 **讀取晶片資訊**。探測執行期間，藍牙堆疊會短暫停止。
+2. 檔案總管會開啟報告：設定資料夾（`%APPDATA%\BlueCaster`）內 `logs\probe\` 中的 `probe-<date>_<time>.json`。最多保留最新的 10 份。
 
 ### 探測讀取的內容
 
@@ -112,7 +105,6 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 
 如果報告太長，無法填入 issue，**Probe report** 欄位會保持空白，檔案總管則會顯示報告檔案。請將檔案拖曳到這個欄位；沒有這個檔案，GitHub 不會建立 issue。
 
-- 報告存放在 `%APPDATA%\BlueCaster\logs\probe`。檔名日期最新的就是最新的報告。
 - 報告包含介面卡的藍牙位址與名稱。報告不含任何與您耳機有關的資訊。
 - 開啟 HCI 擷取的 **診斷套件**（**診斷** 畫面）也會在 `probe/` 下附上探測報告。
 
@@ -160,7 +152,7 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 1. 在開發人員模式下，開啟 **工具 > 選擇工具**，並開啟 **晶片工具與不支援的介面卡**。接著開啟 **工具 > 晶片**。
 2. 選擇介面卡（使用 WinUSB）。
 3. 輸入指令碼或開啟檔案。
-4. 按 **執行**。每一行的回應會顯示在下方。
+4. 按 **執行**。
 5. **顯示報告** 會開啟 `logs\probe\` 中的 `script-<date>_<time>.json`。報告中也包含指令碼。
 
 從命令列執行：`bluecaster-core --cli -u <adapter> --script <file>`。
@@ -212,9 +204,22 @@ upload-bulk patch.bin fc09 01      # 同上，但走 bulk OUT 管道
 
 載入程式是一個本身不做 I/O 的狀態機：
 
-- 載入程式接收控制器的事件、自己發出的 USB 請求的結果，以及自己的計時器。
-- 載入程式傳回 **動作**，交由應用程式執行。
-- 因此不需要晶片也能測試載入程式，USB 與執行緒的細節也不會混入其中。
+```mermaid
+sequenceDiagram
+    participant L as 載入程式
+    participant A as 應用程式
+    participant C as 晶片
+    A->>L: start()
+    loop 直到 Done
+        L-->>A: 動作<br>（Command、UsbControl、Timer）
+        A->>C: HCI 命令或 USB 請求
+        C-->>A: 事件或 USB 結果
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+因此不需要晶片也能測試載入程式，USB 與執行緒的細節也不會混入其中。
 
 1. 將 `crates/transport/bt-chips/src/bringup/sample.rs` 複製為 `crates/transport/bt-chips/src/<vendor>.rs`（例如 `mediatek.rs`）。這個範例是一個虛構晶片的完整載入程式，附有測試。
 2. 在 `crates/transport/bt-chips/src/lib.rs` 中加入 `pub mod <vendor>;`，並與其他模組依字母順序排列。接著在 `crates/stack/bt-host/src/lib.rs` 的 `pub use bt_chips::{...}` 清單中加入 `<vendor>`。其餘程式碼透過這份清單以 `bt_host::<vendor>` 使用該模組。

@@ -17,10 +17,26 @@ Sound that cuts out or stops, a connection that fails, or a lower bit rate than 
 
 ## Check these first {#checklist}
 
-Most "poor connection" reports so far came down to one of these causes. Bluetooth shares the 2.4 GHz band with Wi-Fi and other wireless devices, and earbuds have tiny antennas.
+Bluetooth shares the 2.4 GHz band with Wi-Fi and other wireless devices, and earbuds have tiny antennas.
 
 {: .note }
-Try one check at a time and listen for a few minutes in between. If the dropouts stop, you have found the cause. The bug report form has a checkbox for each check.
+Try one check at a time and listen for a few minutes in between.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart TD
+    drop["The sound cuts out"] --> busy{"Does Home show<br>'PC busy'?"}
+    busy -->|"Yes"| pc["The PC delivers the audio too late:<br>check its load, the capture device<br>and virtual cables"]
+    busy -->|"No"| low{"Does it also cut out<br>with SBC or AAC?"}
+    low -->|"Yes"| radio["The bit rate is not the cause:<br>try checks 1 to 4"]
+    low -->|"No"| rate["The link cannot carry the bit rate:<br>try check 5, then 1 to 4"]
+    radio & rate --> rep["Still cutting out?<br>Update (check 6), then report it"]
+```
 
 ### 1. Turn off the other Bluetooth adapters in this PC
 
@@ -73,7 +89,7 @@ Several stutters that sounded like radio problems were app bugs, fixed in the cu
 
 ## Reading Link Quality {#link-quality}
 
-**Diagnostics > Link Quality** (and the graph on Home) shows whether the problem lies in the radio, the PC or the app. Attach a screenshot taken while the problem happens to your report.
+**Diagnostics > Link Quality** (and the graph on Home) shows whether the problem lies in the radio, the PC or the app.
 
 | What you see | What it means | Points to |
 |:--|:--|:--|
@@ -97,7 +113,7 @@ The headphones tell BlueCaster which codecs and bit rates they accept, and BlueC
 
 ## Connecting fails {#connecting}
 
-The error on Home says what happened. [Connection Timeouts](usage#connection-timeouts) explains each message. Radio-related messages:
+[Connection Timeouts](usage#connection-timeouts) explains the errors on Home. These are the radio-related ones:
 
 | Message | Cause | What to do |
 |:--|:--|:--|
@@ -125,4 +141,3 @@ If the checks did not find the cause, open a [bug report](https://github.com/Sei
 2. The **diagnostic bundle**: **Diagnostic bundle > Save…** with **Include HCI captures** on, then **Report on GitHub**.
 3. A **screenshot of Link Quality** while the problem happens.
 4. Whether it also happens with **SBC or AAC**, and at a **lower bit rate**.
-5. Your answers to the form's questions on dual connection, other Bluetooth adapters and Wi-Fi.

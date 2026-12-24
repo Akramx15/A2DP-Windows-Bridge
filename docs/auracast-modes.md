@@ -7,10 +7,9 @@ english_only: true
 
 # Auracast modes
 
-This page lists every Auracast layout BlueCaster has, grouped four ways: by channels, by BIG /
-BIS, by the need for an assistant and by sample rate. Each group shows what
-works on which adapter, and the last sections give the settings of the
-scenarios tested so far.
+Every Auracast layout BlueCaster has, grouped by channels, by BIG / BIS, by
+the need for an assistant and by sample rate, with the settings of the
+[scenarios tested so far](#tested-scenarios-and-their-settings).
 
 - Developer mode only.
 - Background: [LE Audio developer note](le-audio-dev.md), "Broadcast".

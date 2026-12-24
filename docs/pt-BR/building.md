@@ -37,7 +37,7 @@ pwsh ./build.ps1
 
 Ou clique duas vezes em `build.bat` no Explorador de Arquivos. O `build.bat` executa o `build.ps1` e, no final, espera você pressionar uma tecla. O `build.bat` repassa as opções ao script (por exemplo, `build.bat -Test`).
 
-Primeiro, o `build.ps1` verifica se o Rust e os submódulos estão presentes. Em seguida, o script compila os três programas em `target/release/`:
+O `build.ps1` compila os três programas em `target/release/`:
 
 | Programa | Função |
 |:--------|:-----|
@@ -98,7 +98,8 @@ BlueCaster/
 │   ├── src/
 │   │   ├── core/           bluecaster-core.exe: núcleo residente, área de notificação, servidor IPC, --cli
 │   │   ├── ui/             bluecaster.exe: a janela e o janela da área de notificação (GPUI)
-│   │   └── driver/         bluecaster-driver.exe: atribuir / restaurar o WinUSB (privilégios elevados)
+│   │   ├── driver/         bluecaster-driver.exe: atribuir / restaurar o WinUSB (privilégios elevados)
+│   │   └── hci-open/       bluecaster-hci-open: assume um controlador Bluetooth do kernel (Linux)
 │   ├── lang/               Localização (en.json é o original; tools/check_lang.py verifica os demais)
 │   └── resources/          Ícone e manifesto
 ├── crates/                 Bibliotecas, uma pasta por camada
@@ -107,9 +108,9 @@ BlueCaster/
 │   │                       sbc-voice-sys e os crates -sys dos codificadores
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
-│   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
-│   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
+│   ├── stack/              bt-api, bt-config, bt-store, bt-host, btstack-sys, bt-stack-host, bt-stack, bt-engine, bt-proto
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info, hci-open-proto, hci-socket-sys
+│   ├── platform/           win-sys, mac-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model e ui-host (a lógica da janela)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceiros com alterações)
 ├── Cargo.toml              Workspace do Cargo
@@ -174,7 +175,6 @@ O `installer/README.md` explica a assinatura das atualizações no aplicativo e 
 O `tools/emu` transmite todos os codecs do BlueCaster para um receptor Bluetooth virtual no mesmo PC, sem adaptador nem fones de ouvido.
 
 - Funciona só no Windows.
-- Requer **Python 3.11 ou posterior**.
 - Requer o **CMake** (incluído no Visual Studio) para a ferramenta de decodificação.
 
 ```bash
@@ -188,9 +188,18 @@ python tools/emu/run_test.py --jobs 8               # o mesmo, mas 8 casos por v
 
 ### Como funciona {#how-it-works}
 
+```mermaid
+flowchart LR
+    subgraph emu["emu_sink.py (Bumble)"]
+        c1["Controlador virtual 1"] <-->|"conexão no<br>mesmo processo"| c2["Controlador virtual 2"]
+        c2 <--> sink["Receptor A2DP"]
+    end
+    core["bluecaster-core.exe<br>--cli"] <-->|"H4 over TCP<br>(127.0.0.1)"| c1
+    core -->|"bluecaster.pklg"| dec["bluecaster_decode"]
+    sink -->|"sink.pklg"| dec
+```
+
 1. O `emu_sink.py` executa dois controladores virtuais do [Bumble](https://github.com/google/bumble) conectados entre si no mesmo processo.
-   - O BlueCaster se conecta a um dos controladores como H4 via TCP (`127.0.0.1`).
-   - Um receptor A2DP do Bumble usa o outro controlador e grava o tráfego HCI.
    - O receptor oferece SBC (compatível com SBC XQ), AAC, aptX, aptX HD, aptX LL, LDAC, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive e SSC.
 2. O `run_test.py` executa o `bluecaster-core.exe --cli` para cada codec com opções de desenvolvimento:
    - `--hci-tcp`: controlador virtual em vez do WinUSB
@@ -247,8 +256,7 @@ O `emu_vhci.py` faz o mesmo com a pilha Bluetooth do Linux.
 
 ## Dependências {#dependencies}
 
-- As bibliotecas em C são submódulos do git.
-- O Cargo baixa os crates do Rust. As versões dos crates são fixadas no `Cargo.lock`, e o `cargo deny check` verifica as licenças.
+O Cargo baixa os crates do Rust. As versões dos crates são fixadas no `Cargo.lock`, e o `cargo deny check` verifica as licenças.
 
 | Biblioteca | Método | Versão fixada | Licença |
 |:--------|:-------|:---------------|:--------|

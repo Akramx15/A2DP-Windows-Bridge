@@ -9,12 +9,7 @@ nav_order: 3.5
 
 Adapters and headphones used with BlueCaster, from the maintainer's tests and user reports.
 
-| Mark | Meaning |
-|:--|:--|
-| ✅ | Works |
-| ⚠️ | Works with limitations, or partly |
-| ❌ | Does not work |
-| ❓ | Not confirmed |
+✅ Works · ⚠️ Works with limitations, or partly · ❌ Does not work · ❓ Not confirmed
 
 {: .note }
 Tried other hardware? Please tell us in an [issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues) (or in [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11) for codecs), with the text from **Diagnostics > Copy Diagnostics**.
@@ -47,7 +42,7 @@ Tried other hardware? Please tell us in an [issue](https://github.com/SeiyaFunao
 | "MA530" adapter | Not given | – | USB dongle | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3), [#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN Bluetooth 5.4 and 6.0 dongles | Not given | – | USB dongle | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-While BlueCaster uses a built-in adapter, Windows has no Bluetooth. No reports for Qualcomm adapters yet. See [Recommended Adapters](setup#adapters).
+No reports for Qualcomm adapters yet. See [Recommended Adapters](setup#adapters).
 
 ## Headphones
 

@@ -16,9 +16,7 @@ BlueCaster steuert den Bluetooth-Adapter direkt (WinUSB). BlueCaster muss daher 
 | MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Die übrigen (älteren) MediaTek-Chips |
 | Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
 
-Die „nicht getesteten“ Chips haben einen Loader, aber niemand hat ihn bisher an einem echten Adapter ausprobiert.
-
-Die Chips ohne Loader funktionieren noch nicht, weil noch niemand einen geschrieben hat. Für einen weiteren MediaTek-Chip können Sie auf dem MT79xx-Loader in `crates/transport/bt-chips/src/mediatek.rs` aufbauen.
+Für einen weiteren MediaTek-Chip können Sie auf dem MT79xx-Loader in `crates/transport/bt-chips/src/mediatek.rs` aufbauen.
 
 ### Realtek-Chips unter Linux {#realtek-chips-on-linux}
 
@@ -34,8 +32,6 @@ Die meisten Distributionen liefern die Firmware-Dateien in `/lib/firmware/rtl_bt
 Endet ein Dateiname auf `.zst` oder `.xz`, entpacken Sie die Datei nach `~/.config/bluecaster/firmware`.
 
 ### Einen Loader hinzufügen
-
-Diese Seite erklärt, wie Sie einen Loader hinzufügen.
 
 - Sie brauchen einen Adapter mit dem Chip, den Sie unterstützen möchten. Die Maintainer haben keinen.
 - Auch ohne selbst Code zu schreiben, können Sie helfen: Die Schritte 1 und 2 liefern den Bericht, den ein Entwickler braucht.
@@ -68,11 +64,8 @@ Solange der Adapter WinUSB verwendet, kann das Windows-Bluetooth den Adapter nic
 
 ## Schritt 2: Auslesen, was der Chip meldet (Chip-Abfrage)
 
-Die Chip-Abfrage speichert einen Bericht darüber, was der Chip über sich selbst meldet.
-
-1. Klicken Sie auf der Karte des Adapters im Bereich **Firmware** auf **Chip-Infos lesen**.
-2. Während die Abfrage läuft, hält der Bluetooth-Stack kurz an.
-3. Der Explorer zeigt den Bericht: `probe-<date>_<time>.json` in `logs\probe\` im Einstellungsordner (`%APPDATA%\BlueCaster`). Die 10 neuesten Berichte werden aufbewahrt.
+1. Klicken Sie auf der Karte des Adapters im Bereich **Firmware** auf **Chip-Infos lesen**. Während die Abfrage läuft, hält der Bluetooth-Stack kurz an.
+2. Der Explorer zeigt den Bericht: `probe-<date>_<time>.json` in `logs\probe\` im Einstellungsordner (`%APPDATA%\BlueCaster`). Die 10 neuesten Berichte werden aufbewahrt.
 
 ### Was die Abfrage liest
 
@@ -112,7 +105,6 @@ Nach **Chip-Infos lesen** zeigt die Karte des Adapters die gelesenen Daten und e
 
 Ist der Bericht für das Issue zu lang, bleibt das Feld **Probe report** leer, und der Explorer zeigt stattdessen die Datei. Ziehen Sie die Datei in dieses Feld; ohne sie erstellt GitHub das Issue nicht.
 
-- Die Berichte liegen in `%APPDATA%\BlueCaster\logs\probe`. Der neueste hat das jüngste Datum im Namen.
 - Ein Bericht enthält die Bluetooth-Adresse und den Namen des Adapters. Über Ihre Kopfhörer enthält er nichts.
 - Ein **Diagnosepaket** (Seite **Diagnose**) mit eingeschlossenen HCI-Mitschnitten enthält die Abfrageberichte ebenfalls, unter `probe/`.
 
@@ -160,7 +152,7 @@ Bevor Sie einen Loader schreiben, probieren Sie den mitgeschnittenen Ablauf mit 
 1. Öffnen Sie im Entwicklermodus **Tools > Tools auswählen** und schalten Sie **Chip-Tools und nicht unterstützte Adapter** ein. Öffnen Sie dann **Tools > Chip**.
 2. Wählen Sie den Adapter (mit WinUSB).
 3. Geben Sie das Skript ein oder öffnen Sie eine Datei.
-4. Klicken Sie auf **Ausführen**. Die Antwort auf jede Zeile erscheint darunter.
+4. Klicken Sie auf **Ausführen**.
 5. **Bericht anzeigen** öffnet `script-<date>_<time>.json` in `logs\probe\`. Der Bericht enthält auch das Skript.
 
 Über die Befehlszeile: `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -212,9 +204,22 @@ Die letzten beiden haben „core“ im Namen. `cargo -p` erwartet die oben genan
 
 Ein Loader ist ein Zustandsautomat ohne eigene I/O:
 
-- Der Loader erhält die Events des Controllers, die Ergebnisse seiner USB-Anfragen und seinen Timer.
-- Der Loader gibt **Aktionen** zurück, die die App ausführt.
-- So lässt sich der Loader ohne den Chip testen, und Details zu USB und Threading bleiben außen vor.
+```mermaid
+sequenceDiagram
+    participant L as Loader
+    participant A as App
+    participant C as Chip
+    A->>L: start()
+    loop Bis Done
+        L-->>A: Aktionen<br>(Command, UsbControl, Timer)
+        A->>C: HCI-Befehl oder USB-Anfrage
+        C-->>A: Event oder USB-Ergebnis
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+So lässt sich der Loader ohne den Chip testen, und Details zu USB und Threading bleiben außen vor.
 
 1. Kopieren Sie `crates/transport/bt-chips/src/bringup/sample.rs` nach `crates/transport/bt-chips/src/<vendor>.rs` (zum Beispiel `mediatek.rs`). Das Beispiel ist ein vollständiger Loader für einen erfundenen Chip, samt Tests.
 2. Fügen Sie `pub mod <vendor>;` in `crates/transport/bt-chips/src/lib.rs` ein, alphabetisch bei den anderen Modulen. Fügen Sie danach `<vendor>` in die Liste `pub use bt_chips::{...}` in `crates/stack/bt-host/src/lib.rs` ein. Der übrige Code erreicht das Modul über diese Liste als `bt_host::<vendor>`.

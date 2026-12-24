@@ -51,14 +51,15 @@ flowchart TB
     subgraph core["bluecaster-core.exe"]
         ctl["Menu de la zone de notification /<br>serveur IPC / CLI (--cli)"] --> svc["Service du cœur :<br>machine à états de la connexion,<br>choix du codec, profils,<br>reconnexion"]
         svc --> cap["Capture WASAPI"]
-        cap -- PCM --> enc["Pipeline d'encodage :<br>LDAC / famille aptX / LHDC V5 /<br>Opus / AAC / SBC"]
-        enc --> bt["BTstack :<br>HCI / L2CAP / AVDTP /<br>A2DP / AVRCP"]
+        cap -- PCM --> enc["Pipeline d'encodage"]
+        enc --> bt["BTstack"]
     end
     ui <-->|"canal nommé<br>par utilisateur"| ctl
     src --> cap
     bt -->|"WinUSB (nusb)"| usb["Adaptateur Bluetooth USB<br>(pilote WinUSB)"]
     usb -. Bluetooth .-> hp["Casque / enceintes"]
-    usb -.-|SetupAPI| drv["bluecaster-driver.exe (élevé) :<br>attribuer / restaurer WinUSB,<br>lire les clés de liaison de Windows"]
+    svc -->|UAC| drv["bluecaster-driver.exe (élevé) :<br>attribuer / restaurer WinUSB,<br>lire les clés de liaison de Windows"]
+    drv -->|SetupAPI| usb
 ```
 
 - **Le cœur n'est pas un service Windows.**
@@ -94,11 +95,6 @@ BlueCaster contourne entièrement la pile Bluetooth de Windows et communique dir
 **Fonctionnement** :
 1. L'utilisateur attribue WinUSB à un adaptateur Bluetooth USB, dans l'application (**Adaptateur > Remplacer par le pilote WinUSB**, voir [Attribution du pilote](#driver-assignment)) ou avec Zadig
 2. La crate `hci-transport` ouvre l'adaptateur via WinUSB avec `nusb` et le connecte à BTstack comme transport HCI
-3. BTstack envoie des commandes HCI pour initialiser le contrôleur Bluetooth
-4. Pour les adaptateurs Realtek, Intel et Broadcom, BlueCaster envoie le firmware si nécessaire
-5. BTstack établit une connexion ACL et ouvre des canaux L2CAP (PSM 0x0019)
-6. La signalisation AVDTP découvre les SEP distants et négocie les codecs
-7. L'audio encodé est envoyé sous forme de paquets média AVDTP sur L2CAP
 
 ```mermaid
 sequenceDiagram
@@ -106,7 +102,7 @@ sequenceDiagram
     participant Ad as Adaptateur USB
     participant Sink as Casque
     App->>Ad: Ouverture via WinUSB,<br>reset / init HCI
-    opt Realtek, Intel, Broadcom
+    opt L'adaptateur a besoin d'un firmware
         App->>Ad: Envoi du firmware
     end
     App->>Sink: Connexion ACL
@@ -164,8 +160,19 @@ Le son traverse les couches dans cet ordre : audio → codecs → processing →
 - Les crates de processing ne dépendent pas non plus de la pile.
 - `vendor-control` ne dépend pas non plus de la pile. Il ne communique avec un appareil connecté qu'à travers les traits de `link-api`, que `bt-host` implémente.
 - `bluecaster-core` n'appelle lui aussi la pile en cours d'exécution qu'à travers `bt-api`. `bt-config` contient la configuration avec laquelle une pile démarre. Seul `stack.rs` nomme une pile : `bt-host` sous Windows, ou `bt-stack-host`, la pile propre à BlueCaster. Les fichiers de clés viennent de `bt-store` et la capture HCI de `bt-hci`.
-- La pile ne dépend d'aucun encodeur et ne connaît aucun codec. `bt-host` reçoit ses stream endpoints et chaque configuration par `bt-api`, sous forme d'informations de codec brutes, et transmet de la même façon les capacités d'un appareil. `bt-host` reçoit les paquets encodés de `media-queue`.
-- La pile ne dépend d'aucune crate qui appelle le système d'exploitation, même indirectement. Au démarrage, le cœur fournit à `bt-host` son transport sous la forme du trait `TransportSource` de `bt-hci`. `hci-transport` implémente ce trait.
+- La pile ne dépend d'aucun encodeur et ne connaît aucun codec. `bt-host` reçoit ses stream endpoints et chaque configuration par `bt-api`, sous forme d'informations de codec brutes, et transmet de la même façon les capacités d'un appareil.
+- La pile ne dépend d'aucune crate qui appelle le système d'exploitation, même indirectement. Au démarrage, le cœur fournit à `bt-host` son transport sous la forme du trait `TransportSource` de `bt-hci`.
+
+```mermaid
+flowchart TB
+    core["bluecaster-core"] -->|"utilise"| api["bt-api / link-api<br>(traits)"]
+    vendor["vendor-control"] -->|"utilise"| api
+    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"implémente"| api
+    host -->|"utilise"| hci["bt-hci<br>(TransportSource)"]
+    usb["hci-transport"] -.->|"implémente"| hci
+    host -->|"utilise"| mq["media-queue"]
+    pipe["pipeline"] -->|"utilise"| mq
+```
 
 D'autres dépendances ne suivent pas encore cet ordre. Par exemple, `auracast` utilise `bt-api`, de `stack`.
 
@@ -278,17 +285,14 @@ La fenêtre communique avec le cœur via le canal nommé de l'utilisateur `\\.\p
 
 ### Séquence de connexion
 
-1. La fenêtre envoie `hello { protocol, client }`.
-   - Un cœur avec une autre version de protocole répond `reject`. La fenêtre indique alors que les deux programmes proviennent de versions différentes.
-   - Sinon, le cœur répond `welcome { protocol, server, features }`. `features` nomme les ajouts au protocole (`rfcomm`).
-2. Le cœur envoie un `snapshot` : son état complet (adaptateur, appareils, flux, profils, paramètres, mise à jour) et un numéro de révision.
-3. Le cœur envoie ensuite des `event` avec les modifications. Si la fenêtre manque une révision, la fenêtre récupère un nouvel instantané.
-4. Chaque action est une `request { id, method, params }`, à laquelle répond une `response { id, result | error }`. Les groupes de méthodes sont `state.*`, `stream.*`, `device.*`, `profile.*`, `settings.*`, `adapter.*`, `audio.*`, `diag.*`, `receiver.*`, `rfcomm.*` et `app.*`.
+La fenêtre se connecte comme n'importe quel autre client. La négociation, les événements et les requêtes sont décrits dans [Intégration (IPC)](integration#handshake).
+
+- Si le cœur répond `reject`, la fenêtre indique que les deux programmes proviennent de versions différentes.
+- Si la fenêtre manque une révision, elle récupère un nouvel instantané.
 
 ### Erreurs, abonnements et autres clients
 
 - **Autres programmes** : ils utilisent le même canal ; voir [Intégration (IPC)](integration).
-- **Ancien nom du canal** : les versions antérieures à la 3.0.0 nommaient le canal `\\.\pipe\a2dpwb-<user SID>`. Le cœur sert aussi ce nom pendant au moins 6 mois après la 3.0.0.
 - **Erreurs** : ce sont des codes avec paramètres (par exemple `adapter.driver_missing`), et non des textes. La fenêtre les traduit et affiche la correction à côté du message.
 - **Données à haut débit** (qualité de liaison, journal) : envoyées uniquement tant qu'un écran y est abonné.
 
@@ -304,6 +308,7 @@ stateDiagram-v2
     Streaming --> Reconnecting: connexion perdue
     Reconnecting --> Streaming: reconnecté
     Reconnecting --> Error: échec de la reconnexion
+    Reconnecting --> Idle: Arrêter
     Streaming --> Idle: Arrêter
     Error --> Connecting: Relancer
 ```
@@ -357,11 +362,21 @@ sequenceDiagram
 
 `codec::caps` lit ce que propose l'appareil distant et décide du codec, de la fréquence d'échantillonnage et de la qualité de la diffusion.
 
+```mermaid
+flowchart TD
+    mode{"Codec du profil"} -->|"Auto"| pick["Diffuser avec le codec<br>que choisit Auto"]
+    mode -->|"Un codec précis"| offers{"L'appareil propose-t-il<br>ce codec ?"}
+    offers -->|"Oui"| use["Diffuser avec<br>le codec choisi"]
+    offers -->|"Non"| forced{"Choisi quand même<br>sur sa carte ?<br>(codec_forced)"}
+    forced -->|"Oui"| use
+    forced -->|"Non (profil ou --fallback)"| pick
+    forced -->|"Non (ligne de commande)"| err["Signaler une erreur"]
+```
+
 - **Capacités de l'appareil distant** : analyse les éléments standard SBC et AAC et les codecs constructeur.
   - L'aptX LL est reconnu sous ses deux Vendor IDs.
   - L'aptX Adaptive est reconnu pour les récepteurs R1 et R2, et n'est utilisable qu'en 48 kHz stéréo.
 - **Choix du codec** : Auto prend le codec de meilleure qualité sonore que propose l'appareil distant.
-  - Si l'appareil distant ne propose pas un codec demandé, le codec que prendrait Auto le remplace. Les profils se replient toujours ainsi (depuis l'issue #86). La ligne de commande ne se replie qu'avec `--fallback` et signale sinon une erreur.
   - Un codec choisi sur sa carte alors que l'appareil distant ne le propose pas (le `codec_forced` du profil) est demandé quand même, sans repli (`RemoteCaps::forcing`).
   - Un codec dont la carte propose plus que ce qu'annonce l'appareil distant (`unlisted_options`) est configuré à partir de `RemoteCaps::unlisted`.
 - **Réglage de sélection automatique** (`auto_codec`, Codecs > Sélectionner automatiquement le codec pris en charge de meilleure qualité) : tant que ce réglage est activé, chaque profil A2DP diffuse en Auto, avec les réglages par défaut d'Auto.
@@ -429,7 +444,7 @@ Les bêtas de la 2.0.2 avaient un seul ordre des codecs pour tous les appareils,
 
 ### Capture audio (`audio-capture`)
 
-Capture l'audio en temps réel. Sous Windows, `audio-capture` utilise Windows Audio Session API (WASAPI) :
+Sous Windows, `audio-capture` utilise Windows Audio Session API (WASAPI) :
 
 - **Sources** : bouclage système du périphérique de sortie par défaut, bouclage d'un périphérique (virtuel) choisi, ou bouclage de processus d'une application et de ses processus enfants (Windows 10 build 19041 ou ultérieur)
 - **Format** : fournit le format de mixage du mode partagé du périphérique (généralement float32). Le pipeline le convertit pour l'encodeur.
@@ -593,7 +608,6 @@ Tailles des Information Elements des codecs (y compris les 6 octets de Vendor ID
 - SSRC = mode de latence du récepteur (0x000000A3 HQ, 0x000000A1 LL)
 - La charge utile est permutée octet par octet par mots de 16 bits.
 - Les paquets HQ font 656 octets (12 ms), les paquets LL 348 octets (10 ms).
-- Auto classe l'aptX Adaptive avant l'aptX classique, Opus et AAC, et après LHDC V5 et LDAC (l'ordre de l'issue #86).
 
 ## Paramètres et fichiers {#settings-and-files}
 
@@ -639,7 +653,6 @@ Tout est enregistré dans le dossier des paramètres, `%APPDATA%\BlueCaster`, ou
 - **Cargo** compile les programmes ; ils n'ont pas besoin de CMake.
   - Chaque crate `-sys` compile sa bibliothèque C depuis le sous-module git dans `extern/` avec MSVC dans `build.rs`.
   - Seul l'outil de développement `tools/a2dp_decode` est compilé avec CMake.
-- **La fenêtre** est écrite en Rust comme le reste. Cargo suffit donc à compiler `bluecaster.exe`.
 - **Types TypeScript** pour les outils tiers : `cargo test -p ipc export_bindings` génère les types TypeScript du protocole IPC à partir des types Rust dans `crates/platform/ipc/bindings`.
 - **Fichiers de langue** (`app/lang/*.json`) : utilisés par la fenêtre et par le menu de la zone de notification du cœur.
 - **Publication** : `installer/build-release.ps1` produit le programme d'installation (Inno Setup, `installer/BlueCaster.iss`), le zip portable et le manifeste de mise à jour. Voir [Compilation](building).
@@ -650,9 +663,6 @@ Tout est enregistré dans le dossier des paramètres, `%APPDATA%\BlueCaster`, ou
   - Les adaptateurs Realtek, ainsi que les adaptateurs Intel en mode bootloader, nécessitent l'envoi du firmware au démarrage.
   - Le firmware de certains adaptateurs limite le débit atteignable.
   - Les adaptateurs Bluetooth USB 5.0+ fonctionnent généralement bien pour LDAC.
-- **Association** : BlueCaster utilise SSP Just Works avec General Bonding. Les clés de liaison sont conservées dans un fichier local, ou reprises du Bluetooth de Windows pour l'adaptateur.
 - **Second adaptateur recommandé** : gardez le Bluetooth intégré pour Windows et utilisez un adaptateur USB dédié pour BlueCaster.
 - **Priorité du choix automatique du codec** (par qualité sonore, issue #86) : LHDC V5 > LDAC > aptX Adaptive > Opus > aptX HD > aptX > aptX LL > AAC > SBC XQ > SBC.
   - FastStream, Opus 05 et SSC ne sont utilisés que s'ils sont choisis.
-  - Un codec choisi que l'appareil ne propose plus est remplacé par le premier codec de l'ordre de l'appareil que celui-ci propose.
-  - Un codec choisi sur sa carte alors que l'appareil ne le propose pas est demandé quand même (`codec_forced`, sans repli).

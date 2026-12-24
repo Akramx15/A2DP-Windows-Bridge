@@ -18,7 +18,7 @@ nav_order: 2.7
 Bunu yapan araçlar [Uyumlu araçlar](works-with) sayfasında listelenir.
 
 {: .warning }
-> Protokol sürümler arasında hâlâ değişebilir. Protokolün esas kaynağı [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) dosyası ve bu dosyadan oluşturulan, [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) içindeki TypeScript türleridir. Bu sayfa, bunların nasıl kullanılacağını açıklar ancak tüm alanları listelemez.
+> Protokol sürümler arasında hâlâ değişebilir. Protokolün esas kaynağı [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) dosyası ve bu dosyadan oluşturulan, [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) içindeki TypeScript türleridir.
 
 ## İçindekiler
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ Bunu yapan araçlar [Uyumlu araçlar](works-with) sayfasında listelenir.
 - `<user SID>`, oturum açmış kullanıcının SID dizesidir (`S-1-5-21-...`). Bu dizeyi örneğin `whoami /user` komutuyla alabilirsiniz.
 - Her kullanıcının kendi çekirdeği ve kanalı vardır. Kanalın DACL'si yalnızca o kullanıcıya izin verir ve uzak istemcileri reddeder.
 - Kanal bayt modunda çalışır.
-- Aynı anda birden çok istemci bağlanabilir (BlueCaster penceresi de bu istemcilerden biridir). Her istemci aynı durumu ve aynı olayları alır.
+- Aynı anda birden çok istemci bağlanabilir (BlueCaster penceresi de bu istemcilerden biridir).
 - Çekirdeğin çalışıp çalışmadığını anlamak için çekirdeğin mutex'ine değil, kanala bakın. Kanal yoksa çekirdek çalışmıyordur.
 - `BLUECASTER_INSTANCE=<name>` ile başlatılan geliştirme derlemeleri bunun yerine `\\.\pipe\bluecaster-<SID>-<name>` kanalını dinler. Böylece yüklü sürümle aynı anda çalışabilirler.
 
@@ -256,6 +256,23 @@ Parametreleri ve sonuçlarıyla birlikte tam liste, `protocol.rs` içindeki `Met
 
 `welcome.features` içinde `"rfcomm"` olduğunda kullanılabilir (2.0.2-beta.10 ve sonrası). Geçiş sayesinde araçlar, BlueCaster'ın mevcut bağlantısı üzerinden kulaklığın kendi RFCOMM hizmetlerine erişebilir (üretici denetim uygulamalarının kullandığı pil, gürültü denetimi, ekolayzer gibi hizmetler). BlueCaster üzerinden bağlanan kulaklıkları Windows'un kendisi görmez.
 
+```mermaid
+sequenceDiagram
+    participant C as İstemci
+    participant B as bluecaster-core
+    participant H as Kulaklık
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: RFCOMM kanalını aç
+    B-->>C: channel_id, mtu
+    loop Kanal açık olduğu sürece
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Veri, çerçeve başına en çok mtu
+        H-->>B: Veri
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Kanal açma
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ RFCOMM kanalı, adlandırılmış kanal bağlantısı sona erdiğinde de kapanı
   - Bilinmeyen alanları yok sayın ve bir iletiyi bu alanlar yüzünden reddetmeyin.
   - Yeni olay türleri de aynı şekilde eklenir: `kind` değerini tanımadığınız olayları atlayın.
 - **3.0.0'daki ad değişikliği** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - Kanal `\\.\pipe\bluecaster-<SID>` olur. Önce `bluecaster-<SID>` adını deneyin, başarısız olursa `a2dpwb-<SID>` adına geçin.
   - Çekirdek, 3.0.0'dan sonra en az 6 ay boyunca aynı protokolle `\\.\pipe\a2dpwb-<SID>` kanalını da dinlemeye devam eder. Eski adın kaldırılması önce sürüm notlarında duyurulur.
   - Çekirdeğin mutex'i `Local\BlueCaster_Core` olur. Çekirdek aynı süre boyunca `Local\A2DPWB_v2_Core` mutex'ini de tutar. Eski kanalın ve eski mutex'in kaldırılması birlikte duyurulur.
 

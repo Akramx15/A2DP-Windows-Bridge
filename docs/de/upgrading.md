@@ -8,7 +8,7 @@ nav_order: 1.5
 # Umstieg von früheren Versionen
 {: .no_toc }
 
-Was sich beim Update von einer älteren Version ändert und wie sich frühere Versionen verhalten haben. Neue Nutzer können diese Seite überspringen.
+Neue Nutzer können diese Seite überspringen.
 
 ## Inhalt
 {: .no_toc .text-delta }
@@ -24,7 +24,6 @@ Führen Sie das Installationsprogramm über v1 aus. Profile, Kopfhörer-Kopplung
 
 - Die Seite **Bereit zur Installation** nennt die früheren Versionen, die zuerst deinstalliert werden (v1 oder eine beliebige 2.0.x).
 - Läuft v1 noch, fordert das Installationsprogramm Sie auf, es zu schließen.
-- Das Installationsprogramm deinstalliert v1, behält aber den Einstellungsordner.
 - Ein Adapter, der bereits WinUSB hat (über Zadig), behält es.
 - War **Mit Windows starten** eingeschaltet, startet Windows jetzt die neue Version.
 - Beim ersten Start kopiert v2 die Einstellungen von v1 nach `%APPDATA%\BlueCaster\backup\v1\`, bevor es sie einliest.
@@ -106,8 +105,6 @@ Alle sind im aktuellen Release behoben:
 - Vor 2.0.2 hielt Trennen die Verbindung, sodass sich die Kopfhörer nicht mit einem Smartphone verbinden konnten.
 
 ### Was hinter den Berichten steckte {#reports}
-
-Alle bisherigen Berichte zur Funkverbindung, gruppiert nach der Ursache, die sich am Ende herausstellte.
 
 | Ursache | Berichte | Beispiele |
 |:--|:--|:--|

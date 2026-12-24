@@ -17,7 +17,7 @@ A third-party tool can talk to the BlueCaster core to:
 Tools that do this are listed on [Works With](works-with).
 
 {: .warning }
-> The protocol may still change between versions. The source of truth is [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) and the TypeScript types generated from it in [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). This page explains how to use them; it does not list every field.
+> The protocol may still change between versions. The source of truth is [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) and the TypeScript types generated from it in [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings).
 
 ## Table of contents
 {: .no_toc .text-delta }
@@ -38,7 +38,7 @@ The pipe's name is:
 - `<user SID>` is the logged-on user's SID string (`S-1-5-21-...`), for example from `whoami /user`.
 - Each user has their own core and pipe. The pipe's DACL admits only that user, and remote clients are refused.
 - The pipe is in byte mode.
-- Several clients can be connected at once (the BlueCaster window is one of them). Each client gets the same state and events.
+- Several clients can be connected at once (the BlueCaster window is one of them).
 - To check whether the core is running, look for the pipe, not the core's mutex. If the pipe does not exist, the core is not running.
 - Development builds started with `BLUECASTER_INSTANCE=<name>` listen on `\\.\pipe\bluecaster-<SID>-<name>` instead, so they can run alongside the installed version.
 
@@ -274,6 +274,23 @@ The full list with parameters and results is the `Method` enum in `protocol.rs`.
 
 Available when `welcome.features` contains `"rfcomm"` (2.0.2-beta.10 and later). The passthrough lets a tool reach the headphones' own RFCOMM services (vendor control apps: battery, noise control, EQ) over BlueCaster's existing link. Windows itself does not see headphones connected through BlueCaster.
 
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant B as bluecaster-core
+    participant H as Headphones
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: Open the RFCOMM channel
+    B-->>C: channel_id, mtu
+    loop While the channel is open
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Data, at most mtu per frame
+        H-->>B: Data
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Opening a channel
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -314,11 +331,11 @@ A channel also closes when the pipe connection ends, or with an `rfcomm_closed` 
 
 ## GATT passthrough
 
-Available when `welcome.features` contains `"gatt"`. The GATT passthrough does for LE devices what the RFCOMM passthrough does for Classic ones. A tool reaches the headphones' own GATT services (for example Qualcomm GAIA, `00001100-d102-11e1-9b23-00025b00a5a5`) over the LE link BlueCaster already has. Windows itself does not see headphones connected through BlueCaster over LE.
+Available when `welcome.features` contains `"gatt"`. The GATT passthrough does for LE devices what the RFCOMM passthrough does for Classic ones. A tool reaches the headphones' own GATT services (for example Qualcomm GAIA, `00001100-d102-11e1-9b23-00025b00a5a5`) over the LE link BlueCaster already has.
 
 Only vendor services are passed through: 128-bit UUIDs, and the member UUIDs `FD00`-`FFFF` (for example Fast Pair, `FE2C`). Standard Bluetooth SIG services (16-bit UUIDs below `FD00`, such as LE Audio, battery and device information) and the hearing aid service (`FDF0`) are reserved for BlueCaster. `gatt.open` rejects them with `gatt.service_reserved`. It also rejects a vendor service that one of BlueCaster's own tools is using at that moment, such as Developer > Tools > GAIA.
 
-UUIDs are given as for `rfcomm.open`: a full 128-bit UUID or a 16-bit `"xxxx"` on the Bluetooth base UUID. The core answers with full lower-case 128-bit UUIDs.
+UUIDs take the same forms as in `rfcomm.open`. The core answers with full lower-case 128-bit UUIDs.
 
 ### Finding the device and its services
 
@@ -421,7 +438,6 @@ Available when `welcome.features` contains `"tool_controls"`. Each method change
   - Ignore unknown fields; do not reject a message because of them.
   - New event kinds are added the same way: skip an event whose `kind` you do not know.
 - **Rename in 3.0.0** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)):
-  - The pipe becomes `\\.\pipe\bluecaster-<SID>`. Try `bluecaster-<SID>` first and fall back to `a2dpwb-<SID>`.
   - The core keeps listening on `\\.\pipe\a2dpwb-<SID>` as well, with the same protocol, for at least 6 months after 3.0.0. The removal is announced in the release notes first.
   - The core's mutex becomes `Local\BlueCaster_Core`. The core keeps holding `Local\A2DPWB_v2_Core` as well for the same period, and both removals are announced together.
 

@@ -18,7 +18,7 @@ nav_order: 2.7
 实现了这些功能的工具列在[配合使用的工具](works-with)页面上。
 
 {: .warning }
-> 协议在不同版本之间仍可能变化。一切以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) 以及由它生成、位于 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 类型为准。本页说明如何使用它们，不会列出每个字段。
+> 协议在不同版本之间仍可能变化。一切以 [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs) 以及由它生成、位于 [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings) 的 TypeScript 类型为准。
 
 ## 目录
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ nav_order: 2.7
 - `<user SID>` 是已登录用户的 SID 字符串（`S-1-5-21-...`），例如可以通过 `whoami /user` 获得。
 - 每个用户都有自己的核心和管道。管道的 DACL 只允许该用户访问，远程客户端会被拒绝。
 - 管道为字节模式。
-- 可以同时连接多个客户端（BlueCaster 窗口就是其中之一）。每个客户端都会收到相同的状态和事件。
+- 可以同时连接多个客户端（BlueCaster 窗口就是其中之一）。
 - 要检查核心是否在运行，请查找管道，而不是核心的互斥体。管道不存在就说明核心没有运行。
 - 以 `BLUECASTER_INSTANCE=<name>` 启动的开发版本改为在 `\\.\pipe\bluecaster-<SID>-<name>` 上监听，以便与已安装的版本并行运行。
 
@@ -256,6 +256,23 @@ sequenceDiagram
 
 当 `welcome.features` 包含 `"rfcomm"` 时可用（2.0.2-beta.10 及更高版本）。工具可以借此通过 BlueCaster 现有的链路访问耳机自己的 RFCOMM 服务（厂商控制应用：电量、降噪、EQ）。通过 BlueCaster 连接的耳机，Windows 本身是看不到的。
 
+```mermaid
+sequenceDiagram
+    participant C as 客户端
+    participant B as bluecaster-core
+    participant H as 耳机
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: 打开 RFCOMM 通道
+    B-->>C: channel_id, mtu
+    loop 通道打开期间
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: 数据（每帧最多 mtu）
+        H-->>B: 数据
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### 打开信道
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ sequenceDiagram
   - 请忽略不认识的字段，不要因为这些字段而拒绝消息。
   - 事件类型也会以同样的方式增加：遇到不认识的 `kind` 时，请跳过该事件。
 - **3.0.0 中的改名**（[#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)）：
-  - 管道改为 `\\.\pipe\bluecaster-<SID>`。请先尝试 `bluecaster-<SID>`，失败时再回退到 `a2dpwb-<SID>`。
   - 在 3.0.0 之后至少 6 个月内，核心仍会以相同的协议同时在 `\\.\pipe\a2dpwb-<SID>` 上监听。移除前会先在发布说明中公布。
   - 核心的互斥体改为 `Local\BlueCaster_Core`。同一期间核心也继续持有 `Local\A2DPWB_v2_Core`，两者的移除会一起公布。
 

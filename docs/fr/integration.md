@@ -18,7 +18,7 @@ Un outil tiers peut communiquer avec le cœur de BlueCaster pour :
 Les outils qui le font sont listés sur la page [Compatible avec](works-with).
 
 {: .warning }
-> Le protocole peut encore changer d'une version à l'autre. La référence est [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs), avec les types TypeScript qui en sont générés dans [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings). Cette page explique comment les utiliser ; elle ne liste pas tous les champs.
+> Le protocole peut encore changer d'une version à l'autre. La référence est [`crates/platform/ipc/src/protocol.rs`](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/crates/platform/ipc/src/protocol.rs), avec les types TypeScript qui en sont générés dans [`crates/platform/ipc/bindings`](https://github.com/SeiyaFunaokaJP/BlueCaster/tree/main/crates/platform/ipc/bindings).
 
 ## Table des matières
 {: .no_toc .text-delta }
@@ -37,7 +37,7 @@ Le cœur (`bluecaster-core.exe`) s'exécute dès que BlueCaster fonctionne, avec
 - `<user SID>` est la chaîne SID de l'utilisateur connecté (`S-1-5-21-...`), obtenue par exemple avec `whoami /user`.
 - Chaque utilisateur a son propre cœur et son propre canal. La DACL du canal n'admet que cet utilisateur, et les clients distants sont refusés.
 - Le canal est en mode octet.
-- Plusieurs clients peuvent être connectés à la fois (la fenêtre de BlueCaster en est un). Chaque client reçoit le même état et les mêmes événements.
+- Plusieurs clients peuvent être connectés à la fois (la fenêtre de BlueCaster en est un).
 - Pour savoir si le cœur s'exécute, vérifiez la présence du canal, et non le mutex du cœur. Si le canal n'existe pas, le cœur ne s'exécute pas.
 - Les versions de développement lancées avec `BLUECASTER_INSTANCE=<name>` écoutent plutôt sur `\\.\pipe\bluecaster-<SID>-<name>`, afin de pouvoir s'exécuter à côté de la version installée.
 
@@ -256,6 +256,23 @@ La liste complète, avec les paramètres et les résultats, se trouve dans l'enu
 
 Disponible quand `welcome.features` contient `"rfcomm"` (2.0.2-beta.10 et ultérieur). Le relais permet à un outil d'accéder aux services RFCOMM propres du casque (applications de contrôle des fabricants : batterie, contrôle du bruit, EQ) par la liaison déjà établie par BlueCaster. Windows lui-même ne voit pas les casques connectés via BlueCaster.
 
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant B as bluecaster-core
+    participant H as Casque
+    C->>B: rfcomm.open (address, uuid)
+    B->>H: Ouvrir le canal RFCOMM
+    B-->>C: channel_id, mtu
+    loop Tant que le canal est ouvert
+        C->>B: rfcomm.send (channel_id, data)
+        B->>H: Données, au plus mtu par trame
+        H-->>B: Données
+        B-->>C: rfcomm_data (channel_id, data)
+    end
+    C->>B: rfcomm.close (channel_id)
+```
+
 ### Ouvrir un canal {#opening-a-channel}
 
 `rfcomm.open {address, uuid}` → `{channel_id, mtu}`
@@ -353,7 +370,6 @@ Disponibles quand `welcome.features` contient `"tool_controls"`. Chaque méthode
   - Ignorez les champs que vous ne connaissez pas ; ne rejetez pas un message à cause d'eux.
   - De nouveaux types d'événement s'ajoutent de la même façon : ignorez un événement dont vous ne connaissez pas le `kind`.
 - **Changement de nom en 3.0.0** ([#193](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/193)) :
-  - Le canal devient `\\.\pipe\bluecaster-<SID>`. Essayez d'abord `bluecaster-<SID>`, puis revenez à `a2dpwb-<SID>`.
   - Le cœur continue d'écouter aussi sur `\\.\pipe\a2dpwb-<SID>`, avec le même protocole, pendant au moins 6 mois après la 3.0.0. La suppression sera d'abord annoncée dans les notes de version.
   - Le mutex du cœur devient `Local\BlueCaster_Core`. Le cœur détient aussi `Local\A2DPWB_v2_Core` pendant la même période, et les deux suppressions seront annoncées ensemble.
 

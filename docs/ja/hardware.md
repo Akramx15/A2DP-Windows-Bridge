@@ -10,12 +10,7 @@ nav_order: 2.5
 
 BlueCaster で使われたアダプターとヘッドホンの一覧です。メンテナー自身のテストとユーザーの報告をもとにしています。
 
-| マーク | 意味 |
-|:--|:--|
-| ✅ | 動作 |
-| ⚠️ | 制限付き、または一部だけ動作 |
-| ❌ | 動作しない |
-| ❓ | 未確認 |
+✅ 動作 · ⚠️ 制限付き、または一部だけ動作 · ❌ 動作しない · ❓ 未確認
 
 {: .note }
 ほかの機器で試しましたか？ **診断 > 診断情報をコピー** のテキストを添えて、[issue](https://github.com/SeiyaFunaokaJP/BlueCaster/issues)（コーデックについては [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11)）で教えてください。
@@ -47,7 +42,7 @@ BlueCaster で使われたアダプターとヘッドホンの一覧です。メ
 | 「MA530」アダプター | 不明 | – | USB ドングル | ✅ | – | [#3](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/3)、[#9](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/9) |
 | UGREEN Bluetooth 5.4 / 6.0 ドングル | 不明 | – | USB ドングル | ✅ | – | [#11](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/11#issuecomment-6563908711) |
 
-BlueCaster が内蔵アダプターを使っている間は、Windows の Bluetooth が使えません。Qualcomm のアダプターはまだ報告がありません。[推奨アダプター](setup#adapters)も参照してください。
+Qualcomm のアダプターはまだ報告がありません。[推奨アダプター](setup#adapters)も参照してください。
 
 ## ヘッドホン {#headphones}
 
