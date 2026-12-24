@@ -18,6 +18,11 @@ impl SharedRadio {
         Self { on_status }
     }
 
+    #[cfg(debug_assertions)]
+    pub fn emulated(_share: &crate::source::EmulatedShare, on_status: Option<SharedRadioHook>) -> Self {
+        Self { on_status }
+    }
+
     pub fn with_mediatek(self, _ids: Vec<(u16, u16)>) -> Self {
         self
     }

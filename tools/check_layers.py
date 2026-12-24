@@ -49,7 +49,8 @@ ALLOWED = {
 }
 
 # The crates and programs of the operating system's Rust APIs
-OS_APIS = {"win-sys", "mac-sys", "windows", "windows-core", "windows-sys", "wasapi", "oo7", "zbus", "ashpd", "hci-socket-sys"}
+OS_APIS = {"win-sys", "mac-sys", "windows", "windows-core", "windows-sys", "wasapi", "oo7", "zbus", "ashpd",
+           "hci-socket-sys", "pipewire"}
 # Who may use them: the platform layer, and of the other layers the crates
 # whose subject is a piece of the operating system: a device, memory shared
 # with another process, or a program and its own process. A crate that also

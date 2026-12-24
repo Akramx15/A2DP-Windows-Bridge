@@ -177,6 +177,9 @@ rtrb = "0.3"
 # macOS audio devices and streams (Core Audio); only the macOS backends of
 # the audio crates use it
 cpal = "0.18.2"
+# Linux audio devices and capture (PipeWire); only the Linux backends of the
+# audio crates use it. Needs libpipewire-0.3-dev and libclang to build
+pipewire = "0.10.1"
 socket2 = "0.6"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

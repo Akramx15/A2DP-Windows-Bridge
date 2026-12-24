@@ -192,8 +192,10 @@ fn only_the_right_answer_ends_a_wait() {
     ok(&mut s);
     // OPEN is under way: a stray reject of another signal, another label
     let label = s.pending.as_ref().unwrap().label;
-    assert_eq!(message(&mut s, label, MessageKind::Reject, signal::SET_CONFIGURATION, &[7, 0x29]), []);
-    assert_eq!(message(&mut s, label ^ 1, MessageKind::Accept, signal::OPEN, &[]), []);
+    let stray = |signal| [Event(SessionEvent::Stray { signal, awaited: signal::OPEN })];
+    let o = message(&mut s, label, MessageKind::Reject, signal::SET_CONFIGURATION, &[7, 0x29]);
+    assert_eq!(o, stray(signal::SET_CONFIGURATION));
+    assert_eq!(message(&mut s, label ^ 1, MessageKind::Accept, signal::OPEN, &[]), stray(signal::OPEN));
     assert_eq!(ok(&mut s), [OpenMedia]);
 }
 

@@ -15,37 +15,40 @@
 //! What captures from a device or an app is one module per system with the
 //! same functions: `loopback`, `apps` and `thread_priority`. Windows has all
 //! three in `src/windows/`. macOS has its own `loopback` (Core Audio: devices,
-//! no single apps) and `thread_priority` in `src/macos/`. Everything else is in
+//! no single apps) and `thread_priority` in `src/macos/`, and Linux its own
+//! `loopback` in `src/linux/` (PipeWire: the same). Everything else is in
 //! `src/portable/`, which opens nothing ([`CaptureError::Unsupported`]). The
 //! generated and received sources work on every system.
 
 #![forbid(unsafe_code)]
 // The code around the devices is shared; only a device backend calls some of
 // it. A system that gets one leaves this.
-#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#![cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), allow(dead_code))]
 
 #[cfg_attr(windows, path = "windows/apps.rs")]
 #[cfg_attr(not(windows), path = "portable/apps.rs")]
 mod apps;
 // What only WASAPI and the capture of single apps need is unused on macOS
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+// and Linux
+#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 mod audio_app;
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 mod format;
-#[cfg_attr(target_os = "macos", allow(dead_code))]
+#[cfg_attr(any(target_os = "macos", target_os = "linux"), allow(dead_code))]
 mod gaps;
 #[cfg_attr(windows, path = "windows/loopback.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/loopback.rs")]
-#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/loopback.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/loopback.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/loopback.rs")]
 mod loopback;
 // For a backend that gets its packets in a callback
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod packets;
 pub mod path;
 pub mod received;
 mod remote;
 pub mod request;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod resample;
 mod silence;
 pub mod supervise;
@@ -64,6 +67,8 @@ use std::thread::{self, JoinHandle};
 pub use apps::{APP_CAPTURE_MIN_BUILD, windows_build};
 pub use apps::{app_capture_supported, audio_apps, find_process, process_exited};
 pub use audio_app::AudioApp;
+#[cfg(target_os = "linux")]
+pub use audio_devices::OWN_DEVICE;
 pub use audio_devices::{
     CaptureError, DeviceInfo, EndpointRole, EndpointVolume, MixFormat, MixerApp, SYSTEM_SOUNDS, capture_devices,
     default_capture_device, default_render_device, mic_capture_active, mic_recorders, mix_format, mix_rate, mixer_apps,
@@ -692,7 +697,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     #[test]
     fn device_sources_are_not_supported_yet() {
         let id = "x".to_owned();

@@ -134,7 +134,7 @@ fn both_ends_close() {
     l.close(T0, cid);
     out(&mut l);
     l.on_timeout(DISCONNECT_TIMEOUT);
-    assert_eq!(out(&mut l).1, closed(cid, CloseReason::Local));
+    assert_eq!(out(&mut l).1, closed(cid, CloseReason::Unconfirmed));
     let cid = open(&mut l);
     l.close(T0, cid);
     input(&mut l, T0, 6, &Signal::DisconnectionRequest { dcid: cid, scid: R });
@@ -183,7 +183,8 @@ fn a_channel_never_configured_is_given_up() {
     l.on_timeout(CONFIG_TIMEOUT);
     let (s, rest) = out(&mut l);
     assert!(matches!(s[..], [(_, Signal::DisconnectionRequest { .. })]));
-    assert_eq!(rest, closed(cid, CloseReason::ConfigStalled));
+    let note = Output::Note(H, Note::ConfigStalled { cid, after: CONFIG_TIMEOUT });
+    assert_eq!((&rest[0], &rest[1..]), (&note, &closed(cid, CloseReason::ConfigStalled)[..]));
 }
 
 #[test]
@@ -253,7 +254,7 @@ fn a_device_opens_a_channel() {
     let mut l = l2cap();
     input(&mut l, T0, 8, &Signal::ConnectionRequest { psm: PSM, scid: R });
     let (s, rest) = out(&mut l);
-    let [Output::Event(Client::A2dp, ChannelEvent::Incoming { cid, handle: H })] = rest[..] else { panic!() };
+    let [Output::Event(Client::A2dp, ChannelEvent::Incoming { cid, handle: H, psm: PSM })] = rest[..] else { panic!() };
     assert_eq!(s, []);
     l.accept(T0, cid);
     let (s, _) = out(&mut l);
@@ -304,7 +305,7 @@ fn a_devices_secure_channel_is_told_to_wait() {
         input(l, T0, 8, &Signal::ConnectionRequest { psm: PSM, scid: R });
         let (s, rest) = out(l);
         assert!(matches!(s[..], [(8, Signal::ConnectionResponse { scid: R, result: 1, status: 1, .. })]));
-        assert_eq!(rest, []);
+        assert_eq!(rest, [Output::Note(H, Note::ChannelWaits)]);
     };
     pending(&mut l);
     // The device does not encrypt: this side does, and it fails
@@ -316,7 +317,9 @@ fn a_devices_secure_channel_is_told_to_wait() {
     assert_eq!(rest, []);
     pending(&mut l);
     l.on_security(T0, H, true);
-    assert!(matches!(out(&mut l).1[..], [Output::Event(_, ChannelEvent::Incoming { .. })]));
+    let rest = out(&mut l).1;
+    assert_eq!(rest[0], Output::Note(H, Note::ChannelsGoOn(1)));
+    assert!(matches!(rest[1..], [Output::Event(_, ChannelEvent::Incoming { .. })]));
 }
 
 #[test]

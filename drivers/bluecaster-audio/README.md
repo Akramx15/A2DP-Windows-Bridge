@@ -62,7 +62,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test -p packet-clock
 ```
 
-CI does not build this workspace, so run the checks before you push.
+The `driver` workflow runs these checks for every pull request that touches
+`drivers/`, and builds the package for x64 and ARM64. It also runs InfVerif with
+`/w` and `/h`. See "CI" in the
+[USB driver's README](../bluecaster-usb/README.md#ci) for the toolchain.
 
 ## Layout
 

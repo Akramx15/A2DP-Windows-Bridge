@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bt_hci::{HciBackend, TransportKind, TransportSource, Upstream, UsbNeeds};
+use bt_proto::avctp;
 use bt_proto::avdtp::{Assembler, Capability, Message, MessageKind, category, signal};
+use bt_proto::avrcp::{Body, Frame, ctype, pdu};
 use bt_proto::hci::{AclHeader, Boundary, status};
 use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_signals};
 use bt_proto::sdp::{Element, Pdu};
@@ -18,6 +20,8 @@ pub const ADAPTER: [u8; 6] = [0xE0, 0, 0, 0, 0, 1];
 const HANDLE: u16 = 0x0B;
 const SDP: u16 = 1;
 const AVDTP: u16 = 0x19;
+const AVCTP: u16 = 0x17;
+pub const VENDOR: u16 = 0x1001;
 /// SBC, everything
 pub const SBC_ALL: [u8; 4] = [0xFF, 0xFF, 2, 53];
 
@@ -56,6 +60,10 @@ pub struct Behaviour {
     pub late_events: bool,
     /// The controller does not report packets completed
     pub holds_credits: bool,
+    /// The headphones answer when asked how loud they are
+    pub tells_volume: bool,
+    /// Inquiries go on until they are cancelled
+    pub endless_inquiry: bool,
 }
 
 struct Channel {
@@ -91,6 +99,10 @@ pub struct World {
     late: Option<Sender<Vec<u8>>>,
     /// Packets not reported completed
     held: u8,
+    /// Volumes received over AVRCP, and where a change is told
+    pub volumes: Vec<u8>,
+    volume_label: u8,
+    turned: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -347,6 +359,19 @@ impl World {
                 self.status(opcode);
                 self.event(0x08, &[0, HANDLE as u8, 0, 1]);
             }
+            // Inquiry: the headphones answer, without their name
+            0x0401 => {
+                self.status(opcode);
+                self.event(0x22, &[&[1][..], &wire(), &[1, 0, 0x04, 0x04, 0x24, 0x34, 0x12, 0xD8]].concat());
+                if !self.how.endless_inquiry {
+                    self.event(0x01, &[0]);
+                }
+            }
+            // Remote Name Request
+            0x0419 => {
+                self.status(opcode);
+                self.event(0x07, &[&[0][..], &wire(), b"Fake\0"].concat());
+            }
             0x1408 => self.complete(opcode, &[0, HANDLE as u8, 0, self.how.key_size]),
             0x1001 => self.complete(opcode, &[0, 9, 1, 0, 9, 0x5D, 0, 0x61, 0x87]),
             // Read Encryption Key Size, and LE Audio's isochronous channels
@@ -399,6 +424,9 @@ impl World {
         match self.channels.iter().position(|c| c.own == cid) {
             Some(i) if self.channels[i].psm == SDP => self.on_sdp(payload),
             Some(i) if Some(i) == first => self.on_avdtp(payload),
+            Some(i) if self.channels[i].psm == AVCTP => self.on_avrcp(payload),
+            // A maker's own service: sends back what it gets
+            Some(i) if self.channels[i].psm == VENDOR => self.send(self.channels[i].pc, payload),
             Some(_) => {
                 self.media += 1;
                 self.last_media = payload[..payload.len().min(16)].to_vec();
@@ -472,6 +500,12 @@ impl World {
         }
     }
 
+    /// Opens a channel to the PC
+    pub fn opens(&mut self, psm: u16) {
+        let scid = self.add_channel(psm, 0);
+        self.signal(0x66, Signal::ConnectionRequest { psm, scid });
+    }
+
     fn channel_to(&self, psm: u16) -> u16 {
         self.channels.iter().find(|c| c.psm == psm).expect("no such channel").pc
     }
@@ -483,6 +517,45 @@ impl World {
         let part = Element::Sequence(vec![record]).to_bytes();
         let answer = Pdu::ServiceSearchAttributeResponse { part, continuation: vec![] };
         self.send(self.channel_to(SDP), &answer.encode(transaction));
+    }
+
+    /// Takes every volume, and says how loud it is when asked to
+    fn on_avrcp(&mut self, payload: &[u8]) {
+        let m = avctp::Assembler::default().push(payload).unwrap().unwrap();
+        let Body::Vendor { pdu, params } = Frame::parse(&m.payload).unwrap().body else { return };
+        match pdu {
+            _ if m.response => {}
+            pdu::SET_ABSOLUTE_VOLUME => {
+                self.volumes.push(params[0]);
+                self.avrcp(m.label, true, &Frame::vendor(ctype::ACCEPTED, pdu, &params));
+            }
+            _ if !self.how.tells_volume => {}
+            _ => {
+                self.volume_label = m.label;
+                let volume = self.turned.or(self.volumes.last().copied()).unwrap_or(60);
+                self.avrcp(m.label, true, &Frame::vendor(ctype::INTERIM, pdu, &[params[0], volume]));
+            }
+        }
+    }
+
+    fn avrcp(&mut self, label: u8, response: bool, frame: &Frame) {
+        let profile = avctp::PID_AVRCP;
+        let m = avctp::Message { label, response, invalid_profile: false, profile, payload: frame.encode() };
+        self.send(self.channel_to(AVCTP), &m.encode());
+    }
+
+    /// Turned louder or quieter on the headphones
+    pub fn turns_volume(&mut self, volume: u8) {
+        self.turned = Some(volume);
+        let f = Frame::vendor(ctype::CHANGED, pdu::REGISTER_NOTIFICATION, &[0x0D, volume]);
+        self.avrcp(self.volume_label, true, &f);
+    }
+
+    pub fn presses(&mut self, operation: u8) {
+        for pressed in [true, false] {
+            let body = Body::PassThrough { operation, pressed, data: vec![] };
+            self.avrcp(9, false, &Frame { ctype: ctype::CONTROL, body });
+        }
     }
 
     fn on_avdtp(&mut self, payload: &[u8]) {

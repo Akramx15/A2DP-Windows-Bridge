@@ -13,7 +13,8 @@
 //! mac-sys).
 //!
 //! Each system has its own `devices` module with the same functions:
-//! `src/windows/` (WASAPI), `src/macos/` (Core Audio) and `src/portable/`
+//! `src/windows/` (WASAPI), `src/macos/` (Core Audio), `src/linux/`
+//! (PipeWire, which can also change the default device) and `src/portable/`
 //! (every other system). The portable one reaches no device: empty lists, and
 //! [`CaptureError::Unsupported`]. The device volume is part of the Windows
 //! module and has a module `volume` of its own on macOS and, reaching nothing,
@@ -23,7 +24,8 @@
 #![forbid(unsafe_code)]
 #[cfg_attr(windows, path = "windows/devices.rs")]
 #[cfg_attr(target_os = "macos", path = "macos/devices.rs")]
-#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/devices.rs")]
+#[cfg_attr(target_os = "linux", path = "linux/devices.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos", target_os = "linux")), path = "portable/devices.rs")]
 mod devices;
 mod error;
 mod info;
@@ -38,7 +40,12 @@ mod volume;
 #[cfg(windows)]
 #[path = "windows/wasapi_error.rs"]
 mod wasapi_error;
+#[cfg(target_os = "linux")]
+#[path = "linux/watch.rs"]
+mod watch;
 
+#[cfg(target_os = "linux")]
+pub use devices::{CaptureNode, OWN_DEVICE, OWN_DEVICE_NAME, capture_node, input_node};
 pub use devices::{
     EndpointVolume, capture_devices, default_capture_device, default_render_device, mic_capture_active, mic_recorders,
     mix_format, mix_rate, paired_capture_device, render_devices, set_default_capture_device, set_default_render_device,
