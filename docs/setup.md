@@ -345,3 +345,4 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
 - **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress these files into BlueCaster's firmware folder.
+- **Realtek adapters:** The firmware loader for adapters such as the TP-Link UB500 is new and not yet tested on real hardware. See [Realtek chips on Linux](chip-support#realtek-chips-on-linux).

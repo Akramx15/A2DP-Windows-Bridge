@@ -184,16 +184,16 @@ fn driver_chip(name: &str) -> Option<&'static DriverChip> {
     CHIPS.iter().map(|c| c.2).find(|c| c.name == name)
 }
 
-const OP_READ_LOCAL_VERSION: u16 = 0x1001;
-const OP_PREPARE: u16 = 0xFC66;
-const OP_READ_ROM_VERSION: u16 = 0xFC6D;
-const OP_READ_REGISTER: u16 = 0xFC61;
+pub(crate) const OP_READ_LOCAL_VERSION: u16 = 0x1001;
+pub(crate) const OP_PREPARE: u16 = 0xFC66;
+pub(crate) const OP_READ_ROM_VERSION: u16 = 0xFC6D;
+pub(crate) const OP_READ_REGISTER: u16 = 0xFC61;
 const OP_WRITE_REGISTER: u16 = 0xFC62;
-const OP_DOWNLOAD: u16 = 0xFC20;
+pub(crate) const OP_DOWNLOAD: u16 = 0xFC20;
 
 /// The register 0xFC61 reads the key ID from, and the access type the
 /// driver gives with it and with 0xFC62
-const KEY_ID_REGISTER: u32 = 0xB000_ADA4;
+pub(crate) const KEY_ID_REGISTER: u32 = 0xB000_ADA4;
 const REGISTER_ACCESS: u8 = 0x21;
 /// The index of the end-of-download command (BTNIC003), the flag of the
 /// last command's index (RTBTCore)
@@ -419,21 +419,21 @@ fn download_commands(data: &[u8], chosen: &[&Section]) -> Vec<(Vec<u8>, Expect)>
     commands
 }
 
-/// The commands of an RTBTCore download: the joined payloads, the index
-/// from 0, the last one's with 0x80 set
+/// The commands of an RTBTCore download: the joined payloads
 fn core_commands(data: &[u8], chosen: &[&Part]) -> Vec<(Vec<u8>, Expect)> {
     let image: Vec<u8> = chosen.iter().flat_map(|p| data[p.payload.clone()].iter().copied()).collect();
-    let chunks: Vec<&[u8]> = image.chunks(CHUNK).collect();
-    let mut commands = Vec::new();
-    let mut index = 0u8;
-    for (i, part) in chunks.iter().enumerate() {
-        let sent = if i + 1 == chunks.len() { index | LAST_INDEX } else { index };
-        let mut p = vec![sent];
-        p.extend_from_slice(part);
-        commands.push((hci_command(OP_DOWNLOAD, &p), Expect::Index(sent)));
-        index = if index >= 0x7F { 1 } else { index + 1 };
-    }
-    commands
+    image_commands(&image).map(|(index, command)| (command, Expect::Index(index))).collect()
+}
+
+/// The 0xFC20 commands of an image, each with its index: from 0, after 0x7F
+/// from 1 again, the last one's with 0x80 set
+pub(crate) fn image_commands(image: &[u8]) -> impl Iterator<Item = (u8, Vec<u8>)> {
+    let count = image.chunks(CHUNK).len();
+    image.chunks(CHUNK).enumerate().map(move |(i, part)| {
+        let index = if i == 0 { 0 } else { ((i - 1) % 0x7F + 1) as u8 };
+        let sent = if i + 1 == count { index | LAST_INDEX } else { index };
+        (sent, hci_command(OP_DOWNLOAD, &[&[sent], part].concat()))
+    })
 }
 
 /// The project ID of a patch with BTstack's extension records (at its end,

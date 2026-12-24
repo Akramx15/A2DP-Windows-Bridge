@@ -133,7 +133,7 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the only stack outside Windows. On Windows, the environment variable `BLUECASTER_STACK=rust` selects this stack for development.
 
 - **Linux**: The transport takes the adapter over from the kernel's Bluetooth driver through usbfs, and returns the adapter to that driver on close. It does not support isochronous transfers, so the headset microphone does not work.
-- **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. It refuses Realtek chips that need BTstack's loader (RTL8761B and others).
+- **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. `realtek_common` covers most Realtek chips (RTL8761B and others). `bt-stack` refuses Realtek chips that have no loader.
 - **Packet order**: Events and ACL data arrive on different USB endpoints, so they can arrive out of order. `bt-engine` holds data for a new link until the event that announces the link arrives.
 
 ### BlueCaster's own stack over the kernel's Bluetooth driver (Linux)
@@ -408,7 +408,7 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
   - AVRCP absolute volume and the headphones' buttons
   - AFH host channel classification and RSSI / AFH readings for the link quality view
 - **Firmware loading**
-  - Realtek and Broadcom through BTstack's chipset drivers
+  - Realtek and Broadcom through BTstack's chipset drivers. BlueCaster's own stack uses the loaders in `bt-chips` instead
   - Intel (legacy and TLV bootloaders) in Rust on the common chip loader interface (`bringup`)
   - The loaders, the chip probe and chip scripts are in the `bt-chips` crate. `bt-host` runs them on its own thread.
   - The Adapters screen shows the loading progress while the adapter starts
