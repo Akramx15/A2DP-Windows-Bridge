@@ -7,23 +7,145 @@ english_only: true
 
 # Debug peer (developer note)
 
-The debug peer lets you test keyboard, mouse and file sharing without a real
-device. It acts as a keyboard, a mouse and a file transfer partner, and you
-control it with commands.
+The debug peer lets you test **Share with Windows** and BlueCaster's own
+keyboard and mouse support without any Bluetooth hardware. You control both
+ends with commands:
 
-- You can script a test. Nobody has to press keys or pair a device by hand.
-- The peer logs every message sent or received, with a timestamp.
-- The same commands work on a virtual link and on a real Bluetooth adapter.
-- The peer can run on a second PC and accept commands over the network.
+- The **device** acts as a keyboard, a mouse or a file transfer partner.
+- The **stand-in for Windows** replaces Windows' Bluetooth stack. It finds the
+  device, pairs with it and uses it through BlueCaster.
+
+Both ends log every message with a timestamp. BlueCaster's broker shares the
+adapter between BlueCaster and Windows, and logs where each packet went. If
+input gets lost, the three logs show where.
 
 {: .warning }
-Only the virtual link has been tested. The peer has not run on a real adapter
-or a second PC yet.
+Everything here has been tested on the virtual link only. The peer has not run
+on a real adapter or a second PC yet.
 
-## Quick start
+## Testing Share with Windows
 
-Set up the Python environment once with `python tools/emu/setup_env.py`. Then
-start the peer from that environment:
+```
+device  <->  emulated adapter  <->  BlueCaster (broker)  <->  virtual controller  <->  stand-in for Windows
+```
+
+Set up the Python environment once with `python tools/emu/setup_env.py`. You
+also need a debug build of `bluecaster-core`. Then run the tests:
+
+```
+python tools/emu/run_test.py --peer share-typing share-reconnect share-audio share-gaps --bluecaster <debug bluecaster-core.exe>
+```
+
+To try things by hand:
+
+1. Start the device with Python from that environment:
+
+   ```
+   tools/emu/.venv/Scripts/python.exe tools/emu/debug_peer.py
+   ```
+
+2. Create a folder with this `settings.json`. The adapter ID can be any value,
+   because BlueCaster never opens that adapter in this setup.
+
+   ```json
+   {"debug_mode": true, "dev_features": {"peripherals": true}, "shared_radio_enabled": true,
+    "shared_radio_adapter": "1209:0001",
+    "shared_radio_peers": [{"address": "00:A2:D0:00:00:20", "name": ""}]}
+   ```
+
+3. Set `BLUECASTER_CONFIG_DIR` to that folder and start BlueCaster:
+
+   ```
+   bluecaster-core --cli --hci-tcp 127.0.0.1:9001 --shared-radio-emu 9002 --shared-radio-trace broker.jsonl --scan 600
+   ```
+
+4. Start the stand-in for Windows from the same environment:
+
+   ```
+   tools/emu/.venv/Scripts/python.exe tools/emu/debug_peer.py --transport usbip:127.0.0.1:9002 --control-port 9022 --broker-trace broker.jsonl
+   ```
+
+5. Run a scenario:
+
+   ```
+   python tools/emu/peer_scenario.py --connect device=127.0.0.1:9021 --connect windows=127.0.0.1:9022 tools/emu/peer/scenarios/share-typing.json
+   ```
+
+This setup does not affect Windows on your PC. BlueCaster offers the virtual
+controller only to the stand-in and never attaches it to Windows.
+`--shared-radio-emu` works only in debug builds and requires `--hci-tcp`. With a
+real adapter, still only Windows' driver can use the virtual controller.
+
+### The broker's log
+
+The `broker` command shows what the broker did with each packet:
+
+```
+python tools/emu/peer_scenario.py --connect 127.0.0.1:9022 --command '{"cmd": "broker", "source": "windows", "limit": 20}'
+```
+
+| Field | Meaning |
+| --- | --- |
+| `from` | Who sent the packet: `windows`, `bluecaster` or `controller`. `broker` means the broker acted on its own. |
+| `out` | What the broker sent in response, and to whom |
+| `virtual_controller` | The packet stopped at the virtual controller, which `answered` or gave `no answer` |
+
+The reply also includes the number of packets per direction, refused commands
+and unanswered commands. The log contains command and event codes, handles,
+status codes and lengths, but never addresses, keys or packet contents.
+
+### What works in emulation
+
+- The stand-in's scan finds a listed LE device with both the legacy and the
+  extended scan commands.
+- The stand-in can connect, pair without a number and read the keyboard's
+  description.
+- Every key, mouse and media report arrives unchanged and in order. Keyboard
+  light changes reach the device.
+- After being switched off, a device reconnects through the accept list with the
+  keys from its first pairing.
+- Devices with a public or a static random address work.
+- All of this also works while BlueCaster streams SBC to a headset.
+
+The basic LE path through the broker therefore works. If a listed LE mouse fails
+on a real PC, first check what the emulation leaves out: Windows' own Bluetooth
+driver, usbip-win2, the adapter's firmware and radio timing.
+
+### What does not work, and why
+
+`share-gaps` checks the first three limitations. The test passes while all three
+exist and fails once one of them is fixed.
+
+1. **Classic keyboards, mice and file transfer.** The broker shares only LE.
+   - The broker refuses Windows' Create Connection (0x0405) with status 0x0C.
+   - The virtual controller answers Inquiry with "nothing found".
+   - When a classic device connects, the connection goes to BlueCaster.
+     BlueCaster accepts the link and then refuses the keyboard's channel.
+     Windows is never notified.
+
+   To share classic devices, the broker must assign each one an owner and route
+   its connection events there. The broker must also pass on Windows' commands
+   for pairing, authentication and encryption, and combine both sides' page scan
+   and inquiry scan settings.
+2. **LE devices with a changing private address.** The broker recognizes devices
+   by address, so it drops advertisements from these devices. To recognize them,
+   the broker needs the identity key from their pairing. Only Windows has that
+   key.
+3. **Commands without an answer.** The virtual controller never answers some
+   commands. A host that sends one waits until the command times out. An
+   unanswered Inquiry caused #983.
+   - Listed as supported, but not answered: 0x041F, 0x0420, 0x0C2D, 0x2014,
+     0x2017, 0x201D, 0x201E, 0x201F, 0x2028, 0x202B, 0x202C, 0x2033 and 0x2034.
+   - Not listed, but implied by the feature "interlaced inquiry scan": 0x0C43.
+
+   We don't know whether Windows sends any of them. If it does, BlueCaster's log
+   says `left unanswered`.
+4. **New devices.** Windows sees only the devices on BlueCaster's list, so it
+   cannot find a new one.
+
+## Testing BlueCaster's own keyboard and mouse support
+
+In this setup, BlueCaster acts as the PC that uses the keyboard. Start the peer:
 
 ```
 tools/emu/.venv/Scripts/python.exe tools/emu/debug_peer.py
@@ -56,7 +178,7 @@ turned on in the settings.
 
 | Option | Meaning |
 | --- | --- |
-| `--transport SPEC` | `virtual` (default), or a Bumble transport such as `usb:0` |
+| `--transport SPEC` | `virtual` (default), `usbip:HOST:PORT` for the stand-in for Windows, or a Bumble transport such as `usb:0` |
 | `--port` | Port for BlueCaster on the virtual link (default 9001) |
 | `--address` | Bluetooth address of the peer on the virtual link (default `00:A2:D0:00:00:20`) |
 | `--control-port` | Port for commands (default 9021, `0` picks a free port) |
@@ -65,6 +187,7 @@ turned on in the settings.
 | `--files DIR` | The only folder the peer reads files from and saves files to (default `tools/emu/out/debug-peer`) |
 | `--keys FILE` | Keeps the pairing keys in a file, so the peer stays paired after a restart |
 | `--capture FILE` | Records the peer's Bluetooth traffic |
+| `--broker-trace FILE` | The file BlueCaster writes with `--shared-radio-trace`, for the `broker` command |
 
 ## Commands
 
@@ -83,7 +206,7 @@ send `drop` while the peer is typing a long text.
 
 | Command | Arguments | What it does |
 | --- | --- | --- |
-| `start_role` | `role` | Starts a keyboard and mouse: `hid` (classic) or `hogp` (LE) |
+| `start_role` | `role`, `le_address` | Starts a keyboard and mouse: `hid` (classic) or `hogp` (LE). The LE address is `public`, `static` or `private` (changes each time). |
 | `stop_role` | `role` | Stops that role |
 | `connect` | `address`, `encrypt`, `connect_timeout` | Connects the classic keyboard and mouse to a PC. An LE keyboard waits for the PC instead. |
 | `disconnect` | `address`, `transport` | Closes the channels, then the link |
@@ -102,6 +225,13 @@ send `drop` while the peer is typing a long text.
 | `state` | | Shows the roles, the links and the keys held |
 | `log` | `since`, `dir`, `kind`, `limit` | Returns everything the peer sent, received and noticed |
 | `received` | `since` | Returns only what the peer received |
+| `scan` | `seconds`, `legacy` | Lists the LE devices nearby |
+| `le_connect` | `address`, `address_type`, `accept_list`, `connect_timeout` | Connects to an LE device. With `accept_list`, waits for the device as Windows waits for a paired one. |
+| `pair`, `encrypt` | `address` | Pairs with an LE device, or encrypts the link with the keys of an earlier pairing |
+| `open_hid` | `address` | Reads the description of an LE keyboard or mouse and turns on its reports |
+| `set_lights` | `address`, `lights` | Sets the keyboard lights, for example `["caps_lock"]` |
+| `broker` | `since`, `source`, `opcode`, `limit`, `count_only` | Shows the broker's log |
+| `hci` | `hex`, `answer_timeout` | Sends a raw command to the virtual controller |
 | `help` | | Lists every command with its arguments |
 | `quit` | | Shuts down the peer |
 
@@ -125,6 +255,7 @@ Notes on the arguments:
 | `encrypted`, `paired`, `pairing_failed` | The security of a link changes |
 | `ready` | The PC can receive input from this role |
 | `output_report` | The PC sent a report, such as the keyboard lights |
+| `input_report` | A report arrived at the stand-in for Windows |
 | `file_received` | A file arrived completely |
 | `file_refused`, `file_aborted`, `obex_error` | A file did not arrive, with the reason |
 | `file_sent`, `file_not_sent` | A `push` ended |
@@ -144,7 +275,7 @@ after `ready`. Wait two seconds before sending input, or the input is lost.
 ## Scenarios
 
 A scenario is a JSON file with a list of steps. The scenario stops at the first
-step that fails. `tools/emu/peer/scenarios/` has four examples.
+step that fails. `tools/emu/peer/scenarios/` has examples.
 
 ```json
 {
@@ -190,14 +321,13 @@ with PeerClient('127.0.0.1', 9021) as peer:
 ## File transfer between two peers
 
 BlueCaster cannot transfer files yet. For now, two peers can test each other.
-The second peer takes BlueCaster's place on the virtual link:
-
-The commands below leave out the folder `tools/emu/` and the Python to run them with.
+The second peer takes BlueCaster's place on the virtual link. Run these commands
+in `tools/emu` with the Python of the environment:
 
 ```
 debug_peer.py --port 9001 --control-port 9021
 debug_peer.py --transport tcp-client:127.0.0.1:9001 --control-port 9022
-peer_scenario.py --connect receiver=127.0.0.1:9021 --connect sender=127.0.0.1:9022 tools/emu/peer/scenarios/push.json
+peer_scenario.py --connect receiver=127.0.0.1:9021 --connect sender=127.0.0.1:9022 peer/scenarios/push.json
 ```
 
 The peers use the Object Push Profile, the standard way to send a file over
@@ -251,6 +381,10 @@ python tools/emu/run_test.py --peer
 | `peer-push` | Files between two peers arrive unchanged | the Python environment |
 | `peer-typing`, `peer-typing-le` | BlueCaster passes on exactly the input the peer sent | a debug build |
 | `peer-lights` | The keyboard lights arrive (test values from `--hid-leds`) | BlueCaster |
+| `share-typing` | A keyboard and mouse reach the stand-in for Windows, report by report | a debug build |
+| `share-reconnect` | A device is switched off and reconnects | a debug build |
+| `share-audio` | `share-typing` while BlueCaster streams to a headset | a debug build |
+| `share-gaps` | What Share with Windows does not support yet | a debug build |
 | `peer-dry-run` | With `--hci-tcp`, the settings cannot send input to Windows | BlueCaster |
 
 For the exact comparison, `--hid-helper-record-file` writes the input to a file
@@ -259,6 +393,9 @@ together with `--hci-tcp`.
 
 ## Not tested yet
 
+- Windows' own Bluetooth driver and usbip-win2. The stand-in sends its own
+  sequence of commands, not the one Windows sends.
+- Several shared devices at once, and switching between them
 - A real adapter, a second PC and commands over the network
 - Both roles at the same time
 - Pairing with a number: the peer always pairs without one
