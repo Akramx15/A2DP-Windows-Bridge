@@ -46,6 +46,8 @@
 //! disconnect, radio switch, record, port reset and rollback; restore,
 //! repair and move treat a device on it as one on WinUSB. Its package
 //! leaves the driver store with the last adapter restored from it.
+//! `update_own_driver` puts an adapter on the package the app ships now
+//! when that is newer, and removes the package it had.
 //!
 //! Whether SetupDiBuildDriverInfoList offers winusb.inf (class USBDevice)
 //! for a device of another class (Bluetooth) varies (both paths have run on
@@ -90,6 +92,7 @@ use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::core::{BOOL, GUID, PCWSTR};
 
 pub use driver_info::binding::{BindingMethod, OWN_DRIVER_INTERFACE_GUID, OWN_DRIVER_SERVICE};
+pub use driver_info::version::{DriverVer, is_update};
 pub use driver_info::{DriverInfo, DriverKind};
 
 use crate::autostart::RegKey;
@@ -227,6 +230,9 @@ pub enum DriverError {
     /// The device is bound by the other method: restore it first
     #[error("the device is bound to BlueCaster by {} already", .now.as_str())]
     OtherMethod { now: BindingMethod },
+    /// `update_own_driver` of a device that is not on the own driver
+    #[error("the device is not on BlueCaster's driver")]
+    NotOnOwnDriver,
     #[error("no device with the instance ID {0}")]
     DeviceNotFound(String),
     #[error("{0} is not a USB device")]
@@ -781,6 +787,8 @@ pub fn restore(instance_id: &str, previous: Option<&DriverRecord>) -> Result<Res
         if let Some(s) = after {
             state = Some(s);
         }
+        // Older ones an update had to leave (an unplugged adapter had them)
+        remove_unused_own_packages(own_packages().into_iter().filter(|n| !n.eq_ignore_ascii_case(&name)), true);
         removed
     });
     if radio_was_switched_off {
@@ -1238,7 +1246,7 @@ pub fn inf_users_of(names: &[String], instance_id: &str) -> Vec<(String, Vec<Inf
         return Vec::new();
     }
     let adapter = locate(instance_id);
-    let on: Vec<(u32, String)> = present_devices_with_infs();
+    let on: Vec<(u32, String)> = devices_with_infs(true);
     names
         .iter()
         .map(|name| {
@@ -1256,16 +1264,18 @@ pub fn inf_users_of(names: &[String], instance_id: &str) -> Vec<(String, Vec<Inf
 
 /// The devinsts of the present devices whose driver is the INF `name`
 fn present_devices_on_inf(name: &str) -> Vec<u32> {
-    present_devices_with_infs().into_iter().filter(|(_, inf)| inf.eq_ignore_ascii_case(name)).map(|(d, _)| d).collect()
+    devices_with_infs(true).into_iter().filter(|(_, inf)| inf.eq_ignore_ascii_case(name)).map(|(d, _)| d).collect()
 }
 
-/// Every present device with the INF its driver came from
-fn present_devices_with_infs() -> Vec<(u32, String)> {
+/// Every device with the INF its driver came from: the `present` ones, or
+/// also the unplugged ones Windows remembers
+fn devices_with_infs(present: bool) -> Vec<(u32, String)> {
+    let flags = if present { DIGCF_ALLCLASSES | DIGCF_PRESENT } else { DIGCF_ALLCLASSES };
     // SAFETY: no class or enumerator, flags as documented; no window.
-    let set = match unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, DIGCF_ALLCLASSES | DIGCF_PRESENT) } {
+    let set = match unsafe { SetupDiGetClassDevsW(None, PCWSTR::null(), None, flags) } {
         Ok(set) => DevInfoSet(set),
         Err(e) => {
-            tracing::debug!("driver: listing the present devices failed: {e}");
+            tracing::debug!("driver: listing the devices failed: {e}");
             return Vec::new();
         }
     };
@@ -1428,6 +1438,15 @@ fn remove_own_package(name: &str, instance_id: &str) -> (bool, Option<DriverStat
         return (true, None);
     };
     let still_on = driver_state(instance_id).is_ok_and(|s| s.kind == DriverKind::OwnDriver);
+    tracing::debug!("driver: removing BlueCaster's driver package (adapter still on it {still_on})");
+    if !uninstall_own_package(&path) {
+        return (false, None);
+    }
+    (true, still_on.then(|| wait_for_driver(instance_id)).flatten())
+}
+
+/// Takes the package with the installed INF `path` out of the driver store
+fn uninstall_own_package(path: &[u16; 260]) -> bool {
     wait_for_pending_installs();
     let mut reboot = BOOL(0);
     // SAFETY: NUL-terminated full path of an installed INF; no window.
@@ -1435,20 +1454,185 @@ fn remove_own_package(name: &str, instance_id: &str) -> (bool, Option<DriverStat
     let r = unsafe { DiUninstallDriverW(None, PCWSTR(path.as_ptr()), DIUNINSTALLDRIVER_FLAGS(0), Some(&mut reboot)) };
     match r {
         Ok(()) => {
-            tracing::info!(
-                "driver: BlueCaster's driver package removed (reboot flag {}, adapter still on it {still_on})",
-                reboot.as_bool()
-            );
-            (true, still_on.then(|| wait_for_driver(instance_id)).flatten())
+            tracing::info!("driver: BlueCaster's driver package removed (reboot flag {})", reboot.as_bool());
+            true
         }
         Err(e) => {
             tracing::warn!(
                 "driver: removing BlueCaster's driver package failed: {e} (error {})",
                 crate::usb_adapters::win32_code(&e)
             );
-            (false, None)
+            false
         }
     }
+}
+
+/// The published names (oemNN.inf) of every installed package of
+/// BlueCaster's own driver, any version. Read-only.
+fn own_packages() -> Vec<String> {
+    let Some(entries) = windows_dir().and_then(|d| std::fs::read_dir(format!(r"{d}\INF")).ok()) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| generated_package::published_name(name))
+        .filter(|name| installed_inf(name).is_some_and(|inf| driver_info::version::is_own_package(&inf)))
+        .collect()
+}
+
+/// Removes those of the own driver's packages `names` that no device runs
+/// on; how many went. `present_only`: an unplugged adapter does not keep
+/// its package (a restore). Otherwise it does: its driver would be missing
+/// when it is plugged in again.
+fn remove_unused_own_packages(names: impl IntoIterator<Item = String>, present_only: bool) -> usize {
+    let names: Vec<String> = names.into_iter().collect();
+    if names.is_empty() {
+        return 0;
+    }
+    let on = devices_with_infs(present_only);
+    let mut removed = 0;
+    for name in names {
+        let users = on.iter().filter(|(_, inf)| inf.eq_ignore_ascii_case(&name)).count();
+        if users > 0 {
+            tracing::info!("driver: another BlueCaster driver package stays: {users} device(s) use it");
+        } else if inf_path(&name).is_ok_and(|path| uninstall_own_package(&path)) {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+/// What `update_own_driver` did
+#[derive(Debug, Clone)]
+pub struct UpdateOutcome {
+    /// The package is not newer than the installed driver; nothing was
+    /// changed
+    pub already_current: bool,
+    /// The device has the package's version now
+    pub updated: bool,
+    pub reboot_required: bool,
+    /// Older packages taken out of the driver store
+    pub packages_removed: usize,
+    pub before: Option<DriverVer>,
+    pub shipped: DriverVer,
+    /// The driver now
+    pub state: DriverState,
+}
+
+/// Puts a device on the own driver onto the newer `package` (the INF
+/// beside the helper), then removes the packages this replaced from the
+/// driver store unless another device has them, plugged in or not. The
+/// device stays on the own driver whatever happens: a failed install puts
+/// the old package back. Needs administrator rights; changes the driver of
+/// a real device, so it is never called from tests.
+pub fn update_own_driver(instance_id: &str, package: Option<&std::path::Path>) -> Result<UpdateOutcome, DriverError> {
+    if !is_elevated() {
+        return Err(DriverError::NotElevated);
+    }
+    require_usb(instance_id)?;
+    let (set, data) = open(instance_id)?;
+    if locate(instance_id).is_none() {
+        return Err(DriverError::DeviceNotFound(instance_id.to_string()));
+    }
+    let now = set.driver_info(&data);
+    if DriverKind::classify(&now.service, &now.class_name) != DriverKind::OwnDriver {
+        return Err(DriverError::NotOnOwnDriver);
+    }
+    let target = target(BindingMethod::OwnDriver, package)?;
+    let shipped = package
+        .and_then(package_version)
+        .ok_or_else(|| DriverError::DriverPackageMissing("no DriverVer in the package".into()))?;
+    let before = DriverVer::of_device(&now);
+    if !is_update(Some(shipped), before) {
+        tracing::info!("driver: the package ({shipped}) is not newer than the installed driver; nothing to update");
+        return Ok(UpdateOutcome {
+            already_current: true,
+            updated: false,
+            reboot_required: false,
+            packages_removed: 0,
+            before,
+            shipped,
+            state: driver_state(instance_id)?,
+        });
+    }
+    tracing::info!(
+        "driver: updating BlueCaster's driver from {} to {shipped}",
+        before.map(|v| v.to_string()).unwrap_or_default()
+    );
+    let previous = DriverRecord::from_info(&now);
+    let packages_before = own_packages();
+    wait_for_pending_installs();
+
+    // On a thread, as in `assign`: Windows may not return (INSTALL_LIMIT)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let job = InstallJob(set, data);
+    std::thread::spawn(move || {
+        let InstallJob(set, mut data) = job;
+        let mut class_changed = false;
+        let mut result = install(&set, &mut data, &target, &mut class_changed);
+        if let Ok(true) = result {
+            result = Ok(restart_device(&set, &mut data));
+        }
+        drop(set); // the port reset removes the device
+        let _ = tx.send(result);
+    });
+    let mut reboot_required = match rx.recv_timeout(INSTALL_LIMIT) {
+        Ok(Ok(reboot)) => reboot,
+        Ok(Err(failure)) => {
+            let rollback = undo_update(instance_id, &previous);
+            // The package may be in the driver store already
+            let new = own_packages().into_iter().filter(|n| !packages_before.contains(n));
+            remove_unused_own_packages(new, false);
+            tracing::warn!("driver: the update failed; the old driver: {}", rollback.as_str());
+            return Err(match failure {
+                Failure::ModelNotFound(class) => DriverError::DriverModelNotFound { class, rollback },
+                Failure::Win32(step, source) => DriverError::Win32 { step, source, rollback },
+            });
+        }
+        Err(_) => {
+            tracing::warn!("driver: the update did not finish in {INSTALL_LIMIT:?}");
+            true
+        }
+    };
+    if reboot_required {
+        let steps = [RepairStep::Reenumerate, RepairStep::CyclePort];
+        reboot_required = bring_up(instance_id, &steps, running_on_own_driver).fixed_by.is_none();
+    }
+    hide_from_safe_removal(instance_id, true);
+    let state = driver_state(instance_id)?;
+    let updated = state.kind == DriverKind::OwnDriver && DriverVer::of_device(&state.driver) == Some(shipped);
+    // While a restart is pending, Windows may still run the old one
+    let packages_removed = if updated && !reboot_required {
+        let old = own_packages().into_iter().filter(|n| !n.eq_ignore_ascii_case(&state.driver.inf_name));
+        remove_unused_own_packages(old, false)
+    } else {
+        0
+    };
+    tracing::info!(
+        "driver: BlueCaster's driver updated {updated}, restart needed {reboot_required}, {packages_removed} old package(s) removed"
+    );
+    Ok(UpdateOutcome { already_current: false, updated, reboot_required, packages_removed, before, shipped, state })
+}
+
+/// After a failed update: the driver before runs still, or is put back
+fn undo_update(instance_id: &str, previous: &DriverRecord) -> Rollback {
+    let back = |s: &DriverState| previous.matches(&s.driver) && running_on_own_driver(s);
+    if driver_state(instance_id).is_ok_and(|s| back(&s)) {
+        return Rollback::NotNeeded;
+    }
+    let Ok((set, data)) = open(instance_id) else { return Rollback::Failed };
+    match reinstall_previous(set, data, previous) {
+        InPlace::Done(_) if wait_for_driver(instance_id).is_some_and(|s| back(&s)) => Rollback::Restored,
+        _ => Rollback::Failed,
+    }
+}
+
+/// The date and version of the package with the INF at `path`; None when
+/// it is not there or not stamped
+fn package_version(path: &std::path::Path) -> Option<DriverVer> {
+    let data = std::fs::read(path).ok()?;
+    DriverVer::of_inf(&crate::inf::Inf::parse(&crate::inf::text(&data)))
 }
 
 /// Runs the repair `steps` on a present device until `fixed` says the
@@ -2051,17 +2235,20 @@ fn inf_path(name: &str) -> Result<[u16; 260], String> {
     if name.is_empty() || name.contains(['\\', '/', ':']) {
         return Err(format!("not an INF name: {name:?}"));
     }
-    let mut dir = [0u16; 260];
-    // SAFETY: the buffer length is passed.
-    let n = unsafe { GetWindowsDirectoryW(Some(&mut dir)) } as usize;
-    if n == 0 || n >= dir.len() {
-        return Err("%SystemRoot% not found".into());
-    }
-    let path = format!(r"{}\INF\{name}", String::from_utf16_lossy(&dir[..n]));
+    let dir = windows_dir().ok_or("%SystemRoot% not found")?;
+    let path = format!(r"{dir}\INF\{name}");
     if !std::path::Path::new(&path).is_file() {
         return Err(path);
     }
     wide_path(&path).ok_or(path)
+}
+
+/// `%SystemRoot%`
+fn windows_dir() -> Option<String> {
+    let mut dir = [0u16; 260];
+    // SAFETY: the buffer length is passed.
+    let n = unsafe { GetWindowsDirectoryW(Some(&mut dir)) } as usize;
+    (n > 0 && n < dir.len()).then(|| String::from_utf16_lossy(&dir[..n]))
 }
 
 /// A full path as SP_DEVINSTALL_PARAMS.DriverPath wants it (NUL-terminated
@@ -2263,6 +2450,35 @@ mod tests {
     #[test]
     fn unknown_device_is_not_found() {
         assert!(matches!(driver_state(r"USB\VID_FFFF&PID_FFFF\BLUECASTER_TEST"), Err(DriverError::DeviceNotFound(_))));
+    }
+
+    #[test]
+    fn a_package_tells_its_version() {
+        let dir = std::env::temp_dir().join(format!("bluecaster_own_ver_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let inf = dir.join("bluecasterusb.inf");
+        std::fs::write(&inf, "[Version]\r\nDriverVer = 12/22/2026,0.1.0.0\r\n").unwrap();
+        let stamped = package_version(&inf);
+        std::fs::write(&inf, "[Version]\r\nDriverVer =\r\n").unwrap();
+        let unstamped = package_version(&inf);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(stamped.map(|v| v.to_string()).as_deref(), Some("0.1.0.0 (2026-12-22)"));
+        assert_eq!((unstamped, package_version(&inf)), (None, None));
+    }
+
+    /// Read-only: Windows tells the date and version of the drivers on this
+    /// PC's USB devices. Prints counts and versions only.
+    #[test]
+    fn versions_of_present_devices() {
+        let devices = crate::usb_adapters::enumerate(false).unwrap();
+        let versions: Vec<DriverVer> = devices.iter().filter_map(|d| DriverVer::of_device(&d.driver)).collect();
+        for v in &versions {
+            eprintln!("{v}");
+        }
+        let with_driver = devices.iter().filter(|d| !d.driver.inf_name.is_empty()).count();
+        eprintln!("{} device(s), {with_driver} with a driver, {} own package(s)", devices.len(), own_packages().len());
+        // An INF may leave the version out: not every driver must tell one
+        assert!(versions.len() <= with_driver && (with_driver == 0 || !versions.is_empty()));
     }
 
     /// Read-only: the driver state of every present USB device that looks

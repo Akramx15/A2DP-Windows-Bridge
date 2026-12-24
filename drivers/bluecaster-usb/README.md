@@ -87,6 +87,20 @@ stack is only 24 KB on x64.
 them with the test VM's own certificate. Without that flag, cargo-wdk signs
 them with its own self-signed test certificate.
 
+stampinf writes the INF's `DriverVer`: today's date and, by default, the
+time of day as the version. For a package that ships, use the crate version
+from `Cargo.toml` with `.0` added, which is also the version the driver
+reports in `GET_VERSION`:
+
+```powershell
+$env:STAMPINF_VERSION = "0.1.0.0"
+cargo wdk build --profile release --sign-mode off
+```
+
+The app compares `DriverVer` with the installed driver, the date first, and
+offers an update when the shipped package is newer. Ship the same package
+again until the driver changes.
+
 `cargo make` (the older flow, see `Makefile.toml`) builds the same package,
 but it needs permission to create symbolic links (Developer Mode or an
 elevated shell). With current Cargo, its scripts can also fail to link
@@ -162,6 +176,10 @@ package agree on these, kept in `driver_proto` (`SERVICE_NAME`,
   model section, so the placeholder ID below is all the INF needs
 - after a restore it removes the package from the driver store once no
   device uses it
+- `bluecaster-driver.exe update` installs a newer package on an adapter that
+  is already on the driver, then removes the package it replaced (see
+  "Updating an installed driver" in
+  [docs/driver-method-dev.md](../../docs/driver-method-dev.md))
 
 The steps:
 

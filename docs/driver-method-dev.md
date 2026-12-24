@@ -209,6 +209,10 @@ installs one. It appears in the list after a refresh.
   (`error.driver_package_missing`).
 - **Per device.** The helper installs the driver on the one adapter chosen,
   never on a class or a hardware ID.
+- **Updates follow the same rules.** The core refuses to update the driver
+  (`adapter.repair` with `update_driver`) unless developer mode and the
+  switch are on and the install has a driver package. A failed update puts
+  the old driver back.
 - **Restore paths.** **Restore original driver** works for both methods. So
   do repair and move, which keep the adapter's method. The uninstaller
   restores adapters on either method. Turning the switch off keeps bound
@@ -231,6 +235,49 @@ changes a layout.
 Protocol 1.1 adds `CAP_READ_TIME`, which is optional. The app opens a 1.0
 driver as before and only goes without the read timing below. A 1.1 driver
 behaves like 1.0 for an app that never sets `PIPE_READ_TIME`.
+
+### Updating an installed driver
+
+An app update can ship a newer driver than the one an adapter is on. The
+handshake alone cannot tell the user, so the core also compares the two
+packages. It never opens the device for this and needs no administrator
+rights:
+
+- **Installed**: the driver date and version Windows keeps for the device
+  (`DEVPKEY_Device_DriverDate`, `DEVPKEY_Device_DriverVersion`).
+- **Shipped**: `DriverVer` in `driver\bluecasterusb.inf` beside the app.
+
+`driver_info::version` holds the rules. The date counts first, then the
+version, which is how Windows ranks two packages.
+
+| Installed driver | What happens |
+|---|---|
+| Older than the shipped package | The adapter's card says so (`AdapterIssue::OwnDriverOutdated`, `error.driver_outdated`) and offers **Update driver**. The adapter keeps working if the handshake accepts the driver. If the handshake refuses it, the failed start shows the same message and button |
+| Same | Nothing |
+| Newer | Nothing, as long as the handshake accepts the driver. Otherwise `error.own_driver_version`. BlueCaster never installs an older driver over a newer one; to go back, restore the original driver and assign BlueCaster driver again |
+| Either version unknown | Nothing |
+
+**Update driver** runs `bluecaster-driver.exe update <instance-id>`
+elevated. The helper checks the versions again, installs the shipped
+package on that adapter, and removes the package it replaced from the
+driver store. The adapter's record of its original driver does not change.
+
+A replaced package stays in the driver store while another adapter still
+has it, even an unplugged one, because that adapter would have no driver
+when it is plugged in again. Updating that adapter removes the package.
+So does the next restore of any adapter from BlueCaster driver, unless a
+plugged-in adapter still uses the package. The uninstaller restores
+adapters the same way.
+
+Two adapters on BlueCaster driver share one loaded driver file. After an
+update of one of them, Windows may keep running the old file until both
+have been updated or replugged. This has not been tested.
+
+**Stamping.** `stampinf` writes `DriverVer` when the package is built. By
+default, it uses the build's date and time of day, so a rebuild of
+unchanged source counts as newer. For a release, set `STAMPINF_VERSION` to
+the driver's crate version with `.0` added, and ship the same built package
+until the driver changes (see "Building" in the driver's README).
 
 ## Timing
 
@@ -279,6 +326,8 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
+| Driver versions: parsing, comparison, the update offer, who may update | Unit tests. Reading the date and version of installed drivers also ran against real devices, read-only |
+| Updating the driver (`bluecaster-driver.exe update`), removing replaced packages | Compiles only. Not run on any PC or VM |
 | The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier |
 | Driver link timing on the driver | In the VM: the `driver_link_timing` example of hci-transport (see [Timing](#timing)) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |

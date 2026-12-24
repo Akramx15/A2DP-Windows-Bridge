@@ -1607,6 +1607,7 @@ impl Inner {
             (s.adapter_filter_on(), s.own_driver())
         };
         let adapters = crate::adapter::adapters(false, filter);
+        let shipped = crate::driver_packages::shipped_for(adapters.iter().map(|a| &a.device));
         let radios = crate::os_hooks::os().radios();
         let listed: Vec<crate::adapter_health::Listed> = adapters
             .iter()
@@ -1616,7 +1617,7 @@ impl Inner {
                     instance_id: id,
                     facts: crate::adapter_health::Facts {
                         other_radio: radios.iter().any(|r| !r.on_device(id)),
-                        ..crate::adapter_health::Facts::of(&a.device, own_driver)
+                        ..crate::adapter_health::Facts::of(&a.device, own_driver, shipped)
                     },
                 }
             })

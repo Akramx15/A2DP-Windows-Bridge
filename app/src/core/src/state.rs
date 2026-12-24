@@ -1548,6 +1548,7 @@ fn adapter_health(
     radios: &[win_sys::bt_radios::WindowsRadio],
     packages: Option<&ipc::AdapterDriverPackages>,
     own_driver: bool,
+    shipped: Option<win_sys::driver::DriverVer>,
 ) -> Option<ipc::AdapterHealth> {
     use bluecaster_core::adapter_health::Facts;
     let id = d.instance_id.as_str();
@@ -1569,7 +1570,7 @@ fn adapter_health(
         claim_failed,
         repair_failed: memo.is_some(),
         generated_left: crate::driver::restore_left(id) && generated,
-        ..Facts::of(d, own_driver)
+        ..Facts::of(d, own_driver, shipped)
     };
     let (health, over) = with_memo(memo, &facts, d.driver_kind.is_bluecaster());
     if over {
@@ -1613,11 +1614,12 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     // What this PC's driver packages tell of each (once they are read)
     let packages: Vec<Option<ipc::AdapterDriverPackages>> =
         adapters.iter().map(|a| crate::driver::driver_packages(config_dir, &a.device)).collect();
+    let shipped = bluecaster_core::driver_packages::shipped_for(adapters.iter().map(|a| &a.device));
     // What keeps each adapter from working, before `radios` is taken apart
     let health: Vec<Option<ipc::AdapterHealth>> = adapters
         .iter()
         .zip(&packages)
-        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver()))
+        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver(), shipped))
         .collect();
     // An adapter nothing has open tells its address itself (issue #786)
     if let Some(busy) = busy {

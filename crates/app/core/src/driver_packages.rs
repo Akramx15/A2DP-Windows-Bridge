@@ -12,9 +12,30 @@
 
 use bt_chips::driver_facts::{self, FilterKind, VendorDriver};
 use bt_chips::driver_package::Index;
-use driver_info::DriverInfo;
+use driver_info::binding::BindingMethod;
 use driver_info::generated_package::{InfUser, Refusal};
+use driver_info::inf::{self, Inf};
+use driver_info::usb::UsbDevice;
+use driver_info::version::DriverVer;
+use driver_info::{DriverInfo, DriverKind};
 use ipc::{AdapterDriverPackages, FilterDriver, GeneratedPackage, Msg, RestoreOutlook};
+
+/// The version of BlueCaster's own driver this installation ships (the
+/// package beside this program and its driver helper); None without a
+/// package, or with one whose INF has no valid `DriverVer`
+pub fn shipped_own_driver() -> Option<DriverVer> {
+    package_version(&BindingMethod::own_driver_inf_beside(&std::env::current_exe().ok()?)?)
+}
+
+/// [`shipped_own_driver`] when one of `devices` runs on the own driver;
+/// else None, without a look at the disk
+pub fn shipped_for<'a>(devices: impl IntoIterator<Item = &'a UsbDevice>) -> Option<DriverVer> {
+    devices.into_iter().any(|d| d.driver_kind == DriverKind::OwnDriver).then(shipped_own_driver).flatten()
+}
+
+fn package_version(path: &std::path::Path) -> Option<DriverVer> {
+    DriverVer::of_inf(&Inf::parse(&inf::text(&std::fs::read(path).ok()?)))
+}
 
 /// The driver an adapter had before BlueCaster assigned WinUSB, as its
 /// record names it, with whether its INF is still installed

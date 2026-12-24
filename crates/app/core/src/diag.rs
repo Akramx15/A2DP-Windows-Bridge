@@ -1633,6 +1633,11 @@ pub fn adapter_block(
     if !state.is_empty() {
         let _ = write!(s, "\n    State: {}", state.join("; "));
     }
+    if a.device.driver_kind == driver_info::DriverKind::OwnDriver {
+        let shipped = crate::driver_packages::shipped_own_driver();
+        let shipped = shipped.map_or("none".to_string(), |v| v.to_string());
+        let _ = write!(s, "\n    Driver in this version of BlueCaster: {shipped}");
+    }
     if let Some(i) = info {
         let _ = write!(s, "\n    Firmware: {}", firmware_status(i));
     }
@@ -1692,6 +1697,13 @@ pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_chips::dri
         let _ = write!(s, ", {e}");
     }
     let info = &d.driver;
+    if d.driver_kind == DriverKind::OwnDriver {
+        let inf = info.inf_name.rsplit(['\\', '/']).next().unwrap_or_default();
+        match driver_info::version::DriverVer::of_device(info) {
+            Some(v) => _ = write!(s, "; driver {inf} {v}"),
+            None => _ = write!(s, "; driver {inf} {}", info.version),
+        }
+    }
     if !d.driver_kind.is_bluecaster() && !info.inf_name.is_empty() {
         // The INF's file name only (Windows may give a path)
         let inf = info.inf_name.rsplit(['\\', '/']).next().unwrap_or_default();
@@ -2186,6 +2198,20 @@ mod tests {
         let line = adapter_line(&a, None);
         assert_eq!(line, "0x1234:0x0001 [1234:0001], WinUSB driver; lower filters RtkBtFilter");
         assert!(!line.contains("00E04C"));
+        // On BlueCaster's own driver: its version, to compare with the one
+        // this BlueCaster ships
+        a.device.driver_kind = DriverKind::OwnDriver;
+        a.device.driver = DriverInfo {
+            service: "BlueCasterUsb".into(),
+            inf_name: "oem42.inf".into(),
+            version: "0.1.0.0".into(),
+            date: Some(driver_info::version::DriverDate { year: 2026, month: 12, day: 22 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            adapter_line(&a, None),
+            "0x1234:0x0001 [1234:0001], BlueCaster's driver; driver oem42.inf 0.1.0.0 (2026-12-22)"
+        );
     }
 
     /// The adapter lines of this PC's adapters, with its driver packages.

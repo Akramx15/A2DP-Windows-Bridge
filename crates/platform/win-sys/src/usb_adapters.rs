@@ -30,9 +30,10 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetDeviceRegistryPropertyW, SetupDiOpenDeviceInfoW,
 };
 use windows::Win32::Devices::Properties::{
-    DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DriverDesc,
-    DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_DriverInfSection, DEVPKEY_Device_DriverProvider,
-    DEVPKEY_Device_DriverVersion, DEVPROP_TYPE_STRING, DEVPROP_TYPE_STRING_LIST, DEVPROPTYPE,
+    DEVPKEY_Device_BusReportedDeviceDesc, DEVPKEY_Device_CompatibleIds, DEVPKEY_Device_DriverDate,
+    DEVPKEY_Device_DriverDesc, DEVPKEY_Device_DriverInfPath, DEVPKEY_Device_DriverInfSection,
+    DEVPKEY_Device_DriverProvider, DEVPKEY_Device_DriverVersion, DEVPROP_TYPE_FILETIME, DEVPROP_TYPE_STRING,
+    DEVPROP_TYPE_STRING_LIST, DEVPROPTYPE,
 };
 use windows::Win32::Devices::Usb::{
     GUID_DEVINTERFACE_USB_DEVICE, PIPE_TRANSFER_TIMEOUT, USB_INTERFACE_DESCRIPTOR, USBD_PIPE_TYPE, UsbdPipeTypeBulk,
@@ -641,6 +642,15 @@ impl DevInfoSet {
         (ty == windows::Win32::Devices::Properties::DEVPROP_TYPE_UINT32).then(|| u32::from_le_bytes(buf))
     }
 
+    /// A FILETIME device property, None if absent or of another type
+    pub(crate) fn property_filetime(&self, data: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<u64> {
+        let mut ty = DEVPROPTYPE::default();
+        let mut buf = [0u8; 8];
+        // SAFETY: valid set, element and key; the buffer length is passed.
+        unsafe { SetupDiGetDevicePropertyW(self.0, data, key, &mut ty, Some(&mut buf), None, 0) }.ok()?;
+        (ty == DEVPROP_TYPE_FILETIME).then(|| u64::from_le_bytes(buf))
+    }
+
     /// A GUID device property, None if absent or of another type
     pub(crate) fn property_guid(&self, data: &SP_DEVINFO_DATA, key: &DEVPROPKEY) -> Option<GUID> {
         let mut ty = DEVPROPTYPE::default();
@@ -671,6 +681,9 @@ impl DevInfoSet {
             inf_name: self.property_string(data, &DEVPKEY_Device_DriverInfPath).unwrap_or_default(),
             inf_section: self.property_string(data, &DEVPKEY_Device_DriverInfSection).unwrap_or_default(),
             version: self.property_string(data, &DEVPKEY_Device_DriverVersion).unwrap_or_default(),
+            date: self
+                .property_filetime(data, &DEVPKEY_Device_DriverDate)
+                .and_then(driver_info::version::DriverDate::from_filetime),
             provider: self.property_string(data, &DEVPKEY_Device_DriverProvider).unwrap_or_default(),
             description: self.property_string(data, &DEVPKEY_Device_DriverDesc).unwrap_or_default(),
             class_name: self.registry_string(data, SPDRP_CLASS).unwrap_or_default(),
