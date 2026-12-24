@@ -790,7 +790,8 @@ impl Broker {
                     target: "shared_radio",
                     "Windows LE connection to {} ended, reason 0x{:02x}",
                     address_text(&self.peers[i].raw),
-                    packet[6]
+                    // None in an event cut short
+                    packet.get(6).copied().unwrap_or(0)
                 );
                 self.peers[i].link_down();
                 io.links_changed(self.any_link());
@@ -1271,6 +1272,54 @@ mod tests {
         assert_eq!(r.b.peers[0].handle, None);
         assert_eq!(r.b.peers[1].handle, Some(0x41));
         assert_eq!(r.io.changes.last(), Some(&true));
+    }
+
+    /// Takes every log line, as the app's log: what a line shows is only
+    /// read when something takes it
+    struct AllLogged;
+
+    impl tracing::Subscriber for AllLogged {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_disconnection_without_its_reason_is_not_read_past_its_end() {
+        let mut r = one_peer();
+        r.b.peers[0].handle = Some(0x40);
+        tracing::subscriber::with_default(AllLogged, || r.controller(&[EVENT, 5, 3, 0, 0x40, 0]));
+        assert_eq!(r.b.peers[0].handle, None);
+        assert_eq!(r.io.guest, vec![vec![EVENT, 5, 3, 0, 0x40, 0]]);
+        assert_eq!(r.io.changes, vec![false]);
+    }
+
+    /// Any event cut anywhere, with a link and a connection being made
+    #[test]
+    fn cut_events_do_not_panic() {
+        let _logged = tracing::subscriber::set_default(AllLogged);
+        for code in 0..=0xFFu8 {
+            for sub in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 20, 0x40] {
+                for len in 0..40usize {
+                    let mut r = one_peer();
+                    r.b.peers[0].handle = Some(0x40);
+                    r.b.connecting = Some(0);
+                    let mut p = vec![EVENT, code, len as u8, sub, 0x40, 0x00, 0x40];
+                    p.resize(3 + len.max(4), 0x40);
+                    p.truncate(3 + len);
+                    r.controller(&p);
+                    r.b.advertising(&mut r.io, &p);
+                }
+            }
+        }
     }
 
     #[test]
