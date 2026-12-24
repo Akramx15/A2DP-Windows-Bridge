@@ -290,16 +290,16 @@ You do not need to install a driver on Linux. BlueCaster can use an adapter in t
 | | Through the system's driver | Directly |
 |:--|:--|:--|
 | Adapters | Every Bluetooth adapter that Linux supports, including built-in ones | Only some USB adapters. Many Realtek adapters, such as the TP-Link UB500, do not work |
-| Headset microphone | No | Not supported yet |
+| Headset microphone | Not supported | Not supported yet |
 | Setup | Install a small helper program | Install a udev rule |
-| Option | `--hci-socket hci0` | none (default) |
+| Option | `--hci-socket hci0` | None (default) |
 
 Start with the system's driver. Use the adapter directly only if you cannot install the helper program.
 
 Neither option supports LE Audio yet.
 
 {: .warning }
-While BlueCaster is using an adapter, the system's own Bluetooth cannot use that adapter. Keyboards, mice and other devices that use the adapter will be disconnected.
+While BlueCaster is using an adapter, the system's own Bluetooth cannot use that adapter. Keyboards, mice and other devices connected through that adapter are disconnected.
 
 ### Using the system's driver {#linux-system-driver}
 
@@ -330,7 +330,7 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 - **Permission:** The helper opens the adapter for BlueCaster, so you can run BlueCaster without `sudo`. Every user of this computer can use the helper.
 - **Updates:** Run the install script again after you update BlueCaster.
 - **Adapter in use:** If BlueCaster reports that the adapter is in use, turn off Bluetooth in your system settings and try again.
-- **Returning the adapter to the system:** Quit BlueCaster. The system can then use the adapter again. If Bluetooth stays off, turn it on in your system settings.
+- **Returning the adapter to the system:** Quit BlueCaster. The system can then use the adapter again. If Bluetooth stays off, turn on Bluetooth in your system settings.
 
 ### Using the adapter directly {#linux-direct}
 
@@ -344,4 +344,4 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 2. Unplug the adapter and plug it back in.
 
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
-- **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress them into BlueCaster's firmware folder.
+- **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress these files into BlueCaster's firmware folder.
