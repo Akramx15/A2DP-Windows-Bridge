@@ -418,6 +418,8 @@ struct SendLoop {
 
 impl SendLoop {
     fn run(&mut self) {
+        // As the capture before it: on a busy PC the audio would leave late
+        let _mmcss = audio_capture::register_mmcss();
         while !self.shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
             self.follow_settings();

@@ -66,7 +66,7 @@ pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
 
 use format::STEREO_MASK;
 use target::Target;
-pub(crate) use thread_priority::register_mmcss;
+pub use thread_priority::register_mmcss;
 
 /// Where the audio comes from (v1 CaptureMode, plus the test tone)
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
