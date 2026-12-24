@@ -104,12 +104,18 @@ fn write_loop(
     let mut rounds = 0u32;
     loop {
         let last = stop.load(Ordering::Acquire);
-        let n = queue.pop(&mut buf);
-        if n > 0 {
-            bytes.clear();
-            bytes.extend(buf[..n].iter().flat_map(|s| s.to_le_bytes()));
-            file.write_all(&bytes)?;
-            frames += n as u64;
+        // More than one buffer when this thread was held back
+        loop {
+            let n = queue.pop(&mut buf);
+            if n > 0 {
+                bytes.clear();
+                bytes.extend(buf[..n].iter().flat_map(|s| s.to_le_bytes()));
+                file.write_all(&bytes)?;
+                frames += n as u64;
+            }
+            if n < buf.len() {
+                break;
+            }
         }
         rounds += 1;
         if last || rounds.is_multiple_of(HEADER_EVERY) {
@@ -175,6 +181,24 @@ mod tests {
         assert_eq!(u32::from_le_bytes(data[24..28].try_into().unwrap()), 16_000);
         assert_eq!(u32::from_le_bytes(data[40..44].try_into().unwrap()), 3200);
         assert_eq!(&data[44..48], &[0, 0, 1, 0]);
+    }
+
+    #[test]
+    fn the_end_of_a_full_queue_is_written() {
+        // A second of stereo is queued when the sink ends (the writer was
+        // held back): twice the writer's buffer
+        let path = std::env::temp_dir().join(format!("voice-link-wav-full-{}.wav", std::process::id()));
+        let pcm: Vec<i16> = (0..16_000).map(|i| i as i16).collect();
+        let (mut producer, consumer) = pcm_channel(pcm.len());
+        assert_eq!(producer.push(&pcm), pcm.len());
+        let mut file = BufWriter::new(File::create(&path).unwrap());
+        file.write_all(&header(8_000, 2, 0)).unwrap();
+        assert_eq!(write_loop(file, 8_000, 2, consumer, &AtomicBool::new(true)).unwrap(), 16_000);
+        let data = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let audio: Vec<i16> = data[44..].as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect();
+        assert_eq!(audio.len(), pcm.len());
+        assert!(audio == pcm);
     }
 
     #[test]
