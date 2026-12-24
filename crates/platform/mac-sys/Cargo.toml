@@ -7,7 +7,7 @@ license.workspace = true
 publish.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
-# thread_priority.rs: pthread's quality of service classes; clock.rs
+# thread_priority.rs: pthread's quality of service classes; clock.rs; process.rs
 libc = "0.2"
 # thread_priority.rs: the Mach calls, which libc hands over to this crate
 mach2 = "0.6"

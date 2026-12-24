@@ -1,7 +1,7 @@
 //! os-api's roles on macOS, as far as std, the tools macOS comes with and
 //! mac-sys reach. Each call is one of:
 //!
-//! - answered (names, uptime, power source, running programs, ...);
+//! - answered (names, USB devices, sleep, the process's cost, ...);
 //! - nothing to do or to report, as only Windows has such a thing (the
 //!   registry, the services' session): `unix`, shared with other systems;
 //! - not there yet, because it needs a system framework and with it unsafe
@@ -165,15 +165,12 @@ impl os_api::Process for MacOs {
         mac_sys::clock::steady_moment()
     }
 
-    /// Not there yet. `ps` knows it, but the stream's health log asks while
-    /// audio plays, no time to start a program.
     fn process_cpu_time(&self) -> Option<Duration> {
-        None
+        mac_sys::process::cpu_time()
     }
 
-    /// Not there yet, as [`Self::process_cpu_time`]
     fn process_threads(&self) -> Option<u32> {
-        None
+        mac_sys::process::threads()
     }
 
     fn timer_resolution(&self) -> Option<Duration> {
@@ -305,7 +302,7 @@ impl os_api::Wifi for MacOs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use os_api::{Names as _, Os, Power as _, System as _};
+    use os_api::{Names as _, Os, Power as _, Process as _, System as _};
 
     #[test]
     fn it_has_every_role() {
@@ -315,7 +312,6 @@ mod tests {
 
     #[test]
     fn a_threads_priority_is_given_back_on_its_thread() {
-        use os_api::Process as _;
         std::thread::spawn(|| {
             let raised = MacOs.raise_to_pro_audio().unwrap();
             assert!(raised.guard.is::<RealTimeGuard>());
@@ -329,7 +325,6 @@ mod tests {
     /// little.
     #[test]
     fn the_moment_is_read_from_the_steady_clock() {
-        use os_api::Process as _;
         let (at, us) = MacOs.steady_moment();
         let shown = unix::instant_us(&format!("{at:?}")).unwrap();
         assert!(shown.abs_diff(us) < 1_000, "{shown} us, {us} us");
@@ -358,5 +353,7 @@ mod tests {
         assert!(MacOs.uptime() > Duration::ZERO);
         assert!(MacOs.running_programs().iter().any(|p| p == "launchd"));
         assert!(MacOs.power_source().ac.is_some());
+        assert!(MacOs.process_cpu_time().is_some());
+        assert!(MacOs.process_threads().is_some_and(|n| n >= 1));
     }
 }
