@@ -1469,7 +1469,6 @@ pub fn error_panel(
             let (m, c) = (message_c.clone(), code.clone());
             ui::button(SharedString::from(format!("{id}-copy")), t("ui.error.copy"), ButtonKind::Subtle)
                 .icon(icon(IconName::Copy))
-                .tooltip(t("ui.error.copy_hint"))
                 .on_click(move |_, _, cx| copy_error(&m, c.as_deref(), cx))
         })
         .when(is_app_fault(&message.key, code.as_deref()), |d| {
@@ -1477,7 +1476,6 @@ pub fn error_panel(
             d.child(
                 ui::button(SharedString::from(format!("{id}-report")), t("ui.diag.report_github"), ButtonKind::Subtle)
                     .icon(icon(IconName::Open))
-                    .tooltip(t("ui.error.report_hint"))
                     .on_click(move |_, _, cx| report_error(&m, c.as_deref(), cx)),
             )
         });

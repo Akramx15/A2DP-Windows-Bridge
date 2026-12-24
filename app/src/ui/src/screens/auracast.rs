@@ -804,13 +804,13 @@ impl Render for Auracast {
             }
             // Classic surround: the rear's adapter
             let (label, hint) = if classic_on {
-                ("ui.dev.classic_rear_adapter", "ui.dev.classic_rear_adapter_hint")
+                ("ui.dev.classic_rear_adapter", None)
             } else {
-                ("ui.dev.auracast_assist_adapter", "ui.dev.auracast_assist_adapter_hint")
+                ("ui.dev.auracast_assist_adapter", Some("ui.dev.auracast_assist_adapter_hint"))
             };
             ui::cell(
                 t(label),
-                Some(t(hint).into()),
+                hint.map(|h: &str| t(h).into()),
                 ui::select_wide(
                     "auracast-assist-adapter",
                     t(label),
@@ -1862,7 +1862,7 @@ impl Auracast {
         toggles.push(ui::toggle(
             "auracast-set-volume-together",
             t("ui.dev.auracast_set_volume_together"),
-            Some(t("ui.dev.auracast_set_volume_together_hint").into()),
+            None,
             !debug.auracast_set_volume_apart,
             false,
             |v: &bool, _, cx| {

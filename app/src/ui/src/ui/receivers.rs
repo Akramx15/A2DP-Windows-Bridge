@@ -370,7 +370,7 @@ impl Render for ReceiverList {
                 div().flex_none().flex().items_center().child(
                     div()
                         .id(SharedString::from(format!("{id}-together-{ix}")))
-                        .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_set_volume_together_hint")))
+                        .tooltip(crate::ui::stream::tip(t("ui.dev.auracast_set_volume_together")))
                         .child(
                             Checkbox::new(SharedString::from(format!("{id}-together-box-{ix}")))
                                 .checked(!apart)
