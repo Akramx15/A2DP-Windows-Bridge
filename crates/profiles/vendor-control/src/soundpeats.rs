@@ -1007,6 +1007,9 @@ impl Noise {
                 if command == gaia::FEATURES_FIRST {
                     self.features.clear();
                     self.pages = 0;
+                } else if self.pages >= MAX_PAGES {
+                    // Another app's list without an end, or pages nobody asked for
+                    return;
                 }
                 self.features.extend(page);
                 self.pages += 1;
@@ -1430,6 +1433,26 @@ mod tests {
         assert_eq!(model_code(&f), Some("S5"));
         // An answer with version 04
         assert_eq!(value("FF 04 00 02 00 0A 83 38 00 00", LDAC_READ), Some(false));
+    }
+
+    #[test]
+    fn a_feature_list_without_an_end_is_not_kept() {
+        let mut n = Noise { phase: Phase::Ready, ..Noise::default() };
+        let mut out = Out::default();
+        let page = |command: u8, features: &[u8]| {
+            let mut p = vec![0xFF, 0x03, 0x00, 1 + 2 * features.len() as u8, 0x00, 0x1D, 0x01, command, 0x01];
+            p.extend(features.iter().flat_map(|&f| [f, 1]));
+            p
+        };
+        n.observe(&page(gaia::FEATURES_FIRST, &[1, 2]), true, &mut out);
+        assert_eq!(n.features.len(), 2);
+        for _ in 0..600 {
+            n.observe(&page(gaia::FEATURES_NEXT, &[3, 4]), true, &mut out);
+        }
+        assert_eq!((n.pages, n.features.len()), (MAX_PAGES, 2 * usize::from(MAX_PAGES)));
+        // A new list is read from its start
+        n.observe(&page(gaia::FEATURES_FIRST, &[1]), true, &mut out);
+        assert_eq!((n.pages, &n.features[..]), (1, &[1][..]));
     }
 
     #[test]
