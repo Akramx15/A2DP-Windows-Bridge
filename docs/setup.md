@@ -285,18 +285,18 @@ BlueCaster uses the first adapter with WinUSB it finds. To use another one, pres
 
 There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, [from source](building#linux). BlueCaster has not been tested with real USB adapters on Linux yet.
 
-You do not need to install a driver on Linux. BlueCaster can use an adapter in two ways:
+You do not need to install a driver on Linux. BlueCaster can use an adapter in two ways and chooses one automatically:
 
 | | Through the system's driver | Directly |
 |:--|:--|:--|
-| Adapters | Every Bluetooth adapter that Linux supports, including built-in ones | Only some USB adapters. Many Realtek adapters, such as the TP-Link UB500, do not work |
+| Adapters | Every Bluetooth adapter that Linux supports, including built-in ones | Only some USB adapters |
 | Headset microphone | Not supported | Not supported yet |
 | Setup | Install a small helper program | Install a udev rule |
-| Option | `--hci-socket hci0` | None (default) |
+| Option to always use it | `--adapter-way system` | `--adapter-way direct` |
 
-Start with the system's driver. Use the adapter directly only if you cannot install the helper program.
+Start with the system's driver, which works with the most adapters. If you set up both, BlueCaster uses the adapter directly when possible. Otherwise, BlueCaster uses the system's driver.
 
-Neither option supports LE Audio yet.
+Neither way supports LE Audio yet.
 
 {: .warning }
 While BlueCaster is using an adapter, the system's own Bluetooth cannot use that adapter. Keyboards, mice and other devices connected through that adapter are disconnected.
@@ -315,17 +315,13 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
    sudo sh packaging/linux/install-helper.sh
    ```
 
-3. Find the name of your adapter. The first adapter is usually `hci0`.
+3. Start BlueCaster with the Bluetooth address of your headphones:
 
    ```bash
-   ls /sys/class/bluetooth
+   target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX
    ```
 
-4. Start BlueCaster with that name and the Bluetooth address of your headphones:
-
-   ```bash
-   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
-   ```
+   If you also installed the udev rule, add `--adapter-way system`.
 
 - **Permission:** The helper opens the adapter for BlueCaster, so you can run BlueCaster without `sudo`. Every user of this computer can use the helper.
 - **Updates:** Run the install script again after you update BlueCaster.
@@ -346,6 +342,20 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
 - **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress these files into BlueCaster's firmware folder.
 - **Realtek adapters:** The firmware loader for adapters such as the TP-Link UB500 is new and not yet tested on real hardware. See [Realtek chips on Linux](chip-support#realtek-chips-on-linux).
+
+### Choosing the adapter {#linux-choose-adapter}
+
+If your computer has several adapters, choose one with `-u`. To choose how BlueCaster uses the adapter, add `--adapter-way`. Both options work with `--cli` and when BlueCaster [runs in the background](integration#socket).
+
+| Option | Effect |
+|:-------|:-------|
+| `-u 0bda:8771` | Uses the USB adapter with this vendor and product ID |
+| `-u hci0` | Uses the adapter that the system calls `hci0`. `ls /sys/class/bluetooth` lists the names |
+| `--adapter-way auto` | Automatically chooses how to use the adapter (default) |
+| `--adapter-way direct` | Always uses the adapter directly |
+| `--adapter-way system` | Always uses the system's driver |
+
+If you unplug the adapter, plug it back into the same USB port. BlueCaster then finds the adapter again, even if its `hci` name has changed.
 
 ### Choosing what to send {#linux-sound}
 

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+use hci_transport::UsbSelector;
 use ipc::socket::SocketFile;
 use tokio::net::UnixListener;
 
@@ -40,7 +41,8 @@ enum End {
     IpcFailed,
 }
 
-pub fn run(args: &[String]) -> i32 {
+/// `usb`: the adapter named on the command line
+pub fn run(args: &[String], usb: UsbSelector) -> i32 {
     let has = |option: &str| args.iter().any(|a| a == option);
     // First: whoever has the socket may use the adapter
     let (listener, file) = match listen(&socket_path(), has(crate::settings_backup::RESTARTED_ARG)) {
@@ -67,7 +69,7 @@ pub fn run(args: &[String]) -> i32 {
         }
     }
     let (events_tx, events) = mpsc::channel();
-    let service = running::service(bluecaster_core::paths::config_dir(), events_tx);
+    let service = running::service_on(usb, bluecaster_core::paths::config_dir(), events_tx);
     let state = {
         let end = end.clone();
         let quit = move || {

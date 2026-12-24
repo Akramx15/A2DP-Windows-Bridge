@@ -142,7 +142,7 @@ BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the 
 
 ### BlueCaster's own stack over the kernel's Bluetooth driver (Linux)
 
-With `--hci-socket hci0`, the kernel's Bluetooth driver keeps the adapter and loads its firmware. BlueCaster exchanges HCI packets with the controller over a raw HCI socket in user-channel mode, which gives one program exclusive use of the controller.
+On this path, the kernel's Bluetooth driver keeps the adapter and loads its firmware. BlueCaster exchanges HCI packets with the controller over a raw HCI socket in user-channel mode, which gives one program exclusive use of the controller.
 
 - **Helper**: Opening the channel requires `CAP_NET_ADMIN`. Only `bluecaster-hci-open` has this capability. The core starts the helper with one end of a socket pair as its standard input. The helper turns the controller off, opens the channel, drops the capability, passes the socket to the core and exits. `hci-open-proto` defines the helper's arguments and its replies to the core.
 - **Firmware**: `bt-stack` skips the chip loaders, so Realtek chips work too.
@@ -151,6 +151,16 @@ With `--hci-socket hci0`, the kernel's Bluetooth driver keeps the adapter and lo
 - **Return**: When the socket closes, even after a crash, the kernel gives the controller back to the system, turned off. On a normal exit, BlueCaster resets the controller first. After a crash, connected headphones stay connected until the controller is turned on again.
 
 `tools/emu/hci_socket_test.py` tests this path with a virtual USB adapter in the kernel.
+
+### Choosing between the two paths (Linux)
+
+`adapter_way` in `bluecaster-core` lists each physical adapter once and decides how to open it. It matches a kernel controller to its USB device by instance ID. A built-in controller that is not on USB can only use the kernel's driver.
+
+- **Automatic**: BlueCaster opens the adapter directly if it has access to the USB device and can bring up the chip. Otherwise, it uses the kernel's driver.
+- **Forced**: The setting `adapter_way` (`auto`, `direct` or `system`) or the option `--adapter-way` selects one path. `--hci-socket hci0` skips this choice and opens that controller through the kernel's driver.
+- **Neither path works**: The adapter list shows the reason, and starting a stream fails with the same message.
+- **Replug**: BlueCaster chooses again whenever the stack starts. It remembers the adapter by instance ID, because the kernel may give the controller a different number.
+- **Failed firmware download**: BlueCaster checks for the firmware files before it chooses a path. If the download then fails, BlueCaster does not switch to the other path.
 
 ## Crate Structure
 

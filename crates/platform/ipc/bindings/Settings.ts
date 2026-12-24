@@ -190,6 +190,12 @@ realtek_custom_firmware: boolean,
  */
 adapter_id: string, 
 /**
+ * How BlueCaster reaches adapters on a system with two ways (Linux):
+ * "auto", "direct" or "system" (through the system's driver). A change
+ * restarts Bluetooth, as one of `adapter_id` does.
+ */
+adapter_way: string, 
+/**
  * The adapter Auracast broadcasts go on (developer mode), an
  * AdapterInfo::instance_id: Bluetooth restarts on it for a broadcast,
  * and back on `adapter_id` for the next scan or connection; empty: the

@@ -392,6 +392,10 @@ pub struct Settings {
     /// instance ID, opened first (adapter::configure); empty: automatic
     /// (the first one found)
     pub adapter_id: String,
+    /// How adapters are reached where there are two ways (Linux,
+    /// crate::adapter_way): "auto", "direct" or "system" (the system's
+    /// driver)
+    pub adapter_way: String,
     /// The adapter Auracast broadcasts go on (developer mode), its instance
     /// ID: Bluetooth restarts on it for a broadcast and back on
     /// `adapter_id` for the next scan or connection; empty: the same as
@@ -722,6 +726,7 @@ impl Default for Settings {
             bt_chip_fw_stem: String::new(),
             realtek_custom_firmware: false,
             adapter_id: String::new(),
+            adapter_way: "auto".to_owned(),
             auracast_adapter_id: String::new(),
             auracast_assist_adapter_id: String::new(),
             afh: default_afh(),

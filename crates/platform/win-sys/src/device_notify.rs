@@ -157,6 +157,7 @@ unsafe extern "system" fn on_device_event(
     let event = AdapterEvent {
         arrived,
         bound: class != GUID_DEVINTERFACE_USB_DEVICE,
+        system_driver: false,
         instance_id: instance_id(&path).unwrap_or_default(),
     };
     // SAFETY: the context is the Callback box registered in

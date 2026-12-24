@@ -17,6 +17,7 @@ use hci_transport::{Transport, TransportConfig, UsbSelector};
 use media_queue::LinkStats;
 
 use crate::adapter_registry::{Claim, Role, registry};
+use crate::adapter_way::{Pick, SystemPick};
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
 use crate::report::SessionReport;
@@ -851,6 +852,11 @@ pub(crate) struct Inner {
     host_adapter: Mutex<String>,
     /// The adapter the running stack opened, in the registry
     adapter_claim: Mutex<Option<Claim>>,
+    /// Which adapter the last stack was started for, and which way (Linux);
+    /// None: a USB one, as on other systems
+    pick: Mutex<Option<Pick>>,
+    /// `opts.usb`, with the adapter in place of a controller's name
+    named_usb: Mutex<UsbSelector>,
     /// The adapter the running broadcast's stack opened (its instance ID):
     /// a broadcast set up again goes on the same one, also when none is
     /// chosen; empty: no broadcast, or none opened yet
@@ -1415,7 +1421,7 @@ impl Inner {
     /// set-up after a loss waits for and opens again
     pub(crate) fn note_broadcast_adapter(&self) {
         if self.opts.hci_tcp.is_none()
-            && let Some(id) = hci_transport::usb::last_opened_instance()
+            && let Some(id) = self.opened_instance()
         {
             *self.broadcast_adapter.lock().unwrap_or_else(|e| e.into_inner()) = id;
         }
@@ -1455,6 +1461,7 @@ impl Inner {
     /// adapter itself
     fn host_config(&self, le_on: bool, asha_on: bool, shared_radio: bool) -> StackConfig {
         let mut s = self.settings.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        *self.pick.lock().unwrap_or_else(|e| e.into_inner()) = None;
         // The Auracast adapter for a broadcast: configure opens it first
         s.adapter_id = self.wanted_adapter();
         *self.host_adapter.lock().unwrap_or_else(|e| e.into_inner()) = s.adapter_id.clone();
@@ -1493,7 +1500,7 @@ impl Inner {
                     tracing::info!("adapter: the A2DP sink tool's own adapter is left to it");
                     usb.excluded.push(own);
                 }
-                TransportConfig::Usb(usb)
+                self.pick_adapter(usb, &s)
             }
         };
         #[cfg(debug_assertions)]
@@ -1557,6 +1564,69 @@ impl Inner {
         StackConfig { host: c, transport: Transport { config: transport, on_shared_radio } }
     }
 
+    /// The adapter to start on and the way to it, where there are two
+    /// (Linux, crate::adapter_way): `usb`, or the system driver's controller.
+    /// Picked anew for each start, so an adapter plugged in again is found
+    /// whatever its controller is called then.
+    fn pick_adapter(&self, mut usb: UsbSelector, s: &Settings) -> TransportConfig {
+        if !crate::adapter_way::CHOICE {
+            return TransportConfig::Usb(usb);
+        }
+        {
+            let mut named = self.named_usb.lock().unwrap_or_else(|e| e.into_inner());
+            crate::adapter_way::resolve(&mut named);
+            usb.instance_id = named.instance_id.clone();
+        }
+        // An adapter another part of BlueCaster has, as adapter::configure
+        // leaves it out
+        let mut asked = usb.clone();
+        asked.excluded.extend(registry().of_others(Role::MainStack).into_iter().map(|(_, id)| id));
+        let until = Instant::now() + crate::adapter_way::CONTROLLER_WAIT;
+        let pick = loop {
+            let present = crate::adapter::adapters(false, s.adapter_filter_on());
+            let pick = crate::adapter_way::pick(&present, &asked, &s.adapter_id);
+            let wait =
+                matches!(&pick, Some(Pick::Refused { instance_id, .. }) if crate::adapter_way::may_come(instance_id));
+            let stop = self.running.load(Ordering::Acquire) && self.stop_requested();
+            if !wait || Instant::now() >= until || stop {
+                break pick;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        };
+        let transport = match &pick {
+            Some(Pick::System(p)) => {
+                let (vid, pid) = p.ids;
+                tracing::info!("adapter: {vid:04X}:{pid:04X} through the system's driver, as {}", p.controller);
+                TransportConfig::SystemController(p.controller.clone())
+            }
+            Some(Pick::Direct { not }) => {
+                usb.excluded.extend(not.iter().cloned());
+                TransportConfig::Usb(usb)
+            }
+            Some(Pick::Refused { .. }) | None => TransportConfig::Usb(usb),
+        };
+        *self.pick.lock().unwrap_or_else(|e| e.into_inner()) = pick;
+        transport
+    }
+
+    /// The controller of the system's driver the last start picked
+    fn system_pick(&self) -> Option<SystemPick> {
+        match &*self.pick.lock().unwrap_or_else(|e| e.into_inner()) {
+            Some(Pick::System(p)) => Some(p.clone()),
+            _ => None,
+        }
+    }
+
+    /// The adapter the last stack opened: VID and PID
+    fn opened(&self) -> Option<(u16, u16)> {
+        self.system_pick().map(|p| p.ids).or_else(hci_transport::usb::last_opened)
+    }
+
+    /// The same one's instance ID
+    fn opened_instance(&self) -> Option<String> {
+        self.system_pick().map(|p| p.instance_id).or_else(hci_transport::usb::last_opened_instance)
+    }
+
     /// The shared radio on the emulator's controller, when the command line
     /// asked for it and `sharing` (adapter, peripherals) applies
     #[cfg(debug_assertions)]
@@ -1591,6 +1661,10 @@ impl Inner {
             // Not while a free adapter is open to read its address (#786)
             let opening = self.opts.hci_tcp.is_none().then(crate::adapter::opening);
             let config = self.host_config(le_on, asha_on, true);
+            if let Some(Pick::Refused { key, .. }) = &*self.pick.lock().unwrap_or_else(|e| e.into_inner()) {
+                tracing::info!("adapter: none can be used: {key}");
+                return Err(Msg::new(key));
+            }
             let own_driver = crate::port_cycle::on_own_driver(&config.transport.config);
             let started = crate::stack::start(config, self.stats.clone());
             tracing::debug!(
@@ -1611,7 +1685,7 @@ impl Inner {
                     self.note_le_capable(&h);
                     self.pump_events(&h);
                     *self.adapter_claim.lock().unwrap_or_else(|e| e.into_inner()) =
-                        hci_transport::usb::last_opened_instance().map(|id| registry().claim(Role::MainStack, &id));
+                        self.opened_instance().map(|id| registry().claim(Role::MainStack, &id));
                     self.adapter_changed(true);
                     return Ok(h);
                 }
@@ -1634,7 +1708,10 @@ impl Inner {
             }
         }
         Err(start_error(last, crate::stack::firmware_failure(), || match &self.opts.hci_tcp {
-            None => self.start_diagnosis(),
+            None => match self.system_pick() {
+                Some(p) => crate::adapter_health::system_controller_failure(&p.controller),
+                None => self.start_diagnosis(),
+            },
             Some(NamedController::Tcp(_)) => None,
             Some(NamedController::System(name)) => crate::adapter_health::system_controller_failure(name),
         }))
@@ -1682,8 +1759,8 @@ impl Inner {
     /// The state's adapter in use: the one the stack opened (`running`), or
     /// none
     fn adapter_changed(&self, running: bool) {
-        let ids = if running && self.opts.hci_tcp.is_none() { hci_transport::usb::last_opened() } else { None };
-        let instance = ids.and_then(|_| hci_transport::usb::last_opened_instance());
+        let ids = if running && self.opts.hci_tcp.is_none() { self.opened() } else { None };
+        let instance = ids.and_then(|_| self.opened_instance());
         self.send_event(ServiceEvent::Adapter(ids, instance));
     }
 
@@ -1691,12 +1768,12 @@ impl Inner {
     /// isochronous channels, also for the next start (adapter_caps.json)
     fn note_le_capable(&self, host: &Arc<dyn Host>) {
         let capable = host.le_audio_capable();
-        tracing::debug!("adapter: LE Audio capable {capable}, opened {:?}", hci_transport::usb::last_opened());
+        tracing::debug!("adapter: LE Audio capable {capable}, opened {:?}", self.opened());
         *self.le_support.lock().unwrap_or_else(|e| e.into_inner()) = Some(capable);
         if self.opts.hci_tcp.is_none()
-            && let Some((vid, pid)) = hci_transport::usb::last_opened()
+            && let Some((vid, pid)) = self.opened()
         {
-            let instance = hci_transport::usb::last_opened_instance();
+            let instance = self.opened_instance();
             // The firmware its loader read, for the Adapters page (#86)
             let firmware = bt_chips::driver_files::loaded_firmware();
             // For its model now; for this very adapter once its address is
@@ -2062,6 +2139,10 @@ impl Inner {
             self.adapter_changed(false);
         }
         let mut c = self.host_config(false, false, false);
+        // It talks to the chip itself, below the system's driver
+        if let Some(Pick::System(_)) = self.pick.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            c.transport.config = TransportConfig::Usb(self.opts.usb.clone());
+        }
         if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport.config, instance_id) {
             // The link of this adapter, not of the one configure chose
             sel.link = crate::adapter::link_for_instance(&id, self.adapter_filter(), self.own_driver());
@@ -2948,12 +3029,14 @@ impl Service {
             tracing::debug!("service: developer overrides {:?}", settings.dev_overrides);
         }
         apply_dev_overrides(&settings);
+        crate::adapter_way::set(&settings.adapter_way, &opts.config_dir);
         let codecs = crate::devices::load_codecs(&opts.config_dir);
         // Else read once unlocked ([`Inner::unlock_secrets`])
         let repairs = match crate::os_hooks::secrets_unlocked(&opts.config_dir) {
             Some(_) => load_repairs(&crate::paths::repair_backup_file(&opts.config_dir)),
             None => Vec::new(),
         };
+        let named_usb = opts.usb.clone();
         let inner = Arc::new(Inner {
             opts,
             settings: Mutex::new(settings),
@@ -2983,6 +3066,8 @@ impl Service {
             broadcast: AtomicBool::new(false),
             host_adapter: Mutex::new(String::new()),
             adapter_claim: Mutex::new(None),
+            pick: Mutex::new(None),
+            named_usb: Mutex::new(named_usb),
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
             le_stream: Mutex::new(None),
@@ -3103,6 +3188,7 @@ impl Service {
             settings.debug_mode
         );
         apply_dev_overrides(&settings);
+        crate::adapter_way::set(&settings.adapter_way, &self.inner.opts.config_dir);
         let media_keys = settings.media_keys;
         let afh = self.inner.opts.afh.clone().unwrap_or_else(|| afh_policy(&settings).to_owned());
         let old = std::mem::replace(&mut *self.inner.settings.lock().unwrap_or_else(|e| e.into_inner()), settings);
