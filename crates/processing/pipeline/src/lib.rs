@@ -748,7 +748,7 @@ fn encode_thread(
         // A mixer that changes nothing of a stereo stream is left out: the
         // samples are then converted as without it, whatever their format
         let mut delay_us = 0;
-        let mixer_now = mixer.as_mut().and_then(|m| {
+        let mixer_now = mixer.as_deref_mut().and_then(|m| {
             m.refresh();
             (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then(|| {
                 delay_us = m.delay_us();
