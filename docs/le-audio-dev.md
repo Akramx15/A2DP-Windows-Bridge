@@ -1413,6 +1413,8 @@ How switching works:
   emulated controllers.
 - `le_audio/broadcast_sink.py`: a Bumble host as the broadcast sink. It parses
   the announcements and the BASE with Bumble's own code.
+- `le_audio/bass.py`: a receiver with BASS (`--assisted N`). It plays only
+  what an Auracast assistant tells it to.
 
 Checked by hand on 2026-11-05:
 
@@ -1430,6 +1432,10 @@ Checked by hand on 2026-11-05:
 - The cases check BlueCaster's log and the sinks' log: names, Broadcast_IDs,
   BASE, the requested BIGs, and the SDUs of every BIS (count, length,
   sequence, left differs from right).
+- `assist-adapter2`: BlueCaster's assistants run in their own process on a
+  second virtual controller (`--assist-hci-tcp`) and give two receivers one
+  BIS each. The case also checks which controller told each receiver, and
+  that the source is taken off again at the end.
 - Not done yet: `bluecaster_decode` support for BIS (the decoder change in
   `tools/a2dp_decode` is unfinished), so the cases do not decode the audio.
 
