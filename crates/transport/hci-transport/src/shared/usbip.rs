@@ -402,9 +402,25 @@ pub(crate) fn client_owner(s: &TcpStream) -> Option<u32> {
     tcp_owner::loopback_client_pid(s.local_addr().ok()?.port(), s.peer_addr().ok()?.port())
 }
 
+/// Says who may import the device, by the process that owns the client end
+pub(crate) type Importers = fn(Option<u32>) -> bool;
+
+/// The device of a real adapter: Windows' driver alone
+pub(crate) fn windows_imports(owner: Option<u32>) -> bool {
+    may_import(owner, IMPORTERS)
+}
+
+/// The device of an emulated controller (debug builds): the emulator's
+/// stand-in for Windows is an ordinary program, and no HCI traffic of
+/// Windows' is there to protect
+#[cfg(debug_assertions)]
+pub(crate) fn emulator_imports(_owner: Option<u32>) -> bool {
+    true
+}
+
 /// Accepts usbip-win2's connections until `stop`: the device list, and
 /// one import at a time, whose requests go to the radio thread
-pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<AtomicBool>) {
+pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<AtomicBool>, importers: Importers) {
     let attached = Arc::new(AtomicBool::new(false));
     let refused = Arc::new(AtomicU32::new(0));
     while !stop.load(Ordering::Acquire) {
@@ -413,7 +429,7 @@ pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<Ato
                 let (radio, attached, refused) = (radio.clone(), attached.clone(), refused.clone());
                 thread::spawn(move || {
                     let owner = client_owner(&stream);
-                    if let Err(e) = connection(stream, &radio, &attached, move || owner, &refused) {
+                    if let Err(e) = connection(stream, &radio, &attached, move || importers(owner), &refused) {
                         tracing::debug!(target: "shared_radio", "USB/IP connection: {e}");
                     }
                 });
@@ -427,13 +443,13 @@ pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<Ato
     }
 }
 
-/// One connection: `owner` finds the process that opened it (an import
-/// asks), `refused` counts the imports refused
+/// One connection: `may_import` tells whether the process that opened it may
+/// import (an import asks), `refused` counts the imports refused
 fn connection(
     mut s: TcpStream,
     radio: &Sender<ToRadio>,
     attached: &AtomicBool,
-    owner: impl FnOnce() -> Option<u32>,
+    may_import: impl FnOnce() -> bool,
     refused: &AtomicU32,
 ) -> io::Result<()> {
     s.set_nonblocking(false)?;
@@ -462,7 +478,7 @@ fn connection(
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
-            if &bus[..end] == BUSID.as_bytes() && !may_import(owner(), IMPORTERS) {
+            if &bus[..end] == BUSID.as_bytes() && !may_import() {
                 let n = refused.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::warn!(target: "shared_radio", "Refused an import of the virtual controller by another program ({n} so far)");
                 r.extend_from_slice(&1u32.to_be_bytes());
@@ -728,7 +744,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let attached = AtomicBool::new(false);
         let status = thread::scope(|scope| {
-            let served = scope.spawn(|| connection(server, &tx, &attached, || owner, refused));
+            let served = scope.spawn(|| connection(server, &tx, &attached, || windows_imports(owner), refused));
             let mut request = Vec::new();
             request.extend_from_slice(&VERSION.to_be_bytes());
             request.extend_from_slice(&OP_REQ_IMPORT.to_be_bytes());

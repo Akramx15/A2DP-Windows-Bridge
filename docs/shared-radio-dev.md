@@ -27,4 +27,6 @@ Known limits:
 
 ## Build and test
 
+To test sharing without hardware, use the [debug peer](debug-peer.md). It plays both the LE keyboard or mouse and Windows, and shows where the broker sent each packet. The page also explains what sharing does not support yet.
+
 Sharing needs no build option: it is part of the core. Run `cargo test -p hci-transport` for the broker's routing, the virtual controller's answers, the USB/IP framing and the shared transport's open on both USB links, all hardware-independent. Hardware validation needs a controller on WinUSB (or on BlueCaster's own driver, once a signed driver exists), firmware for the controller, a classic audio receiver and a BLE peripheral. Verify the chosen audio codec in BlueCaster and read actual peripheral input in Windows. Validate cold startup, disconnect/reconnect and disabling sharing separately.

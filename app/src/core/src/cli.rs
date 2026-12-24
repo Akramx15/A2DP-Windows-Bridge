@@ -475,6 +475,12 @@ struct Args {
     /// --sink-adapter / --sink-hci-tcp: the tool on a second adapter
     sink_adapter: Option<String>,
     sink_hci_tcp: Option<String>,
+    /// --shared-radio-emu <port>: test switch of debug builds, the shared
+    /// radio of the settings on the emulator's controller (tools/emu)
+    shared_radio_emu: Option<u16>,
+    /// --shared-radio-trace <file>: with it, what the broker did with each
+    /// packet
+    shared_radio_trace: Option<PathBuf>,
     /// --sink-codecs: the codecs the tool offers (None: the default ones)
     sink_codecs: Option<Vec<CodecKind>>,
     also: AlsoArgs,
@@ -541,6 +547,9 @@ struct HidArgs {
     /// --hid-helper-record: test switch of debug builds, the input goes
     /// through a real input helper that records it instead of injecting
     helper_record: bool,
+    /// --hid-helper-record-file: with it, the recorded inputs are written
+    /// to this file at the end, one per line (the emulator's input only)
+    helper_record_file: Option<String>,
     /// --hid-confirm: the countdown for --hid-connect's device
     confirm: Option<u64>,
 }
@@ -696,6 +705,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         sink_output: None,
         sink_adapter: None,
         sink_hci_tcp: None,
+        shared_radio_emu: None,
+        shared_radio_trace: None,
         sink_codecs: None,
         also: AlsoArgs::default(),
         pc_link_send: None,
@@ -896,6 +907,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
                         .map_err(|c| format!("Unknown codec for --sink-codecs: {c}"))?,
                 );
             }
+            "--shared-radio-emu" => {
+                a.shared_radio_emu =
+                    Some(value(&mut it, "--shared-radio-emu")?.parse().map_err(|_| "bad --shared-radio-emu")?);
+            }
+            "--shared-radio-trace" => {
+                a.shared_radio_trace = Some(value(&mut it, "--shared-radio-trace")?.into());
+            }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
             "--hci-socket" => {
                 let v = value(&mut it, "--hci-socket")?;
@@ -1044,6 +1062,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--hid-connect" => a.hid.connect = Some(value(&mut it, "--hid-connect")?),
             "--hid-inject" => a.hid.inject = true,
             "--hid-helper-record" => a.hid.helper_record = true,
+            "--hid-helper-record-file" => {
+                a.hid.helper_record_file = Some(value(&mut it, "--hid-helper-record-file")?);
+            }
             "--hid-confirm" => {
                 let v = value(&mut it, "--hid-confirm")?;
                 a.hid.confirm = Some(
@@ -1096,6 +1117,19 @@ fn parse(args: &[String]) -> Result<Args, String> {
         !a.hid.devices.is_empty() || !a.hid.le_devices.is_empty() || a.hid.connect.is_some() || a.hid.inject;
     if a.hid.helper_record && (a.hid.test.is_none() || a.hid.inject) {
         return Err("--hid-helper-record needs --hid-test and cannot be used with --hid-inject".into());
+    }
+    // What a real keyboard types is never written anywhere
+    if a.hid.helper_record_file.is_some() && (!a.hid.helper_record || a.hci_tcp.is_none()) {
+        return Err("--hid-helper-record-file needs --hid-helper-record and --hci-tcp".into());
+    }
+    if a.shared_radio_emu.is_some() && !cfg!(debug_assertions) {
+        return Err("--shared-radio-emu needs a debug build of bluecaster-core".into());
+    }
+    if a.shared_radio_emu.is_some() && a.hci_tcp.is_none() {
+        return Err("--shared-radio-emu needs --hci-tcp".into());
+    }
+    if a.shared_radio_trace.is_some() && a.shared_radio_emu.is_none() {
+        return Err("--shared-radio-trace needs --shared-radio-emu".into());
     }
     if a.hid.test.is_none() && (hid_options || a.hid.leds.is_some()) {
         return Err("--hid-device, --hid-le-device, --hid-connect, --hid-inject and --hid-leds need --hid-test".into());
@@ -1271,6 +1305,8 @@ fn run_command(args: &[String]) -> i32 {
     // --sink-hci-tcp: the tool's own process on the emulator's second
     // virtual controller (also for sink.start over --ipc)
     service.set_sink_tcp(a.sink_hci_tcp.clone());
+    #[cfg(debug_assertions)]
+    service.set_shared_radio_emu(a.shared_radio_emu.map(|port| (port, a.shared_radio_trace.clone())));
     if a.ipc {
         system::serve_ipc(service.clone(), a.sink);
     }
@@ -2525,6 +2561,12 @@ fn hid_test(a: &Args, service: &Service, secs: u64, running: &AtomicBool) -> i32
         let inputs = lines.iter().filter(|l| !l.starts_with("exit")).count();
         let held = record_held(&lines);
         outln!("hid helper: started={started} connected={} recorded={inputs} held={held}", u8::from(connected));
+        if let Some(path) = &a.hid.helper_record_file
+            && let Err(e) = std::fs::write(path, lines.iter().map(|l| format!("{l}\n")).collect::<String>())
+        {
+            eoutln!("the record could not be written: {e}");
+            return 1;
+        }
     }
     0
 }
@@ -3773,6 +3815,19 @@ mod tests {
         assert_eq!(le.iter().map(|l| l.addr_type).collect::<Vec<_>>(), [0, 1]);
         assert!(parse(&args("--cli --hid-test 5 --hid-le-device 00:A2:D0:00:00:05/static")).is_err());
         assert!(parse(&args("--cli --hid-le-device 00:A2:D0:00:00:05")).is_err());
+        // The record file holds what was typed: for the emulator only
+        let a =
+            parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt"))
+                .unwrap();
+        assert_eq!(a.hid.helper_record_file.as_deref(), Some("r.txt"));
+        assert!(parse(&args("--cli --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt")).is_err());
+        assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record-file r.txt")).is_err());
+        // The shared radio's test route: never without the emulator
+        let a =
+            parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu 9100 --shared-radio-trace t.jsonl")).unwrap();
+        assert_eq!(a.shared_radio_emu, Some(9100));
+        assert!(parse(&args("--cli --shared-radio-emu 9100")).is_err());
+        assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-trace t.jsonl")).is_err());
         assert_eq!(parse(&args("--cli --hid-scan 6")).unwrap().hid.scan, Some(6));
         assert!(parse(&args("--cli --hid-scan 6 --hid-test 5")).is_err());
         let a = parse(&args(

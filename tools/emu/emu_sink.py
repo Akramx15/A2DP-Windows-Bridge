@@ -1778,7 +1778,7 @@ def refuse_dual_channel(sink):
 
 async def main(args):
     link = LocalLink()
-    if args.le_link_key or args.asha or args.tozo or args.le_audio_gatt:
+    if args.le_link_key or args.asha or args.tozo or args.le_audio_gatt or args.le_link:
         # LE data from the address the connection uses (BTstack connects with
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
@@ -2464,6 +2464,9 @@ if __name__ == '__main__':
                         help="with --phone: the phone's clock this far off (it sends faster when positive)")
     parser.add_argument('--second-port', type=int, metavar='PORT',
                         help=f'a second BlueCaster controller ({BLUECASTER2_ADDRESS}) over this TCP port')
+    parser.add_argument('--le-link', action='store_true',
+                        help='with --second-port: LE data as on the LE Audio links, for an LE device there '
+                             '(debug_peer.py --transport tcp-client:...)')
     parser.add_argument('--phone-to-second', action='store_true',
                         help='with --phone and --second-port: the phone streams to the second controller '
                              '(the A2DP sink tool on a second adapter)')
