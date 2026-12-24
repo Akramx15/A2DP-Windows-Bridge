@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """The real window (bluecaster) against a real core on a virtual adapter, on a
 system with a screen: `bluecaster-core --cli --ipc` streams to the emulated
-headphones, and the window must open and reach the core over its socket.
+headphones, and the window must open and reach the core over its socket. Then
+a window without a core: it must start the bluecaster-core beside it, which
+goes on when the window ends, and `--quit` must end both.
 
   ui_smoke.py --bluecaster <bluecaster-core> --window <bluecaster> --out <dir>
 
@@ -69,6 +71,8 @@ def connects(args, out, config):
     core = window = None
     try:
         with open(os.path.join(out, 'core.log'), 'w') as core_log, open(os.path.join(out, 'window.log'), 'w') as log:
+            # No bluecaster-core may be beside this window: it would start
+            # that one before this core has its socket
             core = subprocess.Popen(
                 [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc',
                  '--test-tone', '--duration', str(STREAM_S), '--ipc'],
@@ -93,6 +97,58 @@ def connects(args, out, config):
         stop(core)
         stop(sink)
         shutil.copytree(os.path.join(config, 'logs'), os.path.join(out, 'logs'), dirs_exist_ok=True)
+
+
+def wait_until(done, seconds):
+    deadline = time.time() + seconds
+    while not done():
+        if time.time() >= deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
+def starts_core(args, out, config):
+    """A window without a core -> what is wrong"""
+    # Both programs in one folder, as they are installed
+    programs = tempfile.mkdtemp(prefix='bc-ui-app-', dir='/tmp')
+    core = shutil.copy2(args.bluecaster, os.path.join(programs, 'bluecaster-core'))
+    program = shutil.copy2(args.window, os.path.join(programs, 'bluecaster'))
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_INSTANCE='ui-start')
+
+    def quit_core():
+        """The exit code: 0 a core ran and ended, 2 none ran"""
+        return subprocess.run([core, '--quit'], env=env, timeout=30, capture_output=True).returncode
+
+    def connections():
+        logs = ''.join(read_text(f) for f in glob.glob(os.path.join(config, 'logs', '*', 'ui.log')))
+        return len(re.findall(r'core connected \(', logs))
+
+    window = None
+    failures = []
+    try:
+        with open(os.path.join(out, 'window-start.log'), 'w') as log:
+            for run, what in enumerate(('that started the core', 'that found it running'), 1):
+                window = subprocess.Popen([program], stdout=log, stderr=subprocess.STDOUT, env=env)
+                if not wait_until(lambda: connections() >= run or window.poll() is not None, CONNECT_S):
+                    failures.append(f'the window {what} did not connect')
+                elif window.poll() is not None:
+                    failures.append(f'the window {what} ended with {window.returncode}')
+                if failures:
+                    return failures
+                if run == 1:
+                    # Its core goes on
+                    stop(window)
+            if (code := quit_core()) != 0:
+                failures.append(f'no core to end after the first window ended (--quit: {code})')
+            if not wait_until(lambda: window.poll() is not None, 20):
+                failures.append('the window did not end with the core')
+            return failures
+    finally:
+        stop(window)
+        quit_core()
+        shutil.copytree(os.path.join(config, 'logs'), os.path.join(out, 'logs-start'), dirs_exist_ok=True)
+        shutil.rmtree(programs, ignore_errors=True)
 
 
 def draws(args, out, config):
@@ -127,6 +183,9 @@ def main():
     config = tempfile.mkdtemp(prefix='bc-ui-', dir='/tmp')
     try:
         failures = connects(args, out, config)
+        started = os.path.join(config, 'start')
+        os.makedirs(os.path.join(started, 'logs'))
+        failures += starts_core(args, out, started)
         if args.shot:
             failures += draws(args, out, config)
     finally:
@@ -135,7 +194,7 @@ def main():
         print(f'FAIL: {f}')
     if failures:
         sys.exit(1)
-    print('The window opened and reached the core')
+    print('The window opened, reached the core and started one')
 
 
 if __name__ == '__main__':
