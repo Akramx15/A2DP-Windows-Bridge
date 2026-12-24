@@ -12,10 +12,13 @@
 //! The threads' priority hooks are set in `Service::new`, with the
 //! service's other start-up steps ([`install_thread_priorities`]).
 
-use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use os_api::Os;
+
+use crate::messages::Msg;
 
 /// Log target: where the priority hooks were before (verbose logging and
 /// the reports match on the module's path)
@@ -50,34 +53,64 @@ pub(crate) fn os() -> &'static dyn Os {
     &**OS.get().expect("the program did not call bluecaster_core::os_hooks::install at start")
 }
 
-/// Off Windows: has the system's keystore unlocked before a stack starts, if
-/// `config` has a file encrypted with its key. The stack's thread reads the
-/// pairing keys as it starts and would wait there while the user types the
-/// keyring's password (up to 70 s). So the caller's thread, which starts the
-/// stack, waits here instead. The key is kept, and the stack's own reads
-/// need no keystore.
-pub(crate) fn unlock_secrets(config: &Path) {
-    use std::io::ErrorKind::{InvalidData, Unsupported};
-    // Windows' files need no such step
-    if cfg!(windows) {
-        return;
+/// How the last [`unlock_secrets`] of each settings folder ended
+static UNLOCKED: Mutex<BTreeMap<PathBuf, bool>> = Mutex::new(BTreeMap::new());
+
+/// Has the system's keystore unlocked for the pairing files of `config`,
+/// and its key made if there is none yet; whether they can be read and
+/// saved. The user may be asked, so this can take minutes: call it before a
+/// stack starts, on a thread that may wait and with no lock held. From then
+/// on the files need no keystore, so the stack's thread never waits for the
+/// user. Windows never asks: nothing happens there.
+pub(crate) fn unlock_secrets(config: &Path) -> bool {
+    if !os().may_ask_user() {
+        return true;
     }
-    let Ok(files) = std::fs::read_dir(crate::paths::pairing_dir(config)) else { return };
-    for file in files.flatten() {
-        let Ok(data) = std::fs::read(file.path()) else { continue };
-        let Some(blob) = data.strip_prefix(os_api::secrets::KEYSTORE_MAGIC.as_slice()) else { continue };
-        // Changes no file: what to do with one that does not open is up to
-        // whoever reads it
-        match os().unprotect(blob).map(zeroize::Zeroizing::new) {
-            // Damaged or of a newer version: another file may tell
-            Err(e) if matches!(e.kind(), InvalidData | Unsupported) => {}
-            Err(e) => {
-                tracing::debug!("the pairing keys cannot be read before the stack starts: {e}");
-                return;
-            }
-            Ok(_) => return,
+    let answer = os().unlock(&crate::paths::pairing_dir(config));
+    let before = UNLOCKED.lock().unwrap_or_else(|e| e.into_inner()).insert(config.to_owned(), answer.is_ok());
+    // Once: without an adapter a stack may be tried every few seconds
+    if let Err(e) = &answer
+        && before != Some(false)
+    {
+        tracing::warn!("the saved pairings cannot be used: {e}");
+    }
+    answer.is_ok()
+}
+
+/// What the last [`unlock_secrets`] returned. None: not called yet, and
+/// reading or saving a pairing file now may ask the user.
+pub(crate) fn secrets_unlocked(config: &Path) -> Option<bool> {
+    if !os().may_ask_user() {
+        return Some(true);
+    }
+    UNLOCKED.lock().unwrap_or_else(|e| e.into_inner()).get(config).copied()
+}
+
+/// The user's message while the pairing files cannot be read or saved
+pub(crate) const PAIRINGS_LOCKED: &str = "error.pairings_locked";
+
+/// The error to show for `msg`: a device that turned down a connection
+/// without its saved pairing is not at fault when BlueCaster could not read
+/// that pairing
+pub(crate) fn true_cause(msg: Msg, config: &Path) -> Msg {
+    match without_pairings(&msg, secrets_unlocked(config)) {
+        Some(cause) => {
+            tracing::info!("without the saved pairings: {}", msg.english());
+            cause
         }
+        None => msg,
     }
+}
+
+fn without_pairings(msg: &Msg, unlocked: Option<bool>) -> Option<Msg> {
+    const PAIRING_ERRORS: [&str; 5] = [
+        "error.connect_auth_failed",
+        "error.connect_refused",
+        "error.pairing_hint",
+        "error.le_audio_pairing_lost",
+        "error.le_audio_pairing_refused",
+    ];
+    (unlocked == Some(false) && PAIRING_ERRORS.contains(&msg.key)).then(|| Msg::new(PAIRINGS_LOCKED))
 }
 
 /// For a test run by hand (ignored) that reads this PC: the real Windows.
@@ -96,14 +129,26 @@ pub(crate) fn install_thread_priorities() {
     crate::stack::set_thread_priority_hook(pro_audio);
 }
 
-/// MMCSS "Pro Audio" for the calling thread (the priority hooks). Said in
-/// the log either way: a thread that runs without it is one place a
-/// stutter can come from (issue #84).
+/// MMCSS "Pro Audio" for the calling thread (the priority hooks), on macOS
+/// real-time scheduling. Said in the log either way: a thread that runs
+/// without it is one place a stutter can come from (issue #84). On
+/// macOS a refusal is said once: the next thread would get the same answer.
 fn pro_audio(thread: &str) -> Box<dyn std::any::Any> {
     let guard = match os().raise_to_pro_audio() {
+        Ok(p) if cfg!(target_os = "macos") => {
+            tracing::info!(target: LOG_TARGET, "{thread}: real-time priority");
+            Some(p.guard)
+        }
         Ok(p) => {
             tracing::info!(target: LOG_TARGET, "{thread}: MMCSS Pro Audio (task {})", p.task);
             Some(p.guard)
+        }
+        Err(e) if cfg!(target_os = "macos") => {
+            static REFUSED: std::sync::Once = std::sync::Once::new();
+            REFUSED.call_once(|| {
+                tracing::warn!(target: LOG_TARGET, "{thread}: no real-time priority, normal priority: {e}");
+            });
+            None
         }
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, "{thread}: MMCSS registration failed, normal priority: {e}");
@@ -117,6 +162,26 @@ fn pro_audio(thread: &str) -> Box<dyn std::any::Any> {
 mod tests {
     use super::*;
     use os_api::Secrets as _;
+
+    /// Only an error that the missing pairing may explain, and only while
+    /// the pairings are locked
+    #[test]
+    fn locked_pairings_are_named_as_the_cause() {
+        let shown = |key, unlocked| {
+            let msg = Msg::new(key);
+            without_pairings(&msg, unlocked).unwrap_or(msg).key
+        };
+        assert_eq!(shown("error.connect_auth_failed", Some(false)), PAIRINGS_LOCKED);
+        assert_eq!(shown("error.connect_auth_failed", Some(true)), "error.connect_auth_failed");
+        assert_eq!(shown("error.connect_auth_failed", None), "error.connect_auth_failed");
+        assert_eq!(shown("error.connect_no_answer", Some(false)), "error.connect_no_answer");
+        assert_ne!(Msg::new(PAIRINGS_LOCKED).english(), PAIRINGS_LOCKED, "it has a text");
+        // A system that never asks has nothing to unlock
+        let dir = Path::new("never asked");
+        assert_eq!(secrets_unlocked(dir), Some(true));
+        assert!(unlock_secrets(dir));
+        assert_eq!(secrets_unlocked(dir), Some(true));
+    }
 
     /// bt-store's files are the program's secret files
     #[test]

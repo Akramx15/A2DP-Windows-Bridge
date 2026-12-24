@@ -304,6 +304,11 @@ struct Shared {
     receiver: Mutex<Option<Receiver>>,
     /// The keys (None: no store, see [`PcLink::set_store`])
     keys: Mutex<Option<KeyStore>>,
+    /// The settings folder of `keys`
+    dir: Mutex<PathBuf>,
+    /// The system may be asking the user for access to the keys
+    /// ([`PcLink::ask_for_keys`])
+    asking: AtomicBool,
     owner: Mutex<Option<Arc<dyn Owner>>>,
     scan: Mutex<Scan>,
     scan_done: Condvar,
@@ -456,9 +461,16 @@ fn code_ok(code: &str) -> bool {
 impl PcLink {
     /// The pairings are kept in `config_dir` (the keys) and by `owner` (the
     /// settings' list); the two are brought together now (a listed PC
-    /// without a key is dropped, a key without a listed PC deleted)
+    /// without a key is dropped, a key without a listed PC deleted). Where
+    /// reading the keys may ask the user, they are read later, once the link
+    /// is on ([`PcLink::config`]) or a caller that may wait needs them.
     pub fn set_store(&self, config_dir: &Path, owner: Arc<dyn Owner>) {
-        let mut keys = KeyStore::load(&crate::paths::pc_link_keys_file(config_dir));
+        *self.shared.dir.lock().unwrap_or_else(|e| e.into_inner()) = config_dir.to_owned();
+        let file = crate::paths::pc_link_keys_file(config_dir);
+        let mut keys = match crate::os_hooks::secrets_unlocked(config_dir) {
+            Some(_) => KeyStore::load(&file),
+            None => KeyStore::unread(&file),
+        };
         let mut listed = owner.link_settings().paired;
         let changed = keys.reconcile(&mut listed);
         *self.shared.keys.lock().unwrap_or_else(|e| e.into_inner()) = Some(keys);
@@ -475,13 +487,54 @@ impl PcLink {
 
     /// This installation as the other PCs see it: its id (made on first
     /// use; all zeros without a store) and the computer name. None while
-    /// the paired PCs' file cannot be read (its id is not known).
+    /// the paired PCs' file cannot be read (its id is not known). May wait
+    /// for the user.
     pub fn identity(&self) -> Option<lan_audio::Identity> {
+        self.wait_for_keys();
         let id = match self.shared.keys.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
             Some(k) => k.id()?,
             None => [0; 16],
         };
         Some(lan_audio::Identity { id, name: computer_name() })
+    }
+
+    /// Whether reading or saving the keys now may ask the user
+    fn keys_locked(&self) -> bool {
+        let unread =
+            self.shared.keys.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(KeyStore::unreadable);
+        let dir = self.shared.dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        unread && crate::os_hooks::secrets_unlocked(&dir).is_none()
+    }
+
+    /// The keys read, the user asked for access first if it takes them
+    fn wait_for_keys(&self) {
+        if self.keys_locked() {
+            let dir = self.shared.dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            crate::os_hooks::unlock_secrets(&dir);
+            self.keys_known();
+        }
+    }
+
+    /// As [`PcLink::wait_for_keys`], on a thread of its own: the link is
+    /// applied again once the user answered
+    fn ask_for_keys(&self) {
+        let shared = self.shared.clone();
+        if shared.asking.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let spawned = std::thread::Builder::new().name("pc-link-keys".into()).spawn(move || {
+            let dir = shared.dir.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            crate::os_hooks::unlock_secrets(&dir);
+            shared.asking.store(false, Ordering::Release);
+            // Changes nothing, but its owner applies the settings after it
+            if let Some(owner) = shared.owner() {
+                owner.update(&mut |_| {});
+            }
+        });
+        if let Err(e) = spawned {
+            tracing::warn!("PC audio link: cannot start the thread that reads the paired PCs: {e}");
+            self.shared.asking.store(false, Ordering::Release);
+        }
     }
 
     /// Reads the paired PCs' file again when it could not be read before;
@@ -521,10 +574,15 @@ impl PcLink {
         true
     }
 
-    /// The run the settings ask for; None while the link is off
+    /// The run the settings ask for; None while the link is off. Never waits
+    /// for the user: the link does, as [`Config::Waiting`].
     pub fn config(&self, s: &Settings) -> Option<Config> {
         let role = s.pc_link()?;
-        if !self.keys_known() {
+        let locked = self.keys_locked();
+        if locked {
+            self.ask_for_keys();
+        }
+        if locked || !self.keys_known() {
             return Some(Config::Waiting { role: if role == "send" { "send" } else { "receive" } });
         }
         let me = self.identity()?;
@@ -542,8 +600,9 @@ impl PcLink {
         self.stored_pairings().into_iter().find(|p| p.peer_id == id)
     }
 
-    /// The PCs of the settings' list that have a key
+    /// The PCs of the settings' list that have a key. May wait for the user.
     pub fn stored_pairings(&self) -> Vec<lan_audio::Pairing> {
+        self.wait_for_keys();
         let Some(owner) = self.shared.owner() else { return Vec::new() };
         let listed = owner.link_settings().paired;
         let keys = self.shared.keys.lock().unwrap_or_else(|e| e.into_inner());
@@ -868,7 +927,7 @@ fn start(config: Config, shared: Arc<Shared>, events: mpsc::Sender<ServiceEvent>
             Config::Receive { port: wanted, me, pairings } => {
                 receive_loop(wanted, me, pairings, &port, &live, &shared, ctx)
             }
-            Config::Waiting { role } => waiting(role, ctx),
+            Config::Waiting { role } => waiting(role, &shared, ctx),
         })?
     };
     Ok(Run { config, stop, report, port, live, thread: Some(thread) })
@@ -1149,11 +1208,12 @@ pub(crate) fn send_state(stats: Option<SenderStats>, error: Option<ipc::Msg>) ->
 }
 
 /// The paired PCs' file cannot be read: reports it until the run stops
-/// (the next apply reads the file again)
-fn waiting(role: &str, mut ctx: Ctx) {
+/// (the next apply reads the file again). No error yet while the user is
+/// asked for access.
+fn waiting(role: &str, shared: &Shared, mut ctx: Ctx) {
     let state = || ipc::PcLinkState {
         role: role.into(),
-        error: error("error.pc_link_keys_unreadable"),
+        error: error("error.pc_link_keys_unreadable").filter(|_| !shared.asking.load(Ordering::Acquire)),
         ..ipc::PcLinkState::default()
     };
     ctx.publish(state());

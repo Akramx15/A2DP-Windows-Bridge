@@ -110,6 +110,7 @@
   "error.connect_link_lost": "The connection dropped right away. Try again, or move the adapter closer to the device.",
   "error.connect_refused": "The device ended the connection. It may be turning off, charging or connected to another device. Check it and try again.",
   "error.connect_auth_failed": "Authentication failed. Put the device in pairing mode, or remove its pairing with this PC, then try again.",
+  "error.pairings_locked": "BlueCaster cannot access your saved pairings. Restart BlueCaster and allow access when asked.",
   "error.pairing_hint": "Could not connect. Make sure the device is in pairing mode.",
   "error.le_audio_disabled": "This audio device is paired only over LE Audio, but LE Audio is off while sharing with Windows is set up. Turn off sharing on Tools > Peripherals. To connect the device without LE Audio, remove it and add it again.",
   "error.le_audio_unavailable": "LE Audio could not start. This Bluetooth adapter may not support it.",

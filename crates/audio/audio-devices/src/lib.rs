@@ -9,15 +9,17 @@
 //! type both use ([`CaptureError`]); the log lines keep audio-capture's
 //! targets. Only device control belongs here: no capture or render
 //! streams, nothing from the Bluetooth side or the app's settings, and no
-//! unsafe code (Win32 goes through win-sys).
+//! unsafe code (Win32 goes through win-sys, Core Audio through cpal and
+//! mac-sys).
 //!
 //! Each system has its own `devices` module with the same functions:
 //! `src/windows/` (WASAPI), `src/macos/` (Core Audio), `src/linux/`
 //! (PipeWire, which can also change the default device) and `src/portable/`
 //! (every other system). The portable one reaches no device: empty lists, and
-//! [`CaptureError::Unsupported`]. The macOS one reads the devices but does not
-//! change them. The per-app volume and the device volume exist on Windows
-//! only; every other system uses the portable `mixer` and `volume` modules.
+//! [`CaptureError::Unsupported`]. The device volume is part of the Windows
+//! module and has a module `volume` of its own on macOS and, reaching nothing,
+//! in `src/portable/`. The per-app volume exists on Windows only; every other
+//! system uses the portable `mixer`.
 
 #![forbid(unsafe_code)]
 #[cfg_attr(windows, path = "windows/devices.rs")]
@@ -32,7 +34,8 @@ mod info;
 mod mixer;
 mod mixer_app;
 #[cfg(not(windows))]
-#[path = "portable/volume.rs"]
+#[cfg_attr(target_os = "macos", path = "macos/volume.rs")]
+#[cfg_attr(not(target_os = "macos"), path = "portable/volume.rs")]
 mod volume;
 #[cfg(windows)]
 #[path = "windows/wasapi_error.rs"]

@@ -3,9 +3,10 @@
 //! secret files are really written, scrambled so that a test can tell them
 //! from plain text. That is no encryption: never use it outside tests.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -25,6 +26,38 @@ use crate::wifi::{AccessPoint, ScanError, WifiSurvey};
 pub struct FakeOs {
     service_scope: AtomicBool,
     adapter_watches: AdapterWatches,
+    keystore: Option<FakeKeystore>,
+}
+
+type UnlockAnswer = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
+
+/// A keystore that asks the user ([`FakeOs::with_keystore`])
+struct FakeKeystore {
+    answer: Box<UnlockAnswer>,
+    /// The folders unlocked, and whether the user agreed
+    folders: Mutex<HashMap<PathBuf, bool>>,
+    unasked: AtomicU32,
+}
+
+impl std::fmt::Debug for FakeKeystore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FakeKeystore")
+    }
+}
+
+impl FakeKeystore {
+    /// Whether the file `path` can be read or written now
+    fn open_for(&self, path: &Path) -> io::Result<()> {
+        let folders = self.folders.lock().unwrap_or_else(|e| e.into_inner());
+        match path.parent().and_then(|p| folders.get(p)) {
+            Some(true) => Ok(()),
+            Some(false) => Err(io::ErrorKind::PermissionDenied.into()),
+            None => {
+                self.unasked.fetch_add(1, Ordering::SeqCst);
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
+        }
+    }
 }
 
 /// The callbacks of the [`crate::Adapters::watch_adapters`] that run
@@ -57,6 +90,19 @@ impl Drop for FakeAdapterWatch {
 }
 
 impl FakeOs {
+    /// One whose secrets need the user first: `answer` is their answer for a
+    /// folder, and may take its time
+    pub fn with_keystore(answer: impl Fn(&Path) -> io::Result<()> + Send + Sync + 'static) -> FakeOs {
+        let keystore = FakeKeystore { answer: Box::new(answer), folders: Mutex::default(), unasked: AtomicU32::new(0) };
+        FakeOs { keystore: Some(keystore), ..FakeOs::default() }
+    }
+
+    /// How many secret files were read or written before their folder was
+    /// unlocked: each would have shown the user a prompt where it was called
+    pub fn secrets_used_unasked(&self) -> u32 {
+        self.keystore.as_ref().map_or(0, |k| k.unasked.load(Ordering::SeqCst))
+    }
+
     /// Tells every running [`crate::Adapters::watch_adapters`] of `event`
     pub fn send_adapter_event(&self, event: &AdapterEvent) {
         let watches = self.adapter_watches.lock().clone();
@@ -92,6 +138,7 @@ fn beside(path: &Path, suffix: &str) -> PathBuf {
 impl crate::Secrets for FakeOs {
     fn read_secret(&self, path: &Path) -> io::Result<Vec<u8>> {
         let bytes = std::fs::read(path)?;
+        self.keystore.as_ref().map_or(Ok(()), |k| k.open_for(path))?;
         let Some(blob) = bytes.strip_prefix(MAGIC.as_slice()) else {
             if !bytes.is_empty() {
                 self.write_secret(path, &bytes)?;
@@ -105,6 +152,7 @@ impl crate::Secrets for FakeOs {
     }
 
     fn write_secret(&self, path: &Path, data: &[u8]) -> io::Result<()> {
+        self.keystore.as_ref().map_or(Ok(()), |k| k.open_for(path))?;
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -124,6 +172,17 @@ impl crate::Secrets for FakeOs {
 
     fn secret_scope(&self) -> Scope {
         if self.service_scope.load(Ordering::SeqCst) { Scope::Service } else { Scope::User }
+    }
+
+    fn may_ask_user(&self) -> bool {
+        self.keystore.is_some()
+    }
+
+    fn unlock(&self, folder: &Path) -> io::Result<()> {
+        let Some(keystore) = &self.keystore else { return Ok(()) };
+        let answer = (keystore.answer)(folder);
+        keystore.folders.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.to_owned(), answer.is_ok());
+        answer
     }
 }
 
