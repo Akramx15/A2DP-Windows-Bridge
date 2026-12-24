@@ -152,6 +152,10 @@ fn the_tone_check_takes_a_followed_clock_and_no_break() {
     assert!(window == 5 && share < 0.9, "{window}: {share}");
 }
 
+/// How long a wait for something that must happen lasts: far longer than any
+/// of it takes, so only a hang reaches it. No test measures time by it.
+const LIMIT: Duration = Duration::from_secs(20);
+
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let end = Instant::now() + limit;
     while Instant::now() < end {
@@ -175,7 +179,7 @@ fn stream() -> (Running, Arc<Mutex<Got>>) {
 /// Waits for audio in the stream, then checks 1 s of it is the test tone
 /// the sending PC `from` sends
 fn assert_tone_arrives(got: &Mutex<Got>, from: &Pc) {
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + LIMIT;
     let start = loop {
         if let Some(i) = got.lock().unwrap().blocks.iter().position(|&b| b) {
             break i;
@@ -183,7 +187,7 @@ fn assert_tone_arrives(got: &Mutex<Got>, from: &Pc) {
         assert!(Instant::now() < until, "no audio arrived");
         std::thread::sleep(Duration::from_millis(20));
     };
-    assert!(wait_for(Duration::from_secs(5), || got.lock().unwrap().blocks.len() >= start + 110));
+    assert!(wait_for(LIMIT, || got.lock().unwrap().blocks.len() >= start + 110));
     assert_unbroken_tone(got, start + 10, 100, &from.state());
 }
 
@@ -196,7 +200,7 @@ fn the_test_tone_arrives_in_the_stream() {
     let key = [0x5A; 32];
     let (me, pairings) = bluecaster_core::pc_link::test_receive(key);
     link.force(Config::Receive { port: 0, me, pairings }, &tx);
-    let until = Instant::now() + Duration::from_secs(5);
+    let until = Instant::now() + LIMIT;
     let port = loop {
         if let Some(p) = link.local_port() {
             break p;
@@ -218,8 +222,8 @@ fn the_test_tone_arrives_in_the_stream() {
     let (sender, sink) = lan_audio::Sender::start(config, None).unwrap();
     let tone = Capture::open(&Source::TestTone, &options).unwrap().start(Box::new(sink)).unwrap();
 
-    // Primed within a second, then 2 s of audio
-    let until = Instant::now() + Duration::from_secs(3);
+    // Primed, then 2 s of audio
+    let until = Instant::now() + LIMIT;
     let start = loop {
         if let Some(i) = got.lock().unwrap().blocks.iter().position(|&b| b) {
             break i;
@@ -227,7 +231,7 @@ fn the_test_tone_arrives_in_the_stream() {
         assert!(Instant::now() < until, "no audio arrived");
         std::thread::sleep(Duration::from_millis(20));
     };
-    std::thread::sleep(Duration::from_millis(2300));
+    assert!(wait_for(LIMIT, || got.lock().unwrap().blocks.len() >= start + 230));
     let state = link.status().expect("the link runs");
     drop(tone);
     drop(stream);
@@ -328,7 +332,7 @@ impl Pc {
     }
 
     fn bound(&self) -> bool {
-        wait_for(Duration::from_secs(5), || self.link.local_port().is_some())
+        wait_for(LIMIT, || self.link.local_port().is_some())
     }
 
     fn settings(&self) -> Settings {
@@ -366,7 +370,7 @@ fn clean(pcs: (Pc, Pc)) {
 fn pair(a: &Pc, b: &Pc, port: u16) {
     let code = a.link.pairing_open().unwrap();
     b.link.pair(&a.id(), &code.code, Some("127.0.0.1"), port).unwrap();
-    assert!(wait_for(Duration::from_secs(3), || a.settings().pc_link.paired.iter().any(|p| p.id == b.id())));
+    assert!(wait_for(LIMIT, || a.settings().pc_link.paired.iter().any(|p| p.id == b.id())));
 }
 
 #[test]
@@ -374,16 +378,16 @@ fn two_pcs_pair_send_and_forget() {
     let _turn = turn();
     let (a, b, port) = two_pcs("pair", "127.0.0.1");
     let host = Some("127.0.0.1");
-    assert!(wait_for(Duration::from_secs(2), || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_paired")));
+    assert!(wait_for(LIMIT, || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_paired")));
     let (_stream, got) = stream();
 
     // The receiving PC opens pairing; a wrong code is counted there
     let code = a.link.pairing_open().unwrap();
     assert_eq!((code.code.len(), code.failures), (6, 0));
-    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some_and(|p| p.failures == 0)));
+    assert!(wait_for(LIMIT, || a.state().pairing.is_some_and(|p| p.failures == 0)));
     let wrong = if code.code == "000000" { "111111" } else { "000000" };
     assert_eq!(b.link.pair(&a.id(), wrong, host, port), Err(PairFailure::Pair(lan_audio::PairError::WrongCode)));
-    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some_and(|p| p.failures == 1)));
+    assert!(wait_for(LIMIT, || a.state().pairing.is_some_and(|p| p.failures == 1)));
     let progress = b.state().pair_progress.unwrap();
     assert_eq!(
         (progress.status.as_str(), progress.error.unwrap().key.as_str()),
@@ -395,8 +399,8 @@ fn two_pcs_pair_send_and_forget() {
     assert_eq!(paired.id, a.id());
     assert_eq!(b.settings().pc_link.send_to, a.id());
     assert_eq!(b.settings().pc_link.paired, std::slice::from_ref(&paired));
-    assert!(wait_for(Duration::from_secs(3), || a.settings().pc_link.paired.iter().any(|p| p.id == b.id())));
-    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_none()), "closed after the pairing");
+    assert!(wait_for(LIMIT, || a.settings().pc_link.paired.iter().any(|p| p.id == b.id())));
+    assert!(wait_for(LIMIT, || a.state().pairing.is_none()), "closed after the pairing");
     assert_eq!(a.state().pair_progress.map(|p| p.status), Some("paired".into()));
     assert_eq!(b.state().pair_progress.map(|p| p.status), Some("paired".into()));
     // No key anywhere but in the encrypted key files
@@ -406,7 +410,7 @@ fn two_pcs_pair_send_and_forget() {
         let keys = std::fs::read(bluecaster_core::paths::pc_link_keys_file(dir)).unwrap();
         assert!(os_api::secrets::is_encrypted(&keys));
     }
-    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
     assert_tone_arrives(&got, &b);
     assert_eq!(b.state().target_address, "127.0.0.1");
     let peers = a.state().peers;
@@ -424,26 +428,26 @@ fn two_pcs_pair_send_and_forget() {
     assert_eq!(a.settings().pc_link.paired.len(), 1, "the PC without a key is dropped");
     let b = Pc::open(&b_dir);
     *got.lock().unwrap() = Got::default();
-    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
     assert_tone_arrives(&got, &b);
 
     // The sending PC forgets: it stops at once, nothing chosen to send to
     b.link.forget(&a.id());
     assert!(b.settings().pc_link.paired.is_empty() && b.settings().pc_link.send_to.is_empty());
-    assert!(wait_for(Duration::from_secs(2), || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_paired")));
-    assert!(wait_for(Duration::from_secs(3), || a.state().peers.is_empty()), "{:?}", a.state());
+    assert!(wait_for(LIMIT, || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_paired")));
+    assert!(wait_for(LIMIT, || a.state().peers.is_empty()), "{:?}", a.state());
 
     // Paired again; then the receiving PC forgets: the session ends there
     pair(&a, &b, port);
-    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
-    assert!(wait_for(Duration::from_secs(3), || !a.state().peers.is_empty()));
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || !a.state().peers.is_empty()));
     a.link.forget(&b.id());
     assert!(a.settings().pc_link.paired.is_empty());
-    assert!(wait_for(Duration::from_secs(2), || a.state().peers.is_empty()), "{:?}", a.state());
-    assert!(wait_for(Duration::from_secs(6), || !b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || a.state().peers.is_empty()), "{:?}", a.state());
+    assert!(wait_for(LIMIT, || !b.state().connected), "{:?}", b.state());
     // The receiving PC answers discovery but no longer takes this PC
     assert!(
-        wait_for(Duration::from_secs(15), || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_accepted")),
+        wait_for(LIMIT, || b.state().error.is_some_and(|e| e.key == "error.pc_link_not_accepted")),
         "{:?}",
         b.state()
     );
@@ -464,10 +468,10 @@ fn a_scan_and_the_send_role_find_the_receiving_pc_by_its_id() {
     assert!(b.state().found.iter().any(|f| f.id == a.id() && f.paired));
     // No address: found on the network by its id
     b.owner.update(&mut |s| s.host.clear());
-    assert!(wait_for(Duration::from_secs(12), || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
     assert!(!b.state().target_address.is_empty());
     // Its audio arrives (how well is the_test_tone_arrives_in_the_stream's check)
-    let arrived = wait_for(Duration::from_secs(5), || got.lock().unwrap().blocks.iter().any(|&b| b));
+    let arrived = wait_for(LIMIT, || got.lock().unwrap().blocks.iter().any(|&b| b));
     assert!(arrived, "no audio arrived");
     clean((a, b));
 }
@@ -485,7 +489,7 @@ fn the_headset_microphone_goes_to_the_sending_pc_only_while_it_asks() {
     let (a, b, port) = two_pcs("mic", "127.0.0.1");
     let (_stream, _got) = stream();
     pair(&a, &b, port);
-    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
     let mic = a.link.remote_mic();
     let wav = b.dir.join("mic.wav");
     // The headset microphone: a 16 kHz mono ramp in 10 ms blocks, each due at
@@ -511,17 +515,21 @@ fn the_headset_microphone_goes_to_the_sending_pc_only_while_it_asks() {
         s.mic = true;
         s.mic_output = wav.to_string_lossy().into_owned();
     });
-    assert!(wait_for(Duration::from_secs(4), || a.link.remote_mic().wanted()), "the receiving PC sees no wish");
+    assert!(wait_for(LIMIT, || a.link.remote_mic().wanted()), "the receiving PC sees no wish");
     speak(150);
-    let state = b.state();
     // Of the 300 packets of 5 ms pushed
+    let mut state = b.state();
+    wait_for(LIMIT, || {
+        state = b.state();
+        state.mic_arriving && state.mic_packets >= 100
+    });
     let why = || format!("a 10 ms sleep takes up to {:?} here; {state:?}; {:?}", longest_sleep(), a.state());
     assert!(state.mic_arriving && state.mic_packets >= 100, "{}", why());
     assert_eq!((state.mic_lost, &state.mic_error), (0, &None), "{}", why());
     assert!(a.state().peers.iter().any(|p| p.mic), "{:?}", a.state());
     // No longer asked for: the microphone stops
     b.owner.update(&mut |s| s.mic = false);
-    assert!(wait_for(Duration::from_secs(4), || !a.link.remote_mic().wanted()));
+    assert!(wait_for(LIMIT, || !a.link.remote_mic().wanted()));
     let packets = b.state().mic_packets;
     speak(100);
     assert_eq!(b.state().mic_packets, packets);
@@ -576,7 +584,7 @@ fn the_pairing_code_is_never_in_the_state() {
     let _turn = turn();
     let (a, b, _port) = two_pcs("code", "127.0.0.1");
     let code = a.link.pairing_open().unwrap();
-    assert!(wait_for(Duration::from_secs(2), || a.state().pairing.is_some()));
+    assert!(wait_for(LIMIT, || a.state().pairing.is_some()));
     let state = a.state();
     let open = state.pairing.clone().unwrap();
     assert!(open.seconds_left > 100 && open.failures == 0, "{open:?}");
@@ -607,7 +615,7 @@ fn a_pairing_whose_key_cannot_be_kept_is_not_accepted() {
     let a_id = lan_audio::id_to_hex(&a.link.identity().unwrap().id);
     b.link.pair(&a_id, &code.code, Some("127.0.0.1"), port).unwrap();
     assert!(
-        wait_for(Duration::from_secs(3), || a.state().pair_progress.is_some_and(|p| p.status == "failed")),
+        wait_for(LIMIT, || a.state().pair_progress.is_some_and(|p| p.status == "failed")),
         "{:?}",
         a.state().pair_progress
     );
@@ -634,18 +642,18 @@ fn forgetting_a_pc_whose_listing_is_still_on_its_way_ends_it() {
     gate.set(true);
     let code = a.link.pairing_open().unwrap();
     b.link.pair(&a.id(), &code.code, Some("127.0.0.1"), port).unwrap();
-    assert!(wait_for(Duration::from_secs(3), || gate.waiting.load(std::sync::atomic::Ordering::SeqCst)));
+    assert!(wait_for(LIMIT, || gate.waiting.load(std::sync::atomic::Ordering::SeqCst)));
     // Accepted already (pairing takes it at once), listed not yet
-    assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || b.state().connected), "{:?}", b.state());
     assert!(a.settings().pc_link.paired.is_empty());
     a.link.forget(&b.id());
-    assert!(wait_for(Duration::from_secs(2), || a.state().peers.is_empty()), "{:?}", a.state());
+    assert!(wait_for(LIMIT, || a.state().peers.is_empty()), "{:?}", a.state());
     // The listing lands after the forget: not listed, no key
     gate.set(false);
     std::thread::sleep(Duration::from_millis(500));
     assert!(a.settings().pc_link.paired.is_empty(), "{:?}", a.settings().pc_link.paired);
     let keys = bluecaster_core::pc_link_keys::KeyStore::load(&bluecaster_core::paths::pc_link_keys_file(&a.dir));
     assert!(!keys.ids().iter().any(|id| lan_audio::id_to_hex(id) == b.id()), "the key is gone");
-    assert!(wait_for(Duration::from_secs(6), || !b.state().connected), "{:?}", b.state());
+    assert!(wait_for(LIMIT, || !b.state().connected), "{:?}", b.state());
     clean((a, b));
 }

@@ -225,6 +225,9 @@ pub static OEM_TABLE: &[OemChipMapping] = &[
     OemChipMapping { vid: 0x2357, pid: 0x013C, realtek_pid: 0xC821 }, // RTL8821CU
     OemChipMapping { vid: 0x2C4E, pid: 0x0128, realtek_pid: 0xB851 }, // RTL8851BU
     OemChipMapping { vid: 0x3625, pid: 0x010B, realtek_pid: 0xB851 }, // RTL8851BU
+    OemChipMapping { vid: 0x2001, pid: 0x332A, realtek_pid: 0xB851 }, // RTL8851BU
+    OemChipMapping { vid: 0x2FF8, pid: 0xB011, realtek_pid: 0xD723 }, // RTL8723DU
+    OemChipMapping { vid: 0x7392, pid: 0xE611, realtek_pid: 0xB851 }, // RTL8851BU
 ];
 
 /// A Realtek chip that neither BTstack's download nor crate::realtek_btnic
@@ -841,25 +844,27 @@ pub fn realtek_cfg_name(pid: u16) -> Option<&'static str> {
     realtek_chip(pid).map(|c| c.cfg_name)
 }
 
-/// The Realtek PID for firmware lookup of any USB VID:PID: Realtek's own
-/// VID when BTstack's firmware table has the PID (`btstack_table`: VID,
-/// PID, firmware name, from btstack-sys::realtek_usb_firmware), else the
-/// OEM table. A PID of a family in REALTEK_CHIPS gives the family's PID
-/// when BTstack's table has that one with the same firmware (BTstack picks
+/// The Realtek PID for firmware lookup of any USB VID:PID: from the OEM
+/// table, else from the firmware table of the stack that runs
+/// (`btstack_table`: VID, PID, firmware name; BTstack's from
+/// btstack-sys::realtek_usb_firmware, the other stack's is
+/// crate::realtek_common::table::USB_FIRMWARE). A PID of a family in
+/// REALTEK_CHIPS gives the family's PID when that table has it with the same
+/// firmware (BTstack picks
 /// the files by the PID it is given, so it loads the same ones): an RTL8852BE
 /// module at 0BDA:4853 is the RTL8852BU of 0xB85B. None if not a known
 /// Realtek-based adapter.
 pub fn resolve_realtek_pid(vid: u16, pid: u16, btstack_table: &[(u16, u16, &str)]) -> Option<u16> {
     let oem = OEM_TABLE.iter().find(|m| m.vid == vid && m.pid == pid).map(|m| m.realtek_pid);
-    if vid == REALTEK_VID && oem.is_none() {
+    if oem.is_none() {
         // Realtek's VID is also on card readers and Wi-Fi: only PIDs
-        // BTstack or the OEM table know are Bluetooth
+        // the stack's table or the OEM table know are Bluetooth
         let &(_, _, fw_name) = btstack_table.iter().find(|&&(v, p, _)| v == vid && p == pid)?;
         let family = REALTEK_CHIPS.iter().find(|c| {
             c.fw_name == fw_name && btstack_table.iter().any(|&(v, p, f)| v == vid && p == c.pid && f == fw_name)
         });
         let resolved = family.map_or(pid, |c| c.pid);
-        tracing::debug!(target: LOG_TARGET, "realtek: 0x{vid:04X}:0x{pid:04X} in BTstack's table ({fw_name}), chip PID 0x{resolved:04X}");
+        tracing::debug!(target: LOG_TARGET, "realtek: 0x{vid:04X}:0x{pid:04X} in the firmware table ({fw_name}), chip PID 0x{resolved:04X}");
         return Some(resolved);
     }
     if let Some(r) = oem {

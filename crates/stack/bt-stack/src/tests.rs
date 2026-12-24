@@ -20,6 +20,8 @@ struct Fake {
     breaks: bool,
     /// Nobody answers the page for as long as the test runs
     silent_page: bool,
+    /// The most data it carries in one packet
+    max_acl_payload: Option<u16>,
     /// Its VID:PID
     usb: Option<(u16, u16)>,
     /// What the loader had done to it, in order
@@ -72,6 +74,10 @@ impl HciBackend for FakeBackend {
         assert!(!self.busy.load(Ordering::Acquire), "a command is still on its way");
         lock(&self.fake.log).push(format!("control {:02X}", request.request));
         Ok(vec![7])
+    }
+
+    fn max_acl_payload(&self) -> Option<u16> {
+        self.fake.max_acl_payload
     }
 
     fn usb_descriptors(&mut self) -> Option<UsbDescriptors> {
@@ -308,6 +314,14 @@ fn a_command_the_adapter_lists_wrongly_is_not_used() {
     for (usb, has) in [(None, true), (Some((0x0BDA, 0x8771)), true), (Some((0x10D7, 0xB012)), false)] {
         let (stack, _events) = start(&Fake { usb, ..Fake::default() });
         assert_eq!(stack.unwrap().controller().commands.read_encryption_key_size(), has);
+    }
+}
+
+#[test]
+fn the_transports_packet_limit_counts() {
+    for (max_acl_payload, used) in [(None, 1021), (Some(1023), 1021), (Some(200), 200)] {
+        let (stack, _events) = start(&Fake { max_acl_payload, ..Fake::default() });
+        assert_eq!(stack.unwrap().controller().acl_len, used);
     }
 }
 

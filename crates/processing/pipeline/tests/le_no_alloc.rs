@@ -140,7 +140,7 @@ fn le_rounds(eq: Option<EqHandle>) {
     let input = InputFormat { sample_rate: 44100, channels: 6, sample: SampleType::F32 };
     let mut encoder = LeEncoder::new(&plan, input).unwrap();
     if let Some(h) = &eq {
-        encoder = encoder.with_eq(h.clone());
+        encoder.set_eq(h.clone());
     }
     let queue = Arc::new(Mutex::new(SduQueue::new()));
     queue.lock().unwrap().configure(2, silence_set(&plan));
@@ -205,7 +205,9 @@ fn le_rounds_with_a_matrix_do_not_allocate() {
         .into();
     let input = InputFormat { sample_rate: 44100, channels: 6, sample: SampleType::F32 };
     let handle = MixHandle::default();
-    let mut encoder = LeEncoder::new(&plan, input).unwrap().with_channel_mask(0x3f).with_mixer(handle.clone());
+    let mut encoder = LeEncoder::new(&plan, input).unwrap();
+    encoder.set_channel_mask(0x3f);
+    encoder.set_mixer(handle.clone());
     let queue = Arc::new(Mutex::new(SduQueue::new()));
     queue.lock().unwrap().configure(2, silence_set(&plan));
     let blocks: Vec<Vec<u8>> = (0..200).map(|b| capture_block(b * 441)).collect();

@@ -1,6 +1,6 @@
 [package]
 name = "hci-transport"
-description = "HCI transports for the host stack (bt-hci contract): USB (WinUSB, macOS' IOKit or Linux' usbfs through nusb, or BlueCaster's own driver on Windows) and H4 over TCP (tools/emu)"
+description = "HCI transports for the host stack (bt-hci contract): USB (WinUSB, macOS' IOKit or Linux' usbfs through nusb, or BlueCaster's own driver on Windows), a controller of the system's own driver (Linux), and H4 over TCP (tools/emu)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,12 @@ tracing.workspace = true
 nusb = "0.2.8"
 # The driver link's requests (usb_link::driver)
 driver-proto.workspace = true
+# The program that opens a controller of the system's driver (hci_socket)
+hci-open-proto.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# hci_socket::linux: the socket passed to this process, poll and eventfd
+rustix = { version = "1", features = ["event", "net"] }
 
 [target.'cfg(windows)'.dependencies]
 # SCO over WinUSB isochronous pipes (usb.rs), the FFI side

@@ -61,6 +61,8 @@ struct Sim {
     /// Media packets received, and whether the ACL starts were flushable
     media: Vec<Vec<u8>>,
     flushable: Vec<(bool, bool)>,
+    /// The most data in one ACL packet
+    longest: usize,
     held: u16,
     answered: u32,
     /// AVDTP commands seen
@@ -90,6 +92,7 @@ impl Sim {
             assembler: Assembler::default(),
             media: Vec::new(),
             flushable: Vec::new(),
+            longest: 0,
             held: 0,
             answered: 0,
             signals: Vec::new(),
@@ -228,6 +231,7 @@ impl Sim {
     fn on_acl(&mut self, packet: &[u8]) {
         let (h, data) = AclHeader::parse(packet).unwrap();
         assert_eq!((h.handle, self.up), (H, true));
+        self.longest = self.longest.max(data.len());
         if self.t.hold_credits {
             self.held += 1;
         } else {
@@ -798,6 +802,31 @@ fn stream_commands_without_a_connection() {
     let bad = |step| stream_event(SessionEvent::Failed(step, Failure::BadState));
     let closed = stream_event(SessionEvent::Closed { by_device: false });
     assert_eq!(s.take(), [bad(Step::Configure), bad(Step::Start), bad(Step::Suspend), closed]);
+}
+
+#[test]
+fn packets_stay_below_the_transports_limit_too() {
+    for (limit, used) in [(None, 1021), (Some(1023), 1021), (Some(300), 300)] {
+        let mut s = Sim::new(Traits::default());
+        s.e.set_max_acl_payload(limit);
+        s.e.start();
+        s.run();
+        let [Event::Ready(info)] = &s.take()[..] else { panic!() };
+        assert_eq!(info.acl_len, used);
+        s.e.connect(s.now, A);
+        s.run();
+        s.e.configure(s.now, A, stream());
+        s.run();
+        s.e.start_stream(s.now, A);
+        s.run();
+        for n in 0..3 {
+            assert!(s.media(n));
+            s.run();
+        }
+        assert_eq!((s.media.len(), s.media[2].len()), (3, 612), "whole again at the headphones");
+        // The whole frame, or the limit
+        assert_eq!(s.longest, usize::from(used).min(616));
+    }
 }
 
 #[test]

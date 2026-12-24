@@ -3,6 +3,6 @@
 //! Core Audio's thread, which is a real-time thread already.
 
 /// Nothing to hold; the audio threads keep their normal priority
-pub(crate) fn register_mmcss() -> Option<()> {
+pub fn register_mmcss() -> Option<()> {
     None
 }

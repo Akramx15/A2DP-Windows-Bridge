@@ -1,0 +1,98 @@
+;
+; bluecasteraudio.inx: BlueCaster's virtual audio device (KMDF + ACX)
+;
+; Passes stampinf, InfVerif and Inf2Cat. Never installed yet (README.md,
+; "Status").
+;
+; The .inx goes through stampinf (DriverVer, $ARCH$, $KMDFVERSION$) when the
+; package is built. The device has no hardware: the installer creates it
+; under the ROOT enumerator with the hardware ID below.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = MEDIA
+ClassGuid   = {4D36E96C-E325-11CE-BFC1-08002BE10318}
+Provider    = %ProviderName%
+CatalogFile = bluecasteraudio.cat
+DriverVer   =
+PnpLockdown = 1
+
+[DestinationDirs]
+; Run from the driver store
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+bluecasteraudio.sys = 1,,
+
+; ---- Models ----
+
+[Manufacturer]
+%ProviderName% = BlueCaster, NT$ARCH$.10.0...19041
+
+[BlueCaster.NT$ARCH$.10.0...19041]
+%DeviceDesc% = BlueCasterAudio_Install, ROOT\BlueCasterAudio
+
+; ---- Install ----
+
+[BlueCasterAudio_Install.NT]
+CopyFiles = BlueCasterAudio_CopyFiles
+
+[BlueCasterAudio_CopyFiles]
+bluecasteraudio.sys
+
+[BlueCasterAudio_Install.NT.Services]
+AddService = BlueCasterAudio, 0x00000002, BlueCasterAudio_Service
+
+[BlueCasterAudio_Service]
+DisplayName   = %ServiceDesc%
+ServiceType   = 1               ; SERVICE_KERNEL_DRIVER
+StartType     = 3               ; SERVICE_DEMAND_START
+ErrorControl  = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary = %13%\bluecasteraudio.sys
+
+; ---- KMDF and ACX (both part of Windows, no coinstaller) ----
+
+[BlueCasterAudio_Install.NT.Wdf]
+KmdfService = BlueCasterAudio, BlueCasterAudio_WdfSection
+
+[BlueCasterAudio_WdfSection]
+KmdfLibraryVersion = $KMDFVERSION$
+
+; ---- Audio interfaces ----
+
+; The reference string is the circuit's name in src/speaker.rs
+[BlueCasterAudio_Install.NT.Interfaces]
+AddInterface = %KSCATEGORY_AUDIO%,    %KSNAME_Speaker%, BlueCasterAudio_Speaker
+AddInterface = %KSCATEGORY_RENDER%,   %KSNAME_Speaker%, BlueCasterAudio_Speaker
+AddInterface = %KSCATEGORY_REALTIME%, %KSNAME_Speaker%, BlueCasterAudio_Speaker
+
+[BlueCasterAudio_Speaker]
+AddReg = BlueCasterAudio_Speaker_AddReg
+
+[BlueCasterAudio_Speaker_AddReg]
+HKR,,CLSID,,%KSPROXY_CLSID%
+HKR,,FriendlyName,,%SpeakerName%
+; Event-driven streams, for every kind of endpoint of this interface
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+[Strings]
+KSNAME_Speaker = "Speaker0"
+
+KSPROXY_CLSID       = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSNODETYPE_ANY      = "{00000000-0000-0000-0000-000000000000}"
+PKEY_AudioEndpoint_Association               = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
+
+ProviderName = "BlueCaster"
+DiskName     = "BlueCaster Audio Driver Disk"
+DeviceDesc   = "BlueCaster"
+ServiceDesc  = "BlueCaster virtual audio device driver"
+SpeakerName  = "BlueCaster speaker"

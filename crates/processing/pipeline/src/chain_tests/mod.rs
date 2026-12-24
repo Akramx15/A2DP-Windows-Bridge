@@ -184,7 +184,7 @@ impl SduSink for NoSink {
 }
 
 /// A stream with one channel per `sources`
-fn plan(sources: &[ChannelSource]) -> StreamPlan {
+pub(crate) fn plan(sources: &[ChannelSource]) -> StreamPlan {
     let cis = |(i, &source): (usize, &ChannelSource)| CisPlan {
         device_id: 1,
         ase_id: i as u8 + 1,
@@ -249,13 +249,12 @@ fn le(what: &str, sources: &[ChannelSource], outputs: Outputs, (channels, mask):
         let gain = GainHandle::default();
         gain.set(0.7);
         let own = Playback::new(playback);
-        let mut encoder = LeEncoder::new(&plan(sources), input)
-            .unwrap()
-            .with_channel_mask(mask)
-            .with_mixer(handle.clone())
-            .with_eq(own.eq.clone())
-            .with_crossfeed(own.xf.clone())
-            .with_gain(gain.clone());
+        let mut encoder = LeEncoder::new(&plan(sources), input).unwrap();
+        encoder.set_channel_mask(mask);
+        encoder.set_mixer(handle.clone());
+        encoder.set_eq(own.eq.clone());
+        encoder.set_crossfeed(own.xf.clone());
+        encoder.set_gain(gain.clone());
 
         let mut old = Reference::new(run[0].0, channels, mask, outputs, RATE);
         let lanes = if outputs == Outputs::Front { 2 } else { LANES };
@@ -334,13 +333,15 @@ fn streams_without_a_matrix_play_what_they_played() {
                 let own = Playback::new(playback);
                 let lanes = if sources.len() == 2 { 2 } else { LANES };
                 let handle = MixHandle::named("test");
-                let mut encoder = LeEncoder::new(&plan(sources), input).unwrap().with_channel_mask(mask);
+                let mut encoder = LeEncoder::new(&plan(sources), input).unwrap();
+                encoder.set_channel_mask(mask);
                 let mut old_post = None;
                 if post && lanes == 2 {
-                    encoder = encoder.with_stereo_post(handle.clone());
+                    encoder.set_stereo_post(handle.clone());
                     old_post = Some(StereoPost::new(handle.clone(), RATE, true));
                 }
-                let mut encoder = encoder.with_eq(own.eq.clone()).with_crossfeed(own.xf.clone());
+                encoder.set_eq(own.eq.clone());
+                encoder.set_crossfeed(own.xf.clone());
                 let mut old_eq = EqProcessor::new(own.eq.clone(), RATE, lanes);
                 let mut old_xf = CrossfeedProcessor::new(own.xf.clone(), RATE);
                 let speakers = speaker_matrix(channels, mask).0;

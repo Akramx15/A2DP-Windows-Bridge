@@ -974,13 +974,14 @@ impl StereoPost {
 
 impl Mixer {
     /// For a source of `channels` with the speakers of `mask` at `rate`
-    /// (Hz), a stream with those outputs. Allocates.
-    pub fn new(handle: MixHandle, channels: usize, mask: u32, outputs: Outputs, rate: u32) -> Mixer {
+    /// (Hz), a stream with those outputs. Allocates, and stays where it is
+    /// built.
+    pub fn new(handle: MixHandle, channels: usize, mask: u32, outputs: Outputs, rate: u32) -> Box<Mixer> {
         let unused = unused_speakers(channels, mask);
         if unused != 0 {
             tracing::warn!(target: LOG_TARGET, "{}: no column for the source's speakers 0x{unused:x}, they are not heard", handle.name());
         }
-        let mut m = Mixer {
+        let mut m = Box::new(Mixer {
             handle,
             seen: UNSEEN,
             channels,
@@ -1004,7 +1005,7 @@ impl Mixer {
             plain: false,
             bypassed: false,
             delay_us: 0,
-        };
+        });
         m.refresh();
         m
     }

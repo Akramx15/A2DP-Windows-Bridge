@@ -27,6 +27,12 @@ statuses, and the `check` functions every request passes before the driver
 touches the device. This crate depends on it by path, so both sides always
 build from the same definitions.
 
+Everything the driver decides without calling Windows is in a second crate,
+[`driver-logic`](../../crates/transport/driver-logic/src/lib.rs): status
+mapping, descriptor parsing, pipe lookup, request admission, the layout of
+isochronous transfers, slot bookkeeping and the power state. That crate has
+no `unsafe` code, and its tests run without the WDK.
+
 The crate is its own Cargo workspace. The app's workspace does not include
 it, so building the app never needs the WDK.
 
@@ -81,19 +87,59 @@ stack is only 24 KB on x64.
 them with the test VM's own certificate. Without that flag, cargo-wdk signs
 them with its own self-signed test certificate.
 
+stampinf writes the INF's `DriverVer`: today's date and, by default, the
+time of day as the version. For a package that ships, use the crate version
+from `Cargo.toml` with `.0` added, which is also the version the driver
+reports in `GET_VERSION`:
+
+```powershell
+$env:STAMPINF_VERSION = "0.1.0.0"
+cargo wdk build --profile release --sign-mode off
+```
+
+The app compares `DriverVer` with the installed driver, the date first, and
+offers an update when the shipped package is newer. Ship the same package
+again until the driver changes.
+
 `cargo make` (the older flow, see `Makefile.toml`) builds the same package,
 but it needs permission to create symbolic links (Developer Mode or an
 elevated shell). With current Cargo, its scripts can also fail to link
 (LNK1104) because their paths exceed 260 characters.
 
+`Cargo.lock` names the version of `driver-proto`, which is the app's
+version. After a version bump, `cargo update driver-proto` brings the entry
+up to date. A build without `--locked` does the same.
+
+### CI
+
+The `driver` workflow (`.github/workflows/driver.yml`) builds the package for
+x64 and ARM64 on every pull request that touches the driver or `driver-proto`.
+The workflow also runs clippy, checks the crates' licences and checks the INF
+with InfVerif: `/u` (part of `cargo wdk build`), `/w` (Windows Driver rules) and
+`/h` (what a signature from Microsoft requires). The unsigned packages are
+attached to the run for 7 days.
+
+The runner image has no WDK, so the workflow takes WDK 10.0.26100 from
+Microsoft's NuGet packages. LLVM is 17.0.6, as in `setup-host.ps1`. Change the
+versions in both places. ARM64 is compiled on x64 and has never run on a
+device. `cargo fmt --check` only reports for now, because the sources have
+not been formatted yet.
+
 ### Tests
 
-`status.rs` and `descriptors.rs` are pure and have unit tests. The tests
-compile (`cargo clippy --all-targets`), but they do not run yet: the test
-program links the kernel libraries too, and those clash with the user-mode
-C runtime (LNK2005). Running them requires moving the two modules into their
-own crate. The contract's own tests run anywhere:
-`cargo test -p driver-proto` from the repository root.
+The driver crate itself has no unit tests: a test program would link the
+kernel libraries, and those clash with the user-mode C runtime (LNK2005).
+The logic that needs no kernel is in `driver-logic`, and the contract is in
+`driver-proto`. Both belong to the app's workspace. Their tests need no WDK
+and also run in CI:
+
+```powershell
+# from the repository root
+cargo test -p driver-logic -p driver-proto
+```
+
+These tests do not cover the calls into WDF and the USB stack. Only a run on
+an adapter does (see "First hardware bring-up").
 
 ## Signing
 
@@ -130,6 +176,10 @@ package agree on these, kept in `driver_proto` (`SERVICE_NAME`,
   model section, so the placeholder ID below is all the INF needs
 - after a restore it removes the package from the driver store once no
   device uses it
+- `bluecaster-driver.exe update` installs a newer package on an adapter that
+  is already on the driver, then removes the package it replaced (see
+  "Updating an installed driver" in
+  [docs/driver-method-dev.md](../../docs/driver-method-dev.md))
 
 The steps:
 
@@ -211,7 +261,7 @@ from the I/O manager, results are clamped to the buffers.
 
 ### Statuses
 
-`status.rs` maps every result to the contract's values: a stall
+`driver_logic::status` maps every result to the contract's values: a stall
 (`USBD_STATUS_STALL_PID` / `ENDPOINT_HALTED`) becomes `UNSUCCESSFUL`
 (`ERROR_GEN_FAILURE`, as WinUSB); cancel becomes `CANCELLED` (or
 `DEVICE_NOT_CONNECTED` once the adapter is gone, or `IO_TIMEOUT` when the
@@ -336,10 +386,13 @@ rest need a high-speed adapter, a physical PC or the app.
     while the service held the adapter open. The pending reads failed with
     Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
     voice link was up at the time. When the adapter came back, the core
-    found it at its next adapter check. That check runs every 5 minutes
-    while no adapter is present. Windows registered the adapter 79 s before
-    the core opened it. On both the driver and WinUSB, the core gets no
-    notification when an adapter arrives.
+    found it only at its next 5-minute check, 79 s after Windows had
+    registered it. Since then the core asks Windows to notify it when an
+    adapter arrives or leaves, on both the driver and WinUSB
+    (`CM_Register_Notification`). It checks the adapters about 0.3 s after
+    the last notification. The 5-minute check stays as a fallback. The
+    notifications have been tested with unit tests only, not with a real
+    unplug.
 
 ## First hardware bring-up
 
