@@ -301,4 +301,5 @@ While BlueCaster is running, the system's own Bluetooth cannot use the adapter. 
 
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
 - **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. If a file is compressed (`.zst`, `.xz`), decompress it into the firmware folder.
-- **Not supported yet:** The headset microphone, LE Audio, and Realtek adapters that need firmware, such as the TP-Link UB500.
+- **Not supported yet:** The headset microphone and LE Audio.
+- **Realtek adapters:** The firmware loader for adapters such as the TP-Link UB500 is new and not yet tested on real hardware. See [Realtek chips on Linux](chip-support#realtek-chips-on-linux).
