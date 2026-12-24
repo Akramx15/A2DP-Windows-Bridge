@@ -64,6 +64,23 @@ pwsh ./build.ps1
 cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 ```
 
+## Linux에서 빌드하기 {#linux}
+
+Linux에서는 명령줄 프로그램인 `bluecaster-core`만 빌드할 수 있습니다. Ubuntu 24.04나 Debian에서는 필요한 패키지를 설치한 다음 빌드하세요.
+
+```bash
+sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
+cargo build --release -p bluecaster-core-exe
+```
+
+소리를 캡처하는 테스트에는 `pipewire`, `pipewire-bin`, `wireplumber` 패키지도 필요합니다. 이 테스트는 데스크톱의 PipeWire 세션과 분리된 자체 세션에서 실행됩니다.
+
+```bash
+python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewire -- --test-threads 1
+```
+
+`target/release/bluecaster-core --cli`로 프로그램을 시작하세요. 어댑터 접근 설정과 보낼 소리 선택은 [설치 가이드](setup#linux)에서 설명합니다.
+
 ## `--recursive` 없이 이미 클론한 경우
 
 ```bash
@@ -91,7 +108,7 @@ BlueCaster/
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
 │   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)

@@ -601,6 +601,7 @@ Consulte [Compilación](building#emu).
 | Opción | Descripción |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | Un controlador virtual por TCP en lugar del adaptador WinUSB |
+| `--hci-socket <hciN>` | Linux: usar este adaptador, por ejemplo `hci0`, mediante el controlador del sistema. Consulte [Instalación](setup#linux-system-driver) |
 | `--test-tone` | 1 kHz a la izquierda / 1,5 kHz a la derecha en lugar del audio capturado |
 | `--duration <s>` | Detenerse tras ese número de segundos |
 | `--sessions <n>` | Transmitir n veces seguidas, como Desconectar / Conectar en la aplicación |

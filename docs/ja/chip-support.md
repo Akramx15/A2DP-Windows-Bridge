@@ -20,9 +20,24 @@ BlueCaster は Bluetooth アダプターを（WinUSB を通して）直接動か
 
 ローダーのないチップは、まだ誰もローダーを書いていないため使えません。ほかの MediaTek チップに取り組むときは、`crates/transport/bt-chips/src/mediatek.rs` にある MT79xx 用のローダーを土台にしてください。
 
+### Linux での Realtek チップ {#realtek-chips-on-linux}
+
+Linux では、BlueCaster は別のローダーで Realtek のファームウェアを読み込ませます。このローダーは、実際のアダプターではまだ試していません。
+
+| | Realtek チップ |
+|:--|:--|
+| ローダーがあるもの | RTL8723B、RTL8723D、RTL8761A、RTL8761B、RTL8821A、RTL8821C、RTL8822B、RTL8822C、RTL8851B、RTL8852A、RTL8852B、RTL8852BT、RTL8852C、RTL8922A |
+| ローダーがまだないもの | RTL8723A、RTL8723F、RTL8725A、RTL8821D、RTL8822E、RTL8851A、RTL8922D |
+
+ほとんどのディストリビューションでは、ファームウェアのファイルが `/lib/firmware/rtl_bt` に入っています。入っていない場合は、linux-firmware の `rtl_bt/` フォルダーにあるファイルを `~/.config/bluecaster/firmware` にコピーしてください。TP-Link UB500 には `rtl8761bu_fw.bin` と `rtl8761bu_config.bin` が必要です。
+
+ファイル名が `.zst` または `.xz` で終わるファイルは、`~/.config/bluecaster/firmware` に展開してください。
+
+### ローダーを追加する
+
 このページでは、ローダーを追加する手順を説明します。
 
-- 作業には、そのチップを積んだアダプターが必要です。メンテナーは持っていません。
+- 作業には、対応させたいチップを積んだアダプターが必要です。メンテナーは持っていません。
 - コードを書かなくても協力できます。手順 1 と 2 を行えば、コントリビューターに必要なレポートを作成できます。
 
 {: .note }
