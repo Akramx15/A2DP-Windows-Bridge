@@ -25,9 +25,11 @@ import sys
 import time
 
 import run_test as rt
+from rust_controllers import RustControllers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
+PC_ADDRESS = '00:A2:D0:00:00:01'
 SINK_ADDRESS = '00:A2:D0:00:00:02'
 READY_TIMEOUT_S = 20
 
@@ -83,6 +85,12 @@ def stream(args, out, options, rounds, port, captures):
     """Runs the sink and the example; why it failed, or nothing"""
     env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUTF8='1', PYTHONDONTWRITEBYTECODE='1', NO_COLOR='1')
     sink_log = os.path.join(out, 'sink.log')
+    controllers = None
+    if args.rust_controller:
+        controllers = RustControllers(args.rust_controller, [(port, PC_ADDRESS, None), (0, SINK_ADDRESS, None)],
+                                      os.path.join(out, 'controllers.log'))
+        options = options + ['--rust-controller', str(controllers.ports[1]),
+                             '--rust-control', str(controllers.control)]
     with open(sink_log, 'w', encoding='utf-8') as sink_out, \
             open(os.path.join(out, 'source.log'), 'w', encoding='utf-8') as source_out:
         command = [args.python, '-u', os.path.join(HERE, 'emu_sink.py'), '--port', str(port)]
@@ -105,6 +113,8 @@ def stream(args, out, options, rounds, port, captures):
         finally:
             sink.terminate()
             sink.wait(10)
+            if controllers:
+                controllers.stop()
 
 
 def run_case(args, name, port):
@@ -158,6 +168,8 @@ def main():
     target = os.environ.get('CARGO_TARGET_DIR', os.path.join(REPO, 'target'))
     parser.add_argument('--example', default=os.path.join(target, 'debug', 'examples', exe('host_smoke')))
     parser.add_argument('--python', default=venv_python(os.path.join(HERE, '.venv')), help='runs the sink')
+    parser.add_argument('--rust-controller', metavar='PROGRAM',
+                        help='use the controllers of this bluecaster-emu instead of Bumble\'s')
     parser.add_argument('--port', type=int, default=47700, help='the first of one TCP port per case')
     parser.add_argument('--duration', type=float, default=5, help='seconds per round')
     parser.add_argument('--out', default=os.path.join(HERE, 'out'))

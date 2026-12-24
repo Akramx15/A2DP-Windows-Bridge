@@ -4415,12 +4415,16 @@ def main():
     parser.add_argument('--bluecaster', help='BlueCaster core executable to test '
                                              f'(default: target/release/{exe("bluecaster-core")})')
     parser.add_argument('--decoder', help='bluecaster_decode executable (default: <build-dir>/a2dp_decode/<config>)')
+    parser.add_argument('--rust-controller', metavar='PROGRAM',
+                        help='the b2b-* cases on the controllers of this bluecaster-emu instead of Bumble\'s')
     parser.add_argument('--out', default=os.path.join(HERE, 'out'))
     parser.add_argument('--base-port', type=int, default=BASE_PORT,
                         help='first TCP port (LE Audio cases use +100); change it to run several tests at once')
     parser.add_argument('--jobs', '-j', type=int, default=1,
                         help='cases to run at a time (default: %(default)s; keyboard and mouse cases: always 1)')
     args = parser.parse_args()
+    if args.rust_controller and not (args.sink and all(c in sink_tests.B2B_CASES for c in args.sink)):
+        parser.error('--rust-controller runs only the cases --sink ' + ' '.join(sink_tests.B2B_CASES))
     args.bluecaster = args.bluecaster or os.path.join(REPO, 'target', args.config.lower(), exe('bluecaster-core'))
     args.decoder = args.decoder or decoder_path(args.build_dir, args.config)
     for path, hint in ((VENV_PYTHON, 'run: python tools/emu/setup_env.py'),
