@@ -11,6 +11,9 @@ publish.workspace = true
 libc = "0.2"
 # thread_priority.rs: the Mach calls, which libc hands over to this crate
 mach2 = "0.6"
+# audio.rs: Core Audio's device properties, and the strings that hold a UID
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString"] }
 
 [lints]
 workspace = true

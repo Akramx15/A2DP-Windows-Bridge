@@ -3,7 +3,8 @@
 
 use std::sync::Once;
 
-use mac_sys::thread_priority::{Error, RealTimeGuard, UserInteractiveGuard};
+use mac_sys::Error;
+use mac_sys::thread_priority::{RealTimeGuard, UserInteractiveGuard};
 
 /// The log target of this function on Windows, which log filters match on
 const LOG_TARGET: &str = "audio_capture";

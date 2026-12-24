@@ -11,7 +11,6 @@
 //! Both belong to the calling thread, so the guards are not `Send`.
 
 use std::ffi::c_int;
-use std::fmt;
 use std::marker::PhantomData;
 use std::time::Duration;
 
@@ -24,6 +23,8 @@ use mach2::thread_policy::{
     THREAD_TIME_CONSTRAINT_POLICY_COUNT, thread_policy_get, thread_policy_set, thread_time_constraint_policy,
 };
 
+use crate::Error;
+
 /// How often an audio thread has work: BlueCaster's sources and encoders go
 /// in blocks of about 10 ms
 const PERIOD: Duration = Duration::from_millis(10);
@@ -34,23 +35,6 @@ const COMPUTATION: Duration = Duration::from_millis(2);
 /// The time from waking to being done. Half a block, as a block passes
 /// through several such threads one after the other.
 const CONSTRAINT: Duration = Duration::from_millis(5);
-
-/// A call the system refused
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Error {
-    /// The function's name
-    pub call: &'static str,
-    /// kern_return_t of a Mach call, errno of a pthread call
-    pub code: i32,
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} failed: error {}", self.call, self.code)
-    }
-}
-
-impl std::error::Error for Error {}
 
 fn mach(call: &'static str, code: c_int) -> Result<(), Error> {
     if code == KERN_SUCCESS { Ok(()) } else { Err(Error { call, code }) }

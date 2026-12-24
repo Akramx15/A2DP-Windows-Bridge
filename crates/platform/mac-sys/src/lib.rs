@@ -2,10 +2,33 @@
 //! as small safe functions. Like win-sys on Windows, this is the one crate
 //! with unsafe code for macOS: it takes no decision and writes no log line.
 //!
+//! - [`audio`]: what Core Audio knows about a device and cpal does not tell,
+//!   the device volume and the default device.
 //! - [`thread_priority`]: the scheduling of the threads that carry audio.
 //!
 //! Empty on other systems.
 
 #![cfg(target_os = "macos")]
 
+pub mod audio;
 pub mod thread_priority;
+
+use std::fmt;
+
+/// A call the system refused
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Error {
+    /// The function's name
+    pub call: &'static str,
+    /// kern_return_t of a Mach call, errno of a pthread call, OSStatus of a
+    /// Core Audio call
+    pub code: i32,
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} failed: error {}", self.call, self.code)
+    }
+}
+
+impl std::error::Error for Error {}
