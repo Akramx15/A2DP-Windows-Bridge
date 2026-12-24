@@ -215,6 +215,8 @@ impl Channels {
                 self.list.extend(sink.map(|sink| Channel { id, sink, opening: None }));
                 engine.answer_channel(now, *handle, *cid, taken.then_some(id));
             }
+            // The engine's own
+            AppEvent::Accepted { .. } => {}
             AppEvent::Open { id, mtu } => {
                 let Some(i) = at(&self.list, *id) else { return };
                 let c = &mut self.list[i];

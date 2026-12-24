@@ -79,6 +79,7 @@ pub enum Output {
     Encrypted {
         handle: u16,
         key_size: Option<u8>,
+        aes_ccm: bool,
     },
     RoleChanged {
         addr: BdAddr,
@@ -111,7 +112,6 @@ enum Security {
     },
 }
 
-#[derive(Debug)]
 struct Link {
     handle: u16,
     addr: BdAddr,
@@ -120,11 +120,22 @@ struct Link {
     role: Role,
     /// Encryption is on and its key is long enough
     encrypted: bool,
+    /// ... with AES-CCM, the cipher of Secure Connections
+    aes_ccm: bool,
+    /// The link key in use
+    key: Option<[u8; 16]>,
     /// Encryption is on, the size of its key was asked for
     checking: bool,
     security: Security,
     /// Disconnect was sent; until when its end is waited for
     closing: Option<Time>,
+}
+
+/// Without its key
+impl std::fmt::Debug for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Link(0x{:04X}, encrypted {}, {:?})", self.handle, self.encrypted, self.security)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +189,11 @@ impl Links {
     /// Whether the controller has Read Encryption Key Size
     pub fn set_key_sizes(&mut self, known: bool) {
         self.key_sizes = known;
+    }
+
+    /// Whether devices may pair that are not asked to
+    pub fn set_pair_incoming(&mut self, may: bool) {
+        self.pair_incoming = may;
     }
 
     pub fn next_output(&mut self) -> Option<Output> {
@@ -315,10 +331,23 @@ impl Links {
     pub fn link_key_reply(&mut self, addr: BdAddr, key: Option<[u8; 16]>) {
         let Some(i) = self.key_requests.iter().position(|r| r.0 == addr) else { return };
         self.key_requests.remove(i);
+        self.use_key(addr, key);
         self.command(match key {
             Some(key) => Command::LinkKeyRequestReply { addr, key },
             None => Command::LinkKeyRequestNegativeReply { addr },
         });
+    }
+
+    fn use_key(&mut self, addr: BdAddr, key: Option<[u8; 16]>) {
+        if let Some(l) = self.links.iter_mut().find(|l| l.addr == addr) {
+            l.key = key;
+        }
+    }
+
+    /// The link key, if the link is encrypted with Secure Connections: LE
+    /// keys may be made from it
+    pub fn secure_key(&self, handle: u16) -> Option<[u8; 16]> {
+        self.links.iter().find(|l| l.handle == handle && l.encrypted && l.aes_ccm)?.key
     }
 
     /// Asks to become the central of a link the device opened
@@ -364,7 +393,8 @@ impl Links {
         l.checking = false;
         if key_size.map_or(!known, |size| size >= MIN_KEY_SIZE) {
             l.encrypted = true;
-            self.out.push_back(Output::Encrypted { handle, key_size });
+            let aes_ccm = l.aes_ccm;
+            self.out.push_back(Output::Encrypted { handle, key_size, aes_ccm });
             self.security_ended(handle, Ok(()));
         } else {
             self.security_ended(handle, Err(failure));
@@ -411,10 +441,10 @@ impl Links {
             Event::ConnectionComplete { status, handle, addr, link_type: LinkType::Acl } => {
                 self.on_connection_complete(now, status, handle, addr);
             }
-            Event::ConnectionRequest { addr, link_type, .. } => {
-                // Voice links are for a module of their own
+            // Voice links are hfp's
+            Event::ConnectionRequest { addr, link_type: LinkType::Acl, .. } => {
                 let known = self.links.iter().any(|l| l.addr == addr);
-                self.command(if link_type == LinkType::Acl && !known {
+                self.command(if !known {
                     Command::AcceptConnectionRequest { addr, role: Role::Peripheral }
                 } else {
                     Command::RejectConnectionRequest { addr, reason: status::REJECTED_LIMITED_RESOURCES }
@@ -432,7 +462,10 @@ impl Links {
                 }
             }
             Event::AuthenticationComplete { status, handle } => self.security_refused(now, handle, status, false),
-            Event::EncryptionChange { status: status::SUCCESS, handle, on: true, key_size } => {
+            Event::EncryptionChange { status: status::SUCCESS, handle, on: true, aes_ccm, key_size } => {
+                if let Some(l) = self.link(handle) {
+                    l.aes_ccm = aes_ccm;
+                }
                 self.encryption_on(now, handle, key_size);
             }
             Event::EncryptionChange { status: status::SUCCESS, handle, .. } => {
@@ -457,6 +490,7 @@ impl Links {
                 self.out.push_back(Output::KeyNeeded { addr });
             }
             Event::LinkKeyNotification { addr, key, key_type } => {
+                self.use_key(addr, Some(key));
                 self.out.push_back(Output::KeyCreated { addr, key, key_type });
             }
             Event::IoCapabilityRequest { addr } => {
@@ -512,6 +546,8 @@ impl Links {
             by_device: incoming,
             role,
             encrypted: false,
+            aes_ccm: false,
+            key: None,
             checking: false,
             security: Security::None,
             closing: None,
@@ -777,7 +813,7 @@ mod tests {
             ]
         );
         l.on_event(T0, &encrypted());
-        let on = Output::Encrypted { handle: 1, key_size: None };
+        let on = Output::Encrypted { handle: 1, aes_ccm: false, key_size: None };
         assert_eq!(out(&mut l), [on, Output::Security { handle: 1, result: Ok(()) }]);
         assert!(l.is_encrypted(1));
         l.secure(T0, 1);
@@ -828,7 +864,7 @@ mod tests {
         assert_eq!(out(&mut l), [Output::Security { handle: 1, result: Err(5) }]);
         for collision in [
             Event::AuthenticationComplete { status: 0x2A, handle: 1 },
-            Event::EncryptionChange { status: 0x23, handle: 1, on: false, key_size: None },
+            Event::EncryptionChange { status: 0x23, handle: 1, on: false, aes_ccm: false, key_size: None },
         ] {
             l.secure(T0, 1);
             l.on_event(T0, &collision);
@@ -853,12 +889,18 @@ mod tests {
         assert_eq!(notes(&mut l), [Note::CrossedPage, Note::CrossedLink]);
         for device_goes_on in [true, false] {
             l.secure(T0, 1);
-            l.on_event(T0, &Event::EncryptionChange { status: 0x2A, handle: 1, on: false, key_size: None });
+            l.on_event(
+                T0,
+                &Event::EncryptionChange { status: 0x2A, handle: 1, on: false, aes_ccm: false, key_size: None },
+            );
             assert_eq!(notes(&mut l), [Note::Collision { encryption: true, status: 0x2A }]);
             if device_goes_on {
                 l.on_event(T0, &encrypted());
                 assert_eq!(notes(&mut l), [Note::DeviceSecured]);
-                l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: false, key_size: None });
+                l.on_event(
+                    T0,
+                    &Event::EncryptionChange { status: 0, handle: 1, on: false, aes_ccm: false, key_size: None },
+                );
             } else {
                 l.on_timeout(DEVICE_SECURITY_TIMEOUT);
                 assert_eq!(notes(&mut l), [Note::DeviceDidNotSecure { encryption: true }]);
@@ -868,7 +910,7 @@ mod tests {
 
     /// Encryption came on; what the controller tells of its key
     fn encrypted() -> Event {
-        Event::EncryptionChange { status: 0, handle: 1, on: true, key_size: None }
+        Event::EncryptionChange { status: 0, handle: 1, on: true, aes_ccm: false, key_size: None }
     }
 
     #[test]
@@ -898,7 +940,7 @@ mod tests {
                 let status = answer.err().unwrap_or(status::INSUFFICIENT_SECURITY);
                 let expected = if good {
                     [
-                        Output::Encrypted { handle: 1, key_size: answer.ok() },
+                        Output::Encrypted { handle: 1, aes_ccm: false, key_size: answer.ok() },
                         Output::Security { handle: 1, result: Ok(()) },
                     ]
                 } else {
@@ -913,7 +955,7 @@ mod tests {
         // Version 2 of the event tells it at once
         let mut l = connected();
         l.set_key_sizes(true);
-        l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: true, key_size: Some(1) });
+        l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: true, aes_ccm: false, key_size: Some(1) });
         assert!(!l.is_encrypted(1) && !l.is_up(1));
     }
 
@@ -946,12 +988,10 @@ mod tests {
     }
 
     #[test]
-    fn voice_and_second_links_are_refused() {
+    fn a_second_link_is_refused() {
         let mut l = connected();
-        for (addr, link_type) in [(A, LinkType::Acl), (B, LinkType::Esco)] {
-            l.on_event(T0, &Event::ConnectionRequest { addr, class: 0, link_type });
-            let reject = Command::RejectConnectionRequest { addr, reason: status::REJECTED_LIMITED_RESOURCES };
-            assert_eq!(out(&mut l), [Output::Command(reject)]);
-        }
+        l.on_event(T0, &Event::ConnectionRequest { addr: A, class: 0, link_type: LinkType::Acl });
+        let reject = Command::RejectConnectionRequest { addr: A, reason: status::REJECTED_LIMITED_RESOURCES };
+        assert_eq!(out(&mut l), [Output::Command(reject)]);
     }
 }

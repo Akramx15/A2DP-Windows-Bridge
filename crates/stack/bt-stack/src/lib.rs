@@ -13,12 +13,14 @@
 #![forbid(unsafe_code)]
 
 mod channels;
+mod le;
 mod loader;
 mod media;
 mod playback;
 mod run;
 #[cfg(test)]
 mod tests;
+mod voice;
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,15 +40,31 @@ pub use bt_engine::avrcp::AvrcpEvent;
 pub use bt_engine::channels::{End, Target};
 pub use bt_engine::details::Detail;
 pub use bt_engine::hci::{ControllerInfo, Fault, OPTIONAL_TIMEOUT};
+pub use bt_engine::hfp::{HfpEvent, Refusal};
 pub use bt_engine::inquiry::{InquiryEvent, PagingHint};
+pub use bt_engine::le::att::{Answer as GattAnswer, Characteristic, NO_ANSWER, Operation, Service, property};
+pub use bt_engine::le::link::ConnectFailure as LeConnectFailure;
+pub use bt_engine::le::{AdvReport, ConnectionParams, CrossFailure, Event as LeEvent, LeAddr, ScanTiming};
 pub use bt_engine::sdp::QueryError;
+pub use bt_engine::sink::SinkEvent;
+pub use bt_engine::smp::crypto::resolves;
+pub use bt_engine::smp::{Bond, Failure as PairFailure};
 pub use bt_engine::{Config, Event, Note, Role};
 pub use bt_proto::BdAddr;
+pub use bt_proto::att::Uuid;
 pub use bt_proto::avrcp::operation;
 pub use bt_proto::hci::status;
 pub use bt_proto::sdp;
 pub use channels::{Accept, ChannelEnd, ChannelError, ChannelEvent, ChannelSink, Done, next_channel_id};
+pub use le::LeError;
 pub use loader::{LoadFailure, LoaderSetup};
+pub use voice::{VoiceData, VoiceError, codec_name, volume_of};
+
+/// Random bytes from the operating system, for [`Config::random`]. Keys made
+/// from anything else could be guessed: without them the stack ends.
+pub fn random(bytes: &mut [u8]) {
+    getrandom::fill(bytes).expect("the operating system gives random bytes");
+}
 
 /// Longer than the engine's own bring-up takes to give up
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -65,8 +83,13 @@ pub trait KeyStore: Send {
 /// Told of what happens, on the stack's thread: it must not wait, and must
 /// not call the [`Stack`]. A call returns after its result was told here.
 pub trait Observer: Send {
-    /// Keys are not told ([`KeyStore`])
+    /// Link keys are not told ([`KeyStore`])
     fn event(&mut self, event: &Event);
+    /// The link to `addr` was just encrypted with Secure Connections: whether
+    /// the device is asked for its LE keys. [`LeEvent::CrossKeys`] follows.
+    fn asks_le_keys(&mut self, _addr: BdAddr) -> bool {
+        false
+    }
     /// The stack has ended, `asked` to or not. Nothing follows.
     fn ended(&mut self, why: &str, asked: bool);
 }
@@ -204,6 +227,11 @@ enum Message {
     AskName(BdAddr, PagingHint, Duration),
     CancelName,
     Channel(channels::Request),
+    Le(le::Request),
+    Voice(voice::Request),
+    /// This PC as a speaker: the endpoints, the class of device, how long
+    /// devices find it. None: not any more.
+    Sink(Option<(Vec<LocalEndpoint>, u32, Duration)>),
     Volume(BdAddr, u8),
     RestoreVolume(Option<u8>),
     MediaKeys(bool),
@@ -457,6 +485,18 @@ impl Stack {
     /// [`InquiryEvent::Named`] follows
     pub fn cancel_name(&self) {
         let _ = self.messages.send(Message::CancelName);
+    }
+
+    /// Lets devices stream to this PC, one at a time: they find it for
+    /// `visible`, as a device of `class`, and may pair as long.
+    /// [`Event::Sink`] tells of them. False: the stack has ended.
+    pub fn sink_on(&self, endpoints: Vec<LocalEndpoint>, class: u32, visible: Duration) -> bool {
+        self.messages.send(Message::Sink(Some((endpoints, class, visible)))).is_ok()
+    }
+
+    /// Ends that, and the source's link
+    pub fn sink_off(&self) {
+        let _ = self.messages.send(Message::Sink(None));
     }
 
     /// Sets the headphones' volume (0 to 127) over AVRCP, if it is up. While

@@ -1,4 +1,4 @@
-//! HCI commands, events and ACL data packets (Core Vol 4 Part E), without
+//! HCI commands, events, ACL and SCO data packets (Core Vol 4 Part E), without
 //! the H4 packet type byte: the transport carries it separately.
 //!
 //! Only what the stack uses is typed. Another command is a variant of
@@ -9,11 +9,15 @@
 mod acl;
 mod command;
 mod event;
+pub mod le;
+mod sco;
 pub mod status;
 
 pub use acl::{AclHeader, Boundary};
 pub use command::{Command, opcode};
-pub use event::{Event, Inquired, LinkType};
+pub use event::{Event, Inquired, LinkType, SyncLink};
+pub use le::{LeCommand, LeEvent};
+pub use sco::{ScoHeader, SyncParams, packet_type};
 
 /// A connection handle takes 12 bits
 pub const HANDLE_MASK: u16 = 0x0FFF;

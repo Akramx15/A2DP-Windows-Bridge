@@ -27,7 +27,9 @@ Tools that do this are listed on [Works With](works-with).
 
 ## Connecting
 
-The core (`bluecaster-core.exe`) runs whenever BlueCaster runs, with or without the window. The core listens on a named pipe for the user it runs as:
+The core (`bluecaster-core.exe`) runs whenever BlueCaster runs, with or without the window. On Windows, the core listens on a named pipe for the user it runs as. On Linux and macOS, the core listens on a [Unix domain socket](#socket) instead.
+
+The pipe's name is:
 
 ```
 \\.\pipe\bluecaster-<user SID>
@@ -42,6 +44,22 @@ The core (`bluecaster-core.exe`) runs whenever BlueCaster runs, with or without 
 
 {: .note }
 Through 2.0.x the pipe was named `\\.\pipe\a2dpwb-<user SID>`. BlueCaster 3.0.0 serves **both** names, and keeps serving the old one for at least 6 months after 3.0.0. A client should try `bluecaster-<user SID>` first and fall back to the old name. The protocol version stays 1.
+
+### The socket on Linux and macOS {#socket}
+
+Support for Linux and macOS is experimental, and there is no window or tray icon yet. Start the core with `bluecaster-core` and stop it with `bluecaster-core --quit`. The core listens on a Unix domain stream socket:
+
+| System | Path |
+|:-------|:-----|
+| Linux | `$XDG_RUNTIME_DIR/bluecaster/core.sock` |
+| Linux without `XDG_RUNTIME_DIR` | `<settings folder>/run/core.sock` |
+| macOS | `<settings folder>/run/core.sock` |
+
+- The settings folder is `~/.config/bluecaster` on Linux (or `$XDG_CONFIG_HOME/bluecaster`) and `~/Library/Application Support/BlueCaster` on macOS. `BLUECASTER_CONFIG_DIR` overrides both.
+- Frames, the handshake and requests are the same as on Windows. Requests for Windows-only features return an error.
+- Only programs running as the same user can connect. The folder has mode `0700` and the socket has mode `0600`. The core also checks the user ID of each client.
+- To check whether the core is running, connect to the socket. A crashed core can leave the socket file behind, so the file alone does not mean that the core is running.
+- A core started with `BLUECASTER_INSTANCE=<name>` listens on `core-<name>.sock` in the same folder.
 
 ### The service pipe
 
@@ -449,4 +467,21 @@ while True:
         break
 ```
 
-To try a tool without touching the installed BlueCaster, run a development build with `BLUECASTER_INSTANCE` and `BLUECASTER_CONFIG_DIR` set (see [Building](building)) and connect to its pipe.
+On Linux and macOS, connect to the socket instead of opening the pipe. The rest of the example stays the same:
+
+```python
+import os, socket, sys
+
+runtime = os.environ.get("XDG_RUNTIME_DIR", "")
+if sys.platform == "darwin":
+    path = os.path.expanduser("~/Library/Application Support/BlueCaster/run/core.sock")
+elif os.path.isabs(runtime):
+    path = os.path.join(runtime, "bluecaster", "core.sock")
+else:
+    path = os.path.expanduser("~/.config/bluecaster/run/core.sock")
+sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+sock.connect(path)
+pipe = sock.makefile("rwb", buffering=0)
+```
+
+To try a tool without touching the installed BlueCaster, run a development build with `BLUECASTER_INSTANCE` and `BLUECASTER_CONFIG_DIR` set (see [Building](building)) and connect to its pipe or socket.

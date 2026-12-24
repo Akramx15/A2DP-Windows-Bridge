@@ -115,6 +115,15 @@ fn assert_unbroken_tone(got: &Mutex<Got>, from: usize, count: usize, state: &dyn
         let sleep = longest_sleep();
         format!("longest wait for a block {longest_wait:?}, a 10 ms sleep takes up to {sleep:?} here; {state:?}")
     };
+    // The source keeps 80 ms of audio. Where a 10 ms sleep takes half of that
+    // or more, the threads at both ends cannot keep it filled, and a break
+    // says nothing about the link
+    let sleep = longest_sleep();
+    if sleep >= Duration::from_millis(40) {
+        eprintln!("not checked for breaks: a 10 ms sleep takes up to {sleep:?} here");
+        assert!(blocks.iter().any(|&audio| audio), "no audio at all; {}", why());
+        return;
+    }
     let silent: Vec<usize> = (0..count).filter(|&i| !blocks[i]).collect();
     assert!(silent.is_empty(), "silent blocks after the start: {silent:?} of {count}; {}", why());
     let (window, share) = worst_window(&left);

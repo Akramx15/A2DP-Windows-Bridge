@@ -4,7 +4,8 @@
 //! [`super::fake`] with the same [`FakeState`], so the transport scenarios
 //! write the same log through either link.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use super::fake::{EVENT_IN, FakeSpec, FakeState, HCI_RESET, IsochTransferIn};
 use super::{WaitHandle, Win32Error};
 
 /// What the fake driver's GET_VERSION answers, and whether it is installed
+#[derive(Clone)]
 pub(crate) struct FakeDriverPort {
     pub(crate) state: Arc<FakeState>,
     specs: Vec<Arc<FakeSpec>>,
@@ -34,6 +36,20 @@ pub(crate) struct FakeDriverPort {
     pub(crate) may_open: Option<bool>,
     /// The driver's counters: they outlive each open
     stats: Arc<Stats>,
+    ports: Arc<Ports>,
+}
+
+/// The adapters' USB ports: who is open, and who left after CYCLE_PORT
+#[derive(Default)]
+pub(crate) struct Ports {
+    /// By adapter: open now (the driver takes one open at a time)
+    open: Mutex<HashSet<usize>>,
+    /// By adapter: how many looks at the device list it is still away
+    away: Mutex<HashMap<usize, usize>>,
+    /// How many looks a reset adapter stays away
+    pub(crate) looks_away: AtomicUsize,
+    /// CYCLE_PORT fails with this instead
+    pub(crate) refuses: Mutex<Option<Win32Error>>,
 }
 
 impl FakeDriverPort {
@@ -49,7 +65,12 @@ impl FakeDriverPort {
             version: VersionInfo::current([0, 1, 0, 0]),
             installed: true,
             may_open: Some(true),
+            ports: Arc::default(),
         }
+    }
+
+    pub(crate) fn ports(&self) -> Arc<Ports> {
+        self.ports.clone()
     }
 }
 
@@ -64,10 +85,10 @@ impl DriverPort for FakeDriverPort {
         if !self.installed {
             return Ok(Vec::new());
         }
-        Ok(self
-            .specs
-            .iter()
-            .enumerate()
+        let mut away = self.ports.away.lock().unwrap();
+        away.retain(|_, looks| *looks > 0);
+        let listed = self.specs.iter().enumerate().filter(|(i, _)| !away.contains_key(i));
+        let listed = listed
             .map(|(i, s)| PortDevice {
                 path: format!(r"\\?\fake#{i}"),
                 instance_id: format!(r"USB\VID_{:04X}&PID_{:04X}\{i}", s.vid, s.pid),
@@ -75,7 +96,9 @@ impl DriverPort for FakeDriverPort {
                 name: None,
                 compatible_ids: vec![r"USB\Class_E0&SubClass_01&Prot_01".into()],
             })
-            .collect())
+            .collect();
+        away.values_mut().for_each(|looks| *looks -= 1);
+        Ok(listed)
     }
 
     fn may_open(&self) -> Option<bool> {
@@ -88,9 +111,15 @@ impl DriverPort for FakeDriverPort {
         }
         let index: usize = path.rsplit('#').next().and_then(|i| i.parse().ok()).ok_or(win32::FILE_NOT_FOUND)?;
         let spec = self.specs.get(index).ok_or(win32::FILE_NOT_FOUND)?.clone();
+        if self.ports.away.lock().unwrap().contains_key(&index) {
+            return Err(win32::FILE_NOT_FOUND);
+        }
+        if !self.ports.open.lock().unwrap().insert(index) {
+            return Err(win32::ACCESS_DENIED);
+        }
         self.state.note(format!("open {:04X}:{:04X}", spec.vid, spec.pid));
         self.stats.opened();
-        Ok(FakeFile::new(spec, self.state.clone(), self.version, self.stats.clone()))
+        Ok(FakeFile::new(spec, self.state.clone(), self.version, self.stats.clone(), (index, self.ports.clone())))
     }
 }
 
@@ -177,16 +206,50 @@ pub(crate) struct FakeFile {
     file: Mutex<FileState>,
     waiting: Arc<Mutex<Waiting>>,
     stats: Arc<Stats>,
+    /// The adapter's place in the list
+    port: (usize, Arc<Ports>),
+    /// Its adapter left: every request fails
+    gone: AtomicBool,
+}
+
+impl Drop for FakeFile {
+    fn drop(&mut self) {
+        self.port.1.open.lock().unwrap().remove(&self.port.0);
+    }
 }
 
 impl FakeFile {
-    fn new(spec: Arc<FakeSpec>, state: Arc<FakeState>, version: VersionInfo, stats: Arc<Stats>) -> FakeFile {
+    fn new(
+        spec: Arc<FakeSpec>,
+        state: Arc<FakeState>,
+        version: VersionInfo,
+        stats: Arc<Stats>,
+        port: (usize, Arc<Ports>),
+    ) -> FakeFile {
         let waiting: Arc<Mutex<Waiting>> = Arc::default();
         // The "device": answers pending reads, oldest first, with what the
         // test pushed
         let (weak, fake, counted) = (Arc::downgrade(&waiting), state.clone(), stats.clone());
         std::thread::spawn(move || answer_reads(&weak, &fake, &counted));
-        FakeFile { spec, state, version, file: Mutex::default(), waiting, stats }
+        FakeFile { spec, state, version, file: Mutex::default(), waiting, stats, port, gone: AtomicBool::new(false) }
+    }
+
+    /// The adapter leaves: pending transfers end cancelled (as seen on the
+    /// driver), the handle is dead, and the list has it again later
+    fn cycle_port(&self) -> Result<u32, Win32Error> {
+        let (index, ports) = &self.port;
+        if let Some(e) = *ports.refuses.lock().unwrap() {
+            return Err(e);
+        }
+        self.state.note("cycle port".into());
+        ports.away.lock().unwrap().insert(*index, ports.looks_away.load(Ordering::SeqCst));
+        self.gone.store(true, Ordering::SeqCst);
+        let waiting = std::mem::take(&mut *self.waiting.lock().unwrap());
+        let reads = waiting.reads.into_values().flatten().map(|(c, ..)| c);
+        for cell in reads.chain(waiting.isoch.into_values().flatten().map(|(c, ..)| c)) {
+            cell.finish(Err(win32::OPERATION_ABORTED));
+        }
+        Ok(0)
     }
 
     fn config(&self) -> ConfigurationDescriptor<'_> {
@@ -358,7 +421,10 @@ impl FakeFile {
                 let r = IsochStream::decode(input).ok_or(bad)?;
                 self.file.lock().unwrap().streams.remove(&r.stream).map(|_| 0).ok_or(bad)
             }
-            ioctl::CYCLE_PORT => Ok(0),
+            ioctl::CYCLE_PORT => {
+                expect_empty(input)?;
+                self.cycle_port()
+            }
             ioctl::GET_STATS if self.version.capabilities & driver_proto::CAP_STATS != 0 => {
                 check::stats(input.len(), buffer.len()).map_err(|e| match e {
                     check::Invalid::BufferTooSmall => win32::INSUFFICIENT_BUFFER,
@@ -524,6 +590,9 @@ impl PortFile for FakeFile {
     type Io = FakeIo;
 
     fn start(&self, code: u32, input: &[u8], buffer: Vec<u8>) -> Result<FakeIo, Win32Error> {
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(win32::DEVICE_NOT_CONNECTED);
+        }
         if matches!(code, ioctl::READ_PIPE | ioctl::ISOCH_READ | ioctl::ISOCH_WRITE) {
             let cell = IoCell::new(buffer);
             self.wait(code, input, &cell)?;

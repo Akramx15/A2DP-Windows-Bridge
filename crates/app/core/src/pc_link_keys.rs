@@ -97,6 +97,11 @@ impl KeyStore {
         KeyStore { path: PathBuf::new(), id: None, keys: Vec::new(), unreadable: false }
     }
 
+    /// The file `path`, not read yet: [`KeyStore::unreadable`]
+    pub(crate) fn unread(path: &Path) -> KeyStore {
+        KeyStore { path: path.to_path_buf(), id: None, keys: Vec::new(), unreadable: true }
+    }
+
     /// The file `path` as it is on disk; nothing there (or nothing usable):
     /// empty; not readable now: [`KeyStore::unreadable`]
     pub fn load(path: &Path) -> KeyStore {

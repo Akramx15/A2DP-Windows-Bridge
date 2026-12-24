@@ -18,6 +18,14 @@ pub const USB_DRIVER: &str = "USB";
 pub const USAGE_NOTE: &str = "
 Not available on this system yet: -l, --session-agent, --hid-inject and
 --hid-helper-record. Use -d to choose the device to stream to. --scan lists nearby devices.
+
+Without --cli, BlueCaster keeps running until you stop it, and other programs
+can control it. There is no tray icon on this system.
+
+  bluecaster-core            start BlueCaster (Ctrl+C stops it)
+  bluecaster-core --quit     stop the running BlueCaster and wait until it has stopped
+  bluecaster-core --resync   restart the sound of the running BlueCaster to clear a
+                             delay that has built up in the headphones
 ";
 
 /// The option of `a` this system cannot do
@@ -56,11 +64,10 @@ pub fn use_session_agent() -> Result<(), String> {
 /// --ipc: this instance's socket, for the run. It is gone once the result is
 /// dropped; None when it could not be made, and why was printed.
 pub fn serve_ipc(service: Arc<Service>, sampler: bool) -> Option<SocketFile> {
-    let path = ipc::socket::path(&bluecaster_core::paths::config_dir(), &ipc::instance_suffix());
-    let (listener, file) = match ipc::socket::bind(&path) {
+    let (listener, file) = match ipc::socket::bind(&crate::headless::socket_path()) {
         Ok(bound) => bound,
         Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-            eoutln!("IPC server: BlueCaster already runs as this instance");
+            eoutln!("IPC server: BlueCaster is already running as this instance");
             return None;
         }
         Err(e) => {

@@ -7,3 +7,6 @@ edition = "2024"
 license = "Apache-2.0 OR MIT"
 publish = false
 description = "Clock and packet arithmetic of BlueCaster's virtual audio device"
+
+[dependencies]
+audio-driver-proto = { path = "../../../crates/audio/audio-driver-proto" }

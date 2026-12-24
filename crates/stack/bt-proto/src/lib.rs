@@ -10,6 +10,9 @@
 //! - [`avctp`], [`avrcp`]: the remote control's messages and their frames
 //!   (AVCTP 1.4, AVRCP 1.6)
 //! - [`rfcomm`]: frames and control messages (RFCOMM 1.2, TS 07.10)
+//! - [`hfp`]: the AT commands of the Hands-Free Profile (HFP 1.9)
+//! - [`att`]: the attribute protocol of LE devices (Core Vol 3 Part F)
+//! - [`smp`]: pairing over LE (Core Vol 3 Part H)
 //!
 //! Parsing never panics and never trusts a length: what a device sends may
 //! be cut short or wrong ([`ParseError`]). A new protocol gets its own
@@ -18,14 +21,17 @@
 #![forbid(unsafe_code)]
 
 mod addr;
+pub mod att;
 pub mod avctp;
 pub mod avdtp;
 pub mod avrcp;
 pub mod hci;
+pub mod hfp;
 pub mod l2cap;
 pub mod rfcomm;
 pub mod rtp;
 pub mod sdp;
+pub mod smp;
 pub mod wire;
 
 pub use addr::BdAddr;

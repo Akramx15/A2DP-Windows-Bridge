@@ -133,9 +133,26 @@ pub(crate) mod driver {
     pub(crate) use driver_info::version::DriverVer;
 }
 
-/// This process's priority: not raised here
+/// Processes and their priority, which is not raised here
 pub(crate) mod process {
     use std::io;
+
+    /// The process that started this one. When it ends, the system gives this
+    /// one another parent.
+    #[derive(Debug)]
+    pub(crate) struct ProcessWatch(u32);
+
+    impl ProcessWatch {
+        /// None when `pid` is not this process's parent (any more)
+        pub(crate) fn open(pid: u32) -> Option<ProcessWatch> {
+            let watch = ProcessWatch(pid);
+            (!watch.exited()).then_some(watch)
+        }
+
+        pub(crate) fn exited(&self) -> bool {
+            std::os::unix::process::parent_id() != self.0
+        }
+    }
 
     /// Not read here
     pub(crate) fn priority_class() -> &'static str {

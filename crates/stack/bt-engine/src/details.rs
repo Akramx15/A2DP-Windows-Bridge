@@ -1,6 +1,7 @@
 //! What the controllers tell of a link: who made the device's, how well the
 //! link does, and the clock a stream may follow. Nothing depends on an
-//! answer: a command the controller does not have is not sent again.
+//! answer: a command the controller refuses is not sent again for the links
+//! there are, one it does not answer never.
 //!
 //! Also here, as they go with the stream: no sniff mode while it plays, and
 //! the central's role for a stream that follows the link's clock.
@@ -105,7 +106,10 @@ pub struct Details {
     commands: Commands,
     /// What links may do ([`crate::hci::ControllerInfo`])
     policy: u16,
-    missing: Vec<u16>,
+    /// Commands the controller refused, or did not answer (true)
+    missing: Vec<(u16, bool)>,
+    /// Those not sent now
+    paused: Vec<u16>,
     out: VecDeque<Output>,
 }
 
@@ -122,7 +126,7 @@ impl Details {
         // Every controller has to have this one, listed or not
         let listed = opcode == opcode::READ_REMOTE_SUPPORTED_FEATURES
             || COMMANDS.iter().find(|c| c.0 == opcode).is_some_and(|&(_, octet, bit)| self.commands.lists(octet, bit));
-        listed && !self.missing.contains(&opcode)
+        listed && !self.paused.contains(&opcode)
     }
 
     fn link(&mut self, handle: u16) -> Option<&mut Link> {
@@ -161,6 +165,10 @@ impl Details {
     /// The A2DP connection is up: the readings begin
     pub fn on_connected(&mut self, now: Time, handle: u16) {
         if self.link(handle).is_some_and(|l| l.poll_at.replace(now + POLL).is_none()) {
+            // Those refused get one more try with each device; one without an
+            // answer had held up all others
+            let missing = &self.missing;
+            self.paused.retain(|p| missing.contains(&(*p, true)));
             self.send(opcode::READ_REMOTE_VERSION, handle, &[]);
             self.send(opcode::READ_LINK_SUPERVISION_TIMEOUT, handle, &[]);
             self.send(opcode::READ_REMOTE_SUPPORTED_FEATURES, handle, &[]);
@@ -251,8 +259,11 @@ impl Details {
             return;
         }
         let missing = status.is_none_or(|s| matches!(s, status::UNKNOWN_COMMAND | status::UNSUPPORTED_PARAMETER));
-        if missing && !self.missing.contains(opcode) {
-            self.missing.push(*opcode);
+        if missing && !self.paused.contains(opcode) {
+            self.paused.push(*opcode);
+        }
+        if missing && !self.missing.iter().any(|m| m.0 == *opcode) {
+            self.missing.push((*opcode, status.is_none()));
             self.out.push_back(Output::Missing { opcode: *opcode, status });
         }
         if let Some(&[a, b]) = params.first_chunk()
@@ -395,9 +406,18 @@ mod tests {
         assert_eq!(d.next_output(), Some(Output::Told { handle: H, detail: Detail::LinkQuality(None) }));
         d.on_refused(&command(0x041D), None);
         assert_eq!(d.next_output(), Some(Output::Missing { opcode: 0x041D, status: None }));
+        d.on_timeout(POLL);
+        assert_eq!(opcodes(&mut d), []);
+        // The next device: what was refused is tried once more, and not told
+        // again. What was not answered is not.
         d.on_connected(Time::ZERO, H);
         d.on_timeout(POLL);
-        assert_eq!(opcodes(&mut d), [0x0C36, 0x041B, 0x1405, 0x1403]);
+        assert_eq!(opcodes(&mut d), [0x0C36, 0x041B, 0x1405, 0x1401, 0x1403]);
+        d.on_refused(&command(0x1401), Some(1));
+        assert_eq!(d.next_output(), Some(Output::Told { handle: H, detail: Detail::FailedContacts(None) }));
+        d.on_timeout(3 * POLL);
+        d.on_timeout(5 * POLL);
+        assert!(!opcodes(&mut d).contains(&0x1401));
     }
 
     #[test]

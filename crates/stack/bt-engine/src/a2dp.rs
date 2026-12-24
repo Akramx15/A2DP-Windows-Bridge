@@ -179,6 +179,11 @@ impl A2dp {
         self.out.is_empty()
     }
 
+    /// It connects to the device, or is connected
+    pub fn has(&self, addr: BdAddr) -> bool {
+        self.by_addr(addr).is_some()
+    }
+
     fn by_addr(&self, addr: BdAddr) -> Option<usize> {
         self.peers.iter().position(|p| p.addr == addr)
     }

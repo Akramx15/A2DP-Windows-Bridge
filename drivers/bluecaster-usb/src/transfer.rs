@@ -18,8 +18,8 @@ use driver_logic::stats;
 use driver_logic::table::{Claims, Table};
 use driver_proto::{ControlRequest, PIPE_READ_TIME, PipeRequest, check};
 use wdk_sys::{
-    PMDL, PURB, PWDF_REQUEST_COMPLETION_PARAMS, WDFCONTEXT, WDFDEVICE, WDFIOTARGET, WDFMEMORY, WDFOBJECT,
-    WDFREQUEST, WDFUSBINTERFACE, WDFUSBPIPE, call_unsafe_wdf_function_binding,
+    PMDL, PURB, PWDF_REQUEST_COMPLETION_PARAMS, WDFCONTEXT, WDFDEVICE, WDFIOTARGET, WDFMEMORY, WDFOBJECT, WDFREQUEST,
+    WDFUSBINTERFACE, WDFUSBPIPE, call_unsafe_wdf_function_binding,
 };
 
 use crate::device::{DeviceContext, Guard, Pipe};
@@ -236,8 +236,7 @@ pub fn pipe(
 ) -> Result<(), NtStatus> {
     let req: PipeRequest = wdf::read_input(request, input_len)?;
     let data_len = request::pipe_transfer(&req, read, output_len)?;
-    let (index, pipe) =
-        reserve_pipe(&mut ctx.lock(), ctx, fctx, |t, claims| t.data_pipe(claims, req.pipe))?;
+    let (index, pipe) = reserve_pipe(&mut ctx.lock(), ctx, fctx, |t, claims| t.data_pipe(claims, req.pipe))?;
     let shape = PipeShape { len: output_len, data_len, read, timed: req.flags & PIPE_READ_TIME != 0 };
     let result = send_pipe(ctx, request, index, pipe.handle, shape, req.timeout_ms);
     if result.is_err() {

@@ -375,7 +375,7 @@ classic devices, the media configuration on LE Audio devices.
   `audio-render`, `dsp`, `rtrb`, `tracing`, `sbc-voice-sys` / `lc3-sys`
   (codecs), `thiserror`.
 - audio-render's dependencies: `wasapi`, `win-sys` (COM apartment, MMCSS),
-  `test-signal`, `rtrb`, `tracing`, `thiserror`.
+  `test-signal`, `rtrb`, `tracing`, `thiserror`; on macOS `cpal` and `resample`.
 - `voice_link` is in `OWN_TARGETS` in `app/src/core/src/logging.rs`.
   audio-render logs under voice-link's targets (`voice_link::render`,
   `voice_link::wav`, `voice_link::signal_out`).

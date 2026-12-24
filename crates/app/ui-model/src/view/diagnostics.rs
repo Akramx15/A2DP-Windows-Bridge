@@ -4,8 +4,8 @@
 
 use chrono::{Local, TimeZone};
 use ipc::{
-    LinkDetails, LinkMode, LinkRole, LinkSample, LogLevel, MicTestState, RemoteChip, StreamState, StreamStatus,
-    VerboseState, VoiceStatus, WifiAccessPoint,
+    DriverFacts, DriverReads, LinkDetails, LinkMode, LinkRole, LinkSample, LogLevel, MicTestState, RemoteChip,
+    StreamState, StreamStatus, VerboseState, VoiceStatus, WifiAccessPoint,
 };
 
 use crate::codecs::{bitrate_note_key, codec_label_key};
@@ -183,6 +183,45 @@ pub fn codec_text(stream: &StreamStatus) -> String {
 /// An ISO counter, or the dash without counters
 pub fn iso_count(v: Option<u64>) -> String {
     v.map_or_else(|| DASH.into(), |v| v.to_string())
+}
+
+/// "avg 0.15 ms, max 1.70 ms"
+fn read_delay_text(r: &DriverReads) -> String {
+    let ms = |us: f64| format!("{} ms", to_fixed(us / 1000.0, 2));
+    t!("ui.diag.drv_delay_value", ms(r.avg_us), ms(r.max_us))
+}
+
+/// BlueCaster driver's card: label, value and colour of each row. An older
+/// driver has fewer. The report has the counters by kind.
+pub fn driver_rows(d: &DriverFacts) -> Vec<(String, String, Option<Status>)> {
+    let warn = |n: u64| (n > 0).then_some(Status::Warn);
+    let mut rows = vec![
+        (t("ui.diag.cd_aptxad_version"), d.version.clone(), None),
+        (t("ui.diag.drv_protocol"), format!("{}.{}", d.protocol_major, d.protocol_minor), None),
+    ];
+    for (key, reads) in [("ui.diag.drv_event_reads", &d.event_reads), ("ui.diag.drv_acl_reads", &d.acl_reads)] {
+        if let Some(r) = reads {
+            rows.push((t(key), read_delay_text(r), None));
+        }
+    }
+    if let Some(c) = &d.counts {
+        let kinds = [c.control, c.data_in, c.data_out, c.isoch_in, c.isoch_out];
+        let completed: u64 = kinds.iter().map(|k| k.completed).sum();
+        // Cancelled ones are normal: a closed pipe ends its reads so
+        let failed: u64 = kinds.iter().map(|k| k.failed + k.timed_out).sum();
+        let packets = c.isoch_in_packets_failed + c.isoch_out_packets_failed;
+        rows.extend([
+            (
+                t("ui.diag.drv_transfers"),
+                t!("ui.diag.drv_transfers_value", completed.to_string(), failed.to_string()),
+                warn(failed),
+            ),
+            (t("ui.diag.drv_isoch_failed"), packets.to_string(), warn(packets)),
+            (t("ui.diag.drv_isoch_gaps"), c.isoch_gaps.to_string(), warn(c.isoch_gaps)),
+            (t("ui.diag.drv_completion"), us_text(c.completion_max_us), None),
+        ]);
+    }
+    rows
 }
 
 // ---- Radio tab -----------------------------------------------------------------
@@ -545,6 +584,51 @@ mod tests {
         assert_eq!(packets_text(Some(&s)), "87.5 /s");
         assert_eq!(encode_text(Some(&s)), "4.2 % (per frame: avg 3.3 µs, max 120 µs)");
         assert_eq!(pct_text(12.4), "12 %");
+    }
+
+    #[test]
+    fn driver_rows_follow_what_the_driver_tells() {
+        use ipc::{DriverCounts, DriverTransfers};
+        let reads = |avg_us, max_us| Some(DriverReads { reads: 10, avg_us, max_us });
+        let v1_2 = DriverFacts {
+            version: "1.0.3.0".into(),
+            protocol_major: 1,
+            protocol_minor: 2,
+            capabilities: 0x1f,
+            event_reads: reads(150.0, 1700.0),
+            acl_reads: reads(90.0, 200.0),
+            counts: Some(Box::new(DriverCounts {
+                control: DriverTransfers { completed: 40, ..Default::default() },
+                data_in: DriverTransfers { completed: 1200, cancelled: 8, ..Default::default() },
+                data_out: DriverTransfers { completed: 5000, failed: 1, timed_out: 2, ..Default::default() },
+                isoch_gaps: 4,
+                completion_max_us: 12.3,
+                ..Default::default()
+            })),
+        };
+        let texts = |d: &DriverFacts| -> Vec<String> {
+            driver_rows(d).into_iter().map(|(label, value, _)| format!("{label}: {value}")).collect()
+        };
+        assert_eq!(
+            texts(&v1_2),
+            [
+                "Version: 1.0.3.0",
+                "Protocol: 1.2",
+                "Event read delay: avg 0.15 ms, max 1.70 ms",
+                "ACL read delay: avg 0.09 ms, max 0.20 ms",
+                "USB transfers: 6240 (3 failed)",
+                "Failed isochronous packets: 0",
+                "Isochronous gaps: 4",
+                "Longest completion time: 12 µs",
+            ]
+        );
+        let colours: Vec<_> = driver_rows(&v1_2).into_iter().map(|r| r.2).collect();
+        assert_eq!(colours[4..], [Some(Status::Warn), None, Some(Status::Warn), None]);
+        // Protocol 1.1 has no counters, 1.0 no read times either
+        let v1_1 = DriverFacts { protocol_minor: 1, counts: None, ..v1_2 };
+        assert_eq!(texts(&v1_1).len(), 4);
+        let v1_0 = DriverFacts { protocol_minor: 0, event_reads: None, acl_reads: None, ..v1_1 };
+        assert_eq!(texts(&v1_0), ["Version: 1.0.3.0", "Protocol: 1.0"]);
     }
 
     #[test]

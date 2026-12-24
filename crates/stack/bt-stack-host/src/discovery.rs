@@ -250,8 +250,8 @@ impl Discovery for StackHost {
         self.shared.update(|s| s.scan.stop) || self.canceller.is_cancelled()
     }
 
-    fn le_survey(&self, _seconds: u32) -> Option<Vec<NearbyLe>> {
-        Some(Vec::new())
+    fn le_survey(&self, seconds: u32) -> Option<Vec<NearbyLe>> {
+        if self.bonds.is_on() { self.survey(seconds) } else { Some(Vec::new()) }
     }
 
     fn remote_name(&self, addr: [u8; 6]) -> Option<String> {

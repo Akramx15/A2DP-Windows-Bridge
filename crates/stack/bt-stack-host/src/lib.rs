@@ -6,7 +6,7 @@
 //! when it comes back, what counts as a lost connection. The rules are
 //! bt-host's, and so is the wording of the log lines the diagnostics read.
 //!
-//! The stack plays A2DP. Each role it has yet to learn is a file of its own
+//! Each role it has yet to learn is a file of its own
 //! under [`missing`], with the answer the core takes as "not available":
 //! such a file is replaced as a whole when the role is written.
 //!
@@ -23,19 +23,27 @@
 //! | `outputs.rs` | the same: more headphones beside the stream's |
 //! | `details.rs` | what the controllers tell of a link, for the statistics |
 //! | `keys.rs` | the link keys, for the stack and for `Pairing` |
+//! | `bonds.rs` | the same for LE keys, and those classic devices give |
+//! | `le.rs` | roles `GattClient` and `LeCentral` |
+//! | `adverts.rs` | what LE devices advertise |
+//! | `sink.rs` | role `SinkTool` |
+//! | `voice.rs` | role `Voice`, and the battery level |
 //! | `afh.rs` | the channels Bluetooth leaves to Wi-Fi |
 
 #![forbid(unsafe_code)]
 
 mod adapter;
+mod adverts;
 mod afh;
 mod avrcp;
+mod bonds;
 mod config;
 mod details;
 mod discovery;
 mod firmware;
 mod keys;
 mod l2cap;
+mod le;
 mod links;
 mod missing;
 mod outputs;
@@ -43,10 +51,12 @@ mod pairing;
 mod policy;
 mod rfcomm;
 mod sdp;
+mod sink;
 mod state;
 mod stream;
 #[cfg(test)]
 mod tests;
+mod voice;
 mod watcher;
 
 use std::sync::mpsc::{self, Receiver};
@@ -61,10 +71,12 @@ use hid_types::HidCounters;
 use media_queue::LinkStats;
 
 pub use afh::{ChannelChoice, ChannelChooser};
-pub use config::HostConfig;
+pub use bonds::BondFiles;
+pub use config::{HostConfig, LeSetup};
 pub use firmware::{ChipFirmware, Firmware, firmware_failure};
 
-use keys::Keys;
+use bonds::Bonds;
+use keys::{Keys, StackKeys};
 use state::{LastStream, Shared, lock};
 use watcher::Watcher;
 
@@ -78,7 +90,12 @@ pub struct StackHost {
     canceller: Canceller,
     shared: Arc<Shared>,
     keys: Keys,
+    bonds: Bonds,
+    devices: Arc<le::Devices>,
+    /// LE devices are asked for, not only classic devices' LE keys
+    le_audio: bool,
     a2dp: bt_api::A2dpSetup,
+    voice: voice::Settings,
     stats: Arc<LinkStats>,
     events: Mutex<Option<Receiver<HostEvent>>>,
     /// What [`bt_api::A2dpSource::reconnect`] sets up again
@@ -152,6 +169,9 @@ impl StackHost {
             channels,
             thread_priority,
             firmware,
+            le,
+            battery,
+            voice,
             usb,
         } = config;
         let adapter = firmware.as_ref().and_then(|f| f.adapter);
@@ -161,6 +181,15 @@ impl StackHost {
         let (events, events_out) = mpsc::channel();
         let shared = Arc::new(Shared::new(events, stats.clone()));
         let keys = Keys::new(link_key_file);
+        let le_audio = le.as_ref().is_some_and(|le| le.devices);
+        if le_audio {
+            tracing::info!("LE Audio: initializing (SM, GATT client)");
+        } else if le.is_some() {
+            tracing::info!("LE keys: initializing (SM, bonds)");
+        }
+        let cross_keys = le.as_ref().is_some_and(|le| le.cross_keys);
+        let bonds = le.map(|le| Bonds::new(le.files, cross_keys)).unwrap_or_default();
+        let devices = Arc::<le::Devices>::default();
         let setup = Setup {
             config: bt_stack::Config {
                 local_name,
@@ -173,14 +202,24 @@ impl StackHost {
                     .iter()
                     .map(|e| LocalEndpoint { codec_type: e.codec_type, info: e.caps.clone() })
                     .collect(),
+                le: bonds.is_on(),
+                battery,
+                voice,
+                random: bt_stack::random,
             },
             transport,
             usb,
             loader,
             capture,
-            keys: Box::new(keys.clone()),
+            keys: Box::new(StackKeys { keys: keys.clone(), bonds: bonds.clone() }),
             stats: stats.clone(),
-            observer: Box::new(Watcher::new(shared.clone(), keys.clone(), a2dp.observer.clone())),
+            observer: Box::new(Watcher::new(
+                shared.clone(),
+                keys.clone(),
+                bonds.clone(),
+                devices.clone(),
+                a2dp.observer.clone(),
+            )),
             tuning,
             thread_priority,
         };
@@ -190,6 +229,11 @@ impl StackHost {
             tracing::error!("this Realtek adapter runs without its firmware, and none was loaded");
             return Err(InitFailure::NotSupported);
         }
+        stack.set_cross_keys(cross_keys);
+        if let Some(le) = c.le.as_ref().filter(|_| le_audio) {
+            let (count, len) = (le.iso_packets, le.iso_len);
+            tracing::info!("LE Audio: ready (controller ISO buffers: {count} x {len} bytes)");
+        }
         shared.update(|s| s.ready = true);
         tracing::info!("HCI ready (took {} ms)", started.elapsed().as_millis());
         let host = StackHost {
@@ -198,6 +242,10 @@ impl StackHost {
             stack,
             shared,
             keys,
+            bonds,
+            devices,
+            voice: voice::Settings::new(voice),
+            le_audio,
             a2dp,
             stats,
             events: Mutex::new(Some(events_out)),

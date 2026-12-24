@@ -22,8 +22,14 @@ wasapi = "0.26.0"
 win-sys.workspace = true
 
 [dev-dependencies]
+# packets.rs is tested on every system
+resample.workspace = true
 serde_json.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
+# packets.rs: from the device's rate to the preferred one
+resample.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 pipewire.workspace = true

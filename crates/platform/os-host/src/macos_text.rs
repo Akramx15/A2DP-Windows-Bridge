@@ -25,21 +25,6 @@ pub(crate) fn sysctl_time(text: &str) -> Option<Duration> {
     (!t.is_zero()).then_some(t)
 }
 
-/// `pmset -g batt`: whether the Mac runs on mains power (None if the answer
-/// does not say) and whether it has a battery of its own. A UPS counts as
-/// neither mains power nor a battery.
-pub(crate) fn power_source(text: &str) -> (Option<bool>, Option<bool>) {
-    let ac = if text.contains("'AC Power'") {
-        Some(true)
-    } else if text.contains("'Battery Power'") || text.contains("'UPS Power'") {
-        Some(false)
-    } else {
-        None
-    };
-    // An answer that names no source is no answer about the battery either
-    (ac, ac.map(|_| text.contains("InternalBattery")))
-}
-
 /// `pmset -g`: Low Power Mode is on
 pub(crate) fn low_power_mode(text: &str) -> bool {
     text.lines().any(|l| l.split_whitespace().eq(["lowpowermode", "1"]))
@@ -73,16 +58,6 @@ mod tests {
         // A Mac that has not slept since it started
         assert_eq!(sysctl_time("{ sec = 0, usec = 0 } Thu Jan  1 00:00:00 1970\n"), None);
         assert_eq!(sysctl_time(""), None);
-    }
-
-    #[test]
-    fn mains_power_and_battery() {
-        let laptop = " -InternalBattery-0 (id=1234)\t80%; discharging; 3:10 remaining present: true\n";
-        assert_eq!(power_source(&format!("Now drawing from 'Battery Power'\n{laptop}")), (Some(false), Some(true)));
-        assert_eq!(power_source(&format!("Now drawing from 'AC Power'\n{laptop}")), (Some(true), Some(true)));
-        // A desktop Mac
-        assert_eq!(power_source("Now drawing from 'AC Power'\n"), (Some(true), Some(false)));
-        assert_eq!(power_source(""), (None, None));
     }
 
     #[test]

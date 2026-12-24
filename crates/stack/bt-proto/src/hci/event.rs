@@ -1,6 +1,6 @@
 //! HCI events (Core Vol 4 Part E, 7.7)
 
-use super::{HANDLE_MASK, Role};
+use super::{HANDLE_MASK, LeEvent, Role};
 use crate::wire::Reader;
 use crate::{BdAddr, ParseError};
 
@@ -22,6 +22,20 @@ impl LinkType {
             v => LinkType::Other(v),
         }
     }
+}
+
+/// What a voice link runs with on the air
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SyncLink {
+    pub link_type: LinkType,
+    /// Both in slots; 0 for SCO
+    pub interval: u8,
+    pub window: u8,
+    /// Bytes per packet; 0 for SCO
+    pub rx_len: u16,
+    pub tx_len: u16,
+    /// 2: CVSD, 3: transparent
+    pub air_mode: u8,
 }
 
 /// A device that answered an inquiry
@@ -58,6 +72,13 @@ pub enum Event {
         handle: u16,
         reason: u8,
     },
+    /// A voice link is up, or failed
+    SynchronousConnectionComplete {
+        status: u8,
+        handle: u16,
+        addr: BdAddr,
+        link: SyncLink,
+    },
     AuthenticationComplete {
         status: u8,
         handle: u16,
@@ -66,9 +87,17 @@ pub enum Event {
         status: u8,
         handle: u16,
         on: bool,
+        /// On a BR/EDR link: with AES-CCM (Secure Connections), not E0
+        aes_ccm: bool,
         /// In bytes; only version 2 of the event tells it
         key_size: Option<u8>,
     },
+    /// An encrypted link got a new key
+    KeyRefresh {
+        status: u8,
+        handle: u16,
+    },
+    Le(LeEvent),
     CommandComplete {
         credits: u8,
         opcode: u16,
@@ -167,12 +196,19 @@ impl std::fmt::Debug for Event {
             Event::DisconnectionComplete { handle, reason, .. } => {
                 write!(f, "DisconnectionComplete(handle 0x{handle:04X}, reason 0x{reason:02X})")
             }
+            Event::SynchronousConnectionComplete { status, handle, link, .. } => {
+                write!(f, "SynchronousConnectionComplete(status 0x{status:02X}, handle 0x{handle:04X}, {link:?})")
+            }
             Event::AuthenticationComplete { status, handle } => {
                 write!(f, "AuthenticationComplete(status 0x{status:02X}, handle 0x{handle:04X})")
             }
             Event::EncryptionChange { status, handle, on, .. } => {
                 write!(f, "EncryptionChange(status 0x{status:02X}, handle 0x{handle:04X}, on {on})")
             }
+            Event::KeyRefresh { status, handle } => {
+                write!(f, "KeyRefresh(status 0x{status:02X}, handle 0x{handle:04X})")
+            }
+            Event::Le(e) => e.fmt(f),
             Event::CommandComplete { opcode, .. } => write!(f, "CommandComplete(0x{opcode:04X})"),
             Event::CommandStatus { status, opcode, .. } => {
                 write!(f, "CommandStatus(0x{opcode:04X}, status 0x{status:02X})")
@@ -230,12 +266,26 @@ impl Event {
             },
             0x05 => Event::DisconnectionComplete { status: p.u8()?, handle: handle(&mut p)?, reason: p.u8()? },
             0x06 => Event::AuthenticationComplete { status: p.u8()?, handle: handle(&mut p)? },
-            0x08 | 0x59 => Event::EncryptionChange {
+            0x08 | 0x59 => {
+                let (status, handle, mode) = (p.u8()?, handle(&mut p)?, p.u8()?);
+                let key_size = if code == 0x59 { Some(p.u8()?) } else { None };
+                Event::EncryptionChange { status, handle, on: mode != 0, aes_ccm: mode == 2, key_size }
+            }
+            0x2C => Event::SynchronousConnectionComplete {
                 status: p.u8()?,
                 handle: handle(&mut p)?,
-                on: p.u8()? != 0,
-                key_size: if code == 0x59 { Some(p.u8()?) } else { None },
+                addr: p.addr()?,
+                link: SyncLink {
+                    link_type: LinkType::from_wire(p.u8()?),
+                    interval: p.u8()?,
+                    window: p.u8()?,
+                    rx_len: p.u16_le()?,
+                    tx_len: p.u16_le()?,
+                    air_mode: p.u8()?,
+                },
             },
+            0x30 => Event::KeyRefresh { status: p.u8()?, handle: handle(&mut p)? },
+            0x3E => Event::Le(LeEvent::parse(&mut p)?),
             0x0E => Event::CommandComplete { credits: p.u8()?, opcode: p.u16_le()?, params: p.rest().to_vec() },
             0x0F => Event::CommandStatus { status: p.u8()?, credits: p.u8()?, opcode: p.u16_le()? },
             0x10 => Event::HardwareError { code: p.u8()? },
@@ -323,6 +373,18 @@ mod tests {
     const ADDR: BdAddr = BdAddr([0x00, 0xA2, 0xD0, 0x00, 0x00, 0x02]);
 
     #[test]
+    fn a_voice_link_and_one_cut_short() {
+        let p = [0x2C, 17, 0, 0x23, 0x01, 0x02, 0, 0, 0xD0, 0xA2, 0, 2, 12, 2, 60, 0, 60, 0, 3];
+        let link = SyncLink { link_type: LinkType::Esco, interval: 12, window: 2, rx_len: 60, tx_len: 60, air_mode: 3 };
+        let event = Event::SynchronousConnectionComplete { status: 0, handle: 0x0123, addr: ADDR, link };
+        assert_eq!(Event::parse(&p), Ok(event));
+        assert_eq!(Event::parse(&p[..18]), Err(ParseError::Truncated));
+        let mut short = p[..18].to_vec();
+        short[1] = 16;
+        assert_eq!(Event::parse(&short), Err(ParseError::Truncated));
+    }
+
+    #[test]
     fn connection_events() {
         assert_eq!(
             Event::parse(&[0x03, 11, 0, 0x01, 0x00, 0x02, 0, 0, 0xD0, 0xA2, 0, 1, 0]).unwrap(),
@@ -360,9 +422,9 @@ mod tests {
 
     #[test]
     fn both_encryption_change_versions() {
-        let on = |key_size| Event::EncryptionChange { status: 0, handle: 1, on: true, key_size };
-        assert_eq!(Event::parse(&[0x08, 4, 0, 1, 0, 1]).unwrap(), on(None));
-        assert_eq!(Event::parse(&[0x59, 5, 0, 1, 0, 2, 16]).unwrap(), on(Some(16)));
+        let on = |aes_ccm, key_size| Event::EncryptionChange { status: 0, handle: 1, on: true, aes_ccm, key_size };
+        assert_eq!(Event::parse(&[0x08, 4, 0, 1, 0, 1]).unwrap(), on(false, None));
+        assert_eq!(Event::parse(&[0x59, 5, 0, 1, 0, 2, 16]).unwrap(), on(true, Some(16)));
     }
 
     #[test]

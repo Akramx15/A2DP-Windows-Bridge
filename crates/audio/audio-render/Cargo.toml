@@ -20,9 +20,13 @@ wasapi = "0.26.0"
 [dev-dependencies]
 # render.rs tests: the microphone's chain on the render thread
 dsp.workspace = true
+# pull.rs is tested on every system
+resample.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
+# pull.rs: from the stream's rate to the device's
+resample.workspace = true
 
 [lints]
 workspace = true

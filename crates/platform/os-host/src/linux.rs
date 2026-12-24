@@ -198,6 +198,14 @@ impl os_api::Secrets for LinuxOs {
     fn secret_scope(&self) -> Scope {
         Scope::User
     }
+
+    fn may_ask_user(&self) -> bool {
+        true
+    }
+
+    fn unlock(&self, folder: &Path) -> io::Result<()> {
+        SECRETS.unlock(folder)
+    }
 }
 
 impl os_api::System for LinuxOs {

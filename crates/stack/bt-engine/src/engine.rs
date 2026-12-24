@@ -7,23 +7,28 @@ use std::time::Duration;
 
 use bt_proto::BdAddr;
 use bt_proto::avrcp::PlaybackStatus;
-use bt_proto::hci::{AclHeader, Command, Event as HciEvent, Role, status};
-use bt_proto::l2cap::psm;
+use bt_proto::hci::{AclHeader, Command, Event as HciEvent, LinkType, Role, status};
+use bt_proto::l2cap::{parse_frame, psm};
 use bt_proto::sdp::{Record, Uuid};
+use bt_proto::smp::CID_BR_EDR;
 
 use crate::a2dp::{A2dp, A2dpEvent, ConnectFailure, Core};
-use crate::acl::{AclRx, AclTx};
+use crate::acl::{AclRx, AclTx, Class};
 use crate::app::{self, App, SendError};
 use crate::avdtp::{LocalEndpoint, RemoteEndpoint, SessionEvent, StreamConfig};
 use crate::avrcp::{self, Avrcp, AvrcpEvent};
 use crate::channels::{self, AppEvent, Target};
 use crate::details::{self, Detail, Details};
 use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
+use crate::hfp::{self, Hfp, HfpEvent, Refusal};
 use crate::inquiry::{Inquiry, InquiryEvent, PagingHint};
-use crate::l2cap::{self, Client, L2cap};
+use crate::l2cap::{self, ChannelEvent, Client, L2cap};
+use crate::le::att::Operation;
+use crate::le::{self, ConnectionParams, CrossFailure, Le, LeAddr, ScanTiming};
 use crate::link::{self, Links};
 use crate::sdp::{self, QueryError, SdpClient, SdpServer};
-use crate::{Note, Time};
+use crate::sink::{self, Sink, SinkEvent};
+use crate::{Note, Time, smp};
 
 /// Over USB, events and data take different pipes, so data of a link can
 /// arrive before the event that announces the link. So much is kept, for so
@@ -34,6 +39,10 @@ const EARLY_TIMEOUT: Duration = Duration::from_millis(200);
 /// and must not be taken for that of the next link with the same handle.
 /// Less than a new link takes to come up.
 const STALE_TIME: Duration = Duration::from_millis(50);
+
+/// Service record handles
+const AVRCP_RECORDS: u32 = 0x0001_0001;
+const SINK_RECORD: u32 = 0x0001_0020;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -47,6 +56,14 @@ pub struct Config {
     pub media_flush: Option<Duration>,
     /// What this side offers devices that set up the stream themselves
     pub endpoints: Vec<LocalEndpoint>,
+    /// Bluetooth LE, if the controller has it
+    pub le: bool,
+    /// The service level connection (HFP) of the stream's headphones: their
+    /// battery level, and with `voice` the voice link
+    pub battery: bool,
+    pub voice: bool,
+    /// For keys: random bytes nobody can guess
+    pub random: smp::Random,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +99,8 @@ pub enum Event {
     Encrypted {
         addr: BdAddr,
         key_size: Option<u8>,
+        /// With the cipher of Secure Connections
+        aes_ccm: bool,
     },
     /// This side's role on the link now
     RoleChanged {
@@ -159,6 +178,14 @@ pub enum Event {
         id: u32,
         result: Result<Vec<Record>, QueryError>,
     },
+    Le(le::Event),
+    /// The voice link and the battery level
+    Hfp {
+        addr: BdAddr,
+        event: HfpEvent,
+    },
+    /// This PC as a speaker
+    Sink(SinkEvent),
 }
 
 /// The host stack. After each call: send what [`Engine::next_command`] and
@@ -182,6 +209,9 @@ pub struct Engine {
     inquiry: Inquiry,
     details: Details,
     app: App,
+    le: Le,
+    hfp: Hfp,
+    sink: Sink,
     flushed: u64,
     malformed: u64,
     events: VecDeque<Event>,
@@ -196,12 +226,19 @@ impl Engine {
         l2cap.serve(psm::RFCOMM, Client::Rfcomm, channels::CHANNEL);
         let mut sdp_server = SdpServer::default();
         sdp_server.records.push(sdp::a2dp_source_record(0x0001_0000));
-        sdp_server.records.extend(avrcp::records(0x0001_0001));
+        sdp_server.records.extend(avrcp::records(AVRCP_RECORDS, false));
+        let mut app = App::default();
+        if config.battery || config.voice {
+            app.rfcomm.serve(hfp::CHANNEL, hfp::FIRST_SERVED_ID);
+            sdp_server.records.push(hfp::record(0x0001_0010, config.voice));
+        }
         Engine {
             hci: Hci::new(Setup {
                 local_name: config.local_name.clone(),
                 class_of_device: config.class_of_device,
                 page_timeout: config.page_timeout,
+                le: config.le,
+                secure_connections: config.le,
             }),
             max_acl_payload: None,
             core: Core {
@@ -219,7 +256,10 @@ impl Engine {
             avrcp: Avrcp::default(),
             inquiry: Inquiry::default(),
             details: Details::default(),
-            app: App::default(),
+            app,
+            le: Le::new(config.random),
+            hfp: Hfp::new(config.battery, config.voice),
+            sink: Sink::default(),
             flushed: 0,
             malformed: 0,
             events: VecDeque::new(),
@@ -253,6 +293,7 @@ impl Engine {
     }
 
     pub fn disconnect(&mut self, now: Time, addr: BdAddr) {
+        self.hfp.close(now, &mut self.core, &mut self.app, addr);
         self.a2dp.disconnect(now, &mut self.core, addr);
         self.settle(now);
     }
@@ -260,6 +301,7 @@ impl Engine {
     /// Gives up the connection and keeps its link for the next one:
     /// [`Event::Released`] follows, or the end of the link
     pub fn release(&mut self, now: Time, addr: BdAddr) {
+        self.hfp.close(now, &mut self.core, &mut self.app, addr);
         self.a2dp.release(now, &mut self.core, addr);
         self.settle(now);
     }
@@ -435,6 +477,218 @@ impl Engine {
         }
     }
 
+    // ---- this PC as a speaker ----
+
+    /// Lets devices stream to this PC: they find it for `visible`, as a
+    /// device of `class`, and may pair as long. [`Event::Sink`] tells of
+    /// them.
+    pub fn sink_on(&mut self, now: Time, endpoints: Vec<LocalEndpoint>, class: u32, visible: Duration) {
+        self.sink.turn_on(now, endpoints, visible);
+        self.core.l2cap.set_server_config(psm::AVDTP, sink::CHANNEL);
+        self.sink_offer(Some(class));
+        self.sink_visible(true);
+        self.settle(now);
+    }
+
+    /// Ends that, and the source's link
+    pub fn sink_off(&mut self, now: Time) {
+        if let Some(addr) = self.sink.turn_off().filter(|a| !self.a2dp.has(*a)) {
+            self.a2dp.disconnect(now, &mut self.core, addr);
+        }
+        self.core.l2cap.set_server_config(psm::AVDTP, crate::a2dp::CHANNEL);
+        self.sink_offer(None);
+        self.sink_visible(false);
+        self.settle(now);
+    }
+
+    fn sink_visible(&mut self, on: bool) {
+        self.hci.set_discoverable(on);
+        self.core.links.set_pair_incoming(on || self.config.pair_incoming);
+    }
+
+    /// The service records and the class of device
+    fn sink_offer(&mut self, class: Option<u32>) {
+        let records = &mut self.sdp_server.records;
+        let avrcp = avrcp::records(AVRCP_RECORDS, class.is_some());
+        records.retain(|r| *r != sdp::a2dp_sink_record(SINK_RECORD));
+        for (i, r) in avrcp.into_iter().enumerate() {
+            // Behind the source's
+            records[1 + i] = r;
+        }
+        if class.is_some() {
+            records.push(sdp::a2dp_sink_record(SINK_RECORD));
+        }
+        self.hci.send(Command::WriteClassOfDevice { class: class.unwrap_or(self.config.class_of_device) });
+    }
+
+    /// A device that opens a channel is a source: this side does not
+    /// connect to it
+    fn is_source(&self, handle: u16) -> bool {
+        self.sink.is_on() && self.core.links.addr(handle).is_some_and(|a| !self.a2dp.has(a))
+    }
+
+    fn on_sink(&mut self, now: Time, event: SinkEvent) {
+        if let Some(handle) = self.sink.source_link() {
+            match event {
+                SinkEvent::Connected { .. } => self.details.on_connected(now, handle),
+                SinkEvent::Started => self.details.on_stream(handle, true),
+                SinkEvent::Stopped | SinkEvent::Closed => self.details.on_stream(handle, false),
+                _ => {}
+            }
+        }
+        self.events.push_back(Event::Sink(event));
+    }
+
+    // ---- the voice link ----
+
+    /// Whether the transport carries SCO data, told before
+    /// [`Engine::start`]
+    pub fn set_sco_path(&mut self, path: bool) {
+        self.hfp.set_path(path);
+    }
+
+    /// Whether [`Engine::start_audio`] would open one now
+    pub fn check_audio(&self, now: Time) -> Result<(), Refusal> {
+        self.hfp.check_audio(now)
+    }
+
+    /// Opens the voice link: [`HfpEvent::AudioUp`] or
+    /// [`HfpEvent::AudioFailed`] follows
+    pub fn start_audio(&mut self, now: Time, max_codec: Option<u8>) -> Result<(), Refusal> {
+        let result = self.hfp.start_audio(now, &mut self.core, &mut self.app, max_codec);
+        self.settle(now);
+        result
+    }
+
+    /// Closes it: [`HfpEvent::AudioReleased`] follows. False: there is none.
+    pub fn stop_audio(&mut self, now: Time) -> bool {
+        let stops = self.hfp.stop_audio(now);
+        self.settle(now);
+        stops
+    }
+
+    /// How loud the headphones play the voice link, 0 to 15
+    pub fn set_speaker_gain(&mut self, now: Time, gain: u8) {
+        self.hfp.set_speaker_gain(now, &mut self.core, &mut self.app, gain);
+        self.settle(now);
+    }
+
+    pub fn set_microphone_gain(&mut self, now: Time, gain: u8) {
+        self.hfp.set_microphone_gain(now, &mut self.core, &mut self.app, gain);
+        self.settle(now);
+    }
+
+    /// The payload of a received SCO packet and its status, if it is the
+    /// voice link's
+    pub fn handle_sco<'a>(&mut self, packet: &'a [u8]) -> Option<(u8, &'a [u8])> {
+        self.hfp.on_data(packet)
+    }
+
+    /// How much data the next SCO packet takes, if one is due
+    pub fn sco_room(&self) -> Option<usize> {
+        self.hfp.room()
+    }
+
+    /// The packet for so much `data`
+    pub fn sco_packet(&mut self, data: &[u8]) -> Option<Vec<u8>> {
+        self.hfp.packet(data)
+    }
+
+    // ---- LE ----
+
+    /// Reports advertisers until [`Engine::le_stop_scan`]; `active`: with
+    /// what they answer when asked for more
+    pub fn le_scan(&mut self, now: Time, active: bool, timing: ScanTiming) {
+        self.le.scan(active, timing);
+        self.settle(now);
+    }
+
+    pub fn le_stop_scan(&mut self, now: Time) {
+        self.le.stop_scan();
+        self.settle(now);
+    }
+
+    /// Connects to an LE device once it is heard:
+    /// [`le::Event::Connected`] or [`le::Event::ConnectFailed`] follows
+    pub fn le_connect(
+        &mut self,
+        now: Time,
+        peer: LeAddr,
+        scan: ScanTiming,
+        params: ConnectionParams,
+        within: Duration,
+    ) {
+        self.le.connect(now, peer, scan, params, within);
+        self.settle(now);
+    }
+
+    pub fn le_cancel_connect(&mut self, now: Time) {
+        self.le.cancel_connect(now);
+        self.settle(now);
+    }
+
+    pub fn le_disconnect(&mut self, now: Time, handle: u16) {
+        self.le.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+        self.settle(now);
+    }
+
+    /// The LE links there are
+    pub fn le_links(&self) -> Vec<u16> {
+        self.le.handles()
+    }
+
+    /// Encrypts a link with a stored key: [`le::Event::Encrypted`] follows
+    pub fn le_encrypt(&mut self, now: Time, handle: u16, key: [u8; 16], ediv: u16, rand: [u8; 8]) {
+        self.le.encrypt(now, handle, key, ediv, rand);
+        self.settle(now);
+    }
+
+    /// Pairs: [`le::Event::Paired`] follows
+    pub fn le_pair(&mut self, now: Time, handle: u16) {
+        self.le.pair(now, handle);
+        self.settle(now);
+    }
+
+    /// See [`Le::refuse_security`]
+    pub fn le_refuse_security(&mut self, now: Time, handle: u16) {
+        self.le.refuse_security(handle);
+        self.settle(now);
+    }
+
+    /// Changes a link's parameters: [`le::Event::Interval`] follows
+    pub fn le_update(&mut self, now: Time, handle: u16, params: ConnectionParams) {
+        self.le.update(handle, params);
+        self.settle(now);
+    }
+
+    /// A GATT operation: [`le::Event::Gatt`] with `id` ends it
+    pub fn le_gatt(&mut self, now: Time, handle: u16, id: u32, operation: Operation) {
+        self.le.gatt(now, handle, id, operation);
+        self.settle(now);
+    }
+
+    /// Whether pairing on one transport gives keys for the other. Told to
+    /// devices as they connect.
+    pub fn set_cross_keys(&mut self, on: bool) {
+        self.le.set_cross_keys(on);
+        self.core.l2cap.set_pairing_channel(on);
+    }
+
+    /// Asks a device for its LE keys over the BR/EDR link there is, which
+    /// this side leads: [`le::Event::CrossKeys`] follows
+    pub fn ask_cross_keys(&mut self, now: Time, addr: BdAddr) {
+        let links = &self.core.links;
+        let handle = links.handle(addr).filter(|h| links.role(*h) == Some(Role::Central));
+        match handle.and_then(|h| Some((h, links.secure_key(h)?))) {
+            Some((handle, key)) => self.le.ask_cross_keys(now, handle, addr, key),
+            None => {
+                let result = Err(CrossFailure::NotSecure);
+                self.events.push_back(Event::Le(le::Event::CrossKeys { addr, by_device: false, result }));
+            }
+        }
+        self.settle(now);
+    }
+
     /// Whether a media packet would go to the controller at once
     pub fn media_ready(&self, addr: BdAddr) -> bool {
         self.a2dp.media_ready(&self.core, addr)
@@ -474,6 +728,7 @@ impl Engine {
             HciEvent::NumberOfCompletedPackets { completed } => {
                 for (handle, packets) in completed {
                     self.core.tx.on_completed(handle, packets);
+                    self.hfp.on_completed(handle, packets);
                 }
             }
             HciEvent::FlushOccurred { .. } => self.flushed += 1,
@@ -483,10 +738,24 @@ impl Engine {
             HciEvent::RemoteVersion { .. } | HciEvent::RemoteFeatures { .. } | HciEvent::ModeChange { .. } => {
                 self.details.on_event(&event);
             }
+            HciEvent::ConnectionRequest { addr, link_type: link_type @ (LinkType::Sco | LinkType::Esco), .. } => {
+                self.hfp.on_request(now, addr, link_type);
+            }
+            HciEvent::SynchronousConnectionComplete { status, handle, addr, link } => {
+                self.hfp.on_complete(now, status, handle, addr, link);
+            }
             HciEvent::RoleChange { status, addr, .. } if status != status::SUCCESS => {
                 self.central_refused(addr, status);
             }
-            event => self.core.links.on_event(now, &event),
+            event => {
+                if let HciEvent::DisconnectionComplete { status: status::SUCCESS, handle, .. } = event {
+                    self.hfp.on_disconnected(handle);
+                }
+                self.core.links.on_event(now, &event);
+                if self.config.le {
+                    self.le.on_event(now, event);
+                }
+            }
         }
         self.settle(now);
     }
@@ -507,11 +776,24 @@ impl Engine {
             return;
         };
         match rx.push(header.boundary, data) {
-            Ok(Some(frame)) => self.core.l2cap.on_frame(now, header.handle, &frame),
+            Ok(Some(frame)) => self.on_frame(now, header.handle, &frame),
             Ok(None) => {}
             Err(_) => self.malformed += 1,
         }
         self.settle(now);
+    }
+
+    fn on_frame(&mut self, now: Time, handle: u16, frame: &[u8]) {
+        if self.le.has(handle) {
+            return self.le.on_frame(now, handle, frame);
+        }
+        match (parse_frame(frame), self.core.links.addr(handle)) {
+            (Ok((CID_BR_EDR, pdu)), Some(addr)) if self.config.le => {
+                let key = self.core.links.secure_key(handle);
+                self.le.on_cross_message(now, handle, addr, pdu, key);
+            }
+            _ => self.core.l2cap.on_frame(now, handle, frame),
+        }
     }
 
     /// The next command for the controller
@@ -540,6 +822,9 @@ impl Engine {
             self.inquiry.next_timeout(),
             self.details.next_timeout(),
             self.app.rfcomm.next_timeout(),
+            self.hfp.next_timeout(),
+            self.sink.next_timeout(),
+            self.le.next_timeout(),
             self.early.front().map(|e| e.0 + EARLY_TIMEOUT),
         ];
         all.into_iter().flatten().min()
@@ -556,6 +841,11 @@ impl Engine {
         self.inquiry.on_timeout(now);
         self.details.on_timeout(now);
         self.app.rfcomm.on_timeout(now, &mut self.core.l2cap);
+        self.hfp.on_timeout(now, &mut self.core, &mut self.app);
+        if self.sink.on_timeout(now, &mut self.core) {
+            self.sink_visible(false);
+        }
+        self.le.on_timeout(now);
         self.settle(now);
     }
 
@@ -595,6 +885,8 @@ impl Engine {
                 self.on_link(now, o);
             } else if let Some(o) = self.core.l2cap.next_output() {
                 self.on_l2cap(now, o);
+            } else if let Some(o) = self.le.next_output(now) {
+                self.on_le(now, o);
             } else if let Some(answer) = self.core.sdp.next_answer() {
                 match answer.asker {
                     Client::A2dp => self.a2dp.on_sdp(now, &mut self.core, answer),
@@ -602,12 +894,16 @@ impl Engine {
                     Client::SdpClient | Client::SdpServer | Client::Avrcp | Client::Rfcomm => {}
                 }
             } else if let Some(output) = self.app.next_output() {
-                self.events.push_back(match output {
-                    app::Output::Channel(event) => Event::Channel(event),
-                    app::Output::Records { id, result } => Event::Records { id, result },
-                });
+                self.on_app(now, output);
+            } else if let Some(output) = self.hfp.next_output() {
+                match output {
+                    hfp::Output::Command(c) => self.hci.send(c),
+                    hfp::Output::Event { addr, event } => self.events.push_back(Event::Hfp { addr, event }),
+                }
             } else if let Some((addr, event)) = self.avrcp.next_event() {
                 self.events.push_back(Event::Avrcp { addr, event });
+            } else if let Some(event) = self.sink.next_event().or_else(|| self.avrcp.next_source_event()) {
+                self.on_sink(now, event);
             } else if let Some(command) = self.inquiry.next_command() {
                 self.hci.send(command);
             } else if let Some(event) = self.inquiry.next_event() {
@@ -631,11 +927,66 @@ impl Engine {
             } else {
                 self.a2dp.check(now, &mut self.core);
                 let below = self.core.l2cap.is_idle() && self.core.links.is_idle();
-                if below && self.a2dp.is_idle() && self.avrcp.is_idle() && self.app.is_idle() {
+                let streams = self.a2dp.is_idle() && self.avrcp.is_idle() && self.sink.is_idle();
+                if below && streams && self.app.is_idle() && self.hfp.is_idle() {
                     return;
                 }
             }
         }
+    }
+
+    fn on_app(&mut self, now: Time, output: app::Output) {
+        match output {
+            // The voice link is the stream's headphones'
+            app::Output::Channel(AppEvent::Accepted { id, handle })
+                if self.core.links.addr(handle).is_some_and(|a| self.avrcp.is_beside(a) || self.sink.is_source(a)) =>
+            {
+                self.app.close(now, &mut self.core, id);
+            }
+            app::Output::Channel(
+                event @ (AppEvent::Accepted { id, .. }
+                | AppEvent::Open { id, .. }
+                | AppEvent::Data { id, .. }
+                | AppEvent::Closed { id, .. }),
+            ) if id >= hfp::FIRST_ID => self.hfp.on_channel(now, &mut self.core, &mut self.app, event),
+            app::Output::Channel(event) => self.events.push_back(Event::Channel(event)),
+            app::Output::Records { id, result } if id >= hfp::FIRST_ID => {
+                self.hfp.on_records(now, &mut self.core, &mut self.app, id, &result);
+            }
+            app::Output::Records { id, result } => self.events.push_back(Event::Records { id, result }),
+        }
+    }
+
+    fn on_le(&mut self, now: Time, output: le::Output) {
+        match output {
+            le::Output::Command(c) => self.hci.send(c),
+            le::Output::Frame { handle, frame } => {
+                self.core.tx.queue(handle, frame, Class::Control);
+            }
+            le::Output::Up { handle } => {
+                self.core.tx.link_up(handle, true);
+                self.open_rx(handle);
+                self.replay_early(now, handle);
+            }
+            le::Output::Down { handle } => {
+                self.core.tx.link_down(handle);
+                self.close_rx(now, handle);
+            }
+            le::Output::AskChannels { handle } => self.core.l2cap.ask_fixed_channels(handle),
+            le::Output::Event(e) => self.events.push_back(Event::Le(e)),
+        }
+    }
+
+    fn open_rx(&mut self, handle: u16) {
+        self.rx.retain(|r| r.0 != handle);
+        self.rx.push((handle, AclRx::default()));
+        self.ended.retain(|e| e.0 != handle);
+    }
+
+    fn close_rx(&mut self, now: Time, handle: u16) {
+        self.rx.retain(|r| r.0 != handle);
+        self.ended.retain(|e| e.0 != handle);
+        self.ended.push((handle, now + STALE_TIME));
     }
 
     /// What goes along with the A2DP connection and its stream
@@ -647,6 +998,12 @@ impl Engine {
                     self.details.on_connected(now, handle);
                 }
             }
+            A2dpEvent::Stream { addr, event: SessionEvent::Opened { .. } } => {
+                if !self.avrcp.is_beside(*addr) {
+                    self.hfp.connect(now, &mut self.core, &mut self.app, *addr);
+                }
+            }
+            A2dpEvent::Disconnected { addr, .. } => self.hfp.close(now, &mut self.core, &mut self.app, *addr),
             A2dpEvent::Stream { addr, event } => {
                 let plays = match event {
                     SessionEvent::Started { .. } => true,
@@ -687,8 +1044,15 @@ impl Engine {
                 let mut info = self.hci.info().clone();
                 info.acl_len = info.acl_len.min(self.max_acl_payload.unwrap_or(u16::MAX));
                 self.details.on_ready(info.commands.clone(), info.link_policy());
+                self.hfp.on_ready(info.sco_len, info.sco_packets, info.wide_band_voice());
                 self.core.links.set_key_sizes(info.commands.read_encryption_key_size());
                 self.core.tx.set_buffers(info.acl_len, info.acl_packets, info.non_flushable_packets());
+                if let Some(le) = info.le.as_ref().filter(|le| le.acl_packets > 0) {
+                    let len = le.acl_len.min(self.max_acl_payload.unwrap_or(u16::MAX));
+                    self.core.tx.set_le_buffers(len, le.acl_packets);
+                }
+                let extended = info.commands.extended_advertising();
+                self.le.on_ready(info.addr.unwrap_or(BdAddr([0; 6])), extended);
                 self.events.push_back(Event::Ready(info));
             }
             hci::Output::Failed(why) => self.events.push_back(Event::Failed(why)),
@@ -697,6 +1061,7 @@ impl Engine {
                 self.inquiry.on_answered(&command);
                 self.details.on_answered(&command, &params);
                 self.core.links.on_answered(now, &command, &params);
+                self.hfp.on_answered(&command);
             }
             hci::Output::Refused(command, status) => {
                 if let Command::SwitchRole { addr, .. } = command {
@@ -705,6 +1070,8 @@ impl Engine {
                 self.inquiry.on_refused(&command, status);
                 self.details.on_refused(&command, Some(status));
                 self.core.links.on_refused(now, &command, status);
+                self.hfp.on_refused(now, &command, status);
+                self.le.on_refused(&command, status);
             }
             hci::Output::Unanswered(command) => self.details.on_refused(&command, None),
         }
@@ -716,11 +1083,10 @@ impl Engine {
             link::Output::Up { handle, addr, incoming, reused } => {
                 if !reused {
                     self.events.push_back(Event::LinkUp { addr, handle, by_device: incoming });
-                    self.core.tx.link_up(handle);
+                    self.core.tx.link_up(handle, false);
                     self.core.l2cap.on_link_up(handle);
                     self.details.on_link_up(handle);
-                    self.rx.push((handle, AclRx::default()));
-                    self.ended.retain(|e| e.0 != handle);
+                    self.open_rx(handle);
                     if let Some(t) = self.config.media_flush.filter(|_| self.hci.info().non_flushable_packets()) {
                         // 11 bits, in slots
                         let slots = (t.as_micros() / 625).clamp(1, 0x07FF) as u16;
@@ -739,9 +1105,9 @@ impl Engine {
             link::Output::Down { handle, addr, reason } => {
                 let completed = self.core.tx.completed(handle);
                 self.events.push_back(Event::LinkDown { addr, handle, reason, completed });
-                self.rx.retain(|r| r.0 != handle);
-                self.ended.retain(|e| e.0 != handle);
-                self.ended.push((handle, now + STALE_TIME));
+                self.close_rx(now, handle);
+                self.le.on_other_link_down(handle, reason);
+                self.hfp.on_link_down(handle);
                 self.core.tx.link_down(handle);
                 self.a2dp.on_link_down(now, &mut self.core, handle, reason);
                 self.core.l2cap.on_link_down(handle);
@@ -751,9 +1117,9 @@ impl Engine {
                 self.core.l2cap.on_security(now, handle, result.is_ok());
                 self.a2dp.on_security(now, &mut self.core, handle, result);
             }
-            link::Output::Encrypted { handle, key_size } => {
+            link::Output::Encrypted { handle, key_size, aes_ccm } => {
                 if let Some(addr) = self.core.links.addr(handle) {
-                    self.events.push_back(Event::Encrypted { addr, key_size });
+                    self.events.push_back(Event::Encrypted { addr, key_size, aes_ccm });
                 }
             }
             link::Output::RoleChanged { addr, role } => {
@@ -789,7 +1155,7 @@ impl Engine {
             } else if let Some((_, rx)) = self.rx.iter_mut().find(|r| r.0 == handle)
                 && let Ok(Some(frame)) = rx.push(header.boundary, data)
             {
-                self.core.l2cap.on_frame(now, handle, &frame);
+                self.on_frame(now, handle, &frame);
             }
         }
     }
@@ -800,6 +1166,7 @@ impl Engine {
                 self.core.tx.queue(handle, frame, class);
             }
             l2cap::Output::Secure { handle } => self.core.links.secure(now, handle),
+            l2cap::Output::FixedChannels { handle, channels } => self.le.on_fixed_channels(now, handle, channels),
             l2cap::Output::Note(handle, note) => {
                 if let Some(addr) = self.core.links.addr(handle) {
                     self.events.push_back(Event::Note { addr, note });
@@ -808,8 +1175,23 @@ impl Engine {
             l2cap::Output::Event(client, event) => match client {
                 Client::SdpClient => self.core.sdp.on_channel(now, &mut self.core.l2cap, event),
                 Client::SdpServer => self.sdp_server.on_channel(now, &mut self.core.l2cap, event),
-                Client::A2dp => self.a2dp.on_channel(now, &mut self.core, event),
-                Client::Avrcp => self.avrcp.on_channel(now, &mut self.core, event),
+                Client::A2dp => {
+                    let theirs = match &event {
+                        ChannelEvent::Incoming { handle, .. } => self.is_source(*handle),
+                        ChannelEvent::Open { cid, .. }
+                        | ChannelEvent::Data { cid, .. }
+                        | ChannelEvent::Closed { cid, .. } => self.sink.owns(*cid),
+                    };
+                    if theirs {
+                        self.sink.on_channel(now, &mut self.core, event);
+                    } else {
+                        self.a2dp.on_channel(now, &mut self.core, event);
+                    }
+                }
+                Client::Avrcp => {
+                    let source = matches!(event, ChannelEvent::Incoming { handle, .. } if self.is_source(handle));
+                    self.avrcp.on_channel(now, &mut self.core, event, source);
+                }
                 Client::Rfcomm => self.app.rfcomm.on_channel(now, &mut self.core.l2cap, event),
                 Client::App => self.app.channels.on_channel(event),
             },

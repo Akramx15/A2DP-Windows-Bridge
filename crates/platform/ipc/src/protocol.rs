@@ -3385,6 +3385,85 @@ pub struct LinkSample {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub sink: Option<Box<SinkSample>>,
+    /// BlueCaster driver under the adapter, with or without a stream. None
+    /// on WinUSB, without an open adapter and from an older core
+    #[ts(optional = nullable)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<Box<DriverFacts>>,
+}
+
+/// What BlueCaster driver tells of itself and its work since the adapter was
+/// opened (LinkSample.driver, developer mode)
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct DriverFacts {
+    /// The version of the running driver file ("1.0.3.0")
+    pub version: String,
+    pub protocol_major: u16,
+    pub protocol_minor: u16,
+    /// Capability bits of the driver
+    #[ts(type = "number")]
+    pub capabilities: u64,
+    /// How late the core picked up event and ACL reads the driver had
+    /// completed (drivers of protocol 1.1 or later, once something was read)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub event_reads: Option<DriverReads>,
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub acl_reads: Option<DriverReads>,
+    /// The driver's own counters (drivers of protocol 1.2 or later), as of
+    /// the last time the core read them: every 10 s while streaming, and at
+    /// the stream's end. None before the first time.
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub counts: Option<Box<DriverCounts>>,
+}
+
+/// Reads of one kind and how late they were picked up
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct DriverReads {
+    #[ts(type = "number")]
+    pub reads: u64,
+    pub avg_us: f64,
+    pub max_us: f64,
+}
+
+/// USB transfers of one kind, by how they ended
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, Default)]
+pub struct DriverTransfers {
+    #[ts(type = "number")]
+    pub completed: u64,
+    #[ts(type = "number")]
+    pub failed: u64,
+    #[ts(type = "number")]
+    pub timed_out: u64,
+    /// Normal when a pipe or the adapter is closed
+    #[ts(type = "number")]
+    pub cancelled: u64,
+    #[ts(type = "number")]
+    pub bytes: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS, Default)]
+pub struct DriverCounts {
+    pub control: DriverTransfers,
+    /// Bulk and interrupt pipes
+    pub data_in: DriverTransfers,
+    pub data_out: DriverTransfers,
+    pub isoch_in: DriverTransfers,
+    pub isoch_out: DriverTransfers,
+    #[ts(type = "number")]
+    pub isoch_in_packets_failed: u64,
+    #[ts(type = "number")]
+    pub isoch_out_packets_failed: u64,
+    /// Isochronous reads without one good packet
+    #[ts(type = "number")]
+    pub isoch_reads_lost: u64,
+    /// Isochronous transfers that did not follow the previous one directly
+    #[ts(type = "number")]
+    pub isoch_gaps: u64,
+    /// The longest the driver took over a completed transfer
+    pub completion_max_us: f64,
 }
 
 /// The A2DP sink tool's reception in a link sample: the received stream
@@ -6575,6 +6654,45 @@ mod tests {
         )
         .unwrap();
         assert!(dev.codecs.is_empty());
+    }
+
+    /// LinkSample::driver: left out without BlueCaster driver, unknown to an
+    /// older core and an older UI, and a driver of an older protocol leaves
+    /// parts out
+    #[test]
+    fn driver_facts_are_optional() {
+        let none = serde_json::to_value(LinkSample::default()).unwrap();
+        assert!(none.get("driver").is_none());
+        let old: LinkSample = serde_json::from_value(none.clone()).unwrap();
+        assert_eq!(old.driver, None);
+
+        let driver = DriverFacts {
+            version: "1.0.3.0".into(),
+            protocol_major: 1,
+            protocol_minor: 2,
+            capabilities: 0x1f,
+            event_reads: Some(DriverReads { reads: 9, avg_us: 150.5, max_us: 1700.0 }),
+            acl_reads: None,
+            counts: Some(Box::new(DriverCounts {
+                data_in: DriverTransfers { completed: 9, ..Default::default() },
+                completion_max_us: 12.3,
+                ..Default::default()
+            })),
+        };
+        let sample = LinkSample { driver: Some(Box::new(driver)), ..Default::default() };
+        let json = serde_json::to_value(&sample).unwrap();
+        assert_eq!(serde_json::from_value::<LinkSample>(json.clone()).unwrap(), sample);
+        // A UI built before the field skips it, as every unknown one
+        #[derive(serde::Deserialize)]
+        struct Older {
+            time_ms: u64,
+        }
+        assert_eq!(serde_json::from_value::<Older>(json).unwrap().time_ms, 0);
+
+        let v1_0 = serde_json::json!(
+            {"version": "1.0.0.0", "protocol_major": 1, "protocol_minor": 0, "capabilities": 7});
+        let f: DriverFacts = serde_json::from_value(v1_0).unwrap();
+        assert_eq!((f.event_reads, f.acl_reads, f.counts), (None, None, None));
     }
 
     /// The LE Audio additions: absent in an older core's state and an older

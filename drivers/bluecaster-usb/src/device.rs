@@ -30,8 +30,8 @@ use wdk_sys::{
     PWDFDEVICE_INIT, ULONG, USB_INTERFACE_DESCRIPTOR, WDF_DEVICE_PNP_CAPABILITIES, WDF_FILEOBJECT_CONFIG,
     WDF_IO_QUEUE_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDF_POWER_DEVICE_STATE, WDF_USB_DEVICE_CREATE_CONFIG,
     WDF_USB_DEVICE_INFORMATION, WDF_USB_DEVICE_SELECT_CONFIG_PARAMS, WDF_USB_INTERFACE_SELECT_SETTING_PARAMS,
-    WDF_USB_PIPE_INFORMATION, WDFCMRESLIST, WDFDEVICE, WDFDRIVER, WDFQUEUE, WDFSPINLOCK, WDFUSBDEVICE,
-    WDFUSBINTERFACE, WDFUSBPIPE, WDFWAITLOCK, call_unsafe_wdf_function_binding,
+    WDF_USB_PIPE_INFORMATION, WDFCMRESLIST, WDFDEVICE, WDFDRIVER, WDFQUEUE, WDFSPINLOCK, WDFUSBDEVICE, WDFUSBINTERFACE,
+    WDFUSBPIPE, WDFWAITLOCK, call_unsafe_wdf_function_binding,
 };
 
 use crate::descriptors;
@@ -240,9 +240,8 @@ pub unsafe extern "C" fn evt_device_add(_driver: WDFDRIVER, mut init: PWDFDEVICE
     let mut device: WDFDEVICE = null_mut();
     // SAFETY: init as above (WdfDeviceCreate takes it by pointer to pointer
     // and frees it); device is a valid out pointer.
-    let st = unsafe {
-        call_unsafe_wdf_function_binding!(WdfDeviceCreate, &mut init, &mut device_attributes, &mut device)
-    };
+    let st =
+        unsafe { call_unsafe_wdf_function_binding!(WdfDeviceCreate, &mut init, &mut device_attributes, &mut device) };
     if !status::succeeded(st) {
         return st;
     }
@@ -330,9 +329,7 @@ pub unsafe extern "C" fn evt_device_add(_driver: WDFDRIVER, mut init: PWDFDEVICE
 
     let interface_guid = guid(INTERFACE_GUID);
     // SAFETY: device live; the GUID is copied by WDF; no reference string.
-    unsafe {
-        call_unsafe_wdf_function_binding!(WdfDeviceCreateDeviceInterface, device, &interface_guid, null_mut())
-    }
+    unsafe { call_unsafe_wdf_function_binding!(WdfDeviceCreateDeviceInterface, device, &interface_guid, null_mut()) }
 }
 
 /// WDF_DEVICE_PNP_CAPABILITIES_INIT, with SurpriseRemovalOK
@@ -359,7 +356,11 @@ fn pnp_capabilities() -> WDF_DEVICE_PNP_CAPABILITIES {
 /// EvtDevicePrepareHardware: the USB device object (once), what never
 /// changes (speed, descriptors; once), the configuration with every
 /// interface at setting 0, the interface table
-unsafe extern "C" fn evt_prepare_hardware(device: WDFDEVICE, _raw: WDFCMRESLIST, _translated: WDFCMRESLIST) -> NTSTATUS {
+unsafe extern "C" fn evt_prepare_hardware(
+    device: WDFDEVICE,
+    _raw: WDFCMRESLIST,
+    _translated: WDFCMRESLIST,
+) -> NTSTATUS {
     // SAFETY: WDF calls this for our live device.
     let ctx = unsafe { DeviceContext::of(device) };
     if ctx.usb.is_null() {
@@ -430,10 +431,8 @@ fn read_info(ctx: &DeviceContext) -> NtStatus {
     };
 
     // Speed
-    let mut usb_info = WDF_USB_DEVICE_INFORMATION {
-        Size: size_of::<WDF_USB_DEVICE_INFORMATION>() as ULONG,
-        ..Default::default()
-    };
+    let mut usb_info =
+        WDF_USB_DEVICE_INFORMATION { Size: size_of::<WDF_USB_DEVICE_INFORMATION>() as ULONG, ..Default::default() };
     // SAFETY: usb live; usb_info valid.
     let st =
         unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetDeviceRetrieveInformation, ctx.usb, &mut usb_info) };
@@ -604,8 +603,7 @@ fn build_interface_table(ctx: &DeviceContext) -> NtStatus {
     let count = count.min(MAX_INTERFACES);
     for index in 0..count {
         // SAFETY: usb live; index below the count.
-        let handle =
-            unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetDeviceGetInterface, ctx.usb, index as u8) };
+        let handle = unsafe { call_unsafe_wdf_function_binding!(WdfUsbTargetDeviceGetInterface, ctx.usb, index as u8) };
         if handle.is_null() {
             return status::ADAPTER_HARDWARE_ERROR;
         }
@@ -638,10 +636,8 @@ pub fn read_interface(handle: WDFUSBINTERFACE, info: &Info) -> Interface {
     let configured =
         unsafe { call_unsafe_wdf_function_binding!(WdfUsbInterfaceGetNumConfiguredPipes, handle) } as usize;
     for i in 0..configured.min(MAX_PIPES) {
-        let mut pipe_info = WDF_USB_PIPE_INFORMATION {
-            Size: size_of::<WDF_USB_PIPE_INFORMATION>() as ULONG,
-            ..Default::default()
-        };
+        let mut pipe_info =
+            WDF_USB_PIPE_INFORMATION { Size: size_of::<WDF_USB_PIPE_INFORMATION>() as ULONG, ..Default::default() };
         // SAFETY: as above; i below the configured count; pipe_info valid.
         let pipe = unsafe {
             call_unsafe_wdf_function_binding!(WdfUsbInterfaceGetConfiguredPipe, handle, i as u8, &mut pipe_info)
@@ -686,7 +682,8 @@ pub fn select_setting(ctx: &DeviceContext, handle: WDFUSBINTERFACE, alt: u8) -> 
     };
     params.Types.Interface.SettingIndex = setting_index;
     // SAFETY: PASSIVE_LEVEL; handle live; params valid; no pipe attributes.
-    let st = unsafe { call_unsafe_wdf_function_binding!(WdfUsbInterfaceSelectSetting, handle, null_mut(), &mut params) };
+    let st =
+        unsafe { call_unsafe_wdf_function_binding!(WdfUsbInterfaceSelectSetting, handle, null_mut(), &mut params) };
     if !status::succeeded(st) {
         return Err(status::sync_call(st, ctx.is_gone()));
     }
@@ -889,4 +886,3 @@ unsafe extern "C" fn evt_release_hardware(device: WDFDEVICE, _translated: WDFCMR
     state.table.interface_count = 0;
     status::SUCCESS
 }
-

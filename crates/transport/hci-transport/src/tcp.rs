@@ -62,8 +62,11 @@ impl HciBackend for TcpH4 {
 
     fn close(&mut self) {
         if let Some(stream) = self.stream.take() {
+            // Before the first log line, which can panic (a child whose log
+            // goes to a core that is gone): the reader has to end all the same
+            let result = stream.shutdown(Shutdown::Both);
             tracing::debug!("H4 over TCP: closing the connection to {}", self.address);
-            if let Err(e) = stream.shutdown(Shutdown::Both) {
+            if let Err(e) = result {
                 tracing::debug!("H4 over TCP: shutdown: {e}");
             }
         }

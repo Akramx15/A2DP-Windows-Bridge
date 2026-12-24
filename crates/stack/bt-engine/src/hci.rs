@@ -11,7 +11,7 @@ use std::fmt;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
-use bt_proto::hci::{Command, opcode, status};
+use bt_proto::hci::{Command, LeCommand, opcode, status};
 use bt_proto::wire::Reader;
 
 use crate::Time;
@@ -37,6 +37,17 @@ const EVENT_MASK: u64 = 0x003F_DFFF_FFFF_FFFF;
 /// controller starts with (Core Vol 4 Part E, 7.3.1)
 const BASIC_EVENT_MASK: u64 = 0x0000_1FFF_FFFF_FFFF;
 
+/// With it, all events of LE
+const LE_META_EVENT: u64 = 1 << 61;
+/// Connections (0, 9), reports (1, 12), new parameters (2, 5), a device's
+/// request for a key (4)
+const LE_EVENT_MASK: u64 = 0x1237;
+
+/// The last step: connectable, not discoverable
+const PAGE_SCAN: Command = Command::WriteScanEnable { scans: 0x02 };
+/// ... and discoverable
+const ALL_SCANS: Command = Command::WriteScanEnable { scans: 0x03 };
+
 /// Link policy settings (Core Vol 4 Part E, 7.2.12)
 const POLICY_ROLE_SWITCH: u16 = 0x0001;
 const POLICY_SNIFF: u16 = 0x0004;
@@ -56,6 +67,24 @@ pub struct ControllerInfo {
     /// Bytes of data an ACL packet may hold, and how many it buffers
     pub acl_len: u16,
     pub acl_packets: u16,
+    /// The same of SCO packets; 0: it takes none
+    pub sco_len: u8,
+    pub sco_packets: u16,
+    /// None: no LE, or not wanted ([`Setup::le`])
+    pub le: Option<LeInfo>,
+}
+
+/// The LE side of the controller
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeInfo {
+    /// Supported LE features, page 0
+    pub features: u64,
+    /// Buffers for LE links; none: these use the others
+    pub acl_len: u16,
+    pub acl_packets: u16,
+    /// Buffers for isochronous channels; none: it has no such channels
+    pub iso_len: u16,
+    pub iso_packets: u8,
 }
 
 /// The bits of Read Local Supported Commands
@@ -103,6 +132,16 @@ impl Commands {
         self.has(20, 4)
     }
 
+    /// LE Set Extended Scan Parameters and Enable, LE Extended Create
+    /// Connection: then the older ones are not used
+    pub fn extended_advertising(&self) -> bool {
+        (5..=7).all(|bit| self.has(37, bit))
+    }
+
+    fn secure_connections_host_support(&self) -> bool {
+        self.has(32, 3)
+    }
+
     /// LE Read Buffer Size v2: the isochronous channels of LE Audio
     pub fn isochronous_channels(&self) -> bool {
         self.has(41, 5)
@@ -146,6 +185,16 @@ impl ControllerInfo {
         self.feature(51)
     }
 
+    /// eSCO links and data in the codec's own frames: what a voice link
+    /// with another codec than CVSD takes
+    pub fn wide_band_voice(&self) -> bool {
+        self.features_unknown() || self.feature(31) && self.feature(19)
+    }
+
+    fn le(&self) -> bool {
+        self.feature(38)
+    }
+
     /// The controller did not say what it can do: everything is tried
     fn features_unknown(&self) -> bool {
         self.features == [0; 8]
@@ -168,6 +217,10 @@ pub struct Setup {
     pub local_name: String,
     pub class_of_device: u32,
     pub page_timeout: Duration,
+    /// The controller's LE side is used, if it has one
+    pub le: bool,
+    /// Secure Connections on BR/EDR links: only their keys give LE ones
+    pub secure_connections: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -261,6 +314,11 @@ impl Hci {
         self.resets = 1;
         self.unanswered = 0;
         self.queue.push_back(Command::Reset);
+    }
+
+    /// Whether devices find this PC
+    pub fn set_discoverable(&mut self, on: bool) {
+        self.send(if on { ALL_SCANS } else { PAGE_SCAN });
     }
 
     pub fn send(&mut self, command: Command) {
@@ -375,7 +433,7 @@ impl Hci {
                 Command::ReadBufferSize
             }
             Command::ReadBufferSize => {
-                let (true, Ok(len), Ok(_), Ok(packets)) = (ok, r.u16_le(), r.u8(), r.u16_le()) else {
+                let (true, Ok(len), Ok(sco_len), Ok(packets)) = (ok, r.u16_le(), r.u8(), r.u16_le()) else {
                     return self.unusable("the controller does not tell its buffers");
                 };
                 // The least the specification allows is 27 bytes
@@ -384,10 +442,14 @@ impl Hci {
                 }
                 self.info.acl_len = len;
                 self.info.acl_packets = packets;
-                Command::SetEventMask { mask: if self.info.may_pair_simply() { EVENT_MASK } else { BASIC_EVENT_MASK } }
+                self.info.sco_len = sco_len;
+                self.info.sco_packets = r.u16_le().unwrap_or_default();
+                Command::SetEventMask { mask: self.event_mask() }
             }
             // It takes none of the newer events: at least the basic ones
-            Command::SetEventMask { mask: EVENT_MASK } if !ok => Command::SetEventMask { mask: BASIC_EVENT_MASK },
+            Command::SetEventMask { mask } if !ok && *mask != BASIC_EVENT_MASK => {
+                Command::SetEventMask { mask: BASIC_EVENT_MASK }
+            }
             Command::SetEventMask { .. } if self.info.may_pair_simply() => Command::WriteSimplePairingMode { on: true },
             Command::SetEventMask { .. } => Command::WriteLocalName { name: self.setup.local_name.clone() },
             Command::WriteSimplePairingMode { .. } => Command::WriteLocalName { name: self.setup.local_name.clone() },
@@ -400,9 +462,37 @@ impl Hci {
             Command::WritePageTimeout { .. } if self.info.link_policy() != 0 => {
                 Command::WriteDefaultLinkPolicySettings { settings: self.info.link_policy() }
             }
-            // Connectable, not discoverable
             Command::WritePageTimeout { .. } | Command::WriteDefaultLinkPolicySettings { .. } => {
-                Command::WriteScanEnable { scans: 0x02 }
+                if self.setup.secure_connections && self.info.commands.secure_connections_host_support() {
+                    Command::WriteSecureConnectionsHostSupport
+                } else {
+                    self.begin_le()
+                }
+            }
+            Command::WriteSecureConnectionsHostSupport => self.begin_le(),
+            Command::WriteLeHostSupport => Command::Le(LeCommand::SetEventMask { mask: LE_EVENT_MASK }),
+            Command::Le(LeCommand::SetEventMask { .. }) => Command::Le(LeCommand::ReadLocalFeatures),
+            Command::Le(LeCommand::ReadLocalFeatures) => {
+                let features = if ok { r.array().map_or(0, u64::from_le_bytes) } else { 0 };
+                self.info.le = Some(LeInfo { features, ..LeInfo::default() });
+                Command::Le(if self.info.commands.isochronous_channels() {
+                    LeCommand::ReadBufferSizeV2
+                } else {
+                    LeCommand::ReadBufferSize
+                })
+            }
+            Command::Le(LeCommand::ReadBufferSizeV2) if !ok => Command::Le(LeCommand::ReadBufferSize),
+            Command::Le(LeCommand::ReadBufferSizeV2 | LeCommand::ReadBufferSize) => {
+                if let (Some(le), Ok(len), Ok(packets)) = (&mut self.info.le, r.u16_le(), r.u8())
+                    && len >= 27
+                    && packets > 0
+                {
+                    (le.acl_len, le.acl_packets) = (len, packets.into());
+                }
+                if let (Some(le), Ok(len), Ok(packets)) = (&mut self.info.le, r.u16_le(), r.u8()) {
+                    (le.iso_len, le.iso_packets) = (len, packets);
+                }
+                PAGE_SCAN
             }
             Command::WriteScanEnable { .. } => {
                 self.state = State::Ready;
@@ -413,6 +503,23 @@ impl Hci {
         };
         // In front of commands queued meanwhile
         self.queue.push_front(next);
+    }
+
+    fn uses_le(&self) -> bool {
+        self.setup.le && self.info.le()
+    }
+
+    fn event_mask(&self) -> u64 {
+        match (self.info.may_pair_simply(), self.uses_le()) {
+            (true, true) => EVENT_MASK | LE_META_EVENT,
+            (true, false) => EVENT_MASK,
+            (false, _) => BASIC_EVENT_MASK,
+        }
+    }
+
+    /// The LE side, or what comes after it
+    fn begin_le(&self) -> Command {
+        if self.uses_le() { Command::WriteLeHostSupport } else { PAGE_SCAN }
     }
 
     fn unusable(&mut self, why: &'static str) {
@@ -474,7 +581,13 @@ pub(crate) mod tests {
     const T0: Time = Time::ZERO;
 
     pub(crate) fn setup() -> Setup {
-        Setup { local_name: "PC".into(), class_of_device: 0x200428, page_timeout: Duration::from_millis(20_480) }
+        Setup {
+            local_name: "PC".into(),
+            class_of_device: 0x200428,
+            page_timeout: Duration::from_millis(20_480),
+            le: true,
+            secure_connections: true,
+        }
     }
 
     /// A controller's answer parameters (status first) for bring-up
@@ -517,6 +630,48 @@ pub(crate) mod tests {
         assert!(i.non_flushable_packets() && i.simple_pairing());
         assert!(i.commands.read_encryption_key_size() && !i.commands.isochronous_channels());
         assert_eq!(h.next_timeout(), None);
+    }
+
+    /// As [`answer`], from a controller with LE: Secure Connections,
+    /// isochronous channels
+    pub(crate) fn le_answer(opcode: u16) -> Vec<u8> {
+        match opcode {
+            0x1002 => {
+                let mut commands = answer(0x1002);
+                commands[1 + 32] = 0x08;
+                commands[1 + 41] = 0x20;
+                commands
+            }
+            0x1003 => vec![0, 0xA0, 0, 0, 0, 0x40, 0, 0x48, 0],
+            0x2003 => vec![0, 1, 0, 0, 0x10, 0, 0, 0, 0],
+            0x2002 => vec![0, 251, 0, 4],
+            0x2060 => vec![0, 251, 0, 4, 0x78, 0, 6],
+            op => answer(op),
+        }
+    }
+
+    #[test]
+    fn the_le_side_is_set_up_if_there_is_one_and_it_is_wanted() {
+        let mut h = Hci::new(setup());
+        let sent = bring_up_with(&mut h, |p| le_answer(opcode(p)));
+        assert_eq!(sent_of(&sent, 0x0C01), [[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xDF, 0x3F, 0x20]]);
+        let opcodes: Vec<_> = sent[12..].iter().map(|p| opcode(p)).collect();
+        assert_eq!(opcodes, [0x0C7A, 0x0C6D, 0x2001, 0x2003, 0x2060, 0x0C1A]);
+        assert_eq!(sent_of(&sent, 0x0C6D), [[1, 0]]);
+        let info = LeInfo { features: 0x1000_0001, acl_len: 251, acl_packets: 4, iso_len: 120, iso_packets: 6 };
+        assert_eq!(h.info().le, Some(info.clone()));
+        // It lists the newer reading and does not have it; it shares its
+        // buffers
+        let odd = |p: &[u8]| match opcode(p) {
+            0x2060 => vec![1],
+            0x2002 => vec![0, 0, 0, 0],
+            op => le_answer(op),
+        };
+        bring_up_with(&mut h, odd);
+        assert_eq!(h.info().le, Some(LeInfo { features: info.features, ..LeInfo::default() }));
+        let mut h = Hci::new(Setup { le: false, secure_connections: false, ..setup() });
+        let sent = bring_up_with(&mut h, |p| le_answer(opcode(p)));
+        assert_eq!((sent.len(), sent_of(&sent, 0x0C01)[0][7], h.info().le.clone()), (13, 0, None));
     }
 
     #[test]

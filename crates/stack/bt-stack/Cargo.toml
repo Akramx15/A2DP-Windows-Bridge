@@ -15,6 +15,8 @@ bt-hci.workspace = true
 bt-chips.workspace = true
 # What the encode threads hand over
 media-queue.workspace = true
+# Keys of LE devices
+getrandom.workspace = true
 tracing.workspace = true
 rtrb.workspace = true
 

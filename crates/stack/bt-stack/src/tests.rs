@@ -177,6 +177,10 @@ fn start_loading(
         pair_incoming: false,
         media_flush: None,
         endpoints: vec![],
+        le: false,
+        battery: false,
+        voice: false,
+        random: crate::random,
     };
     let (told, events) = mpsc::channel();
     let setup = Setup {

@@ -1,12 +1,25 @@
 //! Small wrappers over the WDF calls the driver makes: object contexts,
 //! attribute initialisers and the spin lock.
 
-use core::mem::size_of;
+use core::mem::{size_of, size_of_val};
+use core::ptr::null_mut;
 
 use wdk_sys::{
-    _WDF_EXECUTION_LEVEL, _WDF_SYNCHRONIZATION_SCOPE, NTSTATUS, ULONG, WDF_OBJECT_ATTRIBUTES,
-    WDF_OBJECT_CONTEXT_TYPE_INFO, WDFOBJECT, WDFSPINLOCK, call_unsafe_wdf_function_binding,
+    _WDF_EXECUTION_LEVEL, _WDF_SYNCHRONIZATION_SCOPE, KEY_READ, NTSTATUS, PLUGPLAY_REGKEY_DEVICE, ULONG,
+    UNICODE_STRING, WDF_OBJECT_ATTRIBUTES, WDF_OBJECT_CONTEXT_TYPE_INFO, WDFDEVICE, WDFKEY, WDFOBJECT, WDFSPINLOCK,
+    call_unsafe_wdf_function_binding,
 };
+
+/// ASCII text as the UTF-16 Windows wants
+pub const fn utf16<const N: usize>(ascii: &[u8; N]) -> [u16; N] {
+    let mut text = [0; N];
+    let mut i = 0;
+    while i < N {
+        text[i] = ascii[i] as u16;
+        i += 1;
+    }
+    text
+}
 
 /// Ok for a success status, the status itself otherwise
 pub fn check(status: NTSTATUS) -> Result<(), NTSTATUS> {
@@ -75,6 +88,34 @@ pub fn attributes_with(info: &'static ContextTypeInfo) -> WDF_OBJECT_ATTRIBUTES 
 /// Attributes of an object WDF deletes with `parent`
 pub fn attributes_parent(parent: WDFOBJECT) -> WDF_OBJECT_ATTRIBUTES {
     WDF_OBJECT_ATTRIBUTES { ParentObject: parent, ..attributes() }
+}
+
+/// The number `name` in the device's hardware key; None if it is not there.
+///
+/// # Safety
+/// `device` is live, at PASSIVE_LEVEL.
+pub unsafe fn hardware_key_value(device: WDFDEVICE, name: &'static [u16]) -> Option<u32> {
+    let bytes = size_of_val(name) as u16;
+    let name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
+    let mut key: WDFKEY = null_mut();
+    let mut value = 0;
+    // SAFETY: all pointers are valid for the calls; the key is closed before
+    // the function returns.
+    unsafe {
+        let opened = call_unsafe_wdf_function_binding!(
+            WdfDeviceOpenRegistryKey,
+            device,
+            PLUGPLAY_REGKEY_DEVICE,
+            KEY_READ,
+            null_mut(),
+            &mut key
+        );
+        check(opened).ok()?;
+        let read = call_unsafe_wdf_function_binding!(WdfRegistryQueryULong, key, &name, &mut value);
+        call_unsafe_wdf_function_binding!(WdfRegistryClose, key);
+        check(read).ok()?;
+    }
+    Some(value)
 }
 
 /// Runs `f` while holding `lock` (IRQL is DISPATCH_LEVEL inside).

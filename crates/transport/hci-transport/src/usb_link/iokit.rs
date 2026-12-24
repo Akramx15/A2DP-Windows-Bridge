@@ -2,6 +2,17 @@
 //! transfers. No isochronous transfers (nusb has none on macOS), so no SCO
 //! audio, and no control transfers to reserved recipients.
 //!
+//! macOS' own Bluetooth takes a USB Bluetooth adapter when it is plugged in,
+//! instead of the Mac's own radio (Apple's Technical Note TN2295, of 2012,
+//! names the NVRAM variable that turns this off:
+//! `bluetoothHostControllerSwitchBehavior=never`). An interface belongs to
+//! one driver or program at a time, and nusb cannot take it from another on
+//! macOS: `detach_and_claim_interface` is a plain claim there. nusb opens
+//! the device all the same, then refuses the claim at once with
+//! kIOReturnExclusiveAccess (`ErrorKind::Busy`). Selecting a configuration
+//! fails with the same code as `ErrorKind::Other`; `iokit_parts::refusal`
+//! makes that Busy too.
+//!
 //! The device is never reset: on macOS nusb's `reset` re-enumerates it,
 //! which takes the adapter away from under the claimed interfaces, and
 //! kernel panics were reported for it on recent macOS versions.

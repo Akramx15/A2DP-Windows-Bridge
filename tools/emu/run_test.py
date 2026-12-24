@@ -249,12 +249,12 @@ more on its own after the others. If the rerun passes, the case is listed
 as "Passed only when run again" and does not fail the run.
 
 On Linux and macOS the same commands apply, with a core built there. Cases
-that need a named pipe (the IPC client, the session agent, the input helper)
-are skipped (emu_platform.py). The two cases with the system sound
-(sbc-system-sound, sbc-own-device: SYSTEM_SOUND) run on Linux only: another
-program plays the tones in a PipeWire session of its own (pipewire_session.py).
-They are skipped where PipeWire is not installed. The decoder is expected where a Makefile or
-Ninja build puts it, build/a2dp_decode/bluecaster_decode.
+that need the session agent or the input helper are skipped (emu_platform.py).
+The two cases with the system sound (sbc-system-sound, sbc-own-device:
+SYSTEM_SOUND) run on Linux only: another program plays the tones in a PipeWire
+session of its own (pipewire_session.py). They are skipped where PipeWire is
+not installed. The decoder is expected where a Makefile or Ninja build puts
+it, build/a2dp_decode/bluecaster_decode.
 """
 
 import argparse
@@ -264,6 +264,7 @@ import math
 import os
 import queue
 import re
+import select
 import shutil
 import signal
 import socket
@@ -281,7 +282,8 @@ import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
 import pipewire_session
-from emu_platform import WINDOWS, decoder_path, exe, needs_windows, venv_python
+from emu_platform import (WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link, socket_path,
+                          venv_python)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -2194,10 +2196,15 @@ LINK_CASES = {
     # and the link goes down only after the sink answered the close of
     # RFCOMM's L2CAP channel, which BTstack sends after the last DLC (#602).
     # The sink answers at once: the order is checked, not the wait.
+    # BlueCaster's own stack says "dropping the ACL link" once every channel
+    # is closed, and has no lines about RFCOMM's.
     'disconnect-hfp': (['--hfp'], ['--duration', '12', '--sessions', '2'], [
         ('bluecaster.log', r'Disconnecting \(session 1.*disconnect: suspend answered.*disconnecting A2DP'
                            r'.*HFP: service level connection released.*shut-down multiplexer'
-                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again', True),
+                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again'
+                           r"|Bluetooth stack: BlueCaster's own.*Disconnecting \(session 1.*stream suspended"
+                           r'.*disconnecting A2DP.*HFP: service level connection released'
+                           r'.*dropping the ACL link.*Connecting again', True),
         ('bluecaster.log', r'not confirmed|suspend not answered', False),
     ]),
     # The hands-free unit sends AT+BRSF in the frame with its first credits,
@@ -2205,10 +2212,13 @@ LINK_CASES = {
     # channel counts as open (a vivo TWS 5 Pro, #899): the command reaches
     # its HFP connection and is answered once the channel is open. It is
     # neither a failed check nor a channel closed for having no connection.
+    # BlueCaster's own stack gives 7 credits as it asks for the channel, the
+    # others once it counts as open.
     'hfp-early-at': (['--hfp', '--hfp-early-at'], ['--duration', '6'], [
-        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, 0 credits from the AG', True),
+        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, [07] credits from the AG', True),
         ('bluecaster.log', r"HFP_AG_RX: 'AT\+BRSF=.*RFCOMM_EVENT_CHANNEL_OPENED status 0x0 "
-                           r'.*HFP: service level connection established', True),
+                           r'.*HFP: service level connection established'
+                           r"|Bluetooth stack: BlueCaster's own.*HFP: service level connection established", True),
         ('sink.log', r'HFP: battery sent with AT\+XAPL: OK OK', True),
         ('bluecaster.log', r'check failed|without an HFP connection|service level connection failed', False),
         ('sink.log', r'HFP-HF protocol failed', False),
@@ -2817,60 +2827,100 @@ ECHO_UUID = '5D6A7B8C-0E1F-4A2B-9C3D-4E5F60718293'   # emu_sink.py EchoService.U
 SONY_V2_UUID = '956C7B26-D49A-4BA8-B03F-B17D393CB6E2'  # emu_sink.py SonyHeadphones.UUIDS
 
 
-class IpcClient:
-    """A client of the core's named pipe (docs/integration.md): frames of a
-    u32 length and JSON. Reads only what has arrived (PeekNamedPipe), so a
-    write never waits behind a blocking read on the same handle."""
+class PipeConnection:
+    """The core's named pipe on Windows. waiting() looks without reading
+    (PeekNamedPipe), so a write never waits behind a blocking read on the
+    same handle."""
 
-    def __init__(self, instance, name, log):
+    def __init__(self, path):
         import ctypes
         import msvcrt
-        sid = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True,
-                             text=True).stdout.strip().split(',')[1].strip('"')
-        path = rf'\\.\pipe\bluecaster-{sid}-{instance}'
-        deadline = time.time() + 30
-        while True:
-            try:
-                self.pipe = open(path, 'r+b', buffering=0)
-                break
-            except OSError:
-                if time.time() > deadline:
-                    raise RuntimeError('the IPC pipe never appeared') from None
-                time.sleep(0.2)
+        self.ctypes = ctypes
+        self.pipe = open(path, 'r+b', buffering=0)
         self.handle = msvcrt.get_osfhandle(self.pipe.fileno())
         self.peek = ctypes.windll.kernel32.PeekNamedPipe
         self.peek.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_ulong, ctypes.c_void_p,
                               ctypes.POINTER(ctypes.c_ulong), ctypes.c_void_p]
         self.available = ctypes.c_ulong()
+        self.read, self.write, self.close = self.pipe.read, self.pipe.write, self.pipe.close
+
+    def waiting(self):
+        """Whether a message has arrived"""
+        if not self.peek(self.handle, None, 0, None, self.ctypes.byref(self.available), None):
+            raise EOFError('the core closed the pipe')
+        return self.available.value >= 4
+
+
+class SocketConnection:
+    """The core's Unix domain socket on Linux and macOS"""
+
+    def __init__(self, path):
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            self.socket.connect(path)
+        except OSError:
+            self.socket.close()
+            raise
+        self.write, self.close = self.socket.sendall, self.socket.close
+
+    def read(self, n):
+        try:
+            return self.socket.recv(n)
+        except ConnectionResetError:
+            return b''
+
+    def waiting(self):
+        """Whether a message, or the end of the connection, has arrived"""
+        return bool(select.select([self.socket], [], [], 0)[0])
+
+
+class IpcClient:
+    """A client of the core's IPC (docs/integration.md): frames of a u32
+    length and JSON. The log is a file in the case's output folder."""
+
+    def __init__(self, instance, name, log):
+        if WINDOWS:
+            sid = subprocess.run(['whoami', '/user', '/fo', 'csv', '/nh'], capture_output=True,
+                                 text=True).stdout.strip().split(',')[1].strip('"')
+            connect, path = PipeConnection, rf'\\.\pipe\bluecaster-{sid}-{instance}'
+        else:
+            config = ipc_config_dir(os.path.dirname(log.name), instance)
+            connect, path = SocketConnection, socket_path(config, instance)
+        deadline = time.time() + 30
+        while True:
+            try:
+                self.connection = connect(path)
+                break
+            except OSError:
+                if time.time() > deadline:
+                    raise RuntimeError('the core never served its IPC') from None
+                time.sleep(0.2)
         self.log, self.next_id, self.events = log, 0, []
         self.send({'type': 'hello', 'protocol': 1, 'client': name})
         self.welcome = self.recv(5)
         self.snapshot = self.recv(5)
 
     def close(self):
-        self.pipe.close()
+        self.connection.close()
 
     def send(self, msg):
         data = json.dumps(msg).encode()
-        self.pipe.write(struct.pack('<I', len(data)) + data)
+        self.connection.write(struct.pack('<I', len(data)) + data)
 
     def _read(self, n):
         buf = b''
         while len(buf) < n:
-            chunk = self.pipe.read(n - len(buf))
+            chunk = self.connection.read(n - len(buf))
             if not chunk:
-                raise EOFError('the core closed the pipe')
+                raise EOFError('the core closed the connection')
             buf += chunk
         return buf
 
     def recv(self, timeout):
         """The next message, or None after timeout seconds"""
-        import ctypes
         deadline = time.time() + timeout
         while True:
-            if not self.peek(self.handle, None, 0, None, ctypes.byref(self.available), None):
-                raise EOFError('the core closed the pipe')
-            if self.available.value >= 4:
+            if self.connection.waiting():
                 msg = json.loads(self._read(struct.unpack('<I', self._read(4))[0]))
                 if msg.get('type') == 'event' and msg['event']['kind'] in ('rfcomm_data', 'rfcomm_closed'):
                     self.log.write(f'{time.strftime("%H:%M:%S")} {json.dumps(msg["event"])}\n')
@@ -3156,13 +3206,14 @@ def run_link_case(args, case, port):
     sink = start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'), extra=sink_args)
     client = LINK_CLIENTS.get(case)
     client_failures = []
+    instance = f'emu-{case}-{port}'
+    config = ipc_config_dir(out, instance)
     try:
-        # A test instance of its own (--ipc serves its pipe): never the
-        # installed core's, nor another run's
-        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug',
-                   BLUECASTER_INSTANCE=f'emu-{case}-{port}')
+        # A test instance of its own (--ipc serves its pipe or socket): never
+        # the installed core's, nor another run's
+        env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_LOG='debug', BLUECASTER_INSTANCE=instance)
         if case in LINK_SETTINGS:
-            os.makedirs(env['BLUECASTER_CONFIG_DIR'])
+            os.makedirs(env['BLUECASTER_CONFIG_DIR'], exist_ok=True)
             with open(os.path.join(env['BLUECASTER_CONFIG_DIR'], 'settings.json'), 'w', encoding='utf-8') as f:
                 json.dump(LINK_SETTINGS[case], f)
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
@@ -3194,6 +3245,7 @@ def run_link_case(args, case, port):
     finally:
         sink.terminate()
         sink.wait(10)
+        remove_config_link(config)
     if rc != 0:
         failures.append(f'BlueCaster exited with {rc} (see bluecaster.log)')
     failures += client_failures

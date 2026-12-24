@@ -6464,12 +6464,24 @@ impl CoreState {
     /// nothing. Windows shutting down ends the process without it.
     pub fn quit(&self) {
         self.remember_session(false);
+        self.put_back_and_say_bye();
+        (self.quit)();
+    }
+
+    /// The process was told to end from outside (SIGTERM as the system shuts
+    /// down): as [`CoreState::quit`], but the next start connects the session
+    /// again. The caller ends the process.
+    #[cfg(not(windows))]
+    pub fn end_with_system(&self) {
+        self.put_back_and_say_bye();
+    }
+
+    fn put_back_and_say_bye(&self) {
         // The headset microphone that Measurements turned on: the profile's
         // own settings back (no stream after this)
         measure_mic::put_back_saved(&self.config_dir());
         self.default_input.release_now();
         self.publish(Event::Bye);
-        (self.quit)();
     }
 
     /// Settings > Restore and Reset all: the core stops as for Exit (the
@@ -9350,7 +9362,10 @@ mod tests {
             let id = a.device.instance_id.as_str();
             let info = list.iter().find(|i| i.instance_id.eq_ignore_ascii_case(id));
             let radio = env.radios.usb.iter().find(|r| r.instance_id.eq_ignore_ascii_case(id));
-            out.push_str(&format!("  {}\n", bluecaster_core::diag::adapter_block(a, packages.as_deref(), info, radio)));
+            out.push_str(&format!(
+                "  {}\n",
+                bluecaster_core::diag::adapter_block(a, packages.as_deref(), info, radio, None)
+            ));
         }
         out.push_str(&env.section());
         let mut m = bluecaster_core::diag::Masker::new();

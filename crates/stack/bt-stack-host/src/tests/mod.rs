@@ -1,6 +1,9 @@
 //! Whole sessions as the core runs them, over `Arc<dyn Host>`
 
+mod earbud;
 mod fake;
+mod le;
+mod voice;
 
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;

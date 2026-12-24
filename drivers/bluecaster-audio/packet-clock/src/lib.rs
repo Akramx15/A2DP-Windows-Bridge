@@ -5,9 +5,14 @@
 //! Every result is computed from the time the stream started, never from the
 //! previous result, so a late timer shifts one notification and not the
 //! stream's rate.
+//!
+//! [`cable`] builds on it: how the audio of one end of a cable reaches the
+//! other.
 
 #![no_std]
 #![forbid(unsafe_code)]
+
+pub mod cable;
 
 /// 100 ns units per second (Windows' relative timer unit)
 const HNS_PER_SEC: u128 = 10_000_000;
@@ -65,9 +70,14 @@ impl PacketClock {
     /// Bytes played at `now`, in whole audio frames
     pub fn position(&self, now: u64) -> u64 {
         let Some(started) = self.started else { return self.base };
-        let ticks = now.saturating_sub(started);
+        let frames = self.frames_in(now.saturating_sub(started));
+        self.base.saturating_add(frames.saturating_mul(u64::from(self.block)))
+    }
+
+    /// Whole frames that `ticks` counter ticks take
+    fn frames_in(&self, ticks: u64) -> u64 {
         let frames = u128::from(ticks) * u128::from(self.bytes_per_sec / self.block) / u128::from(self.frequency);
-        self.base.saturating_add(u64::try_from(frames).unwrap_or(u64::MAX).saturating_mul(u64::from(self.block)))
+        u64::try_from(frames).unwrap_or(u64::MAX)
     }
 
     /// Audio frames played at `now`

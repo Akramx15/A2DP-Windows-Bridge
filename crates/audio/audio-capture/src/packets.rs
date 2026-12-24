@@ -10,7 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use crate::resample::Resampler;
+use resample::Resampler;
+
 use crate::silence::{SilenceFill, silence_threshold};
 use crate::{CaptureOptions, Format, SampleFormat, Shared, Sink};
 
