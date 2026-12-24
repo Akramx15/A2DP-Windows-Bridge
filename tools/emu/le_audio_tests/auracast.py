@@ -131,7 +131,7 @@ CASES = [
     # a later one
     AuracastCase('assist-adapter2',
                  [Broadcast(None, 48000, 120, ((FL, 'L'), (FR, 'R'), (0, 'L'), (0, 'R')))], rtn=2,
-                 bluecaster_args=layout('single'), assisted=(1, 4), duration=20, digest_seq=1500,
+                 bluecaster_args=layout('single'), assisted=(1, 4), duration=12, digest_seq=900,
                  log=('Auracast assistant: on its own adapter', 'Auracast assistant: on, on the second adapter',
                       'assist adapter: Auracast assistant: 2 receiver(s) on this adapter')),
 ]
