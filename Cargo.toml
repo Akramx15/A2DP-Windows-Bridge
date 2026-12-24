@@ -192,7 +192,7 @@ serde_json = "1"
 # and P-256 (RustCrypto), and random numbers from the system
 aes = "0.8"
 cmac = "0.7"
-p256 = { version = "0.13", default-features = false, features = ["ecdh"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdh"] }
 getrandom = "0.3"
 
 [workspace.lints.rust]

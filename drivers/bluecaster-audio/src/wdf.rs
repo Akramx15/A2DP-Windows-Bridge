@@ -4,11 +4,27 @@
 use core::mem::{size_of, size_of_val};
 use core::ptr::null_mut;
 
+use audio_driver_proto::cable::MAX_NAME;
 use wdk_sys::{
-    _WDF_EXECUTION_LEVEL, _WDF_SYNCHRONIZATION_SCOPE, KEY_READ, NTSTATUS, PLUGPLAY_REGKEY_DEVICE, ULONG,
-    UNICODE_STRING, WDF_OBJECT_ATTRIBUTES, WDF_OBJECT_CONTEXT_TYPE_INFO, WDFDEVICE, WDFKEY, WDFOBJECT, WDFSPINLOCK,
-    call_unsafe_wdf_function_binding,
+    _WDF_EXECUTION_LEVEL, _WDF_SYNCHRONIZATION_SCOPE, DEVPROPKEY, GUID, KEY_READ, NTSTATUS, PLUGPLAY_REGKEY_DEVICE,
+    REG_DWORD, REG_SZ, ULONG, UNICODE_STRING, WDF_DEVICE_PROPERTY_DATA, WDF_OBJECT_ATTRIBUTES,
+    WDF_OBJECT_CONTEXT_TYPE_INFO, WDFDEVICE, WDFKEY, WDFOBJECT, WDFSPINLOCK, call_unsafe_wdf_function_binding,
 };
+
+/// DEVPKEY_Device_FriendlyName (devpkey.h)
+static FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID {
+        Data1: 0xA45C_254E,
+        Data2: 0xDF1C,
+        Data3: 0x4EFD,
+        Data4: [0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0],
+    },
+    pid: 14,
+};
+/// devpropdef.h
+const DEVPROP_TYPE_STRING: ULONG = 0x12;
+/// wdm.h: the property is still there after a restart
+const PLUGPLAY_PROPERTY_PERSISTENT: ULONG = 1;
 
 /// ASCII text as the UTF-16 Windows wants
 pub const fn utf16<const N: usize>(ascii: &[u8; N]) -> [u16; N] {
@@ -90,17 +106,18 @@ pub fn attributes_parent(parent: WDFOBJECT) -> WDF_OBJECT_ATTRIBUTES {
     WDF_OBJECT_ATTRIBUTES { ParentObject: parent, ..attributes() }
 }
 
-/// The number `name` in the device's hardware key; None if it is not there.
+/// The value `name` in the device's hardware key, if it has the type `ty` and
+/// fits into `value`: how many bytes it has.
 ///
 /// # Safety
 /// `device` is live, at PASSIVE_LEVEL.
-pub unsafe fn hardware_key_value(device: WDFDEVICE, name: &'static [u16]) -> Option<u32> {
+unsafe fn hardware_key_value(device: WDFDEVICE, name: &'static [u16], ty: ULONG, value: &mut [u16]) -> Option<usize> {
     let bytes = size_of_val(name) as u16;
     let name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
     let mut key: WDFKEY = null_mut();
-    let mut value = 0;
-    // SAFETY: all pointers are valid for the calls; the key is closed before
-    // the function returns.
+    let (mut length, mut found) = (0, 0);
+    // SAFETY: all pointers are valid for the calls, `value` for as many bytes
+    // as it is said to have; the key is closed before the function returns.
     unsafe {
         let opened = call_unsafe_wdf_function_binding!(
             WdfDeviceOpenRegistryKey,
@@ -111,11 +128,66 @@ pub unsafe fn hardware_key_value(device: WDFDEVICE, name: &'static [u16]) -> Opt
             &mut key
         );
         check(opened).ok()?;
-        let read = call_unsafe_wdf_function_binding!(WdfRegistryQueryULong, key, &name, &mut value);
+        let read = call_unsafe_wdf_function_binding!(
+            WdfRegistryQueryValue,
+            key,
+            &name,
+            size_of_val(value) as ULONG,
+            value.as_mut_ptr().cast(),
+            &mut length,
+            &mut found
+        );
         call_unsafe_wdf_function_binding!(WdfRegistryClose, key);
         check(read).ok()?;
     }
-    Some(value)
+    (found == ty).then_some(length as usize)
+}
+
+/// A number in the device's hardware key; None if it is not there.
+///
+/// # Safety
+/// As [`hardware_key_value`].
+pub unsafe fn hardware_key_number(device: WDFDEVICE, name: &'static [u16]) -> Option<u32> {
+    let mut value = [0; 2];
+    // SAFETY: guaranteed by the caller.
+    let bytes = unsafe { hardware_key_value(device, name, REG_DWORD, &mut value)? };
+    (bytes == 4).then(|| u32::from(value[0]) | u32::from(value[1]) << 16)
+}
+
+/// Gives the device the name in its hardware key, where Windows' lists and
+/// the names of the audio endpoints take it from. Without one, or if it is
+/// too long, the device keeps the name Windows has for it.
+///
+/// # Safety
+/// As [`hardware_key_value`].
+pub unsafe fn assign_name(device: WDFDEVICE, value_name: &'static [u16]) {
+    // Always ends with a zero, whether or not the registry's text does
+    let mut name = [0; MAX_NAME + 2];
+    // SAFETY: guaranteed by the caller.
+    let read = unsafe { hardware_key_value(device, value_name, REG_SZ, &mut name[..MAX_NAME + 1]) };
+    let length = name.iter().position(|&c| c == 0).unwrap_or(0);
+    if read.is_none() || length == 0 {
+        return;
+    }
+    let mut property = WDF_DEVICE_PROPERTY_DATA {
+        Size: size_of::<WDF_DEVICE_PROPERTY_DATA>() as ULONG,
+        PropertyKey: &FRIENDLY_NAME,
+        // LOCALE_NEUTRAL
+        Lcid: 0,
+        Flags: PLUGPLAY_PROPERTY_PERSISTENT,
+    };
+    // SAFETY: the property and the name, with its zero, are valid for the
+    // call. A cable without its name still works, so a failure is ignored.
+    let _ = unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfDeviceAssignProperty,
+            device,
+            &mut property,
+            DEVPROP_TYPE_STRING,
+            ((length + 1) * size_of::<u16>()) as ULONG,
+            name.as_mut_ptr().cast()
+        )
+    };
 }
 
 /// Runs `f` while holding `lock` (IRQL is DISPATCH_LEVEL inside).

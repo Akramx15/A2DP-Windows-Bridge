@@ -4,6 +4,7 @@
 
 mod compare;
 mod reader;
+mod stalls;
 mod wasapi;
 
 use std::process::ExitCode;
@@ -20,12 +21,15 @@ audio-check play shared|exclusive event|timer <seconds> [<rate>:<valid bits>[f][
 audio-check compare shared|exclusive event|timer <seconds> [<format> [<period in us>]]
 audio-check pause <as compare>
 audio-check loop <as compare>
+audio-check both <as compare>
+audio-check record <as play>
 audio-check misuse
 audio-check abandon
 audio-check meter <seconds>
 audio-check cycle <times>
-With several cables, AUDIO_CHECK_CABLE is the number of the one to read from
-and AUDIO_CHECK_DEVICE a part of the names of its speaker and microphone";
+audio-check stalls <seconds>
+With several cables, AUDIO_CHECK_CABLE is the number of the one to test.
+AUDIO_CHECK_DEVICE is a part of another device's name, to test that one";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -37,19 +41,24 @@ fn main() -> ExitCode {
             let options = options(mode, wake, rest)?;
             play(&options, seconds.parse().map_err(|_| USAGE)?)
         }
-        [command @ ("compare" | "pause" | "loop"), mode, wake, seconds, rest @ ..] => {
+        ["record", mode, wake, seconds, rest @ ..] => {
+            let options = options(mode, wake, rest)?;
+            compare::record_only(&options, seconds.parse().map_err(|_| USAGE)?)
+        }
+        [command @ ("compare" | "pause" | "loop" | "both"), mode, wake, seconds, rest @ ..] => {
             let options = options(mode, wake, rest)?;
             // The engine lowers peaks close to full scale
             let headroom = if options.exclusive { 0 } else { 2 };
             let seconds = seconds.parse().map_err(|_| USAGE)?;
             match *command {
-                "loop" => compare::through_the_cable(&options, seconds, headroom),
+                "loop" | "both" => compare::through_the_cable(&options, seconds, headroom, *command == "both"),
                 _ => compare::compare(&options, seconds, headroom, *command == "pause"),
             }
         }
         ["misuse"] => reader::misuse(),
         ["abandon"] => reader::abandon(),
         ["meter", seconds] => meter(seconds.parse().map_err(|_| USAGE)?),
+        ["stalls", seconds] => stalls::stalls(seconds.parse().map_err(|_| USAGE)?),
         ["cycle", times] => cycle(times.parse().map_err(|_| USAGE)?),
         _ => Err(USAGE.into()),
     });
@@ -90,7 +99,7 @@ fn options(mode: &str, wake: &str, rest: &[&str]) -> Result<Options, String> {
 fn list() -> Outcome {
     let all = |flow| at("enumerating endpoints", wasapi::endpoints(flow));
     for (name, device) in all(eRender)?.into_iter().chain(all(eCapture)?) {
-        println!("{name}");
+        println!("{name}{}", wasapi::cable_of(&device).map_or(String::new(), |n| format!(", cable {n}")));
         let client = match wasapi::client(&device) {
             Ok(client) => client,
             Err(e) => {

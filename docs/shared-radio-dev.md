@@ -22,7 +22,7 @@ The core opens the adapter itself, through the link it is bound to (`usb_backend
 Known limits:
 
 - The headset microphone does not work while sharing: the shared transport carries no voice (SCO) audio.
-- The USB/IP port accepts connections from any program on this PC. In service mode, a program run by another user could attach the virtual controller instead of Windows.
+- Any program on this PC can connect to the USB/IP port and see that a virtual controller is there. Only the usbip-win2 driver can attach the controller. BlueCaster refuses all other programs.
 - The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
 
 ## Build and test

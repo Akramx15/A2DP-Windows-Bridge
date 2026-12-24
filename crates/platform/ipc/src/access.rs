@@ -79,6 +79,9 @@ pub fn access(m: &Method) -> Access {
         Method::ProfileSave { .. } => Depends,
         Method::ProfileDelete { .. }
         | Method::MediaEqPreview { .. }
+        | Method::MediaEqPresets
+        | Method::MediaEqPresetSave { .. }
+        | Method::MediaEqPresetDelete { .. }
         | Method::MicProcessingPreview { .. }
         | Method::ProfileSetActive { .. } => Open,
         // For tools: a switch of a saved profile, by its name. No path, no

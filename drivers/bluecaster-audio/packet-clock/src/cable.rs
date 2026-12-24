@@ -35,6 +35,9 @@ pub struct Ring {
     run_start: u64,
     /// How many frames the ring is ahead of the playing position
     ahead: u64,
+    /// The player itself was held up before this frame and passed over audio.
+    /// No recorder can miss what came before.
+    passed: u64,
 }
 
 impl Ring {
@@ -228,7 +231,10 @@ impl Cable {
         // the driver calls this under a spin lock
         let most = Ring::capacity(memory, player.format.block()) * block;
         let skipped = end.saturating_sub(player.copied).saturating_sub(most);
-        self.ring.written += skipped / block;
+        if skipped > 0 {
+            self.ring.written += skipped / block;
+            self.ring.passed = self.ring.written;
+        }
         player.copied += skipped;
         while player.copied < end {
             let at = player.copied;
@@ -348,12 +354,18 @@ impl Recorder {
         let block = self.format.block() as u64;
         let packet = u64::from(self.clock.packet_bytes);
         let end = self.clock.position(now);
+        let fits = cable.ring.format.is_some_and(|f| f.sample_rate == self.format.sample_rate);
         // After a long stall only the newest part still fits
-        self.filled = self.filled.max(end.saturating_sub(self.packets * packet));
+        let newest = end.saturating_sub(self.packets * packet);
+        if newest > self.filled {
+            if fits && self.run == Some(cable.ring.run) {
+                cable.lost += self.audible(self.filled / block, newest / block, &cable.ring);
+            }
+            self.filled = newest;
+        }
         if self.filled >= end {
             return;
         }
-        let fits = cable.ring.format.is_some_and(|f| f.sample_rate == self.format.sample_rate);
         if fits {
             self.meet(end / block, &cable.ring);
         } else {
@@ -378,6 +390,16 @@ impl Recorder {
             put((self.filled / packet % self.packets) as usize, offset as usize, part);
             self.filled += bytes;
         }
+    }
+
+    /// How many of this stream's frames from `first` to `end` were audio for
+    /// this recorder
+    fn audible(&self, first: u64, end: u64, ring: &Ring) -> u64 {
+        let there = |frame: u64| {
+            let frame = u64::try_from(frame.cast_signed() + self.distance).unwrap_or(0);
+            frame.clamp(self.from.max(ring.valid).max(ring.passed).min(ring.written), ring.written)
+        };
+        there(end) - there(first)
     }
 
     /// Sets the distance to the player when it began to run since the last

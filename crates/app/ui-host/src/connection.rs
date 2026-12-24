@@ -31,7 +31,7 @@ use crate::APP_VERSION;
 use crate::update::{Phase, Updates};
 
 /// The way to the core on this system: `address` finds its pipe or socket,
-/// `connect` waits until a core answers there
+/// `connect` starts a core when none runs and waits until it answers
 #[cfg_attr(windows, path = "windows/link.rs")]
 #[cfg_attr(not(windows), path = "portable/link.rs")]
 mod link;
@@ -220,10 +220,10 @@ pub fn start() -> (Arc<Host>, mpsc::UnboundedReceiver<HostEvent>) {
 }
 
 /// [`start`] with the core that listens at `socket`, wherever this
-/// process' own settings folder is (for tests)
+/// process' own settings folder is; it is not started (for tests)
 #[cfg(not(windows))]
 pub fn start_at(socket: std::path::PathBuf) -> (Arc<Host>, mpsc::UnboundedReceiver<HostEvent>) {
-    start_with(|host| run_at(host, socket))
+    start_with(|host| run_at(host, link::Address::waiting_at(socket)))
 }
 
 fn start_with<F>(connection: impl FnOnce(Arc<Host>) -> F) -> (Arc<Host>, mpsc::UnboundedReceiver<HostEvent>)

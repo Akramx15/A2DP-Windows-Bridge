@@ -16,8 +16,8 @@ Nothing here loads a driver on the host. Every driver step runs in the guest ove
   revert [name]       Go back to a snapshot and start the VM
   sign                Sign the driver package with the test certificate (into out\pkg)
   deploy              sign + copy to the guest + pnputil /add-driver (+ AppFiles)
-  install             deploy + create the driver's device (audio only: it has no hardware)
-  remove              Remove the driver's devices and package (audio only)
+  install             deploy + add the first cable, or update the driver of all (audio only)
+  remove              Remove all cables and the package (audio only)
   run <command>       Run a PowerShell command in the guest
   verifier on|off|query   Driver Verifier on the driver (on/off restart the guest)
   dump                Fetch the guest's crash dumps into out\dumps and analyze them with kd
@@ -249,7 +249,6 @@ function Invoke-Deploy {
     New-Item -ItemType Directory -Force -Path $app | Out-Null
     # bluecaster-driver.exe looks for the package in a driver folder beside it.
     Copy-Item $pkg (Join-Path $app 'driver') -Recurse
-    if ($Drv.HardwareId) { Copy-Item (Get-DevCon) $app }
     if ($Cfg[$Drv.AppDir]) {
         foreach ($f in $Cfg[$Drv.AppFiles]) {
             $p = Join-Path (Resolve-FromDriverDir $Cfg[$Drv.AppDir]) $f
@@ -266,14 +265,6 @@ function Invoke-Deploy {
     $inf = (Get-ChildItem $pkg -Filter '*.inf' | Select-Object -First 1).Name
     $code = Invoke-Guest "pnputil /add-driver $GuestApp\driver\$inf"
     if ($code -ne 0) { throw "pnputil failed in the guest ($code)." }
-}
-
-# The WDK's tool that creates a root-enumerated device
-function Get-DevCon {
-    $found = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\Tools\*\x64\devcon.exe" -ErrorAction SilentlyContinue |
-             Sort-Object { [version]($_.Directory.Parent.Name) } -Descending | Select-Object -First 1
-    if (-not $found) { throw 'devcon.exe not found. Install the WDK.' }
-    $found.FullName
 }
 
 function Assert-CreatedDevice {
@@ -419,16 +410,16 @@ $svc = Get-Service {SERVICE} -ErrorAction SilentlyContinue
     'install' {
         Assert-CreatedDevice
         Invoke-Deploy
-        # Updates the driver when the device is there already
-        Write-Step "Device $($Drv.HardwareId)"
+        # The same way as for a user: audio-cable creates every cable
+        Write-Step 'Cables'
         $code = Invoke-Guest (@'
-$devcon = '{APP}\devcon.exe'; $inf = (Get-ChildItem '{APP}\driver\*.inf')[0].FullName
-$there = -not (& $devcon find '{HWID}' | Select-String -SimpleMatch 'No matching devices')
-& $devcon $(if ($there) { 'update' } else { 'install' }) $inf '{HWID}'
-'@ -replace '{APP}', $GuestApp -replace '{HWID}', $Drv.HardwareId)
-        # 1: done, but the guest has to restart
-        if ($code -notin 0, 1) { throw "devcon failed in the guest ($code)." }
-        if ($code -eq 1) { Write-Host 'The guest needs a restart (or the driver did not start).' -ForegroundColor Yellow }
+$tool = '{APP}\audio-cable.exe'
+if (-not (Test-Path $tool)) { throw 'audio-cable.exe is missing: add it to AudioAppFiles in vm.config.psd1.' }
+if (@(& $tool list) -match '^\d+:') { pnputil /add-driver (Get-ChildItem '{APP}\driver\*.inf')[0].FullName /install } else { & $tool add }
+'@ -replace '{APP}', $GuestApp)
+        # 259: every cable has this driver already; 3010: done, but the guest has to restart
+        if ($code -notin 0, 259, 3010) { throw "Installing the driver failed in the guest ($code)." }
+        if ($code -eq 3010) { Write-Host 'The guest needs a restart.' -ForegroundColor Yellow }
         Show-Device
     }
 
@@ -437,15 +428,18 @@ $there = -not (& $devcon find '{HWID}' | Select-String -SimpleMatch 'No matching
         Wait-Guest
         Write-Step "Removing $($Drv.HardwareId) and its package"
         Invoke-Guest (@'
+$tool = '{APP}\audio-cable.exe'
+if (Test-Path $tool) { & $tool remove-all }
+# What the tool left behind; there should be nothing
 $ids = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains '{HWID}' } | ForEach-Object InstanceId)
-foreach ($id in $ids) { pnputil /remove-device $id }
+foreach ($id in $ids) { "Left: $id"; pnputil /remove-device $id }
 # Windows keeps its records of the devices' children (the private devices),
 # which have the module's name as their enumerator
 $left = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object InstanceId -like '{MODULE}\*' | ForEach-Object InstanceId)
-foreach ($id in $left) { pnputil /remove-device $id }
+foreach ($id in $left) { "Left: $id"; pnputil /remove-device $id }
 $infs = @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq '{MODULE}.inf' } | ForEach-Object Driver)
 foreach ($inf in $infs) { pnputil /delete-driver $inf }
-'@ -replace '{HWID}', $Drv.HardwareId -replace '{MODULE}', $Drv.Module) | Out-Null
+'@ -replace '{HWID}', $Drv.HardwareId -replace '{MODULE}', $Drv.Module -replace '{APP}', $GuestApp) | Out-Null
         Show-Device
     }
 

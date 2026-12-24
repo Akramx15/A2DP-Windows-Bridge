@@ -402,11 +402,33 @@ fn a_stalled_recorder_loses_audio_and_goes_on() {
         sim.player_tick(now);
         now += MS;
     }
-    sim.record.as_mut().unwrap().heard.clear();
+    let before = std::mem::take(&mut sim.record.as_mut().unwrap().heard).len() / DEFAULT.block();
     sim.due = [now; 2];
     sim.run(1000 * MS);
     let heard = sim.heard(5, DEFAULT);
+    // What came in between is counted, except for the packet that was half
+    // full and the one the app then came too late for
+    let missing = heard[0] - before as u64;
+    assert!(
+        sim.cable.lost <= missing && missing - sim.cable.lost <= 2 * 480,
+        "{} counted, {missing} missing",
+        sim.cable.lost
+    );
+    assert_eq!(sim.cable.missed, 0);
     assert!(heard[0] >= 575 * 48 && heard.len() > 380 * 48, "{} from {}", heard.len(), heard[0]);
+}
+
+/// If the whole PC stood still, the recording is as long as the playback:
+/// that is no loss of the cable
+#[test]
+fn a_stall_of_both_ends_is_no_loss() {
+    let mut sim = Sim::new();
+    sim.start_recording(0, DEFAULT, 480, 2);
+    sim.play = Some(Play::new(1, 5, DEFAULT, 480, false));
+    sim.run_player(0);
+    sim.run(100 * MS);
+    sim.recorder_tick(8 * 3600 * FREQ);
+    assert!(sim.cable.lost <= (RING / DEFAULT.block()) as u64, "{}", sim.cable.lost);
 }
 
 /// Two cables at once, with other rates, starts and pauses: neither hears or

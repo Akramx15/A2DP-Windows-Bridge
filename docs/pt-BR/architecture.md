@@ -604,6 +604,7 @@ Tudo é armazenado na pasta de configurações, `%APPDATA%\BlueCaster`, ou na pa
 | `settings.json` | Configurações do aplicativo, com um `schema_version`; chaves desconhecidas são mantidas |
 | `ui-state.json` | Estado da janela mantido entre as inicializações: a atualização adiada com **Mais tarde**, a opção **Mostrar apenas codecs compatíveis** e um aviso dispensado |
 | `profiles.json` | Perfis |
+| `eq_presets.json` | Predefinições salvas do equalizador, comuns a todos os dispositivos |
 | `devices\devices.txt` | Dispositivos conhecidos |
 | `devices\le_audio_devices.txt` | LE Audio: as entradas LE Audio da lista de dispositivos |
 | `devices\le_audio_sets.txt` | LE Audio: os conjuntos coordenados dos dispositivos salvos (somente os endereços dos membros; os dois fones de um par são um único dispositivo) |

@@ -604,6 +604,7 @@ AAC 與 SBC 使用 A2DP 規格中定義的標準 Codec ID。
 | `settings.json` | 應用程式設定，附 `schema_version`；未知的鍵會保留 |
 | `ui-state.json` | 跨啟動保留的視窗狀態：按 **稍後** 延後的更新、**僅顯示支援的編解碼器** 的選擇，以及已關閉的通知 |
 | `profiles.json` | 設定檔 |
+| `eq_presets.json` | 已儲存的等化器預設集，所有裝置共用 |
 | `devices\devices.txt` | 已知裝置 |
 | `devices\le_audio_devices.txt` | LE Audio：裝置清單中的 LE Audio 項目 |
 | `devices\le_audio_sets.txt` | LE Audio：已儲存裝置的協調集（僅成員位址；一對耳機視為一個裝置） |

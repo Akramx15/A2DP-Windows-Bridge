@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 
 use audio_driver_proto::HARDWARE_ID;
-use audio_driver_proto::cable::SAMPLE_RATE_VALUE;
+use audio_driver_proto::cable::{MAX_NAME, NAME_VALUE, SAMPLE_RATE_VALUE};
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     CM_DEVNODE_STATUS_FLAGS, CM_Get_Child, CM_Get_DevNode_Status, CM_Get_Device_IDW, CM_Get_Sibling, CM_PROB,
     CR_SUCCESS, DI_NEEDREBOOT, DI_NEEDRESTART, DICS_FLAG_GLOBAL, DICS_PROPCHANGE, DIF_PROPERTYCHANGE,
@@ -20,7 +20,7 @@ use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_DEVINST_ALREADY_EXISTS, ERROR_FILE_NOT_FOUND, ERROR_NO_DRIVER_SELECTED, HWND,
 };
 use windows::Win32::System::Registry::{
-    HKEY, KEY_READ, KEY_WRITE, REG_DWORD, REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegQueryValueExW,
+    HKEY, KEY_READ, KEY_WRITE, REG_DWORD, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegQueryValueExW,
     RegSetValueExW,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, w};
@@ -136,24 +136,36 @@ impl Set {
         Some(text(&wide))
     }
 
-    fn rate(&self, data: &SP_DEVINFO_DATA) -> Option<u32> {
+    /// One of the cable's own settings, if it has this type and fits: the
+    /// value's bytes, and as many zeros as there is room for
+    fn setting<const N: usize>(&self, data: &SP_DEVINFO_DATA, name: &str, ty: REG_VALUE_TYPE) -> Option<[u8; N]> {
         // SAFETY: the device belongs to the set.
         let key = unsafe { SetupDiOpenDevRegKey(self.0, data, DICS_FLAG_GLOBAL.0, 0, DIREG_DEV, KEY_READ.0) };
         let key = Key(key.ok()?);
-        let (mut value, mut bytes, mut ty) = (0u32, 4, REG_VALUE_TYPE::default());
-        let name = wide(SAMPLE_RATE_VALUE);
+        let (mut value, mut bytes, mut found) = ([0; N], N as u32, REG_VALUE_TYPE::default());
+        let name = wide(name);
         // SAFETY: the name ends with a zero; the value has the size given.
         let read = unsafe {
             RegQueryValueExW(
                 key.0,
                 PCWSTR(name.as_ptr()),
                 None,
-                Some(&mut ty),
-                Some((&raw mut value).cast()),
+                Some(&mut found),
+                Some(value.as_mut_ptr()),
                 Some(&mut bytes),
             )
         };
-        (read.is_ok() && ty == REG_DWORD && bytes == 4).then_some(value)
+        (read.is_ok() && found == ty).then_some(value)
+    }
+
+    fn rate(&self, data: &SP_DEVINFO_DATA) -> Option<u32> {
+        self.setting(data, SAMPLE_RATE_VALUE, REG_DWORD).map(u32::from_le_bytes)
+    }
+
+    fn name(&self, data: &SP_DEVINFO_DATA) -> Option<String> {
+        let bytes: [u8; 2 * (MAX_NAME + 1)] = self.setting(data, NAME_VALUE, REG_SZ)?;
+        let wide: Vec<u16> = bytes.as_chunks().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
+        Some(text(&wide)).filter(|name| !name.is_empty())
     }
 }
 
@@ -185,9 +197,40 @@ impl Entry {
             .map_err(failed("describing the cable"))
     }
 
-    /// Names a new device and installs the driver on it
-    fn install(&mut self, name: &str) -> Result<Applied, Error> {
-        self.set_property(SPDRP_FRIENDLYNAME, &wide(name))?;
+    /// The registry key with the cable's own settings, which installing a
+    /// driver leaves alone
+    fn settings(&self) -> Result<Key, Error> {
+        // SAFETY: the device belongs to the set. The second call opens the key
+        // if it is there already; without a section it writes nothing else.
+        unsafe {
+            SetupDiOpenDevRegKey(self.set.0, &self.data, DICS_FLAG_GLOBAL.0, 0, DIREG_DEV, KEY_WRITE.0).or_else(|_| {
+                SetupDiCreateDevRegKeyW(
+                    self.set.0,
+                    &self.data,
+                    DICS_FLAG_GLOBAL.0,
+                    0,
+                    DIREG_DEV,
+                    None::<*const c_void>,
+                    PCWSTR::null(),
+                )
+            })
+        }
+        .map(Key)
+        .map_err(failed("opening the cable's settings"))
+    }
+
+    fn save_name(&self, name: &str) -> Result<(), Error> {
+        let (key, value) = (self.settings()?, wide(NAME_VALUE));
+        let name: Vec<u8> = wide(name).iter().flat_map(|c| c.to_le_bytes()).collect();
+        // SAFETY: the value's name ends with a zero.
+        unsafe { RegSetValueExW(key.0, PCWSTR(value.as_ptr()), None, REG_SZ, Some(&name)) }
+            .ok()
+            .map_err(failed("saving the name"))
+    }
+
+    /// Installs the driver from the driver store, also if the device has it
+    /// already
+    fn install(&self) -> Result<Applied, Error> {
         let mut restart = BOOL::default();
         // This device only, from the driver store: the other cables play on
         // SAFETY: the device belongs to the set.
@@ -221,7 +264,7 @@ impl Devices for WindowsDevices {
         for data in set.devices() {
             let ours = set.property(&data, SPDRP_HARDWAREID).is_some_and(|id| id.eq_ignore_ascii_case(HARDWARE_ID));
             if let Some(id) = set.id(&data).filter(|_| ours) {
-                let name = set.property(&data, SPDRP_FRIENDLYNAME);
+                let name = set.name(&data).or_else(|| set.property(&data, SPDRP_FRIENDLYNAME));
                 devices.push(Device { id, name, state: state(&data), rate: set.rate(&data) });
             }
         }
@@ -256,7 +299,9 @@ impl Devices for WindowsDevices {
         unsafe { SetupDiCallClassInstaller(DIF_REGISTERDEVICE, entry.set.0, Some(&entry.data)) }
             .map_err(failed("registering the cable"))?;
         // From here on the device stays unless it is removed again
-        let result = entry.install(name);
+        // The driver tells Windows the name: one set here would be gone after
+        // the installation
+        let result = entry.save_name(name).and_then(|()| entry.install());
         if result.is_err() {
             let _ = entry.remove();
         }
@@ -291,30 +336,14 @@ impl Devices for WindowsDevices {
     }
 
     fn set_name(&self, id: &str, name: &str) -> Result<(), Error> {
-        Entry::open(id)?.set_property(SPDRP_FRIENDLYNAME, &wide(name))
+        let mut entry = Entry::open(id)?;
+        entry.save_name(name)?;
+        // For a cable that cannot start now
+        entry.set_property(SPDRP_FRIENDLYNAME, &wide(name))
     }
 
     fn set_rate(&self, id: &str, rate: Option<u32>) -> Result<(), Error> {
-        let entry = Entry::open(id)?;
-        let name = wide(SAMPLE_RATE_VALUE);
-        // SAFETY: the device belongs to the set. The call opens the key if it
-        // is there already; without a section it writes nothing else.
-        let key = unsafe {
-            SetupDiOpenDevRegKey(entry.set.0, &entry.data, DICS_FLAG_GLOBAL.0, 0, DIREG_DEV, KEY_WRITE.0).or_else(
-                |_| {
-                    SetupDiCreateDevRegKeyW(
-                        entry.set.0,
-                        &entry.data,
-                        DICS_FLAG_GLOBAL.0,
-                        0,
-                        DIREG_DEV,
-                        None::<*const c_void>,
-                        PCWSTR::null(),
-                    )
-                },
-            )
-        };
-        let key = Key(key.map_err(failed("opening the cable's settings"))?);
+        let (key, name) = (Entry::open(id)?.settings()?, wide(SAMPLE_RATE_VALUE));
         // SAFETY: the name ends with a zero.
         let written = unsafe {
             match rate {
@@ -326,6 +355,17 @@ impl Devices for WindowsDevices {
             }
         };
         written.ok().map_err(failed("saving the sample rate"))
+    }
+
+    fn reinstall(&self, id: &str) -> Result<Applied, Error> {
+        let mut entry = Entry::open(id)?;
+        let applied = entry.install()?;
+        // The driver only runs again after the restart, and the installation
+        // has cleared the name. The new rate counts, whatever happens here.
+        if let Some(name) = entry.set.name(&entry.data).filter(|_| applied == Applied::AfterRestart) {
+            let _ = entry.set_property(SPDRP_FRIENDLYNAME, &wide(&name));
+        }
+        Ok(applied)
     }
 
     fn restart(&self, id: &str) -> Result<Applied, Error> {

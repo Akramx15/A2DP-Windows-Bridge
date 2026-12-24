@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::thread::JoinHandle;
 
 use audio_driver_proto::{MAX_READ, PacketHeader, Status, VersionInfo, ioctl};
@@ -43,18 +44,17 @@ impl Drop for Device {
 
 /// AUDIO_CHECK_CABLE chooses the cable by its number; without it, the one
 /// with the lowest number is used
-fn path() -> std::result::Result<Vec<u16>, String> {
-    let number = match std::env::var("AUDIO_CHECK_CABLE") {
-        Ok(text) => Some(text.parse().map_err(|_| "AUDIO_CHECK_CABLE is not a number")?),
-        Err(_) => None,
-    };
-    audio_cables::private_device::path(number).map_err(|e| e.to_string())
+pub fn wanted_cable() -> std::result::Result<Option<u32>, String> {
+    match std::env::var("AUDIO_CHECK_CABLE") {
+        Ok(text) => text.parse().map(Some).map_err(|_| "AUDIO_CHECK_CABLE is not a number".into()),
+        Err(_) => Ok(None),
+    }
 }
 
 impl Device {
     /// Opens the device and checks the protocol
     pub fn open() -> std::result::Result<Self, String> {
-        let path = path()?;
+        let path = audio_cables::private_device::path(wanted_cable()?).map_err(|e| e.to_string())?;
         // SAFETY: the path ends with a zero.
         let handle = unsafe {
             CreateFileW(
@@ -143,21 +143,33 @@ impl Recorder {
         let device = Arc::new(Device::open()?);
         let stop = Arc::new(AtomicBool::new(false));
         let (on_device, on_stop) = (device.clone(), stop.clone());
-        let thread = std::thread::spawn(move || record(&on_device, &on_stop, pending));
-        // The first reads are pending before anything plays
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        let (started, ready) = channel();
+        let thread = std::thread::spawn(move || record(&on_device, &on_stop, pending, &started));
+        // The first reads are pending before anything plays. If they fail,
+        // the thread ends without a word, and finish() says why.
+        let _ = ready.recv();
         Ok(Self { device, stop, thread })
     }
 
     pub fn finish(self) -> std::result::Result<Vec<Packet>, String> {
         self.stop.store(true, Ordering::Release);
-        // SAFETY: cancels this process's requests on the handle.
-        let _ = unsafe { CancelIoEx(self.device.0, None) };
+        // Again and again: the thread may just be sending a read that this
+        // does not reach yet
+        while !self.thread.is_finished() {
+            // SAFETY: cancels this process's requests on the handle.
+            let _ = unsafe { CancelIoEx(self.device.0, None) };
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         self.thread.join().map_err(|_| "the reading thread panicked")?
     }
 }
 
-fn record(device: &Device, stop: &AtomicBool, pending: usize) -> std::result::Result<Vec<Packet>, String> {
+fn record(
+    device: &Device,
+    stop: &AtomicBool,
+    pending: usize,
+    ready: &Sender<()>,
+) -> std::result::Result<Vec<Packet>, String> {
     // SAFETY: plain call on this thread.
     unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) }.map_err(|e| e.to_string())?;
     let mut slots = Vec::new();
@@ -179,6 +191,9 @@ fn record(device: &Device, stop: &AtomicBool, pending: usize) -> std::result::Re
         }
     }
     let mut running = result.is_ok();
+    if running {
+        let _ = ready.send(());
+    }
     let mut open = started;
     let mut at = 0;
     while open > 0 {

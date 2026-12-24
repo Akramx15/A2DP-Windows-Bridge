@@ -64,6 +64,9 @@ not decoded):
   - every BIS delivered SDUs of its length for the whole duration, without
     a sequence gap and none too late; left and right differ, and BIS with
     the same audio and configuration carry the same SDU
+  - assist-adapter2: BlueCaster's assistants, in a process of their own on a
+    second virtual controller (--assist-hci-tcp), give two receivers a BIS
+    each; each plays that BIS alone and is taken off it at the end
 Outputs go to tools/emu/out/auracast-<case>/.
 
     python tools/emu/run_test.py --scan [case ...]
@@ -2110,11 +2113,13 @@ def run_auracast_case(args, case, port):
     failures = []
     port = free_port(port)
     follow = [b.suffix for b in case.broadcasts if b.suffix]
+    port2 = free_port(port + 1) if case.assisted else None
     sink = start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'), 'emu_le_audio_sink.py',
-                      ['--layout', 'auracast', '--log-level', 'INFO']
+                      ['--layout', 'auracast', '--log-level', 'INFO', '--digest-seq', str(case.digest_seq)]
                       + (['--follow'] + follow if follow else [])
-                      + (['--broadcast-code', case.code] if case.code else []))
-    duration = max(args.duration, 5)   # the SDU compared across the BIS is 3 s in
+                      + (['--broadcast-code', case.code] if case.code else [])
+                      + (['--second-port', str(port2), '--assisted', str(len(case.assisted))] if case.assisted else []))
+    duration = max(args.duration, case.duration)
     try:
         # Its own settings folder: the mixer's defaults, and LE Audio on in
         # developer mode (a broadcast goes through the service, which asks)
@@ -2129,6 +2134,11 @@ def run_auracast_case(args, case, port):
                '--hci-capture-keep', 'audio', '--hci-capture', os.path.join(out, 'bluecaster.pklg')] + case.bluecaster_args
         if case.code:
             cmd += ['--auracast-code', case.code]
+        if case.assisted:
+            receivers = sink.ready_line.split('sinks=')[1].split(',')[-len(case.assisted):]
+            cmd += ['--assist-hci-tcp', f'127.0.0.1:{port2}']
+            for address, bis in zip(receivers, case.assisted):
+                cmd += ['--assist', f'{address}={bis}']
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             try:
                 rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, env=env,
