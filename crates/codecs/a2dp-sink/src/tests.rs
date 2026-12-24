@@ -118,6 +118,51 @@ fn sbc_packets_decode_to_the_tone_and_count_losses() {
     assert_eq!(strongest(&out[4096..], 1, 48_000, &[1000.0, 1500.0]), 1500.0);
 }
 
+/// The frames say how many channels they have: mono and stereo ones play
+/// at the right speed, whichever the stream was configured as
+#[test]
+fn sbc_mono_and_stereo_frames_decode_in_either_configuration() {
+    let pcm = tone(48_000 / 2, 48_000, 1000.0, 1500.0);
+    for mode in [ChannelMode::Mono, ChannelMode::Stereo] {
+        let config = SbcConfig {
+            sample_rate: 48_000,
+            channel_mode: mode,
+            blocks: 16,
+            subbands: 8,
+            allocation: Allocation::Loudness,
+            bitpool: 31,
+        };
+        let mut enc = SbcFrameEncoder::new(config).unwrap();
+        // One channel in: the left tone
+        let input: Vec<i16> = match mode {
+            ChannelMode::Mono => pcm.iter().copied().step_by(2).collect(),
+            _ => pcm.clone(),
+        };
+        let mut frame = vec![0u8; enc.max_frame_len()];
+        let packets: Vec<Vec<u8>> = input
+            .chunks_exact(enc.pcm_samples())
+            .enumerate()
+            .map(|(i, f)| {
+                let n = enc.encode(f, &mut frame).unwrap();
+                rtp(i as u16, &[&[1], &frame[..n]].concat())
+            })
+            .collect();
+        let right = if mode == ChannelMode::Mono { 1000.0 } else { 1500.0 };
+        let mut outputs = Vec::new();
+        // 48 kHz mono, then 48 kHz joint stereo
+        for first in [0x18, 0x11] {
+            let format = stream_format(CodecKind::Sbc, &[first, 0x15, 2, 53]).unwrap();
+            let (out, stats) = decode_all(&format, &packets);
+            assert_eq!((stats.errors, stats.samples), (0, packets.len() as u64 * 128), "{mode:?} {first:#x}");
+            assert_eq!(out.len(), packets.len() * 256);
+            assert_eq!(strongest(&out[4096..], 0, 48_000, &[500.0, 1000.0, 1500.0]), 1000.0);
+            assert_eq!(strongest(&out[4096..], 1, 48_000, &[500.0, 1000.0, 1500.0]), right);
+            outputs.push(out);
+        }
+        assert_eq!(outputs[0], outputs[1]);
+    }
+}
+
 #[test]
 fn opus_packets_decode_to_the_tone() {
     let mut enc = opus_sys::OpusEnc::new(48_000, 2, opus_sys::ffi::OPUS_APPLICATION_AUDIO).unwrap();

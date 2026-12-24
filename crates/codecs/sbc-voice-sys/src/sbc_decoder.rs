@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 pub const SBC_MAX_FRAME_SAMPLES: usize = 2 * 16 * 8;
 
 unsafe extern "C" {
-    fn bluecaster_sbc_decoder_new(channels: c_int) -> *mut c_void;
+    fn bluecaster_sbc_decoder_new() -> *mut c_void;
     fn bluecaster_sbc_decode_frame(
         decoder: *mut c_void,
         data: *const u8,
@@ -17,7 +17,6 @@ unsafe extern "C" {
         pcm: *mut i16,
         pcm_cap: u32,
         samples: *mut u32,
-        channels: *mut u32,
         rate: *mut u32,
         status: *mut c_int,
     ) -> c_int;
@@ -31,7 +30,6 @@ pub struct SbcFrame {
     pub bytes: usize,
     /// Samples per channel written to the output
     pub samples: usize,
-    pub channels: u32,
     pub rate: u32,
 }
 
@@ -43,18 +41,17 @@ pub struct SbcDecoder(NonNull<c_void>);
 unsafe impl Send for SbcDecoder {}
 
 impl SbcDecoder {
-    /// For a stream configured with `channels` (1: mono, the PCM one
-    /// channel; otherwise interleaved stereo)
-    pub fn new(channels: u32) -> SbcDecoder {
+    pub fn new() -> SbcDecoder {
         // SAFETY: returns an owned heap state or NULL
-        let p = unsafe { bluecaster_sbc_decoder_new(channels as c_int) };
+        let p = unsafe { bluecaster_sbc_decoder_new() };
         SbcDecoder(NonNull::new(p).expect("SBC decoder allocation failed"))
     }
 
-    /// Decodes the frame at the start of `data` into `pcm` (interleaved);
-    /// Err: the decoder's status (OI_STATUS)
+    /// Decodes the frame at the start of `data` into `pcm`: interleaved
+    /// stereo, a mono frame on both sides. Err: the decoder's status
+    /// (OI_STATUS)
     pub fn decode(&mut self, data: &[u8], pcm: &mut [i16; SBC_MAX_FRAME_SAMPLES]) -> Result<SbcFrame, i32> {
-        let (mut samples, mut channels, mut rate, mut status) = (0u32, 0u32, 0u32, 0 as c_int);
+        let (mut samples, mut rate, mut status) = (0u32, 0u32, 0 as c_int);
         // SAFETY: self.0 is a live decoder; `data` has len bytes and `pcm`
         // room for pcm.len() samples, which the decoder does not exceed (it
         // checks the room it is given); the out pointers are valid
@@ -66,7 +63,6 @@ impl SbcDecoder {
                 pcm.as_mut_ptr(),
                 pcm.len() as u32,
                 &mut samples,
-                &mut channels,
                 &mut rate,
                 &mut status,
             )
@@ -74,7 +70,13 @@ impl SbcDecoder {
         if n <= 0 {
             return Err(status);
         }
-        Ok(SbcFrame { bytes: n as usize, samples: samples as usize, channels, rate })
+        Ok(SbcFrame { bytes: n as usize, samples: samples as usize, rate })
+    }
+}
+
+impl Default for SbcDecoder {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -138,7 +140,7 @@ mod tests {
             [(MONO, 4, 64), (MONO, 8, 128), (DUAL, 4, 64), (DUAL, 8, 128), (STEREO, 4, 128), (JOINT, 4, 128)]
         {
             for bitpool in [max, max + 1, 255] {
-                let mut dec = SbcDecoder::new(2);
+                let mut dec = SbcDecoder::new();
                 let f = frame(mode, subbands, bitpool, |i| (i * 37) as u8);
                 let got = dec.decode(&f, &mut PCM.clone());
                 assert_eq!(got.is_ok(), bitpool == max, "mode {mode}, {subbands} subbands, bitpool {bitpool}: {got:?}");
@@ -146,7 +148,7 @@ mod tests {
         }
         // Stereo with 8 subbands takes every bitpool
         let f = frame(JOINT, 8, 255, |i| (i * 37) as u8);
-        assert_eq!(SbcDecoder::new(2).decode(&f, &mut PCM.clone()).unwrap().bytes, f.len());
+        assert_eq!(SbcDecoder::new().decode(&f, &mut PCM.clone()).unwrap().bytes, f.len());
     }
 
     /// The decoder's bit reader loads bytes ahead of the bits it needs. A
@@ -158,12 +160,12 @@ mod tests {
             for bitpool in [2, 19, 35, 53, 64] {
                 let f = frame(mode, subbands, bitpool, |i| (i * 29 + 7) as u8).into_boxed_slice();
                 let mut alone = PCM;
-                let got = SbcDecoder::new(2).decode(&f, &mut alone).unwrap();
+                let got = SbcDecoder::new().decode(&f, &mut alone).unwrap();
                 assert_eq!(got.bytes, f.len());
                 let mut more = f.to_vec();
                 more.resize(f.len() + 2000, 0xFF);
                 let mut followed = PCM;
-                assert_eq!(SbcDecoder::new(2).decode(&more, &mut followed), Ok(got));
+                assert_eq!(SbcDecoder::new().decode(&more, &mut followed), Ok(got));
                 assert_eq!(alone, followed);
             }
         }
