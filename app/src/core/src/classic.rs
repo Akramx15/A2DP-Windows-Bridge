@@ -430,10 +430,9 @@ pub fn is_rear_core() -> bool {
 
 /// A rear core (BLUECASTER_CLASSIC_PARENT set) quits once the core that
 /// started it has ended
-#[cfg(windows)]
 pub fn watch_parent(state: &Arc<crate::state::CoreState>) {
     let Some(pid) = std::env::var(PARENT_VAR).ok().and_then(|v| v.trim().parse::<u32>().ok()) else { return };
-    let Some(watch) = win_sys::process::ProcessWatch::open(pid) else {
+    let Some(watch) = crate::system::process::ProcessWatch::open(pid) else {
         tracing::warn!("classic surround: the core that started this one ({pid}) is gone: quitting");
         state.quit();
         return;
