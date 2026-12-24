@@ -1,11 +1,12 @@
-//! A test signal played to a Windows output device beside the stream (the
+//! A test signal played to an output device beside the stream (the
 //! measurements' second output, for a comparison): generated on the device's
 //! own render thread at its mix rate, as fast as the device takes it, so no
 //! queue and no drift control. Left and right go to the first two channels
 //! (a mono device gets their mean); the others stay silent.
 
 #[cfg_attr(windows, path = "windows/signal_output.rs")]
-#[cfg_attr(not(windows), path = "portable/signal_output.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/signal_output.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/signal_output.rs")]
 mod signal_output;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,7 +38,7 @@ pub struct SignalPlayer {
 impl SignalPlayer {
     /// Opens the output device `device_id` (empty: the default one) in
     /// shared mode at its mix rate and plays `signal` there (the thread
-    /// "signal-render", MMCSS "Audio")
+    /// "signal-render", on Windows at MMCSS "Audio")
     pub fn open(device_id: &str, signal: Signal) -> Result<SignalPlayer, RenderError> {
         let shared = Arc::new(Shared::default());
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
@@ -96,6 +97,7 @@ impl std::fmt::Debug for SignalPlayer {
 
 /// Little-endian f32 frames of `channels` from stereo frames: left and
 /// right on the first two, a single channel their mean, the rest silent
+#[cfg(any(windows, test))]
 pub(crate) fn spread(frames: &[[f32; 2]], channels: usize, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(frames.len() * channels * 4);
