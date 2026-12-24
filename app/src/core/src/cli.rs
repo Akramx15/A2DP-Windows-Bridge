@@ -469,6 +469,12 @@ struct Args {
     /// --sink-adapter / --sink-hci-tcp: the tool on a second adapter
     sink_adapter: Option<String>,
     sink_hci_tcp: Option<String>,
+    /// --shared-radio-emu <port>: test switch of debug builds, the shared
+    /// radio of the settings on the emulator's controller (tools/emu)
+    shared_radio_emu: Option<u16>,
+    /// --shared-radio-trace <file>: with it, what the broker did with each
+    /// packet
+    shared_radio_trace: Option<PathBuf>,
     /// --sink-codecs: the codecs the tool offers (None: the default ones)
     sink_codecs: Option<Vec<CodecKind>>,
     also: AlsoArgs,
@@ -692,6 +698,8 @@ fn parse(args: &[String]) -> Result<Args, String> {
         sink_output: None,
         sink_adapter: None,
         sink_hci_tcp: None,
+        shared_radio_emu: None,
+        shared_radio_trace: None,
         sink_codecs: None,
         also: AlsoArgs::default(),
         pc_link_send: None,
@@ -891,6 +899,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
                     codec::caps::sink_codecs_from_keys(&keys)
                         .map_err(|c| format!("Unknown codec for --sink-codecs: {c}"))?,
                 );
+            }
+            "--shared-radio-emu" => {
+                a.shared_radio_emu =
+                    Some(value(&mut it, "--shared-radio-emu")?.parse().map_err(|_| "bad --shared-radio-emu")?);
+            }
+            "--shared-radio-trace" => {
+                a.shared_radio_trace = Some(value(&mut it, "--shared-radio-trace")?.into());
             }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
             "--pc-link-send" => a.pc_link_send = Some(value(&mut it, "--pc-link-send")?),
@@ -1093,6 +1108,15 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if a.hid.helper_record_file.is_some() && (!a.hid.helper_record || a.hci_tcp.is_none()) {
         return Err("--hid-helper-record-file needs --hid-helper-record and --hci-tcp".into());
     }
+    if a.shared_radio_emu.is_some() && !cfg!(debug_assertions) {
+        return Err("--shared-radio-emu needs a debug build of bluecaster-core".into());
+    }
+    if a.shared_radio_emu.is_some() && a.hci_tcp.is_none() {
+        return Err("--shared-radio-emu needs --hci-tcp".into());
+    }
+    if a.shared_radio_trace.is_some() && a.shared_radio_emu.is_none() {
+        return Err("--shared-radio-trace needs --shared-radio-emu".into());
+    }
     if a.hid.test.is_none() && (hid_options || a.hid.leds.is_some()) {
         return Err("--hid-device, --hid-le-device, --hid-connect, --hid-inject and --hid-leds need --hid-test".into());
     }
@@ -1251,6 +1275,8 @@ pub fn run(args: &[String]) -> i32 {
     // --sink-hci-tcp: the tool's own process on the emulator's second
     // virtual controller (also for sink.start over --ipc)
     service.set_sink_tcp(a.sink_hci_tcp.clone());
+    #[cfg(debug_assertions)]
+    service.set_shared_radio_emu(a.shared_radio_emu.map(|port| (port, a.shared_radio_trace.clone())));
     if a.ipc {
         system::serve_ipc(service.clone(), a.sink);
     }
@@ -3740,6 +3766,12 @@ mod tests {
         assert_eq!(a.hid.helper_record_file.as_deref(), Some("r.txt"));
         assert!(parse(&args("--cli --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt")).is_err());
         assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record-file r.txt")).is_err());
+        // The shared radio's test route: never without the emulator
+        let a =
+            parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu 9100 --shared-radio-trace t.jsonl")).unwrap();
+        assert_eq!(a.shared_radio_emu, Some(9100));
+        assert!(parse(&args("--cli --shared-radio-emu 9100")).is_err());
+        assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-trace t.jsonl")).is_err());
         assert_eq!(parse(&args("--cli --hid-scan 6")).unwrap().hid.scan, Some(6));
         assert!(parse(&args("--cli --hid-scan 6 --hid-test 5")).is_err());
         let a = parse(&args(

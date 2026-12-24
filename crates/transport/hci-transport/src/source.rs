@@ -27,6 +27,39 @@ pub enum TransportConfig {
         /// the core picked for it (its firmware loader takes the same link)
         link: LinkMethod,
     },
+    /// [`TransportConfig::SharedRadio`] in the emulator
+    #[cfg(debug_assertions)]
+    EmulatedShare(EmulatedShare),
+}
+
+impl TransportConfig {
+    /// The adapter is shared with Windows (or its stand-in)
+    pub fn is_shared_radio(&self) -> bool {
+        match self {
+            Self::SharedRadio { .. } => true,
+            #[cfg(debug_assertions)]
+            Self::EmulatedShare(_) => true,
+            Self::Usb(_) | Self::Tcp(_) => false,
+        }
+    }
+}
+
+/// The emulator's shared radio (debug builds, bluecaster-core
+/// --shared-radio-emu): the same broker and virtual controller, without
+/// hardware and without Windows
+#[cfg(debug_assertions)]
+#[derive(Debug, Clone)]
+pub struct EmulatedShare {
+    /// The adapter's place: H4 over TCP, "host:port" (tools/emu)
+    pub controller: String,
+    /// The adapter the settings name: never opened
+    pub adapter: String,
+    /// The peripherals the stand-in for Windows may connect to
+    pub peers: Vec<String>,
+    /// The loopback port the virtual controller is served on (USB/IP)
+    pub port: u16,
+    /// Where the broker's trace goes
+    pub trace: Option<std::path::PathBuf>,
 }
 
 /// The transport `config` names
@@ -50,6 +83,8 @@ impl TransportSource for Transport {
             TransportConfig::Usb(_) => TransportKind::Usb,
             TransportConfig::Tcp(_) => TransportKind::Tcp,
             TransportConfig::SharedRadio { .. } => TransportKind::SharedRadio,
+            #[cfg(debug_assertions)]
+            TransportConfig::EmulatedShare(_) => TransportKind::SharedRadio,
         }
     }
 
@@ -61,6 +96,10 @@ impl TransportSource for Transport {
                     .with_mediatek(needs.mediatek)
                     .with_link(*link),
             ),
+            #[cfg(debug_assertions)]
+            TransportConfig::EmulatedShare(share) => {
+                Box::new(SharedRadio::emulated(share, self.on_shared_radio.clone()))
+            }
             TransportConfig::Usb(sel) => {
                 let mut sel = sel.clone();
                 sel.known.extend(needs.known);
