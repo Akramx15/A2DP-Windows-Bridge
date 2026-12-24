@@ -53,7 +53,11 @@ pub mod sbc_reference {
         fn bluecaster_sbc_ref_free(state: *mut core::ffi::c_void);
     }
 
-    pub struct Encoder(*mut core::ffi::c_void);
+    pub struct Encoder {
+        state: *mut core::ffi::c_void,
+        /// Samples the encoder reads for one frame, all channels
+        pcm_samples: usize,
+    }
 
     impl Encoder {
         /// channel_mode / allocation: Bluedroid's values (SBC_MONO 0 ..
@@ -66,20 +70,23 @@ pub mod sbc_reference {
             allocation: i32,
             bitpool: i32,
         ) -> Encoder {
+            assert!(matches!(blocks, 4 | 8 | 12 | 16) && matches!(subbands, 4 | 8) && (0..=3).contains(&channel_mode));
             // SAFETY: plain values; returns an owned, heap-allocated state.
             let p = unsafe { bluecaster_sbc_ref_new(sample_rate, channel_mode, blocks, subbands, allocation, bitpool) };
             assert!(!p.is_null());
-            Encoder(p)
+            let channels = if channel_mode == 0 { 1 } else { 2 };
+            Encoder { state: p, pcm_samples: (blocks * subbands) as usize * channels }
         }
 
         /// One frame from `pcm` (blocks * subbands samples per channel,
-        /// interleaved)
+        /// interleaved; panics on another length)
         pub fn encode(&mut self, pcm: &[i16]) -> Vec<u8> {
+            assert_eq!(pcm.len(), self.pcm_samples);
             let mut out = vec![0u8; 1024];
-            // SAFETY: self.0 is a live state; the encoder reads blocks *
-            // subbands * channels samples, which the caller provides; out has
-            // out.len() bytes.
-            let n = unsafe { bluecaster_sbc_ref_encode(self.0, pcm.as_ptr(), out.as_mut_ptr(), out.len() as i32) };
+            // SAFETY: self.state is live; the encoder reads blocks *
+            // subbands * channels samples, the length checked above; out
+            // has out.len() bytes.
+            let n = unsafe { bluecaster_sbc_ref_encode(self.state, pcm.as_ptr(), out.as_mut_ptr(), out.len() as i32) };
             assert!(n >= 0);
             out.truncate(n as usize);
             out
@@ -89,7 +96,7 @@ pub mod sbc_reference {
     impl Drop for Encoder {
         fn drop(&mut self) {
             // SAFETY: allocated by bluecaster_sbc_ref_new, freed once.
-            unsafe { bluecaster_sbc_ref_free(self.0) };
+            unsafe { bluecaster_sbc_ref_free(self.state) };
         }
     }
 }
