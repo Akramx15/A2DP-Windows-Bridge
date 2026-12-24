@@ -122,8 +122,8 @@ attached to the run for 7 days.
 The runner image has no WDK, so the workflow takes WDK 10.0.26100 from
 Microsoft's NuGet packages. LLVM is 17.0.6, as in `setup-host.ps1`. Change the
 versions in both places. ARM64 is compiled on x64 and has never run on a
-device. `cargo fmt --check` only reports for now, because the sources have
-not been formatted yet.
+device. The workflow also fails if `cargo fmt --all --check` finds a
+difference.
 
 ### Tests
 
