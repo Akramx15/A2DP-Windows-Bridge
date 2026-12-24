@@ -102,7 +102,7 @@ pub struct CardState {
     pub dragging: bool,
     /// It has the keyboard focus
     pub focused: bool,
-    /// Hidden by the user (its settings' "Hide this codec"), shown anyway
+    /// Hidden by the user (its settings' "Hide on Home"), shown anyway
     /// (every codec shown, or the one chosen)
     pub hidden: bool,
     /// One of its developer overrides is set: its settings button in the
@@ -759,14 +759,14 @@ impl Render for CodecSettings {
     }
 }
 
-/// A codec's "Hide this codec" (DeviceModes.codecs_off, for the device at
+/// A codec's "Hide on Home" (DeviceModes.codecs_off, for the device at
 /// `address`): Home's codec list leaves it out; Codecs shows it tagged
 pub fn hide_toggle(address: &str, card: &'static str, hidden: bool, cx: &App) -> Div {
     let address = address.trim().to_uppercase();
     super::toggle(
         "codec-hide",
         t("ui.codecs.hide_codec"),
-        Some(t("ui.codecs.hide_codec_hint").into()),
+        None,
         hidden,
         false,
         move |v: &bool, _, cx| {

@@ -106,8 +106,9 @@ const CHIP_FLAVORED: u16 = 0x7961;
 
 /// Chips this loader takes (the chip ID's low half): the MT79xx of
 /// MediaTek's Windows driver, whose files share one layout. The MT7921
-/// reports 0x7961, the MT7927 0x6639. USB IDs in chips::LOADER_CHIPS; the
-/// MT7925 (#86) and an MT7921 have been seen, the others are untested.
+/// reports 0x7961, the MT7927 0x6639. USB IDs in chips::LOADER_CHIPS. The
+/// MT7925 (#86), MT7922 (#674, #983) and MT7921 (PR #432) work in users'
+/// reports; the others are untested.
 pub const CHIPS: &[u16] = &[0x7925, 0x7922, 0x7961, 0x7902, CHIP_MT6639];
 
 /// The MT7927's chip ID

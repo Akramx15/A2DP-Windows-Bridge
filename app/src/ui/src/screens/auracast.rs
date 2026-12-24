@@ -808,20 +808,27 @@ impl Render for Auracast {
             } else {
                 ("ui.dev.auracast_assist_adapter", Some("ui.dev.auracast_assist_adapter_hint"))
             };
+            let select = ui::select_wide(
+                "auracast-assist-adapter",
+                t(label),
+                &value,
+                options.into_iter().map(|(v, l)| Choice::new(v, l)).collect(),
+                locked,
+                |v: &String, _, cx| {
+                    let v = v.clone();
+                    app::save_settings(move |s| s.auracast_assist_adapter_id = v, cx);
+                },
+            );
             ui::cell(
                 t(label),
-                hint.map(|h: &str| t(h).into()),
-                ui::select_wide(
-                    "auracast-assist-adapter",
-                    t(label),
-                    &value,
-                    options.into_iter().map(|(v, l)| Choice::new(v, l)).collect(),
-                    locked,
-                    |v: &String, _, cx| {
-                        let v = v.clone();
-                        app::save_settings(move |s| s.auracast_assist_adapter_id = v, cx);
-                    },
-                ),
+                None,
+                // A column, as the cell's own: the wide list fills it
+                div()
+                    .id("auracast-assist-adapter-cell")
+                    .flex()
+                    .flex_col()
+                    .when_some(hint, |d, h: &str| d.tooltip(crate::ui::stream::tip(t(h))))
+                    .child(select),
                 cx,
             )
             .w(ui::CELL_COLUMN)
