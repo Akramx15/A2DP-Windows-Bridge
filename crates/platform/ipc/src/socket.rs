@@ -135,7 +135,7 @@ fn fits(path: &Path) -> io::Result<()> {
     Err(io::Error::new(
         ErrorKind::InvalidInput,
         format!(
-            "the socket's path has {length} bytes, but this system allows only {MAX_PATH}. \
+            "the path of the settings folder is too long ({length} bytes with the file name, at most {MAX_PATH}). \
              Use a settings folder with a shorter path or a shorter instance name"
         ),
     ))

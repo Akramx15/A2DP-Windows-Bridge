@@ -7,14 +7,13 @@ use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use bluecaster_core::{Service, ServiceOptions};
-use bt_hci::capture::HciCapture;
 use tao::event::{Event as TaoEvent, StartCause};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use win_sys::notify::{Balloon, BalloonIcon, ClickAction, TrayNotifier};
 
+use crate::running::RESTART_WAIT;
 use crate::state::{BalloonRequest, CoreState, TrayView};
 
 /// Profiles listed in the tray menu (as v1)
@@ -115,9 +114,6 @@ fn build_menu(view: &TrayView) -> Menu {
     menu
 }
 
-/// Quiet time after a change to Windows' audio devices before they are read
-const AUDIO_ENDPOINTS_SETTLE: Duration = Duration::from_millis(500);
-
 /// How often the core looks whether v1 runs
 const V1_CHECK: Duration = Duration::from_secs(3);
 
@@ -165,7 +161,7 @@ const OLD_CORE_CHECK: Duration = Duration::from_secs(5);
 /// the old pipe name. None if it still runs: [`hold_old_core_mutex`] takes
 /// the mutex once it has exited.
 pub(crate) fn replace_old_core() -> Option<win_sys::single_instance::SingleInstance> {
-    crate::quit::stop_old_core(OLD_CORE_EXIT_WAIT);
+    crate::client::stop_old_core(OLD_CORE_EXIT_WAIT);
     match win_sys::single_instance::SingleInstance::acquire(&ipc::old_core_mutex_name()) {
         Ok(g) => g,
         Err(e) => {
@@ -206,31 +202,6 @@ pub(crate) async fn watch_v1(state: Arc<CoreState>) {
     }
 }
 
-/// Windows' audio devices: the cables there at start, then every change
-/// (a cable installed by its own setup, outside BlueCaster), a burst of
-/// them (one install adds several devices) taken as one
-pub(crate) fn watch_audio_endpoints(state: &Arc<CoreState>) {
-    if let Ok(devices) = session_host::devices::render_devices() {
-        state.watch_cables(&devices);
-    }
-    let (tx, rx) = mpsc::channel::<()>();
-    // In this process, or in the session agent (watched again by each new one)
-    let _watch = match session_host::endpoints::watch_endpoints(move || {
-        let _ = tx.send(());
-    }) {
-        Ok(w) => w,
-        Err(e) => {
-            tracing::warn!("audio endpoints: not watched: {e}");
-            return;
-        }
-    };
-    while rx.recv().is_ok() {
-        while rx.recv_timeout(AUDIO_ENDPOINTS_SETTLE).is_ok() {}
-        tracing::debug!("audio endpoints changed");
-        state.audio_endpoints_changed();
-    }
-}
-
 /// Shows a balloon from the core (tray thread)
 fn show_balloon(notifier: &TrayNotifier, b: BalloonRequest) {
     let balloon =
@@ -261,10 +232,6 @@ pub(crate) fn run_at_full_speed() {
         Err(e) => tracing::warn!("power throttling: could not be turned off: {e}"),
     }
 }
-
-/// How long a core started again after a restore or reset waits for the
-/// one before it to exit (it releases the adapter first)
-const RESTART_WAIT: Duration = Duration::from_secs(30);
 
 /// This user's core mutex. `restarted` (crate::settings_backup::start_again):
 /// the core before this one is still exiting, so the mutex is tried again
@@ -321,8 +288,6 @@ pub fn run(args: &[String]) -> i32 {
     let proxy = event_loop.create_proxy();
 
     let (tx, rx) = mpsc::channel();
-    let capture = HciCapture::new();
-    crate::know_saved_names(&capture, &bluecaster_core::paths::config_dir());
     // Now that the 2.0.x core and v1 have been stopped: moves their folder
     // if the first call (main, before the log) had to leave it. This
     // process holds their mutexes itself now, which the check would take
@@ -335,10 +300,7 @@ pub fn run(args: &[String]) -> i32 {
     if let Some(note) = bluecaster_core::paths::take_folder_note() {
         tracing::info!("{note}");
     }
-    let service = Arc::new(Service::new(
-        ServiceOptions { config_dir, hci_tcp: None, capture, afh: None, usb: Default::default() },
-        tx,
-    ));
+    let service = crate::running::service(config_dir, tx);
     // Keyboards and mice (experimental): this executable is the guard that
     // releases held keys if the core dies
     if let Ok(exe) = std::env::current_exe() {
@@ -367,64 +329,30 @@ pub fn run(args: &[String]) -> i32 {
     }
     // Settings > Shortcut keys
     state.apply_hotkeys();
-    {
-        let state = state.clone();
-        std::thread::Builder::new()
-            .name("audio-endpoints".into())
-            .spawn(move || watch_audio_endpoints(&state))
-            .expect("spawning the audio endpoint thread");
-    }
-    {
-        let state = state.clone();
-        std::thread::Builder::new()
-            .name("service-events".into())
-            .spawn(move || {
-                while let Ok(e) = rx.recv() {
-                    state.on_service_event(e);
-                }
-            })
-            .expect("spawning the service event thread");
-    }
-    state.watch_idle_listen();
-    state.watch_adapters();
-    state.watch_le_returning();
+    crate::running::watch(&state, rx);
     // The session that ran when the PC shut down (issue #829)
     state.resume_last_session();
     {
-        let state = state.clone();
         let quit = proxy.clone();
-        std::thread::Builder::new()
-            .name("ipc".into())
-            .spawn(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        tracing::error!("IPC runtime: {e}");
-                        return;
-                    }
-                };
-                rt.block_on(async move {
-                    tokio::spawn(crate::sampler::sampler(state.clone()));
-                    if watches_v1 {
-                        tokio::spawn(watch_v1(state.clone()));
-                    }
-                    if !holds_old_core_mutex {
-                        tokio::spawn(hold_old_core_mutex());
-                    }
-                    let (name, old_name) = match win_sys::pipe::current_user_sid() {
-                        Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
-                        Err(e) => {
-                            tracing::error!("cannot read the user SID: {e}");
-                            return;
-                        }
-                    };
-                    if let Err(e) = crate::server::serve(state, name, old_name).await {
-                        tracing::error!("IPC server: {e}");
-                        let _ = quit.send_event(UserEvent::Quit);
-                    }
-                });
-            })
-            .expect("spawning the IPC thread");
+        crate::running::spawn_ipc(state.clone(), move |state| async move {
+            if watches_v1 {
+                tokio::spawn(watch_v1(state.clone()));
+            }
+            if !holds_old_core_mutex {
+                tokio::spawn(hold_old_core_mutex());
+            }
+            let (name, old_name) = match win_sys::pipe::current_user_sid() {
+                Ok(sid) => (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid)),
+                Err(e) => {
+                    tracing::error!("cannot read the user SID: {e}");
+                    return;
+                }
+            };
+            if let Err(e) = crate::server::serve(state, name, old_name).await {
+                tracing::error!("IPC server: {e}");
+                let _ = quit.send_event(UserEvent::Quit);
+            }
+        });
     }
     {
         let p = proxy.clone();
@@ -533,18 +461,10 @@ pub fn run(args: &[String]) -> i32 {
                 }
             },
             TaoEvent::UserEvent(UserEvent::Quit) => {
-                tracing::info!("exiting");
                 notifier = None;
                 tray = None;
-                state.stop_watching_adapters();
-                // Streaming stops and the adapter is released before exit
-                service.shutdown();
-                // Settings > Restore or Reset all: the files change now that
-                // nothing holds them, then the core starts again
-                if let Some(change) = crate::settings_backup::take() {
-                    crate::settings_backup::apply(&bluecaster_core::paths::config_dir(), &change);
-                    crate::settings_backup::start_again();
-                }
+                crate::running::shut_down(&state);
+                crate::running::apply_settings_change();
                 *control_flow = ControlFlow::Exit;
             }
             _ => {}

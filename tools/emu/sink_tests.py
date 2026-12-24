@@ -90,7 +90,7 @@ import threading
 import time
 
 import emu_phone
-from emu_platform import WINDOWS
+from emu_platform import A2DP_SINK, WINDOWS, ipc_config_dir, remove_config_link
 
 # Sink case -> the codec case of run_test.py whose stream the phone replays,
 # and the start of the codec description BlueCaster reports
@@ -959,7 +959,7 @@ def drive_plain(rt, core, log_path, instance, out, notes):
 
 
 def drive_cycles(rt, core, log_path, instance, out, notes):
-    """sink.start / sink.stop over the IPC pipe, three times, while the core
+    """sink.start / sink.stop over the IPC, three times, while the core
     streams to the headset"""
     if not wait_for(log_path, r'\[Streaming\]', 40):
         return ['the core never streamed to the headset']
@@ -1160,12 +1160,12 @@ def run_adapter2(rt, args, case, out, port):
         if second:
             sink_extra.append('--phone-to-second')
     sink = rt.start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'), extra=sink_extra)
-    config = os.path.join(out, 'config')
-    os.makedirs(config)
+    instance = f'emu-a2-{port}'
+    config = ipc_config_dir(out, instance)
+    os.makedirs(config, exist_ok=True)
     # sink.start needs developer mode and its Features > A2DP sink
     with open(os.path.join(config, 'settings.json'), 'w', encoding='utf-8') as f:
         json.dump({'debug_mode': True, 'dev_features': {'a2dp_sink': True}}, f)
-    instance = f'emu-a2-{port}'
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_INSTANCE=instance)
     wav = os.path.join(out, 'sink-out.wav')
     cmd = ['--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', rt.SINK_ADDRESS, '-c', 'sbc', '--test-tone',
@@ -1205,6 +1205,7 @@ def run_adapter2(rt, args, case, out, port):
         time.sleep(0.5)
         sink.terminate()
         sink.wait(10)
+        remove_config_link(config)
     # No process of the second adapter outlives the core
     left = wait_children(core.pid, 0, CHILD_END_S)
     if left:
@@ -1264,7 +1265,7 @@ def main(rt, args):
         rt.print_result(failures, detail)
         return case, failures
 
-    rt.finish(rt.run_cases(args, wanted, rt.skip_windows_only(one, lambda c: ['--ipc'] if c in IPC_CASES else []),
+    rt.finish(rt.run_cases(args, wanted, rt.skip_windows_only(one, lambda c: [A2DP_SINK] if c in IPC_CASES else []),
                            out_dir=lambda c: os.path.join(args.out, 'sink-' + c)),
               'A2DP sink cases', args)
 
