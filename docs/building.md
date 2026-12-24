@@ -72,7 +72,7 @@ sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-d
 cargo build --release -p bluecaster-core-exe
 ```
 
-The tests that capture sound also need the packages `pipewire`, `pipewire-bin` and `wireplumber`. The tests run in their own PipeWire session, separate from your desktop's:
+The tests that capture sound also need the `pipewire`, `pipewire-bin` and `wireplumber` packages. The tests run in their own PipeWire session, separate from your desktop's:
 
 ```bash
 python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewire -- --test-threads 1
