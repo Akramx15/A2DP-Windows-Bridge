@@ -451,3 +451,31 @@ fn a_stream_that_is_not_playing_changes_nothing() {
     assert_eq!(cable.stop(2, 0, &mut memory, |_, _, _| {}), Some(0));
     assert!(cable.playing().is_none());
 }
+
+/// Copying happens under a spin lock, so its length must not depend on how
+/// long nobody came
+#[test]
+fn a_night_asleep_is_not_copied() {
+    for looped in [false, true] {
+        let mut sim = Sim::new();
+        sim.play = Some(Play::new(1, 3, DEFAULT, 480, looped));
+        sim.run_player(0);
+        sim.start_recording(0, DEFAULT, 480, 2);
+        let play = sim.play.as_ref().unwrap();
+        let mut copied = 0;
+        let mut count = |slot: usize, offset: usize, out: &mut [u8]| {
+            copied += out.len();
+            read(&play.packets)(slot, offset, out);
+        };
+        let hours = 8 * 3600 * FREQ;
+        sim.cable.advance(hours, &mut sim.memory, &mut count);
+        assert!(copied <= RING, "{copied}");
+        // Both ends go on from where the clock is
+        let next = play.clock.position(hours + MS);
+        assert_eq!(
+            sim.cable.stop(1, hours + MS, &mut sim.memory, |_, _, out| out.fill(0)).map(|c| c >= next),
+            Some(true)
+        );
+        assert!(sim.cable.ring.written >= next / DEFAULT.block() as u64);
+    }
+}

@@ -224,6 +224,12 @@ impl Cable {
             player.copied = player.copied.max(end);
             return;
         }
+        // After a long stall (the PC slept, say) only what the ring holds:
+        // the driver calls this under a spin lock
+        let most = Ring::capacity(memory, player.format.block()) * block;
+        let skipped = end.saturating_sub(player.copied).saturating_sub(most);
+        self.ring.written += skipped / block;
+        player.copied += skipped;
         while player.copied < end {
             let at = player.copied;
             let offset = at % packet;
