@@ -146,3 +146,19 @@ fn keys_alone_need_no_devices() {
     // Without LE devices, the LE keys go with the link key they came from
     assert!(host.forget_link_key(EARBUD) && host.le_keys(EARBUD).unwrap().is_err());
 }
+
+/// Windows' scans hear only what this host's scan does: it always runs
+#[test]
+fn a_shared_radio_scans_from_the_start() {
+    const SCAN_ENABLE: u16 = 0x200C;
+    let fake = Fake::new(Behaviour { le: true, shared: true, ..paired() });
+    // As the core starts it: the LE keys of classic devices only
+    let le = Some(LeSetup { files: BondFiles::default(), devices: false, cross_keys: false });
+    let host = try_start(&fake, HostConfig { le, ..config() }).unwrap();
+    let scans = || fake.world().commands.iter().filter(|&&c| c == SCAN_ENABLE).count();
+    until("the scan is on", || scans() == 1);
+    // A search for peripherals listens to it, and leaves it on
+    assert!(bt_api::Discovery::le_survey(&host, 2).is_some());
+    assert!(bt_api::Adapter::controller_responds(&host, WAIT));
+    assert_eq!(scans(), 1);
+}

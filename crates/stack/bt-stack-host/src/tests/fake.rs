@@ -64,6 +64,8 @@ pub struct Behaviour {
     pub holds_credits: bool,
     /// The headphones answer when asked how loud they are
     pub tells_volume: bool,
+    /// The adapter is shared with Windows
+    pub shared: bool,
     /// The controller has LE
     pub le: bool,
     /// ... and takes SCO packets
@@ -134,7 +136,7 @@ impl Fake {
 
 impl TransportSource for Fake {
     fn kind(&self) -> TransportKind {
-        TransportKind::Tcp
+        if self.world().how.shared { TransportKind::SharedRadio } else { TransportKind::Tcp }
     }
 
     fn backend(&self, _needs: UsbNeeds) -> Box<dyn HciBackend> {
