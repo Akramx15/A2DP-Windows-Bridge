@@ -149,6 +149,12 @@ fn paired_ramp_arrives_in_order() {
     assert!(stats.connected && stats.packets > 0, "{stats:?}");
     assert_eq!((stats.send_errors, stats.unsupported_format, stats.rejected), (0, false, 0));
     assert!(collected.lock().unwrap().left.is_empty());
+    // On a fast machine the session is up before much audio has crossed
+    assert!(
+        wait_for(Duration::from_secs(3), || collected.lock().unwrap().packets.len() >= 10),
+        "only {} packets",
+        collected.lock().unwrap().packets.len()
+    );
 
     // The sender stops while the capture still delivers: its goodbye frees
     // the slot at once
