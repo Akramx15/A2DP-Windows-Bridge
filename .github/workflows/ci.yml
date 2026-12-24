@@ -345,6 +345,19 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed++ }
           }
           exit $failed
+      # The A2DP sink tool (with its child process on a second controller)
+      # and more headphones at once: both start further stacks and paths
+      - name: run_test.py --sink --multi
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: |
+          $py = 'tools/emu/.venv/Scripts/python.exe'
+          $failed = 0
+          foreach ($suite in 'sink', 'multi') {
+            & $py tools/emu/run_test.py "--$suite" --jobs 4 --bluecaster target/release/bluecaster-core.exe --decoder build/a2dp_decode/Release/bluecaster_decode.exe --out "emu-out-$suite"
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          exit $failed
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
