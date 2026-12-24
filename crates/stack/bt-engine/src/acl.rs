@@ -1,8 +1,8 @@
 //! ACL data: L2CAP frames cut into packets the controller has room for, and
 //! received packets put together to frames.
 //!
-//! The controller's buffers are shared by all links; Number Of Completed
-//! Packets gives them back. Each link has two queues, so that signaling
+//! The controller's buffers are shared by all links of a kind (BR/EDR, LE),
+//! or by all; Number Of Completed Packets gives them back. Each link has two queues, so that signaling
 //! never waits behind audio, and the links take turns packet by packet. A
 //! frame's packets always go out together on their link.
 
@@ -24,6 +24,7 @@ pub enum Class {
 #[derive(Debug)]
 struct LinkTx {
     handle: u16,
+    le: bool,
     control: VecDeque<Vec<u8>>,
     media: VecDeque<Vec<u8>>,
     /// The frame going out, how much of it has, and its class
@@ -34,11 +35,19 @@ struct LinkTx {
     completed: u64,
 }
 
+/// What the controller has room for
+#[derive(Debug, Default)]
+struct Buffers {
+    packet_len: usize,
+    free: u16,
+}
+
 /// The sending side of all links
 #[derive(Debug, Default)]
 pub struct AclTx {
-    packet_len: usize,
-    free: u16,
+    buffers: Buffers,
+    /// Those for LE links alone; None: they use the others
+    le_buffers: Option<Buffers>,
     /// The controller knows non-flushable packets
     non_flushable: bool,
     links: Vec<LinkTx>,
@@ -49,16 +58,34 @@ pub struct AclTx {
 impl AclTx {
     /// The controller's buffers, from Read Buffer Size
     pub fn set_buffers(&mut self, packet_len: u16, packets: u16, non_flushable: bool) {
-        self.packet_len = packet_len.into();
-        self.free = packets;
+        self.buffers = Buffers { packet_len: packet_len.into(), free: packets };
+        self.le_buffers = None;
         self.non_flushable = non_flushable;
         self.links.clear();
     }
 
-    pub fn link_up(&mut self, handle: u16) {
+    /// Buffers for LE links alone, from LE Read Buffer Size; after
+    /// [`AclTx::set_buffers`]
+    pub fn set_le_buffers(&mut self, packet_len: u16, packets: u16) {
+        self.le_buffers = Some(Buffers { packet_len: packet_len.into(), free: packets });
+    }
+
+    fn buffers(&mut self, le: bool) -> &mut Buffers {
+        match &mut self.le_buffers {
+            Some(b) if le => b,
+            _ => &mut self.buffers,
+        }
+    }
+
+    fn free(&self, le: bool) -> u16 {
+        self.le_buffers.as_ref().filter(|_| le).unwrap_or(&self.buffers).free
+    }
+
+    pub fn link_up(&mut self, handle: u16, le: bool) {
         self.link_down(handle);
         self.links.push(LinkTx {
             handle,
+            le,
             control: VecDeque::new(),
             media: VecDeque::new(),
             current: None,
@@ -70,7 +97,8 @@ impl AclTx {
     /// The controller drops a closed link's packets without reporting them
     pub fn link_down(&mut self, handle: u16) {
         if let Some(i) = self.links.iter().position(|l| l.handle == handle) {
-            self.free += self.links.remove(i).in_controller;
+            let link = self.links.remove(i);
+            self.buffers(link.le).free += link.in_controller;
         }
     }
 
@@ -90,7 +118,7 @@ impl AclTx {
 
     /// Whether audio queued now would go to the controller at once
     pub fn media_ready(&self, handle: u16) -> bool {
-        self.free > 0
+        self.free(false) > 0
             && self
                 .links
                 .iter()
@@ -132,23 +160,30 @@ impl AclTx {
             let n = packets.min(l.in_controller);
             l.in_controller -= n;
             l.completed += u64::from(n);
-            self.free += n;
+            let le = l.le;
+            self.buffers(le).free += n;
         }
+    }
+
+    fn can_send(&self, l: &LinkTx) -> bool {
+        l.has_data() && self.free(l.le) > 0
     }
 
     /// Whether [`AclTx::next_packet`] has one
     pub fn has_packet(&self) -> bool {
-        self.free > 0 && self.packet_len > 0 && self.links.iter().any(LinkTx::has_data)
+        self.links.iter().any(|l| self.can_send(l))
     }
 
     /// The next packet, if the controller has room
     pub fn next_packet(&mut self) -> Option<Vec<u8>> {
-        if self.free == 0 || self.packet_len == 0 {
-            return None;
-        }
         let n = self.links.len();
-        let i = (0..n).map(|i| (self.turn + i) % n).find(|&i| self.links[i].has_data())?;
+        let i = (0..n).map(|i| (self.turn + i) % n).find(|&i| self.can_send(&self.links[i]))?;
         self.turn = (i + 1) % n;
+        let le = self.links[i].le;
+        let non_flushable = self.non_flushable || le;
+        let buffers = self.buffers(le);
+        buffers.free -= 1;
+        let packet_len = buffers.packet_len;
         let link = &mut self.links[i];
         if link.current.is_none() {
             let control = link.control.pop_front().map(|f| (f, 0, Class::Control));
@@ -157,10 +192,10 @@ impl AclTx {
         let (frame, sent, class) = link.current.as_mut()?;
         let boundary = match class {
             _ if *sent > 0 => Boundary::Continuing,
-            Class::Control if self.non_flushable => Boundary::FirstNonFlushable,
+            Class::Control if non_flushable => Boundary::FirstNonFlushable,
             _ => Boundary::FirstFlushable,
         };
-        let part = &frame[*sent..frame.len().min(*sent + self.packet_len)];
+        let part = &frame[*sent..frame.len().min(*sent + packet_len)];
         let mut packet = Vec::with_capacity(AclHeader::SIZE + part.len());
         packet.extend_from_slice(&AclHeader { handle: link.handle, boundary }.to_bytes(part.len() as u16));
         packet.extend_from_slice(part);
@@ -169,7 +204,6 @@ impl AclTx {
             link.current = None;
         }
         link.in_controller += 1;
-        self.free -= 1;
         Some(packet)
     }
 }
@@ -220,7 +254,7 @@ mod tests {
     fn tx(packet_len: u16, packets: u16) -> AclTx {
         let mut t = AclTx::default();
         t.set_buffers(packet_len, packets, true);
-        t.link_up(1);
+        t.link_up(1, false);
         t
     }
 
@@ -261,14 +295,14 @@ mod tests {
         // More than it holds gives no extra credits; an unknown link neither
         t.on_completed(1, 50);
         t.on_completed(9, 50);
-        assert_eq!(t.free, 2);
+        assert_eq!(t.free(false), 2);
         assert!(t.media_ready(1));
     }
 
     #[test]
     fn a_closed_link_gives_its_credits_back() {
         let mut t = tx(100, 2);
-        t.link_up(2);
+        t.link_up(2, false);
         t.queue(1, vec![1; 10], Class::Media);
         t.queue(1, vec![1; 10], Class::Media);
         t.queue(1, vec![1; 10], Class::Media);
@@ -296,7 +330,7 @@ mod tests {
     #[test]
     fn links_take_turns() {
         let mut t = tx(10, 10);
-        t.link_up(2);
+        t.link_up(2, false);
         for h in [1, 2] {
             t.queue(h, vec![h as u8; 20], Class::Media);
         }
@@ -305,10 +339,35 @@ mod tests {
     }
 
     #[test]
+    fn le_links_have_buffers_of_their_own_or_share() {
+        let mut t = tx(100, 1);
+        t.set_le_buffers(10, 1);
+        t.link_up(2, true);
+        t.queue(1, vec![1; 20], Class::Control);
+        t.queue(2, vec![2; 20], Class::Control);
+        // An LE link knows no flushable packets
+        assert_eq!(t.next_packet().unwrap()[..4], [1, 0, 20, 0]);
+        assert_eq!(t.next_packet().unwrap()[..4], [2, 0, 10, 0]);
+        assert!(!t.has_packet());
+        t.on_completed(1, 1);
+        assert!(!t.has_packet());
+        t.on_completed(2, 1);
+        assert_eq!(t.next_packet().unwrap()[..4], [2, 0x10, 10, 0]);
+        t.link_down(2);
+        assert_eq!((t.free(true), t.free(false)), (1, 1));
+        let mut t = AclTx::default();
+        t.set_buffers(100, 1, false);
+        t.link_up(2, true);
+        t.queue(2, vec![2; 20], Class::Control);
+        assert_eq!(t.next_packet().unwrap()[..4], [2, 0, 20, 0]);
+        assert_eq!(t.free(false), 0);
+    }
+
+    #[test]
     fn without_the_feature_every_start_is_flushable() {
         let mut t = AclTx::default();
         t.set_buffers(100, 2, false);
-        t.link_up(1);
+        t.link_up(1, false);
         t.queue(1, vec![0; 5], Class::Control);
         assert_eq!(t.next_packet().unwrap()[1] >> 4, 2);
     }

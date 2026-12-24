@@ -1,4 +1,4 @@
-//! The role `Pairing`: the link keys. LE keys are none yet.
+//! The role `Pairing`: the link keys and the LE bonds
 
 use bt_api::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, Pairing, PairingBackup, addr_str};
 
@@ -14,10 +14,14 @@ impl StackHost {
 impl Pairing for StackHost {
     fn forget_link_key(&self, addr: [u8; 6]) -> bool {
         self.keys.forget(addr, self.local());
+        // With LE devices on, its LE side may be one the user added
+        if !self.le_audio {
+            self.bonds.forget_of_classic(&addr);
+        }
         true
     }
 
-    fn take_pairing(&self, addr: [u8; 6], classic: bool, _le: bool) -> Option<PairingBackup> {
+    fn take_pairing(&self, addr: [u8; 6], classic: bool, le: bool) -> Option<PairingBackup> {
         let link_key = self.keys.with(|k| {
             let key = if classic { k.get(&addr) } else { None };
             if key.is_some() {
@@ -25,16 +29,18 @@ impl Pairing for StackHost {
             }
             key
         });
+        let le_bonds = if le { self.bonds.delete(&addr) } else { Vec::new() };
         tracing::info!(
-            "pairing of {} taken out on this adapter: link key {}, 0 LE bond(s)",
+            "pairing of {} taken out on this adapter: link key {}, {} LE bond(s)",
             addr_str(&addr),
-            if link_key.is_some() { "yes" } else { "none" }
+            if link_key.is_some() { "yes" } else { "none" },
+            le_bonds.len()
         );
-        Some(PairingBackup { addr, adapter: self.local(), link_key, le_bonds: Vec::new() })
+        Some(PairingBackup { addr, adapter: self.local(), link_key, le_bonds })
     }
 
-    /// LE bonds in the backup cannot go back here: None with any, so that
-    /// the caller keeps them for a stack that has LE
+    /// LE bonds in the backup cannot go back with LE off: None with any, so
+    /// that the caller keeps them for a stack that has LE
     fn restore_pairing(&self, backup: &PairingBackup) -> Option<usize> {
         if backup.adapter.is_some() && self.local() != backup.adapter {
             tracing::warn!("pairing of {}: another adapter runs now, not put back", addr_str(&backup.addr));
@@ -49,16 +55,22 @@ impl Pairing for StackHost {
                 }
             });
         }
+        let bonds = match &backup.le_bonds[..] {
+            [] => Some(0),
+            list => self.bonds.restore(&backup.addr, list),
+        };
+        back += bonds.unwrap_or(0);
         tracing::info!("pairing of {}: {back} key(s) put back", addr_str(&backup.addr));
-        backup.le_bonds.is_empty().then_some(back)
+        bonds.map(|_| back)
     }
 
-    fn forget_le_bond(&self, _addr: [u8; 6]) -> bool {
-        false
+    fn forget_le_bond(&self, addr: [u8; 6]) -> bool {
+        self.bonds.forget(&addr)
     }
 
     fn forget_link_key_only(&self, addr: [u8; 6]) -> bool {
-        self.forget_link_key(addr)
+        self.keys.forget(addr, self.local());
+        true
     }
 
     fn store_link_key(&self, addr: [u8; 6], key: [u8; 16], key_type: i32) -> bool {
@@ -66,11 +78,11 @@ impl Pairing for StackHost {
         true
     }
 
-    fn le_keys(&self, _addr: [u8; 6]) -> Option<Result<LeKeys, CtkdOutcome>> {
-        Some(Err(CtkdOutcome::NoLe))
+    fn le_keys(&self, addr: [u8; 6]) -> Option<Result<LeKeys, CtkdOutcome>> {
+        Some(self.bonds.keys_of_classic(&addr))
     }
 
-    fn add_le_bond(&self, _classic: [u8; 6], _bond: ImportedLeBond) -> Option<LeBondAdded> {
-        Some(LeBondAdded::NoLe)
+    fn add_le_bond(&self, classic: [u8; 6], bond: ImportedLeBond) -> Option<LeBondAdded> {
+        Some(self.bonds.add_from_windows(&classic, &bond))
     }
 }

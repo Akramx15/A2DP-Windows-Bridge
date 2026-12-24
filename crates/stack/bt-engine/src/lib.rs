@@ -12,8 +12,11 @@
 //! - `avrcp`: the volume and the buttons beside it
 //! - `rfcomm`, `channels`: channels of the application's own, `app`: these
 //!   and its SDP queries
+//! - `hfp`: the voice link and the battery level, over a channel like those
 //! - `inquiry`: devices around, and their names
 //! - `details`: what the controllers tell of a link
+//! - `le`: advertisers, LE links and the GATT client on them
+//! - `smp`: pairing over LE, and the LE keys of devices paired over BR/EDR
 //! - `note`: what is told for the log only
 //! - [`Engine`]: puts them together
 //!
@@ -33,12 +36,16 @@ pub mod channels;
 pub mod details;
 mod engine;
 pub mod hci;
+pub mod hfp;
 pub mod inquiry;
 pub mod l2cap;
+pub mod le;
 pub mod link;
 mod note;
 pub mod rfcomm;
 pub mod sdp;
+pub mod sink;
+pub mod smp;
 
 pub use bt_proto::hci::Role;
 pub use engine::{Config, Engine, Event};

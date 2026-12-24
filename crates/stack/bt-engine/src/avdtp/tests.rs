@@ -445,3 +445,36 @@ fn garbage_is_survived() {
         while s.next_output().is_some() {}
     }
 }
+
+#[test]
+fn a_sink_takes_the_devices_stream() {
+    let mut s = Session::sink(session().local, 672);
+    // Two audio sinks, neither in use
+    assert_eq!(
+        command(&mut s, signal::DISCOVER, &[]),
+        [Answer(MessageKind::Accept, signal::DISCOVER, vec![4, 8, 8, 8])]
+    );
+    // Its delay is not offered, and not taken as asked for
+    let caps = vec![1, 0, 7, 6, 0, 0, 0xFF, 0xFF, 2, 53];
+    assert_eq!(
+        command(&mut s, signal::GET_ALL_CAPABILITIES, &[4]),
+        [Answer(MessageKind::Accept, signal::GET_ALL_CAPABILITIES, caps)]
+    );
+    let delay = [&DEVICE_SET[..], &[8, 0]].concat();
+    assert_eq!(
+        command(&mut s, signal::SET_CONFIGURATION, &delay),
+        rejected(signal::SET_CONFIGURATION, &[8, error::UNSUPPORTED_CONFIGURATION])
+    );
+    let set = command(&mut s, signal::SET_CONFIGURATION, &DEVICE_SET);
+    assert_eq!(set, [accepted(signal::SET_CONFIGURATION), Event(SessionEvent::Configured(config()))]);
+    assert_eq!(command(&mut s, signal::OPEN, &[4]), [accepted(signal::OPEN)]);
+    assert!(s.expects_media());
+    s.on_media_open(895);
+    assert_eq!(out(&mut s), [opened(true, config())]);
+    let started = Event(SessionEvent::Started { by_device: true });
+    assert_eq!(command(&mut s, signal::START, &[4]), [accepted(signal::START), started]);
+    // The channel goes without a word: the endpoint is free again
+    s.on_media_closed(T0);
+    assert_eq!(out(&mut s), [Event(SessionEvent::Closed { by_device: true })]);
+    assert_eq!(command(&mut s, signal::SET_CONFIGURATION, &DEVICE_SET).len(), 2);
+}

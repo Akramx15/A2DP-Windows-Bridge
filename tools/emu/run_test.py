@@ -2194,10 +2194,15 @@ LINK_CASES = {
     # and the link goes down only after the sink answered the close of
     # RFCOMM's L2CAP channel, which BTstack sends after the last DLC (#602).
     # The sink answers at once: the order is checked, not the wait.
+    # BlueCaster's own stack says "dropping the ACL link" once every channel
+    # is closed, and has no lines about RFCOMM's.
     'disconnect-hfp': (['--hfp'], ['--duration', '12', '--sessions', '2'], [
         ('bluecaster.log', r'Disconnecting \(session 1.*disconnect: suspend answered.*disconnecting A2DP'
                            r'.*HFP: service level connection released.*shut-down multiplexer'
-                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again', True),
+                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again'
+                           r"|Bluetooth stack: BlueCaster's own.*Disconnecting \(session 1.*stream suspended"
+                           r'.*disconnecting A2DP.*HFP: service level connection released'
+                           r'.*dropping the ACL link.*Connecting again', True),
         ('bluecaster.log', r'not confirmed|suspend not answered', False),
     ]),
     # The hands-free unit sends AT+BRSF in the frame with its first credits,
@@ -2205,10 +2210,13 @@ LINK_CASES = {
     # channel counts as open (a vivo TWS 5 Pro, #899): the command reaches
     # its HFP connection and is answered once the channel is open. It is
     # neither a failed check nor a channel closed for having no connection.
+    # BlueCaster's own stack gives 7 credits as it asks for the channel, the
+    # others once it counts as open.
     'hfp-early-at': (['--hfp', '--hfp-early-at'], ['--duration', '6'], [
-        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, 0 credits from the AG', True),
+        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, [07] credits from the AG', True),
         ('bluecaster.log', r"HFP_AG_RX: 'AT\+BRSF=.*RFCOMM_EVENT_CHANNEL_OPENED status 0x0 "
-                           r'.*HFP: service level connection established', True),
+                           r'.*HFP: service level connection established'
+                           r"|Bluetooth stack: BlueCaster's own.*HFP: service level connection established", True),
         ('sink.log', r'HFP: battery sent with AT\+XAPL: OK OK', True),
         ('bluecaster.log', r'check failed|without an HFP connection|service level connection failed', False),
         ('sink.log', r'HFP-HF protocol failed', False),

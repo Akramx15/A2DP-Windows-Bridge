@@ -138,6 +138,8 @@ pub struct Shared {
     pub media_keys: AtomicBool,
     /// More headphones
     pub outputs: Slots,
+    /// This PC as a speaker
+    pub sink: crate::sink::Tool,
 }
 
 impl Shared {
@@ -151,6 +153,7 @@ impl Shared {
             volume: Arc::new(AtomicI32::new(-1)),
             media_keys: AtomicBool::new(true),
             outputs: Slots::default(),
+            sink: crate::sink::Tool::default(),
         }
     }
 

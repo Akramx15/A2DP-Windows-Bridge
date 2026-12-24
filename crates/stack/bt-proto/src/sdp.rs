@@ -61,6 +61,8 @@ pub mod attribute {
     pub const VENDOR_ID: u16 = 0x0201;
     pub const PRODUCT_ID: u16 = 0x0202;
     pub const VENDOR_ID_SOURCE: u16 = 0x0205;
+    /// Of an audio gateway's record: whether it can reject calls
+    pub const NETWORK: u16 = 0x0301;
     pub const SUPPORTED_FEATURES: u16 = 0x0311;
 }
 

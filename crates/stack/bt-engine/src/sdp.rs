@@ -205,6 +205,19 @@ pub fn a2dp_source_record(handle: u32) -> Record {
     ])
 }
 
+/// The record of an A2DP sink: a speaker (A2DP 1.4, 5.3)
+pub fn a2dp_sink_record(handle: u32) -> Record {
+    let mut record = a2dp_source_record(handle);
+    for (id, value) in &mut record.0 {
+        match *id {
+            attribute::SERVICE_CLASS_ID_LIST => *value = Element::Sequence(vec![Element::Uuid(uuid::AUDIO_SINK)]),
+            attribute::SUPPORTED_FEATURES => *value = Element::U16(0x0002),
+            _ => {}
+        }
+    }
+    record
+}
+
 /// Answers devices that ask for this side's records. Keeps nothing between
 /// requests: a continuation state is the place where the answer goes on.
 #[derive(Debug, Default)]

@@ -63,6 +63,12 @@ pub enum AppEvent {
         handle: u16,
         psm: u16,
     },
+    /// The device opens this side's RFCOMM service on the link `handle`:
+    /// [`AppEvent::Open`] or [`AppEvent::Closed`] follows
+    Accepted {
+        id: u32,
+        handle: u16,
+    },
     /// It takes up to `mtu` bytes at once
     Open {
         id: u32,

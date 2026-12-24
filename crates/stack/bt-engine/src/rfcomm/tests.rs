@@ -35,7 +35,7 @@ impl Sim {
         while let Some(o) = self.l2cap.next_output() {
             match o {
                 Output::Event(_, e) => self.r.on_channel(self.now, &mut self.l2cap, e),
-                Output::Secure { .. } | Output::Note(..) => panic!("secured already"),
+                Output::Secure { .. } | Output::Note(..) | Output::FixedChannels { .. } => panic!("secured already"),
                 Output::Frame { frame, .. } => {
                     let (cid, payload) = parse_frame(&frame).unwrap();
                     if cid == R {
@@ -303,6 +303,58 @@ fn the_device_opens_the_session() {
     assert_eq!(s.told(), (false, M::Test(vec![1, 2])));
     s.data(0, None, &[0x43, 1]);
     assert_eq!(s.told(), (false, M::NotSupported(0x43)));
+}
+
+#[test]
+fn the_device_opens_this_sides_service() {
+    let ask = |dlci| M::Parameters(Parameters { dlci, flow: FLOW_ASKED, priority: 0, max_frame: 200, credits: 3 });
+    // In a session of either side: the direction bit is the initiator's
+    for initiator in [false, true] {
+        let mut s = if initiator { Sim::opened(true) } else { Sim::new() };
+        s.r.serve(1, 100);
+        if !initiator {
+            s.initiator = false;
+            s.signal(1, &Signal::ConnectionRequest { psm: psm::RFCOMM, scid: R });
+            s.run();
+            s.device(Kind::Sabm, 0);
+            s.kind();
+        }
+        let dlci = 2 | u8::from(initiator);
+        s.message(true, &ask(dlci));
+        let (false, M::Parameters(p)) = s.told() else { panic!() };
+        assert_eq!((p.dlci, p.flow, p.max_frame, p.credits), (dlci, FLOW_AGREED, 200, 7));
+        s.credits = true;
+        assert_eq!(s.events(), []);
+        s.device(Kind::Sabm, dlci);
+        assert_eq!(s.kind(), Some((Kind::Ua, dlci)));
+        assert_eq!(s.told(), (true, M::ModemStatus { dlci, signals: SIGNALS_READY }));
+        s.signals(dlci, SIGNALS_READY);
+        assert_eq!(s.events(), [AppEvent::Accepted { id: 100, handle: H }, AppEvent::Open { id: 100, mtu: 200 }]);
+        assert!(s.send(100, &[1]));
+        s.frames.clear();
+        // Another service, and the same one twice
+        s.message(true, &ask(dlci + 2));
+        s.device(Kind::Sabm, dlci);
+        assert_eq!((s.kind(), s.kind()), (Some((Kind::Dm, dlci + 2)), Some((Kind::Dm, dlci))));
+        s.device(Kind::Disc, dlci);
+        assert_eq!((s.kind(), s.events()), (Some((Kind::Ua, dlci)), closed(100, End::Remote)));
+        // At once, without parameters, and refused by its owner
+        s.device(Kind::Sabm, dlci);
+        assert_eq!(s.kind(), Some((Kind::Ua, dlci)));
+        assert_eq!(s.events(), [AppEvent::Accepted { id: 101, handle: H }]);
+        s.told();
+        assert!(s.close(101));
+        assert_eq!(s.kind(), Some((Kind::Disc, dlci)));
+    }
+}
+
+#[test]
+fn a_device_that_does_not_open_what_it_asked_for() {
+    let mut s = Sim::opened(true);
+    s.r.serve(1, 100);
+    s.message(true, &M::Parameters(Parameters { dlci: 3, flow: 15, priority: 0, max_frame: 200, credits: 3 }));
+    s.wait();
+    assert_eq!(s.r.sessions[0].dlcs.len(), 1);
 }
 
 #[test]

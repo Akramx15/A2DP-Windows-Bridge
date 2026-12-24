@@ -18,6 +18,8 @@ use bt_proto::l2cap::{
     config_result, connection_result, frame, information, parse_frame, parse_signals, reject_reason,
 };
 
+use bt_proto::smp::BR_EDR_CHANNEL_BIT;
+
 use crate::acl::Class;
 use crate::{Note, Time};
 
@@ -126,6 +128,12 @@ pub enum Output {
         handle: u16,
     },
     Event(Client, ChannelEvent),
+    /// The answer to [`L2cap::ask_fixed_channels`]: a bit for each of the
+    /// first eight
+    FixedChannels {
+        handle: u16,
+        channels: u8,
+    },
     /// About the link with this handle
     Note(u16, Note),
 }
@@ -198,6 +206,8 @@ pub struct L2cap {
     channels: Vec<Channel>,
     servers: Vec<Server>,
     last_cid: u16,
+    /// The fixed channel for the LE keys of BR/EDR devices is listed
+    pairing_channel: bool,
     out: VecDeque<Output>,
 }
 
@@ -211,6 +221,16 @@ impl L2cap {
         self.out.is_empty()
     }
 
+    /// Whether devices are told of the Security Manager's channel
+    pub fn set_pairing_channel(&mut self, listed: bool) {
+        self.pairing_channel = listed;
+    }
+
+    /// Asks a device which fixed channels it has; its answer may never come
+    pub fn ask_fixed_channels(&mut self, handle: u16) {
+        self.signal_request(handle, &Signal::InformationRequest { kind: information::FIXED_CHANNELS });
+    }
+
     /// Takes the channels devices open to `psm`; false when another client
     /// does
     pub fn serve(&mut self, psm: u16, client: Client, config: ChannelConfig) -> bool {
@@ -220,6 +240,13 @@ impl L2cap {
                 self.servers.push(Server { psm, client, config });
                 true
             }
+        }
+    }
+
+    /// Other settings for the channels devices open from now on
+    pub fn set_server_config(&mut self, psm: u16, config: ChannelConfig) {
+        if let Some(s) = self.servers.iter_mut().find(|s| s.psm == psm) {
+            s.config = config;
         }
     }
 
@@ -574,11 +601,18 @@ impl L2cap {
                 let (result, data) = match kind {
                     // Fixed channels supported (bit 7), basic mode only
                     information::EXTENDED_FEATURES => (information::SUCCESS, vec![0x80, 0, 0, 0]),
-                    // The signaling channel
-                    information::FIXED_CHANNELS => (information::SUCCESS, vec![0x02, 0, 0, 0, 0, 0, 0, 0]),
+                    information::FIXED_CHANNELS => {
+                        // The signaling channel
+                        let channels = if self.pairing_channel { 0x02 | BR_EDR_CHANNEL_BIT } else { 0x02 };
+                        (information::SUCCESS, vec![channels, 0, 0, 0, 0, 0, 0, 0])
+                    }
                     _ => (information::NOT_SUPPORTED, Vec::new()),
                 };
                 self.signal(handle, id, &Signal::InformationResponse { kind, result, data });
+            }
+            Signal::InformationResponse { kind: information::FIXED_CHANNELS, result, data } => {
+                let known = data.first().filter(|_| result == information::SUCCESS);
+                self.out.push_back(Output::FixedChannels { handle, channels: known.copied().unwrap_or(0) });
             }
             // Never asked for
             Signal::EchoResponse { .. } | Signal::InformationResponse { .. } => {}

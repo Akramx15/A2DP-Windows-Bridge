@@ -1,4 +1,4 @@
-//! LE Audio streams: no ISO buffers, as on an adapter without LE Audio
+//! LE Audio streams: none can be started
 
 use std::time::Duration;
 
@@ -10,8 +10,11 @@ use super::WHY;
 use crate::StackHost;
 
 impl LeUnicast for StackHost {
+    /// The controller's. The core looks for a device's LE Audio side only
+    /// with them.
     fn le_iso_buffers(&self) -> (u16, u8) {
-        (0, 0)
+        let le = self.stack.controller().le.as_ref().filter(|_| self.le_audio);
+        le.map_or((0, 0), |le| (le.iso_len, le.iso_packets))
     }
 
     fn le_start_stream(
