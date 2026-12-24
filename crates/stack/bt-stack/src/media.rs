@@ -80,6 +80,10 @@ impl Media {
         self.acl_len = len.into();
     }
 
+    pub fn acl_len(&self) -> u16 {
+        u16::try_from(self.acl_len).unwrap_or(u16::MAX)
+    }
+
     /// The device the stream that plays goes to
     pub fn playing(&self) -> Option<BdAddr> {
         self.addr.filter(|_| self.streaming.load(Ordering::Acquire))

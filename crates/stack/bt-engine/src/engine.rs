@@ -6,17 +6,24 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
+use bt_proto::avrcp::PlaybackStatus;
 use bt_proto::hci::{AclHeader, Command, Event as HciEvent, Role, status};
 use bt_proto::l2cap::psm;
+use bt_proto::sdp::{Record, Uuid};
 
-use crate::Time;
 use crate::a2dp::{A2dp, A2dpEvent, ConnectFailure, Core};
 use crate::acl::{AclRx, AclTx};
+use crate::app::{self, App, SendError};
 use crate::avdtp::{LocalEndpoint, RemoteEndpoint, SessionEvent, StreamConfig};
+use crate::avrcp::{self, Avrcp, AvrcpEvent};
+use crate::channels::{self, AppEvent, Target};
+use crate::details::{self, Detail, Details};
 use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
+use crate::inquiry::{Inquiry, InquiryEvent, PagingHint};
 use crate::l2cap::{self, Client, L2cap};
 use crate::link::{self, Links};
-use crate::sdp::{self, SdpClient, SdpServer};
+use crate::sdp::{self, QueryError, SdpClient, SdpServer};
+use crate::{Note, Time};
 
 /// Over USB, events and data take different pipes, so data of a link can
 /// arrive before the event that announces the link. So much is kept, for so
@@ -115,6 +122,43 @@ pub enum Event {
         addr: BdAddr,
         event: SessionEvent,
     },
+    /// The volume and the buttons
+    Avrcp {
+        addr: BdAddr,
+        event: AvrcpEvent,
+    },
+    /// A disconnect asked for has closed all channels: the link goes next
+    DroppingLink {
+        addr: BdAddr,
+    },
+    /// The end of [`Engine::release`]
+    Released {
+        addr: BdAddr,
+    },
+    /// For the log
+    Note {
+        addr: BdAddr,
+        note: Note,
+    },
+    Inquiry(InquiryEvent),
+    /// Something the controllers tell of a link
+    Detail {
+        addr: BdAddr,
+        detail: Detail,
+    },
+    /// The controller does not have a command that reads such a detail (HCI
+    /// status), or did not answer it (None)
+    CommandMissing {
+        opcode: u16,
+        status: Option<u8>,
+    },
+    /// A channel of the application's own
+    Channel(AppEvent),
+    /// The answer to [`Engine::query`]
+    Records {
+        id: u32,
+        result: Result<Vec<Record>, QueryError>,
+    },
 }
 
 /// The host stack. After each call: send what [`Engine::next_command`] and
@@ -124,6 +168,8 @@ pub enum Event {
 pub struct Engine {
     config: Config,
     hci: Hci,
+    /// [`Engine::set_max_acl_payload`]
+    max_acl_payload: Option<u16>,
     core: Core,
     rx: Vec<(u16, AclRx)>,
     early: VecDeque<(Time, Vec<u8>)>,
@@ -132,6 +178,10 @@ pub struct Engine {
     unclaimed: u64,
     sdp_server: SdpServer,
     a2dp: A2dp,
+    avrcp: Avrcp,
+    inquiry: Inquiry,
+    details: Details,
+    app: App,
     flushed: u64,
     malformed: u64,
     events: VecDeque<Event>,
@@ -142,14 +192,18 @@ impl Engine {
         let mut l2cap = L2cap::default();
         l2cap.serve(psm::SDP, Client::SdpServer, sdp::CHANNEL);
         l2cap.serve(psm::AVDTP, Client::A2dp, crate::a2dp::CHANNEL);
+        l2cap.serve(psm::AVCTP, Client::Avrcp, avrcp::CHANNEL);
+        l2cap.serve(psm::RFCOMM, Client::Rfcomm, channels::CHANNEL);
         let mut sdp_server = SdpServer::default();
         sdp_server.records.push(sdp::a2dp_source_record(0x0001_0000));
+        sdp_server.records.extend(avrcp::records(0x0001_0001));
         Engine {
             hci: Hci::new(Setup {
                 local_name: config.local_name.clone(),
                 class_of_device: config.class_of_device,
                 page_timeout: config.page_timeout,
             }),
+            max_acl_payload: None,
             core: Core {
                 links: Links::new(config.page_timeout, config.pair_incoming),
                 l2cap,
@@ -162,6 +216,10 @@ impl Engine {
             unclaimed: 0,
             sdp_server,
             a2dp: A2dp::new(config.endpoints.clone()),
+            avrcp: Avrcp::default(),
+            inquiry: Inquiry::default(),
+            details: Details::default(),
+            app: App::default(),
             flushed: 0,
             malformed: 0,
             events: VecDeque::new(),
@@ -177,6 +235,13 @@ impl Engine {
         self.hci.set_broken_commands(broken);
     }
 
+    /// The most data the transport carries in one ACL packet, told before
+    /// [`Engine::start`]: packets stay below it, whatever the controller
+    /// takes
+    pub fn set_max_acl_payload(&mut self, max: Option<u16>) {
+        self.max_acl_payload = max;
+    }
+
     /// Sets the controller up; [`Event::Ready`] or [`Event::Failed`] follows
     pub fn start(&mut self) {
         self.hci.start();
@@ -189,6 +254,13 @@ impl Engine {
 
     pub fn disconnect(&mut self, now: Time, addr: BdAddr) {
         self.a2dp.disconnect(now, &mut self.core, addr);
+        self.settle(now);
+    }
+
+    /// Gives up the connection and keeps its link for the next one:
+    /// [`Event::Released`] follows, or the end of the link
+    pub fn release(&mut self, now: Time, addr: BdAddr) {
+        self.a2dp.release(now, &mut self.core, addr);
         self.settle(now);
     }
 
@@ -214,6 +286,29 @@ impl Engine {
 
     pub fn link_key_reply(&mut self, now: Time, addr: BdAddr, key: Option<[u8; 16]>) {
         self.core.links.link_key_reply(addr, key);
+        self.settle(now);
+    }
+
+    /// Sets the volume of headphones whose AVRCP is up. Of volumes asked for
+    /// while one is on its way, the last is sent.
+    pub fn set_volume(&mut self, now: Time, addr: BdAddr, volume: u8) {
+        self.avrcp.set_volume(now, &mut self.core, addr, volume);
+        self.settle(now);
+    }
+
+    /// See [`Avrcp::set_restore_volume`]
+    pub fn set_restore_volume(&mut self, volume: Option<u8>) {
+        self.avrcp.set_restore_volume(volume);
+    }
+
+    /// See [`Avrcp::set_beside`]; before the connection
+    pub fn set_beside(&mut self, addr: BdAddr, control: Option<bool>) {
+        self.avrcp.set_beside(addr, control);
+    }
+
+    /// What the player does, for the headphones' buttons
+    pub fn set_playback_status(&mut self, now: Time, status: PlaybackStatus) {
+        self.avrcp.set_playback_status(&mut self.core, status);
         self.settle(now);
     }
 
@@ -245,13 +340,90 @@ impl Engine {
         self.core.links.role(self.core.links.handle(addr)?)
     }
 
-    /// Asks to become the central of a link the device opened; the device
-    /// may refuse
-    pub fn request_central(&mut self, now: Time, addr: BdAddr) {
-        if let Some(handle) = self.core.links.handle(addr) {
-            self.core.links.request_central(handle);
-            self.settle(now);
+    /// The stream to come follows the link's clock: it is read from now on
+    /// ([`Detail::Clock`]). The central sets it, so that role is asked for on
+    /// a link the device opened; true then. The device may refuse.
+    pub fn follow_clock(&mut self, now: Time, addr: BdAddr) -> bool {
+        let links = &mut self.core.links;
+        let Some((handle, role)) = links.handle(addr).and_then(|h| Some((h, links.role(h)?))) else { return false };
+        let asks = self.details.want_clock(now, handle, role);
+        if asks {
+            links.request_central(handle);
         }
+        self.settle(now);
+        asks
+    }
+
+    /// Looks for devices for `units` x 1.28 s: [`InquiryEvent::Found`] for
+    /// each answer, then [`InquiryEvent::Ended`]
+    pub fn inquire(&mut self, now: Time, units: u8) {
+        self.inquiry.start(now, units);
+        self.settle(now);
+    }
+
+    pub fn cancel_inquiry(&mut self, now: Time) {
+        self.inquiry.cancel(now);
+        self.settle(now);
+    }
+
+    /// Asks a device for its name: [`InquiryEvent::Named`] follows
+    pub fn ask_name(&mut self, now: Time, addr: BdAddr, hint: PagingHint, within: Duration) {
+        self.inquiry.ask_name(now, addr, hint, within);
+        self.settle(now);
+    }
+
+    pub fn cancel_name(&mut self, now: Time) {
+        self.inquiry.cancel_name(now);
+        self.settle(now);
+    }
+
+    /// The device a link goes to
+    pub fn address(&self, handle: u16) -> Option<BdAddr> {
+        self.core.links.addr(handle)
+    }
+
+    /// Opens a channel to a service of a device there is a link to:
+    /// [`AppEvent::Open`] or [`AppEvent::Closed`] follows. `id` names no
+    /// other channel.
+    pub fn open_channel(&mut self, now: Time, id: u32, addr: BdAddr, to: Target) {
+        self.app.open(now, &mut self.core, id, addr, to);
+        self.settle(now);
+    }
+
+    pub fn send_channel(&mut self, now: Time, id: u32, data: &[u8]) -> Result<(), SendError> {
+        let result = self.app.send(&mut self.core, id, data);
+        self.settle(now);
+        result
+    }
+
+    /// Closes a channel behind the data sent before; false: no such channel
+    pub fn close_channel(&mut self, now: Time, id: u32) -> bool {
+        let closed = self.app.close(now, &mut self.core, id);
+        self.settle(now);
+        closed
+    }
+
+    /// Lets devices open channels to a PSM ([`AppEvent::Incoming`]); false
+    /// when the stack has it itself
+    pub fn listen(&mut self, psm: u16) -> bool {
+        self.app.listen(&mut self.core, psm)
+    }
+
+    pub fn unlisten(&mut self, psm: u16) {
+        self.app.unlisten(&mut self.core, psm);
+    }
+
+    /// Takes a channel of [`AppEvent::Incoming`] under a name, or refuses it
+    pub fn answer_channel(&mut self, now: Time, handle: u16, cid: u16, id: Option<u32>) {
+        self.app.channels.answer(now, &mut self.core.l2cap, handle, cid, id);
+        self.settle(now);
+    }
+
+    /// Asks a device there is a link to for its service records with `uuid`
+    /// in them, one query after the other: [`Event::Records`] follows
+    pub fn query(&mut self, now: Time, id: u32, addr: BdAddr, uuid: Uuid, ranges: Vec<(u16, u16)>) {
+        self.app.query(now, &mut self.core, id, addr, uuid, ranges);
+        self.settle(now);
     }
 
     /// Ends the link to a device at once, for one that takes no packets any
@@ -305,6 +477,15 @@ impl Engine {
                 }
             }
             HciEvent::FlushOccurred { .. } => self.flushed += 1,
+            HciEvent::InquiryComplete { .. } | HciEvent::InquiryResult { .. } | HciEvent::RemoteName { .. } => {
+                self.inquiry.on_event(event);
+            }
+            HciEvent::RemoteVersion { .. } | HciEvent::RemoteFeatures { .. } | HciEvent::ModeChange { .. } => {
+                self.details.on_event(&event);
+            }
+            HciEvent::RoleChange { status, addr, .. } if status != status::SUCCESS => {
+                self.central_refused(addr, status);
+            }
             event => self.core.links.on_event(now, &event),
         }
         self.settle(now);
@@ -355,6 +536,10 @@ impl Engine {
             c.l2cap.next_timeout(),
             c.sdp.next_timeout(),
             self.a2dp.next_timeout(),
+            self.avrcp.next_timeout(),
+            self.inquiry.next_timeout(),
+            self.details.next_timeout(),
+            self.app.rfcomm.next_timeout(),
             self.early.front().map(|e| e.0 + EARLY_TIMEOUT),
         ];
         all.into_iter().flatten().min()
@@ -367,6 +552,10 @@ impl Engine {
         self.core.l2cap.on_timeout(now);
         self.core.sdp.on_timeout(now, &mut self.core.l2cap);
         self.a2dp.on_timeout(now, &mut self.core);
+        self.avrcp.on_timeout(now, &mut self.core);
+        self.inquiry.on_timeout(now);
+        self.details.on_timeout(now);
+        self.app.rfcomm.on_timeout(now, &mut self.core.l2cap);
         self.settle(now);
     }
 
@@ -409,39 +598,115 @@ impl Engine {
             } else if let Some(answer) = self.core.sdp.next_answer() {
                 match answer.asker {
                     Client::A2dp => self.a2dp.on_sdp(now, &mut self.core, answer),
-                    Client::SdpClient | Client::SdpServer => {}
+                    Client::App => self.app.on_sdp(now, &mut self.core, answer),
+                    Client::SdpClient | Client::SdpServer | Client::Avrcp | Client::Rfcomm => {}
                 }
+            } else if let Some(output) = self.app.next_output() {
+                self.events.push_back(match output {
+                    app::Output::Channel(event) => Event::Channel(event),
+                    app::Output::Records { id, result } => Event::Records { id, result },
+                });
+            } else if let Some((addr, event)) = self.avrcp.next_event() {
+                self.events.push_back(Event::Avrcp { addr, event });
+            } else if let Some(command) = self.inquiry.next_command() {
+                self.hci.send(command);
+            } else if let Some(event) = self.inquiry.next_event() {
+                self.events.push_back(Event::Inquiry(event));
+            } else if let Some(o) = self.details.next_output() {
+                self.on_detail(o);
             } else if let Some(e) = self.a2dp.next_event() {
+                self.beside_a2dp(now, &e);
                 self.events.push_back(match e {
                     A2dpEvent::Signaling { addr, handle, cid } => Event::Signaling { addr, handle, cid },
                     A2dpEvent::Connected { addr, by_device, endpoints } => {
                         Event::Connected { addr, by_device, endpoints }
                     }
                     A2dpEvent::ConnectFailed { addr, failure } => Event::ConnectFailed { addr, failure },
+                    A2dpEvent::Dropping { addr } => Event::DroppingLink { addr },
+                    A2dpEvent::Released { addr } => Event::Released { addr },
+                    A2dpEvent::Note { addr, note } => Event::Note { addr, note },
                     A2dpEvent::Disconnected { addr, reason } => Event::Disconnected { addr, reason },
                     A2dpEvent::Stream { addr, event } => Event::Stream { addr, event },
                 });
             } else {
-                self.a2dp.check_media(now, &mut self.core);
-                if self.core.l2cap.is_idle() && self.core.links.is_idle() && self.a2dp.is_idle() {
+                self.a2dp.check(now, &mut self.core);
+                let below = self.core.l2cap.is_idle() && self.core.links.is_idle();
+                if below && self.a2dp.is_idle() && self.avrcp.is_idle() && self.app.is_idle() {
                     return;
                 }
             }
         }
     }
 
+    /// What goes along with the A2DP connection and its stream
+    fn beside_a2dp(&mut self, now: Time, event: &A2dpEvent) {
+        match event {
+            A2dpEvent::Connected { addr, .. } => {
+                if let Some(handle) = self.core.links.handle(*addr) {
+                    self.avrcp.connect(now, &mut self.core, handle);
+                    self.details.on_connected(now, handle);
+                }
+            }
+            A2dpEvent::Stream { addr, event } => {
+                let plays = match event {
+                    SessionEvent::Started { .. } => true,
+                    SessionEvent::Suspended { .. } | SessionEvent::Closed { .. } => false,
+                    _ => return,
+                };
+                if let Some(handle) = self.core.links.handle(*addr) {
+                    self.details.on_stream(handle, plays);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn on_detail(&mut self, output: details::Output) {
+        match output {
+            details::Output::Command(c) => self.hci.send(c),
+            details::Output::Told { handle, detail } => {
+                if let Some(addr) = self.core.links.addr(handle) {
+                    self.events.push_back(Event::Detail { addr, detail });
+                }
+            }
+            details::Output::Missing { opcode, status } => {
+                self.events.push_back(Event::CommandMissing { opcode, status });
+            }
+        }
+    }
+
+    fn central_refused(&mut self, addr: BdAddr, status: u8) {
+        if let Some(handle) = self.core.links.handle(addr) {
+            self.details.on_role_refused(handle, status);
+        }
+    }
+
     fn on_hci(&mut self, now: Time, output: hci::Output) {
         match output {
             hci::Output::Ready => {
-                let info = self.hci.info().clone();
+                let mut info = self.hci.info().clone();
+                info.acl_len = info.acl_len.min(self.max_acl_payload.unwrap_or(u16::MAX));
+                self.details.on_ready(info.commands.clone(), info.link_policy());
                 self.core.links.set_key_sizes(info.commands.read_encryption_key_size());
                 self.core.tx.set_buffers(info.acl_len, info.acl_packets, info.non_flushable_packets());
                 self.events.push_back(Event::Ready(info));
             }
             hci::Output::Failed(why) => self.events.push_back(Event::Failed(why)),
             hci::Output::Answered(Command::ReadBdAddr, _) => self.events.push_back(Event::Probed),
-            hci::Output::Answered(command, params) => self.core.links.on_answered(now, &command, &params),
-            hci::Output::Refused(command, status) => self.core.links.on_refused(now, &command, status),
+            hci::Output::Answered(command, params) => {
+                self.inquiry.on_answered(&command);
+                self.details.on_answered(&command, &params);
+                self.core.links.on_answered(now, &command, &params);
+            }
+            hci::Output::Refused(command, status) => {
+                if let Command::SwitchRole { addr, .. } = command {
+                    self.central_refused(addr, status);
+                }
+                self.inquiry.on_refused(&command, status);
+                self.details.on_refused(&command, Some(status));
+                self.core.links.on_refused(now, &command, status);
+            }
+            hci::Output::Unanswered(command) => self.details.on_refused(&command, None),
         }
     }
 
@@ -453,6 +718,7 @@ impl Engine {
                     self.events.push_back(Event::LinkUp { addr, handle, by_device: incoming });
                     self.core.tx.link_up(handle);
                     self.core.l2cap.on_link_up(handle);
+                    self.details.on_link_up(handle);
                     self.rx.push((handle, AclRx::default()));
                     self.ended.retain(|e| e.0 != handle);
                     if let Some(t) = self.config.media_flush.filter(|_| self.hci.info().non_flushable_packets()) {
@@ -479,6 +745,7 @@ impl Engine {
                 self.core.tx.link_down(handle);
                 self.a2dp.on_link_down(now, &mut self.core, handle, reason);
                 self.core.l2cap.on_link_down(handle);
+                self.details.on_link_down(handle);
             }
             link::Output::Security { handle, result } => {
                 self.core.l2cap.on_security(now, handle, result.is_ok());
@@ -489,7 +756,13 @@ impl Engine {
                     self.events.push_back(Event::Encrypted { addr, key_size });
                 }
             }
-            link::Output::RoleChanged { addr, role } => self.events.push_back(Event::RoleChanged { addr, role }),
+            link::Output::RoleChanged { addr, role } => {
+                if let Some(handle) = self.core.links.handle(addr) {
+                    self.details.on_role_changed(handle);
+                }
+                self.events.push_back(Event::RoleChanged { addr, role });
+            }
+            link::Output::Note(addr, note) => self.events.push_back(Event::Note { addr, note }),
             link::Output::KeyNeeded { addr } => self.events.push_back(Event::KeyNeeded { addr }),
             link::Output::KeyCreated { addr, key, key_type } => {
                 self.events.push_back(Event::KeyCreated { addr, key, key_type });
@@ -527,10 +800,18 @@ impl Engine {
                 self.core.tx.queue(handle, frame, class);
             }
             l2cap::Output::Secure { handle } => self.core.links.secure(now, handle),
+            l2cap::Output::Note(handle, note) => {
+                if let Some(addr) = self.core.links.addr(handle) {
+                    self.events.push_back(Event::Note { addr, note });
+                }
+            }
             l2cap::Output::Event(client, event) => match client {
                 Client::SdpClient => self.core.sdp.on_channel(now, &mut self.core.l2cap, event),
                 Client::SdpServer => self.sdp_server.on_channel(now, &mut self.core.l2cap, event),
                 Client::A2dp => self.a2dp.on_channel(now, &mut self.core, event),
+                Client::Avrcp => self.avrcp.on_channel(now, &mut self.core, event),
+                Client::Rfcomm => self.app.rfcomm.on_channel(now, &mut self.core.l2cap, event),
+                Client::App => self.app.channels.on_channel(event),
             },
         }
     }

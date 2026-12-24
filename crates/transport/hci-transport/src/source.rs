@@ -4,7 +4,7 @@
 use bt_hci::{HciBackend, TransportKind, TransportSource, UsbNeeds};
 
 use crate::shared::{SharedRadio, SharedRadioHook};
-use crate::{LinkMethod, TcpH4, UsbSelector, usb_backend};
+use crate::{HciSocketTransport, LinkMethod, TcpH4, UsbSelector, usb_backend};
 
 /// How to reach the controller
 #[derive(Debug, Clone)]
@@ -14,6 +14,9 @@ pub enum TransportConfig {
     Usb(UsbSelector),
     /// H4 over TCP, "host:port" (tools/emu)
     Tcp(String),
+    /// A controller of the system's own driver, "hci0" (Linux only:
+    /// elsewhere its backend refuses to open)
+    SystemController(String),
     /// Classic audio and BLE peripherals of Windows' on the same USB
     /// adapter (experimental): the stack's host opens the adapter with a
     /// broker in front, and gives Windows a virtual controller over USB/IP.
@@ -49,6 +52,7 @@ impl TransportSource for Transport {
         match self.config {
             TransportConfig::Usb(_) => TransportKind::Usb,
             TransportConfig::Tcp(_) => TransportKind::Tcp,
+            TransportConfig::SystemController(_) => TransportKind::SystemDriver,
             TransportConfig::SharedRadio { .. } => TransportKind::SharedRadio,
         }
     }
@@ -56,6 +60,7 @@ impl TransportSource for Transport {
     fn backend(&self, needs: UsbNeeds) -> Box<dyn HciBackend> {
         match &self.config {
             TransportConfig::Tcp(addr) => Box::new(TcpH4::new(addr.clone())),
+            TransportConfig::SystemController(name) => Box::new(HciSocketTransport::new(name.clone())),
             TransportConfig::SharedRadio { adapter, peers, link } => Box::new(
                 SharedRadio::new(adapter, peers, self.on_shared_radio.clone())
                     .with_mediatek(needs.mediatek)
@@ -138,6 +143,20 @@ mod tests {
                 reason: crate::usb_link::Unavailable::NotSupported
             })
         );
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_controller_of_the_systems_driver_is_for_linux() {
+        struct Nowhere;
+        impl bt_hci::UpstreamTap for Nowhere {
+            fn deliver(&self, _: u8, _: &[u8]) {}
+        }
+        let t = transport(TransportConfig::SystemController("hci0".into()));
+        assert_eq!(t.kind(), TransportKind::SystemDriver);
+        let upstream = bt_hci::Upstream::for_test(std::sync::Arc::new(Nowhere));
+        let e = t.backend(UsbNeeds::default()).open(upstream).unwrap_err();
+        assert!(e.contains("not supported on this system"), "{e}");
     }
 
     #[test]

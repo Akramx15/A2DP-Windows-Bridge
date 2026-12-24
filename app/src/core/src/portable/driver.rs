@@ -47,6 +47,11 @@ pub(crate) fn run(_config: &Path, _args: &[&str]) -> Result<(u32, Value), ErrorI
     Err(refused("device.import_windows_pairings"))
 }
 
+/// Whether that helper runs: never here
+pub(crate) fn helper_running() -> bool {
+    false
+}
+
 pub fn assign(_state: &Arc<CoreState>, _instance_id: &str, _method: ipc::BindingMethod) -> Result<Value, ErrorInfo> {
     Err(refused("adapter.assign"))
 }

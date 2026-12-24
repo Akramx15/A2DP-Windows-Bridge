@@ -41,7 +41,7 @@ Status:
 |---|---|---|
 | Common | Everything from the HCI-over-USB logic up: endpoint discovery, the event, ACL and SCO loops, SCO alternate settings, MediaTek interface 2 ISO data, the Intel bootloader path, HCI Reset on close, statistics, BTstack and everything above it | `hci-transport` `UsbTransport<L>`, `iso_intr`, bt-host, core |
 | Per method | The USB link (how requests reach the adapter) and the binding step (what the helper installs on the adapter) | `hci-transport/src/usb_link/{winusb,driver}.rs`; `win-sys/src/binding.rs`, `win-sys/src/driver.rs`, `bluecaster-driver.exe` |
-| The driver | A KMDF pass-through that checks every request and forwards it to the adapter's pipes | `drivers/bluecaster-usb/` (its own Cargo workspace), contract in `driver-proto` |
+| The driver | A KMDF pass-through that checks every request and forwards it to the adapter's pipes | `drivers/bluecaster-usb/` (its own Cargo workspace), contract in `driver-proto`, decisions that need no kernel in `driver-logic` |
 
 ```mermaid
 ---
@@ -151,6 +151,7 @@ the driver method covers it:
 | USB descriptors for diagnostics, last opened adapter | Shared |
 | Adapter unplugged mid-stream | Shared: the driver link maps `DEVICE_NOT_CONNECTED` to `Disconnected`, the transport calls `Upstream::fail` |
 | Sleep and resume, a dead handle after a port cycle | Shared: the core sees the stale power state or the dead controller and starts a new stack, whose transport opens the adapter again (`ensure_host`). The driver link fails the same way, so the same restart runs |
+| Adapter arrives or leaves (plugged in, port cycle, driver change, resume) | Shared: the core is notified of both methods' device interfaces and checks the adapters at once (`adapter_watch.rs`). See [Adapter arrival](#adapter-arrival) |
 | Replug recovery (USB port reset) | Shared: the helper resets the hub port, whatever driver the adapter has |
 | Health and diagnostics facts (Device Manager state) | Shared (device node); `OwnDriverOff` added |
 | Probe before a start (another program holds it, vendor-class interface 0) | Driver link (`usb_link::probe`), while the switch is on |
@@ -162,6 +163,36 @@ the driver method covers it:
 
 On a real adapter with the driver, only open, close and HCI Reset on close
 have run so far, in the test VM (see [What is verified](#what-is-verified)).
+
+## Adapter arrival
+
+An adapter that is plugged in or comes back is used again within about a
+second, on both methods. The adapter list in the window updates by itself.
+
+- **Source.** Windows notifies the core through `CM_Register_Notification`,
+  which needs no window and works in a service. The core watches three
+  device interface classes: every USB device, adapters BlueCaster bound to
+  WinUSB, and adapters on BlueCaster driver.
+- **One check per plug.** One plug sends several notifications. The core
+  waits until none has come for 0.3 s (1 s at most), then checks once.
+  Checks are at least 1 s apart. Other USB devices are ignored.
+- **Held back.** Nothing is checked while the driver helper runs or while
+  the PC sleeps. The check follows right after.
+- **Arrival.** If the adapter is not ready yet, the core tries again after
+  1 s and 3 s more. A session that is reconnecting because its adapter was
+  lost tries again at once.
+- **Removal.** The list updates at once. A stream ends through its own
+  failure path. An idle stack is checked after 5 s, so that an adapter that
+  only restarts is not replaced by another one.
+- **Repeated failures.** After 6 failed starts within 5 minutes, arrivals
+  no longer start the stack until 5 minutes have passed since the earliest
+  one. Some chips restart on USB when their start fails, and this keeps
+  them from looping.
+- **Fallback.** The timers stay: every 30 s with a stack, every 5 minutes
+  without an adapter.
+
+An adapter that has no driver at all sends no notification until Windows
+installs one. It appears in the list after a refresh.
 
 ## Safety model
 
@@ -178,6 +209,10 @@ have run so far, in the test VM (see [What is verified](#what-is-verified)).
   (`error.driver_package_missing`).
 - **Per device.** The helper installs the driver on the one adapter chosen,
   never on a class or a hardware ID.
+- **Updates follow the same rules.** The core refuses to update the driver
+  (`adapter.repair` with `update_driver`) unless developer mode and the
+  switch are on and the install has a driver package. A failed update puts
+  the old driver back.
 - **Restore paths.** **Restore original driver** works for both methods. So
   do repair and move, which keep the adapter's method. The uninstaller
   restores adapters on either method. Turning the switch off keeps bound
@@ -200,6 +235,49 @@ changes a layout.
 Protocol 1.1 adds `CAP_READ_TIME`, which is optional. The app opens a 1.0
 driver as before and only goes without the read timing below. A 1.1 driver
 behaves like 1.0 for an app that never sets `PIPE_READ_TIME`.
+
+### Updating an installed driver
+
+An app update can ship a newer driver than the one an adapter is on. The
+handshake alone cannot tell the user, so the core also compares the two
+packages. It never opens the device for this and needs no administrator
+rights:
+
+- **Installed**: the driver date and version Windows keeps for the device
+  (`DEVPKEY_Device_DriverDate`, `DEVPKEY_Device_DriverVersion`).
+- **Shipped**: `DriverVer` in `driver\bluecasterusb.inf` beside the app.
+
+`driver_info::version` holds the rules. The date counts first, then the
+version, which is how Windows ranks two packages.
+
+| Installed driver | What happens |
+|---|---|
+| Older than the shipped package | The adapter's card says so (`AdapterIssue::OwnDriverOutdated`, `error.driver_outdated`) and offers **Update driver**. The adapter keeps working if the handshake accepts the driver. If the handshake refuses it, the failed start shows the same message and button |
+| Same | Nothing |
+| Newer | Nothing, as long as the handshake accepts the driver. Otherwise `error.own_driver_version`. BlueCaster never installs an older driver over a newer one; to go back, restore the original driver and assign BlueCaster driver again |
+| Either version unknown | Nothing |
+
+**Update driver** runs `bluecaster-driver.exe update <instance-id>`
+elevated. The helper checks the versions again, installs the shipped
+package on that adapter, and removes the package it replaced from the
+driver store. The adapter's record of its original driver does not change.
+
+A replaced package stays in the driver store while another adapter still
+has it, even an unplugged one, because that adapter would have no driver
+when it is plugged in again. Updating that adapter removes the package.
+So does the next restore of any adapter from BlueCaster driver, unless a
+plugged-in adapter still uses the package. The uninstaller restores
+adapters the same way.
+
+Two adapters on BlueCaster driver share one loaded driver file. After an
+update of one of them, Windows may keep running the old file until both
+have been updated or replugged. This has not been tested.
+
+**Stamping.** `stampinf` writes `DriverVer` when the package is built. By
+default, it uses the build's date and time of day, so a rebuild of
+unchanged source counts as newer. For a release, set `STAMPINF_VERSION` to
+the driver's crate version with `.0` added, and ship the same built package
+until the driver changes (see "Building" in the driver's README).
 
 ## Timing
 
@@ -242,11 +320,14 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Part | State |
 |---|---|
 | `driver-proto` (layouts, checks, handshake) | Unit tests |
+| `driver-logic` (status mapping, descriptors, pipe lookup, isochronous layout, slots, power state) | Unit tests |
 | Driver link against an in-memory driver | Unit tests (`usb_link/scenarios.rs`, both links) |
 | Link choice, health rules, messages | Unit tests (`adapter.rs`, `adapter_health.rs`) |
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
 | `win-sys` port (real IOCTLs) | Compiles only |
+| Driver versions: parsing, comparison, the update offer, who may update | Unit tests. Reading the date and version of installed drivers also ran against real devices, read-only |
+| Updating the driver (`bluecaster-driver.exe update`), removing replaced packages | Compiles only. Not run on any PC or VM |
 | The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier |
 | Driver link timing on the driver | In the VM: the `driver_link_timing` example of hci-transport (see [Timing](#timing)) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
@@ -255,7 +336,8 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Binding through the service (`adapter.assign`, `adapter.restore_driver`) | In the VM: `adapter.restore_driver` put the adapter back on the vendor's driver, and `adapter.assign` bound the adapter to the driver again. Each needed the user to confirm the elevation prompt |
 | Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
 | SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads fail while a link runs (driver README, open point 10) |
-| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check |
+| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check (before the core was notified of arrivals) |
+| Notification of arrival and removal | Unit tests; registering and unregistering on a real PC. Not yet run with a real unplug or driver change |
 
 ## Once driver signing is available
 
@@ -266,16 +348,24 @@ and not kept: it gave no gain, and its maximum under load was worse.
    Center Hardware Dashboard, which requires an EV certificate to register)
    or WHQL.
 2. **Build.** Done: the driver builds with the WDK (`cargo wdk build`, see
-   the driver's README, "Building"). The remaining open points need hardware.
+   the driver's README, "Building"), and CI builds the unsigned package for
+   x64 and ARM64. The remaining open points need hardware.
 3. **Hardware bring-up** on a separate test PC with Driver Verifier and a
    kernel debugger: follow "First hardware bring-up" in
    [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
-4. **Release pipeline.** Add a step that builds the driver, submits it for
-   signing, and puts the signed package (`bluecasterusb.inf`, `.sys`,
-   `.cat`) into a `driver` folder beside `bluecaster-driver.exe` in both
-   architectures' installers. Service setup also copies that folder into
-   the service folder (`SERVICE_DIRS`), because in service mode the
-   agent runs the helper from the service folder.
+4. **Release pipeline.** The packaging is ready and waits for a signed
+   package. `build-release.ps1 -DriverPackageDir <folder>` takes the package
+   that the Hardware Dev Center returned for that architecture, checks it
+   offline, and puts it into a `driver` folder beside `bluecaster-driver.exe`
+   in the installer and the portable zip. See
+   [installer/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/installer/README.md#bluecaster-driver-signed-package).
+   Without the parameter, a release has no `driver` folder.
+   Service setup copies the `driver` folder into the service folder
+   (`SERVICE_DIRS`), because in service mode the agent runs the helper from
+   the service folder. Uninstalling removes both copies. Submitting the
+   package for signing is still a manual step. For the test VM,
+   `package-dev.ps1` in `drivers/bluecaster-usb` makes the same folder with a
+   test-signed package.
 5. **App.** Once the package ships, `error.driver_package_missing` stops
    appearing and the switch can bind adapters. Keep the switch in developer
    mode until real adapters have run on the driver.
@@ -289,7 +379,8 @@ proven itself. This is a direction, not a plan with dates.
 1. **WinUSB to BlueCaster's own USB driver** (this note).
 2. **The bundled virtual audio cables to BlueCaster's own virtual audio
    device.** A second driver on the same install and signing base, once
-   signing exists.
+   signing exists. A first skeleton builds. The design and the stages are in
+   the [virtual audio device note](virtual-audio-driver-dev.md).
 3. **BTstack to BlueCaster's own Rust stack.** The first steps are done.
    `HciBackend` and `ControlRequest` are in the stack-neutral `bt-hci`
    crate, so transports no longer depend on BTstack. Controller bring-up

@@ -18,8 +18,7 @@ use crate::{ChannelChooser, Firmware};
 /// | `local_name`, `link_key_file`, `media_payload_limit`, `capture`, `a2dp` | the same |
 /// | `afh` (`AfhSource`) | `channels`: a closure over its `classify`, with an empty controller history (this stack does not read the controller's map) |
 /// | `battery`, `voice`, `le_audio`, `le_keys`, `asha`, `hid` | none: these roles answer "not available" |
-/// | `intel_loader`, `mediatek_loader`, `qualcomm_loader`, `atheros_loader`, `realtek_driver_chip`, `broadcom_*`, `firmware_dir`, `firmware_adapter`, `on_loader` | `firmware` |
-/// | `realtek_pid`, `realtek_files`, `realtek_firmware_file`, `realtek_config_file` | none: the loader of these chips is BTstack's. Such an adapter must stay with bt-host. |
+/// | `intel_loader`, `mediatek_loader`, `qualcomm_loader`, `atheros_loader`, `realtek_*`, `broadcom_*`, `firmware_dir`, `firmware_adapter`, `on_loader` | `firmware` |
 pub struct HostConfig {
     /// The adapter's Bluetooth name, as headphones show it
     pub local_name: String,

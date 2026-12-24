@@ -17,6 +17,8 @@ pub const DEFAULT_MTU: u16 = 672;
 
 pub mod psm {
     pub const SDP: u16 = 0x0001;
+    pub const RFCOMM: u16 = 0x0003;
+    pub const AVCTP: u16 = 0x0017;
     pub const AVDTP: u16 = 0x0019;
 }
 

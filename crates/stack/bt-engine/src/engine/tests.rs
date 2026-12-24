@@ -1,7 +1,9 @@
 //! The whole engine against a controller and a pair of headphones made of
 //! bt-proto's codecs, which do what the test tells them to
 
+use bt_proto::avctp;
 use bt_proto::avdtp::{Assembler, Capability, Message, MessageKind, category, signal};
+use bt_proto::avrcp::{Body, Frame, ctype, operation, pdu};
 use bt_proto::hci::{Boundary, status};
 use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_signals};
 use bt_proto::rtp;
@@ -34,6 +36,8 @@ struct Traits {
     never_configures: bool,
     /// L2CAP, SDP or AVDTP requests answered before the link breaks
     breaks_after: Option<u32>,
+    /// Nothing is answered any more, the link stays
+    silent: bool,
     /// Endpoints listed
     seps: u8,
 }
@@ -61,10 +65,14 @@ struct Sim {
     /// Media packets received, and whether the ACL starts were flushable
     media: Vec<Vec<u8>>,
     flushable: Vec<(bool, bool)>,
+    /// The most data in one ACL packet
+    longest: usize,
     held: u16,
     answered: u32,
     /// AVDTP commands seen
     signals: Vec<u8>,
+    /// AVRCP messages, which the test answers itself
+    avrcp: Vec<avctp::Message>,
 }
 
 impl Sim {
@@ -90,9 +98,11 @@ impl Sim {
             assembler: Assembler::default(),
             media: Vec::new(),
             flushable: Vec::new(),
+            longest: 0,
             held: 0,
             answered: 0,
             signals: Vec::new(),
+            avrcp: Vec::new(),
         };
         s.e.start();
         s.run();
@@ -112,6 +122,10 @@ impl Sim {
                     | Event::Encrypted { .. }
                     | Event::RoleChanged { .. }
                     | Event::Signaling { .. }
+                    | Event::DroppingLink { .. }
+                    | Event::Note { .. }
+                    | Event::Avrcp { .. }
+                    | Event::Detail { .. }
             )
         });
         self.links = links;
@@ -228,6 +242,7 @@ impl Sim {
     fn on_acl(&mut self, packet: &[u8]) {
         let (h, data) = AclHeader::parse(packet).unwrap();
         assert_eq!((h.handle, self.up), (H, true));
+        self.longest = self.longest.max(data.len());
         if self.t.hold_credits {
             self.held += 1;
         } else {
@@ -248,6 +263,9 @@ impl Sim {
             return;
         }
         self.answered += 1;
+        if self.t.silent {
+            return;
+        }
         if self.t.breaks_after.is_some_and(|n| self.answered > n) {
             return self.link_down(status::CONNECTION_TIMEOUT);
         }
@@ -259,6 +277,8 @@ impl Sim {
             }
         } else if self.channels.iter().any(|c| c.own == cid && c.psm == 1) {
             self.on_sdp(&payload);
+        } else if self.channels.iter().any(|c| c.own == cid && c.psm == 0x17) {
+            self.on_avctp(&payload);
         } else {
             self.on_avdtp(&payload);
         }
@@ -367,6 +387,33 @@ impl Sim {
         self.avdtp(Message { label: m.label, kind: MessageKind::Accept, signal: m.signal, data });
     }
 
+    fn on_avctp(&mut self, payload: &[u8]) {
+        self.avrcp.push(avctp::Assembler::default().push(payload).unwrap().unwrap());
+    }
+
+    fn avctp(&mut self, label: u8, response: bool, frame: Frame) {
+        let cid = self.channels.iter().find(|c| c.psm == 0x17).unwrap().engine;
+        let profile = avctp::PID_AVRCP;
+        let m = avctp::Message { label, response, invalid_profile: false, profile, payload: frame.encode() };
+        self.send(cid, &m.encode());
+        self.run();
+    }
+
+    /// The last AVRCP messages, read
+    fn take_avrcp(&mut self) -> Vec<(u8, bool, Frame)> {
+        let read = |m: avctp::Message| (m.label, m.response, Frame::parse(&m.payload).unwrap());
+        std::mem::take(&mut self.avrcp).into_iter().map(read).collect()
+    }
+
+    fn take_avrcp_events(&mut self) -> Vec<AvrcpEvent> {
+        self.take();
+        let event = |e: &Event| match e {
+            Event::Avrcp { addr: A, event } => Some(*event),
+            _ => None,
+        };
+        self.links.iter().filter_map(event).collect()
+    }
+
     fn connected(t: Traits) -> Sim {
         let mut s = Sim::new(t);
         s.e.connect(s.now, A);
@@ -456,14 +503,17 @@ fn from_the_page_to_the_last_packet() {
 fn the_link_is_told_of_step_by_step() {
     let mut s = Sim::connected(Traits::default());
     let up = Event::LinkUp { addr: A, handle: H, by_device: false };
+    let first = Event::Note { addr: A, note: Note::SecuresFirst };
     let encrypted = Event::Encrypted { addr: A, key_size: Some(16) };
-    assert!(matches!(&s.links[..], [a, b, Event::Signaling { handle: H, .. }] if (a, b) == (&up, &encrypted)));
+    assert_eq!(s.links[..3], [up, first, encrypted]);
+    assert!(matches!(s.links[3], Event::Signaling { handle: H, .. }));
     let completed = s.e.controller_packets(A);
     assert!(completed.0 == 0 && completed.1 > 5);
     // The link's end comes before what follows from it
     s.link_down(status::CONNECTION_TIMEOUT);
     s.run();
     let down = Event::LinkDown { addr: A, handle: H, reason: 8, completed: completed.1 };
+    s.events.retain(|e| !matches!(e, Event::Avrcp { .. }));
     assert_eq!(s.events, [down, disconnected(8)]);
     s.take();
     s.t.page = status::PAGE_TIMEOUT;
@@ -486,7 +536,12 @@ fn a_link_the_device_does_not_use_can_be_ended() {
     s.e.disconnect(s.now, A);
     s.run();
     assert_eq!(s.take(), []);
-    assert!(!s.up && matches!(s.links[..], [Event::LinkUp { by_device: true, .. }, Event::LinkDown { .. }]));
+    let told = [&s.links[0], &s.links[1], &s.links[2]];
+    assert!(matches!(
+        told,
+        [Event::LinkUp { by_device: true, .. }, Event::DroppingLink { .. }, Event::LinkDown { .. }]
+    ));
+    assert!(!s.up);
 }
 
 #[test]
@@ -521,6 +576,48 @@ fn a_whole_teardown_closes_the_stream_first() {
         [stream_event(SessionEvent::Closed { by_device: false }), disconnected(status::LOCAL_HOST_TERMINATED)]
     );
     assert_eq!(s.signals.last(), Some(&signal::CLOSE));
+}
+
+#[test]
+fn a_release_keeps_the_link_for_the_next_connection() {
+    let mut s = Sim::streaming(Traits::default());
+    s.e.release(s.now, A);
+    s.run();
+    let released = Event::Released { addr: A };
+    assert_eq!(s.take(), [stream_event(SessionEvent::Closed { by_device: false }), released]);
+    assert!(s.up && s.channels.is_empty());
+    let pages = |s: &Sim| s.commands.iter().filter(|&&c| c == 0x0405).count();
+    let before = pages(&s);
+    s.e.connect(s.now, A);
+    s.run();
+    assert!(matches!(s.take()[..], [Event::Connected { .. }]) && pages(&s) == before);
+    // The link goes as well when asked for meanwhile, or later
+    s.e.release(s.now, A);
+    s.e.disconnect(s.now, A);
+    s.run();
+    assert_eq!(s.take(), [Event::Released { addr: A }, disconnected(status::LOCAL_HOST_TERMINATED)]);
+    let mut s = Sim::connected(Traits::default());
+    s.e.release(s.now, A);
+    s.run();
+    s.e.release(s.now, A);
+    s.e.disconnect(s.now, A);
+    s.run();
+    assert_eq!(s.take(), [Event::Released { addr: A }, Event::Released { addr: A }]);
+    assert!(!s.up && s.e.next_timeout().is_none_or(|t| t <= s.now + STALE_TIME));
+}
+
+#[test]
+fn a_release_nobody_confirms_drops_the_link() {
+    let mut s = Sim::streaming(Traits::default());
+    s.t.silent = true;
+    s.e.release(s.now, A);
+    s.run();
+    while s.up {
+        s.wait();
+    }
+    assert!(s.now <= 8 * 1000 * MS);
+    let released = Event::Released { addr: A };
+    assert!(s.take().contains(&released) && s.links.contains(&Event::Note { addr: A, note: Note::Silent }));
 }
 
 #[test]
@@ -609,6 +706,9 @@ fn the_link_breaks_at_every_step() {
             events = s.take();
             // Before the start, if it broke that early
             assert_eq!(events.iter().filter(|e| matches!(e, Event::Disconnected { .. })).count(), 1, "{n}");
+        } else if let [.., Event::Connected { .. }, last] = &events[..] {
+            // While AVRCP was opening
+            assert_eq!(last, &disconnected(8), "{n}");
         } else {
             assert_eq!(events.last(), Some(&failed(ConnectFailure::Link(8))), "{n}");
         }
@@ -665,7 +765,7 @@ fn the_device_connects_and_plays_by_itself() {
     assert_eq!(s.media.len(), 1);
     // The device is the central until asked to give that up
     assert_eq!(s.e.role(A), Some(Role::Peripheral));
-    s.e.request_central(s.now, A);
+    assert!(s.e.follow_clock(s.now, A) && !s.e.follow_clock(s.now, A));
     s.run();
     assert_eq!(s.commands.last(), Some(&0x080B));
     s.with_addr(0x12, &[0], &[0]);
@@ -801,6 +901,31 @@ fn stream_commands_without_a_connection() {
 }
 
 #[test]
+fn packets_stay_below_the_transports_limit_too() {
+    for (limit, used) in [(None, 1021), (Some(1023), 1021), (Some(300), 300)] {
+        let mut s = Sim::new(Traits::default());
+        s.e.set_max_acl_payload(limit);
+        s.e.start();
+        s.run();
+        let [Event::Ready(info)] = &s.take()[..] else { panic!() };
+        assert_eq!(info.acl_len, used);
+        s.e.connect(s.now, A);
+        s.run();
+        s.e.configure(s.now, A, stream());
+        s.run();
+        s.e.start_stream(s.now, A);
+        s.run();
+        for n in 0..3 {
+            assert!(s.media(n));
+            s.run();
+        }
+        assert_eq!((s.media.len(), s.media[2].len()), (3, 612), "whole again at the headphones");
+        // The whole frame, or the limit
+        assert_eq!(s.longest, usize::from(used).min(616));
+    }
+}
+
+#[test]
 fn a_dead_controller_is_told_once() {
     let mut s = Sim::streaming(Traits::default());
     s.event(0x10, &[1]);
@@ -808,6 +933,136 @@ fn a_dead_controller_is_told_once() {
     s.run();
     assert!(matches!(s.take()[..], [Event::Failed(_)]));
     assert_eq!(s.e.next_command(s.now), None);
+}
+
+fn volume(v: u8) -> Frame {
+    Frame::vendor(ctype::CONTROL, pdu::SET_ABSOLUTE_VOLUME, &[v])
+}
+
+#[test]
+fn the_volume_goes_both_ways() {
+    let mut s = Sim::new(Traits::default());
+    s.e.set_restore_volume(Some(30));
+    s.e.connect(s.now, A);
+    s.run();
+    let events = s.take_avrcp_events();
+    let [AvrcpEvent::Connected { .. }, AvrcpEvent::VolumeSent { volume: 30, restored: true }] = events[..] else {
+        panic!("{events:?}")
+    };
+    let register = Frame::vendor(ctype::NOTIFY, pdu::REGISTER_NOTIFICATION, &[0x0D, 0, 0, 0, 0]);
+    let sent = s.take_avrcp();
+    let [(l1, false, a), (l2, false, b)] = &sent[..] else { panic!("{sent:?}") };
+    assert_eq!((a, b), (&volume(30), &register));
+    // The volume from before the command is not told
+    let interim = |v| Frame::vendor(ctype::INTERIM, pdu::REGISTER_NOTIFICATION, &[0x0D, v]);
+    s.avctp(*l2, true, interim(80));
+    // Of those asked for meanwhile the last counts
+    s.e.set_volume(s.now, A, 40);
+    s.e.set_volume(s.now, A, 200);
+    s.run();
+    assert_eq!((s.take_avrcp_events(), s.take_avrcp()), (vec![], vec![]));
+    s.avctp(*l1, true, Frame::vendor(ctype::ACCEPTED, pdu::SET_ABSOLUTE_VOLUME, &[31]));
+    let events = [AvrcpEvent::VolumeConfirmed(31), AvrcpEvent::VolumeSent { volume: 127, restored: false }];
+    assert_eq!(s.take_avrcp_events(), events);
+    assert_eq!(s.take_avrcp()[0].2, volume(127));
+    // Without an answer the next one goes out all the same
+    s.e.set_volume(s.now, A, 50);
+    s.wait();
+    assert_eq!((s.now, s.take_avrcp()[0].2.clone()), (1000 * MS, volume(50)));
+    // The user turns it: told, and asked for again
+    s.avctp(*l2, true, Frame::vendor(ctype::CHANGED, pdu::REGISTER_NOTIFICATION, &[0x0D, 70]));
+    assert_eq!(s.take_avrcp_events().last(), Some(&AvrcpEvent::Volume(70)));
+    let sent = s.take_avrcp();
+    assert!(matches!(&sent[..], [(l, false, f)] if l != l2 && *f == register), "{sent:?}");
+    // The next connection starts with that
+    s.e.disconnect(s.now, A);
+    s.run();
+    assert!(matches!(s.take_avrcp_events()[..], [AvrcpEvent::Disconnected { .. }]));
+    assert_eq!(s.e.next_timeout(), None);
+    s.e.connect(s.now, A);
+    s.run();
+    assert_eq!(s.take_avrcp()[0].2, volume(70));
+}
+
+#[test]
+fn headphones_without_absolute_volume_say_so() {
+    let mut s = Sim::connected(Traits::default());
+    let sent = s.take_avrcp();
+    let [(l, false, f)] = &sent[..] else { panic!("{sent:?}") };
+    s.avctp(*l, true, Frame { ctype: ctype::NOT_IMPLEMENTED, ..f.clone() });
+    assert_eq!(s.e.avrcp.next_timeout(), None);
+    s.take();
+    s.e.set_volume(s.now, A, 5);
+    s.run();
+    let l = s.take_avrcp()[0].0;
+    s.avctp(l, true, Frame::vendor(ctype::REJECTED, pdu::SET_ABSOLUTE_VOLUME, &[0]));
+    assert_eq!(s.take_avrcp_events().last(), Some(&AvrcpEvent::VolumeRefused(None)));
+}
+
+#[test]
+fn buttons_and_what_they_go_by() {
+    let mut s = Sim::connected(Traits::default());
+    s.take();
+    s.take_avrcp();
+    let button =
+        |ctype, pressed| Frame { ctype, body: Body::PassThrough { operation: operation::PLAY, pressed, data: vec![] } };
+    for pressed in [true, false] {
+        s.avctp(4, false, button(ctype::CONTROL, pressed));
+        assert_eq!(s.take_avrcp(), [(4, true, button(ctype::ACCEPTED, pressed))]);
+        assert_eq!(s.take_avrcp_events(), [AvrcpEvent::Button { operation: operation::PLAY, pressed }]);
+    }
+    // The playback status: told at once, and once more at its next change
+    let status = |ctype, v| Frame::vendor(ctype, pdu::REGISTER_NOTIFICATION, &[1, v]);
+    s.avctp(5, false, Frame::vendor(ctype::NOTIFY, pdu::REGISTER_NOTIFICATION, &[1, 0, 0, 0, 0]));
+    assert_eq!(s.take_avrcp(), [(5, true, status(ctype::INTERIM, 0))]);
+    for _ in 0..2 {
+        s.e.set_playback_status(s.now, PlaybackStatus::Playing);
+    }
+    s.e.set_playback_status(s.now, PlaybackStatus::Paused);
+    s.run();
+    assert_eq!(s.take_avrcp(), [(5, true, status(ctype::CHANGED, 1))]);
+    // What it asks for, and what the answer starts with
+    let asks: [(u8, &[u8], u8, &[u8]); 7] = [
+        (0x10, &[2], ctype::STABLE, &[2, 1, 0, 0x19, 0x58]),
+        (0x10, &[3], ctype::STABLE, &[3, 1, 1]),
+        (0x30, &[], ctype::STABLE, &[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 2]),
+        (0x20, &[0; 9], ctype::STABLE, &[1, 0, 0, 0, 1]),
+        (0x31, &[2, 0, 0, 0, 0], ctype::REJECTED, &[1]),
+        (0x20, &[], ctype::REJECTED, &[1]),
+        (0x77, &[], ctype::REJECTED, &[0]),
+    ];
+    for (pdu, params, answer, start) in asks {
+        s.avctp(6, false, Frame::vendor(ctype::STATUS, pdu, params));
+        let got = s.take_avrcp();
+        let [(6, true, Frame { ctype, body: Body::Vendor { pdu: p, params } })] = &got[..] else { panic!("{got:?}") };
+        assert_eq!((*p, *ctype, params.starts_with(start)), (pdu, answer, true), "{got:?}");
+    }
+    // Another profile, and a frame of another kind
+    let cid = s.channels.iter().find(|c| c.psm == 0x17).unwrap().engine;
+    s.send(cid, &[0x70, 0x12, 0x34, 1]);
+    s.run();
+    let answer = s.avrcp.pop().unwrap();
+    assert_eq!((answer.label, answer.response, answer.invalid_profile), (7, true, true));
+    s.avctp(8, false, Frame { ctype: ctype::STATUS, body: Body::Other(vec![0x48, 0x02, 9]) });
+    assert_eq!(s.take_avrcp()[0].2.ctype, ctype::NOT_IMPLEMENTED);
+}
+
+#[test]
+fn a_control_channel_of_the_devices_own_is_used() {
+    // Both open one at the same time: the first one open stays
+    let mut s = Sim::new(Traits::default());
+    s.link_up(0x03);
+    s.run();
+    s.event(0x08, &[0, H as u8, 0, 1]);
+    s.run();
+    s.opens(0x17);
+    s.opens(0x17);
+    assert!(matches!(s.take_avrcp_events()[..], [AvrcpEvent::Connected { .. }]));
+    // The second one is refused; and none is opened from here
+    s.e.connect(s.now, A);
+    s.run();
+    assert!(matches!(s.take()[..], [Event::Connected { .. }]));
+    assert!(!s.links.iter().any(|e| matches!(e, Event::Avrcp { .. })));
 }
 
 #[test]

@@ -13,7 +13,10 @@ members = [
     "crates/codecs/lc3-sys",
     "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
+    "crates/transport/driver-logic",
     "crates/transport/driver-info",
+    "crates/transport/hci-open-proto",
+    "crates/transport/hci-socket-sys",
     "crates/transport/bt-hci",
     "crates/transport/bt-chips",
     "crates/platform/win-sys",
@@ -70,6 +73,7 @@ members = [
     "crates/platform/session-host",
     "app/src/core",
     "app/src/driver",
+    "app/src/hci-open",
     "app/src/ui",
     "crates/app/ui-model",
     "crates/app/ui-host",
@@ -136,6 +140,8 @@ bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 os-api = { path = "crates/platform/os-api" }
 os-host = { path = "crates/platform/os-host" }
+hci-open-proto = { path = "crates/transport/hci-open-proto" }
+hci-socket-sys = { path = "crates/transport/hci-socket-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
 driver-info = { path = "crates/transport/driver-info" }
 audio-capture = { path = "crates/audio/audio-capture" }
@@ -166,6 +172,9 @@ cc = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rtrb = "0.3"
+# macOS audio devices and streams (Core Audio); only the macOS backends of
+# the audio crates use it
+cpal = "0.18.2"
 socket2 = "0.6"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

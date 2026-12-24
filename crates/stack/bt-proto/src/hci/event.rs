@@ -24,7 +24,22 @@ impl LinkType {
     }
 }
 
-/// An event from the controller. Keys and addresses are left out of `Debug`.
+/// A device that answered an inquiry
+#[derive(Clone, PartialEq, Eq)]
+pub struct Inquired {
+    pub addr: BdAddr,
+    pub class: u32,
+    /// None from an old controller
+    pub rssi: Option<i8>,
+    pub name: Option<String>,
+    /// Page scan repetition mode, and the clock offset: a page with these
+    /// finds the device sooner
+    pub repetition: u8,
+    pub clock_offset: u16,
+}
+
+/// An event from the controller. Keys, names and addresses are left out of
+/// `Debug`.
 #[derive(Clone, PartialEq, Eq)]
 pub enum Event {
     ConnectionComplete {
@@ -106,6 +121,37 @@ pub enum Event {
         status: u8,
         addr: BdAddr,
     },
+    InquiryComplete {
+        status: u8,
+    },
+    /// Devices that answered an inquiry
+    InquiryResult {
+        devices: Vec<Inquired>,
+    },
+    RemoteName {
+        status: u8,
+        addr: BdAddr,
+        name: String,
+    },
+    RemoteFeatures {
+        status: u8,
+        handle: u16,
+        features: [u8; 8],
+    },
+    RemoteVersion {
+        status: u8,
+        handle: u16,
+        lmp: u8,
+        company: u16,
+        subversion: u16,
+    },
+    ModeChange {
+        status: u8,
+        handle: u16,
+        mode: u8,
+        /// In slots
+        interval: u16,
+    },
     /// An event not read here
     Other {
         code: u8,
@@ -145,6 +191,16 @@ impl std::fmt::Debug for Event {
             Event::UserPasskeyRequest { .. } => f.write_str("UserPasskeyRequest"),
             Event::RemoteOobDataRequest { .. } => f.write_str("RemoteOobDataRequest"),
             Event::SimplePairingComplete { status, .. } => write!(f, "SimplePairingComplete(status 0x{status:02X})"),
+            Event::InquiryComplete { status } => write!(f, "InquiryComplete(status 0x{status:02X})"),
+            Event::InquiryResult { devices } => write!(f, "InquiryResult({} devices)", devices.len()),
+            Event::RemoteName { status, .. } => write!(f, "RemoteName(status 0x{status:02X})"),
+            Event::RemoteFeatures { status, handle, .. } => {
+                write!(f, "RemoteFeatures(status 0x{status:02X}, handle 0x{handle:04X})")
+            }
+            Event::RemoteVersion { status, handle, .. } => {
+                write!(f, "RemoteVersion(status 0x{status:02X}, handle 0x{handle:04X})")
+            }
+            Event::ModeChange { handle, mode, .. } => write!(f, "ModeChange(handle 0x{handle:04X}, mode {mode})"),
         }
     }
 }
@@ -201,9 +257,63 @@ impl Event {
             0x34 => Event::UserPasskeyRequest { addr: p.addr()? },
             0x35 => Event::RemoteOobDataRequest { addr: p.addr()? },
             0x36 => Event::SimplePairingComplete { status: p.u8()?, addr: p.addr()? },
+            0x01 => Event::InquiryComplete { status: p.u8()? },
+            0x02 | 0x22 | 0x2F => {
+                let n = p.u8()?;
+                let mut devices = Vec::with_capacity(n.min(16).into());
+                for _ in 0..n {
+                    devices.push(inquired(code, &mut p)?);
+                }
+                Event::InquiryResult { devices }
+            }
+            0x07 => Event::RemoteName { status: p.u8()?, addr: p.addr()?, name: text(p.rest()) },
+            0x0B => Event::RemoteFeatures { status: p.u8()?, handle: handle(&mut p)?, features: p.array()? },
+            0x0C => Event::RemoteVersion {
+                status: p.u8()?,
+                handle: handle(&mut p)?,
+                lmp: p.u8()?,
+                company: p.u16_le()?,
+                subversion: p.u16_le()?,
+            },
+            0x14 => {
+                Event::ModeChange { status: p.u8()?, handle: handle(&mut p)?, mode: p.u8()?, interval: p.u16_le()? }
+            }
             code => Event::Other { code },
         })
     }
+}
+
+/// One response of the event `code`: plain, with the signal strength, or
+/// with an extended inquiry response as well
+fn inquired(code: u8, p: &mut Reader) -> Result<Inquired, ParseError> {
+    let (addr, repetition) = (p.addr()?, p.u8()?);
+    p.take(if code == 0x02 { 2 } else { 1 })?;
+    let [a, b, c] = p.array()?;
+    let clock_offset = p.u16_le()?;
+    let rssi = if code == 0x02 { None } else { Some(p.u8()?.cast_signed()) };
+    let name = if code == 0x2F { name_of(p.rest()) } else { None };
+    Ok(Inquired { addr, class: u32::from_le_bytes([a, b, c, 0]), rssi, name, repetition, clock_offset })
+}
+
+/// The name in an extended inquiry response, if need be a shortened one
+fn name_of(data: &[u8]) -> Option<String> {
+    const SHORTENED: u8 = 0x08;
+    const COMPLETE: u8 = 0x09;
+    let mut r = Reader::new(data);
+    let mut found = None;
+    while let Ok(len @ 1..) = r.u8() {
+        let Ok([kind, value @ ..]) = r.take(len.into()) else { break };
+        if *kind == COMPLETE || *kind == SHORTENED && found.is_none() {
+            found = Some(text(value));
+        }
+    }
+    found.filter(|n| !n.is_empty())
+}
+
+/// UTF-8 up to a zero
+fn text(bytes: &[u8]) -> String {
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
 }
 
 #[cfg(test)]
@@ -253,6 +363,55 @@ mod tests {
         let on = |key_size| Event::EncryptionChange { status: 0, handle: 1, on: true, key_size };
         assert_eq!(Event::parse(&[0x08, 4, 0, 1, 0, 1]).unwrap(), on(None));
         assert_eq!(Event::parse(&[0x59, 5, 0, 1, 0, 2, 16]).unwrap(), on(Some(16)));
+    }
+
+    #[test]
+    fn answers_to_an_inquiry() {
+        let addr = [0x02, 0, 0, 0xD0, 0xA2, 0];
+        let found = |rssi, name: Option<&str>| Event::InquiryResult {
+            devices: vec![Inquired {
+                addr: ADDR,
+                class: 0x240404,
+                rssi,
+                name: name.map(Into::into),
+                repetition: 1,
+                clock_offset: 0x1234,
+            }],
+        };
+        let event = |code: u8, body: &[&[u8]]| {
+            let body = body.concat();
+            Event::parse(&[&[code, body.len() as u8][..], &body].concat()).unwrap()
+        };
+        let class = [0x04, 0x04, 0x24, 0x34, 0x12];
+        assert_eq!(event(0x02, &[&[1], &addr, &[1, 0, 0], &class]), found(None, None));
+        assert_eq!(event(0x22, &[&[1], &addr, &[1, 0], &class, &[0xD8]]), found(Some(-40), None));
+        // Service classes, a short name, the whole one, then padding
+        let eir = [&[3, 3, 0x0B, 0x11, 2, 8, b'H', 3, 9, b'H', b'i'][..], &[0; 229]].concat();
+        let extended = event(0x2F, &[&[1], &addr, &[1, 0], &class, &[0xD8], &eir]);
+        assert_eq!(extended, found(Some(-40), Some("Hi")));
+        assert_eq!(format!("{extended:?}"), "InquiryResult(1 devices)");
+        // A length beyond the data
+        assert_eq!(name_of(&[2, 8, b'H', 200, 9, b'x']).as_deref(), Some("H"));
+        assert_eq!(
+            event(0x07, &[&[0], &addr, b"Hi\0x"]),
+            Event::RemoteName { status: 0, addr: ADDR, name: "Hi".into() }
+        );
+    }
+
+    #[test]
+    fn what_is_told_of_the_other_controller() {
+        assert_eq!(
+            Event::parse(&[0x0C, 8, 0, 1, 0, 12, 0x94, 0, 2, 1]).unwrap(),
+            Event::RemoteVersion { status: 0, handle: 1, lmp: 12, company: 0x94, subversion: 0x0102 }
+        );
+        assert_eq!(
+            Event::parse(&[0x0B, 11, 0, 1, 0, 1, 2, 3, 4, 5, 6, 7, 8]).unwrap(),
+            Event::RemoteFeatures { status: 0, handle: 1, features: [1, 2, 3, 4, 5, 6, 7, 8] }
+        );
+        assert_eq!(
+            Event::parse(&[0x14, 6, 0, 1, 0, 2, 0x20, 3]).unwrap(),
+            Event::ModeChange { status: 0, handle: 1, mode: 2, interval: 800 }
+        );
     }
 
     #[test]

@@ -9,8 +9,11 @@ use std::time::Instant;
 
 use bt_api::{CapsObserver, ConnectFailure, HostEvent, addr_str};
 use bt_config::media_flush;
-use bt_stack::{ConnectFailure as Failed, ControllerInfo, Event, Failure, RemoteEndpoint, SessionEvent, Step, status};
+use bt_stack::{
+    ConnectFailure as Failed, ControllerInfo, Event, Failure, Note, RemoteEndpoint, SessionEvent, Step, status,
+};
 use media_queue::media::RTP_HEADER_SIZE;
+use media_queue::stats::{LinkDetails, LinkMode};
 
 use crate::keys::Keys;
 use crate::state::{Addr, Link, Shared, remote_seps};
@@ -66,19 +69,25 @@ impl Watcher {
             encrypted: false,
             a2dp_by_device: false,
             endpoints: None,
-            wants_central: false,
+            device_stream: None,
+            wants_clock: false,
+            details: LinkDetails { mode: Some(LinkMode::Active), ..LinkDetails::default() },
+            contacts_read: None,
         };
+        let output = self.shared.outputs.has(addr);
         let idle = self.shared.update(|s| {
             s.links.retain(|l| l.addr != addr);
             s.links.push(link);
-            s.came_up = Some(addr);
+            if !output {
+                s.came_up = Some(addr);
+            }
             if s.is_target(addr) {
                 s.encrypted = false;
             }
             !s.connected && !s.streaming
         });
         self.shared.publish_link();
-        if by_device && idle {
+        if by_device && idle && !output {
             self.shared.send(HostEvent::DeviceConnected(addr));
         }
     }
@@ -100,6 +109,8 @@ impl Watcher {
             }
             let lost = was_up && !s.leaving;
             s.lost |= lost;
+            // Of this link only; what is left to Wi-Fi stays
+            self.shared.stats.with_radio(|r| (r.rssi, r.afh_in_use, r.afh_map) = (None, None, None));
             lost
         });
         self.shared.publish_link();
@@ -131,7 +142,7 @@ impl Watcher {
         // Listed before, when the device connected itself
         let known = self.shared.update(|s| s.link(addr).is_some_and(|l| l.endpoints.as_deref() == Some(endpoints)));
         let seps = remote_seps(endpoints);
-        let mut wants_central = false;
+        let mut wants_clock = false;
         if !known {
             for e in endpoints {
                 let in_use = if e.in_use { ", IN USE (codec not queried)" } else { "" };
@@ -145,9 +156,12 @@ impl Watcher {
                     seps.audio_sinks
                 );
             }
+            for e in endpoints.iter().filter(|e| e.delay_reporting) {
+                tracing::debug!("remote SEID {} supports delay reporting", e.seid);
+            }
             for sep in &seps.seps {
                 let hint = self.caps.sep(sep);
-                wants_central |= hint.wants_link_clock;
+                wants_clock |= hint.wants_link_clock;
                 if let Some(line) = hint.log {
                     tracing::info!("{line}");
                 }
@@ -157,7 +171,7 @@ impl Watcher {
         self.shared.update(|s| {
             if let Some(l) = s.link(addr) {
                 l.endpoints = Some(endpoints.to_vec());
-                l.wants_central |= wants_central;
+                l.wants_clock |= wants_clock;
             }
             if s.is_target(addr) && s.connecting {
                 s.connected = true;
@@ -176,8 +190,19 @@ impl Watcher {
         };
         match event {
             SessionEvent::Discovered(_) => {}
-            SessionEvent::Opened { config, mtu, .. } => {
+            SessionEvent::Opened { config, mtu, by_device } => {
                 let (local, remote) = (config.local_seid, config.remote_seid);
+                let discovering = self.shared.update(|s| {
+                    s.link(addr).is_some_and(|l| {
+                        l.device_stream = by_device.then(|| config.clone());
+                        *by_device && l.endpoints.is_none()
+                    })
+                });
+                if discovering {
+                    tracing::info!(
+                        "the device configured and opened the stream itself during the capability discovery"
+                    );
+                }
                 let payload = usize::from(*mtu).saturating_sub(RTP_HEADER_SIZE);
                 let limit = self.shared.payload_limit.load(Ordering::Acquire);
                 tracing::info!("codec configured (local {local}, remote {remote})");
@@ -189,6 +214,7 @@ impl Watcher {
             SessionEvent::Started { .. } => {
                 tracing::info!("streaming started");
                 ours(|s| s.streaming = s.connected);
+                self.shared.stream_starts(addr);
             }
             SessionEvent::Suspended { .. } => {
                 tracing::info!("stream suspended");
@@ -196,6 +222,7 @@ impl Watcher {
             }
             SessionEvent::Closed { .. } => {
                 tracing::info!("stream released");
+                self.shared.update(|s| s.link(addr).and_then(|l| l.device_stream.take()));
                 ours(|s| s.streaming = false);
             }
             SessionEvent::Failed(step, failure) => {
@@ -211,11 +238,73 @@ impl Watcher {
             SessionEvent::Delay(delay) => {
                 tracing::info!("device delay report: {:.1} ms", f64::from(*delay) / 10.0);
             }
+            SessionEvent::Stray { signal, awaited } => {
+                tracing::debug!("AVDTP: ignoring a response to signal {signal} while waiting for {awaited}");
+            }
+        }
+    }
+
+    /// The connection was given up, the link is still there
+    fn on_released(&self, addr: Addr) {
+        self.shared.update(|s| {
+            if let Some(l) = s.link(addr) {
+                (l.endpoints, l.device_stream, l.a2dp_by_device) = (None, None, false);
+            }
+            if s.is_target(addr) {
+                s.end_stream();
+            }
+        });
+    }
+
+    fn on_note(&self, addr: Addr, note: Note) {
+        let again = self.shared.update(|s| {
+            match note {
+                Note::DeviceDidNotSecure { encryption } if s.is_target(addr) => s.encryption_collided = encryption,
+                Note::ConfigStalled { .. } if s.is_target(addr) => s.config_stalled = true,
+                _ => {}
+            }
+            s.reconnecting
+        });
+        match note {
+            Note::SecuresFirst => tracing::debug!("SDP channel to the device: authenticate first"),
+            Note::Collision { encryption: true, status } if again => tracing::warn!(
+                "the device's encryption collided with ours (0x{status:02X}): waiting for the device to encrypt the link"
+            ),
+            Note::Collision { encryption: true, status } => tracing::warn!(
+                "encryption collided with the device's own (0x{status:02X}): waiting for the device to encrypt the link"
+            ),
+            Note::Collision { status, .. } => {
+                tracing::debug!("both sides authenticate (0x{status:02X}): waiting for the device to encrypt the link");
+            }
+            Note::DeviceSecured if again => {
+                tracing::info!("the device encrypted the link itself: reconnecting over it");
+            }
+            Note::DeviceSecured => tracing::info!("the device encrypted the link itself: connecting over it"),
+            // What follows is the policy's to say
+            Note::DeviceDidNotSecure { .. } => {}
+            Note::CrossedPage => {
+                tracing::warn!("signaling connection failed (0x{:02x})", status::CONNECTION_ALREADY_EXISTS);
+            }
+            Note::CrossedLink => {
+                tracing::info!("the device was connecting at the same moment: connecting over its link");
+            }
+            Note::ChannelWaits => tracing::debug!("holding a channel request until its link is encrypted"),
+            Note::ChannelsGoOn(n) => tracing::debug!("{n} held packet(s) delivered after encryption"),
+            Note::ConfigStalled { cid, after } => tracing::warn!(
+                "the device accepted channel 0x{cid:04x} but has not configured it after {} ms",
+                after.as_millis()
+            ),
+            Note::QueryDropped => {
+                tracing::debug!("the device opened AVDTP during the SDP query: the query ends, nothing sent again");
+            }
+            Note::Silent => {
+                tracing::warn!("the device does not answer on its link: dropping it");
+            }
         }
     }
 }
 
-fn log_failure(failure: Failed) {
+fn log_failure(failure: Failed, config_stalled: bool) {
     let status = match failure {
         Failed::NoAnswer => status::PAGE_TIMEOUT,
         Failed::Crossed => status::CONNECTION_ALREADY_EXISTS,
@@ -225,6 +314,10 @@ fn log_failure(failure: Failed) {
         }
         Failed::NotASink => {
             return tracing::warn!("signaling connection failed (the device lists no audio sink)");
+        }
+        // Told as it happened
+        Failed::Stalled if config_stalled => {
+            return tracing::debug!("dropping the link to start over");
         }
         Failed::Stalled => {
             return tracing::warn!(
@@ -238,6 +331,9 @@ fn log_failure(failure: Failed) {
 
 impl bt_stack::Observer for Watcher {
     fn event(&mut self, event: &Event) {
+        if self.shared.on_output(event) {
+            return;
+        }
         match event {
             Event::Ready(info) => self.on_ready(info),
             // Told by its end
@@ -262,21 +358,35 @@ impl bt_stack::Observer for Watcher {
                 self.shared.publish_link();
             }
             Event::RoleChanged { addr, role } => {
-                tracing::info!("role change: this PC is the {role:?} of the link");
+                let ours = if *role == bt_stack::Role::Central { "central" } else { "peripheral" };
+                tracing::info!("role change: {ours}");
                 self.shared.update(|s| {
                     if let Some(l) = s.link(addr.0) {
                         l.central = *role == bt_stack::Role::Central;
                         l.role_changes += 1;
+                        // The other side's clock counts now
+                        l.details.piconet_clock = None;
                     }
                 });
                 self.shared.publish_link();
             }
             Event::Signaling { addr, handle, cid } => self.on_signaling(addr.0, *handle, *cid),
             Event::Connected { addr, endpoints, .. } => self.on_connected(addr.0, endpoints),
-            Event::ConnectFailed { failure, .. } => log_failure(*failure),
+            Event::ConnectFailed { failure, .. } => log_failure(*failure, self.shared.update(|s| s.config_stalled)),
+            Event::Released { addr } => self.on_released(addr.0),
+            Event::Note { addr, note } => self.on_note(addr.0, *note),
             Event::Stream { addr, event } => self.on_stream(addr.0, event),
-            // Keys are not told, and the link's end was
-            Event::KeyNeeded { .. } | Event::KeyCreated { .. } | Event::Disconnected { .. } => {}
+            Event::Avrcp { addr, event } => self.shared.on_avrcp(addr.0, *event),
+            Event::DroppingLink { .. } => tracing::info!("dropping the ACL link"),
+            Event::Inquiry(event) => self.shared.on_inquiry(event),
+            Event::Detail { addr, detail } => self.shared.on_detail(addr.0, detail),
+            Event::CommandMissing { opcode, status } => self.shared.on_command_missing(*opcode, *status),
+            // The link's end was told, the others are not told here
+            Event::Disconnected { .. }
+            | Event::KeyNeeded { .. }
+            | Event::KeyCreated { .. }
+            | Event::Channel(_)
+            | Event::Records { .. } => {}
         }
     }
 
@@ -287,6 +397,8 @@ impl bt_stack::Observer for Watcher {
             s.stalled = !asked;
             s.ready && !asked
         });
+        self.shared.outputs.end();
+        self.shared.scanned.notify_all();
         if failed {
             tracing::error!("Bluetooth stack stalled: {why}");
             self.shared.send(HostEvent::TransportFailed);

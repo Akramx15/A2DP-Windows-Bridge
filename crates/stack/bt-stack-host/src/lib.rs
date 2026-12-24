@@ -18,7 +18,10 @@
 //! | `watcher.rs` | the stack's events: state, `HostEvent`s, log lines |
 //! | `policy.rs` | connecting, trying again, reconnecting |
 //! | `stream.rs` | role `A2dpSource` |
-//! | `adapter.rs`, `links.rs`, `pairing.rs` | the roles of these names |
+//! | `adapter.rs`, `avrcp.rs`, `discovery.rs`, `links.rs`, `pairing.rs` | the roles of these names |
+//! | `rfcomm.rs`, `l2cap.rs`, `sdp.rs` | the same: a maker's own services on the device |
+//! | `outputs.rs` | the same: more headphones beside the stream's |
+//! | `details.rs` | what the controllers tell of a link, for the statistics |
 //! | `keys.rs` | the link keys, for the stack and for `Pairing` |
 //! | `afh.rs` | the channels Bluetooth leaves to Wi-Fi |
 
@@ -26,20 +29,26 @@
 
 mod adapter;
 mod afh;
+mod avrcp;
 mod config;
+mod details;
+mod discovery;
 mod firmware;
 mod keys;
+mod l2cap;
 mod links;
 mod missing;
+mod outputs;
 mod pairing;
 mod policy;
+mod rfcomm;
+mod sdp;
 mod state;
 mod stream;
 #[cfg(test)]
 mod tests;
 mod watcher;
 
-use std::sync::atomic::AtomicI32;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -75,8 +84,13 @@ pub struct StackHost {
     /// What [`bt_api::A2dpSource::reconnect`] sets up again
     last: Mutex<Option<LastStream>>,
     afh: Option<afh::Worker>,
-    /// The headphones' volume: unknown (-1) without AVRCP
-    volume: Arc<AtomicI32>,
+    /// The channels to the device's own services
+    rfcomm: Arc<rfcomm::Open>,
+    rfcomm_turn: rfcomm::Turn,
+    l2cap: Arc<rfcomm::Open>,
+    l2cap_listeners: Arc<rfcomm::Open>,
+    /// Held by the one question for a device's services
+    services: Mutex<()>,
     hid_counters: Arc<HidCounters>,
 }
 
@@ -173,7 +187,7 @@ impl StackHost {
         let stack = Arc::new(Stack::start(setup).map_err(|e| init_failure(&e, adapter))?);
         let c = stack.controller();
         if bare && quirks::realtek_without_firmware(c.manufacturer, c.lmp_subversion, c.hci_version) {
-            tracing::error!("this Realtek adapter runs without its firmware, which BlueCaster's own stack cannot load");
+            tracing::error!("this Realtek adapter runs without its firmware, and none was loaded");
             return Err(InitFailure::NotSupported);
         }
         shared.update(|s| s.ready = true);
@@ -188,7 +202,11 @@ impl StackHost {
             stats,
             events: Mutex::new(Some(events_out)),
             last: Mutex::new(None),
-            volume: Arc::new(AtomicI32::new(-1)),
+            rfcomm: Arc::default(),
+            rfcomm_turn: rfcomm::Turn::default(),
+            l2cap: Arc::default(),
+            l2cap_listeners: Arc::default(),
+            services: Mutex::new(()),
             hid_counters: Arc::default(),
         };
         bt_api::A2dpSource::set_media_payload_limit(&host, media_payload_limit);

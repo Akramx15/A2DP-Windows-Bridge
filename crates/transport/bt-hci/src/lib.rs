@@ -1,7 +1,8 @@
 //! The contract between a Bluetooth host stack and its HCI transports.
 //!
 //! A transport ([`HciBackend`]: USB through WinUSB or BlueCaster's own
-//! driver, H4 over TCP to the emulator) moves HCI packets between the
+//! driver, a controller of the system's driver on Linux, H4 over TCP to the
+//! emulator) moves HCI packets between the
 //! controller and the host stack. The stack calls open, close and send on
 //! its own thread. The transport's I/O threads hand received packets, "sent"
 //! reports and failures to an [`Upstream`], which passes them to the stack's
@@ -56,6 +57,12 @@ pub trait HciBackend: Send {
     /// none. Transports without one (H4) refuse it.
     fn control(&mut self, _request: &ControlRequest) -> Result<Vec<u8>, String> {
         Err("not a USB transport".into())
+    }
+    /// The most data one ACL packet may carry over this transport; None: it
+    /// sets no limit. The stack fills packets up to this or to the
+    /// controller's own limit, whichever is less.
+    fn max_acl_payload(&self) -> Option<u16> {
+        None
     }
     /// The open device's USB descriptors, for a chip report
     fn usb_descriptors(&mut self) -> Option<UsbDescriptors> {

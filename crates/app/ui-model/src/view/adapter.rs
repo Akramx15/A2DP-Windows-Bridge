@@ -305,6 +305,7 @@ pub fn repair_label_key(action: RepairAction) -> &'static str {
         RepairAction::Restart => "ui.adapter.repair_restart",
         RepairAction::MoveDriver => "ui.adapter.repair_move",
         RepairAction::RemovePackages => "ui.adapter.repair_remove_packages",
+        RepairAction::UpdateDriver => "ui.adapter.repair_update",
     }
 }
 
@@ -414,7 +415,8 @@ pub fn health_line(a: &AdapterInfo, developer: bool) -> Option<HealthLine> {
 /// 4. after a load that failed with no remedy known, or while Intel's files
 ///    are not there: where the files go (Intel's), or the driver to install.
 pub fn firmware_hint(a: &AdapterInfo, outcome: Option<LoaderOutcome>) -> Option<Msg> {
-    if a.health.is_some() {
+    // An outdated driver keeps nothing from working
+    if a.health.as_ref().is_some_and(|h| h.issue != ipc::AdapterIssue::OwnDriverOutdated) {
         return None;
     }
     let source = a.firmware_source.as_ref();
@@ -1216,6 +1218,20 @@ mod tests {
         };
         assert_eq!(firmware_hint(&disabled, None), None);
         assert_eq!(card_messages(&disabled, None), vec![Msg::new("error.adapter_disabled")]);
+        // An older driver of BlueCaster's keeps nothing from working: both
+        let outdated = AdapterInfo {
+            driver: DriverKind::OwnDriver,
+            health: Some(AdapterHealth {
+                issue: AdapterIssue::OwnDriverOutdated,
+                message: Msg::new("error.driver_outdated"),
+                fix: Some(RepairAction::UpdateDriver),
+            }),
+            ..mt.clone()
+        };
+        assert_eq!(card_messages(&outdated, None), vec![Msg::new("error.driver_outdated"), remedy.clone()]);
+        let line = health_line(&outdated, true).unwrap();
+        assert_eq!(line.fix, Some((RepairAction::UpdateDriver, "Update driver".to_string())));
+        assert!(packages_for(&outdated, Some(RepairAction::UpdateDriver)).is_empty());
         // A broken folder file while the driver's firmware is there: named,
         // not as an error
         let skipped = AdapterInfo {

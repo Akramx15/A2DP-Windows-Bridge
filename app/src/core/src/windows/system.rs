@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::Command;
 
 use tokio::net::windows::named_pipe::NamedPipeClient;
-pub(crate) use win_sys::{autostart, bt_paired, bt_radios, dpapi, driver, usb_adapters, wlan};
+pub(crate) use win_sys::{autostart, bt_paired, bt_radios, dpapi, driver, process, usb_adapters, wlan};
 
 /// The system's version, for the diagnostic bundle
 pub(crate) fn version() -> String {

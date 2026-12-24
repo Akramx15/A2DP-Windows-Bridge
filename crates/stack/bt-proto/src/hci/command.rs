@@ -40,7 +40,27 @@ pub mod opcode {
     pub const READ_BUFFER_SIZE: u16 = 0x1005;
     pub const READ_BD_ADDR: u16 = 0x1009;
     pub const READ_ENCRYPTION_KEY_SIZE: u16 = 0x1408;
+
+    pub const INQUIRY: u16 = 0x0401;
+    pub const INQUIRY_CANCEL: u16 = 0x0402;
+    pub const REMOTE_NAME_REQUEST: u16 = 0x0419;
+    pub const REMOTE_NAME_REQUEST_CANCEL: u16 = 0x041A;
+    pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
+
+    // About one link: the handle comes first
+    pub const READ_REMOTE_SUPPORTED_FEATURES: u16 = 0x041B;
+    pub const READ_REMOTE_VERSION: u16 = 0x041D;
+    pub const WRITE_LINK_POLICY_SETTINGS: u16 = 0x080D;
+    pub const READ_LINK_SUPERVISION_TIMEOUT: u16 = 0x0C36;
+    pub const READ_FAILED_CONTACT_COUNTER: u16 = 0x1401;
+    pub const READ_LINK_QUALITY: u16 = 0x1403;
+    pub const READ_RSSI: u16 = 0x1405;
+    pub const READ_AFH_CHANNEL_MAP: u16 = 0x1406;
+    pub const READ_CLOCK: u16 = 0x1407;
 }
+
+/// The general inquiry's access code
+const GENERAL_INQUIRY: [u8; 3] = [0x33, 0x8B, 0x9E];
 
 /// A command, with what it takes. Keys are secrets: `Debug` hides them.
 #[derive(Clone, PartialEq, Eq)]
@@ -155,6 +175,24 @@ pub enum Command {
     ReadEncryptionKeySize {
         handle: u16,
     },
+    /// Looks for devices for `units` x 1.28 s
+    Inquiry {
+        units: u8,
+    },
+    InquiryCancel,
+    /// Page scan repetition mode and clock offset as an inquiry gave them
+    RemoteNameRequest {
+        addr: BdAddr,
+        repetition: u8,
+        clock_offset: u16,
+    },
+    RemoteNameRequestCancel {
+        addr: BdAddr,
+    },
+    /// 0: plain results, 1: with signal strength, 2: extended ones as well
+    WriteInquiryMode {
+        mode: u8,
+    },
     /// Any other command
     Raw {
         opcode: u16,
@@ -206,6 +244,11 @@ impl Command {
             Command::ReadBufferSize => opcode::READ_BUFFER_SIZE,
             Command::ReadBdAddr => opcode::READ_BD_ADDR,
             Command::ReadEncryptionKeySize { .. } => opcode::READ_ENCRYPTION_KEY_SIZE,
+            Command::Inquiry { .. } => opcode::INQUIRY,
+            Command::InquiryCancel => opcode::INQUIRY_CANCEL,
+            Command::RemoteNameRequest { .. } => opcode::REMOTE_NAME_REQUEST,
+            Command::RemoteNameRequestCancel { .. } => opcode::REMOTE_NAME_REQUEST_CANCEL,
+            Command::WriteInquiryMode { .. } => opcode::WRITE_INQUIRY_MODE,
             Command::Raw { opcode, .. } => *opcode,
         }
     }
@@ -256,7 +299,21 @@ impl Command {
                 p.extend_from_slice(digits);
                 p.resize(3 + 6 + 1 + 16, 0);
             }
+            Command::Inquiry { units } => {
+                p.extend_from_slice(&GENERAL_INQUIRY);
+                p.put_u8(*units);
+                p.put_u8(0); // as many devices as there are
+            }
+            Command::RemoteNameRequest { addr, repetition, clock_offset } => {
+                p.put_addr(*addr);
+                p.put_u8(*repetition);
+                p.put_u8(0);
+                // The top bit: the offset is valid
+                p.put_u16_le(if *clock_offset == 0 { 0 } else { *clock_offset | 0x8000 });
+            }
+            Command::WriteInquiryMode { mode } => p.put_u8(*mode),
             Command::CreateConnectionCancel { addr }
+            | Command::RemoteNameRequestCancel { addr }
             | Command::LinkKeyRequestNegativeReply { addr }
             | Command::PinCodeRequestNegativeReply { addr }
             | Command::UserConfirmationRequestReply { addr }
@@ -294,6 +351,7 @@ impl Command {
             }
             Command::WriteSimplePairingMode { on } => p.put_u8(u8::from(*on)),
             Command::Reset
+            | Command::InquiryCancel
             | Command::ReadLocalVersion
             | Command::ReadLocalSupportedCommands
             | Command::ReadLocalSupportedFeatures
@@ -347,6 +405,14 @@ mod tests {
     fn create_connection() {
         let c = Command::CreateConnection { addr: ADDR, packet_types: 0xCC18, allow_role_switch: true };
         assert_eq!(c.encode(), [0x05, 0x04, 13, 0x02, 0, 0, 0xD0, 0xA2, 0, 0x18, 0xCC, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn looking_for_devices() {
+        assert_eq!(Command::Inquiry { units: 8 }.encode(), [0x01, 0x04, 5, 0x33, 0x8B, 0x9E, 8, 0]);
+        let name = |clock_offset| Command::RemoteNameRequest { addr: ADDR, repetition: 1, clock_offset }.encode();
+        assert_eq!(name(0x1234), [0x19, 0x04, 10, 0x02, 0, 0, 0xD0, 0xA2, 0, 1, 0, 0x34, 0x92]);
+        assert_eq!(name(0)[11..], [0, 0]);
     }
 
     #[test]

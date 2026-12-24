@@ -8,7 +8,7 @@ use gpui_kit::{AnyWindowHandle, TestAppContext};
 use serde_json::json;
 
 use super::*;
-use crate::testing::{Harness, snapshot};
+use crate::testing::{Harness, click_at, snapshot};
 
 fn open(cx: &mut TestAppContext) -> (Harness, AnyWindowHandle, Entity<Developer>) {
     let mut s = snapshot();
@@ -280,6 +280,32 @@ fn showing_unsupported_features_is_on_debug(cx: &mut TestAppContext) {
     h.on(cx, w, |window, cx| window.click("dev-assume-supported", cx));
     h.settle(cx);
     assert!(!cx.read(|cx| app::core(cx).read(cx).store.assume_supported()));
+}
+
+/// Chooses the core's process priority: the entry `i` of its list
+fn choose_priority(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, i: usize) {
+    h.on(cx, w, |window, cx| window.click("dev-core-priority", cx));
+    let entry = h.on(cx, w, |window, _| window.find_all("choice")[i].bounds().center());
+    h.on(cx, w, |window, cx| click_at(window, entry, cx));
+    h.settle(cx);
+}
+
+#[gpui_kit::test]
+fn the_core_priority_is_chosen_in_debug_and_realtime_warns(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    let warns = |h: &mut Harness, cx: &mut TestAppContext| shows(h, cx, w, "dev-core-priority-warn");
+    assert!(shows(&mut h, cx, w, "dev-core-priority") && !warns(&mut h, cx));
+    for (i, saved) in [(1, "high"), (2, "realtime"), (0, "normal")] {
+        choose_priority(&mut h, cx, w, i);
+        assert_eq!(settings(&h)["dev_debug"]["process_priority"], saved);
+        // The core takes it and says what Windows granted: the warning stays
+        h.edit(cx, |s| {
+            s["dev_debug"]["process_priority"] = json!(saved);
+            s["core_priority"] = json!(if saved == "normal" { "Normal" } else { "High" });
+        });
+        assert_eq!(warns(&mut h, cx), saved == "realtime", "{saved}");
+    }
 }
 
 #[gpui_kit::test]

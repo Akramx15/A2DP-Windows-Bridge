@@ -109,6 +109,8 @@ Make every other decision before the stream starts. A trait object is fine at st
 
 Tests check the allocation rule (`pipeline/tests/a2dp_no_alloc.rs`, `le_no_alloc.rs`, `multi-output/tests/fanout_no_alloc.rs`). A new stage in the audio path needs the same kind of test.
 
+Build an audio path's state, such as its buffers and filters, on the heap and never move that state by value. Build the path on a thread from `pipeline::path_thread`, never on a process's main thread. CI starts each kind of path on a thread with a small stack, and the build fails if a state type exceeds its size limit.
+
 Threads keep their priority and their start order. Moving a thread's start, a thread's priority or a USB open to another step changes behaviour, even if the code was only moved.
 
 ## Pinned behaviour

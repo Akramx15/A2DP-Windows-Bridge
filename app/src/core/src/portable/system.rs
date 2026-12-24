@@ -130,6 +130,37 @@ pub(crate) mod dpapi {
 
 pub(crate) mod driver {
     pub(crate) use driver_info::DriverKind;
+    pub(crate) use driver_info::version::DriverVer;
+}
+
+/// This process's priority: not raised here
+pub(crate) mod process {
+    use std::io;
+
+    /// Not read here
+    pub(crate) fn priority_class() -> &'static str {
+        "Unknown"
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub(crate) enum Boost {
+        High,
+        Realtime,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct PriorityBoost(());
+
+    impl PriorityBoost {
+        pub(crate) fn boost(&self) -> Option<Boost> {
+            None
+        }
+
+        /// Refuses every boost, so none is saved as chosen
+        pub(crate) fn set(&mut self, boost: Option<Boost>) -> io::Result<()> {
+            if boost.is_some() { Err(io::ErrorKind::Unsupported.into()) } else { Ok(()) }
+        }
+    }
 }
 
 pub(crate) mod usb_adapters {

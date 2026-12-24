@@ -6,8 +6,9 @@
 //!   host stack carries out on the raw transport. [`bringup::sim`] is a
 //!   simulated controller for the tests.
 //! - The loaders: [`intel`], [`mediatek`], [`qualcomm`], [`atheros`],
-//!   [`broadcom`], [`realtek_btnic`] (Realtek chips in their Windows
-//!   driver's own sequence), and [`mtk_debug_steps`] (Developer > Debug
+//!   [`broadcom`], [`realtek_common`] (most Realtek chips),
+//!   [`realtek_btnic`] (Realtek chips in their Windows driver's own
+//!   sequence), and [`mtk_debug_steps`] (Developer > Debug
 //!   steps around the MediaTek loader).
 //! - [`probe`] and [`script`]: loaders that read what a chip is, or run a
 //!   tester's steps on it.
@@ -50,6 +51,7 @@ pub mod probe;
 pub mod qualcomm;
 pub mod quirks;
 pub mod realtek_btnic;
+pub mod realtek_common;
 pub mod script;
 
 use driver_info::inf;
