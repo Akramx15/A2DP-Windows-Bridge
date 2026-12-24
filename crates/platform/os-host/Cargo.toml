@@ -35,6 +35,9 @@ futures-lite = "2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-sys.workspace = true
+# macos_usb.rs: the list of USB devices (the vendored copy, root Cargo.toml
+# [patch])
+nusb = "0.2.8"
 # macos_keystore.rs: the Keychain, in safe calls
 security-framework = { version = "3.7", default-features = false }
 # The type it takes an item's data in
