@@ -85,7 +85,7 @@ unsafe fn add_pins(device: WDFDEVICE, circuit: ACXCIRCUIT) -> Result<(), NTSTATU
     // SAFETY: the circuit is live; ACX copies the configurations.
     let mut pins = unsafe { [create_pin(circuit, &mut host)?, create_pin(circuit, &mut bridge)?] };
     // SAFETY: the host pin was created above.
-    unsafe { add_format(device, circuit, pins[0])? };
+    unsafe { add_formats(device, circuit, pins[0])? };
     // SAFETY: both pins belong to this circuit.
     check(unsafe { acx_call!(AcxCircuitAddPins(circuit, pins.as_mut_ptr(), pins.len() as u32)) })
 }
@@ -100,27 +100,36 @@ unsafe fn create_pin(circuit: ACXCIRCUIT, config: &mut ACX_PIN_CONFIG) -> Result
     Ok(pin)
 }
 
-/// Offers the speaker's format in raw mode only: with no other mode, there
+/// Offers the speaker's formats in raw mode only: with no other mode, there
 /// is nothing Windows could attach an effect to.
 ///
 /// # Safety
 /// `pin` belongs to `circuit`, which belongs to `device`, at PASSIVE_LEVEL.
-unsafe fn add_format(device: WDFDEVICE, circuit: ACXCIRCUIT, pin: ACXPIN) -> Result<(), NTSTATUS> {
-    let mut config = data_format_config(&format::SPEAKER);
-    let mut attributes = attributes_parent(circuit.cast());
-    let mut data_format: ACXDATAFORMAT = null_mut();
-    // SAFETY: all pointers are valid for the call.
-    check(unsafe { acx_call!(AcxDataFormatCreate(device, &mut attributes, &mut config, &mut data_format)) })?;
+unsafe fn add_formats(device: WDFDEVICE, circuit: ACXCIRCUIT, pin: ACXPIN) -> Result<(), NTSTATUS> {
     // SAFETY: the pin is live; ACX creates the raw list with it.
     let list = unsafe { acx_call!(AcxPinGetRawDataFormatList(pin)) };
     if list.is_null() {
         return Err(STATUS_INSUFFICIENT_RESOURCES);
     }
-    // SAFETY: both objects are live.
-    check(unsafe { acx_call!(AcxDataFormatListAddDataFormat(list, data_format)) })
+    for (i, format) in format::SPEAKER.iter().enumerate() {
+        let mut config = data_format_config(format);
+        let mut attributes = attributes_parent(circuit.cast());
+        let mut data_format: ACXDATAFORMAT = null_mut();
+        // SAFETY: all pointers are valid for the calls, and both objects are
+        // live. Assigning the default adds it to the list.
+        unsafe {
+            check(acx_call!(AcxDataFormatCreate(device, &mut attributes, &mut config, &mut data_format)))?;
+            check(if i == 0 {
+                acx_call!(AcxDataFormatListAssignDefaultDataFormat(list, data_format))
+            } else {
+                acx_call!(AcxDataFormatListAddDataFormat(list, data_format))
+            })?;
+        }
+    }
+    Ok(())
 }
 
-/// The speaker has one format, so there is none to switch to
+/// Every stream brings its own format, so there is nothing to switch
 unsafe extern "C" fn evt_set_data_format(_pin: ACXPIN, _format: ACXDATAFORMAT) -> NTSTATUS {
     STATUS_NOT_SUPPORTED
 }

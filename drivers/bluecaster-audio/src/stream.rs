@@ -184,8 +184,10 @@ impl StreamContext {
                 let played = clock.position(now);
                 let block = self.format.block() as u64;
                 let lead = clock.position(now + LEAD * self.frequency / 1000) - played;
-                // After a stall, what was played meanwhile is lost
-                (state.sent.max(played), played + lead.min(packet / 2 / block * block))
+                let half = packet / 2 / block * block;
+                // A late timer may still find the audio behind the position;
+                // after a longer stall it is lost
+                (state.sent.max(played.saturating_sub(half)), played + lead.min(half))
             } else if state.sent == 0 {
                 (0, packet)
             } else {
