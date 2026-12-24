@@ -91,10 +91,15 @@ pub(crate) fn text_lines(f: &ipc::DriverFacts) -> Vec<String> {
             ("isochronous out", &c.isoch_out),
         ];
         for (name, t) in kinds {
+            // KB: 12 digits of bytes would be masked as an address
             let _ = write!(
                 s,
-                " {name} {} ({} B, {} failed, {} timed out, {} cancelled);",
-                t.completed, t.bytes, t.failed, t.timed_out, t.cancelled
+                " {name} {} ({} KB, {} failed, {} timed out, {} cancelled);",
+                t.completed,
+                t.bytes / 1024,
+                t.failed,
+                t.timed_out,
+                t.cancelled
             );
         }
         let _ = write!(
@@ -150,11 +155,11 @@ mod tests {
                 "Driver in use: 1.0.3.0, protocol 1.2, capabilities 0x1f",
                 "Driver read pick-up delay: event avg 0.15 ms, max 1.70 ms (1200 reads); \
                  ACL avg 0.09 ms, max 0.20 ms (7 reads)",
-                "Driver counters since the open: control 40 (300 B, 0 failed, 0 timed out, 0 cancelled); \
-                 data in 1207 (9000 B, 0 failed, 0 timed out, 2 cancelled); \
-                 data out 5000 (123456789012 B, 1 failed, 0 timed out, 0 cancelled); \
-                 isochronous in 0 (0 B, 0 failed, 0 timed out, 0 cancelled); \
-                 isochronous out 0 (0 B, 0 failed, 0 timed out, 0 cancelled); \
+                "Driver counters since the open: control 40 (0 KB, 0 failed, 0 timed out, 0 cancelled); \
+                 data in 1207 (8 KB, 0 failed, 0 timed out, 2 cancelled); \
+                 data out 5000 (120563270 KB, 1 failed, 0 timed out, 0 cancelled); \
+                 isochronous in 0 (0 KB, 0 failed, 0 timed out, 0 cancelled); \
+                 isochronous out 0 (0 KB, 0 failed, 0 timed out, 0 cancelled); \
                  isochronous packets failed in 3 out 0, reads without a good packet 0, gaps 4; \
                  longest completion 12.3 us",
             ]
