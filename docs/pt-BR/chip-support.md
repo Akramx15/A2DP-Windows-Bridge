@@ -20,9 +20,24 @@ Os chips "não testados" têm um carregador, mas o carregador ainda não foi tes
 
 Os chips sem carregador ainda não funcionam, porque ninguém escreveu um carregador para eles. Para outro chip da MediaTek, comece pelo carregador dos MT79xx em `crates/transport/bt-chips/src/mediatek.rs`.
 
+### Chips Realtek no Linux {#realtek-chips-on-linux}
+
+No Linux, o BlueCaster carrega o firmware da Realtek com outro carregador. Esse carregador ainda não foi testado em um adaptador real.
+
+| | Chips Realtek |
+|:--|:--|
+| Com carregador | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| Ainda sem carregador | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+A maioria das distribuições inclui os arquivos de firmware em `/lib/firmware/rtl_bt`. Se a sua não incluir, copie os arquivos da pasta `rtl_bt/` do linux-firmware para `~/.config/bluecaster/firmware`. O TP-Link UB500 precisa de `rtl8761bu_fw.bin` e `rtl8761bu_config.bin`.
+
+Se o nome de um arquivo terminar em `.zst` ou `.xz`, descompacte o arquivo em `~/.config/bluecaster/firmware`.
+
+### Adicionar um carregador {#adding-a-loader}
+
 Esta página explica como adicionar um carregador.
 
-- Você precisa de um adaptador com esse chip. Os mantenedores não têm um.
+- Você precisa de um adaptador com o chip que quer adicionar. Os mantenedores não têm um.
 - Mesmo sem escrever código, você pode ajudar: as etapas 1 e 2 geram o relatório de que um colaborador precisa.
 
 {: .note }

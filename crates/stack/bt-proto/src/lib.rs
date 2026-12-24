@@ -7,6 +7,9 @@
 //! - [`sdp`]: data elements and the PDUs of a query (Core Vol 3 Part B)
 //! - [`avdtp`]: signaling messages, their fragments, capabilities (AVDTP 1.3)
 //! - [`rtp`]: the media packet header (AVDTP 7.2.1)
+//! - [`avctp`], [`avrcp`]: the remote control's messages and their frames
+//!   (AVCTP 1.4, AVRCP 1.6)
+//! - [`rfcomm`]: frames and control messages (RFCOMM 1.2, TS 07.10)
 //!
 //! Parsing never panics and never trusts a length: what a device sends may
 //! be cut short or wrong ([`ParseError`]). A new protocol gets its own
@@ -15,9 +18,12 @@
 #![forbid(unsafe_code)]
 
 mod addr;
+pub mod avctp;
 pub mod avdtp;
+pub mod avrcp;
 pub mod hci;
 pub mod l2cap;
+pub mod rfcomm;
 pub mod rtp;
 pub mod sdp;
 pub mod wire;

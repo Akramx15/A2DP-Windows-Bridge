@@ -26,5 +26,6 @@ pub mod flight;
 pub mod isoch;
 pub mod power;
 pub mod request;
+pub mod stats;
 pub mod status;
 pub mod table;

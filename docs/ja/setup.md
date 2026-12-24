@@ -279,3 +279,86 @@ BlueCaster は、WinUSB を割り当てたアダプターのうち最初に見�
 - コールドブートの後は、ログに示された `ibt-*.sfi` と `ibt-*.ddc` が必要です。
 - Intel の Windows ドライバーが入っていれば、BlueCaster がそこからファイルを読み込みます。入っていなければ、linux-firmware の `intel/` にあるファイルをファームウェアフォルダーに置いてください。
 - 7260 / 3160 / 7265 / 3165 / 3168 はファイルが不要です。
+
+---
+
+## Linux（実験的） {#linux}
+
+Linux 版のリリースはまだありません。BlueCaster のコマンドラインプログラム `bluecaster-core` は、[ソースからビルド](building#linux)できます。Linux では、実機の USB アダプターでの動作をまだ確認していません。
+
+Linux では、ドライバーをインストールする必要はありません。BlueCaster がアダプターを使う方法は 2 つあります。
+
+| | システムのドライバーを使う | 直接使う |
+|:--|:--|:--|
+| アダプター | Linux が対応するすべての Bluetooth アダプター（内蔵のものを含む） | 一部の USB アダプターのみ。TP-Link UB500 など、多くの Realtek アダプターは動作しない |
+| ヘッドセットマイク | 非対応 | 未対応 |
+| 準備 | 小さなヘルパープログラムをインストール | udev ルールをインストール |
+| オプション | `--hci-socket hci0` | なし（既定） |
+
+まずはシステムのドライバーを使う方法を試してください。アダプターを直接使うのは、ヘルパープログラムをインストールできない場合だけにしてください。
+
+どちらの方法も、LE Audio にはまだ対応していません。
+
+{: .warning }
+BlueCaster がアダプターを使っている間、システムの Bluetooth はそのアダプターを使えません。そのアダプターで接続しているキーボードやマウスなどのデバイスは切断されます。
+
+### システムのドライバーを使う {#linux-system-driver}
+
+1. BlueCaster とヘルパーをビルドします。
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. ヘルパーをインストールします。スクリプトには `setcap` が必要です（パッケージは Debian と Ubuntu では `libcap2-bin`、Fedora では `libcap`）。
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. アダプターの名前を確認します。通常、最初のアダプターは `hci0` です。
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. その名前とヘッドホンの Bluetooth アドレスを指定して、BlueCaster を起動します。
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **権限:** ヘルパーが BlueCaster の代わりにアダプターを開くので、BlueCaster は `sudo` なしで実行できます。ヘルパーは、このコンピューターのすべてのユーザーが使えます。
+- **更新:** BlueCaster を更新したら、インストールスクリプトをもう一度実行してください。
+- **アダプターが使用中:** アダプターが使用中だと BlueCaster が表示したときは、システムの設定で Bluetooth をオフにして、もう一度試してください。
+- **アダプターをシステムに戻す:** BlueCaster を終了します。終了すると、システムがアダプターを再び使えるようになります。Bluetooth がオフのままなら、システムの設定で Bluetooth をオンにしてください。
+
+### アダプターを直接使う {#linux-direct}
+
+1. ソースのフォルダーにある udev ルールをインストールします。
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. アダプターを抜いて、挿し直します。
+
+- **アダプターをシステムに戻す:** BlueCaster を終了します。それでもシステムの Bluetooth がアダプターを使えないときは、アダプターを抜いて挿し直してください。
+- **ファームウェア:** BlueCaster は、まず自身のファームウェアフォルダーを探し、次に `/lib/firmware` を探します。圧縮されたファイル（`.zst`、`.xz`）は読み込めません。圧縮されたファイルは、BlueCaster のファームウェアフォルダーに展開してください。
+- **Realtek アダプター:** TP-Link UB500 などのアダプター向けのファームウェアローダーは新しく、実機ではまだ検証していません。[Linux での Realtek チップ](chip-support#realtek-chips-on-linux)を参照してください。
+
+### 送る音声を選ぶ {#linux-sound}
+
+音声を取り込むには、[PipeWire](https://pipewire.org) とセッションマネージャーの WirePlumber が必要です。Ubuntu、Fedora、Debian（GNOME）の現在のデスクトップ版は、既定で PipeWire を使います。PulseAudio を使っているシステムでは、先に PipeWire へ切り替えてください。
+
+| オプション | 送る音声 | スピーカー |
+|:-----------|:---------|:-----------|
+| なし | 既定の出力デバイスの音声 | 鳴り続ける |
+| `-m virtual` | アプリが出力デバイス **BlueCaster** で再生するすべての音声 | 鳴らない |
+| `-m virtual --audio-device <name>` | 指定した PipeWire ノード名の出力デバイスの音声 | 鳴らない（スピーカー自身のデバイスを選んだ場合を除く） |
+
+- **音声をヘッドホンだけで聞くには**、`-m virtual` を使います。BlueCaster は **BlueCaster** という名前の出力デバイスを追加し、配信中はそのデバイスを既定にします。配信が終わると、元の既定の出力デバイスに戻します。
+- **オプションなし**の場合は、スピーカーも鳴り続けます。スピーカーをミュートしても、ヘッドホンは鳴り続けます。
+- 配信中に既定の出力デバイスを変更すると、BlueCaster は新しいデバイスに切り替えます。
+- Linux では、アプリ単位の取り込みにはまだ対応していません。

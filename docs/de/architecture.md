@@ -129,12 +129,32 @@ Der USB-Transport übernimmt die Wiederherstellungsschritte, die echte Adapter s
 - Versieht HCI-Befehle mit einer Zeitüberschreitung
 - Sendet beim Schließen des Adapters HCI Reset, außer an einen Controller, der noch in seinem Bootloader ist
 
+### BlueCasters eigener Stack über USB
+
+BlueCasters eigener Stack (`bt-stack-host`) nutzt denselben USB-Transport. Außerhalb von Windows gibt es nur diesen Stack. Unter Windows wählt die Umgebungsvariable `BLUECASTER_STACK=rust` diesen Stack für die Entwicklung aus.
+
+- **Linux**: Der Transport übernimmt den Adapter über usbfs vom Bluetooth-Treiber des Kernels und gibt den Adapter beim Schließen an diesen Treiber zurück. Der Transport unterstützt keine isochronen Übertragungen, daher funktioniert das Headset-Mikrofon nicht.
+- **Firmware**: `bt-stack` führt die Chip-Loader aus `bt-chips` aus, bevor es den Controller einrichtet. `realtek_common` deckt die meisten Realtek-Chips ab (RTL8761B und andere). Realtek-Chips ohne Loader lehnt `bt-stack` ab.
+- **Paketreihenfolge**: Ereignisse und ACL-Daten kommen über verschiedene USB-Endpunkte an und können sich daher überholen. `bt-engine` hält die Daten einer neuen Verbindung zurück, bis das Ereignis eintrifft, das die Verbindung ankündigt.
+
+### BlueCasters eigener Stack über den Bluetooth-Treiber des Kernels (Linux)
+
+Mit `--hci-socket hci0` behält der Bluetooth-Treiber des Kernels den Adapter und lädt dessen Firmware. BlueCaster tauscht HCI-Pakete mit dem Controller über einen rohen HCI-Socket im User-Channel-Modus aus. In diesem Modus nutzt ein einziges Programm den Controller exklusiv.
+
+- **Hilfsprogramm**: Das Öffnen des Kanals erfordert `CAP_NET_ADMIN`. Nur `bluecaster-hci-open` hat diese Capability. Der Kern startet das Hilfsprogramm mit einem Ende eines Socket-Paars als Standardeingabe. Das Hilfsprogramm schaltet den Controller aus, öffnet den Kanal, legt die Capability ab, übergibt den Socket an den Kern und beendet sich. `hci-open-proto` definiert die Argumente des Hilfsprogramms und seine Antworten an den Kern.
+- **Firmware**: `bt-stack` überspringt die Chip-Loader, daher funktionieren auch Realtek-Chips.
+- **Pakete**: Jeder Lese- und Schreibvorgang überträgt genau ein ganzes Paket. Der Socket lehnt ACL-Pakete mit mehr als 1023 Byte Daten ab, daher hält `bt-engine` die Pakete innerhalb dieser Grenze.
+- **Nicht unterstützt**: Sprachverbindungen. Der Kernel nimmt die Pakete an, sendet sie aber nicht an den Adapter.
+- **Rückgabe**: Wenn der Socket geschlossen wird, auch nach einem Absturz, gibt der Kernel den Controller ausgeschaltet an das System zurück. Beim normalen Beenden setzt BlueCaster den Controller vorher zurück. Nach einem Absturz bleiben verbundene Kopfhörer verbunden, bis der Controller wieder eingeschaltet wird.
+
+`tools/emu/hci_socket_test.py` testet diesen Weg mit einem virtuellen USB-Adapter im Kernel.
+
 ## Crate-Struktur
 
 Der Code ist ein Cargo-Workspace (`Cargo.toml` im Wurzelverzeichnis des Repositorys).
 
 - **Bibliotheken**: `crates/<layer>/<crate>`, ein Ordner pro Schicht.
-- **Programme**: `app/src/core`, `app/src/ui` und `app/src/driver`.
+- **Programme**: `app/src/core`, `app/src/ui`, `app/src/driver` und `app/src/hci-open`.
 - Das übernommene Crate `aptx-adaptive` ist eine Pfadabhängigkeit von `codec-aptx-adaptive` und gehört nicht zum Workspace.
 - Nur die `*-sys`-Crates und `win-sys` dürfen `unsafe`-Code enthalten. Alle anderen Crates haben `#![forbid(unsafe_code)]`.
 
@@ -143,7 +163,7 @@ Der Ton durchläuft die Schichten in dieser Reihenfolge: audio → codecs → pr
 - Die Crates in transport hängen nicht vom Stack ab (`btstack-sys`, `bt-host`).
 - Auch die Crates in processing hängen nicht vom Stack ab.
 - Auch `vendor-control` hängt nicht vom Stack ab. Es spricht mit einem verbundenen Gerät nur über die Traits aus `link-api`, die `bt-host` implementiert.
-- `bluecaster-core` ruft den laufenden Stack ebenfalls nur über `bt-api` auf. `bt-host` nutzt es direkt nur, um den Stack zu konfigurieren und zu starten. Die Schlüsseldateien kommen aus `bt-store`, die HCI-Mitschnitte aus `bt-hci`.
+- `bluecaster-core` ruft den laufenden Stack ebenfalls nur über `bt-api` auf. `bt-config` enthält die Konfiguration, mit der ein Stack startet. Nur `stack.rs` nennt einen Stack beim Namen: `bt-host` unter Windows oder BlueCasters eigenen `bt-stack-host`. Die Schlüsseldateien kommen aus `bt-store`, die HCI-Mitschnitte aus `bt-hci`.
 - Der Stack hängt von keinem Encoder ab und kennt keinen Codec. `bt-host` erhält seine Stream-Endpunkte und jede Konfiguration über `bt-api` als rohe Codec-Informationen und gibt die Fähigkeiten eines Geräts genauso nach oben weiter. Die kodierten Pakete übernimmt `bt-host` aus `media-queue`.
 - Der Stack hängt von keinem Crate ab, das das Betriebssystem aufruft, auch nicht indirekt. Der Kern übergibt `bt-host` beim Start den Transport als Trait `TransportSource` aus `bt-hci`. `hci-transport` implementiert diesen Trait.
 
@@ -164,9 +184,9 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 
 | Ordner | Crate | Aufgabe |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI-Aufnahme (Crate `wasapi`): System-Loopback, virtuelles Gerät, eine Anwendung (Prozess-Loopback); App-Liste, Testton, erneutes Öffnen einer beendeten Quelle (`supervise`) |
+| `crates/audio` | `audio-capture` | WASAPI-Aufnahme (Crate `wasapi`): System-Loopback, virtuelles Gerät, eine Anwendung (Prozess-Loopback); unter Linux PipeWire-Aufnahme (Crate `pipewire`): Standardausgabegerät, BlueCasters eigenes Ausgabegerät; App-Liste, Testton, erneutes Öffnen einer beendeten Quelle (`supervise`) |
 | `crates/audio` | `audio-render` | Wiedergabe über Windows: das Headset-Mikrofon und die Musik des A2DP-Sink-Werkzeugs auf einem Ausgabegerät (WASAPI), WAV-Dateien, Testsignale auf einem zweiten Ausgang |
-| `crates/audio` | `audio-devices` | Die Audiogeräte von Windows: Gerätelisten, Standardgerät, Ausgabelautstärke, Lautstärke pro App (Lautstärkemixer) |
+| `crates/audio` | `audio-devices` | Die Audiogeräte des Systems: Gerätelisten, Standardgerät, Ausgabelautstärke, Lautstärke pro App (Lautstärkemixer, nur Windows) |
 | `crates/audio` | `pcm-link` | PCM zwischen zwei Prozessen: ein sperrfreier Ringpuffer im gemeinsamen Speicher und ein Weck-Event |
 | `crates/audio` | `test-signal` | Testsignale für Messungen (Ton, Sweep, Rauschen, Klicks) und WAV-Dateien davon |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Bauen die C-Encoder und stellen sie bereit. Ein Crate pro Bibliothek, damit die Lizenzen getrennt bleiben |
@@ -194,12 +214,16 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/profiles` | `vendor-control` | Die eigenen Steuerprotokolle der Kopfhörerhersteller (Geräuschunterdrückung, EQ, Multipoint, Akku, Codec-Einstellungen) über RFCOMM, klassisches L2CAP und GATT |
 | `crates/stack` | `btstack-sys` | Baut BTstack mit `cc` (MSVC), handgeschriebene FFI-Deklarationen und sichere Wrapper, `btstack_config.h`. BTstack darf nur auf dem Thread seiner Run Loop aufgerufen werden. Das `!Send`-Token `Stack` stellt das sicher |
 | `crates/stack` | `bt-host` | Führt BTstack auf einem eigenen Thread aus, gesteuert durch Befehle und typisierte Ereignisse: GAP, A2DP Source, AVRCP, SDP, RFCOMM-Kanäle für das Passthrough (`rfcomm.*`), die SDP-Dienste eines Geräts, AFH, Ausführen der Chip-Loader, der Chip-Abfrage und der Chip-Skripte aus `bt-chips`, LE Audio (`le/`) |
+| `crates/stack` | `bt-config` | Womit ein Stack gestartet wird, ohne den Stack selbst: `HostConfig`, der Name des Adapters, die AFH-Kanalrichtlinie, das Flush-Timeout für Medienpakete |
 | `crates/stack` | `bt-api` | Die stackneutrale Schnittstelle für den Code über dem Stack: die Aufrufe nach Rolle (A2DP-Stream, Lautstärke und Tasten, Sprachverbindung, LE Audio, Broadcasts, Hörgeräte, Tastaturen und Mäuse, Kopplung, Gerätesuche, RFCOMM, L2CAP, GATT, SDP) als Traits und ihre Datentypen, dazu die A2DP-Stream-Endpunkte als rohe Codec-Informationen; `bt-host` implementiert die Traits für `BtHost` |
 | `crates/stack` | `bt-store` | Die Kopplungsdateien: Link Keys, LE-Bonds, aus Windows übernommene LE-Schlüssel, koordinierte Sets, der GATT-Cache und HID-Deskriptoren. `bt-host` nutzt sie, während der Stack läuft; der Core ändert sie, während der Stack gestoppt ist |
 | `crates/transport` | `bt-hci` | Der Vertrag zwischen dem Stack und seinen HCI-Transporten: Pakete, USB-Steuerungsanfragen, der Weg zurück in den Stack; die HCI-Aufzeichnung (`.pklg`) |
-| `crates/transport` | `hci-transport` | HCI über USB („H2“) mit `nusb` und H4 über TCP zu einem virtuellen Controller (`tools/emu`) |
+| `crates/transport` | `hci-transport` | HCI über USB („H2“) mit `nusb` (WinUSB, IOKit unter macOS, usbfs unter Linux), H4 über TCP zu einem virtuellen Controller (`tools/emu`) und unter Linux HCI über den rohen Socket, den `bluecaster-hci-open` öffnet |
 | `crates/transport` | `bt-chips` | Inbetriebnahme des Controllers vor der HCI-Initialisierung: die Chip-Loader (`bringup`), die Suche nach Firmware, die Chip-Abfrage und Chip-Skripte, die Chip-Erkennung |
+| `crates/transport` | `hci-socket-sys` | Die Linux-Systemaufrufe, die einen Controller vom Bluetooth-Treiber des Kernels übernehmen: den Socket öffnen, den Controller ausschalten, den Socket binden. Nur `bluecaster-hci-open` verwendet das Crate |
+| `crates/transport` | `hci-open-proto` | Die Argumente, die der Kern an `bluecaster-hci-open` übergibt, und die Antworten des Hilfsprogramms |
 | `crates/transport` | `driver-proto` | Die Nachrichten zwischen der App und BlueCasters eigenem USB-Treiber |
+| `crates/transport` | `driver-logic` | Was BlueCasters eigener USB-Treiber entscheidet, ohne Windows aufzurufen. So lässt sich diese Logik ohne das Driver Kit testen. Nur der Treiber verwendet das Crate |
 | `crates/transport` | `driver-info` | Was Windows über einen USB-Adapter und seinen Treiber weiß, als reine Daten: das Gerät mit seinen IDs und seinem Status, INF-Dateien von Treiberpaketen, von Werkzeugen wie Zadig erzeugte Pakete, der installierte Treiber. `win-sys` liest die Daten, `bt-chips` und der Kern werten sie aus |
 | `crates/platform` | `win-sys` | Win32-APIs ohne Rust-Bibliothek: MMCSS, das Standard-Audiogerät (IPolicyConfig), die WLAN-API (AFH), Energiebenachrichtigungen, der Run-Schlüssel, Medientasten, die DACL der Pipe, Rechteerhöhung, die WinUSB-Treiberzuweisung (SetupAPI) und das Windows-Bluetooth (seine Funkmodule, gekoppelten Geräte und Link Keys) |
 | `crates/platform` | `os-api` | Was der Kern von Windows braucht, mit einem Trait pro Aufgabe (verschlüsselte Dateien, USB-Adapter, das Windows-Bluetooth, WLAN, Energie, Systeminformationen, der Prozess, Eingabe, Namen), und die zugehörigen Datentypen |
@@ -215,6 +239,7 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: Kern, Infobereich (`tray-icon` auf einer `tao`-Ereignisschleife), IPC-Server, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: die Seiten, Steuerelemente und das Design, gebaut auf GPUI (`gpui-kit`), sowie das Fenster des Flyouts im Infobereich |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: das Hilfsprogramm mit Administratorrechten |
+| `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | Das Linux-Hilfsprogramm, das für den Kern einen Controller vom Bluetooth-Treiber des Kernels übernimmt |
 
 ## Audiopfad und Threads
 
@@ -384,7 +409,7 @@ Die 2.0.2-Betas hatten eine Codec-Reihenfolge für alle Geräte, `auto_order` in
   - AVRCP Absolute Volume und die Tasten der Kopfhörer
   - AFH-Host-Kanalklassifizierung sowie RSSI- / AFH-Werte für die Anzeige der Verbindungsqualität
 - **Laden der Firmware**
-  - Realtek und Broadcom über die Chipsatztreiber von BTstack
+  - Realtek und Broadcom über die Chipsatztreiber von BTstack. BlueCasters eigener Stack verwendet stattdessen die Loader aus `bt-chips`
   - Intel (Legacy- und TLV-Bootloader) in Rust über die gemeinsame Chip-Loader-Schnittstelle (`bringup`)
   - Die Loader, die Chip-Abfrage und die Chip-Skripte liegen im Crate `bt-chips`. `bt-host` führt sie auf seinem eigenen Thread aus.
   - Die Seite Adapter zeigt den Fortschritt an, während der Adapter startet
@@ -403,11 +428,15 @@ Die 2.0.2-Betas hatten eine Codec-Reihenfolge für alle Geräte, `auto_order` in
 
 ### Audioaufnahme (`audio-capture`)
 
-Nimmt den Ton in Echtzeit über die Windows Audio Session API auf.
+Nimmt den Ton in Echtzeit auf. Unter Windows verwendet `audio-capture` die Windows Audio Session API:
 
 - **Quellen**: System-Loopback des Standardausgabegeräts, Loopback eines gewählten (virtuellen) Geräts oder Prozess-Loopback einer Anwendung und ihrer untergeordneten Prozesse (Windows 10 Build 19041 oder neuer)
 - **Format**: liefert das Mixformat des Geräts im gemeinsamen Modus (meist float32). Die Pipeline wandelt es für den Encoder um.
 - **Modus Anwendung**: wartet, bis die Anwendung läuft, und nimmt sie nach einem Neustart wieder auf
+- **Unter Linux** (`src/linux/`): nimmt über PipeWire auf (Crate `pipewire`), ohne eine Quelle für eine einzelne Anwendung.
+  - Der System-Loopback nimmt das Standardausgabegerät auf und wechselt mit, wenn sich das Standardgerät ändert.
+  - Das virtuelle Gerät ist BlueCasters eigenes virtuelles Audiogerät (nur Lautsprecher). Das Gerät ist der Aufnahme-Stream selbst. Es existiert daher nur während einer Aufnahme und braucht keinen Treiber. Der [Windows-Treiber](../virtual-audio-driver-dev) für denselben Zweck ist in Entwicklung.
+  - PipeWire wandelt den Ton in die angeforderte Abtastrate um und liefert float32 auf seinem Echtzeit-Thread.
 - **Lautstärke pro App** (`audio-devices`): stellt Lautstärke und Stummschaltung einer App auf der Standardausgabe ein, wie der Lautstärkemixer von Windows.
   - Die Lautstärke einer Sitzung wirkt sich auf die Loopback-Aufnahme aus.
   - Das gilt auch, wenn der Kern diese Ausgabe während eines Streams mit System-Loopback stummschaltet (`bluecaster-core::mute_output`).

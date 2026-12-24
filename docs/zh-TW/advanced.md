@@ -601,6 +601,7 @@ LE 金鑰的來源：
 | 選項 | 說明 |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | 以透過 TCP 連線的虛擬控制器取代 WinUSB 介面卡 |
+| `--hci-socket <hciN>` | Linux：透過系統的驅動程式使用指定的介面卡（例如 `hci0`）。請參閱 [安裝設定](setup#linux-system-driver) |
 | `--test-tone` | 以左 1 kHz / 右 1.5 kHz 的測試音取代擷取的音訊 |
 | `--duration <s>` | 經過指定秒數後停止 |
 | `--sessions <n>` | 連續串流 n 次，相當於在應用程式中中斷連線再連線 |

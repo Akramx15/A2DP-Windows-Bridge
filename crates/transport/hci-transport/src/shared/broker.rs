@@ -52,7 +52,7 @@ const OP_LE_EXT_CREATE: u16 = 0x2043;
 
 /// Commands whose first argument is a connection handle: this host's are
 /// refused on Windows' links, Windows' are let through only on them
-const LINK_COMMANDS: [u16; 15] = [
+pub(crate) const LINK_COMMANDS: [u16; 15] = [
     0x0406, 0x041D, 0x1405, 0x1408, 0x1403, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022, 0x2030,
     0x2032,
 ];

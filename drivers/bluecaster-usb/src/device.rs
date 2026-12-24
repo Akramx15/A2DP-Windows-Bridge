@@ -21,6 +21,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use driver_logic::flight::InFlight;
 use driver_logic::power::Power;
+use driver_logic::stats::Stats;
 use driver_logic::table::{self, MAX_INTERFACES, Table};
 use driver_proto::{INTERFACE_GUID, MAX_PIPES, PipeEntry, Speed};
 use wdk_sys::{
@@ -106,6 +107,8 @@ pub struct DeviceContext {
     state: UnsafeCell<Locked>,
     /// Transfers sent on each interface's pipes, not completed yet
     pub pending: [InFlight; MAX_INTERFACES],
+    /// GET_STATS' counters, since device add
+    pub stats: Stats,
 }
 
 context!(DeviceContext, DEVICE_CONTEXT_INFO, device_context_ptr);
@@ -803,6 +806,7 @@ unsafe extern "C" fn evt_d0_entry(device: WDFDEVICE, _previous: WDF_POWER_DEVICE
     if ctx.usb.is_null() {
         return status::ADAPTER_HARDWARE_ERROR;
     }
+    ctx.stats.d0_entry();
     let _ops = ctx.ops();
     // Handles opened before this entry are dead (their claims and settings
     // may not hold after a power cycle); the app opens again
@@ -829,6 +833,7 @@ unsafe extern "C" fn evt_d0_exit(device: WDFDEVICE, _target: WDF_POWER_DEVICE_ST
     if ctx.usb.is_null() {
         return status::SUCCESS;
     }
+    ctx.stats.d0_exit();
     // Wait for a running passive operation, but not forever: an operation
     // stuck on a device that is leaving must not block the power change.
     let mut timeout: i64 = -D0_EXIT_OPS_WAIT_MS * 10_000;

@@ -20,9 +20,24 @@ BlueCaster 直接驅動藍牙介面卡（WinUSB）。因此 BlueCaster 必須完
 
 沒有載入程式的晶片目前還無法使用，因為還沒有人為它們撰寫。若要支援其他 MediaTek 晶片，請從 `crates/transport/bt-chips/src/mediatek.rs` 中的 MT79xx 載入程式著手。
 
+### Linux 上的 Realtek 晶片 {#realtek-chips-on-linux}
+
+在 Linux 上，BlueCaster 會用另一個載入程式載入 Realtek 韌體。這個載入程式尚未在實際的介面卡上測試過。
+
+| | Realtek 晶片 |
+|:--|:--|
+| 已有載入程式 | RTL8723B、RTL8723D、RTL8761A、RTL8761B、RTL8821A、RTL8821C、RTL8822B、RTL8822C、RTL8851B、RTL8852A、RTL8852B、RTL8852BT、RTL8852C、RTL8922A |
+| 尚無載入程式 | RTL8723A、RTL8723F、RTL8725A、RTL8821D、RTL8822E、RTL8851A、RTL8922D |
+
+大多數發行版都在 `/lib/firmware/rtl_bt` 內附韌體檔案。如果您的發行版沒有，請把 linux-firmware 的 `rtl_bt/` 資料夾中的檔案複製到 `~/.config/bluecaster/firmware`。TP-Link UB500 需要 `rtl8761bu_fw.bin` 與 `rtl8761bu_config.bin`。
+
+如果檔名結尾是 `.zst` 或 `.xz`，請把檔案解壓縮到 `~/.config/bluecaster/firmware`。
+
+### 加入載入程式
+
 本頁說明如何加入載入程式。
 
-- 您需要一張採用該晶片的介面卡。維護者手上沒有這些介面卡。
+- 您需要一張採用目標晶片的介面卡。維護者手上沒有這些介面卡。
 - 即使不寫程式，您也能幫忙：步驟 1 與 2 可以產生貢獻者所需的回報。
 
 {: .note }

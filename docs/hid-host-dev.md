@@ -272,7 +272,8 @@ python tools/emu/run_test.py --hid
 ```
 
 The emulator test never types into the PC: over `--hci-tcp`, BlueCaster
-only decodes and counts input.
+only decodes and counts input. This also applies when the settings turn
+keyboards and mice on.
 
 The 18 cases cover:
 
@@ -296,6 +297,10 @@ Four more cases test the check of a device being added, with a countdown of
 | --- | --- | --- |
 | `hid-confirm`, `hid-le-confirm` | types | keeps the device |
 | `hid-confirm-silent`, `hid-le-confirm-silent` | sends nothing | removes the device and closes its link after the countdown |
+
+To script your own test, use the [debug peer](debug-peer.md). The debug peer is a
+keyboard and mouse that you control with commands. It also checks that
+BlueCaster passes on exactly the input it was sent.
 
 Other tests:
 

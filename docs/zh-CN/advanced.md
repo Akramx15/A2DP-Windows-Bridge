@@ -601,6 +601,7 @@ LE 密钥的来源：
 | 选项 | 说明 |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | 通过 TCP 使用虚拟控制器，代替 WinUSB 适配器 |
+| `--hci-socket <hciN>` | Linux：通过系统的驱动程序使用指定的适配器（如 `hci0`）。请参阅[安装与设置](setup#linux-system-driver) |
 | `--test-tone` | 以左 1 kHz / 右 1.5 kHz 的测试音代替捕获的音频 |
 | `--duration <s>` | 运行指定秒数后停止 |
 | `--sessions <n>` | 连续串流 n 次，相当于在应用中断开连接 / 连接 |

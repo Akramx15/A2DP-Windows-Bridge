@@ -12,6 +12,7 @@
 //! Adapter screen and Diagnostics > Sharing).
 mod broker;
 mod status;
+mod trace;
 mod usbip;
 mod vhci;
 
@@ -24,12 +25,15 @@ use std::time::{Duration, Instant};
 
 use bt_hci::{ControlRequest, HciBackend, Upstream, UpstreamTap, UsbDescriptors};
 
+#[cfg(debug_assertions)]
+use crate::source::EmulatedShare;
 use crate::usb::{UsbSelector, usb_backend};
 use crate::usb_link::LinkMethod;
 use broker::{Broker, Io};
 pub use status::{
     SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit, VIRTUAL_CONTROLLER_USB_ID,
 };
+use trace::Trace;
 pub(crate) use usbip::{IMPORTERS, attach_bus, client_owner, may_import, usbip_exe};
 use usbip::{Radio, ToRadio};
 
@@ -110,6 +114,7 @@ struct Wires {
     /// The adapter's address is known: Windows may attach
     addressed: Arc<AtomicBool>,
     status: Arc<StatusCell>,
+    trace: Trace,
 }
 
 impl Wires {
@@ -122,6 +127,7 @@ impl Wires {
 
 impl Io for Wires {
     fn physical(&mut self, p: &[u8]) {
+        self.trace.out("controller", p);
         if let Some(usb) = &mut self.usb
             && !usb.send(p[0], &p[1..])
         {
@@ -130,16 +136,20 @@ impl Io for Wires {
     }
 
     fn primary(&mut self, p: &[u8]) {
+        self.trace.out("bluecaster", p);
         if let Some(u) = &self.upstream {
             u.deliver(p[0], &p[1..]);
         }
     }
 
     fn guest(&mut self, p: &[u8]) {
+        self.trace.out("windows", p);
         self.to_radio(ToRadio::Guest(p.to_vec()));
     }
 
     fn advertisement(&mut self, event: &[u8]) {
+        // Windows' scan, if one runs
+        self.trace.out("windows scan", &[]);
         self.to_radio(ToRadio::Advertisement(event.to_vec()));
     }
 
@@ -179,10 +189,12 @@ impl UpstreamTap for Tap {
         h4.extend_from_slice(packet);
         let mut c = lock(&core);
         let Core { broker, wires, .. } = &mut *c;
+        wires.trace.begin("controller", Some(&h4));
         if packet_type == 4 && packet.first() == Some(&0x3E) {
             broker.advertising(wires, &h4);
         }
         broker.on_packet(wires, &h4);
+        wires.trace.end(None);
     }
 }
 
@@ -199,6 +211,9 @@ pub struct SharedRadio {
     opener: AdapterOpener,
     /// Windows gets the virtual controller (off only in tests: no usbip-win2)
     share: bool,
+    /// The emulator's shared radio instead (debug builds)
+    #[cfg(debug_assertions)]
+    emulated: Option<EmulatedShare>,
     core: Option<Arc<Mutex<Core>>>,
     threads: Vec<JoinHandle<()>>,
     stop: Arc<AtomicBool>,
@@ -217,11 +232,25 @@ impl SharedRadio {
             // As the plain USB transport: no SCO over interface 1
             opener: Box::new(|selector| usb_backend(selector, false)),
             share: true,
+            #[cfg(debug_assertions)]
+            emulated: None,
             core: None,
             threads: Vec::new(),
             stop: Arc::new(AtomicBool::new(false)),
             packet: Vec::new(),
         }
+    }
+
+    /// The shared radio of the emulator tests: the adapter is a controller
+    /// over TCP, and a stand-in for Windows attaches the virtual controller.
+    /// Windows itself never gets it: usbip.exe is not run.
+    #[cfg(debug_assertions)]
+    pub fn emulated(share: &EmulatedShare, on_status: Option<SharedRadioHook>) -> Self {
+        let controller = share.controller.clone();
+        let mut radio = Self::new(&share.adapter, &share.peers, on_status);
+        radio.opener = Box::new(move |_| Box::new(crate::TcpH4::new(controller.clone())));
+        radio.emulated = Some(share.clone());
+        radio
     }
 
     /// MediaTek modules under their maker's VID: the transport takes the
@@ -295,9 +324,11 @@ impl HciBackend for SharedRadio {
         if wires.usb.is_none() {
             return false;
         }
+        wires.trace.begin("bluecaster", Some(&self.packet));
         if broker.primary_packet(wires, &self.packet) && kind == 2 {
             audio.add(started);
         }
+        wires.trace.end(None);
         true
     }
 
@@ -364,6 +395,7 @@ impl SharedRadio {
         let broker = Broker::new(&self.peers, Box::new(Instant::now));
         let peers = broker.snapshot();
         status.update(|s| s.peers = peers);
+        let trace = self.trace()?;
         let core = Arc::new(Mutex::new(Core {
             broker,
             wires: Wires {
@@ -372,6 +404,7 @@ impl SharedRadio {
                 radio: None,
                 addressed: Arc::new(AtomicBool::new(false)),
                 status: status.clone(),
+                trace,
             },
             audio: Samples::default(),
             guest: Samples::default(),
@@ -386,8 +419,14 @@ impl SharedRadio {
     /// Serves Windows' virtual controller and has usbip.exe attach it:
     /// the USB/IP server, the virtual controller's thread and the attach
     fn start_sharing(&mut self, core: &Arc<Mutex<Core>>, status: &Arc<StatusCell>) -> Result<(), String> {
-        let exe = usbip::usbip_exe()?;
-        let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("USB/IP server: {e}"))?;
+        #[cfg(debug_assertions)]
+        let emulated = self.emulated.as_ref().map(|e| e.port);
+        #[cfg(not(debug_assertions))]
+        let emulated: Option<u16> = None;
+        // Found first: without usbip-win2 nothing is served
+        let exe = if emulated.is_none() { Some(usbip::usbip_exe()?) } else { None };
+        let listener =
+            TcpListener::bind(("127.0.0.1", emulated.unwrap_or(0))).map_err(|e| format!("USB/IP server: {e}"))?;
         let port = listener.local_addr().map_err(|e| format!("USB/IP server: {e}"))?.port();
         listener.set_nonblocking(true).map_err(|e| format!("USB/IP server: {e}"))?;
         let (tx, rx) = mpsc::channel();
@@ -401,9 +440,20 @@ impl SharedRadio {
         };
         status.update(|s| s.state = SharedRadioState::Waiting);
         let stop = self.stop.clone();
-        self.threads.push(thread::spawn(move || usbip::serve(listener, tx, stop)));
-        let (radio_core, radio_status) = (Arc::downgrade(core), status.clone());
-        self.threads.push(thread::spawn(move || run_radio(rx, radio_core, radio_status)));
+        let Some(exe) = exe else {
+            #[cfg(debug_assertions)]
+            self.threads.push(thread::spawn(move || {
+                // As the attach waits for the address: Windows reads it at once
+                while !addressed.load(Ordering::Acquire) && !stop.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                usbip::serve(listener, tx, stop, usbip::emulator_imports);
+            }));
+            self.run_radio_thread(rx, core, status);
+            return Ok(());
+        };
+        self.threads.push(thread::spawn(move || usbip::serve(listener, tx, stop, usbip::windows_imports)));
+        self.run_radio_thread(rx, core, status);
         let (stop, status) = (self.stop.clone(), status.clone());
         self.threads.push(thread::spawn(move || {
             if let Err(e) = usbip::attach(exe, port, || addressed.load(Ordering::Acquire), &stop) {
@@ -415,6 +465,20 @@ impl SharedRadio {
             }
         }));
         Ok(())
+    }
+
+    fn run_radio_thread(&mut self, rx: Receiver<ToRadio>, core: &Arc<Mutex<Core>>, status: &Arc<StatusCell>) {
+        let (core, status) = (Arc::downgrade(core), status.clone());
+        self.threads.push(thread::spawn(move || run_radio(rx, core, status)));
+    }
+
+    /// The broker's trace: the emulator's when it asks for one, else off
+    fn trace(&self) -> Result<Trace, String> {
+        #[cfg(debug_assertions)]
+        if let Some(path) = self.emulated.as_ref().and_then(|e| e.trace.as_deref()) {
+            return Trace::to_file(path).map_err(|e| format!("broker trace: {e}"));
+        }
+        Ok(Trace::default())
     }
 
     /// Once a second: the links' RSSI is read, Diagnostics gets the
@@ -433,7 +497,9 @@ impl SharedRadio {
                 let (peers, audio, guest) = {
                     let mut c = lock(&core);
                     let Core { broker, wires, audio, guest } = &mut *c;
+                    wires.trace.begin("broker", None);
                     broker.tick(wires);
+                    wires.trace.end(None);
                     (broker.snapshot(), audio.take(), guest.take())
                 };
                 if stop.load(Ordering::Acquire) {
@@ -470,7 +536,9 @@ fn run_radio(rx: Receiver<ToRadio>, core: Weak<Mutex<Core>>, status: Arc<StatusC
                 if let Some(core) = core.upgrade() {
                     let mut c = lock(&core);
                     let Core { broker, wires, .. } = &mut *c;
+                    wires.trace.begin("broker", None);
                     broker.guest_closed(wires);
+                    wires.trace.end(None);
                 }
                 status.update(|s| {
                     if s.state != SharedRadioState::Stopped {
@@ -485,14 +553,22 @@ fn run_radio(rx: Receiver<ToRadio>, core: Weak<Mutex<Core>>, status: Arc<StatusC
                     let answers = {
                         let mut c = lock(&core);
                         let Core { broker, wires, guest, .. } = &mut *c;
+                        wires.trace.begin("windows", Some(&p));
                         if broker.guest_packet(wires, &p) {
+                            wires.trace.end(None);
                             if p[0] == 2 {
                                 guest.add(u.received);
                             }
                             Vec::new()
                         } else if p[0] == 1 {
-                            radio.vc.command(&p)
+                            let answers = radio.vc.command(&p);
+                            for a in &answers {
+                                wires.trace.out("windows", a);
+                            }
+                            wires.trace.end(Some(!answers.is_empty()));
+                            answers
                         } else {
+                            wires.trace.end(Some(false));
                             Vec::new()
                         }
                     };

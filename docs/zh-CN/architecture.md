@@ -129,12 +129,32 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - HCI 命令设有超时
 - 关闭适配器时发送 HCI Reset（仍处于 bootloader 中的控制器除外）
 
+### 在 USB 上运行 BlueCaster 自有的协议栈
+
+BlueCaster 自有的协议栈（`bt-stack-host`）使用同一个 USB 传输层。在 Windows 以外的系统上，它是唯一的协议栈。在 Windows 上，开发时可以用环境变量 `BLUECASTER_STACK=rust` 选择这个协议栈。
+
+- **Linux**：传输层通过 usbfs 从内核的蓝牙驱动程序手中接管适配器，关闭时再把适配器交还给该驱动程序。这个传输层不支持等时传输，因此耳机麦克风无法使用。
+- **固件**：`bt-stack` 在设置控制器之前运行 `bt-chips` 中的芯片加载程序。`realtek_common` 涵盖大多数 Realtek 芯片（RTL8761B 等）。`bt-stack` 会拒绝没有加载程序的 Realtek 芯片。
+- **数据包顺序**：事件和 ACL 数据经由不同的 USB 端点到达，因此到达顺序可能错乱。`bt-engine` 会暂存新链路的数据，直到通告该链路的事件到达。
+
+### 通过内核的蓝牙驱动程序运行 BlueCaster 自有的协议栈（Linux）
+
+使用 `--hci-socket hci0` 时，适配器仍由内核的蓝牙驱动程序管理，固件也由该驱动程序加载。BlueCaster 通过用户信道模式的原始 HCI 套接字与控制器交换 HCI 数据包。在这种模式下，控制器由一个程序独占使用。
+
+- **辅助程序**：打开信道需要 `CAP_NET_ADMIN`。只有 `bluecaster-hci-open` 拥有这项权能。核心启动辅助程序时，把一对套接字的一端作为辅助程序的标准输入。辅助程序关闭控制器，打开信道，放弃权能，把套接字传给核心，然后退出。`hci-open-proto` 定义辅助程序的参数及其给核心的答复。
+- **固件**：`bt-stack` 跳过芯片加载程序，因此 Realtek 芯片也能使用。
+- **数据包**：每次读取和写入都传送一个完整的数据包。套接字拒绝数据超过 1023 字节的 ACL 数据包，因此 `bt-engine` 把数据包控制在这个限制以内。
+- **不支持**：语音链路。内核会接受数据包，但不会把数据包发送给适配器。
+- **交还**：套接字关闭后，内核会把处于关闭状态的控制器交还给系统，崩溃后也是如此。正常退出时，BlueCaster 会先重置控制器。崩溃后，已连接的耳机会保持连接，直到控制器再次打开。
+
+`tools/emu/hci_socket_test.py` 使用内核中的虚拟 USB 适配器测试这条路径。
+
 ## Crate 结构 {#crate-structure}
 
 代码是一个 Cargo 工作区（仓库根目录的 `Cargo.toml`）。
 
 - **库**：`crates/<layer>/<crate>`，每层一个文件夹。
-- **程序**：`app/src/core`、`app/src/ui` 和 `app/src/driver`。
+- **程序**：`app/src/core`、`app/src/ui`、`app/src/driver` 和 `app/src/hci-open`。
 - 内置的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路径依赖，不在工作区内。
 - 只有 `*-sys` crate 和 `win-sys` 可以包含 `unsafe` 代码。其他所有 crate 都带有 `#![forbid(unsafe_code)]`。
 
@@ -143,7 +163,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - transport 中的 crate 不依赖协议栈（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依赖协议栈。
 - `vendor-control` 也不依赖协议栈。它只通过 `link-api` 中的 trait 与已连接的设备通信，这些 trait 由 `bt-host` 实现。
-- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。它只在配置和启动协议栈时直接使用 `bt-host`。密钥文件由 `bt-store` 处理，HCI 捕获由 `bt-hci` 处理。
+- `bluecaster-core` 同样只通过 `bt-api` 调用运行中的协议栈。`bt-config` 保存协议栈启动时使用的配置。只有 `stack.rs` 会指明具体的协议栈：Windows 上的 `bt-host`，或 BlueCaster 自有的 `bt-stack-host`。密钥文件来自 `bt-store`，HCI 捕获来自 `bt-hci`。
 - 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它从 `media-queue` 取得编码后的数据包。
 - 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。该 trait 由 `hci-transport` 实现。
 
@@ -164,9 +184,9 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 
 | 文件夹 | Crate | 作用 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；应用列表、测试音、重新打开已停止的音源（`supervise`） |
+| `crates/audio` | `audio-capture` | WASAPI 捕获（`wasapi` crate）：系统环回、虚拟设备、单个应用（进程环回）；在 Linux 上是 PipeWire 捕获（`pipewire` crate）：默认输出设备、BlueCaster 自有的输出设备；应用列表、测试音、重新打开已停止的音源（`supervise`） |
 | `crates/audio` | `audio-render` | 输出到 Windows 的音频：在输出设备上播放耳机麦克风和 A2DP 接收工具的音乐（WASAPI）、WAV 文件、在第二个输出上播放测试信号 |
-| `crates/audio` | `audio-devices` | Windows 的音频设备：设备列表、默认设备、输出音量、按应用的音量（音量合成器） |
+| `crates/audio` | `audio-devices` | 系统的音频设备：设备列表、默认设备、输出音量、按应用的音量（音量合成器，仅限 Windows） |
 | `crates/audio` | `pcm-link` | 两个进程之间的 PCM：共享内存中的无锁环形缓冲区和一个唤醒事件 |
 | `crates/audio` | `test-signal` | 用于测量的测试信号（音调、扫频、噪声、咔嗒声）及其 WAV 文件 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 构建 C 编码器并对外提供；每个库一个 crate，使各自的许可证保持分离 |
@@ -194,12 +214,16 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/profiles` | `vendor-control` | 耳机厂商自己的控制协议（降噪、均衡器、多点连接、电量、编解码器设置），通过 RFCOMM、经典 L2CAP 和 GATT 传输 |
 | `crates/stack` | `btstack-sys` | 用 `cc`（MSVC）构建 BTstack，手写的 FFI 声明和安全封装，`btstack_config.h`。BTstack 只能在其运行循环线程上调用，`!Send` 的 `Stack` 令牌保证了这一点 |
 | `crates/stack` | `bt-host` | 在独立线程上运行 BTstack，由命令和类型化事件驱动：GAP、A2DP Source、AVRCP、SDP、用于直通（`rfcomm.*`）的 RFCOMM 信道、设备的 SDP 服务、AFH、运行 `bt-chips` 中的芯片加载程序、芯片探测和芯片脚本、LE Audio（`le/`） |
+| `crates/stack` | `bt-config` | 协议栈启动时使用的配置，不含协议栈本身：`HostConfig`、适配器名称、AFH 信道策略、媒体刷新超时 |
 | `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（A2DP 流、音量和按键、语音链路、LE Audio、广播、助听器、键盘和鼠标、配对、设备搜索、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点；`bt-host` 为 `BtHost` 实现这些 trait |
 | `crates/stack` | `bt-store` | 配对文件：链接密钥、LE 绑定、从 Windows 获取的 LE 密钥、协调集、GATT 缓存和 HID 描述符。协议栈运行时由 `bt-host` 使用，停止时由核心修改 |
 | `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径；HCI 捕获（`.pklg`） |
-| `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”），以及通过 TCP 连接虚拟控制器（`tools/emu`）的 H4 |
+| `crates/transport` | `hci-transport` | 使用 `nusb` 的 USB 上 HCI（“H2”；WinUSB、macOS 上的 IOKit、Linux 上的 usbfs），通过 TCP 连接虚拟控制器（`tools/emu`）的 H4，以及在 Linux 上经由 `bluecaster-hci-open` 打开的原始套接字的 HCI |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器准备：芯片加载程序（`bringup`）、固件查找、芯片探测和芯片脚本、芯片检测 |
+| `crates/transport` | `hci-socket-sys` | 从内核的蓝牙驱动程序手中接管控制器的 Linux 系统调用：打开套接字、关闭控制器、绑定。只有 `bluecaster-hci-open` 使用 |
+| `crates/transport` | `hci-open-proto` | 核心传给 `bluecaster-hci-open` 的参数，以及辅助程序的答复 |
 | `crates/transport` | `driver-proto` | 应用与 BlueCaster 自有 USB 驱动程序之间传递的消息 |
+| `crates/transport` | `driver-logic` | BlueCaster 自有 USB 驱动程序中无需调用 Windows 就能做出的判断，因此不用驱动程序工具包也能测试。只有该驱动程序使用 |
 | `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关 USB 适配器及其驱动程序的信息：设备的 ID 和状态、驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
 | `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每种角色一个 trait（加密文件、USB 适配器、Windows 自带的蓝牙、Wi-Fi、电源、系统信息、进程、输入、名称）及其数据类型 |
@@ -215,6 +239,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、托盘（`tao` 事件循环上的 `tray-icon`）、IPC 服务器、`--cli` |
 | `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：基于 GPUI（`gpui-kit`）的页面、控件和主题，以及托盘浮出窗口 |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提升权限运行的辅助程序 |
+| `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | Linux 上的辅助程序，替核心从内核的蓝牙驱动程序手中接管控制器 |
 
 ## 音频路径与线程 {#audio-path-and-threads}
 
@@ -384,7 +409,7 @@ sequenceDiagram
   - AVRCP 绝对音量和耳机按键
   - AFH 主机信道分类，以及为链路质量视图读取 RSSI / AFH
 - **固件加载**
-  - Realtek 和 Broadcom 通过 BTstack 的芯片组驱动加载
+  - Realtek 和 Broadcom 通过 BTstack 的芯片组驱动加载。BlueCaster 自有的协议栈则使用 `bt-chips` 中的加载程序
   - Intel（传统和 TLV bootloader）基于通用芯片加载程序接口（`bringup`）以 Rust 实现
   - 加载程序、芯片探测和芯片脚本位于 `bt-chips` crate 中，由 `bt-host` 在自己的线程上运行
   - 适配器启动期间，**适配器**页面会显示加载进度
@@ -403,11 +428,15 @@ sequenceDiagram
 
 ### 音频捕获（`audio-capture`）
 
-使用 Windows 音频会话 API 实时捕获音频。
+实时捕获音频。在 Windows 上，`audio-capture` 使用 Windows 音频会话 API：
 
 - **来源**：默认输出设备的系统环回、所选（虚拟）设备的环回，或单个应用及其子进程的进程环回（Windows 10 内部版本 19041 或更高版本）
 - **格式**：提供设备在共享模式下的混音格式（通常为 float32）。由流水线为编码器转换。
 - **应用程序模式**：等待应用启动，并在应用重启后继续捕获
+- **在 Linux 上**（`src/linux/`）：通过 PipeWire（`pipewire` crate）捕获，没有单个应用的音源。
+  - 系统环回录制默认输出设备，默认设备更改时会跟着切换。
+  - 虚拟设备是 BlueCaster 自有的虚拟音频设备（仅扬声器）。这个设备就是捕获流本身，因此只在捕获期间存在，也不需要驱动程序。用途相同的 [Windows 驱动程序](../virtual-audio-driver-dev)正在开发中。
+  - PipeWire 把声音转换为所请求的采样率，并在自己的实时线程上以 float32 提供。
 - **应用音量**（`audio-devices`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
   - 会话的音量会作用于环回捕获。
   - 即使在系统环回串流期间核心将该输出静音，也是如此（`bluecaster-core::mute_output`）。

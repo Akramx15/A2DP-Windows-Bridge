@@ -279,3 +279,86 @@ BlueCaster는 WinUSB가 설치된 어댑터 중 처음 찾은 어댑터를 사�
 - 콜드 부팅 뒤에는 로그에 표시된 `ibt-*.sfi`와 `ibt-*.ddc` 파일이 필요합니다.
 - Intel의 Windows 드라이버가 설치되어 있으면 BlueCaster가 드라이버에서 이 파일을 읽습니다. 설치되어 있지 않으면 linux-firmware `intel/`의 파일을 펌웨어 폴더에 넣으세요.
 - 7260 / 3160 / 7265 / 3165 / 3168은 파일이 필요 없습니다.
+
+---
+
+## Linux (실험적) {#linux}
+
+Linux용 릴리스는 아직 없습니다. BlueCaster의 명령줄 프로그램인 `bluecaster-core`는 [소스에서 빌드](building#linux)할 수 있습니다. Linux에서는 아직 실제 USB 어댑터로 BlueCaster를 테스트하지 않았습니다.
+
+Linux에서는 드라이버를 설치할 필요가 없습니다. BlueCaster는 두 가지 방법으로 어댑터를 사용할 수 있습니다.
+
+| | 시스템 드라이버를 통해 | 직접 |
+|:--|:--|:--|
+| 어댑터 | 내장 어댑터를 포함해 Linux가 지원하는 모든 Bluetooth 어댑터 | 일부 USB 어댑터만. TP-Link UB500 같은 Realtek 어댑터는 작동하지 않는 것이 많습니다 |
+| 헤드셋 마이크 | 지원되지 않음 | 아직 지원되지 않음 |
+| 설정 | 작은 도우미 프로그램 설치 | udev 규칙 설치 |
+| 옵션 | `--hci-socket hci0` | 없음(기본값) |
+
+먼저 시스템 드라이버를 통하는 방법을 쓰세요. 도우미 프로그램을 설치할 수 없을 때만 어댑터를 직접 사용하세요.
+
+두 방법 모두 아직 LE Audio를 지원하지 않습니다.
+
+{: .warning }
+BlueCaster가 어댑터를 사용하는 동안에는 시스템의 Bluetooth가 그 어댑터를 쓸 수 없습니다. 그 어댑터로 연결된 키보드, 마우스 등의 장치는 연결이 끊어집니다.
+
+### 시스템 드라이버 사용 {#linux-system-driver}
+
+1. BlueCaster와 도우미를 빌드합니다.
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. 도우미를 설치합니다. 스크립트에는 `setcap`이 필요합니다(Debian과 Ubuntu에서는 `libcap2-bin` 패키지, Fedora에서는 `libcap`).
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. 어댑터 이름을 확인합니다. 첫 번째 어댑터는 보통 `hci0`입니다.
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. 그 이름과 헤드폰의 Bluetooth 주소를 지정해 BlueCaster를 시작합니다.
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **권한:** 도우미가 BlueCaster 대신 어댑터를 열어 주므로 `sudo` 없이 BlueCaster를 실행할 수 있습니다. 이 컴퓨터의 모든 사용자가 도우미를 쓸 수 있습니다.
+- **업데이트:** BlueCaster를 업데이트한 뒤에는 설치 스크립트를 다시 실행하세요.
+- **어댑터가 사용 중일 때:** BlueCaster가 어댑터가 사용 중이라고 알리면 시스템 설정에서 Bluetooth를 끄고 다시 시도하세요.
+- **어댑터를 시스템에 돌려주기:** BlueCaster를 종료하세요. 그러면 시스템이 어댑터를 다시 쓸 수 있습니다. Bluetooth가 꺼진 채로 있으면 시스템 설정에서 Bluetooth를 켜세요.
+
+### 어댑터 직접 사용 {#linux-direct}
+
+1. 소스 폴더에 있는 udev 규칙을 설치합니다.
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. 어댑터를 뽑았다가 다시 꽂습니다.
+
+- **어댑터를 시스템에 돌려주기:** BlueCaster를 종료하세요. 그래도 시스템의 Bluetooth가 어댑터를 쓰지 못하면 어댑터를 뽑았다가 다시 꽂으세요.
+- **펌웨어:** BlueCaster는 자체 펌웨어 폴더를 먼저 찾고, 그다음 `/lib/firmware`를 찾습니다. BlueCaster는 압축된 파일(`.zst`, `.xz`)을 읽지 못합니다. 이런 파일은 BlueCaster의 펌웨어 폴더에 압축을 풀어 넣으세요.
+- **Realtek 어댑터:** TP-Link UB500 같은 어댑터용 펌웨어 로더는 새로 만든 것이며, 아직 실제 하드웨어에서 테스트하지 않았습니다. [Linux의 Realtek 칩](chip-support#realtek-chips-on-linux)을 참고하세요.
+
+### 보낼 소리 선택 {#linux-sound}
+
+BlueCaster가 소리를 캡처하려면 WirePlumber 세션 관리자를 쓰는 [PipeWire](https://pipewire.org)가 필요합니다. Ubuntu, Fedora, Debian(GNOME)의 최신 데스크톱 에디션은 기본적으로 PipeWire를 사용합니다. PulseAudio를 쓰는 시스템에서는 먼저 PipeWire로 전환하세요.
+
+| 옵션 | 보내는 소리 | 스피커 |
+|:-----|:------------|:-------|
+| 없음 | 기본 출력 장치의 소리 | 계속 재생됨 |
+| `-m virtual` | 앱이 **BlueCaster** 출력 장치로 재생하는 모든 소리 | 소리 없음 |
+| `-m virtual --audio-device <name>` | PipeWire 노드 이름이 `<name>`인 출력 장치의 소리 | 소리 없음. 스피커 자체의 장치를 선택한 경우는 예외 |
+
+- **소리를 헤드폰으로만 들으려면** `-m virtual`을 사용하세요. BlueCaster가 **BlueCaster**라는 출력 장치를 추가하고, 스트리밍하는 동안 기본 장치로 설정합니다. 스트리밍이 끝나면 BlueCaster가 이전 기본 출력 장치를 복원합니다.
+- **옵션이 없으면** 스피커에서도 소리가 계속 납니다. 스피커를 음소거해도 헤드폰에서는 소리가 계속 납니다.
+- 스트리밍 중에 기본 출력 장치를 바꾸면 BlueCaster가 새 장치로 전환합니다.
+- Linux에서는 아직 앱 하나만 골라 캡처할 수 없습니다.

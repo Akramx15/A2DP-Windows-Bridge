@@ -20,9 +20,24 @@ Die „nicht getesteten“ Chips haben einen Loader, aber niemand hat ihn bisher
 
 Die Chips ohne Loader funktionieren noch nicht, weil noch niemand einen geschrieben hat. Für einen weiteren MediaTek-Chip können Sie auf dem MT79xx-Loader in `crates/transport/bt-chips/src/mediatek.rs` aufbauen.
 
+### Realtek-Chips unter Linux {#realtek-chips-on-linux}
+
+Unter Linux lädt BlueCaster die Realtek-Firmware mit einem anderen Loader. Dieser Loader wurde noch nicht an einem echten Adapter getestet.
+
+| | Realtek-Chips |
+|:--|:--|
+| Mit Loader | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| Noch kein Loader | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+Die meisten Distributionen liefern die Firmware-Dateien in `/lib/firmware/rtl_bt` mit. Fehlen die Dateien bei Ihrer Distribution, kopieren Sie sie aus dem Ordner `rtl_bt/` von linux-firmware nach `~/.config/bluecaster/firmware`. Der TP-Link UB500 braucht `rtl8761bu_fw.bin` und `rtl8761bu_config.bin`.
+
+Endet ein Dateiname auf `.zst` oder `.xz`, entpacken Sie die Datei nach `~/.config/bluecaster/firmware`.
+
+### Einen Loader hinzufügen
+
 Diese Seite erklärt, wie Sie einen Loader hinzufügen.
 
-- Sie brauchen einen Adapter mit dem betreffenden Chip. Die Maintainer haben keinen.
+- Sie brauchen einen Adapter mit dem Chip, den Sie unterstützen möchten. Die Maintainer haben keinen.
 - Auch ohne selbst Code zu schreiben, können Sie helfen: Die Schritte 1 und 2 liefern den Bericht, den ein Entwickler braucht.
 
 {: .note }

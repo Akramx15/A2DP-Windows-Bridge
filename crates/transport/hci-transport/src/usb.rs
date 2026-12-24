@@ -157,7 +157,8 @@ const SCO_ALT_TRIES: u32 = 10;
 const SCO_ALT_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
 /// The longest SCO packet: header and a 255-byte payload
 const SCO_OUT_SLOT_LEN: usize = 3 + 255;
-/// Consecutive failed SCO reads after which the thread logs a warning
+/// Consecutive SCO reads that failed or lost every packet after which the
+/// thread logs a warning
 const SCO_IN_WARN_ERRORS: u32 = 50;
 
 /// The writer slot of an outgoing packet: 0 commands (control pipe), 1 ACL
@@ -195,14 +196,15 @@ fn sco_packet_size(alt: u8) -> usize {
 
 /// Feeds the isochronous packets of one IN transfer into the SCO stream:
 /// whole SCO packets go to `deliver`. A failed packet drops the partial SCO
-/// packet (what follows cannot continue it). Returns the failed packets.
+/// packet (what follows cannot continue it).
 fn sco_in_transfer<'a>(
     sco: &mut Reassembler,
     packets: impl IntoIterator<Item = Result<&'a [u8], i32>>,
     mut deliver: impl FnMut(&[u8]),
-) -> usize {
-    let mut failed = 0;
+) -> ScoInTransfer {
+    let (mut failed, mut total) = (0, 0);
     for p in packets {
+        total += 1;
         match p {
             Ok(data) if !data.is_empty() => sco.push(data, &mut deliver),
             Ok(_) => {}
@@ -212,7 +214,17 @@ fn sco_in_transfer<'a>(
             }
         }
     }
-    failed
+    ScoInTransfer { failed, all_failed: total > 0 && failed == total }
+}
+
+/// What [`sco_in_transfer`] found
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ScoInTransfer {
+    /// Packets that failed
+    failed: usize,
+    /// Not one packet got through (BlueCaster's driver gives such a read as
+    /// a success; WinUSB does not document what it gives)
+    all_failed: bool,
 }
 
 /// The USBD statuses of a failed IN transfer's packets, for the log: each
@@ -983,6 +995,8 @@ struct ScoStats {
     in_bytes: u64,
     in_errors: u64,
     bad_iso_packets: u64,
+    /// Reads that succeeded without one good packet
+    in_all_failed: u64,
     out_packets: u64,
     out_errors: u64,
 }
@@ -1000,7 +1014,8 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
     let mut reader = ScoReader::new(input);
     let n_out = output.slots();
     let (mut out_next, mut out_oldest, mut out_in_flight) = (0usize, 0usize, 0usize);
-    let mut in_errors_in_a_row = 0u32;
+    // Reads that failed or lost every packet
+    let mut in_lost_in_a_row = 0u32;
     let mut stats = ScoStats::default();
     let mut stats_at = Instant::now();
     let mut logged_out_layout = false;
@@ -1008,14 +1023,15 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
     'run: while !shared.stop.load(Ordering::Acquire) {
         if stats_at.elapsed() >= STATS_EVERY {
             tracing::debug!(
-                "USB: SCO last {:.1} s: in {} packets ({} B), out {}, errors in {} out {}, failed isochronous packets {}",
+                "USB: SCO last {:.1} s: in {} packets ({} B), out {}, errors in {} out {}, failed isochronous packets {} (reads without one good packet {})",
                 stats_at.elapsed().as_secs_f32(),
                 stats.in_packets,
                 stats.in_bytes,
                 stats.out_packets,
                 stats.in_errors,
                 stats.out_errors,
-                stats.bad_iso_packets
+                stats.bad_iso_packets,
+                stats.in_all_failed
             );
             stats = ScoStats::default();
             stats_at = Instant::now();
@@ -1076,16 +1092,33 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
             }
             match result {
                 Ok(()) => {
-                    in_errors_in_a_row = 0;
                     let (mut n, mut bytes) = (0u64, 0u64);
-                    let failed = sco_in_transfer(&mut sco, reader.input.packets(slot), |p| {
+                    let read = sco_in_transfer(&mut sco, reader.input.packets(slot), |p| {
                         n += 1;
                         bytes += p.len() as u64;
                         upstream.deliver(HCI_SCO_DATA_PACKET, p)
                     });
                     stats.in_packets += n;
                     stats.in_bytes += bytes;
-                    stats.bad_iso_packets += failed as u64;
+                    stats.bad_iso_packets += read.failed as u64;
+                    if read.all_failed {
+                        stats.in_all_failed += 1;
+                        in_lost_in_a_row += 1;
+                        if in_lost_in_a_row == SCO_IN_WARN_ERRORS {
+                            tracing::warn!(
+                                target: "hci",
+                                "USB: SCO reads keep failing (packet statuses {})",
+                                failed_packet_statuses(reader.input.packets(slot))
+                            );
+                        } else if stats.in_all_failed <= 3 {
+                            tracing::debug!(
+                                "USB: SCO read {slot}: every packet failed, packet statuses {}",
+                                failed_packet_statuses(reader.input.packets(slot))
+                            );
+                        }
+                    } else {
+                        in_lost_in_a_row = 0;
+                    }
                 }
                 Err(e) if shared.stop.load(Ordering::Acquire) => {
                     tracing::debug!("USB: SCO read ended by the stop: error {e}");
@@ -1093,13 +1126,13 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
                 }
                 Err(e) => {
                     stats.in_errors += 1;
-                    in_errors_in_a_row += 1;
+                    in_lost_in_a_row += 1;
                     sco.reset();
                     if sco_device_gone(e) {
                         tracing::debug!("USB: SCO read: error {e}, the adapter is gone");
                         break;
                     }
-                    if in_errors_in_a_row == SCO_IN_WARN_ERRORS {
+                    if in_lost_in_a_row == SCO_IN_WARN_ERRORS {
                         tracing::warn!(target: "hci", "USB: SCO reads keep failing (error {e})");
                     } else if stats.in_errors <= 3 {
                         // The first few of each stats interval, for the error
@@ -2374,9 +2407,9 @@ mod tests {
 
     fn feed(sco: &mut Reassembler, packets: &[Result<Vec<u8>, i32>]) -> (Vec<Vec<u8>>, usize) {
         let mut out = Vec::new();
-        let failed =
-            sco_in_transfer(sco, packets.iter().map(|p| p.as_deref().map_err(|e| *e)), |p| out.push(p.to_vec()));
-        (out, failed)
+        let read = sco_in_transfer(sco, packets.iter().map(|p| p.as_deref().map_err(|e| *e)), |p| out.push(p.to_vec()));
+        assert_eq!(read.all_failed, !packets.is_empty() && packets.iter().all(Result::is_err));
+        (out, read.failed)
     }
 
     #[test]

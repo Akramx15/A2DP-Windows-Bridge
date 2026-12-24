@@ -11,6 +11,9 @@ pub const APP_CAPTURE_MIN_BUILD: u32 = 19041;
 pub enum CaptureError {
     #[error("no audio output device")]
     NoDevice,
+    /// Linux: PipeWire is not running, or not installed
+    #[error("cannot connect to PipeWire")]
+    NoAudioServer,
     #[error("audio output device not found: {0}")]
     DeviceNotFound(String),
     #[error("application capture needs Windows 10 2004 (build {APP_CAPTURE_MIN_BUILD}) or later; this is build {0}")]

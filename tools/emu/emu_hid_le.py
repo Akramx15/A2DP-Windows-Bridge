@@ -65,8 +65,9 @@ from bumble.pairing import PairingConfig, PairingDelegate
 from bumble.transport import open_transport
 from bumble.transport.common import AsyncPipeSink
 
-from emu_hid import BUILT_IN_SCRIPT, REPORT_DESCRIPTOR, TypingDelegate, mouse, read_script
+from emu_hid import TypingDelegate
 from emu_sink import BLUECASTER_ADDRESS, DUAL_MODE_FEATURES
+from hid_reports import BUILT_IN_SCRIPT, REPORT_DESCRIPTOR, mouse, read_script
 from le_audio.controller import LeEmuController, LeLocalLink, PacketLoggerSnooper
 
 HID_LE_ADDRESS = '00:A2:D0:00:00:05'
@@ -121,14 +122,15 @@ class AcceptListController(LeEmuController):
         super().on_advertising_pdu(pdu)
 
 
-def on_output_report(_connection, value):
+def print_output_report(report):
     """BlueCaster wrote the keyboard lights (Output report ID 1)"""
-    print(f'hid: output report 01 {bytes(value).hex(" ")}', flush=True)
+    print(f'hid: output report {report.hex(" ")}', flush=True)
 
 
-def hid_service(reports):
+def hid_service(reports, on_output=print_output_report):
     """The HID service; `reports` gets report ID -> Input Report characteristic.
-    Report ID 1 also has an Output report: the keyboard lights."""
+    Report ID 1 also has an Output report: the keyboard lights, given to
+    on_output with the report ID first."""
     readable = Attribute.READABLE | Attribute.READ_REQUIRES_ENCRYPTION
     writeable = Attribute.WRITEABLE | Attribute.WRITE_REQUIRES_ENCRYPTION
     lengths = {1: 8, 2: 6, 3: 1}
@@ -150,17 +152,18 @@ def hid_service(reports):
     characteristics.append(Characteristic(
         GATT_REPORT_CHARACTERISTIC,
         Characteristic.READ | Characteristic.WRITE | Characteristic.WRITE_WITHOUT_RESPONSE, readable | writeable,
-        CharacteristicValue(read=lambda _connection: bytes(1), write=on_output_report),
+        CharacteristicValue(read=lambda _connection: bytes(1),
+                            write=lambda _connection, value: on_output(b'\x01' + bytes(value))),
         descriptors=[Descriptor(GATT_REPORT_REFERENCE_DESCRIPTOR, readable, bytes([1, 2]))]))
     return Service(GATT_HUMAN_INTERFACE_DEVICE_SERVICE, characteristics)
 
 
-def advertising_data():
+def advertising_data(name=NAME):
     return bytes(AdvertisingData([
         (AdvertisingData.FLAGS, bytes([0x06])),
         (AdvertisingData.APPEARANCE, APPEARANCE_KEYBOARD.to_bytes(2, 'little')),
         (AdvertisingData.INCOMPLETE_LIST_OF_16_BIT_SERVICE_CLASS_UUIDS, (0x1812).to_bytes(2, 'little')),
-        (AdvertisingData.COMPLETE_LOCAL_NAME, NAME.encode()),
+        (AdvertisingData.COMPLETE_LOCAL_NAME, name.encode()),
     ]))
 
 

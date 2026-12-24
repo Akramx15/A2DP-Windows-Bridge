@@ -388,7 +388,7 @@ pub fn discover(host: Option<&str>, port: u16, timeout: Duration) -> Vec<Receive
         if left.is_zero() || socket.set_read_timeout(Some(left)).is_err() {
             break;
         }
-        let (n, from) = match socket.recv_from(&mut buf) {
+        let (n, from) = match recv_timed(&socket, &mut buf) {
             Ok(r) => r,
             // Windows reports an ICMP port unreachable of an earlier send as
             // a reset on the next receive: keep listening
@@ -410,6 +410,24 @@ pub fn discover(host: Option<&str>, port: u16, timeout: Duration) -> Vec<Receive
     }
     tracing::debug!("receiver discovery: {} receiver(s) found", found.len());
     found
+}
+
+/// A receive that waits no longer than the socket's read timeout and loses
+/// no datagram doing so. On Windows a `recv_from` that times out may take a
+/// datagram with it: one that arrives once the time is up, but before the
+/// waiting thread runs again, is taken off the socket and still reported as
+/// a timeout. A peek takes nothing off the socket, so the wait is a peek
+/// and the receive after it finds the datagram there (as the PC audio link
+/// does it, crate lan-audio).
+fn recv_timed(socket: &UdpSocket, buf: &mut [u8]) -> std::io::Result<(usize, SocketAddr)> {
+    if cfg!(windows)
+        && let Err(e) = socket.peek_from(buf)
+        && matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut)
+    {
+        return Err(e);
+    }
+    // Any other error of the peek is the receive's to report
+    socket.recv_from(buf)
 }
 
 fn connect(host: &str, port: u16) -> Result<TcpStream, String> {

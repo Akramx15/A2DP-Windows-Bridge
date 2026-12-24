@@ -96,6 +96,7 @@ struct Peaks {
     usb_in_flight: usize,
     controller_backlog: u64,
     driver_reads: DriverReads,
+    driver_counts: DriverCounts,
 }
 
 /// BlueCaster driver (protocol 1.1 and later): how late the transport
@@ -165,9 +166,79 @@ impl DriverReads {
     }
 }
 
+/// BlueCaster driver (protocol 1.2 and later): what the driver counted
+/// itself (hci_transport's take_driver_stats). All 0 on WinUSB and older
+/// drivers.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct DriverCounts {
+    /// USB transfers of every kind
+    completed: u64,
+    failed: u64,
+    timed_out: u64,
+    cancelled: u64,
+    isoch_packets_failed: u64,
+    isoch_gaps: u64,
+    completion_max: Duration,
+}
+
+impl DriverCounts {
+    /// The own driver is a Windows driver: nothing counted elsewhere
+    #[cfg(not(windows))]
+    fn take() -> DriverCounts {
+        DriverCounts::default()
+    }
+
+    #[cfg(windows)]
+    fn take() -> DriverCounts {
+        let Some(s) = hci_transport::usb_link::driver::take_driver_stats() else { return DriverCounts::default() };
+        let mut c = DriverCounts {
+            isoch_packets_failed: s.isoch_in_packets_failed + s.isoch_out_packets_failed,
+            isoch_gaps: s.isoch_gaps,
+            completion_max: Duration::from_nanos(s.completion_max.saturating_mul(100)),
+            ..Default::default()
+        };
+        for t in [s.control, s.pipe_in, s.pipe_out, s.isoch_in, s.isoch_out] {
+            c.completed += t.completed;
+            c.failed += t.failed;
+            c.timed_out += t.timed_out;
+            c.cancelled += t.cancelled;
+        }
+        c
+    }
+
+    fn add(&mut self, o: &DriverCounts) {
+        self.completed += o.completed;
+        self.failed += o.failed;
+        self.timed_out += o.timed_out;
+        self.cancelled += o.cancelled;
+        self.isoch_packets_failed += o.isoch_packets_failed;
+        self.isoch_gaps += o.isoch_gaps;
+        self.completion_max = self.completion_max.max(o.completion_max);
+    }
+
+    /// " | driver counted: ..." for the health line; empty without counters
+    fn line(&self) -> String {
+        if *self == DriverCounts::default() {
+            return String::new();
+        }
+        format!(
+            " | driver counted: {} transfers ({} failed, {} timed out, {} cancelled), isochronous packets failed {}, \
+             gaps {}, completions <= {:.1} us",
+            self.completed,
+            self.failed,
+            self.timed_out,
+            self.cancelled,
+            self.isoch_packets_failed,
+            self.isoch_gaps,
+            self.completion_max.as_secs_f64() * 1e6
+        )
+    }
+}
+
 impl Peaks {
     fn max(&mut self, o: &Peaks) {
         self.driver_reads.add(&o.driver_reads);
+        self.driver_counts.add(&o.driver_counts);
         self.capture_gap = self.capture_gap.max(o.capture_gap);
         self.encode_gap = self.encode_gap.max(o.encode_gap);
         self.queue_depth = self.queue_depth.max(o.queue_depth);
@@ -377,6 +448,7 @@ impl StreamHealth {
             p.usb_in_flight,
         );
         s += &p.driver_reads.line();
+        s += &p.driver_counts.line();
         let mut radio_parts = Vec::new();
         if let Some(r) = radio.rssi {
             radio_parts.push(format!("RSSI {r}"));
@@ -467,6 +539,7 @@ fn take_peaks(s: &LinkStats, capture: CaptureReading) -> Peaks {
         usb_in_flight,
         controller_backlog: t.controller_backlog_max.take(),
         driver_reads: DriverReads::take(),
+        driver_counts: DriverCounts::take(),
     }
 }
 
@@ -570,6 +643,27 @@ mod tests {
         let mut a = Peaks { send_gap: Duration::from_millis(20), queue_depth: 3, ..Default::default() };
         a.max(&Peaks { send_gap: Duration::from_millis(10), queue_depth: 9, ..Default::default() });
         assert_eq!((a.send_gap, a.queue_depth), (Duration::from_millis(20), 9));
+    }
+
+    #[test]
+    fn driver_counts_add_up_and_stay_out_of_the_line_without_any() {
+        assert_eq!(DriverCounts::default().line(), "");
+        let us = Duration::from_micros;
+        let mut a = DriverCounts { completed: 100, failed: 1, completion_max: us(4), ..Default::default() };
+        a.add(&DriverCounts {
+            completed: 50,
+            timed_out: 2,
+            cancelled: 3,
+            isoch_packets_failed: 6,
+            isoch_gaps: 1,
+            completion_max: us(9),
+            ..Default::default()
+        });
+        assert_eq!(
+            a.line(),
+            " | driver counted: 150 transfers (1 failed, 2 timed out, 3 cancelled), isochronous packets failed 6, \
+             gaps 1, completions <= 9.0 us"
+        );
     }
 
     #[test]
