@@ -9,16 +9,20 @@ use std::time::{Duration, Instant};
 
 use bt_chips::quirks;
 use bt_engine::avdtp::{Failure, SessionEvent, Step};
+use bt_engine::avrcp::AvrcpEvent;
 use bt_engine::hci::{ControllerInfo, Fault};
 use bt_engine::{Engine, Event, Time};
 use bt_hci::capture::{HciCapture, LOG_MESSAGE_PACKET};
 use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
 use bt_hci::{ControlRequest, HciBackend, Upstream};
 use bt_proto::BdAddr;
+use media_queue::LinkStats;
 use media_queue::media::RTP_HEADER_SIZE;
 
+use crate::channels::Channels;
 use crate::loader::{LoadFailure, LoaderSetup, Loading, Need, Next};
 use crate::media::Media;
+use crate::playback::Playback;
 use crate::{Answer, Error, Inbox, KeyStore, Message, Observer, Reply, Request, Setup, StartError, Tuning};
 
 /// Beyond every limit of the engine's own for the same: only so that no
@@ -30,7 +34,7 @@ fn limit(request: &Request) -> Duration {
         Request::Configure(_) => 40,
         Request::Start => 15,
         Request::Suspend | Request::Close => 15,
-        Request::Disconnect => 40,
+        Request::Release | Request::Disconnect => 40,
     })
 }
 
@@ -108,6 +112,8 @@ pub struct Runner {
     capture: HciCapture,
     keys: Box<dyn KeyStore>,
     media: Media,
+    /// The queues of the headphones beside the stream's
+    outputs: Vec<(BdAddr, Media)>,
     observer: Box<dyn Observer>,
     tuning: fn() -> Tuning,
     /// [`crate::Config::media_flush`], unless switched off
@@ -123,6 +129,11 @@ pub struct Runner {
     /// The loader at work; the engine starts after it
     loading: Option<Loading>,
     outgoing: Outgoing,
+    stats: Arc<LinkStats>,
+    playback: Playback,
+    channels: Channels,
+    /// Buttons reach the player
+    media_keys: bool,
     send_failures: u32,
     /// [`Engine::unclaimed`] as last logged
     unclaimed: u64,
@@ -140,6 +151,7 @@ impl Runner {
             capture: setup.capture,
             keys: setup.keys,
             media,
+            outputs: Vec::new(),
             observer: setup.observer,
             tuning: setup.tuning,
             ready: Some(ready),
@@ -150,6 +162,10 @@ impl Runner {
             loader: setup.loader,
             loading: None,
             outgoing: Outgoing::default(),
+            stats: setup.stats,
+            playback: Playback::default(),
+            channels: Channels::default(),
+            media_keys: true,
             send_failures: 0,
             unclaimed: 0,
             stopping: None,
@@ -159,6 +175,32 @@ impl Runner {
 
     fn now(&self) -> Time {
         self.start.elapsed()
+    }
+
+    fn is_output(&self, addr: BdAddr) -> bool {
+        self.outputs.iter().any(|o| o.0 == addr)
+    }
+
+    /// The queue of the stream to `addr`
+    fn media_to(&mut self, addr: BdAddr) -> &mut Media {
+        match self.outputs.iter_mut().find(|o| o.0 == addr) {
+            Some(o) => &mut o.1,
+            None => &mut self.media,
+        }
+    }
+
+    /// Every queue, the stream's first
+    fn all_media(&mut self) -> impl Iterator<Item = &mut Media> {
+        std::iter::once(&mut self.media).chain(self.outputs.iter_mut().map(|o| &mut o.1))
+    }
+
+    fn every_media(&self) -> impl Iterator<Item = &Media> {
+        std::iter::once(&self.media).chain(self.outputs.iter().map(|o| &o.1))
+    }
+
+    /// The devices whose streams play
+    fn playing(&self) -> Vec<BdAddr> {
+        self.every_media().filter_map(Media::playing).collect()
     }
 
     pub fn run(mut self, host: &Arc<Inbox>, inbox: &Receiver<Message>) {
@@ -174,7 +216,8 @@ impl Runner {
             Err(e) => self.ended = Some(End::Open(e)),
         }
         host.running.store(false, Ordering::Release);
-        self.media.end();
+        self.all_media().for_each(Media::end);
+        self.channels.stop();
         self.backend.close();
         let end = self.ended.take().unwrap_or(End::Asked);
         let why = end.to_string();
@@ -226,9 +269,10 @@ impl Runner {
             let others = [
                 self.engine.next_timeout(),
                 self.stopping,
-                self.media.next_tick(),
+                self.every_media().filter_map(Media::next_tick).min(),
                 self.outgoing.next_timeout(now),
                 self.loading.as_ref().map(Loading::next_timeout),
+                self.playback.next_tick(),
             ];
             let next = waiters.chain(others.into_iter().flatten()).min();
             let wait = next.map_or(IDLE_WAIT, |t| t.saturating_sub(now));
@@ -246,6 +290,9 @@ impl Runner {
             }
             if self.outgoing.overdue(now) {
                 self.fail(End::Transport("the adapter does not send packets any more".into()));
+            }
+            if let Some(status) = self.playback.on_timeout(now, self.captured()) {
+                self.engine.set_playback_status(now, status);
             }
             self.log_unclaimed();
             self.expire_waiters(now);
@@ -277,7 +324,14 @@ impl Runner {
             }
             Message::Sent => self.outgoing.busy = None,
             Message::TransportFailed(why) => self.fail(End::Transport(why)),
-            Message::Media => self.media.on_queued(),
+            Message::Media => self.all_media().for_each(Media::on_queued),
+            Message::AddOutput(addr, control, mut media) => {
+                media.set_acl_len(self.media.acl_len());
+                self.remove_output(addr);
+                self.engine.set_beside(addr, Some(control));
+                self.outputs.push((addr, *media));
+            }
+            Message::RemoveOutput(addr) => self.remove_output(addr),
             Message::Request(addr, request, reply) => {
                 self.waiters.push(Waiter { addr, request: request.clone(), reply, deadline: now + limit(&request) });
                 self.on_request(now, addr, request);
@@ -288,7 +342,19 @@ impl Runner {
                 self.engine.probe();
             }
             Message::AfhChannels(map) => self.engine.set_afh_channels(map),
-            Message::Central(addr) => self.engine.request_central(now, addr),
+            Message::FollowClock(addr) => {
+                if self.engine.follow_clock(now, addr) {
+                    tracing::info!("role switch: asking to be the central of the A2DP link");
+                }
+            }
+            Message::Inquire(units) => self.engine.inquire(now, units),
+            Message::CancelInquiry => self.engine.cancel_inquiry(now),
+            Message::AskName(addr, hint, within) => self.engine.ask_name(now, addr, hint, within),
+            Message::CancelName => self.engine.cancel_name(now),
+            Message::Channel(request) => self.channels.on_request(now, &mut self.engine, request),
+            Message::Volume(addr, volume) => self.engine.set_volume(now, addr, volume),
+            Message::RestoreVolume(volume) => self.engine.set_restore_volume(volume),
+            Message::MediaKeys(on) => self.media_keys = on,
             Message::Stop { lost: true } => self.ended = Some(End::Asked),
             Message::Stop { lost: false } => {
                 self.stopping = Some(now + STOP_TIMEOUT);
@@ -317,6 +383,10 @@ impl Runner {
                 self.flush_media(now, addr);
                 self.engine.close_stream(now, addr);
             }
+            Request::Release => {
+                self.flush_media(now, addr);
+                self.engine.release(now, addr);
+            }
             // Answered once the link is down ([`Runner::settle_disconnects`])
             Request::Disconnect => {
                 self.flush_media(now, addr);
@@ -341,13 +411,19 @@ impl Runner {
         });
     }
 
+    fn remove_output(&mut self, addr: BdAddr) {
+        self.engine.set_beside(addr, None);
+        self.outputs.iter_mut().filter(|o| o.0 == addr).for_each(|o| o.1.end());
+        self.outputs.retain(|o| o.0 != addr);
+    }
+
     /// The stream is about to stop: takes no more audio, and hands the
     /// engine all there is, which sends it before it stops the stream
     fn flush_media(&mut self, now: Time, addr: BdAddr) {
-        if self.media.pause(addr) {
-            while let Some(p) = self.media.pop() {
+        if self.media_to(addr).pause(addr) {
+            while let Some(p) = self.media_to(addr).pop() {
                 let taken = self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload());
-                self.media.on_sent(&p, taken);
+                self.media_to(addr).on_sent(&p, taken);
             }
         }
     }
@@ -356,6 +432,28 @@ impl Runner {
     fn update_flush(&mut self) {
         let off = (self.tuning)().media_flush_off;
         self.engine.set_media_flush(self.media_flush.filter(|_| !off));
+    }
+
+    /// Audio frames captured so far
+    fn captured(&self) -> u64 {
+        self.stats.capture_frames.load(Ordering::Relaxed)
+    }
+
+    fn on_avrcp(&mut self, addr: BdAddr, event: AvrcpEvent) {
+        let (now, frames) = (self.now(), self.captured());
+        match event {
+            // The player is watched for as long as the stream's headphones
+            // are there
+            AvrcpEvent::Connected { .. } | AvrcpEvent::Disconnected { .. } if self.is_output(addr) => {}
+            AvrcpEvent::Connected { .. } => self.playback.start(now, frames),
+            AvrcpEvent::Disconnected { .. } => self.playback.stop(),
+            AvrcpEvent::Button { operation, pressed: true } if self.media_keys => {
+                if let Some(status) = self.playback.on_button(now, operation, frames) {
+                    self.engine.set_playback_status(now, status);
+                }
+            }
+            _ => {}
+        }
     }
 
     fn fail(&mut self, why: End) {
@@ -452,40 +550,46 @@ impl Runner {
     /// The next audio packet, once the controller has room for it. Until
     /// then it stays in the queue, whose depth shows how the link does.
     fn feed_media(&mut self) {
-        let Some(addr) = self.media.playing() else { return };
+        for addr in self.playing() {
+            self.feed(addr);
+        }
+    }
+
+    fn feed(&mut self, addr: BdAddr) {
         let tuning = (self.tuning)();
         let max = u16::from(tuning.controller_media_max);
         let room = self.engine.media_ready(addr)
             && (max == 0 || self.engine.controller_packets(addr).0 < max)
             // With nothing of the stream's own in front of it
             && self.can_send(HCI_ACL_DATA_PACKET);
-        let Some(p) = self.media.next(room) else { return };
+        let Some(p) = self.media_to(addr).next(room) else { return };
         if tuning.packet_dump {
-            self.media.dump(&p);
+            self.media_to(addr).dump(&p);
         }
         let now = self.now();
         let taken = self.engine.send_media(now, addr, p.timestamp, p.marker, p.rtp, p.payload());
-        self.media.on_sent(&p, taken);
+        self.media_to(addr).on_sent(&p, taken);
     }
 
     fn look_at_controller(&mut self) {
-        if let Some(addr) = self.media.playing() {
+        for addr in self.playing() {
             let (waiting, completed) = self.engine.controller_packets(addr);
-            self.media.on_controller(waiting, completed);
+            self.media_to(addr).on_controller(waiting, completed);
         }
     }
 
     /// A link that takes no packets any more is dropped. Nothing else could
     /// be sent over it either, not even the end of the stream.
     fn watch_stream(&mut self, now: Time) {
-        let Some(addr) = self.media.playing() else { return };
-        let (waiting, completed) = self.engine.controller_packets(addr);
-        if let Some((took, waiting)) = self.media.on_tick(now, waiting, completed) {
-            tracing::warn!(
-                "stream: no packet completed for {} s with {waiting} waiting in the controller; dropping the link to connect again",
-                took.as_secs()
-            );
-            self.engine.drop_link(now, addr);
+        for addr in self.playing() {
+            let (waiting, completed) = self.engine.controller_packets(addr);
+            if let Some((took, waiting)) = self.media_to(addr).on_tick(now, waiting, completed) {
+                tracing::warn!(
+                    "stream: no packet completed for {} s with {waiting} waiting in the controller; dropping the link to connect again",
+                    took.as_secs()
+                );
+                self.engine.drop_link(now, addr);
+            }
         }
     }
 
@@ -518,7 +622,7 @@ impl Runner {
             self.send(HCI_COMMAND_DATA_PACKET, &p);
             return true;
         }
-        let waits = self.engine.has_acl() || self.media.waits();
+        let waits = self.engine.has_acl() || self.every_media().any(Media::waits);
         if self.room(HCI_ACL_DATA_PACKET, waits)
             && let Some(p) = self.engine.next_acl()
         {
@@ -573,10 +677,11 @@ impl Runner {
 
     /// Answers each disconnect of which nothing is left to wait for
     fn settle_disconnects(&mut self) {
-        let asked = self.waiters.iter().filter(|w| w.request == Request::Disconnect).map(|w| w.addr);
+        let ends = |r: &Request| matches!(r, Request::Release | Request::Disconnect);
+        let asked = self.waiters.iter().filter(|w| ends(&w.request)).map(|w| w.addr);
         for addr in asked.collect::<Vec<_>>() {
             if !self.links.contains(&addr.0) && !self.connecting(|a| a == addr) {
-                self.answer(addr, |r| *r == Request::Disconnect, || Ok(Answer::default()));
+                self.answer(addr, ends, || Ok(Answer::default()));
             }
         }
     }
@@ -605,11 +710,14 @@ impl Runner {
                 tracing::debug!("new link key (type {key_type})");
                 return self.keys.store(*addr, *key, *key_type);
             }
+            // Their owners' alone
+            Event::Channel(event) => return self.channels.on_event(now, &mut self.engine, event),
+            Event::Records { id, result } => return self.channels.on_records(*id, result),
             _ => {}
         }
         // A stream one device starts while another one's plays is not fed
         let ignored = matches!(event, Event::Stream { addr, event: SessionEvent::Started { by_device: true } }
-            if self.media.playing().is_some_and(|a| a != *addr));
+            if !self.is_output(*addr) && self.media.playing().is_some_and(|a| a != *addr));
         self.observer.event(event);
         match event {
             Event::Ready(info) => {
@@ -629,7 +737,8 @@ impl Runner {
             }
             Event::LinkDown { addr, .. } => {
                 self.links.remove(&addr.0);
-                self.media.closed(*addr);
+                self.media_to(*addr).closed(*addr);
+                self.channels.on_disconnected(&mut self.engine, *addr);
             }
             Event::Connected { addr, endpoints, .. } => {
                 let answer = || Ok(Answer { endpoints: endpoints.clone(), payload: 0 });
@@ -639,11 +748,14 @@ impl Runner {
                 self.answer(*addr, |r| *r == Request::Connect, || Err(Error::Connect(*failure)));
             }
             // A connect goes on: its own event ends it
-            Event::Disconnected { addr, .. } => {
+            Event::Disconnected { addr, .. } | Event::Released { addr } => {
+                self.channels.on_disconnected(&mut self.engine, *addr);
+                self.answer(*addr, |r| *r == Request::Release, || Ok(Answer::default()));
                 let ends = |r: &Request| !matches!(r, Request::Connect | Request::Disconnect);
                 self.answer(*addr, ends, || Err(Error::Disconnected));
             }
             Event::Stream { addr, event } if !ignored => self.on_stream(*addr, event),
+            Event::Avrcp { addr, event } => self.on_avrcp(*addr, *event),
             _ => {}
         }
     }
@@ -651,7 +763,7 @@ impl Runner {
     fn on_stream(&mut self, addr: BdAddr, event: &SessionEvent) {
         let done = || Ok(Answer::default());
         match event {
-            SessionEvent::Discovered(_) => {}
+            SessionEvent::Discovered(_) | SessionEvent::Stray { .. } => {}
             SessionEvent::Opened { mtu, .. } => {
                 let payload = usize::from(*mtu).saturating_sub(RTP_HEADER_SIZE);
                 let answer = || Ok(Answer { endpoints: Vec::new(), payload });
@@ -659,18 +771,18 @@ impl Runner {
             }
             SessionEvent::Started { .. } => {
                 let (now, completed) = (self.now(), self.engine.controller_packets(addr).1);
-                let stale = self.media.start(addr, now, completed);
+                let stale = self.media_to(addr).start(addr, now, completed);
                 if stale > 0 {
                     tracing::debug!("dropped {stale} media packet(s) queued before the stream started");
                 }
                 self.answer(addr, |r| *r == Request::Start, done);
             }
             SessionEvent::Suspended { .. } => {
-                self.media.suspended(addr);
+                self.media_to(addr).suspended(addr);
                 self.answer(addr, |r| *r == Request::Suspend, done);
             }
             SessionEvent::Closed { .. } => {
-                self.media.closed(addr);
+                self.media_to(addr).closed(addr);
                 self.answer(addr, |r| matches!(r, Request::Close | Request::Suspend), done);
                 // The device ended what was being set up
                 let ended = || Err(Error::Stream(Failure::BadState));
@@ -687,11 +799,11 @@ impl Runner {
                 };
                 // Still playing: the audio goes on
                 if *step == Step::Suspend && *failure != Failure::BadState {
-                    self.media.resume(addr);
+                    self.media_to(addr).resume(addr);
                 }
                 self.answer(addr, about, || Err(Error::Stream(*failure)));
             }
-            SessionEvent::Delay(delay) => self.media.set_sink_delay(addr, *delay),
+            SessionEvent::Delay(delay) => self.media_to(addr).set_sink_delay(addr, *delay),
         }
     }
 }

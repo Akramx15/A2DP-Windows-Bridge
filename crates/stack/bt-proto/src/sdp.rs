@@ -35,11 +35,18 @@ pub mod uuid {
     use super::Uuid;
 
     pub const L2CAP: Uuid = Uuid::short(0x0100);
+    pub const RFCOMM: Uuid = Uuid::short(0x0003);
+    pub const AVCTP: Uuid = Uuid::short(0x0017);
     pub const AVDTP: Uuid = Uuid::short(0x0019);
     pub const PUBLIC_BROWSE_ROOT: Uuid = Uuid::short(0x1002);
+    /// The Device ID record
+    pub const PNP_INFORMATION: Uuid = Uuid::short(0x1200);
     pub const AUDIO_SOURCE: Uuid = Uuid::short(0x110A);
     pub const AUDIO_SINK: Uuid = Uuid::short(0x110B);
+    pub const AV_REMOTE_CONTROL_TARGET: Uuid = Uuid::short(0x110C);
     pub const ADVANCED_AUDIO: Uuid = Uuid::short(0x110D);
+    pub const AV_REMOTE_CONTROL: Uuid = Uuid::short(0x110E);
+    pub const AV_REMOTE_CONTROL_CONTROLLER: Uuid = Uuid::short(0x110F);
 }
 
 pub mod attribute {
@@ -48,6 +55,12 @@ pub mod attribute {
     pub const PROTOCOL_DESCRIPTOR_LIST: u16 = 0x0004;
     pub const BROWSE_GROUP_LIST: u16 = 0x0005;
     pub const PROFILE_DESCRIPTOR_LIST: u16 = 0x0009;
+    /// In the first language of the record, as is usual
+    pub const SERVICE_NAME: u16 = 0x0100;
+    /// Of the Device ID record only: others have other things there
+    pub const VENDOR_ID: u16 = 0x0201;
+    pub const PRODUCT_ID: u16 = 0x0202;
+    pub const VENDOR_ID_SOURCE: u16 = 0x0205;
     pub const SUPPORTED_FEATURES: u16 = 0x0311;
 }
 

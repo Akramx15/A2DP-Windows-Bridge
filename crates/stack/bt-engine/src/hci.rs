@@ -11,14 +11,17 @@ use std::fmt;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
-use bt_proto::hci::{Command, status};
+use bt_proto::hci::{Command, opcode, status};
 use bt_proto::wire::Reader;
 
 use crate::Time;
+use crate::details::is_optional;
 
 /// A controller answers within milliseconds; CSR adapters took up to 2 s for
 /// a link policy command
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
+/// For a reading nothing depends on ([`is_optional`])
+pub const OPTIONAL_TIMEOUT: Duration = Duration::from_millis(1500);
 /// HCI Reset is sent again after this: an adapter just plugged in may miss
 /// the first
 const RESET_RETRY: Duration = Duration::from_secs(1);
@@ -27,9 +30,9 @@ const RESET_TRIES: u32 = 5;
 const MAX_UNANSWERED: u32 = 3;
 
 /// The events the stack reads: all of a BR/EDR controller's up to version
-/// 2.0 (bits 0 to 44), Encryption Key Refresh Complete and the events of
-/// Secure Simple Pairing (47 to 53); no LE events
-const EVENT_MASK: u64 = 0x003F_9FFF_FFFF_FFFF;
+/// 2.0 (bits 0 to 44), Extended Inquiry Result, Encryption Key Refresh
+/// Complete and the events of Secure Simple Pairing (46 to 53); no LE events
+const EVENT_MASK: u64 = 0x003F_DFFF_FFFF_FFFF;
 /// Those of a controller without Secure Simple Pairing: the mask every
 /// controller starts with (Core Vol 4 Part E, 7.3.1)
 const BASIC_EVENT_MASK: u64 = 0x0000_1FFF_FFFF_FFFF;
@@ -84,6 +87,16 @@ impl Commands {
                 *o &= !(1u8.checked_shl(bit.into()).unwrap_or(0));
             }
         }
+    }
+
+    /// Whether the controller lists a command; all, if it lists none
+    pub fn lists(&self, octet: usize, bit: u8) -> bool {
+        self.has(octet, bit) || self.0 == [0; 64]
+    }
+
+    /// Read Clock: the time base of a stream that follows the link's clock
+    pub fn read_clock(&self) -> bool {
+        self.lists(15, 7)
     }
 
     pub fn read_encryption_key_size(&self) -> bool {
@@ -143,7 +156,7 @@ impl ControllerInfo {
     }
 
     /// What links may do, as far as the controller can
-    fn link_policy(&self) -> u16 {
+    pub fn link_policy(&self) -> u16 {
         let allow = |bit, setting| if self.features_unknown() || self.feature(bit) { setting } else { 0 };
         allow(5, POLICY_ROLE_SWITCH) | allow(7, POLICY_SNIFF)
     }
@@ -168,6 +181,8 @@ pub enum Output {
     Answered(Command, Vec<u8>),
     /// A command failed, with the HCI status
     Refused(Command, u8),
+    /// A command nothing depends on got no answer
+    Unanswered(Command),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,7 +293,11 @@ impl Hci {
         let command = self.queue.pop_front()?;
         self.credits -= 1;
         let packet = command.encode();
-        let wait = if command == Command::Reset { RESET_RETRY } else { COMMAND_TIMEOUT };
+        let wait = match command.opcode() {
+            opcode::RESET => RESET_RETRY,
+            op if is_optional(op) => OPTIONAL_TIMEOUT,
+            _ => COMMAND_TIMEOUT,
+        };
         self.sent.push(Sent { command, deadline: now + wait });
         Some(packet)
     }
@@ -428,6 +447,10 @@ impl Hci {
                 }
                 self.resets += 1;
                 self.queue.push_front(Command::Reset);
+                continue;
+            }
+            if is_optional(command.opcode()) {
+                self.out.push_back(Output::Unanswered(command));
                 continue;
             }
             self.unanswered += 1;
@@ -605,6 +628,22 @@ pub(crate) mod tests {
         // Nothing is sent to it any more
         h.send(Command::ReadBdAddr);
         assert_eq!(h.next_command(now), None);
+    }
+
+    #[test]
+    fn a_reading_without_an_answer_holds_nothing_up() {
+        let mut h = ready();
+        let read = Command::Raw { opcode: 0x041D, params: vec![1, 0] };
+        for _ in 0..MAX_UNANSWERED {
+            h.send(read.clone());
+            h.send(Command::ReadBdAddr);
+            assert!(h.next_command(T0).is_some() && h.next_command(T0).is_none());
+            h.on_timeout(OPTIONAL_TIMEOUT);
+            assert_eq!(h.next_output(), Some(Output::Unanswered(read.clone())));
+            assert_eq!(h.next_command(T0), Some(vec![0x09, 0x10, 0]));
+            h.on_command_complete(0x1009, 1, &answer(0x1009));
+            assert!(matches!(h.next_output(), Some(Output::Answered(Command::ReadBdAddr, _))));
+        }
     }
 
     pub(crate) fn ready() -> Hci {

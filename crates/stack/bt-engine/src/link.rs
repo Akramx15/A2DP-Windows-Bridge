@@ -16,6 +16,7 @@ use bt_proto::BdAddr;
 use bt_proto::hci::{Command, Event, LinkType, Role, status};
 
 use crate::Time;
+use crate::note::Note;
 
 /// Beyond the controller's own page timeout: it lost the page
 const PAGE_GRACE: Duration = Duration::from_secs(3);
@@ -91,6 +92,7 @@ pub enum Output {
         key: [u8; 16],
         key_type: u8,
     },
+    Note(BdAddr, Note),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +105,8 @@ enum Security {
     /// Ours collided with the device's own, which goes on
     Device {
         deadline: Time,
+        /// It was the encryption, not the authentication
+        encryption: bool,
         status: u8,
     },
 }
@@ -279,6 +283,7 @@ impl Links {
             // comes up a moment later.
             p.state = PageState::Crossed;
             p.deadline = now + CROSSED_TIMEOUT;
+            self.out.push_back(Output::Note(p.addr, Note::CrossedPage));
             return;
         }
         self.page_failed(now, status);
@@ -331,7 +336,11 @@ impl Links {
 
     fn security_ended(&mut self, handle: u16, result: Result<(), u8>) {
         if let Some(l) = self.link(handle) {
-            l.security = Security::None;
+            let (addr, before) = (l.addr, std::mem::replace(&mut l.security, Security::None));
+            if let Security::Device { encryption, .. } = before {
+                let note = if result.is_ok() { Note::DeviceSecured } else { Note::DeviceDidNotSecure { encryption } };
+                self.out.push_back(Output::Note(addr, note));
+            }
             self.out.push_back(Output::Security { handle, result });
         }
     }
@@ -376,7 +385,7 @@ impl Links {
     }
 
     /// Authentication or encryption failed with this status
-    fn security_refused(&mut self, now: Time, handle: u16, status: u8) {
+    fn security_refused(&mut self, now: Time, handle: u16, status: u8, encryption: bool) {
         let Some(l) = self.link(handle) else { return };
         if l.checking {
             // The device was faster; the answer about its key ends this
@@ -389,7 +398,9 @@ impl Links {
         let ours = matches!(l.security, Security::Running { .. });
         // The key is fine: the device secures the link itself
         if ours && matches!(status, status::LMP_TRANSACTION_COLLISION | status::DIFFERENT_TRANSACTION_COLLISION) {
-            l.security = Security::Device { deadline: now + DEVICE_SECURITY_TIMEOUT, status };
+            l.security = Security::Device { deadline: now + DEVICE_SECURITY_TIMEOUT, encryption, status };
+            let addr = l.addr;
+            self.out.push_back(Output::Note(addr, Note::Collision { encryption, status }));
         } else if ours {
             self.security_ended(handle, Err(status));
         }
@@ -420,7 +431,7 @@ impl Links {
                     self.command(Command::SetConnectionEncryption { handle, on: true });
                 }
             }
-            Event::AuthenticationComplete { status, handle } => self.security_refused(now, handle, status),
+            Event::AuthenticationComplete { status, handle } => self.security_refused(now, handle, status, false),
             Event::EncryptionChange { status: status::SUCCESS, handle, on: true, key_size } => {
                 self.encryption_on(now, handle, key_size);
             }
@@ -430,7 +441,7 @@ impl Links {
                 l.checking = false;
                 self.security_ended(handle, Err(status::AUTHENTICATION_FAILURE));
             }
-            Event::EncryptionChange { status, handle, .. } => self.security_refused(now, handle, status),
+            Event::EncryptionChange { status, handle, .. } => self.security_refused(now, handle, status, true),
             Event::RoleChange { status: status::SUCCESS, addr, role } => {
                 match self.links.iter_mut().find(|l| l.addr == addr) {
                     Some(l) => {
@@ -506,11 +517,14 @@ impl Links {
             closing: None,
         });
         self.wanted.retain(|a| *a != addr);
-        if page.is_some_and(|p| p.state == PageState::Cancelled) {
+        if page.as_ref().is_some_and(|p| p.state == PageState::Cancelled) {
             // Up before the cancel reached it: nobody wants it any more
             self.out.push_back(Output::PageFailed { addr, status: status::UNKNOWN_CONNECTION });
             self.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
         } else {
+            if page.is_some_and(|p| p.state == PageState::Crossed) {
+                self.out.push_back(Output::Note(addr, Note::CrossedLink));
+            }
             self.out.push_back(Output::Up { handle, addr, incoming, reused: false });
         }
         self.page_next(now);
@@ -533,9 +547,8 @@ impl Links {
                     self.page_ended(now, status);
                 }
             }
-            Command::AuthenticationRequested { handle } | Command::SetConnectionEncryption { handle, .. } => {
-                self.security_refused(now, handle, status);
-            }
+            Command::AuthenticationRequested { handle } => self.security_refused(now, handle, status, false),
+            Command::SetConnectionEncryption { handle, .. } => self.security_refused(now, handle, status, true),
             Command::ReadEncryptionKeySize { handle } if self.link(handle).is_some_and(|l| l.checking) => {
                 self.key_checked(now, handle, None, status);
             }
@@ -575,7 +588,7 @@ impl Links {
         }
         let ended = |l: &Link| match l.security {
             Security::Running { deadline } if deadline <= now => Some((l.handle, status::CONNECTION_TIMEOUT)),
-            Security::Device { deadline, status } if deadline <= now => Some((l.handle, status)),
+            Security::Device { deadline, status, .. } if deadline <= now => Some((l.handle, status)),
             _ => None,
         };
         while let Some((handle, status)) = self.links.iter().find_map(ended) {
@@ -600,8 +613,14 @@ mod tests {
         Links::new(20 * S, false)
     }
 
+    /// All but the notes
     fn out(l: &mut Links) -> Vec<Output> {
-        std::iter::from_fn(|| l.next_output()).collect()
+        std::iter::from_fn(|| l.next_output()).filter(|o| !matches!(o, Output::Note(..))).collect()
+    }
+
+    fn notes(l: &mut Links) -> Vec<Note> {
+        let note = |o| if let Output::Note(A, note) = o { Some(note) } else { None };
+        std::iter::from_fn(|| l.next_output()).filter_map(note).collect()
     }
 
     fn page(addr: BdAddr) -> Output {
@@ -823,6 +842,28 @@ mod tests {
         l.on_event(T0, &Event::AuthenticationComplete { status: 0x2A, handle: 1 });
         l.on_event(T0, &encrypted());
         assert_eq!(out(&mut l).last(), Some(&Output::Security { handle: 1, result: Ok(()) }));
+    }
+
+    #[test]
+    fn what_a_collision_and_a_crossed_page_came_to_is_told() {
+        let mut l = links();
+        l.connect(T0, A);
+        l.on_event(T0, &complete(status::CONNECTION_ALREADY_EXISTS, 0, A));
+        l.on_event(T0, &complete(0, 1, A));
+        assert_eq!(notes(&mut l), [Note::CrossedPage, Note::CrossedLink]);
+        for device_goes_on in [true, false] {
+            l.secure(T0, 1);
+            l.on_event(T0, &Event::EncryptionChange { status: 0x2A, handle: 1, on: false, key_size: None });
+            assert_eq!(notes(&mut l), [Note::Collision { encryption: true, status: 0x2A }]);
+            if device_goes_on {
+                l.on_event(T0, &encrypted());
+                assert_eq!(notes(&mut l), [Note::DeviceSecured]);
+                l.on_event(T0, &Event::EncryptionChange { status: 0, handle: 1, on: false, key_size: None });
+            } else {
+                l.on_timeout(DEVICE_SECURITY_TIMEOUT);
+                assert_eq!(notes(&mut l), [Note::DeviceDidNotSecure { encryption: true }]);
+            }
+        }
     }
 
     /// Encryption came on; what the controller tells of its key
