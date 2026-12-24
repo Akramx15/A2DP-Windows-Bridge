@@ -130,6 +130,7 @@ unsafe extern "C" {
     pub fn bluecaster_cmd_read_clock(con_handle: u16) -> u8;
     pub fn bluecaster_cmd_read_link_quality(con_handle: u16) -> u8;
     pub fn bluecaster_cmd_le_read_iso_link_quality(cis_handle: u16) -> u8;
+    pub fn bluecaster_cmd_le_read_iso_tx_sync(cis_handle: u16) -> u8;
     pub fn bluecaster_cmd_read_remote_version(con_handle: u16) -> u8;
     pub fn bluecaster_cmd_read_link_supervision_timeout(con_handle: u16) -> u8;
     pub fn bluecaster_usable_acl_packet_types() -> u16;

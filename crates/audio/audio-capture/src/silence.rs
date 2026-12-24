@@ -39,12 +39,17 @@ const MAX_BURST: Duration = Duration::from_millis(200);
 /// silence, not the audio.
 const MIN_THRESHOLD: Duration = Duration::from_millis(50);
 
+/// How long a stream with this device period waits for a packet before its
+/// device counts as silent: two periods, and at least [`MIN_THRESHOLD`]
+pub(crate) fn silence_threshold(period: Duration) -> Duration {
+    (period * 2).max(MIN_THRESHOLD)
+}
+
 impl SilenceFill {
-    /// `period`: the stream's device period; silence starts after two of
-    /// them without a packet, and not before [`MIN_THRESHOLD`]. `now`: the
-    /// stream start.
+    /// `period`: the stream's device period; silence starts after
+    /// [`silence_threshold`] without a packet. `now`: the stream start.
     pub fn new(sample_rate: u32, period: Duration, now: Duration) -> SilenceFill {
-        let threshold = (period * 2).max(MIN_THRESHOLD);
+        let threshold = silence_threshold(period);
         SilenceFill { sample_rate, threshold, last_audio: now, silent_since: None, emitted: 0, behind: Duration::ZERO }
     }
 

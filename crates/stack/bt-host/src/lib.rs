@@ -554,6 +554,7 @@ impl BtHost {
                         qualcomm_loader,
                         atheros_loader,
                         realtek_driver_chip,
+                        realtek_adapter: _,
                         broadcom_ids,
                         broadcom_marks,
                         media_payload_limit: _,

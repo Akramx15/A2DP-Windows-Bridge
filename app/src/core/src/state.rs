@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+use bluecaster_core::adapter_watch::{AdapterChange, AdapterWatcher};
 use bluecaster_core::default_input::{DefaultInput, Want as InputWant};
 use bluecaster_core::diag::AudioRates;
 use bluecaster_core::matrix_mix::{self, Target};
@@ -32,11 +33,14 @@ use ipc::{
 use media_queue::LinkStats;
 use serde_json::Value;
 use tokio::sync::broadcast;
+use win_sys::process::{Boost, PriorityBoost};
 
 pub(crate) use crate::stream_requests::{
     BroadcastStream, CustomStream, bad_request, broadcast_quality, broadcast_request, broadcast_source, custom_request,
     err,
 };
+
+use crate::idle_listen::{self, IdlePlan};
 
 /// Work of a request that blocks (scan, driver change), run off the runtime
 type BlockingJob = Box<dyn FnOnce(&Arc<CoreState>) -> Result<Value, ErrorInfo> + Send>;
@@ -59,6 +63,13 @@ const TRAY_HINT_SHOWN: &str = "tray_hint_shown";
 const AURACAST_VOLUME: &str = "auracast_volume";
 const AURACAST_FOLLOW: &str = "auracast_follow_volume";
 
+/// What [`CoreState::watch_idle_listen`] is woken for
+#[derive(Debug, Default, PartialEq)]
+struct IdleWake {
+    stream_ended: bool,
+    adapters: Option<AdapterChange>,
+}
+
 /// The low-battery balloon is shown again only after the level was back
 /// this much above the setting's level (charged)
 const BATTERY_REARM_MARGIN: u8 = 5;
@@ -70,18 +81,6 @@ const RESTART_COALESCE: std::time::Duration = std::time::Duration::from_millis(2
 /// Grace period after a manual Disconnect before an unsolicited incoming
 /// connection (`DeviceBack`) may start a profile automatically
 const MANUAL_STOP_GRACE: Duration = Duration::from_secs(15);
-
-/// How long after the core starts [`CoreState::watch_idle_listen`] first
-/// looks: the window and the tray come first
-const IDLE_LISTEN_INITIAL_WAIT: Duration = Duration::from_secs(3);
-
-/// How often [`CoreState::watch_idle_listen`] looks whether the stack is
-/// still up while nothing streams
-const IDLE_LISTEN_CHECK: Duration = Duration::from_secs(30);
-
-/// How long [`CoreState::watch_idle_listen`] leaves an adapter alone that is
-/// not there or did not start
-const IDLE_LISTEN_RETRY: Duration = Duration::from_secs(300);
 
 /// How long [`CoreState::resume_last_session`] waits for a USB adapter after
 /// the core started, and how often it looks
@@ -165,7 +164,29 @@ struct Fallback {
     tried: bool,
 }
 
+/// The boost Windows is asked for with a process priority chosen
+fn boost_of(p: ipc::ProcessPriority) -> Option<Boost> {
+    match p {
+        ipc::ProcessPriority::Normal => None,
+        ipc::ProcessPriority::High => Some(Boost::High),
+        ipc::ProcessPriority::Realtime => Some(Boost::Realtime),
+    }
+}
+
+fn apply_saved_priority(priority: &mut PriorityBoost, settings: &mut CoreSettings, service: &Service) {
+    if let Err(e) = priority.set(boost_of(settings.process_priority())) {
+        tracing::warn!("core: applying saved scheduling priority: {e}");
+        settings.dev_debug.process_priority = match priority.boost() {
+            None => ipc::ProcessPriority::Normal,
+            Some(Boost::High) => ipc::ProcessPriority::High,
+            Some(Boost::Realtime) => ipc::ProcessPriority::Realtime,
+        };
+        service.set_settings(settings.clone());
+    }
+}
+
 pub struct CoreState {
+    priority: Mutex<PriorityBoost>,
     snapshot: Mutex<(u64, Snapshot)>,
     events: broadcast::Sender<(u64, Arc<Event>)>,
     pub service: Arc<Service>,
@@ -242,8 +263,11 @@ pub struct CoreState {
     /// start: headphones that connect again right away start nothing
     /// ([`MANUAL_STOP_GRACE`])
     manual_disconnect: Mutex<Option<Instant>>,
-    /// Wakes [`CoreState::watch_idle_listen`] when a stream ends
-    idle_wake: (Mutex<()>, Condvar),
+    /// Wakes [`CoreState::watch_idle_listen`] when a stream ends or an
+    /// adapter arrived or left
+    idle_wake: (Mutex<IdleWake>, Condvar),
+    /// [`CoreState::watch_adapters`]
+    adapter_watch: Mutex<Option<AdapterWatcher>>,
     tray: Box<dyn Fn(TrayView) + Send + Sync>,
     quit: Box<dyn Fn() + Send + Sync>,
     balloon: Box<dyn Fn(BalloonRequest) + Send + Sync>,
@@ -942,6 +966,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             mtk_command_before_reset: s.dev_debug.mtk_command_before_reset,
             mtk_register: s.dev_debug.mtk_register.clone(),
             le_keys_to_windows: s.dev_debug.le_keys_to_windows,
+            process_priority: s.dev_debug.process_priority,
             le_latency_c_to_p_ms: s.dev_debug.le_latency_c_to_p_ms,
             le_latency_p_to_c_ms: s.dev_debug.le_latency_p_to_c_ms,
             le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p,
@@ -998,6 +1023,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         auto_codec: s.auto_codec,
         hid_host: s.hid_host,
         own_driver: s.own_driver,
+        core_priority: win_sys::process::priority_class().to_owned(),
     }
 }
 
@@ -1259,6 +1285,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         mtk_command_before_reset: s.dev_debug.mtk_command_before_reset,
         mtk_register: s.dev_debug.mtk_register.trim().to_string(),
         le_keys_to_windows: s.dev_debug.le_keys_to_windows,
+        process_priority: s.dev_debug.process_priority,
         le_latency_c_to_p_ms: s.dev_debug.le_latency_c_to_p_ms.min(4000),
         le_latency_p_to_c_ms: s.dev_debug.le_latency_p_to_c_ms.min(4000),
         le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p.map(|r| r.min(15)),
@@ -1547,6 +1574,7 @@ fn adapter_health(
     radios: &[win_sys::bt_radios::WindowsRadio],
     packages: Option<&ipc::AdapterDriverPackages>,
     own_driver: bool,
+    shipped: Option<win_sys::driver::DriverVer>,
 ) -> Option<ipc::AdapterHealth> {
     use bluecaster_core::adapter_health::Facts;
     let id = d.instance_id.as_str();
@@ -1568,7 +1596,7 @@ fn adapter_health(
         claim_failed,
         repair_failed: memo.is_some(),
         generated_left: crate::driver::restore_left(id) && generated,
-        ..Facts::of(d, own_driver)
+        ..Facts::of(d, own_driver, shipped)
     };
     let (health, over) = with_memo(memo, &facts, d.driver_kind.is_bluecaster());
     if over {
@@ -1612,11 +1640,12 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     // What this PC's driver packages tell of each (once they are read)
     let packages: Vec<Option<ipc::AdapterDriverPackages>> =
         adapters.iter().map(|a| crate::driver::driver_packages(config_dir, &a.device)).collect();
+    let shipped = bluecaster_core::driver_packages::shipped_for(adapters.iter().map(|a| &a.device));
     // What keeps each adapter from working, before `radios` is taken apart
     let health: Vec<Option<ipc::AdapterHealth>> = adapters
         .iter()
         .zip(&packages)
-        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver()))
+        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver(), shipped))
         .collect();
     // An adapter nothing has open tells its address itself (issue #786)
     if let Some(busy) = busy {
@@ -3259,6 +3288,8 @@ impl CoreState {
             let _ = settings.save(&dir);
             service.set_settings(settings.clone());
         }
+        let mut priority = PriorityBoost::default();
+        apply_saved_priority(&mut priority, &mut settings, &service);
         // The broadcast's level and follow as last set
         if let Some(level) = settings.other.get(AURACAST_VOLUME).and_then(Value::as_u64) {
             bluecaster_core::broadcast_volume::set_level(level.min(127) as u8);
@@ -3334,6 +3365,7 @@ impl CoreState {
         };
         let (events, _) = broadcast::channel(256);
         let state = Arc::new(CoreState {
+            priority: Mutex::new(priority),
             snapshot: Mutex::new((0, snapshot)),
             events,
             service,
@@ -3366,7 +3398,8 @@ impl CoreState {
             default_input: new_default_input(),
             cables_came: Mutex::new(None),
             manual_disconnect: Mutex::new(None),
-            idle_wake: (Mutex::new(()), Condvar::new()),
+            idle_wake: (Mutex::default(), Condvar::new()),
+            adapter_watch: Mutex::new(None),
             tray,
             quit,
             balloon,
@@ -3823,7 +3856,7 @@ impl CoreState {
                     CoreStreamState::Streaming => self.quiet_connect.store(false, Ordering::Release),
                     CoreStreamState::Idle | CoreStreamState::Error => {
                         self.connect_announce.store(false, Ordering::Release);
-                        self.idle_wake.1.notify_all();
+                        self.wake_idle_listen(|w| w.stream_ended = true);
                     }
                     _ => {}
                 }
@@ -4134,7 +4167,12 @@ impl CoreState {
     /// first agent connected): settings, profiles and devices read again
     /// from the folder and published, as if the core had started with them
     pub(crate) fn reload_from_disk(&self) {
-        let settings = self.service.reload_saved();
+        let mut settings = self.service.reload_saved();
+        apply_saved_priority(
+            &mut self.priority.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut settings,
+            &self.service,
+        );
         crate::logging::set_dev(&settings.log());
         self.apply_crossfeed();
         self.publish(Event::Settings(Box::new(to_ipc_settings(&settings))));
@@ -4413,7 +4451,20 @@ impl CoreState {
     }
 
     fn save_settings(&self, s: CoreSettings) -> Result<(), ErrorInfo> {
-        s.save(&self.config_dir()).map_err(|_| err("settings.save_failed", "error.settings_save"))?;
+        let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = priority.boost();
+        priority.set(boost_of(s.process_priority())).map_err(|e| {
+            tracing::warn!("core: changing scheduling priority: {e}");
+            err("settings.priority_failed", "error.core_priority")
+        })?;
+        if let Err(e) = s.save(&self.config_dir()) {
+            if let Err(restore) = priority.set(previous) {
+                tracing::warn!("core: restoring scheduling priority: {restore}");
+            }
+            tracing::warn!("core: saving settings: {e}");
+            return Err(err("settings.save_failed", "error.settings_save"));
+        }
+        drop(priority);
         crate::logging::set_dev(&s.log());
         let ui = to_ipc_settings(&s);
         let hid_on = s.hid_host();
@@ -4519,9 +4570,11 @@ impl CoreState {
     /// The adapters anew, published; true if an adapter's firmware is there
     /// now that was missing or invalid
     fn list_adapters(&self) -> (Vec<AdapterInfo>, bool) {
-        let (_, s) = self.snapshot();
         let (list, hung) =
             adapter_infos(&self.config_dir(), &self.service.settings(), Some(&self.service.adapters_in_use()));
+        // Listing takes a while: the state it is put into is the one now (a
+        // stack may have opened its adapter meanwhile)
+        let (_, s) = self.snapshot();
         let change = firmware_change(&s.adapter.adapters, &list);
         warn_invalid_firmware(&change.invalid);
         let le_audio = le_audio_now(self.service.le_audio_supported(), &list);
@@ -6183,22 +6236,75 @@ impl CoreState {
         std::thread::Builder::new()
             .name("idle-listen".into())
             .spawn(move || {
-                let mut not_before = Instant::now() + IDLE_LISTEN_INITIAL_WAIT;
+                let mut plan = IdlePlan::new(Instant::now());
                 while let Some(state) = weak.upgrade() {
-                    let now = Instant::now();
-                    let wait = if now < not_before {
-                        not_before - now
-                    } else if state.wants_idle_listen() && state.service.listen_while_idle() == IdleListen::NoAdapter {
-                        not_before = Instant::now() + IDLE_LISTEN_RETRY;
-                        IDLE_LISTEN_RETRY
-                    } else {
-                        IDLE_LISTEN_CHECK
+                    let woken = {
+                        let wake = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
+                        let wait = plan.wait(Instant::now());
+                        let (mut wake, _) = state
+                            .idle_wake
+                            .1
+                            .wait_timeout_while(wake, wait, |w| *w == IdleWake::default())
+                            .unwrap_or_else(|e| e.into_inner());
+                        std::mem::take(&mut *wake)
                     };
-                    let guard = state.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = state.idle_wake.1.wait_timeout(guard, wait);
+                    let now = Instant::now();
+                    if woken.stream_ended {
+                        plan.stream_ended(now);
+                    }
+                    if let Some(change) = woken.adapters {
+                        plan.adapter_changed(change, now);
+                    }
+                    if plan.wait(now).is_zero() {
+                        let found = match state.wants_idle_listen() {
+                            true => state.service.listen_while_idle(),
+                            false => IdleListen::NotNow,
+                        };
+                        plan.looked(found, Instant::now());
+                    }
                 }
             })
             .expect("spawning the idle listen thread");
+    }
+
+    fn wake_idle_listen(&self, note: impl FnOnce(&mut IdleWake)) {
+        note(&mut self.idle_wake.0.lock().unwrap_or_else(|e| e.into_inner()));
+        self.idle_wake.1.notify_all();
+    }
+
+    /// Looks at the adapters as soon as one arrived or left: the list
+    /// anew for every window, and the stack of [`CoreState::watch_idle_listen`],
+    /// whose timer stays for a system without notifications. A stream is
+    /// left alone (its own failure path tells when its adapter is gone).
+    pub fn watch_adapters(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let watcher = self.service.watch_adapters(crate::driver::helper_running, move |change| {
+            if let Some(state) = weak.upgrade() {
+                // Before the stack starts: it publishes the adapter it opened
+                state.refresh_adapters();
+                state.adapters_changed(change);
+            }
+        });
+        *self.adapter_watch.lock().unwrap_or_else(|e| e.into_inner()) = watcher;
+    }
+
+    /// Before the core exits: an adapter that arrives starts nothing any more
+    pub fn stop_watching_adapters(&self) {
+        let watcher = self.adapter_watch.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(watcher);
+    }
+
+    /// An adapter arrived or left, and the list has it
+    fn adapters_changed(&self, change: AdapterChange) {
+        if change.arrivals > 0 {
+            // "No adapter" from before is out of date
+            self.driver_changed();
+        }
+        self.wake_idle_listen(|w| {
+            let all = w.adapters.get_or_insert_default();
+            all.arrivals += change.arrivals;
+            all.removals += change.removals;
+        });
     }
 
     /// LE Audio headphones never connect by themselves: when turned on, they
@@ -6209,7 +6315,7 @@ impl CoreState {
     pub fn watch_le_returning(self: &Arc<Self>) {
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new().name("le-idle-watch".into()).spawn(move || {
-            std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
+            std::thread::sleep(idle_listen::INITIAL_WAIT);
             loop {
                 let Some(state) = weak.upgrade() else { return };
                 let pause = match state.le_watch_once() {
@@ -6300,7 +6406,7 @@ impl CoreState {
         let first = !TRIED.swap(true, Ordering::AcqRel);
         let weak = Arc::downgrade(self);
         let spawned = std::thread::Builder::new().name("resume-session".into()).spawn(move || {
-            std::thread::sleep(IDLE_LISTEN_INITIAL_WAIT);
+            std::thread::sleep(idle_listen::INITIAL_WAIT);
             let started = Instant::now();
             loop {
                 let Some(state) = weak.upgrade() else { return };
@@ -8894,6 +9000,26 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_priority_defaults_to_normal_and_round_trips() {
+        use ipc::ProcessPriority::{High, Normal, Realtime};
+        crate::os::install();
+        let mut saved = CoreSettings::default();
+        assert_eq!(to_ipc_settings(&saved).dev_debug.process_priority, Normal);
+        for p in [High, Realtime, Normal] {
+            let mut ui = to_ipc_settings(&saved);
+            ui.dev_debug.process_priority = p;
+            saved = merge_settings(&saved, &ui);
+            assert_eq!(saved.dev_debug.process_priority, p);
+            assert_eq!(to_ipc_settings(&saved).dev_debug.process_priority, p);
+            // In force in developer mode only
+            saved.debug_mode = false;
+            assert_eq!(saved.process_priority(), Normal);
+            saved.debug_mode = true;
+            assert_eq!(saved.process_priority(), p);
+        }
+    }
 
     #[test]
     fn a_rear_at_another_sample_rate_is_left_to_the_broadcast() {
@@ -11792,6 +11918,32 @@ mod tests {
         ui.hid_host = true;
         let again = merge_settings(&merged, &ui);
         assert!(again.debug_mode && !again.hid_host && !again.hid_host());
+    }
+
+    /// An adapter that arrived: an old "no adapter" error goes, and the idle
+    /// watch is woken once for all. The list is not read here: that opens a
+    /// free adapter of this PC to read its address.
+    #[test]
+    fn an_adapter_that_arrives_wakes_the_idle_watch() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-arrival-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = state_in(&dir);
+        let error = AdapterState { status: AdapterStatus::Error, ..state.snapshot().1.adapter };
+        state.publish(Event::Adapter(error));
+        state.adapters_changed(AdapterChange { arrivals: 0, removals: 1 });
+        assert_eq!(state.snapshot().1.adapter.status, AdapterStatus::Error);
+        state.adapters_changed(AdapterChange { arrivals: 2, removals: 0 });
+        assert_eq!(state.snapshot().1.adapter.status, AdapterStatus::Stopped);
+        let woken = std::mem::take(&mut *state.idle_wake.0.lock().unwrap());
+        assert_eq!(woken, IdleWake { stream_ended: false, adapters: Some(AdapterChange { arrivals: 2, removals: 1 }) });
+        // Registered and unregistered: listens only
+        state.watch_adapters();
+        assert!(state.adapter_watch.lock().unwrap().is_some());
+        state.stop_watching_adapters();
+        assert!(state.adapter_watch.lock().unwrap().is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

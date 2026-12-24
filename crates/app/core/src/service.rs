@@ -808,6 +808,8 @@ pub(crate) struct Inner {
     running: AtomicBool,
     pub power: PowerState,
     tick: (Mutex<()>, Condvar),
+    /// Counts the arrivals of adapters ([`Inner::adapter_arrived`])
+    adapter_arrivals: AtomicU64,
     state: Mutex<StreamState>,
     /// What each device (address) offered at its last connection, also
     /// in device_codecs.json
@@ -1247,12 +1249,24 @@ impl Inner {
         }
     }
 
-    /// Sleeps up to `d`, returning early on a stop
+    /// An adapter arrived (crate::adapter_watch): a session that waits for
+    /// its adapter tries again now
+    pub(crate) fn adapter_arrived(&self) {
+        self.adapter_arrivals.fetch_add(1, Ordering::AcqRel);
+        self.wake_tick();
+    }
+
+    /// The arrivals so far, to tell a new one
+    pub(crate) fn adapter_arrivals(&self) -> u64 {
+        self.adapter_arrivals.load(Ordering::Acquire)
+    }
+
     /// Ends a session's [`Inner::wait_tick`] now
     pub(crate) fn wake_tick(&self) {
         self.tick.1.notify_all();
     }
 
+    /// Sleeps up to `d`, returning early on a stop
     pub fn wait_tick(&self, d: Duration) {
         let guard = self.tick.0.lock().unwrap_or_else(|e| e.into_inner());
         if !self.stop_requested() {
@@ -1593,6 +1607,7 @@ impl Inner {
             (s.adapter_filter_on(), s.own_driver())
         };
         let adapters = crate::adapter::adapters(false, filter);
+        let shipped = crate::driver_packages::shipped_for(adapters.iter().map(|a| &a.device));
         let radios = crate::os_hooks::os().radios();
         let listed: Vec<crate::adapter_health::Listed> = adapters
             .iter()
@@ -1602,7 +1617,7 @@ impl Inner {
                     instance_id: id,
                     facts: crate::adapter_health::Facts {
                         other_radio: radios.iter().any(|r| !r.on_device(id)),
-                        ..crate::adapter_health::Facts::of(&a.device, own_driver)
+                        ..crate::adapter_health::Facts::of(&a.device, own_driver, shipped)
                     },
                 }
             })
@@ -2856,6 +2871,7 @@ impl Service {
             running: AtomicBool::new(false),
             power: PowerState::default(),
             tick: (Mutex::new(()), Condvar::new()),
+            adapter_arrivals: AtomicU64::new(0),
             state: Mutex::new(StreamState::Idle),
             codecs: Mutex::new(codecs),
             reload: AtomicBool::new(false),
@@ -4066,8 +4082,7 @@ impl Service {
         self.inner.running.store(true, Ordering::Release);
         self.inner.notify(StreamState::Connecting, Msg::new("status.initializing"));
         let inner = self.inner.clone();
-        let t = std::thread::Builder::new()
-            .name("session".into())
+        let t = pipeline::path_thread::builder("session")
             .spawn(move || {
                 // A panic in the session must not take the process down: the
                 // state says what happened

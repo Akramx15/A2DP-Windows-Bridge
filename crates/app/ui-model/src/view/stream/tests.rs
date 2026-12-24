@@ -556,6 +556,18 @@ fn an_adapters_state_leads_to_its_repair() {
         }),
     );
     assert_eq!(fix_for(&snap, None, "error.adapter_generated_package"), FixAction::Adapter);
+    // The handshake refused an older own driver: the update, right here
+    snap.adapter.adapters[1] = adapter_info(
+        "B",
+        "own_driver",
+        serde_json::json!({
+            "issue": "own_driver_outdated", "message": { "key": "error.driver_outdated", "args": [] },
+            "fix": "update_driver"
+        }),
+    );
+    let update = FixAction::RepairAdapter { instance_id: "B".into(), action: RepairAction::UpdateDriver };
+    assert_eq!(fix_for(&snap, None, "error.driver_outdated"), update);
+    assert_eq!(update.label(), "Update driver");
     // Not on WinUSB: the assignment, as for the stack's general error
     snap.adapter.adapters[0] = adapter_info("A", "bluetooth", serde_json::Value::Null);
     assert!(

@@ -1,4 +1,5 @@
 # Linux and macOS paths in the two maskers: diag.rs in the core and format.rs here.
+# What counts as a path is the same in session-host's redact.rs.
 # "< " a text and "> " what it becomes, or "= " a text that stays as it is.
 
 # From the app's own folder on
@@ -21,6 +22,9 @@
 < HCI capture running: /srv/x/BlueCaster/hci.pklg (3.0 MB)
 > HCI capture running: <path>/BlueCaster/hci.pklg (3.0 MB)
 
+< ~taro/.config/bluecaster/settings.json
+> <path>/bluecaster/settings.json
+
 # Without it: the last part only
 < /home/taro/x.txt
 > <path>/x.txt
@@ -38,6 +42,14 @@
 > <path>/music/
 < ~/x.wav
 > <path>/x.wav
+< ~taro/x.wav
+> <path>/x.wav
+< cannot open '~taro.yamada/music/a b.wav' (~5 ms)
+> cannot open '<path>/a b.wav' (~5 ms)
+< HOME=~_taro-1/; ~山田/x.wav
+> HOME=<path>/; <path>/x.wav
+< moved ~taro/a to ~hanako/b
+> moved <path>/a to <path>/b
 < /data/taro/x.wav
 > <path>/x.wav
 < /run/user/1000/gvfs/smb-share:server=nas,share=taro/x.wav
@@ -111,6 +123,8 @@
 > <path>/xxxxxxxx <path>/xxxxxx
 
 # What follows a path stays
+< ~taro/x.log ~3/4 done, ~48 kHz
+> <path>/x.log ~3/4 done, ~48 kHz
 < /tmp/taro/x.wav at 48 pkt/s
 > <path>/x.wav at 48 pkt/s
 < /home/taro/x.log and/or 3/4
@@ -125,6 +139,7 @@
 = audio/x-sbc, L2CAP/AVDTP, A2DP/AVRCP, TCP/IP and/or USB
 = 3/4, 48000/2, 1/6 voice links, 2026/12/23, ~3/4, /1/2
 = 990 kbit/s, 84 pkt/s, 5 ms/frame, 87.5 /s, 3 /s, 3/4
+= ~5 ms, ~48 kHz, ~44.1/48 kHz, ~990 kbit/s, ~kbit/s, ~3/4, ~10 ms/frame, ~taro, a~taro/x, x.txt~, HEAD~1/x
 = bluecaster-setup.exe /UPDATE /SILENT /NORESTART
 = mklink /J, taskkill /PID 12 /F
 = src/host/media/smtc.rs, target/tmp/x, ./usr/x, ../var/x, a/b/c

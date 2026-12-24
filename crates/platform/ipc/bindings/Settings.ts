@@ -271,4 +271,10 @@ hid_host: boolean,
  * can only turn it off; adapter.own_driver_enable turns it on, and
  * developer mode off turns it off for good.
  */
-own_driver: boolean, };
+own_driver: boolean, 
+/**
+ * The priority class Windows gave the core, by its name in Task Manager
+ * ("Realtime", "High", "Above normal", "Normal", ...). Read only:
+ * dev_debug.process_priority asks for one
+ */
+core_priority: string, };

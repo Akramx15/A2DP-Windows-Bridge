@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
 use os_api::OsError;
+use os_api::adapters::{AdapterCallback, AdapterWatch};
 use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
 use os_api::radios::WindowsRadio;
@@ -22,6 +23,11 @@ fn os_error(e: windows_core::Error) -> OsError {
     OsError { code: e.code().0 as u32, text: e.to_string() }
 }
 
+/// Unregisters when it is dropped
+struct DeviceWatch(#[expect(dead_code, reason = "held for its Drop")] win_sys::device_notify::AdapterNotifier);
+
+impl AdapterWatch for DeviceWatch {}
+
 impl os_api::Adapters for WindowsOs {
     fn usb_devices(&self, probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
         win_sys::usb_adapters::enumerate(probe_winusb).map_err(os_error)
@@ -37,6 +43,11 @@ impl os_api::Adapters for WindowsOs {
 
     fn device_power(&self, instance_id: &str) -> Vec<(&'static str, u32)> {
         win_sys::environment::device_power(instance_id)
+    }
+
+    fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
+        let notifier = win_sys::device_notify::AdapterNotifier::new(callback).map_err(os_error)?;
+        Ok(Some(Box::new(DeviceWatch(notifier))))
     }
 }
 
@@ -221,6 +232,13 @@ mod tests {
         let os: std::sync::Arc<dyn Os> = std::sync::Arc::new(WindowsOs);
         assert_eq!(os.secret_scope(), Scope::User);
         assert!(os.process_threads().is_some_and(|n| n >= 1));
+    }
+
+    /// Only listens: no adapter is opened or changed
+    #[test]
+    fn this_pc_tells_of_adapters() {
+        use os_api::Adapters;
+        assert!(WindowsOs.watch_adapters(Box::new(|_| {})).unwrap().is_some());
     }
 
     /// The core logs the error of a refused call as Windows words it, and

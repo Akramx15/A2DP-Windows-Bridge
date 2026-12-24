@@ -11,6 +11,8 @@
 //! The files are saved under BTstack's names; a chip without a config file
 //! gets an empty one, which BTstack takes as "use the efuse settings" (as it
 //! does a missing one, but the firmware check wants the file there).
+//! BlueCaster's own stack does not start the RTL8723D without a config file:
+//! it gets the RTL8821C's, which fits both.
 //!
 //! Blocking (ureq with rustls; the system proxy, as update.rs): call from a
 //! worker thread.
@@ -110,6 +112,18 @@ pub enum DownloadError {
     Hash(&'static str),
     #[error("saving {0} failed: {1}")]
     Save(String, std::io::Error),
+}
+
+/// The RTL8723DU and the RTL8821CU in the chip table
+const RTL8723DU: u16 = 0xD723;
+const RTL8821CU: u16 = 0xC821;
+
+/// The config file to fetch for a chip (`own_stack`: BlueCaster's runs)
+fn config_source(s: &ChipSource, own_stack: bool) -> Option<Source> {
+    if own_stack && s.pid == RTL8723DU {
+        return SOURCES.iter().find(|o| o.pid == RTL8821CU)?.config;
+    }
+    s.config
 }
 
 fn source_for(firmware_file: &str) -> Option<(&'static ChipSource, &'static chips::RealtekChip)> {
@@ -254,12 +268,13 @@ pub fn download(dir: &Path, firmware_file: &str) -> Result<Vec<String>, Download
     let cfg_name = format!("{}.bin", chip.cfg_name);
     let need_fw = chips::firmware_file_state(&dir.join(&fw_name)) != chips::FileState::Ok;
     let need_cfg = chips::config_file_state(&dir.join(&cfg_name)) != chips::FileState::Ok;
+    let config = config_source(source, crate::stack::own_stack());
     tracing::debug!(
         "firmware download: {} into {}: {fw_name} needed {need_fw} (from {}), {cfg_name} needed {need_cfg} (from {:?})",
         chip.chip_name,
         dir.display(),
         source.firmware.name,
-        source.config.map(|c| c.name)
+        config.map(|c| c.name)
     );
 
     let agent: ureq::Agent = ureq::Agent::config_builder()
@@ -269,7 +284,7 @@ pub fn download(dir: &Path, firmware_file: &str) -> Result<Vec<String>, Download
         .into();
     let (cache, old) = (cache_dir(), old_cache_dir());
     let fw = if need_fw { Some(fetch_cached(&agent, &cache, &old, &source.firmware)?) } else { None };
-    let cfg = match (need_cfg, &source.config) {
+    let cfg = match (need_cfg, &config) {
         (false, _) => None,
         (true, Some(c)) => Some(fetch_cached(&agent, &cache, &old, c)?),
         (true, None) => Some(Vec::new()),
@@ -349,6 +364,16 @@ mod tests {
             assert_eq!(s.firmware.sha256.len(), 64);
             assert!(s.firmware.sha256.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()));
         }
+    }
+
+    #[test]
+    fn a_chip_that_needs_a_config_file_gets_one() {
+        let name = |pid, own| {
+            let s = SOURCES.iter().find(|s| s.pid == pid).unwrap();
+            config_source(s, own).map(|c| c.name)
+        };
+        assert_eq!((name(RTL8723DU, false), name(RTL8723DU, true)), (None, Some("rtl8821c_config.bin")));
+        assert_eq!((name(0xC82C, true), name(0x8771, true)), (None, Some("rtl8761bu_config.bin")));
     }
 
     #[test]

@@ -826,7 +826,7 @@ pub fn log_name(name: &str) -> &str {
 ///   (`USB\VID_0BDA&PID_8771\<serial>`) and driver record names
 ///   (`USB_VID_0BDA_PID_8771_<serial>`) -> as many 'x'. IDs Windows
 ///   generates (`5&2C7B4E3&0&2`) say nothing about the device and stay.
-/// - The computer's name ([`Masker::know_computer`]) as a whole word, any
+/// - The computer's names ([`Masker::know_computer`]) as a whole word, any
 ///   case -> `<computer>`: the diagnostics never write it, but a product or
 ///   device name Windows reports could hold it.
 #[derive(Debug, Default)]
@@ -837,7 +837,7 @@ pub struct Masker {
     addrs: Vec<String>,
     /// The adapters' own addresses (12 upper-case hex digits)
     adapters: Vec<String>,
-    /// The computer's names (as told)
+    /// The computer's names, the longest first
     computers: Vec<String>,
 }
 
@@ -852,10 +852,10 @@ impl Masker {
         Masker::default()
     }
 
-    /// A masker that knows this PC's name ([`Masker::know_computer`])
+    /// A masker that knows this PC's names ([`Masker::know_computer`])
     pub fn for_this_pc() -> Masker {
         let mut m = Masker::new();
-        if let Some(name) = crate::os_hooks::os().computer_name() {
+        for name in crate::os_hooks::os().computer_names() {
             m.know_computer(&name);
         }
         m
@@ -879,12 +879,30 @@ impl Masker {
         }
     }
 
-    /// The computer's name, shown as `<computer>` wherever it stands as a
-    /// word (nothing for a name shorter than 3 characters)
+    /// A name of the computer, shown as `<computer>` wherever it stands as a
+    /// word (nothing for a name shorter than 3 characters). One with a domain
+    /// ("den-pc.example.org") also stands for the name alone; ".local" says
+    /// nothing and stays in the text.
     pub fn know_computer(&mut self, name: &str) {
         let name = name.trim();
+        let name = name.strip_suffix(".local").unwrap_or(name);
+        let host = name.split_once('.').map_or(name, |(host, _)| host);
+        // Every computer's name for itself
+        if host.eq_ignore_ascii_case("localhost") {
+            return;
+        }
+        self.add_computer(name);
+        // Not the first word of "Den 2.0", nor the first number of an IP address
+        if !name.contains(char::is_whitespace) && host.chars().any(char::is_alphabetic) {
+            self.add_computer(host);
+        }
+    }
+
+    fn add_computer(&mut self, name: &str) {
         if name.chars().count() >= 3 && !self.computers.iter().any(|n| n.eq_ignore_ascii_case(name)) {
             self.computers.push(name.to_owned());
+            // The longest first: a name that contains another
+            self.computers.sort_by_key(|n| std::cmp::Reverse(n.len()));
         }
     }
 
@@ -919,12 +937,13 @@ impl Masker {
     pub fn mask(&mut self, text: &str) -> String {
         let text = self.mask_quoted_names(text);
         let text = self.mask_known_names(&text);
-        let text = self.computers.iter().fold(text, |t, name| mask_word(&t, name, "<computer>"));
         // The user name first: a path that ends in the user's folder keeps
         // that part
         let text = mask_user_paths(&text);
         let text = mask_path_heads(&text);
         let text = mask_sids(&text);
+        // After the paths: a '<' in a path would end it there
+        let text = self.computers.iter().fold(text, |t, name| mask_word(&t, name, "<computer>"));
         let mut b = text.into_bytes();
         // Before the addresses: a serial that is an address is left to them
         mask_usb_serials(&mut b);
@@ -1128,10 +1147,10 @@ const PER_SECOND: &[&str] =
 
 /// A Linux or macOS path at `i`. A '/' is no sign of one by itself
 /// ("audio/x-sbc", "3/4", "https://a.b/c", "/UPDATE"), so:
-/// - `~/name` and `/folder/name` count at the start of a word: at the start
-///   of the text, after white space (Rust's and JSON's `\\n` too), an opening
-///   quote or bracket, `=`, `,`, `;`, `|` or `file://`. The folder has no space
-///   and at least one letter.
+/// - `~/name`, `~user/` ([`home_folder`]) and `/folder/name` count at the
+///   start of a word: at the start of the text, after white space (Rust's and
+///   JSON's `\\n` too), an opening quote or bracket, `=`, `,`, `;`, `|` or
+///   `file://`. The folder has no space and at least one letter.
 /// - below a top folder of the system ([`POSIX_ROOTS`]) `/folder/name` also
 ///   counts after any other character that is no part of a path, a URL or an
 ///   ASCII word (`path:/home/...`, or a Japanese word).
@@ -1141,10 +1160,12 @@ const PER_SECOND: &[&str] =
 /// folder without its drive, which [`mask_user_paths`] covers.
 fn posix_path_at(text: &str, i: usize) -> bool {
     let b = text.as_bytes();
-    let home = b[i..].starts_with(b"~/");
-    let slash = i + usize::from(home);
+    let home = home_folder(text, i);
+    let slash = i + home.unwrap_or(0);
     let name_at = |k: usize| b.get(k).is_some_and(|&c| !name_ends(c) && c != b' ');
-    if b.get(slash) != Some(&b'/') || !name_at(slash + 1) {
+    // `~user/` tells the user's name with nothing after it too
+    let user = home.is_some_and(|len| len > 1);
+    if b.get(slash) != Some(&b'/') || !(user || name_at(slash + 1)) {
         return false;
     }
     if i >= 2 && path_start_at(b, i - 2) {
@@ -1154,7 +1175,7 @@ fn posix_path_at(text: &str, i: usize) -> bool {
     let prev = before.chars().next_back();
     let starts_word = prev.is_none_or(|c| c.is_whitespace() || "\"'`\u{201C}\u{2018}\u{AB}([{=,;|".contains(c))
         || ["file://", "\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
-    if home {
+    if home.is_some() {
         return starts_word;
     }
     let mut end = slash + 1;
@@ -1175,6 +1196,18 @@ fn posix_path_at(text: &str, i: usize) -> bool {
         return starts_word || prev.is_some_and(|c| !joins(c));
     }
     starts_word && folder.chars().any(char::is_alphabetic)
+}
+
+/// The length of the home folder at `i`, up to the '/' after it: `~`, or `~`
+/// and a user's name. A name starts with a letter or '_', as '~' before a
+/// number means "about" ("~3/4"), and "~kbit/s" is a unit.
+fn home_folder(text: &str, i: usize) -> Option<usize> {
+    let after = text.as_bytes()[i..].starts_with(b"~").then(|| &text[i + 1..])?;
+    let (user, _) = after.split_once('/')?;
+    let starts = user.chars().next().is_none_or(|c| c.is_alphabetic() || c == '_');
+    let word = after.split_whitespace().next().unwrap_or_default();
+    (starts && user.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) && !ratio_or_unit(word))
+        .then_some(1 + user.len())
 }
 
 /// A word with a '/' that is a ratio, a date or a unit ("3/4", "2026/12/23",
@@ -1232,7 +1265,7 @@ fn mask_posix_path(text: &str, i: usize, out: &mut String) -> usize {
     let b = text.as_bytes();
     // (the '/' before it, the part), as for a drive path
     let mut parts: Vec<(usize, usize, usize)> = Vec::new();
-    let mut j = i + usize::from(b[i] == b'~');
+    let mut j = i + home_folder(text, i).unwrap_or(0);
     loop {
         let seps = j;
         while b.get(j) == Some(&b'/') {
@@ -1600,6 +1633,11 @@ pub fn adapter_block(
     if !state.is_empty() {
         let _ = write!(s, "\n    State: {}", state.join("; "));
     }
+    if a.device.driver_kind == driver_info::DriverKind::OwnDriver {
+        let shipped = crate::driver_packages::shipped_own_driver();
+        let shipped = shipped.map_or("none".to_string(), |v| v.to_string());
+        let _ = write!(s, "\n    Driver in this version of BlueCaster: {shipped}");
+    }
     if let Some(i) = info {
         let _ = write!(s, "\n    Firmware: {}", firmware_status(i));
     }
@@ -1659,6 +1697,13 @@ pub fn adapter_line(a: &crate::adapter::Adapter, packages: Option<&bt_chips::dri
         let _ = write!(s, ", {e}");
     }
     let info = &d.driver;
+    if d.driver_kind == DriverKind::OwnDriver {
+        let inf = info.inf_name.rsplit(['\\', '/']).next().unwrap_or_default();
+        match driver_info::version::DriverVer::of_device(info) {
+            Some(v) => _ = write!(s, "; driver {inf} {v}"),
+            None => _ = write!(s, "; driver {inf} {}", info.version),
+        }
+    }
     if !d.driver_kind.is_bluecaster() && !info.inf_name.is_empty() {
         // The INF's file name only (Windows may give a path)
         let inf = info.inf_name.rsplit(['\\', '/']).next().unwrap_or_default();
@@ -2153,6 +2198,20 @@ mod tests {
         let line = adapter_line(&a, None);
         assert_eq!(line, "0x1234:0x0001 [1234:0001], WinUSB driver; lower filters RtkBtFilter");
         assert!(!line.contains("00E04C"));
+        // On BlueCaster's own driver: its version, to compare with the one
+        // this BlueCaster ships
+        a.device.driver_kind = DriverKind::OwnDriver;
+        a.device.driver = DriverInfo {
+            service: "BlueCasterUsb".into(),
+            inf_name: "oem42.inf".into(),
+            version: "0.1.0.0".into(),
+            date: Some(driver_info::version::DriverDate { year: 2026, month: 12, day: 22 }),
+            ..Default::default()
+        };
+        assert_eq!(
+            adapter_line(&a, None),
+            "0x1234:0x0001 [1234:0001], BlueCaster's driver; driver oem42.inf 0.1.0.0 (2026-12-22)"
+        );
     }
 
     /// The adapter lines of this PC's adapters, with its driver packages.
@@ -2713,6 +2772,27 @@ mod tests {
         // Windows paths keep their own rules
         assert_eq!(mask_identifiers("D:/media/x.wav, D:/home/x/y.wav"), "<path>/x.wav, <path>/y.wav");
         assert_eq!(mask_identifiers(r"C:\Tools\other.exe /x"), "<path>/x");
+    }
+
+    /// The cases of computer_names.txt, which the window's masker (ui-model) reads too
+    #[test]
+    fn masks_the_computers_names() {
+        let mut m = Masker::new();
+        let mut input = "";
+        for line in include_str!("../../ui-model/src/computer_names.txt").lines() {
+            if let Some(name) = line.strip_prefix("@ ") {
+                m.know_computer(name);
+            } else if let Some(text) = line.strip_prefix("= ") {
+                assert_eq!(m.mask(text), text);
+            } else if let Some(text) = line.strip_prefix("< ") {
+                input = text;
+            } else if let Some(want) = line.strip_prefix("> ") {
+                assert_eq!(m.mask(input), want, "{input}");
+                assert_eq!(m.mask(want), want);
+            } else {
+                assert!(line.is_empty() || line.starts_with('#'), "{line}");
+            }
+        }
     }
 
     #[test]

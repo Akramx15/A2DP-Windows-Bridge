@@ -936,7 +936,8 @@ fn encode_error(errors: &mut u64, e: Lc3Error) {
 }
 
 /// Downmix, resampling and LC3 encoding of a stream (no thread; the LE
-/// encode thread drives it, tests call it directly)
+/// encode thread drives it, tests call it directly). Built on the heap and
+/// set up in place: it is never moved by value.
 pub struct LeEncoder {
     input: InputFormat,
     /// The spatial slot's module without a mixer
@@ -944,7 +945,7 @@ pub struct LeEncoder {
     /// Where the slot's module runs, that or the mixer's
     slot: crate::spatial::SpatialSlot,
     /// The broadcast mixer, instead of `mix`, with delays and polarity
-    mixer: Option<crate::mix::Mixer>,
+    mixer: Option<Box<crate::mix::Mixer>>,
     /// A broadcast without a matrix: the fronts' EQ and width after the
     /// downmix
     stereo: Option<crate::mix::StereoPost>,
@@ -968,7 +969,7 @@ pub struct LeEncoder {
 
 impl LeEncoder {
     /// Encoders for the plan's channels, for audio arriving in `input`
-    pub fn new(plan: &StreamPlan, input: InputFormat) -> Result<LeEncoder, String> {
+    pub fn new(plan: &StreamPlan, input: InputFormat) -> Result<Box<LeEncoder>, String> {
         if input.channels == 0 || input.sample_rate == 0 {
             return Err(format!("capture format {} Hz, {} channels", input.sample_rate, input.channels));
         }
@@ -1061,13 +1062,13 @@ impl LeEncoder {
             );
         }
         // The speakers one by one when the plan has rear channels; the
-        // source's mask comes with [`LeEncoder::with_channel_mask`]
+        // source's mask comes with [`LeEncoder::set_channel_mask`]
         let mix = if layout.channels.iter().any(|c| c.source.is_third_lane_on()) {
             Mix::Speakers(speaker_matrix(usize::from(input.channels), 0).0)
         } else {
             Mix::Stereo
         };
-        Ok(LeEncoder {
+        Ok(Box::new(LeEncoder {
             input,
             mix: FixedMix { mix, channels: usize::from(input.channels), mask: 0 },
             slot: crate::spatial::SpatialSlot::new(usize::from(input.channels), BLOCK),
@@ -1101,13 +1102,13 @@ impl LeEncoder {
             out_eq_was_on: false,
             measured: Vec::new(),
             gain: None,
-        })
+        }))
     }
 
     /// The speakers of the input channels (WAVEFORMATEXTENSIBLE
     /// dwChannelMask; 0 = the usual ones of the channel count). Matters only
-    /// to a plan with rear channels. Before [`LeEncoder::with_eq`].
-    pub fn with_channel_mask(mut self, mask: u32) -> LeEncoder {
+    /// to a plan with rear channels. Before [`LeEncoder::set_eq`].
+    pub fn set_channel_mask(&mut self, mask: u32) {
         self.mix.mask = mask;
         if let Mix::Speakers(_) = self.mix.mix {
             let channels = usize::from(self.input.channels);
@@ -1119,14 +1120,13 @@ impl LeEncoder {
             );
             self.mix.mix = Mix::Speakers(m);
         }
-        self
     }
 
     /// The matrix mixer of `handle` (the broadcast's, the earbuds') instead
     /// of the fixed downmix / speaker matrix: its matrix, delays and
     /// polarity, followed while the stream runs. After
-    /// [`LeEncoder::with_channel_mask`].
-    pub fn with_mixer(mut self, handle: crate::mix::MixHandle) -> LeEncoder {
+    /// [`LeEncoder::set_channel_mask`].
+    pub fn set_mixer(&mut self, handle: crate::mix::MixHandle) {
         use crate::mix::Outputs;
         let speakers = matches!(self.mix.mix, Mix::Speakers(_));
         let sources = self.frame.layout.channels.iter().map(|c| c.source);
@@ -1147,47 +1147,43 @@ impl LeEncoder {
         self.mixer = Some(crate::mix::Mixer::new(handle, channels, self.mix.mask, outputs, self.input.sample_rate));
         // Room for a block of lanes, for the outputs' equalizers
         self.eq_buf = vec![0.0; self.mix.lanes() * BLOCK];
-        self
     }
 
     /// A broadcast without a matrix (stereo, mono, split): the fronts' EQ
     /// and stereo width of `handle` after the fixed downmix (no width for a
     /// mono broadcast). Not with a matrix mixer or rear lanes.
-    pub fn with_stereo_post(mut self, handle: crate::mix::MixHandle) -> LeEncoder {
+    pub fn set_stereo_post(&mut self, handle: crate::mix::MixHandle) {
         if self.mixer.is_some() || self.mix.lanes() != 2 {
-            return self;
+            return;
         }
         let mono = self.frame.layout.channels.iter().all(|c| c.source == ChannelSource::Mono);
         tracing::info!("LE Audio: the broadcast's EQ{} after the downmix", if mono { "" } else { " and stereo width" });
         self.stereo = Some(crate::mix::StereoPost::new(handle, self.input.sample_rate, !mono));
         self.eq_buf = vec![0.0; 2 * BLOCK];
-        self
     }
 
     /// The playback EQ of `handle` applied to the audio, while it is on
-    pub fn with_eq(mut self, handle: crate::eq::EqHandle) -> LeEncoder {
+    pub fn set_eq(&mut self, handle: crate::eq::EqHandle) {
         let lanes = self.mix.lanes();
         self.eq = Some(crate::eq::EqProcessor::new(handle, self.input.sample_rate, lanes));
         self.eq_buf = vec![0.0; lanes * BLOCK];
-        self
     }
 
     /// The crossfeed of `handle` applied to the audio while it is on, if
     /// the stream is stereo: after the matrix mixer when it has two outputs
     /// (the earbuds'), none for the broadcast mixer's speakers
-    pub fn with_crossfeed(mut self, handle: crate::crossfeed::CrossfeedHandle) -> LeEncoder {
+    pub fn set_crossfeed(&mut self, handle: crate::crossfeed::CrossfeedHandle) {
         let lanes = self.mix.lanes();
         let two = self.mixer.as_ref().is_none_or(|m| m.outputs() == crate::mix::Outputs::Front);
         if lanes == 2 && two {
             self.xf = Some(crate::crossfeed::CrossfeedProcessor::new(handle, self.input.sample_rate));
             self.eq_buf = vec![0.0; lanes * BLOCK];
         }
-        self
     }
 
     /// The device's channel settings of `handle` (swapped, what an earbud
     /// alone plays), followed while the stream runs
-    pub fn with_channels(mut self, handle: crate::channels::ChannelsHandle) -> LeEncoder {
+    pub fn set_channels(&mut self, handle: crate::channels::ChannelsHandle) {
         let c = handle.get();
         tracing::info!(
             "LE Audio: channels {}, an earbud alone plays {}",
@@ -1197,15 +1193,13 @@ impl LeEncoder {
         self.frame.channels = handle;
         let rate = self.frame.layout.channels.iter().map(|c| c.params.sample_rate).max().unwrap_or(48000);
         self.frame.side_delay = Some(SideDelay::new(rate));
-        self
     }
 
     /// The volume of `handle` applied to the audio (the broadcast's),
     /// followed while the stream runs
-    pub fn with_gain(mut self, handle: crate::gain::GainHandle) -> LeEncoder {
+    pub fn set_gain(&mut self, handle: crate::gain::GainHandle) {
         tracing::info!("LE Audio: broadcast volume, gain {:.3} now", handle.get());
         self.gain = Some(crate::gain::GainRamp::new(handle, self.input.sample_rate));
-        self
     }
 
     pub fn layout(&self) -> &SduLayout {
@@ -1228,7 +1222,7 @@ impl LeEncoder {
     /// How much later the audio comes to the encoders because of the modules
     /// at work (us); without a mixer there is none that needs time
     fn stages_delay_us(&self) -> u32 {
-        self.mixer.as_ref().map_or(0, crate::mix::Mixer::delay_us)
+        self.mixer.as_deref().map_or(0, crate::mix::Mixer::delay_us)
     }
 
     /// SDU sets encoded so far
@@ -1272,7 +1266,7 @@ impl LeEncoder {
         }
         // The broadcast's equalizers of its outputs (the mixer's, or the
         // fronts' without a matrix)
-        let out_eq_on = self.mixer.as_mut().is_some_and(crate::mix::Mixer::eq_active)
+        let out_eq_on = self.mixer.as_deref_mut().is_some_and(crate::mix::Mixer::eq_active)
             || self.stereo.as_mut().is_some_and(crate::mix::StereoPost::eq_active);
         if out_eq_on != self.out_eq_was_on {
             self.out_eq_was_on = out_eq_on;
@@ -1370,7 +1364,7 @@ pub struct LePipelineConfig {
     /// The broadcast mixer (Auracast); None: the fixed downmix / speakers
     pub mix: Option<crate::mix::MixHandle>,
     /// A broadcast without a matrix: its settings' fronts' EQ and width
-    /// after the downmix (see [`LeEncoder::with_stereo_post`])
+    /// after the downmix (see [`LeEncoder::set_stereo_post`])
     pub stereo_post: Option<crate::mix::MixHandle>,
     pub buffer: BufferPreset,
     /// The playback EQ, applied before encoding while it is on; None: none
@@ -1413,24 +1407,25 @@ impl LePipeline {
             gain,
             channels,
         } = config;
-        let mut encoder = LeEncoder::new(&plan, input)?.with_channel_mask(channel_mask);
+        let mut encoder = LeEncoder::new(&plan, input)?;
+        encoder.set_channel_mask(channel_mask);
         if let Some(h) = mix {
-            encoder = encoder.with_mixer(h);
+            encoder.set_mixer(h);
         }
         if let Some(h) = stereo_post {
-            encoder = encoder.with_stereo_post(h);
+            encoder.set_stereo_post(h);
         }
         if let Some(h) = media_eq {
-            encoder = encoder.with_eq(h);
+            encoder.set_eq(h);
         }
         if let Some(h) = crossfeed {
-            encoder = encoder.with_crossfeed(h);
+            encoder.set_crossfeed(h);
         }
         if let Some(h) = gain {
-            encoder = encoder.with_gain(h);
+            encoder.set_gain(h);
         }
         if let Some(h) = channels {
-            encoder = encoder.with_channels(h);
+            encoder.set_channels(h);
         }
         let layout = encoder.layout().clone();
         set_announce_outputs(layout.channels.iter().map(|c| c.source).collect());
@@ -1446,8 +1441,7 @@ impl LePipeline {
         let thread = {
             let control = control.clone();
             let stats = stats.clone();
-            std::thread::Builder::new()
-                .name("le-encode".into())
+            crate::path_thread::builder("le-encode")
                 .spawn(move || le_encode_thread(encoder, consumer, sink, &stats, &control))
                 .map_err(|e| format!("spawning the LE encode thread: {e}"))?
         };
@@ -1509,7 +1503,7 @@ impl Drop for LePipeline {
 }
 
 fn le_encode_thread(
-    mut encoder: LeEncoder,
+    mut encoder: Box<LeEncoder>,
     mut ring: rtrb::Consumer<u8>,
     sink: impl SduSink,
     stats: &LinkStats,
@@ -2143,15 +2137,18 @@ mod tests {
         let rr = (0, ChannelSource::RearRight);
         let quad = plan(preset(rate, 10000, 60), vec![cis(1, &[L]), cis(1, &[R]), cis(1, &[rl]), cis(1, &[rr])]);
         let input = InputFormat { sample_rate: rate, channels: 6, sample: SampleType::F32 };
-        let enc = LeEncoder::new(&quad, input).unwrap().with_channel_mask(0x60F);
+        let mut enc = LeEncoder::new(&quad, input).unwrap();
+        enc.set_channel_mask(0x60F);
         assert_eq!(enc.mix.mix, Mix::Speakers(speaker_matrix(6, 0x60F).0));
         assert_eq!(enc.mix.lanes(), LANES);
         let stereo = plan(preset(rate, 10000, 60), vec![cis(1, &[L, R])]);
-        let enc = LeEncoder::new(&stereo, input).unwrap().with_channel_mask(0x60F);
+        let mut enc = LeEncoder::new(&stereo, input).unwrap();
+        enc.set_channel_mask(0x60F);
         assert_eq!(enc.mix.mix, Mix::Stereo);
 
         // Each rear SDU carries its own speaker: a tone on side left only
-        let mut enc = LeEncoder::new(&quad, input).unwrap().with_channel_mask(0x60F);
+        let mut enc = LeEncoder::new(&quad, input).unwrap();
+        enc.set_channel_mask(0x60F);
         let sink = Collect::default();
         let tone: Vec<f32> = (0..2 * 240).map(|n| (n as f32 * 0.13).sin() * 0.5).collect();
         let pcm: Vec<f32> = tone.iter().flat_map(|&x| [0.0, 0.0, 0.0, 0.0, x, 0.0]).collect();
@@ -2181,7 +2178,8 @@ mod tests {
         let h = crate::mix::MixHandle::default();
         h.set(crate::mix::MixSettings { width: [0.0, 0.0], ..Default::default() });
         let stereo = plan(preset(rate, 10000, 60), vec![cis(1, &[L, R])]);
-        let mut enc = LeEncoder::new(&stereo, input).unwrap().with_stereo_post(h.clone());
+        let mut enc = LeEncoder::new(&stereo, input).unwrap();
+        enc.set_stereo_post(h.clone());
         assert!(enc.stereo.is_some());
         let sink = Collect::default();
         let pcm: Vec<f32> = (0..2 * 240).flat_map(|n| [(n as f32 * 0.13).sin() * 0.5, 0.1]).collect();
@@ -2192,7 +2190,9 @@ mod tests {
         assert_eq!(sdu[..60], sdu[60..], "left and right alike");
         let rl = (0, ChannelSource::RearLeft);
         let quad = plan(preset(rate, 10000, 60), vec![cis(1, &[L, R]), cis(1, &[rl])]);
-        assert!(LeEncoder::new(&quad, input).unwrap().with_stereo_post(h).stereo.is_none());
+        let mut enc = LeEncoder::new(&quad, input).unwrap();
+        enc.set_stereo_post(h);
+        assert!(enc.stereo.is_none());
     }
 
     #[test]
@@ -2413,7 +2413,7 @@ mod tests {
         let run = |eq: Option<crate::eq::EqHandle>| {
             let mut enc = LeEncoder::new(&p, input).unwrap();
             if let Some(h) = eq {
-                enc = enc.with_eq(h);
+                enc.set_eq(h);
             }
             let sink = Collect::default();
             for piece in audio.chunks(4 * 441) {
