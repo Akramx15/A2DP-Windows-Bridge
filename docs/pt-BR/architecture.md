@@ -167,6 +167,7 @@ O comando `python tools/check_layers.py` verifica essas regras e também é exec
 | `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback do sistema, dispositivo virtual, um aplicativo (loopback de processo); lista de aplicativos, tom de teste, reabertura de uma fonte que parou (`supervise`) |
 | `crates/audio` | `audio-render` | Reprodução no Windows: o microfone do headset e a música da ferramenta de receptor A2DP em um dispositivo de saída (WASAPI), arquivos WAV, sinais de teste em uma segunda saída |
 | `crates/audio` | `audio-devices` | Os dispositivos de áudio do Windows: listas de dispositivos, dispositivo padrão, volume de saída, volume por aplicativo (Mixer de volume) |
+| `crates/audio` | `audio-driver-proto` | As mensagens entre o aplicativo e o driver de áudio virtual do próprio BlueCaster |
 | `crates/audio` | `pcm-link` | PCM entre dois processos: um buffer circular sem bloqueios em memória compartilhada e um evento de ativação |
 | `crates/audio` | `test-signal` | Sinais de teste para medições (tom, varredura, ruído, cliques) e os arquivos WAV deles |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Compilam os codificadores em C e os expõem; um crate por biblioteca, para que cada licença fique separada |

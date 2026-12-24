@@ -186,6 +186,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); app list, test tone, reopening a source that stopped (`supervise`) |
 | `crates/audio` | `audio-render` | Playback in Windows: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI), WAV files, test signals on a second output |
 | `crates/audio` | `audio-devices` | Windows' audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer) |
+| `crates/audio` | `audio-driver-proto` | The messages between the app and BlueCaster's own virtual audio driver |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |

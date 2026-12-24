@@ -1,8 +1,8 @@
 # BlueCasterAudio: virtual audio device driver (KMDF + ACX)
 
-> **Status: works in a test VM on Windows 11. Nothing hears the audio yet.**
-> Windows shows the speaker, and apps can play to it. The driver runs under
-> Driver Verifier and unloads cleanly. See [Test results](#test-results).
+> **Status: works in a test VM on Windows 11. BlueCaster does not use it yet.**
+> Windows shows the speaker, and apps can play to it. A test program receives
+> the samples unchanged. See [Test results](#test-results).
 > Windows 10, ARM64 and a real PC are untested.
 
 BlueCasterAudio is meant to become BlueCaster's own virtual speaker and
@@ -16,11 +16,18 @@ The design, the reasons for it and the planned stages are in
 
 What the driver has today:
 
-- one speaker with one format: 48 kHz, stereo, 24-bit in 32-bit samples
-- streams that run on the PC's clock and discard their audio
+- one stereo speaker with 44.1, 48, 88.2 and 96 kHz, each with 16-bit,
+  24-bit in 32-bit and 32-bit samples
+- streams that run on the PC's clock
+- a private device that hands the audio to one program at a time. The
+  contract is in the crate
+  [`audio-driver-proto`](../../crates/audio/audio-driver-proto).
 
-The driver has no microphone, no volume control and no connection to the
-app. No installer contains it.
+Only SYSTEM and Administrators can open the private device. The driver drops
+the audio when no program reads it.
+
+The driver has no microphone and no volume control. The app does not read
+from it yet, and no installer contains it.
 
 ## Before you load it: read this
 
@@ -76,13 +83,19 @@ this driver too. Build the package and the test tool, then run in
 .\vm.ps1 remove -Driver audio        # remove the device and the package
 ```
 
-`audio-check.exe` works over SSH, without anyone signed in to the guest:
+`audio-check.exe` runs over SSH. Only `compare` and `pause` in shared mode need
+someone signed in to the guest, because Windows plays silence until then.
 
 | Command | What it does |
 |---|---|
 | `list` | Lists the playback devices with their format and periods |
 | `formats` | Shows which formats exclusive mode accepts |
 | `play shared\|exclusive event\|timer <seconds> [<format> [<period in us>]]` | Plays silence, and compares the stream's clock with the PC's. A format is `48000:24:32`: rate, valid bits, container bits |
+| `compare` with the options of `play` | Plays a known pattern, reads it back from the driver and compares every frame. Measures the delay |
+| `pause` with the options of `play` | The same, with a pause halfway |
+| `misuse` | Sends requests the driver must refuse, and cancels pending reads 200 times |
+| `abandon` | Exits with reads pending |
+| `meter <seconds>` | Shows the loudest sample any program plays |
 | `cycle <times>` | Opens, starts, stops, resets and closes streams of every kind |
 
 Set `AUDIO_CHECK_DEVICE` to a part of another device's name to run the same
@@ -91,8 +104,10 @@ driver, so compare the two before you look for a bug.
 
 ## Test results
 
-Windows 11 build 26300.10251 in VMware, 16 virtual processors, Driver Verifier
-with the standard checks (2026-12-24):
+Windows 11 build 26300.10251 in VMware, Driver Verifier with the standard
+checks (2026-12-24). Windows used 4 of the 16 virtual processors.
+
+### Playback
 
 | Test | Result |
 |---|---|
@@ -105,14 +120,46 @@ with the standard checks (2026-12-24):
 | Disable and enable the idle device | 11 times; the driver unloaded each time |
 | Disable the device while an app plays | Windows asks for a restart, as it does for VMware's own audio device |
 
-**One hang is unexplained.** The guest froze once while the speaker played,
-without a blue screen, so there is no crash dump. Driver Verifier was off, the
-host was fully loaded, and two copies of the device existed.
+### Reading the audio
 
-One possible cause has been removed. The driver used to set its packet timer
-before it reported the finished packet, so a stalled processor could report
-packets out of order. The driver now sets the timer last. We could not
-reproduce the freeze with the old code, so the cause remains unproven.
+| Test | Result |
+|---|---|
+| 48 kHz, 24-bit, event-driven, 60 s | All 2,880,000 frames identical |
+| 48 kHz, 24-bit, timer-driven, 30 s | All 1,440,000 frames identical |
+| All 12 formats, event-driven and timer-driven, 2 s each | All frames identical |
+| Pause and resume | All frames identical |
+| 3 ms period, 5 to 10 s | 5 gaps per run. The test program delivered these periods too late |
+| Delay from the program's write to the reader, event-driven | 0.07 ms median, 0.22 ms for 99 %, 3.3 ms at most (60 s) |
+| Delay of the read itself, event-driven | 0.04 ms median, 0.11 ms for 99 %, 0.9 ms at most (60 s) |
+| Requests with a wrong code or size, second opener | Refused |
+| Program ends with reads pending | No problem, 5 times |
+| Play, disable and enable the device | 10 times; the driver unloaded each time |
+| Disable the device while a program has the private device open | Windows asks for a restart |
+
+These results are for exclusive mode. Occasional runs had a gap of one period
+when the host was busy; VMware's own audio device has such gaps too.
+
+**The samples in shared mode are not compared yet.** With nobody signed in,
+Windows played silence for every program and on VMware's own audio device too.
+To test it, sign in to the guest and run `audio-check.exe compare shared event
+10` as administrator.
+
+**Protected audio is not tested.** The driver sends silence for a stream that
+Windows marks as protected, but we had no such stream.
+
+### Two hangs of the guest
+
+The guest froze twice, without a blue screen or a crash dump.
+
+- **First hang:** the speaker was playing, and Driver Verifier was off. We
+  could not reproduce this hang, and its cause is unknown.
+- **Second hang:** we examined the memory of the frozen guest. One processor
+  no longer took interrupts. It had stopped in a page fault of a PowerShell
+  process that was just starting. Two others waited for its answer. The test
+  program was not running, and our driver was not active on any processor.
+
+The second hang points to VMware rather than the driver: the host was busy
+both times, and VMware shares it with Hyper-V. This is not proven.
 
 ## Layout
 
@@ -120,9 +167,10 @@ reproduce the freeze with the old code, so the cause remains unproven.
 |---|---|
 | `src/lib.rs` | `DriverEntry`: registers the driver with WDF and ACX |
 | `src/device.rs` | Device add, hardware prepare and release |
-| `src/speaker.rs` | The speaker: its ACX circuit, pins and format |
+| `src/speaker.rs` | The speaker: its ACX circuit, pins and formats |
 | `src/stream.rs` | A stream: buffer, states, position and packet timer |
-| `src/format.rs` | The audio format and the kernel streaming GUIDs |
+| `src/reader.rs` | The private device and its pending reads |
+| `src/format.rs` | The audio formats and the kernel streaming GUIDs |
 | `src/acx.rs`, `src/wdf.rs` | ACX and WDF helpers for Rust |
 | `packet-clock/` | Clock and packet arithmetic; needs no WDK |
 | `audio-check/` | The test tool for the VM; an ordinary Windows program |

@@ -167,6 +167,7 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/audio` | `audio-capture` | `wasapi` クレートによる WASAPI キャプチャ: システムループバック、仮想デバイス、アプリ単位（プロセスループバック）。アプリの一覧、テストトーン、止まったソースの開き直し（`supervise`） |
 | `crates/audio` | `audio-render` | Windows への音声出力: ヘッドセットマイクと A2DP シンクツールの音楽を出力デバイスで再生（WASAPI）、WAV ファイル、2 台目の出力でのテスト信号 |
 | `crates/audio` | `audio-devices` | Windows のオーディオデバイス: デバイスの一覧、既定のデバイス、出力の音量、アプリごとの音量（音量ミキサー） |
+| `crates/audio` | `audio-driver-proto` | アプリと BlueCaster 独自の仮想オーディオドライバーの間のメッセージ |
 | `crates/audio` | `pcm-link` | 2 つのプロセス間での PCM の受け渡し: 共有メモリ上のロックフリーのリングと、起床用のイベント |
 | `crates/audio` | `test-signal` | 測定用のテスト信号（トーン、スイープ、ノイズ、クリック）とその WAV ファイル |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |

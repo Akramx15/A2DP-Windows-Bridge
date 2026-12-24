@@ -13,8 +13,8 @@ virtual audio cables, with less delay and unchanged samples.
 
 Status:
 
-- **The driver runs in a test VM on Windows 11.** It has one speaker with one
-  format, and apps can play to it. The
+- **The driver runs in a test VM on Windows 11.** Apps can play to its
+  speaker, and a test program receives the samples unchanged. The
   [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
   lists the test results.
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
@@ -103,6 +103,9 @@ is what HVCI requires, but the WDK's HVCI tests have not run yet.
   scale. The driver cannot turn this off. How a single app at full volume
   comes through has to be measured.
 
+In the VM, exclusive mode was bit-perfect in all 12 formats. We could not
+measure shared mode, because Windows plays silence until someone signs in.
+
 What the driver does for unchanged samples:
 
 - **Raw mode only.** Windows drivers declare formats per signal processing
@@ -110,17 +113,16 @@ What the driver does for unchanged samples:
   registers no effects. Windows picks the closest supported mode when an app
   asks for another one. On Windows 11, shared and exclusive mode both work
   this way.
-- **Several rates (later).** The speaker will offer 44.1, 48, 88.2 and 96 kHz,
-  each with 16-bit, 24-bit in 32-bit and, if Windows accepts it, 32-bit float
-  samples. In shared mode the user picks the rate in Windows' sound settings.
-  Today the speaker offers 48 kHz with 24-bit in 32-bit samples.
+- **Several rates.** The speaker offers 44.1, 48, 88.2 and 96 kHz, each with
+  16-bit, 24-bit in 32-bit and 32-bit samples. In shared mode the user picks
+  the rate in Windows' sound settings. We have not tried 32-bit float.
 - **Volume control (later).** Without a volume element in the driver, Windows
   scales the samples itself. With one, the samples stay at full scale and
   the app gets the volume as a number, which it can send to the headphones.
 
 **Protected audio.** Windows can mark a stream as copy-protected. A driver
-that hands audio to an app must send silence for such a stream. The stage
-that connects the app has to include this.
+that hands audio to an app must send silence for such a stream. The driver
+does this and tells the app, but we had no protected stream to test it with.
 
 ## Delay
 
@@ -162,17 +164,35 @@ as an optional capability.
 **When a read completes.** Windows calls `EvtAcxStreamSetRenderPacket` right
 after it wrote a packet. The driver can pass the packet on at that moment,
 because no real speaker has to play it first. That saves up to one period.
-Timer-driven streams do not make this call, so the driver has to read their
-buffer on its own timer.
+In the VM, the audio reached the reader 0.07 ms after the app wrote it
+(median).
+
+Three details came out of the tests:
+
+- **The first packet is not announced.** Windows writes it before the stream
+  starts, so the driver hands it over at the start.
+- **Timer-driven streams never make this call.** The driver looks at their
+  buffer every 3 ms and reads up to 15 ms ahead of the playing position. It
+  must not wait until the audio was played, because the app may already have
+  written new audio there. The delay is therefore most of the app's buffer.
+- **An open reader keeps the device from being disabled or updated** until
+  the next restart. The app has to close the private device when Windows
+  announces the removal.
+
+**The private device** is a child of the audio device. ACX handles the
+requests of the audio device itself, and Windows' audio service must be able
+to open that one. The child has its own access rule: SYSTEM and
+Administrators, one program at a time.
 
 **The microphone** works the other way round. The app writes samples, and the
 driver fills the packets that Windows reads. If the app is late, the driver
 sends silence.
 
-**The contract** between driver and app will be a crate like `driver-proto`,
-with a version handshake and a check for every request. We have not written
-the crate yet, because its layout depends on the packet sizes and formats that Windows really
-uses, which the first VM run will show.
+**The contract** between driver and app is the crate `audio-driver-proto`,
+with a version handshake and a check for every request. Every completed read
+starts with a header: the stream, its format, the position in frames and the
+time the audio was written. A jump in the position shows the app that audio
+was lost because no read was pending.
 
 ## Clock
 
@@ -232,14 +252,15 @@ Each stage is one pull request. All of them stay in developer mode.
    with Driver Verifier. Proves that the speaker appears, that an app plays at the right
    speed, and that the driver unloads cleanly. Decides between ACX and
    PortCls for good.
-3. **Contract crate and the read path.** Adds the private interface, pending
-   reads and silence for protected audio. A test tool compares the received
-   samples with the played ones, in shared and exclusive mode.
+3. **Contract crate and the read path** (done for exclusive mode). Adds the
+   private interface, pending reads and silence for protected audio. A test
+   tool compares the received samples with the played ones. Shared mode and
+   protected audio are still open.
 4. **The app as a reader.** Adds a developer-mode audio source beside loopback
    and the cables, and measures the delay of all three.
 5. **Install and uninstall** in `bluecaster-driver.exe`.
-6. **More formats and a volume element.** Proves bit-perfect playback up to
-   96 kHz.
+6. **More formats** (done) **and a volume element** (open). Proves bit-perfect
+   playback up to 96 kHz.
 7. **Short periods and rate correction**, together with shorter encoding
    rounds in the app. Proves the lower delay and hours of playback without
    drift.
@@ -256,8 +277,8 @@ Each stage is one pull request. All of them stay in developer mode.
    BlueCaster runs? Always visible keeps the user's default device. But apps
    then play into silence while BlueCaster is closed.
 3. **Who may read the audio?** The core runs as the signed-in user, but only
-   SYSTEM and Administrators can open the USB driver. The audio interface
-   needs a wider rule, or a service in between. A wider rule lets other
+   SYSTEM and Administrators can open the private device, as for the USB
+   driver. The app needs a wider rule, or a service in between. A wider rule lets other
    programs of that user open the interface too. They can already record the
    same audio through loopback.
 4. **Default format:** 48 kHz with 24-bit samples, or the rate of the
