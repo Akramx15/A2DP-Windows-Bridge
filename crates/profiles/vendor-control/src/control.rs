@@ -941,6 +941,49 @@ mod tests {
         assert_eq!(*told.lock().unwrap(), [off, anc, None, anc, None]);
     }
 
+    /// Whatever arrives, no maker's protocol panics (the arithmetic is
+    /// checked in a test build)
+    #[test]
+    fn random_bytes_never_panic() {
+        // The bytes the makers' frames start with, and small numbers for
+        // their lengths and counts
+        const LIKELY: [u8; 20] = [
+            0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x08, 0x09, 0x3C, 0x3E, 0x51, 0x55, 0x5A, 0x7E, 0xAA, 0xBA, 0xBB, 0xFD,
+            0xFE, 0xFF,
+        ];
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut random = move |below: usize| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 32) as usize % below
+        };
+        for control in super::super::VENDORS.iter().filter_map(|v| v.control.as_ref()) {
+            for round in 0..60 {
+                let mut p = (control.protocol)(&[Place::Channel(1)]);
+                let mut out = Out::default();
+                let watched = round % 3 == 0;
+                if !watched {
+                    p.start(&mut out);
+                }
+                for _ in 0..20 {
+                    let data: Vec<u8> = (0..random(80))
+                        .map(|_| if random(3) == 0 { random(256) as u8 } else { LIKELY[random(LIKELY.len())] })
+                        .collect();
+                    if watched {
+                        p.observe(&data, random(4) != 0, &mut out);
+                    } else {
+                        p.received(&data, &mut out);
+                        if let Some(at) = p.deadline() {
+                            p.timer(at, &mut out);
+                        }
+                    }
+                    out.take_sent();
+                }
+            }
+        }
+    }
+
     struct Silent;
 
     impl Protocol for Silent {
