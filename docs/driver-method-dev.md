@@ -352,6 +352,26 @@ What the driver method adds over WinUSB to keep delay low:
   interval as "driver counted: ...". When the adapter is closed, a debug line
   lists every counter since the open. WinUSB and older drivers show neither.
 
+The same numbers are in the app while the adapter is open:
+
+- **Diagnostics > Link Quality** has a **BlueCaster driver** card with the
+  driver's version and protocol, how late event and ACL reads were picked
+  up, and the driver's counters. Everything counts from when the adapter was
+  opened. The card is there without a stream too.
+- **Copy Diagnostics** and the diagnostic bundle add the same facts to the
+  adapter's block, with the capability bits and the counters of each
+  transfer kind. They are numbers only, so masking changes nothing.
+
+The core sends the facts with its link samples (`LinkSample::driver`) and
+asks the driver nothing extra: `driver_facts` in hci-transport returns the
+counters the stream health log read last. They therefore move every 10 s
+while an A2DP stream runs, and once more when it ends. Until the first
+reading, the card has no counters, and an LE Audio stream does not read
+them. An older driver shows what it has: a 1.1
+driver no counters, a 1.0 driver only its version. An A2DP sink tool or an
+Auracast assistant runs its stack in a child process, and the facts of that
+second adapter are not shown.
+
 A gap is an isochronous transfer that did not start in the frame right after
 the previous one. The driver takes the start frame from the finished URB
 (`StartFrame`). If the USB stack reports 0 there, or the endpoint is polled
@@ -400,6 +420,7 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads failed while a link ran. The driver has since changed how it reports such reads, which has not run on hardware yet (driver README, open point 10) |
 | Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check (before the core was notified of arrivals) |
 | Replug recovery through the driver | Unit tests: the request and the dead handle on the in-memory driver, the wait for the adapter, the limits, and which failures and adapters count. The app's recovery has not run on the driver yet. `CYCLE_PORT` itself passed in the VM's bring-up |
+| Driver facts on Diagnostics and in the report | Unit tests, with an in-memory driver. Not yet seen in the app with a real driver |
 | Notification of arrival and removal | Unit tests; registering and unregistering on a real PC. Not yet run with a real unplug or driver change |
 
 ## Once driver signing is available

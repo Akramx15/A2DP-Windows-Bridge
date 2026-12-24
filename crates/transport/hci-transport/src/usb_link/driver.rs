@@ -32,6 +32,8 @@
 //! With a driver of protocol 1.2 ([`driver_proto::CAP_STATS`]), the link
 //! reads the driver's own counters when the stream health log asks for them
 //! ([`take_driver_stats`]) and once more when the adapter is closed.
+//! [`driver_facts`] gives the last answer since the open to the Diagnostics
+//! page and report, without asking the driver.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -40,12 +42,12 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub use driver_proto::DriverStats;
 use driver_proto::status::win32;
 use driver_proto::{
     ConfigRequest, ControlRequest, DeviceInfo, InterfaceRequest, IsochRegister, IsochStream, IsochTransfer, PipeEntry,
     PipeRequest, VersionInfo, Wire, ioctl,
 };
+pub use driver_proto::{DriverStats, TransferStats};
 use nusb::Speed;
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDescriptor, TransferType};
 use nusb::transfer::{Buffer, Completion, ControlIn, ControlOut, TransferError};
@@ -103,16 +105,52 @@ impl Lateness {
         }
     }
 
-    fn take(&self) -> Option<ReadTiming> {
-        let reads = self.reads.swap(0, Ordering::Relaxed);
-        let sum = self.sum_us.swap(0, Ordering::Relaxed);
-        let max = self.max_us.swap(0, Ordering::Relaxed);
-        let pipe_max = self.pipe_max_us.swap(0, Ordering::Relaxed);
-        (reads > 0).then(|| ReadTiming {
-            reads,
-            avg: Duration::from_micros(sum / reads),
-            max: Duration::from_micros(max),
-            pipe_max: Duration::from_micros(pipe_max),
+    fn each(&self, read: impl Fn(&AtomicU64) -> u64) -> LateReads {
+        LateReads {
+            reads: read(&self.reads),
+            sum_us: read(&self.sum_us),
+            max_us: read(&self.max_us),
+            pipe_max_us: read(&self.pipe_max_us),
+        }
+    }
+
+    /// The counters, starting them again
+    fn take(&self) -> LateReads {
+        self.each(|c| c.swap(0, Ordering::Relaxed))
+    }
+
+    fn peek(&self) -> LateReads {
+        self.each(|c| c.load(Ordering::Relaxed))
+    }
+}
+
+/// [`Lateness`] read out
+#[derive(Debug, Clone, Copy, Default)]
+struct LateReads {
+    reads: u64,
+    sum_us: u64,
+    max_us: u64,
+    pipe_max_us: u64,
+}
+
+impl LateReads {
+    const NONE: LateReads = LateReads { reads: 0, sum_us: 0, max_us: 0, pipe_max_us: 0 };
+
+    fn plus(self, o: LateReads) -> LateReads {
+        LateReads {
+            reads: self.reads + o.reads,
+            sum_us: self.sum_us + o.sum_us,
+            max_us: self.max_us.max(o.max_us),
+            pipe_max_us: self.pipe_max_us.max(o.pipe_max_us),
+        }
+    }
+
+    fn timing(self) -> Option<ReadTiming> {
+        (self.reads > 0).then(|| ReadTiming {
+            reads: self.reads,
+            avg: Duration::from_micros(self.sum_us / self.reads),
+            max: Duration::from_micros(self.max_us),
+            pipe_max: Duration::from_micros(self.pipe_max_us),
         })
     }
 }
@@ -137,7 +175,75 @@ pub struct ReadTiming {
 /// Event reads and ACL reads since the last call; None: no timed read (a
 /// driver before protocol 1.1, the WinUSB link, or nothing read)
 pub fn take_read_timing() -> (Option<ReadTiming>, Option<ReadTiming>) {
-    (EVENT_READS.take(), ACL_READS.take())
+    let mut known = known();
+    let (events, acl) = (EVENT_READS.take(), ACL_READS.take());
+    known.events = known.events.plus(events);
+    known.acl = known.acl.plus(acl);
+    (events.timing(), acl.timing())
+}
+
+/// What is known of the driver under an open adapter, since the open.
+/// Numbers only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DriverFacts {
+    /// The driver's answer to the handshake
+    pub version: VersionInfo,
+    /// As [`take_read_timing`]
+    pub events: Option<ReadTiming>,
+    pub acl: Option<ReadTiming>,
+    /// As of the last [`take_driver_stats`]; None before the first, and with
+    /// a driver before protocol 1.2
+    pub stats: Option<DriverStats>,
+}
+
+/// Behind [`driver_facts`]
+struct Known {
+    open: Vec<KnownDriver>,
+    /// Reads taken by [`take_read_timing`] since the open
+    events: LateReads,
+    acl: LateReads,
+}
+
+struct KnownDriver {
+    /// Of [`DriverDevice`]
+    id: u64,
+    instance_id: String,
+    version: VersionInfo,
+    stats: Option<DriverStats>,
+}
+
+/// Never held over a request to the driver. Locked after [`COUNTING`].
+static KNOWN: Mutex<Known> = Mutex::new(Known { open: Vec::new(), events: LateReads::NONE, acl: LateReads::NONE });
+
+fn known() -> MutexGuard<'static, Known> {
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The driver of the open adapter `instance_id`; None: not open, or not on
+/// BlueCaster driver. Sends the driver nothing: the counters are those the
+/// stream health log read last.
+pub fn driver_facts(instance_id: &str) -> Option<DriverFacts> {
+    let known = known();
+    let d = known.open.iter().find(|d| d.instance_id.eq_ignore_ascii_case(instance_id))?;
+    Some(DriverFacts {
+        version: d.version,
+        events: known.events.plus(EVENT_READS.peek()).timing(),
+        acl: known.acl.plus(ACL_READS.peek()).timing(),
+        stats: d.stats,
+    })
+}
+
+/// An adapter was opened: [`driver_facts`] knows it from here on
+fn remember(id: u64, instance_id: &str, version: VersionInfo) {
+    let mut known = known();
+    // A second adapter opened for a moment (a probe) leaves the reads of
+    // the first alone
+    if known.open.is_empty() {
+        (known.events, known.acl) = (LateReads::NONE, LateReads::NONE);
+        EVENT_READS.take();
+        ACL_READS.take();
+    }
+    known.open.push(KnownDriver { id, instance_id: instance_id.to_owned(), version, stats: None });
 }
 
 /// The driver's counters of the adapters this process has open, and what
@@ -168,7 +274,15 @@ impl Counted {
         let counted = now.since(&self.last);
         self.last = now;
         self.completion_max = self.completion_max.max(now.completion_max);
+        if let Some(d) = known().open.iter_mut().find(|d| d.id == self.id) {
+            d.stats = Some(self.total());
+        }
         Some(counted)
+    }
+
+    /// What the driver counted from the open to the last answer
+    fn total(&self) -> DriverStats {
+        DriverStats { completion_max: self.completion_max, ..self.last.since(&self.first) }
     }
 }
 
@@ -348,7 +462,7 @@ impl<P: DriverPort> UsbLink for DriverLink<P> {
 
     fn open(&self, device: &FoundDevice<String>) -> Result<DriverDevice<P::File>, LinkError> {
         let file = self.port.open(&device.token).map_err(|e| link_error("cannot open the driver's device", e))?;
-        DriverDevice::new(Arc::new(file))
+        DriverDevice::new(Arc::new(file), &device.instance_id)
     }
 }
 
@@ -362,8 +476,9 @@ pub struct DriverDevice<F: PortFile> {
     read_time: bool,
     /// The driver offers [`ioctl::CYCLE_PORT`]
     cycle_port: bool,
-    /// Its entry in [`COUNTING`] (a driver with [`driver_proto::CAP_STATS`])
-    counted: Option<u64>,
+    /// Its entry in [`KNOWN`], and in [`COUNTING`] with a driver that has
+    /// [`driver_proto::CAP_STATS`]
+    id: u64,
 }
 
 /// The last look at the counters. The file stays open until the interfaces
@@ -371,32 +486,28 @@ pub struct DriverDevice<F: PortFile> {
 /// [`take_driver_stats`] never keeps a closed adapter open.
 impl<F: PortFile> Drop for DriverDevice<F> {
     fn drop(&mut self) {
-        let Some(id) = self.counted else { return };
+        known().open.retain(|d| d.id != self.id);
         let mut c = counting();
-        let Some(at) = c.open.iter().position(|o| o.id == id) else { return };
+        let Some(at) = c.open.iter().position(|o| o.id == self.id) else { return };
         let mut counted = c.open.swap_remove(at);
         if let Some(rest) = counted.take() {
             c.closed = Some(c.closed.map_or(rest, |closed| closed.plus(&rest)));
         }
         drop(c);
-        let total = DriverStats { completion_max: counted.completion_max, ..counted.last.since(&counted.first) };
-        tracing::debug!("USB: the driver counted since the open: {}", stats_text(&total));
+        tracing::debug!("USB: the driver counted since the open: {}", stats_text(&counted.total()));
     }
 }
 
-/// Counts from here on what the driver does for `file`
-fn start_counting<F: PortFile>(file: &Arc<F>) -> Option<u64> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    let first = read_stats(&**file)?;
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+/// Counts from here on what the driver does for `file`, of the device `id`
+fn start_counting<F: PortFile>(file: &Arc<F>, id: u64) {
+    let Some(first) = read_stats(&**file) else { return };
     let file = file.clone();
     let read = Box::new(move || read_stats(&*file));
     counting().open.push(Counted { id, read, first, last: first, completion_max: 0 });
-    Some(id)
 }
 
 impl<F: PortFile> DriverDevice<F> {
-    fn new(file: Arc<F>) -> Result<DriverDevice<F>, LinkError> {
+    fn new(file: Arc<F>, instance_id: &str) -> Result<DriverDevice<F>, LinkError> {
         let version = call(&*file, ioctl::GET_VERSION, &[], vec![0; VersionInfo::SIZE], QUERY_TIMEOUT)
             .map_err(|e| link_error("the driver did not answer the version request", e))?;
         let version = VersionInfo::decode(&version).ok_or(LinkError::mismatch(driver_proto::Mismatch::NotOurs))?;
@@ -424,14 +535,16 @@ impl<F: PortFile> DriverDevice<F> {
         }
         let read_time = version.capabilities & driver_proto::CAP_READ_TIME != 0;
         tracing::debug!("USB: read completion times {}", if read_time { "on" } else { "not offered by the driver" });
-        let counted = if version.capabilities & driver_proto::CAP_STATS != 0 {
-            start_counting(&file)
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        remember(id, instance_id, version);
+        if version.capabilities & driver_proto::CAP_STATS != 0 {
+            start_counting(&file, id);
         } else {
             tracing::debug!("USB: the driver offers no counters");
-            None
-        };
+        }
         let cycle_port = version.capabilities & driver_proto::CAP_CYCLE_PORT != 0;
-        Ok(DriverDevice { file, info, configs, read_time, cycle_port, counted })
+        Ok(DriverDevice { file, info, configs, read_time, cycle_port, id })
     }
 
     fn active(&self) -> Option<&Arc<Vec<u8>>> {

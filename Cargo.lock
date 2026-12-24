@@ -5542,6 +5542,8 @@ dependencies = [
 name = "mac-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "core-foundation 0.10.1",
+ "io-kit-sys",
  "libc",
  "mach2 0.6.0",
  "objc2-core-audio",
@@ -6744,6 +6746,7 @@ dependencies = [
  "getrandom 0.3.4",
  "ipc",
  "mac-sys",
+ "nusb",
  "oo7",
  "os-api",
  "security-framework",
