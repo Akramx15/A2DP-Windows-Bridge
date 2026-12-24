@@ -136,7 +136,7 @@ impl os_api::Power for MacOs {
 
 impl os_api::Process for MacOs {
     fn steady_moment(&self) -> (Instant, u64) {
-        unix::steady_moment()
+        mac_sys::clock::steady_moment()
     }
 
     /// Not there yet. `ps` knows it, but the stream's health log asks while
@@ -297,6 +297,17 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// The number is a reading of the clock behind `Instant`, whose `Debug`
+    /// text shows it. The two are read one after the other, so they differ a
+    /// little.
+    #[test]
+    fn the_moment_is_read_from_the_steady_clock() {
+        use os_api::Process as _;
+        let (at, us) = MacOs.steady_moment();
+        let shown = unix::instant_us(&format!("{at:?}")).unwrap();
+        assert!(shown.abs_diff(us) < 1_000, "{shown} us, {us} us");
     }
 
     #[test]

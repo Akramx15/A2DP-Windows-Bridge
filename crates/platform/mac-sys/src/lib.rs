@@ -4,6 +4,7 @@
 //!
 //! - [`audio`]: what Core Audio knows about a device and cpal does not tell,
 //!   the device volume and the default device.
+//! - [`clock`]: the clock every process shares, as a number.
 //! - [`thread_priority`]: the scheduling of the threads that carry audio.
 //!
 //! Empty on other systems.
@@ -11,6 +12,7 @@
 #![cfg(target_os = "macos")]
 
 pub mod audio;
+pub mod clock;
 pub mod thread_priority;
 
 use std::fmt;
