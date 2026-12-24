@@ -68,6 +68,8 @@ const STATS_TIMEOUT: Duration = Duration::from_millis(100);
 /// Claim, release, alternate settings, reset and abort: the driver does
 /// them at once, or within a control transfer's time
 const STATE_TIMEOUT: Duration = Duration::from_secs(10);
+/// CYCLE_PORT: the driver returns once the hub has the request
+const CYCLE_TIMEOUT: Duration = Duration::from_secs(10);
 /// A control transfer's own timeout is the driver's; the app waits this much
 /// longer for its answer
 const CONTROL_GRACE: Duration = Duration::from_secs(1);
@@ -358,6 +360,8 @@ pub struct DriverDevice<F: PortFile> {
     configs: Vec<Arc<Vec<u8>>>,
     /// The driver offers [`driver_proto::PIPE_READ_TIME`]
     read_time: bool,
+    /// The driver offers [`ioctl::CYCLE_PORT`]
+    cycle_port: bool,
     /// Its entry in [`COUNTING`] (a driver with [`driver_proto::CAP_STATS`])
     counted: Option<u64>,
 }
@@ -426,7 +430,8 @@ impl<F: PortFile> DriverDevice<F> {
             tracing::debug!("USB: the driver offers no counters");
             None
         };
-        Ok(DriverDevice { file, info, configs, read_time, counted })
+        let cycle_port = version.capabilities & driver_proto::CAP_CYCLE_PORT != 0;
+        Ok(DriverDevice { file, info, configs, read_time, cycle_port, counted })
     }
 
     fn active(&self) -> Option<&Arc<Vec<u8>>> {
@@ -500,6 +505,16 @@ impl<F: PortFile> LinkDevice for DriverDevice<F> {
             .map_or(0, |r| r.alt);
         inner.alt.store(alt, Ordering::Release);
         Ok(DriverInterface(inner))
+    }
+
+    fn cycle_port(&self) -> Result<(), LinkError> {
+        if !self.cycle_port {
+            return Err(LinkError::new(OpenRefusal::Other, None, "the driver cannot reset the adapter's USB port"));
+        }
+        match call(&*self.file, ioctl::CYCLE_PORT, &[], Vec::new(), CYCLE_TIMEOUT) {
+            Ok(_) => Ok(()),
+            Err(e) => Err(link_error("the USB port was not reset", e)),
+        }
     }
 }
 

@@ -74,7 +74,7 @@
 //! | `IsochOutStream::submit` | [`ioctl::ISOCH_WRITE`] | [`ISOCH_CONTINUE`] as above |
 //! | `IsochOutStream::complete`, `abort` | (overlapped completion), [`ioctl::ABORT_PIPE`] | |
 //! | `wait_handle` (both streams) | (the overlapped I/O's event) | |
-//! | (none yet) | [`ioctl::CYCLE_PORT`] | re-enumerate, as a replug |
+//! | `LinkDevice::cycle_port` | [`ioctl::CYCLE_PORT`] | re-enumerate, as a replug ([`CAP_CYCLE_PORT`]) |
 //! | (the link itself) | [`ioctl::GET_STATS`] | the driver's counters, for the log ([`CAP_STATS`]) |
 //!
 //! # Status codes

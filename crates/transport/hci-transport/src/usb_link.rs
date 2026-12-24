@@ -42,6 +42,7 @@ use crate::usb::{OpenRefusal, UsbCandidate};
 
 #[cfg(not(windows))]
 pub mod absent;
+pub mod cycle;
 #[cfg(windows)]
 pub mod driver;
 // The scenarios run on the driver link too, so they and their fakes stay on
@@ -224,6 +225,15 @@ pub trait LinkDevice: Send + 'static {
     fn active_configuration(&self) -> Result<ConfigurationDescriptor<'_>, String>;
     fn configurations(&self) -> Vec<ConfigurationDescriptor<'_>>;
     fn claim_interface(&self, number: u8) -> Result<Self::Interface, LinkError>;
+
+    /// Has the adapter's USB port reset: the adapter leaves and comes back
+    /// as if it were replugged. Ok: the hub took the request. This device is
+    /// of no use from then on; close it, and open the adapter again once it
+    /// is back ([`cycle`]). Only a link whose driver does this without
+    /// administrator rights has it.
+    fn cycle_port(&self) -> Result<(), LinkError> {
+        Err(LinkError::new(OpenRefusal::Other, None, "this link cannot reset the adapter's USB port"))
+    }
 }
 
 /// A claimed interface; clones share it. Released when the last clone
