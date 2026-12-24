@@ -4,13 +4,18 @@
 //!
 //! # Opening and the handshake
 //!
-//! The app finds the driver's private device by [`INTERFACE_GUID`]
-//! (SetupAPI) and opens it for overlapped I/O; the driver allows one open at
-//! a time. It sends [`ioctl::GET_VERSION`] first, and
+//! Every cable has a private device of its own. The app finds them by
+//! [`INTERFACE_GUID`] (SetupAPI), picks one by its cable's number ([`cable`])
+//! and opens it for overlapped I/O. It sends [`ioctl::GET_VERSION`] first, and
 //! [`VersionInfo::compatible`] decides: the same [`PROTOCOL_MAJOR`] and every
 //! [`REQUIRED_CAPABILITIES`] bit.
 //!
 //! # Reading what apps play
+//!
+//! One handle at a time can read: the first one that sends [`ioctl::READ`],
+//! until it is closed. The driver refuses the reads of any other handle.
+//! [`ioctl::GET_STATUS`] works on every handle, so that a program can show
+//! what a cable does while another one reads from it.
 //!
 //! The app keeps several [`ioctl::READ`] requests pending. Whenever Windows
 //! has written a packet to the speaker, the driver copies it into the oldest
@@ -28,14 +33,18 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod cable;
 pub mod check;
+mod status;
+
+pub use status::Status;
 
 // ---- Names ----
 
 /// The driver's service name (what the INF installs)
 pub const SERVICE_NAME: &str = "BlueCasterAudio";
 
-/// The hardware ID of the device the installer creates
+/// The hardware ID of every cable's device
 pub const HARDWARE_ID: &str = r"ROOT\BlueCasterAudio";
 
 /// The interface of the private device, as GUID fields:
@@ -50,14 +59,16 @@ pub const MAGIC: u32 = u32::from_le_bytes(*b"BCAD");
 /// Changes when a layout or a meaning changes: app and driver must agree
 pub const PROTOCOL_MAJOR: u16 = 1;
 /// Grows when IOCTLs or capability bits are added
-pub const PROTOCOL_MINOR: u16 = 0;
+pub const PROTOCOL_MINOR: u16 = 1;
 
 /// [`VersionInfo::capabilities`]: [`ioctl::READ`]
 pub const CAP_READ: u64 = 1 << 0;
+/// [`VersionInfo::capabilities`]: [`ioctl::GET_STATUS`] (protocol 1.1)
+pub const CAP_STATUS: u64 = 1 << 1;
 /// What this app needs
 pub const REQUIRED_CAPABILITIES: u64 = CAP_READ;
 /// Everything a driver of this protocol version offers
-pub const ALL_CAPABILITIES: u64 = CAP_READ;
+pub const ALL_CAPABILITIES: u64 = CAP_READ | CAP_STATUS;
 
 /// Why the app refuses a driver
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +120,8 @@ pub mod ioctl {
     /// some. The buffer holds between [`MIN_READ`] and [`MAX_READ`] bytes; a
     /// packet that is longer continues in the next read.
     pub const READ: u32 = ctl_code(0x801, METHOD_OUT_DIRECT, FILE_READ_ACCESS);
+    /// out [`Status`]
+    pub const GET_STATUS: u32 = ctl_code(0x802, METHOD_BUFFERED, FILE_READ_ACCESS);
 }
 
 /// Smallest buffer of a read: the header and 4 KB of audio
@@ -316,12 +329,13 @@ mod tests {
     #[test]
     fn codes_and_layouts_are_fixed() {
         assert_eq!((ioctl::GET_VERSION, ioctl::READ), (0xB1C1_2000, 0xB1C1_6006));
+        assert_eq!(ioctl::GET_STATUS, 0xB1C1_6008);
         let b = header(8).to_bytes();
         assert_eq!(b[..8], [8, 7, 6, 5, 4, 3, 2, 1]);
         assert_eq!(b[16..24], [0x24, 0x23, 0x22, 0x21, 2, 0, 0, 0]);
         assert_eq!(b[24..], [0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0, 8, 0, 0, 0]);
         let v = VersionInfo::current([1, 2, 3, 0]).to_bytes();
-        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 1, 0, 0, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
+        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 1, 0, 1, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
     }
 
     #[test]
