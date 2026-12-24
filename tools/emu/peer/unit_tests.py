@@ -215,5 +215,30 @@ class Scenario(unittest.TestCase):
             scenario.load(os.path.join(folder, name))
 
 
+class UsbIpTest(unittest.TestCase):
+    def test_packets_are_found_in_the_pieces_of_usb_reads(self):
+        from peer.usbip import H4_ACL, H4_EVENT, packet_length
+        event = bytes([0x0E, 4, 1, 3, 12, 0])
+        self.assertIsNone(packet_length(H4_EVENT, event[:1]))
+        self.assertEqual(packet_length(H4_EVENT, event), len(event))
+        self.assertIsNone(packet_length(H4_ACL, bytes([1, 0x20, 2])))
+        self.assertEqual(packet_length(H4_ACL, bytes([1, 0x20, 0x02, 0x01, 9])), 4 + 0x102)
+
+
+class BrokerSummaryTest(unittest.TestCase):
+    def test_counts(self):
+        from peer.central import summary
+        event = {'kind': 'event', 'event': '0x0f', 'opcode': '0x0405', 'status': '0x0c'}
+        result = summary([
+            {'from': 'windows', 'kind': 'command', 'opcode': '0x0405', 'out': [{'to': 'windows', **event}]},
+            {'from': 'windows', 'kind': 'command', 'opcode': '0x2017', 'out': [], 'virtual_controller': 'no answer'},
+            {'from': 'controller', 'kind': 'event', 'event': '0x04',
+             'out': [{'to': 'bluecaster', 'kind': 'event', 'event': '0x04'}]}])
+        self.assertEqual(result, {
+            'packets': 3, 'ways': {'windows -> windows': 1, 'controller -> bluecaster': 1},
+            'events': {'0x04': {'bluecaster': 1}}, 'unanswered': {'command 0x2017': 1},
+            'refused': {'0x0405 status 0x0c': 1}})
+
+
 if __name__ == '__main__':
     unittest.main()

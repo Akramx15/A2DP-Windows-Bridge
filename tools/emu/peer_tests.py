@@ -16,6 +16,14 @@ two debug peers against each other.
   - peer-dry-run: a core whose settings turn keyboards and mice on (not
     --hid-test) only counts their input when its adapter is the emulator.
     Sends no input, so a failure cannot type into the PC
+  - share-typing: "Share with Windows". An LE keyboard and mouse reaches a
+    stand-in for Windows through BlueCaster's broker and virtual controller,
+    with every report as it was sent (share-typing.json)
+  - share-reconnect: a mouse with a random static address is switched off,
+    and connects again through the accept list with the keys of its pairing
+  - share-audio: share-typing while BlueCaster streams to a headset
+  - share-gaps: what the broker does not pass yet. Passes while that is so
+    The share cases need a debug build (--shared-radio-emu)
 Outputs go to tools/emu/out/<case>/.
 """
 
@@ -45,8 +53,23 @@ CASES = {
                                          '--hid-helper-record-file', RECORD_FILE]),
     'peer-lights': ('lights', 12, ['--hid-device', PEER_ADDRESS, '--hid-leds', str(HID_LEDS)]),
     'peer-dry-run': (None, 0, []),
+    'share-typing': (None, 0, ['--shared-radio-emu']),
+    'share-reconnect': (None, 0, ['--shared-radio-emu']),
+    'share-audio': (None, 0, ['--shared-radio-emu']),
+    'share-gaps': (None, 0, ['--shared-radio-emu']),
 }
+# case: (scenario, beside a stream to a headset)
+SHARE_CASES = {
+    'share-typing': ('share-typing', False),
+    'share-reconnect': ('share-reconnect', False),
+    'share-audio': ('share-typing', True),
+    'share-gaps': ('share-gaps', False),
+}
+SHARE_SECONDS = 180     # at most: the core is stopped once the scenario ended
+HEADSET_ADDRESS = '00:A2:D0:00:00:02'
+STATIC_ADDRESS = 'F0:A2:D0:00:00:21'
 NO_RECORD = 'is a test switch of debug builds'
+NO_SHARE = '--shared-radio-emu needs a debug build'
 # A report that releases everything, per report ID
 RELEASED = ['01' + '00' * 8, '02' + '00' * 6, '0300']
 
@@ -126,6 +149,77 @@ def run_dry_run(rt, args, out, port):
     elif line.group(1).strip() != 'is only counted':
         failures.append(f"the emulated device's input {line.group(1).strip()}")
     return failures, f'input {line.group(1).strip()}' if line else 'no HID host'
+
+
+def run_share(rt, args, case, out, port):
+    """device <-> emulated controller <-> bluecaster-core <-> virtual controller <-> stand-in for Windows"""
+    name, audio = SHARE_CASES[case]
+    config, trace = os.path.join(out, 'config'), os.path.join(out, 'broker.jsonl')
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_LOG='debug')
+    tap = rt.free_port(port + 40)
+    log_path = os.path.join(out, 'bluecaster.log')
+    procs, clients, failures, detail, core = [], {}, [], 'no reports', None
+    try:
+        if audio:
+            beside = rt.free_port(port + 60)
+            procs.append(rt.start_sink(port, os.path.join(out, 'headset.pklg'), os.path.join(out, 'headset.log'),
+                                       extra=['--codecs', 'sbc', '--dual-mode', '--le-link', '--second-port',
+                                              str(beside)]))
+            proc, clients['device'] = start_peer(rt, out, 'device', port, '--transport', f'tcp-client:127.0.0.1:{beside}')
+            job = ['-d', HEADSET_ADDRESS, '-c', 'sbc', '--test-tone', '--duration', str(SHARE_SECONDS)]
+        else:
+            proc, clients['device'] = start_peer(rt, out, 'device', port)
+            job = ['--scan', str(SHARE_SECONDS)]
+        procs.append(proc)
+        os.makedirs(config)
+        with open(os.path.join(config, 'settings.json'), 'w', encoding='utf-8') as f:
+            json.dump({'debug_mode': True, 'dev_features': {'peripherals': True}, 'shared_radio_enabled': True,
+                       'shared_radio_adapter': '1209:0001',     # never opened
+                       'shared_radio_peers': [{'address': a, 'name': ''} for a in (
+                           clients['device'].do('state')['address'], STATIC_ADDRESS)]}, f)
+
+        with open(log_path, 'w', encoding='utf-8') as log:
+            core = subprocess.Popen(
+                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '--shared-radio-emu', str(tap),
+                 '--shared-radio-trace', trace] + job, stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            proc, clients['windows'] = start_peer(rt, out, 'windows', port, '--transport', f'usbip:127.0.0.1:{tap}',
+                                                  '--broker-trace', trace)
+            procs.append(proc)
+            if audio:
+                started = clients['windows'].do('broker', count_only=True)['last_seq']
+            with open(os.path.join(out, 'scenario.log'), 'w', encoding='utf-8') as log:
+                scenario.run(scenario.load(os.path.join(SCENARIOS, f'{name}.json')), clients,
+                             lambda line: print(line, file=log))
+            sent = [e['hex'] for e in clients['device'].do('log', dir='sent', kind='input_report')['entries']]
+            got = [e['hex'] for e in clients['windows'].do('log', kind='input_report')['entries']]
+            counts = clients['windows'].do('broker', count_only=True)
+            detail = f'{len(sent)} reports, {len(got)} arrived, {counts["packets"]} packets traced'
+            if got != sent:
+                at = next((i for i, (g, w) in enumerate(zip(got, sent)) if g != w), min(len(got), len(sent)))
+                failures.append(f'report {at + 1} on: {got[at:at + 3]}, sent {sent[at:at + 3]}')
+            if audio:
+                entries = clients['windows'].do('broker', since=started, source='bluecaster')['entries']
+                media = sum(e['kind'] == 'acl' and e['length'] > 300 for e in entries)
+                detail += f', {media} audio packets meanwhile'
+                if media < 100:
+                    failures.append(f'only {media} audio packets went out meanwhile')
+        except (scenario.ScenarioError, PeerError, RuntimeError, OSError) as e:
+            failures.append(str(e))
+        if core.poll() is not None:
+            failures.append(f'BlueCaster exited with {core.returncode} (see bluecaster.log)')
+    finally:
+        for client in clients.values():
+            client.close()
+        for p in filter(None, [core, *procs]):
+            p.terminate()
+            p.wait(10)
+    text = rt.read_text(log_path) if core else ''
+    if NO_SHARE in text:
+        return ['needs a debug build of bluecaster-core (--bluecaster)'], 'release build'
+    if 'panicked at' in text:
+        failures.append('BlueCaster panicked (see bluecaster.log)')
+    return failures, detail
 
 
 def check_input(rt, text, sent, record_file):
@@ -209,7 +303,11 @@ def main(rt, args):
         os.makedirs(out)
         port = rt.free_port(args.base_port + 800 + 2 * index)
         run = {'peer-unit': run_unit, 'peer-push': run_push, 'peer-dry-run': run_dry_run}.get(case)
-        failures, detail = run(rt, args, out, port) if run else run_core_case(rt, args, case, out, port)
+        if run:
+            failures, detail = run(rt, args, out, port)
+        else:
+            start = run_share if case in SHARE_CASES else run_core_case
+            failures, detail = start(rt, args, case, out, port)
         # As the *-helper cases of --hid: a release build has no record
         if detail == 'release build' and not args.peer:
             print('    SKIP  needs a debug build of bluecaster-core')

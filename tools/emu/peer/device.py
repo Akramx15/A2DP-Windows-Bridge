@@ -1,8 +1,10 @@
-"""The Bluetooth side of the debug peer: a keyboard and mouse (classic and LE)
-and a file transfer counterpart on one Bumble device, run by commands.
+"""The Bluetooth side of the debug peer: a keyboard and mouse (classic and LE),
+a file transfer counterpart and the PC's side of an LE keyboard (central.py)
+on one Bumble device, run by commands.
 
-Only open_virtual() and open_adapter() differ between the virtual link and a
-real adapter; everything after them is the same code.
+Only open_virtual() and open_adapter() differ between the virtual link, a
+real adapter and BlueCaster's virtual controller; everything after them is
+the same code.
 """
 
 import asyncio
@@ -45,6 +47,8 @@ from emu_hid_le import REPORT_IDS, AcceptListController, advertising_data, hid_s
 from emu_sink import BLUECASTER_ADDRESS, DUAL_MODE_FEATURES
 from le_audio.controller import LeEmuController, LeLocalLink, PacketLoggerSnooper
 
+from . import usbip
+from .central import Central
 from .control import CommandError
 from .keys import InputState
 from .obex import DEFAULT_MAX_PACKET, MIN_PACKET, Inbox, ObexClient, ObexError, ObexServer
@@ -56,6 +60,9 @@ OBJECT_TRANSFER = 0x100000      # service class bit of the class of device
 SUPPORTED_FORMATS = 0x0303
 DEFAULT_MAX_SIZE = 64 << 20
 DEFAULT_GAP_S = 0.02
+CHANNEL_TIMEOUT_S = 10
+STATIC_ADDRESS = 'F0:A2:D0:00:00:21'      # the LE address with le_address "static"
+PRIVACY_KEY = bytes(range(0x21, 0x31))
 HID_PSMS = {bumble_hid.HID_CONTROL_PSM: 'control', bumble_hid.HID_INTERRUPT_PSM: 'interrupt'}
 
 
@@ -66,6 +73,8 @@ class Adapter:
     pc_address: str | None = None
     # Waits until that PC takes connections
     wait_for_pc: object = None
+    # BlueCaster's virtual controller: the peer stands in for Windows
+    stand_in: bool = False
 
 
 async def open_virtual(port, address=PEER_ADDRESS):
@@ -90,7 +99,13 @@ async def open_virtual(port, address=PEER_ADDRESS):
 
 async def open_adapter(spec):
     """A controller behind any Bumble transport: "usb:0", or
-    "tcp-client:127.0.0.1:<port>" for the other end of a virtual peer's link"""
+    "tcp-client:127.0.0.1:<port>" for the other end of a virtual peer's link.
+    "usbip:127.0.0.1:<port>" is the virtual controller BlueCaster shares its
+    adapter through: this peer then stands in for Windows"""
+    if spec.startswith('usbip:'):
+        host, _, port = spec[len('usbip:'):].rpartition(':')
+        controller = await usbip.attach(host or '127.0.0.1', int(port))
+        return Adapter(Host(controller, controller), stand_in=True)
     transport = await open_transport(spec)
     return Adapter(Host(transport.source, transport.sink))
 
@@ -183,9 +198,12 @@ class ClassicHid:
             if channel is not None:
                 continue
             try:
-                await connect()
+                # Bumble misses the refusal of a host that leaves out the channel
+                await asyncio.wait_for(connect(), CHANNEL_TIMEOUT_S)
             except asyncio.CancelledError:
                 raise CommandError(f'the {name} channel failed: the link went down') from None
+            except asyncio.TimeoutError:
+                raise CommandError(f'the {name} channel was not opened in {CHANNEL_TIMEOUT_S} s') from None
             except Exception as e:
                 raise CommandError(f'the {name} channel was refused ({e})') from None
         self._opened()
@@ -200,6 +218,7 @@ class LeHid:
     def __init__(self, peer):
         self.peer, self.active, self.input = peer, False, InputState()
         self.reports, self.connection, self.subscribed = {}, None, set()
+        self.address_kind = 'public'
 
     @property
     def ready(self):
@@ -226,7 +245,16 @@ class LeHid:
     async def advertise(self):
         device = self.peer.device
         await quietly(device.stop_advertising())   # what the last connection left
-        await device.start_advertising(own_address_type=hci.OwnAddressType.PUBLIC,
+        own = hci.OwnAddressType.PUBLIC
+        if self.address_kind != 'public':
+            # "private": another one each time, as devices with privacy do
+            address = (hci.Address(STATIC_ADDRESS) if self.address_kind == 'static'
+                       else hci.Address.generate_private_address(PRIVACY_KEY))
+            device.random_address, own = address, hci.OwnAddressType.RANDOM
+            if self.address_kind == 'static':
+                device.static_address = address
+            await device.send_sync_command(hci.HCI_LE_Set_Random_Address_Command(random_address=address))
+        await device.start_advertising(own_address_type=own,
                                        advertising_data=advertising_data('BC Debug Peer'), auto_restart=False)
 
     async def stop(self):
@@ -247,22 +275,27 @@ class LeHid:
         await self.peer.device.notify_subscriber(self.connection, self.reports[report[0]], report[1:])
 
 
-class DebugPeer:
+class DebugPeer(Central):
     """Each cmd_ method is a command: its arguments are the JSON object's, its
     first docstring line is what `help` says"""
 
-    def __init__(self, adapter, record, files, capture=None, keys=None):
-        self.adapter, self.record = adapter, record
+    def __init__(self, adapter, record, files, capture=None, keys=None, trace=None):
+        self.adapter, self.record, self.trace = adapter, record, trace
         self.files = os.path.realpath(files)
         if capture:
             adapter.host.snooper = PacketLoggerSnooper(capture)
         d = self.device = Device(name=PEER_NAME, host=adapter.host)
         d.classic_enabled = d.le_enabled = True
+        if adapter.stand_in:
+            # The virtual controller never answers Write Inquiry Scan Type
+            d.classic_interlaced_scan_enabled = False
         d.class_of_device = HID_CLASS_OF_DEVICE | OBJECT_TRANSFER
         d.keystore = JsonKeyStore(None, keys) if keys else MemoryKeyStore()
         # Bonded with Just Works, as a mouse without display or keys pairs
         d.pairing_config_factory = lambda connection: PairingConfig(
-            sc=True, mitm=False, bonding=True, identity_address_type=hci.Address.PUBLIC_DEVICE_ADDRESS,
+            sc=True, mitm=False, bonding=True,
+            identity_address_type=hci.Address.RANDOM_DEVICE_ADDRESS if self.roles['hogp'].address_kind == 'static'
+            else hci.Address.PUBLIC_DEVICE_ADDRESS,
             delegate=PairingDelegate(io_capability=PairingDelegate.IoCapability.NO_OUTPUT_NO_INPUT))
         d.on('connection', self._on_connection)
         self.roles = {'hid': ClassicHid(self), 'hogp': LeHid(self)}
@@ -282,14 +315,19 @@ class DebugPeer:
     # What happens on the link
 
     def _on_connection(self, connection):
-        about = {'address': address_of(connection), 'transport': transport_of(connection)}
+        connection.link_address = address_of(connection)
+        about = {'address': connection.link_address, 'transport': transport_of(connection)}
         self.record.event('connected', **about)
         role = self.roles['hid' if about['transport'] == 'classic' else 'hogp']
         if about['transport'] == 'le':
-            role.connection = connection
+            if connection.role == hci.Role.CENTRAL:
+                role = None         # the PC's side of an LE device
+            else:
+                role.connection = connection
 
         def on_disconnection(reason):
-            role.link_down()
+            if role is not None:
+                role.link_down()
             self.record.event('disconnected', **about, reason=f'0x{reason:02X}')
             if role is self.roles['hogp'] and role.active and not self.stay_away:
                 asyncio.ensure_future(quietly(role.advertise()))
@@ -352,9 +390,13 @@ class DebugPeer:
             raise CommandError(f'role must be one of {", ".join(self.roles)}, not {role!r}')
         return self.roles[role]
 
-    async def cmd_start_role(self, role):
+    async def cmd_start_role(self, role, le_address='public'):
         """Becomes a keyboard and mouse: "hid" (classic) or "hogp" (LE)"""
         r = self._role(role)
+        if le_address not in ('public', 'static', 'private'):
+            raise CommandError('le_address must be public, static or private')
+        if role == 'hogp' and not r.active:
+            r.address_kind = le_address
         self.stay_away = False
         if not r.active:
             await r.start()
@@ -362,7 +404,10 @@ class DebugPeer:
         elif role == 'hogp' and r.connection is None:
             await r.advertise()
         await self._update_scan()
-        return {'role': role, 'address': self.address}
+        address = self.address
+        if role == 'hogp' and r.address_kind != 'public':
+            address = self.device.random_address.to_string(False)
+        return {'role': role, 'address': address}
 
     async def cmd_stop_role(self, role):
         """Stops being one, and closes its channels or link"""

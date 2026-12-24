@@ -34,7 +34,7 @@ async def main(args, token):
         link = args.transport
     record = Record()
     record.listeners.add(lambda event: print(f'peer: {json.dumps(event)}', flush=True))
-    peer = DebugPeer(adapter, record, args.files, args.capture, args.keys)
+    peer = DebugPeer(adapter, record, args.files, args.capture, args.keys, args.broker_trace)
     await peer.start()
     server = ControlServer(peer.run, record, token)
     port = await server.start(args.listen, args.control_port)
@@ -48,7 +48,9 @@ async def main(args, token):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--transport', default='virtual', metavar='SPEC',
-                        help='"virtual" (default), or a Bumble transport for a real adapter, such as usb:0')
+                        help='"virtual" (default), a Bumble transport for a real adapter, such as usb:0, or '
+                             "usbip:127.0.0.1:<port> to stand in for Windows on BlueCaster's virtual controller "
+                             '(--shared-radio-emu)')
     parser.add_argument('--port', type=int, default=9001,
                         help='virtual link: TCP port for BlueCaster (--hci-tcp; default %(default)s)')
     parser.add_argument('--address', default=PEER_ADDRESS,
@@ -63,6 +65,8 @@ if __name__ == '__main__':
                         help='the only directory files are received into and sent from (default %(default)s)')
     parser.add_argument('--keys', metavar='FILE', help='keep the pairing keys in this file (default: forget them)')
     parser.add_argument('--capture', metavar='FILE', help="PacketLogger capture of the peer's HCI traffic")
+    parser.add_argument('--broker-trace', metavar='FILE',
+                        help="BlueCaster's --shared-radio-trace file, for the command broker")
     parser.add_argument('--log-level', default='WARNING')
     parsed = parser.parse_args()
     secret = parsed.token if parsed.token is not None else os.environ.get(TOKEN_VARIABLE)
