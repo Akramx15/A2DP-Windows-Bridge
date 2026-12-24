@@ -3,22 +3,29 @@
 //! show (`--flyout`, `--quick-settings`, or nothing: the main window) to
 //! the running one and exits.
 //!
-//! The running instance holds a named mutex (session-local, `<identifier>-sim`:
-//! the name the Tauri window of 3.0.x took from its single-instance plugin,
+//! On Windows (windows/endpoint.rs) the running instance holds a named mutex
+//! (session-local, `<identifier>-sim`: the name the Tauri window of 3.0.x took from its single-instance plugin,
 //! so that a 3.0.x window and this one exclude each other, and the installer
 //! finds either) and serves a Named Pipe of its own, open only to
 //! this user (and SYSTEM), named after the user and the session. A second
 //! launch hands the foreground right it got from the user's click to the
 //! running one (so that its window can come to the front), sends its
 //! arguments over the pipe and waits for the answer.
+//!
+//! On other systems (portable/endpoint.rs) the running instance listens on a
+//! socket in the settings folder, which only this user can enter. Listening
+//! there is what makes it the running one.
 
 use std::io::ErrorKind;
 use std::time::{Duration, Instant};
 
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::windows::named_pipe::NamedPipeServer;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
-use win_sys::single_instance::SingleInstance;
+
+/// What makes one process the running one, and how the others reach it
+#[cfg_attr(windows, path = "windows/endpoint.rs")]
+#[cfg_attr(not(windows), path = "portable/endpoint.rs")]
+mod endpoint;
 
 /// The installed app's identifier: the AppUserModelID of its windows and of
 /// the installer's shortcuts (installer/BlueCaster.iss AppUserModelId)
@@ -33,8 +40,6 @@ const FORWARD_TIMEOUT: Duration = Duration::from_secs(10);
 const FIND_RUNNING: Duration = Duration::from_secs(5);
 /// A forwarded message is at most this long
 const MAX_MESSAGE: usize = 4096;
-/// All pipe instances busy: try again shortly
-const ERROR_PIPE_BUSY: i32 = 231;
 
 /// What a launch asks to show
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,7 +91,7 @@ pub fn identifier() -> String {
         .unwrap_or_else(|| IDENTIFIER.to_string())
 }
 
-/// An identifier usable in a mutex and a pipe name
+/// An identifier usable in the name of a mutex, a pipe or a file
 fn sanitized(identifier: &str) -> String {
     identifier.chars().map(|c| if c.is_ascii_alphanumeric() || "._-".contains(c) { c } else { '_' }).collect()
 }
@@ -100,13 +105,13 @@ pub enum Instance {
     Secondary,
 }
 
-/// The running instance: holds the mutex and serves the pipe. Dropping it
-/// lets both go (before [`crate::recovery::relaunch_if_due`]).
+/// The running instance: holds the mutex and serves the pipe (or the
+/// socket). Dropping it lets both go (before [`crate::recovery::relaunch_if_due`]).
 pub struct Primary {
     launches: Option<mpsc::UnboundedReceiver<Launch>>,
     stop: Option<oneshot::Sender<()>>,
     listener: Option<std::thread::JoinHandle<()>>,
-    _mutex: Option<SingleInstance>,
+    _guard: Option<endpoint::Guard>,
 }
 
 impl Primary {
@@ -137,31 +142,32 @@ pub fn acquire(identifier: &str) -> Instance {
 /// [`acquire`], forwarding `launch`
 pub fn acquire_with(identifier: &str, launch: Launch) -> Instance {
     let id = sanitized(identifier);
-    let mutex = format!("{id}-sim");
-    let pipe = match pipe_name(&id) {
+    let address = match endpoint::address(&id) {
         Ok(p) => p,
         Err(e) => {
             tracing::warn!("single instance: no pipe name ({:?}); running without", e.kind());
-            return Instance::Primary(Primary { launches: None, stop: None, listener: None, _mutex: None });
+            return Instance::Primary(Primary { launches: None, stop: None, listener: None, _guard: None });
         }
     };
     let deadline = Instant::now() + FIND_RUNNING;
     loop {
-        match SingleInstance::acquire(&mutex) {
-            Ok(Some(guard)) => return Instance::Primary(serve(guard, pipe)),
+        match endpoint::acquire(&address) {
+            Ok(Some(guard)) => return Instance::Primary(serve(guard, address)),
             Ok(None) => {}
             Err(e) => {
                 tracing::warn!("single instance: no mutex ({e}); running without");
-                return Instance::Primary(Primary { launches: None, stop: None, listener: None, _mutex: None });
+                return Instance::Primary(Primary { launches: None, stop: None, listener: None, _guard: None });
             }
         }
-        match forward(&pipe, launch) {
+        match forward(&address, launch) {
             Ok(()) => {
                 tracing::info!("another bluecaster runs; {launch:?} forwarded to it");
                 return Instance::Secondary;
             }
             // Starting (no pipe yet), busy, or exiting (the mutex goes next)
-            Err(e) if retry(&e) && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) if endpoint::retry(&e) && Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
             Err(e) => {
                 tracing::warn!("another bluecaster runs but did not take {launch:?} ({:?})", e.kind());
                 return Instance::Secondary;
@@ -170,29 +176,19 @@ pub fn acquire_with(identifier: &str, launch: Launch) -> Instance {
     }
 }
 
-fn retry(e: &std::io::Error) -> bool {
-    e.kind() == ErrorKind::NotFound || e.raw_os_error() == Some(ERROR_PIPE_BUSY)
-}
-
-/// The user's own pipe in this session: `\\.\pipe\<id>-sip-<SID>-<session>`
-fn pipe_name(id: &str) -> std::io::Result<String> {
-    let sid = win_sys::pipe::current_user_sid()?;
-    let session = win_sys::pipe::process_session_id(std::process::id())?;
-    Ok(format!(r"\\.\pipe\{id}-sip-{sid}-{session}"))
-}
-
 fn runtime() -> std::io::Result<tokio::runtime::Runtime> {
     tokio::runtime::Builder::new_current_thread().enable_all().build()
 }
 
 /// The running instance: the pipe served on a thread of its own
-fn serve(mutex: SingleInstance, pipe: String) -> Primary {
+fn serve(guard: endpoint::Guard, address: endpoint::Address) -> Primary {
     let (tx, rx) = mpsc::unbounded_channel();
     let (stop, stopped) = oneshot::channel();
     let (ready_tx, ready) = std::sync::mpsc::channel();
+    let server = endpoint::server(&guard, address);
     let listener = std::thread::Builder::new()
         .name("single-instance".into())
-        .spawn(move || listen(&pipe, &tx, stopped, &ready_tx))
+        .spawn(move || listen(server, &tx, stopped, &ready_tx))
         .inspect_err(|e| tracing::warn!("single instance: no listener thread ({e})"))
         .ok();
     if listener.is_some() {
@@ -202,62 +198,30 @@ fn serve(mutex: SingleInstance, pipe: String) -> Primary {
             Err(_) => tracing::warn!("single instance: the pipe did not come up"),
         }
     }
-    Primary { launches: Some(rx), stop: Some(stop), listener, _mutex: Some(mutex) }
+    Primary { launches: Some(rx), stop: Some(stop), listener, _guard: Some(guard) }
 }
 
+/// `ready` hears once whether the pipe is served
 fn listen(
-    pipe: &str,
+    server: std::io::Result<endpoint::Server>,
     tx: &mpsc::UnboundedSender<Launch>,
-    mut stopped: oneshot::Receiver<()>,
+    stopped: oneshot::Receiver<()>,
     ready: &std::sync::mpsc::Sender<std::io::Result<()>>,
 ) {
-    let rt = match runtime() {
-        Ok(rt) => rt,
+    let started = server.and_then(|s| Ok((s, runtime()?)));
+    let (server, rt) = match started {
+        Ok(started) => started,
         Err(e) => {
             let _ = ready.send(Err(e));
             return;
         }
     };
-    rt.block_on(async {
-        let mut server = match win_sys::pipe::create_server(pipe, true) {
-            Ok(s) => {
-                let _ = ready.send(Ok(()));
-                s
-            }
-            Err(e) => {
-                let _ = ready.send(Err(e));
-                return;
-            }
-        };
-        loop {
-            tokio::select! {
-                _ = &mut stopped => return,
-                connected = server.connect() => {
-                    // The next instance first, so that another launch
-                    // meanwhile finds the pipe
-                    let next = loop {
-                        match win_sys::pipe::create_server(pipe, false) {
-                            Ok(s) => break s,
-                            Err(e) => {
-                                tracing::warn!("single instance: no next pipe instance ({:?})", e.kind());
-                                tokio::time::sleep(Duration::from_secs(1)).await;
-                            }
-                        }
-                    };
-                    let client = std::mem::replace(&mut server, next);
-                    if connected.is_ok() {
-                        // A launch that does not finish in time is dropped
-                        let _ = tokio::time::timeout(FORWARD_TIMEOUT, take(client, tx)).await;
-                    }
-                }
-            }
-        }
-    });
+    rt.block_on(endpoint::listen(server, tx, stopped, ready));
 }
 
 /// Reads one forwarded launch (its arguments as a JSON array, one line)
 /// and answers it
-async fn take(mut pipe: NamedPipeServer, tx: &mpsc::UnboundedSender<Launch>) {
+async fn take(mut pipe: impl AsyncRead + AsyncWrite + Unpin, tx: &mpsc::UnboundedSender<Launch>) {
     let mut message = Vec::new();
     let mut buf = [0u8; 512];
     while !message.contains(&b'\n') {
@@ -280,18 +244,9 @@ async fn take(mut pipe: NamedPipeServer, tx: &mpsc::UnboundedSender<Launch>) {
 
 /// Sends `launch` to the running instance over its pipe and waits for its
 /// answer
-fn forward(pipe: &str, launch: Launch) -> std::io::Result<()> {
+fn forward(address: &endpoint::Address, launch: Launch) -> std::io::Result<()> {
     runtime()?.block_on(async {
-        let mut client = win_sys::pipe_peer::open_client(pipe)?;
-        // Windows lets this process bring a window to the front (the
-        // user's click started it), not the running one: hand that right
-        // over before it shows its window
-        {
-            use std::os::windows::io::AsHandle;
-            if let Ok(server) = win_sys::pipe_peer::server_process(client.as_handle()) {
-                win_sys::shell::allow_set_foreground(server.pid);
-            }
-        }
+        let mut client = endpoint::open(address).await?;
         let mut message = serde_json::to_vec(launch.args()).map_err(std::io::Error::other)?;
         message.push(b'\n');
         let exchange = async {
@@ -324,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn identifiers_fit_in_kernel_object_names() {
+    fn identifiers_fit_in_names() {
         assert_eq!(sanitized(IDENTIFIER), IDENTIFIER);
         assert_eq!(sanitized(r"dev\build one"), "dev_build_one");
     }
@@ -333,7 +288,7 @@ mod tests {
     /// exit; once the first has gone, the next launch runs itself
     #[test]
     fn a_second_launch_forwards_to_the_first() {
-        let id = format!("bluecaster-test-ui-host-si-{}", std::process::id());
+        let id = format!("bc-test-{}", std::process::id());
         let Instance::Primary(mut first) = acquire_with(&id, Launch::Main) else {
             panic!("the first launch runs");
         };

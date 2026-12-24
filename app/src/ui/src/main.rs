@@ -5,6 +5,11 @@
 //! Arguments: `--flyout` opens the tray flyout instead of the main window
 //! (the core starts the UI this way when the tray icon is clicked);
 //! `--quick-settings` opens it above Quick Settings, which just opened.
+//! Both open the main window on the other systems, which have no tray icon
+//! yet.
+//!
+//! What needs the operating system is in os/windows/, and has a twin in
+//! os/portable/ for the other systems.
 
 #![forbid(unsafe_code)]
 // No console window in release builds
@@ -13,12 +18,23 @@
 mod app;
 mod core;
 mod demo;
+#[cfg_attr(windows, path = "os/windows/flyout_window.rs")]
+#[cfg_attr(not(windows), path = "os/portable/flyout_window.rs")]
 mod flyout_window;
 mod host;
+#[cfg_attr(windows, path = "os/windows/hotkey.rs")]
+#[cfg_attr(not(windows), path = "os/portable/hotkey.rs")]
+mod hotkey;
 mod screens;
 mod shell;
 #[cfg(feature = "ui-shot")]
 mod shot;
+#[cfg(all(test, not(windows)))]
+#[path = "os/portable/socket_test.rs"]
+mod socket_test;
+#[cfg_attr(windows, path = "os/windows/system.rs")]
+#[cfg_attr(not(windows), path = "os/portable/system.rs")]
+mod system;
 #[cfg(test)]
 mod testing;
 mod theme;
@@ -62,6 +78,7 @@ fn main() {
         }
     }
     tracing::info!("bluecaster {} starting ({launch:?})", host::VERSION);
+    #[cfg(windows)]
     if primary.is_some() {
         ui_host::webview_data::remove_in_background(&single_instance::identifier());
     }
@@ -69,7 +86,11 @@ fn main() {
     ui_model::format::know_computers(os_host::HostOs {}.computer_names());
     let launches = primary.as_mut().and_then(|p| p.launches());
 
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).with_quit_mode(QuitMode::Explicit).run(move |cx| {
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::Assets).with_quit_mode(QuitMode::Explicit);
+    // A click on the Dock icon while no window is open
+    #[cfg(target_os = "macos")]
+    app.on_reopen(|cx| windows::show_main(None, true, cx));
+    app.run(move |cx| {
         // The AppUserModelID of the installer's shortcuts, before any window:
         // the taskbar groups the windows under the pinned shortcut
         cx.set_app_identity(&single_instance::identifier(), "BlueCaster");

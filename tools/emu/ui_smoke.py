@@ -1,0 +1,142 @@
+#!/usr/bin/env python3
+"""The real window (bluecaster) against a real core on a virtual adapter, on a
+system with a screen: `bluecaster-core --cli --ipc` streams to the emulated
+headphones, and the window must open and reach the core over its socket.
+
+  ui_smoke.py --bluecaster <bluecaster-core> --window <bluecaster> --out <dir>
+
+`--shot` also draws the window's Home screen into <dir>/home.png, with a made-up
+state (the window must be built with the ui-shot feature).
+
+Not on Windows, where the window would be the user's own desktop's.
+"""
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+from emu_platform import WINDOWS
+from run_test import SINK_ADDRESS, free_port, read_text, start_sink
+
+# How long the core streams, and how long the window may take to connect
+STREAM_S = 60
+CONNECT_S = 40
+# What the window logs (ui.log)
+WANTED = [r'\[main\] shown', r'core connected \(']
+
+# The smallest state the window takes, with one device
+DEMO_STATE = {
+    'adapter': {'status': 'ready', 'adapters': []},
+    'devices': [{'address': SINK_ADDRESS, 'name': 'Test Headphones', 'saved': True, 'audio': True}],
+    'scanning': False,
+    'stream': {'state': 'idle', 'message': {'key': 'status.idle', 'args': []}},
+    'profiles': [],
+    'active_profile': '',
+    'settings': {
+        'language': 'en', 'theme': 'light', 'start_with_windows': False, 'start_minimized': False,
+        'minimize_to_tray': True, 'check_updates_on_startup': False, 'include_prereleases': False,
+        'media_keys': False, 'developer_mode': False, 'bt_chip_pid': 0, 'bt_chip_fw_stem': '',
+        'afh': 'auto', 'remote_sink': 'auto',
+    },
+    'update': {'checking': False, 'current_version': '3.0.4'},
+    'config_dir': '',
+}
+
+
+def stop(process):
+    if process and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
+def connects(args, out, config):
+    """The window beside a streaming core -> what is wrong"""
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_INSTANCE='ui-smoke')
+    port = free_port(9301)
+    sink = start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'))
+    core = window = None
+    try:
+        with open(os.path.join(out, 'core.log'), 'w') as core_log, open(os.path.join(out, 'window.log'), 'w') as log:
+            core = subprocess.Popen(
+                [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc',
+                 '--test-tone', '--duration', str(STREAM_S), '--ipc'],
+                stdout=core_log, stderr=subprocess.STDOUT, env=env)
+            window = subprocess.Popen([args.window], stdout=log, stderr=subprocess.STDOUT, env=env)
+            deadline = time.time() + CONNECT_S
+            missing = WANTED
+            while missing and time.time() < deadline and window.poll() is None:
+                time.sleep(0.5)
+                ui_log = ''.join(read_text(f) for f in glob.glob(os.path.join(config, 'logs', '*', 'ui.log')))
+                missing = [w for w in WANTED if not re.search(w, ui_log)]
+            # It also draws the state it got
+            time.sleep(3)
+            failures = [f'the window never logged "{w}"' for w in missing]
+            if window.poll() is not None:
+                failures.append(f'the window ended with {window.returncode}')
+            if core.poll() is not None:
+                failures.append(f'the core ended with {core.returncode}')
+            return failures
+    finally:
+        stop(window)
+        stop(core)
+        stop(sink)
+        shutil.copytree(os.path.join(config, 'logs'), os.path.join(out, 'logs'), dirs_exist_ok=True)
+
+
+def draws(args, out, config):
+    """The Home screen as a picture -> what is wrong"""
+    state = os.path.join(out, 'state.json')
+    with open(state, 'w', encoding='utf-8') as f:
+        json.dump(DEMO_STATE, f)
+    env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_UI_DEMO=state,
+               BLUECASTER_UI_SHOT=os.path.join(out, 'home'))
+    try:
+        r = subprocess.run([args.window], env=env, timeout=60, capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        return ['the picture was not drawn in time']
+    if r.returncode or not os.path.exists(os.path.join(out, 'home.png')):
+        return [f'no picture (exit code {r.returncode}): {r.stderr.strip()}']
+    return []
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--bluecaster', required=True, help='bluecaster-core')
+    parser.add_argument('--window', required=True, help='bluecaster')
+    parser.add_argument('--out', default='ui-smoke-out')
+    parser.add_argument('--shot', action='store_true', help='also draw a picture of the window')
+    args = parser.parse_args()
+    if WINDOWS:
+        sys.exit('ui_smoke.py does not run on Windows')
+    out = os.path.abspath(args.out)
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(out)
+    # In /tmp: the core's socket is in this folder, and its path must be short
+    config = tempfile.mkdtemp(prefix='bc-ui-', dir='/tmp')
+    try:
+        failures = connects(args, out, config)
+        if args.shot:
+            failures += draws(args, out, config)
+    finally:
+        shutil.rmtree(config, ignore_errors=True)
+    for f in failures:
+        print(f'FAIL: {f}')
+    if failures:
+        sys.exit(1)
+    print('The window opened and reached the core')
+
+
+if __name__ == '__main__':
+    main()

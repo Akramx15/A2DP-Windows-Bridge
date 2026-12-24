@@ -199,7 +199,7 @@ impl Transport for Connection {
 /// The windows have the Mica backdrop (Windows 11); also what Quick
 /// Settings need
 pub fn mica() -> bool {
-    crate::windows::mica_supported()
+    crate::system::mica_supported()
 }
 
 /// The licence texts shipped with the app (None in a development build)

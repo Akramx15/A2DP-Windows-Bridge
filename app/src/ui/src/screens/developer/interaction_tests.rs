@@ -28,7 +28,7 @@ fn type_into(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, d: &E
     let input = cx.read(|cx| d.read(cx).input(n).clone());
     h.on(cx, w, |window, cx| {
         input.update(cx, |s, cx| s.focus(window, cx));
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.press("backspace", cx);
         window.input(text, cx);
     });
@@ -200,7 +200,7 @@ fn search(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, d: &Enti
     let input = cx.read(|cx| d.read(cx).search.clone());
     h.on(cx, w, |window, cx| {
         input.update(cx, |s, cx| s.focus(window, cx));
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.press("backspace", cx);
         window.input(text, cx);
     });

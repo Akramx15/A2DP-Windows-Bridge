@@ -73,7 +73,7 @@ fn focus_field(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, e: 
 /// Selects everything in the focused field and types `text` over it
 fn type_over(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, text: &str) {
     h.on(cx, w, |window, cx| {
-        window.press("ctrl-a", cx);
+        window.press("secondary-a", cx);
         window.input(text, cx);
     });
 }

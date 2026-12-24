@@ -105,7 +105,7 @@ pub fn say(i: usize, cx: &mut App) {
     use base64::Engine as _;
     let lang = ui_model::i18n::lang().to_string();
     let text = t(FULL[i]);
-    let spoken = cx.background_spawn(async move { win_sys::speech::speak(&text, &lang) });
+    let spoken = cx.background_spawn(async move { crate::system::speak(&text, &lang) });
     cx.spawn(async move |cx: &mut gpui_kit::AsyncApp| match spoken.await {
         Ok(s) => {
             let bytes: Vec<u8> = s.samples.iter().flat_map(|v| v.to_le_bytes()).collect();

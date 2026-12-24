@@ -2,7 +2,8 @@
 //! to ([`route`]), the state the Developer screen shows, and running the
 //! per-user install's `bluecaster-core.exe --service-setup <action>` as
 //! administrator (Windows' own prompt) to add, update or remove the
-//! service.
+//! service. Other systems have no service add-on: there the state is always
+//! [`Route::NotAdded`], and a set-up does not start.
 //!
 //! The service runs its own copy of the core from Program Files. This
 //! window stays in the user's folder, so the two can differ after the
@@ -179,14 +180,10 @@ pub fn run_setup(action: Action) -> Outcome {
         Err(e) => return Outcome::NotStarted { detail: e.to_string() },
     };
     if !core.is_file() {
-        return Outcome::NotStarted { detail: "bluecaster-core.exe not found".into() };
+        return Outcome::NotStarted { detail: format!("{} not found", service_trust::CORE_EXE) };
     }
     tracing::info!("service set-up: {} started", action.args()[1]);
-    let outcome = match win_sys::elevation::run_elevated(&core, &action.args()) {
-        Ok(code) => outcome_of(code),
-        Err(win_sys::elevation::ElevationError::Cancelled) => Outcome::Declined,
-        Err(e) => Outcome::NotStarted { detail: e.to_string() },
-    };
+    let outcome = crate::system::run_elevated(&core, &action.args());
     match &outcome {
         Outcome::Failed { code } => tracing::warn!("service set-up: exit code {code}"),
         other => tracing::info!("service set-up: {other:?}"),

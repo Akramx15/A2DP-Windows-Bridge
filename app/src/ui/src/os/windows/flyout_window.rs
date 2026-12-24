@@ -20,8 +20,8 @@ use win_sys::quick_settings::Panels;
 use win_sys::window::{self as native, Area};
 
 use crate::screens;
+use crate::system::{after_update, hwnd};
 use crate::theme::{self, ActivePalette as _};
-use crate::windows::{after_update, hwnd};
 
 /// Gap between the flyout and the screen edge / taskbar (logical pixels)
 const FLYOUT_MARGIN: f32 = 12.;
