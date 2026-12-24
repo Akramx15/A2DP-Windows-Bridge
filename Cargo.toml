@@ -37,6 +37,7 @@ members = [
     "crates/codecs/codec-g722",
     "crates/codecs/codec",
     "crates/codecs/le-game-codec",
+    "crates/audio/audio-driver-proto",
     "crates/audio/audio-capture",
     "crates/audio/audio-render",
     "crates/audio/audio-devices",

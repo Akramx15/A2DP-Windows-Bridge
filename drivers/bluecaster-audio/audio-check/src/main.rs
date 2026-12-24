@@ -2,6 +2,8 @@
 //! test VM, also without a desktop (over SSH). README.md of the driver,
 //! "Testing in the VM", lists the commands.
 
+mod compare;
+mod reader;
 mod wasapi;
 
 use std::process::ExitCode;
@@ -13,6 +15,7 @@ type Outcome = Result<(), String>;
 const USAGE: &str = "audio-check list
 audio-check formats
 audio-check play shared|exclusive event|timer <seconds> [<rate>:<valid bits>[f][:<container bits>] [<period in us>]]
+audio-check compare shared|exclusive event|timer <seconds> [<format> [<period in us>]]
 audio-check cycle <times>";
 
 fn main() -> ExitCode {
@@ -24,6 +27,12 @@ fn main() -> ExitCode {
         ["play", mode, wake, seconds, rest @ ..] => {
             let options = options(mode, wake, rest)?;
             play(&options, seconds.parse().map_err(|_| USAGE)?)
+        }
+        ["compare", mode, wake, seconds, rest @ ..] => {
+            let options = options(mode, wake, rest)?;
+            // The engine lowers peaks close to full scale
+            let headroom = if options.exclusive { 0 } else { 2 };
+            compare::compare(&options, seconds.parse().map_err(|_| USAGE)?, headroom)
         }
         ["cycle", times] => cycle(times.parse().map_err(|_| USAGE)?),
         _ => Err(USAGE.into()),

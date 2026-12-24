@@ -15,7 +15,7 @@ use crate::acx::{
 };
 use crate::format::{self, KSCATEGORY_AUDIO, KSNODETYPE_SPEAKER};
 use crate::stream;
-use crate::wdf::{attributes_parent, check, status};
+use crate::wdf::{attributes_parent, check, status, utf16};
 
 /// Identifies the circuit among all circuits of all drivers:
 /// {5F3C1B0E-7D0A-4B52-9C55-3E1D6A8F2B71}
@@ -24,16 +24,7 @@ static COMPONENT_ID: GUID =
 
 /// "Speaker0", the reference string of the speaker's interfaces in
 /// bluecasteraudio.inx
-static NAME: [u16; 8] = {
-    let ascii = b"Speaker0";
-    let mut name = [0; 8];
-    let mut i = 0;
-    while i < name.len() {
-        name[i] = ascii[i] as u16;
-        i += 1;
-    }
-    name
-};
+static NAME: [u16; 8] = utf16(b"Speaker0");
 
 /// Creates the circuit; WDF deletes it with the device.
 ///

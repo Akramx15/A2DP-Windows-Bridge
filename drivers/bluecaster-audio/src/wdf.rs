@@ -8,6 +8,17 @@ use wdk_sys::{
     WDF_OBJECT_CONTEXT_TYPE_INFO, WDFOBJECT, WDFSPINLOCK, call_unsafe_wdf_function_binding,
 };
 
+/// ASCII text as the UTF-16 Windows wants
+pub const fn utf16<const N: usize>(ascii: &[u8; N]) -> [u16; N] {
+    let mut text = [0; N];
+    let mut i = 0;
+    while i < N {
+        text[i] = ascii[i] as u16;
+        i += 1;
+    }
+    text
+}
+
 /// Ok for a success status, the status itself otherwise
 pub fn check(status: NTSTATUS) -> Result<(), NTSTATUS> {
     if status >= 0 { Ok(()) } else { Err(status) }

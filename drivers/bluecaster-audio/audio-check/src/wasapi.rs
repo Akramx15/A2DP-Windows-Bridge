@@ -4,11 +4,12 @@ use std::time::Duration;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_SHAREMODE, AUDCLNT_SHAREMODE_EXCLUSIVE,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, IAudioClient, IAudioClient3,
-    IAudioClock, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-    WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eRender,
+    IAudioClock, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
+    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE,
@@ -109,13 +110,18 @@ impl Format {
 
 /// The performance counter in 100 ns units, as IAudioClock reports it
 pub fn now() -> u64 {
-    let (mut counter, mut frequency) = (0, 0);
-    // SAFETY: both pointers are valid; neither call fails on Windows XP and later.
-    unsafe {
-        let _ = QueryPerformanceCounter(&mut counter);
-        let _ = QueryPerformanceFrequency(&mut frequency);
-    }
-    (i128::from(counter) * 10_000_000 / i128::from(frequency)) as u64
+    let mut counter = 0;
+    // SAFETY: the pointer is valid; the call does not fail on Windows XP and later.
+    let _ = unsafe { QueryPerformanceCounter(&mut counter) };
+    to_hns(counter.cast_unsigned())
+}
+
+/// A performance counter value in 100 ns units
+pub fn to_hns(counter: u64) -> u64 {
+    let mut frequency = 0;
+    // SAFETY: as in now().
+    let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+    (u128::from(counter) * 10_000_000 / u128::from(frequency.cast_unsigned())) as u64
 }
 
 /// Every active render endpoint with its name
@@ -148,6 +154,23 @@ pub fn speaker() -> std::result::Result<IMMDevice, String> {
 pub fn client(device: &IMMDevice) -> Result<IAudioClient> {
     // SAFETY: the device is live.
     unsafe { device.Activate(CLSCTX_ALL, None) }
+}
+
+/// The master volume at 0 dB and unmuted, so that Windows does not scale the
+/// samples
+pub fn full_volume(device: &IMMDevice) -> Result<()> {
+    // SAFETY: plain COM calls on a live interface.
+    unsafe {
+        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        volume.SetMute(false, std::ptr::null())?;
+        volume.SetMasterVolumeLevelScalar(1.0, std::ptr::null())
+    }
+}
+
+/// The loudest sample of the endpoint's last period, 0 to 1
+pub fn peak(device: &IMMDevice) -> Result<f32> {
+    // SAFETY: plain COM calls on a live interface.
+    unsafe { device.Activate::<IAudioMeterInformation>(CLSCTX_ALL, None)?.GetPeakValue() }
 }
 
 /// The format the audio engine mixes in
@@ -270,6 +293,19 @@ impl Render {
                 buffer: client.GetBufferSize().map_err(plain)?,
                 client,
             })
+        }
+    }
+
+    /// The stream's own volume at full and unmuted (shared mode); returns
+    /// what it was: the level and whether it was muted
+    pub fn full_volume(&self) -> Result<(f32, bool)> {
+        // SAFETY: plain COM calls on live interfaces.
+        unsafe {
+            let volume: ISimpleAudioVolume = self.client.GetService()?;
+            let before = (volume.GetMasterVolume()?, volume.GetMute()?.as_bool());
+            volume.SetMasterVolume(1.0, std::ptr::null())?;
+            volume.SetMute(false, std::ptr::null())?;
+            Ok(before)
         }
     }
 

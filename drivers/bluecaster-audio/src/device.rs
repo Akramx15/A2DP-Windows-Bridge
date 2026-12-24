@@ -1,4 +1,4 @@
-//! The device: root-enumerated, no hardware behind it.
+//! The audio device: root-enumerated, no hardware behind it.
 
 use core::ptr::null_mut;
 
@@ -8,14 +8,26 @@ use wdk_sys::{
 };
 
 use crate::acx::{ACX_DEVICE_CONFIG, ACXCIRCUIT, acx_call, device_init_config};
+use crate::reader::{self, Reader};
 use crate::speaker;
 use crate::wdf::{attributes_with, check, context, status};
 
 struct DeviceContext {
+    reader: Reader,
     /// Created with the device; ACX publishes it when the device starts
     speaker: ACXCIRCUIT,
 }
 context!(DeviceContext, DEVICE_CONTEXT_INFO, device_context);
+
+/// The app's reads of `device`'s audio.
+///
+/// # Safety
+/// `device` is the audio device, live for as long as the reference is used,
+/// and add_device has filled in its context.
+pub unsafe fn reader<'a>(device: WDFDEVICE) -> &'a Reader {
+    // SAFETY: guaranteed by the caller.
+    unsafe { &(*device_context(device.cast())).reader }
+}
 
 pub unsafe extern "C" fn evt_device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NTSTATUS {
     // SAFETY: WDF calls this at PASSIVE_LEVEL with a valid init structure.
@@ -49,8 +61,11 @@ unsafe fn add_device(mut init: PWDFDEVICE_INIT) -> Result<(), NTSTATUS> {
 
     // SAFETY: the device exists and has a DeviceContext; no other callback
     // of it runs before this function returns.
-    unsafe { (*device_context(device.cast())).speaker = speaker::create(device)? };
-    Ok(())
+    unsafe {
+        let context = DeviceContext { reader: Reader::new(device)?, speaker: speaker::create(device)? };
+        device_context(device.cast()).write(context);
+        reader::create_device(device)
+    }
 }
 
 unsafe extern "C" fn evt_prepare_hardware(
