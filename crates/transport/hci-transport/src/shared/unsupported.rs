@@ -27,6 +27,10 @@ impl SharedRadio {
         self
     }
 
+    pub fn with_audio_devices(self, _devices: Option<super::AudioDevices>) -> Self {
+        self
+    }
+
     pub fn with_link(self, _link: LinkMethod) -> Self {
         self
     }

@@ -31,7 +31,8 @@ pub mod shared {
     mod unsupported;
 
     pub use status::{
-        SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit, VIRTUAL_CONTROLLER_USB_ID,
+        AudioDevices, SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit,
+        VIRTUAL_CONTROLLER_USB_ID,
     };
     pub use unsupported::SharedRadio;
 }

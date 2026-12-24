@@ -9,9 +9,9 @@
 //! some commands unanswered, and a host waits for its command timeout then.
 //! Inquiry, which Windows sends about once a minute, timed out in BthUsb,
 //! and Windows took the radio as not working (#983). So every command gets
-//! an answer here: Inquiry finds nothing at once, and a command this
-//! controller does not have gets Unknown HCI Command. What the supported
-//! commands list is answered, here or by the broker.
+//! an answer: a command this controller does not have gets Unknown HCI
+//! Command, and what the supported commands list is answered, here or by the
+//! broker.
 
 use std::collections::HashSet;
 
@@ -23,13 +23,15 @@ use super::broker::{complete_with, status_event, u16_at};
 /// HCI 5.0, revision 0, LMP 5.0, company 0xFFFF, subversion 0
 const LOCAL_VERSION: [u8; 8] = [0x09, 0x00, 0x00, 0x09, 0xFF, 0xFF, 0x00, 0x00];
 /// Supported commands (64 octets): Bumble's, with winvhci's additions, less
-/// those neither this controller nor the broker carries out (Read Clock
-/// Offset, Read LMP Handle, LE Set Host Channel Classification, the LE
-/// receiver and transmitter tests), plus Read / Write Inquiry Scan Type,
-/// which the interlaced inquiry scan feature calls for
+/// those neither this controller nor the broker carries out (Read LMP
+/// Handle, LE Set Host Channel Classification, the LE receiver and
+/// transmitter tests), plus Read / Write Inquiry Scan Type, which the
+/// interlaced inquiry scan feature calls for, and the classic commands the
+/// broker carries out ([`super::broker`]: inquiry, connections, pairing,
+/// link policy). None for incoming classic connections or voice yet
 const SUPPORTED_COMMANDS: [u8; 64] = [
-    0x20, 0x00, 0x80, 0x00, 0x00, 0xC0, 0x00, 0xA9, 0x2A, 0x0A, 0xF4, 0x00, 0xB0, 0x02, 0xE8, 0x22, 0x00, 0x42, 0x01,
-    0x00, 0x00, 0x00, 0x04, 0x00, 0x60, 0xF7, 0xFF, 0xF7, 0x0F, 0x00, 0x00, 0x00, 0x38, 0xF0, 0xF9, 0x7F, 0x00, 0x00,
+    0xB3, 0xFC, 0xF9, 0x01, 0xCC, 0xC7, 0x00, 0xA9, 0x2A, 0x0A, 0xF4, 0x03, 0xB0, 0x02, 0xE8, 0x32, 0x00, 0x42, 0x81,
+    0x8F, 0x18, 0x00, 0x04, 0x00, 0x60, 0xF7, 0xFF, 0xF7, 0x0F, 0x00, 0x00, 0x00, 0x38, 0xF0, 0xF9, 0x7F, 0x00, 0x00,
     0x80, 0x04, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
@@ -45,8 +47,8 @@ const HOST_LE: u8 = 0x02;
 const LE_FEATURES: [u8; 8] = [0xFF, 0x79, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
 /// LE supported states (Windows gives up LE at Bumble's own)
 const LE_STATES: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x00];
-/// ACL: 27 bytes, one buffer, BR/EDR and LE (the broker keeps one of the
-/// adapter's for Windows)
+/// ACL: 27 bytes, one buffer. For LE always; for BR/EDR only until the broker
+/// knows the adapter's buffers, and then answers Read Buffer Size itself
 const ACL_LENGTH: u16 = 27;
 const ACL_BUFFERS: u16 = 1;
 /// ISO (LE Read Buffer Size v2)
@@ -140,8 +142,8 @@ impl VirtualController {
         let op = u16_at(packet, 1);
         let p = &packet[4..];
         let ret: Vec<u8> = match op {
-            // Inquiry: started, and complete with no device found (shared
-            // peripherals are LE only)
+            // Inquiry while the broker cannot start one (this host is just
+            // starting): complete at once, with no device found
             OP_INQUIRY => return vec![status_event(op, 0), vec![4, 0x01, 1, 0]],
             OP_HOST_COMPLETED_PACKETS => return Vec::new(),
             OP_RESET => {
@@ -453,7 +455,7 @@ mod tests {
         (
             0x1002,
             "",
-            "002000800000c000a92a0af400b002e822004201000000040060f7fff70f00000038f0f97f00008004002000000000000000000000000000000000000000000000",
+            "00b3fcf901ccc700a92a0af403b002e8320042818f1800040060f7fff70f00000038f0f97f00008004002000000000000000000000000000000000000000000000",
         ),
         (0x1003, "", "00bffecffedbff7b87"),
         (0x1004, "00", "000003bffecffedbff7b87"),
@@ -556,8 +558,31 @@ mod tests {
     /// The commands the bitmap lists: (octet, bit, opcode), by the Core
     /// Specification's table of supported commands
     const ADVERTISED: &[(usize, u8, u16)] = &[
+        (0, 0, 0x0401),
+        (0, 1, 0x0402),
+        (0, 4, 0x0405),
         (0, 5, 0x0406),
+        (0, 7, 0x0408),
+        (1, 2, 0x040B),
+        (1, 3, 0x040C),
+        (1, 4, 0x040D),
+        (1, 5, 0x040E),
+        (1, 6, 0x040F),
+        (1, 7, 0x0411),
+        (2, 0, 0x0413),
+        (2, 3, 0x0419),
+        (2, 4, 0x041A),
+        (2, 5, 0x041B),
+        (2, 6, 0x041C),
         (2, 7, 0x041D),
+        (3, 0, 0x041F),
+        (4, 2, 0x0803),
+        (4, 3, 0x0804),
+        (4, 6, 0x0807),
+        (4, 7, 0x0809),
+        (5, 0, 0x080B),
+        (5, 1, 0x080C),
+        (5, 2, 0x080D),
         (5, 6, 0x0C01),
         (5, 7, 0x0C03),
         (7, 0, 0x0C13),
@@ -574,6 +599,8 @@ mod tests {
         (10, 5, 0x0C31),
         (10, 6, 0x0C33),
         (10, 7, 0x0C35),
+        (11, 0, 0x0C36),
+        (11, 1, 0x0C37),
         (12, 4, 0x0C42),
         (12, 5, 0x0C43),
         (12, 7, 0x0C45),
@@ -583,10 +610,19 @@ mod tests {
         (14, 6, 0x1004),
         (14, 7, 0x1005),
         (15, 1, 0x1009),
+        (15, 4, 0x1403),
         (15, 5, 0x1405),
         (17, 1, 0x0C52),
         (17, 6, 0x0C56),
         (18, 0, 0x0C58),
+        (18, 7, 0x042B),
+        (19, 0, 0x042C),
+        (19, 1, 0x042D),
+        (19, 2, 0x042E),
+        (19, 3, 0x042F),
+        (19, 7, 0x0433),
+        (20, 3, 0x0434),
+        (20, 4, 0x1408),
         (22, 2, 0x0C63),
         (24, 5, 0x0C6C),
         (24, 6, 0x0C6D),
@@ -644,8 +680,8 @@ mod tests {
     /// Windows was seen to work with), and Read Local Supported Commands,
     /// which has no bit
     const UNLISTED: &[u16] = &[
-        0x0401, 0x0405, 0x0419, 0x0C14, 0x0C23, 0x0C2E, 0x0C55, 0x1002, 0x1403, 0x1408, 0x2035, 0x2036, 0x2039, 0x203A,
-        0x203B, 0x203C, 0x203D, 0x2041, 0x2042, 0x2043, 0x2074,
+        0x0C14, 0x0C23, 0x0C2E, 0x0C55, 0x1002, 0x2035, 0x2036, 0x2039, 0x203A, 0x203B, 0x203C, 0x203D, 0x2041, 0x2042,
+        0x2043, 0x2074,
     ];
 
     /// What Windows gets, and whether the adapter got something
@@ -686,8 +722,7 @@ mod tests {
             [4, 0x0F, 4, status, 1, l, h] if (l, h) == (lo, hi) && STATUS_COMMANDS.contains(&op) => status,
             _ => panic!("{op:04x}: {:02x?}", events[0]),
         };
-        // Inquiry Complete follows Inquiry's status
-        assert_eq!(events.len(), if op == OP_INQUIRY { 2 } else { 1 }, "{op:04x}");
+        assert_eq!(events.len(), 1, "{op:04x}");
         status
     }
 
