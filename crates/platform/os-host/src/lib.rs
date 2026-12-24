@@ -11,6 +11,8 @@
 //!   Keychain.
 //! - `macos_text`: reads what those tools print. Its tests run on every
 //!   system.
+//! - `macos_usb`: the USB devices, from nusb's list. Its tests run on every
+//!   system.
 //! - `macos_keystore`: the key of the secret files in the Keychain.
 //! - `linux`: `LinuxOs`, on std and the files in /proc. What is not there yet
 //!   says so, too.
@@ -50,6 +52,8 @@ mod macos;
 mod macos_keystore;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
+#[cfg(any(target_os = "macos", test))]
+mod macos_usb;
 #[cfg(not(windows))]
 #[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(dead_code, reason = "not called on this system"))]
 mod secret_store;

@@ -6738,6 +6738,7 @@ dependencies = [
  "getrandom 0.3.4",
  "ipc",
  "mac-sys",
+ "nusb",
  "oo7",
  "os-api",
  "security-framework",

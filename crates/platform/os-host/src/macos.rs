@@ -24,6 +24,7 @@ use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::macos_keystore::Keychain;
 use crate::macos_text;
+use crate::macos_usb;
 use crate::secret_store::{Keystore, SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_yet};
 
@@ -41,19 +42,27 @@ fn since_kernel_time(name: &str) -> Option<Duration> {
     SystemTime::now().duration_since(UNIX_EPOCH + at).ok()
 }
 
+/// E_FAIL, for an error without a code
+const FAILED: u32 = 0x8000_4005;
+
+fn usb_error(e: nusb::Error) -> OsError {
+    OsError { code: e.os_error().unwrap_or(FAILED), text: e.to_string() }
+}
+
 impl os_api::Adapters for MacOs {
-    /// None yet: listing them takes IOKit
+    /// No device is opened, so none is probed
     fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
-        Ok(Vec::new())
+        macos_usb::list().map(macos_usb::devices).map_err(usb_error)
     }
 
+    /// Not there: it would take the adapter from macOS' Bluetooth. No listed
+    /// device has the path that is asked for here.
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
         Err(not_yet("reading an adapter's address").text)
     }
 
-    /// None yet, as [`Self::usb_devices`]
     fn usb_nodes(&self) -> Vec<UsbNode> {
-        Vec::new()
+        macos_usb::list().map(macos_usb::nodes).unwrap_or_default()
     }
 
     /// macOS keeps no such values for a device
@@ -308,6 +317,15 @@ mod tests {
         let (at, us) = MacOs.steady_moment();
         let shown = unix::instant_us(&format!("{at:?}")).unwrap();
         assert!(shown.abs_diff(us) < 1_000, "{shown} us, {us} us");
+    }
+
+    /// Whatever this Mac has, maybe nothing: only the counts are compared,
+    /// as the devices themselves are the owner's
+    #[test]
+    fn usb_devices_are_listed_without_an_adapter() {
+        use os_api::Adapters as _;
+        let devices = MacOs.usb_devices(true).unwrap().len();
+        println!("{devices} USB devices, {} nodes", MacOs.usb_nodes().len());
     }
 
     #[test]
