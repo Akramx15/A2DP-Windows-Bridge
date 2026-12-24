@@ -163,17 +163,13 @@ jobs:
   # included unless it is added to the list
   macos:
     name: Check (macOS ${{ matrix.arch }})
-    # Both kinds of Mac. They also come from separate pools of runners: when
-    # GitHub has no Apple silicon runner free, the job is cancelled without
-    # having run, and the Intel one still shows what macOS makes of the change
+    # On an Intel runner for pull requests and pushes. GitHub often has no
+    # Apple silicon runner free, and the job is then cancelled without having
+    # run, which shows as a failed check: that one runs nightly and on demand
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - arch: arm64
-            runner: macos-15
-          - arch: x64
-            runner: macos-15-intel
+        include: ${{ fromJSON((github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '[{"arch":"x64","runner":"macos-15-intel"},{"arch":"arm64","runner":"macos-15"}]' || '[{"arch":"x64","runner":"macos-15-intel"}]') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
     env:
