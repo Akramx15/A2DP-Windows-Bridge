@@ -4081,8 +4081,7 @@ impl Service {
         self.inner.running.store(true, Ordering::Release);
         self.inner.notify(StreamState::Connecting, Msg::new("status.initializing"));
         let inner = self.inner.clone();
-        let t = std::thread::Builder::new()
-            .name("session".into())
+        let t = pipeline::path_thread::builder("session")
             .spawn(move || {
                 // A panic in the session must not take the process down: the
                 // state says what happened

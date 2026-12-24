@@ -29,8 +29,11 @@ pub mod measure;
 pub mod mic_monitor;
 pub mod mix;
 pub mod packetizer;
+pub mod path_thread;
 pub mod say;
 mod spatial;
+#[cfg(test)]
+mod stack_tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -302,8 +305,7 @@ impl Pipeline {
         );
         let thread = {
             let control = control.clone();
-            std::thread::Builder::new()
-                .name("encode".into())
+            path_thread::builder("encode")
                 .spawn(move || encode_thread(config, consumer, sink, &control, from))
                 .expect("spawning the encode thread")
         };
@@ -748,7 +750,7 @@ fn encode_thread(
         // A mixer that changes nothing of a stereo stream is left out: the
         // samples are then converted as without it, whatever their format
         let mut delay_us = 0;
-        let mixer_now = mixer.as_mut().and_then(|m| {
+        let mixer_now = mixer.as_deref_mut().and_then(|m| {
             m.refresh();
             (!(out_ch == 2 && part == mix::StereoPart::Front && m.transparent())).then(|| {
                 delay_us = m.delay_us();

@@ -1182,7 +1182,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
     Ok(a)
 }
 
+/// The command line, on a thread for audio paths (`--le-audio` builds one
+/// itself)
 pub fn run(args: &[String]) -> i32 {
+    pipeline::path_thread::run("cli", || run_command(args))
+}
+
+fn run_command(args: &[String]) -> i32 {
     let a = match parse(args) {
         Ok(a) => a,
         Err(e) => {

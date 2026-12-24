@@ -52,6 +52,8 @@ pub mod service_data;
 pub mod settings;
 pub mod sink;
 pub mod sink_child;
+#[cfg(test)]
+mod start_stack_tests;
 pub mod stream;
 pub mod surround_rear;
 /// The LE Audio channels of the stream, beside what applies them
