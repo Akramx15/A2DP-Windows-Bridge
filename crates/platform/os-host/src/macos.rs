@@ -23,6 +23,7 @@ use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::macos_keystore::Keychain;
+use crate::macos_power;
 use crate::macos_text;
 use crate::macos_usb;
 use crate::secret_store::{Keystore, SecretStore, WithoutKeystore};
@@ -40,6 +41,10 @@ const SCUTIL: &str = "/usr/sbin/scutil";
 fn since_kernel_time(name: &str) -> Option<Duration> {
     let at = macos_text::sysctl_time(&ask("/usr/sbin/sysctl", &["-n", name])?)?;
     SystemTime::now().duration_since(UNIX_EPOCH + at).ok()
+}
+
+fn mac_error(e: mac_sys::Error) -> OsError {
+    OsError { code: e.code.cast_unsigned(), text: e.to_string() }
 }
 
 /// E_FAIL, for an error without a code
@@ -112,17 +117,29 @@ impl os_api::Names for MacOs {
     }
 }
 
+/// Ends when it is dropped
+struct Watch(#[expect(dead_code, reason = "held for its Drop")] mac_sys::power::SleepWatch);
+
+impl SleepWatch for Watch {}
+
 impl os_api::Power for MacOs {
-    /// Not there yet: IOKit tells of sleep (IORegisterForSystemPower)
-    fn watch_sleep(&self, _callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
-        Err(not_yet("sleep and resume notifications"))
+    /// The Mac goes to sleep once the callback has returned from a Suspend
+    fn watch_sleep(&self, callback: SleepCallback) -> Result<Box<dyn SleepWatch>, OsError> {
+        let on_message = move |message| {
+            if let Some(event) = macos_power::sleep_event(message) {
+                callback(event);
+            }
+        };
+        Ok(Box::new(Watch(mac_sys::power::SleepWatch::new(on_message).map_err(mac_error)?)))
     }
 
     fn power_source(&self) -> PowerSource {
-        const PMSET: &str = "/usr/bin/pmset";
-        let (ac, battery) = ask(PMSET, &["-g", "batt"]).map(|t| macos_text::power_source(&t)).unwrap_or_default();
-        let saver = ask(PMSET, &["-g"]).is_some_and(|t| macos_text::low_power_mode(&t));
-        PowerSource { ac, battery, saver }
+        let sources = mac_sys::power::power_sources();
+        PowerSource {
+            ac: sources.as_ref().and_then(|s| macos_power::on_mains(&s.providing)),
+            battery: sources.map(|s| s.internal_battery),
+            saver: ask("/usr/bin/pmset", &["-g"]).is_some_and(|t| macos_text::low_power_mode(&t)),
+        }
     }
 
     fn plan_usb(&self) -> PlanUsb {
@@ -175,8 +192,7 @@ impl os_api::Process for MacOs {
     /// A quality of service class would not do: its threads still wait for
     /// others on a busy Mac.
     fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
-        let guard =
-            RealTimeGuard::for_audio().map_err(|e| OsError { code: e.code.cast_unsigned(), text: e.to_string() })?;
+        let guard = RealTimeGuard::for_audio().map_err(mac_error)?;
         Ok(ProAudio { task: 0, guard: Box::new(guard) })
     }
 
@@ -326,6 +342,12 @@ mod tests {
         use os_api::Adapters as _;
         let devices = MacOs.usb_devices(true).unwrap().len();
         println!("{devices} USB devices, {} nodes", MacOs.usb_nodes().len());
+    }
+
+    /// Without a sleep: the watch starts, and ends when it is dropped
+    #[test]
+    fn sleep_can_be_watched() {
+        drop(MacOs.watch_sleep(Box::new(|_| {})).unwrap());
     }
 
     #[test]

@@ -6,10 +6,11 @@
 //! - `windows`: `WindowsOs`, on win-sys. win-sys stays a thin crate of safe
 //!   calls that knows no trait, and this crate only passes calls on: the
 //!   arguments, the results and the errors as os-api has them.
-//! - `macos`: `MacOs`, on std, the tools macOS comes with and mac-sys. What
-//!   needs a system framework is not there yet, and says so, except for the
-//!   Keychain.
+//! - `macos`: `MacOs`, on std, the tools macOS comes with, mac-sys and nusb.
+//!   What is not there yet says so.
 //! - `macos_text`: reads what those tools print. Its tests run on every
+//!   system.
+//! - `macos_power`: what macOS' power messages mean. Its tests run on every
 //!   system.
 //! - `macos_usb`: the USB devices, from nusb's list. Its tests run on every
 //!   system.
@@ -50,6 +51,8 @@ mod linux_usb;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_keystore;
+#[cfg(any(target_os = "macos", test))]
+mod macos_power;
 #[cfg(any(target_os = "macos", test))]
 mod macos_text;
 #[cfg(any(target_os = "macos", test))]

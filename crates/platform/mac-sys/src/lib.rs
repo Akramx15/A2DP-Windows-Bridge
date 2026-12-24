@@ -5,6 +5,7 @@
 //! - [`audio`]: what Core Audio knows about a device and cpal does not tell,
 //!   the device volume and the default device.
 //! - [`clock`]: the clock every process shares, as a number.
+//! - [`power`]: sleep and wake, and what powers the Mac.
 //! - [`thread_priority`]: the scheduling of the threads that carry audio.
 //!
 //! Empty on other systems.
@@ -13,6 +14,7 @@
 
 pub mod audio;
 pub mod clock;
+pub mod power;
 pub mod thread_priority;
 
 use std::fmt;
@@ -23,7 +25,7 @@ pub struct Error {
     /// The function's name
     pub call: &'static str,
     /// kern_return_t of a Mach call, errno of a pthread call, OSStatus of a
-    /// Core Audio call
+    /// Core Audio call; 0 for a call that gives no reason
     pub code: i32,
 }
 
