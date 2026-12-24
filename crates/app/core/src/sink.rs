@@ -36,7 +36,8 @@ use session_host::host::render::{RenderChannel, RenderTarget};
 use crate::adapter_registry::{Claim, Role, registry};
 use crate::messages::Msg;
 use crate::service::ServiceEvent;
-use crate::sink_child::{ChildSpec, ChildTransport, SinkChild};
+use crate::sink_child::{ChildSpec, SinkChild};
+use crate::stack_child::ChildTransport;
 
 /// How long other devices can find the PC after the tool is turned on
 pub const VISIBLE: Duration = Duration::from_secs(180);
@@ -205,7 +206,7 @@ impl SinkTool {
     /// did not open. Other codecs ([`ChildSpec::codecs`]) start it again.
     pub fn start_child(&self, spec: ChildSpec, output: SinkOutput, events: Sender<ServiceEvent>) -> Result<(), Msg> {
         let _one = self.starting.lock().unwrap_or_else(|e| e.into_inner());
-        let (adapter, usb) = match &spec.transport {
+        let (adapter, usb) = match &spec.child.transport {
             ChildTransport::Usb(id) => (id.clone(), true),
             ChildTransport::Tcp(addr) => (addr.clone(), false),
         };

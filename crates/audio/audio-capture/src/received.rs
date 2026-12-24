@@ -193,6 +193,9 @@ pub(crate) struct Reader {
     pos: f64,
     /// Waiting for the target level before playing
     primed: bool,
+    /// The thread woke late and more blocks are due at once: not the moment
+    /// to start, they would take what the target level is there for
+    pub behind: bool,
     /// The level, smoothed (received frames)
     smoothed: f64,
     pub counts: Counts,
@@ -207,6 +210,7 @@ impl Reader {
             local: Vec::new(),
             pos: 1.0,
             primed: false,
+            behind: false,
             smoothed: 0.0,
             counts: Counts::default(),
         }
@@ -248,7 +252,7 @@ impl Reader {
         let target = self.target();
         let level = self.level();
         if !self.primed {
-            if level < target {
+            if level < target || self.behind {
                 return Block::Silence;
             }
             self.primed = true;
@@ -338,6 +342,7 @@ pub(crate) fn run(origin: Origin, rate: u32, mut sink: Box<dyn Sink>, shared: Ar
     let started = Instant::now();
     while !shared.stop.load(Ordering::Acquire) {
         let dry = reader.counts.underruns;
+        reader.behind = Instant::now().saturating_duration_since(next) >= BLOCK;
         let got = reader.block(&mut origin.feed(), &mut block);
         // The first few, for the log: when the received audio ran dry
         if reader.counts.underruns > dry && reader.counts.underruns <= 5 {

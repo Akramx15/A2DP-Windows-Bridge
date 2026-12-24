@@ -2,7 +2,8 @@
 //! and sending then use two radios. BTstack runs one controller per process
 //! (btstack-sys allows one stack), so the second adapter gets a process of
 //! its own: `bluecaster-core.exe --sink-host`, started and ended by the core
-//! with the tool.
+//! with the tool. What it shares with other such processes is in
+//! [`crate::stack_child`].
 //!
 //! The child runs only the stack and the tool's stack side
 //! ([`bt_host::sink`]); the media packets go to the core as they arrived and
@@ -24,26 +25,35 @@
 //! `<config>\sink-adapter\pairing\`. A phone pairs with the second adapter's
 //! own address.
 
-use std::io::{self, BufRead, BufReader, Read, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::io::{self, BufRead, Read, Write};
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bt_api::{Host, SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
-use bt_config::HostConfig;
-use hci_transport::{Transport, TransportConfig};
+use bt_api::{SinkConfig, SinkPacket, SinkRadio, SinkSetup, SinkShared, SinkState};
 use serde::{Deserialize, Serialize};
 
 use crate::messages::Msg;
-use crate::stack::StackConfig;
+use crate::stack_child::{
+    self, ChildArgs, ChildKind, NotReady, ReadyReport, Started, UNAVAILABLE, parse_args, ready_channel, ready_message,
+};
 
 /// The child's first argument
 pub const CHILD_ARG: &str = "--sink-host";
-/// The child's stack is up and the tool on: a firmware download comes first
-const READY_WAIT: Duration = Duration::from_secs(45);
+/// The tool's process among the core's children
+pub(crate) const CHILD: ChildKind = ChildKind {
+    arg: CHILD_ARG,
+    tag: "sink",
+    folder: "sink-adapter",
+    name: "A2DP sink",
+    log_prefix: "sink adapter",
+    log_thread: "sink-child-log",
+    host_name: "sink host",
+    info: |m| tracing::info!("{m}"),
+    warn: |m| tracing::warn!("{m}"),
+};
 /// After `stop`: the child turns the tool off and shuts its stack down
 const EXIT_WAIT: Duration = Duration::from_secs(5);
 /// The child reports its state this often (and on every change)
@@ -52,41 +62,17 @@ const STATE_EVERY: Duration = Duration::from_millis(500);
 const MAX_FRAME: usize = 1 << 20;
 /// Media packets waiting for the pipe in the child
 const QUEUE_PACKETS: usize = 512;
-/// No console window for the child (the core has none)
-#[cfg(windows)]
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const FRAME_READY: u8 = 1;
 const FRAME_STATE: u8 = 2;
 const FRAME_MEDIA: u8 = 3;
 
-/// The error for an adapter that did not open, and its keys that the child
-/// may report (the UI translates them)
-const UNAVAILABLE: &str = "error.sink_adapter_unavailable";
-
-/// The adapter the child opens
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChildTransport {
-    /// A USB adapter on WinUSB, by its Windows device instance ID
-    Usb(String),
-    /// H4 over TCP to a virtual controller (tools/emu)
-    Tcp(String),
-}
-
 /// What the core starts the child with
 #[derive(Debug, Clone)]
 pub struct ChildSpec {
-    pub transport: ChildTransport,
-    /// The core's data folder: the child keeps its own data in
-    /// [`sink_dir`] and reads the firmware folder
-    pub config_dir: PathBuf,
+    pub child: stack_child::ChildSpec,
     /// The codecs offered to a source (`--codecs`)
     pub codecs: Vec<codec::CodecKind>,
-}
-
-/// The child's folder for its own data (pairing)
-pub fn sink_dir(config: &Path) -> PathBuf {
-    config.join("sink-adapter")
 }
 
 /// Ready: None when the tool is on, else the message key of why not
@@ -202,40 +188,6 @@ fn read_frame(r: &mut impl Read) -> io::Result<Option<(u8, Vec<u8>)>> {
     Ok(Some((head[0], payload)))
 }
 
-/// A message key the child sent, as the core's own (unknown: the adapter
-/// did not open)
-pub(crate) fn known_key(key: &str) -> &'static str {
-    match key {
-        "error.btstack_init" => "error.btstack_init",
-        "error.adapter_no_access" => "error.adapter_no_access",
-        "error.btstack_no_answer" => "error.btstack_no_answer",
-        "error.btstack_not_supported" => "error.btstack_not_supported",
-        "error.firmware_missing" => "error.firmware_missing",
-        "error.firmware_driver_missing" => "error.firmware_driver_missing",
-        "error.firmware_not_in_driver" => "error.firmware_not_in_driver",
-        "error.firmware_invalid" => "error.firmware_invalid",
-        "error.firmware_load_failed" => "error.firmware_load_failed",
-        _ => UNAVAILABLE,
-    }
-}
-
-/// BLUECASTER_INSTANCE of the child: the core's own with "-sink" (its
-/// named objects never meet the core's)
-fn child_instance(core_suffix: &str) -> String {
-    tagged_instance(core_suffix, "sink")
-}
-
-/// BLUECASTER_INSTANCE of a child process: the core's own with "-<tag>"
-pub(crate) fn tagged_instance(core_suffix: &str, tag: &str) -> String {
-    let core = core_suffix.trim_start_matches('-');
-    let mut v = if core.is_empty() { tag.to_string() } else { format!("{core}-{tag}") };
-    // ipc::instance_suffix takes at most 32 characters
-    if v.len() > 32 {
-        v = v[v.len() - 32..].to_string();
-    }
-    v
-}
-
 // ---- The core's side ---------------------------------------------------
 
 /// The child process while the tool runs on it
@@ -260,47 +212,16 @@ impl SinkChild {
         media: SyncSender<SinkPacket>,
         changed: Box<dyn Fn() + Send>,
     ) -> Result<SinkChild, Msg> {
-        let exe = std::env::current_exe().map_err(|e| {
-            tracing::warn!("A2DP sink: the core's own program was not found: {e}");
-            Msg::new(UNAVAILABLE)
-        })?;
-        let mut cmd = Command::new(exe);
-        cmd.arg(CHILD_ARG);
-        match &spec.transport {
-            ChildTransport::Usb(id) => cmd.arg("--usb").arg(id),
-            ChildTransport::Tcp(addr) => cmd.arg("--hci-tcp").arg(addr),
-        };
-        cmd.arg("--config").arg(&spec.config_dir);
-        cmd.arg("--codecs").arg(codec_keys(&spec.codecs));
-        if crate::os_hooks::os().secret_scope() == os_api::secrets::Scope::Service {
-            cmd.arg("--service-scope");
-        }
-        cmd.env("BLUECASTER_INSTANCE", child_instance(&ipc::instance_suffix()))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, CREATE_NO_WINDOW);
-        // A terminal's Ctrl+C goes to the core alone, which stops the child
-        #[cfg(unix)]
-        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
-        let mut child = cmd.spawn().map_err(|e| {
-            tracing::warn!("A2DP sink: the process for the second adapter did not start: {e}");
-            Msg::new(UNAVAILABLE)
-        })?;
-        let pid = child.id();
-        tracing::info!("A2DP sink: the second adapter's process started (pid {pid})");
-        let (stdout, stderr, stdin) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
-        if let Some(err) = stderr {
-            let _ = std::thread::Builder::new().name("sink-child-log".into()).spawn(move || relay_log(err));
-        }
+        let cmd = CHILD.command(&spec.child, &own_options(&spec.codecs))?;
+        let Started { process, stdin, stdout } = CHILD.spawn(cmd)?;
+        let pid = process.id();
         let name = Arc::new(Mutex::new(None));
-        let (ready_tx, ready_rx) = mpsc::channel();
-        let reader = Reader { shared, media, name: name.clone(), ready: Some(ready_tx), changed };
+        let (ready, ready_rx) = ready_channel();
+        let reader = Reader { shared, media, name: name.clone(), ready, changed };
         let spawned =
             stdout.map(|out| std::thread::Builder::new().name("sink-child".into()).spawn(move || reader.run(out)));
         let me = SinkChild {
-            process: Mutex::new(child),
+            process: Mutex::new(process),
             stdin: Mutex::new(stdin),
             name,
             pid,
@@ -310,18 +231,13 @@ impl SinkChild {
             me.kill();
             return Err(Msg::new(UNAVAILABLE));
         }
-        match ready_rx.recv_timeout(READY_WAIT) {
-            Ok(None) => {
-                tracing::info!("A2DP sink: on, on the second adapter");
-                Ok(me)
-            }
-            Ok(Some(msg)) => {
-                tracing::warn!("A2DP sink: the second adapter did not open ({})", msg.key);
+        match CHILD.wait_ready(&ready_rx) {
+            Ok(()) => Ok(me),
+            Err(NotReady::Refused(msg)) => {
                 me.stop();
                 Err(msg)
             }
-            Err(_) => {
-                tracing::warn!("A2DP sink: the second adapter did not open within {} s", READY_WAIT.as_secs());
+            Err(NotReady::NoAnswer) => {
                 me.kill();
                 Err(Msg::new(UNAVAILABLE))
             }
@@ -339,7 +255,7 @@ impl SinkChild {
 
     /// The child still runs
     pub fn running(&self) -> bool {
-        matches!(self.process.lock().unwrap_or_else(|e| e.into_inner()).try_wait(), Ok(None))
+        stack_child::running(&mut self.process.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Ends the child: `stop`, then the end of its input; ended by force if
@@ -353,27 +269,15 @@ impl SinkChild {
         if self.ended.swap(true, Ordering::AcqRel) {
             return;
         }
-        loop {
-            match process.try_wait() {
-                Ok(Some(status)) => {
-                    tracing::info!("A2DP sink: the second adapter's process ended ({status})");
-                    return;
-                }
-                Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
-                _ => break,
-            }
+        while !CHILD.gone(&mut process, deadline) {
+            std::thread::sleep(Duration::from_millis(50));
         }
-        tracing::warn!("A2DP sink: the second adapter's process did not end in time, ending it");
-        let _ = process.kill();
-        let _ = process.wait();
     }
 
     fn kill(&self) {
         self.stdin.lock().unwrap_or_else(|e| e.into_inner()).take();
         self.ended.store(true, Ordering::Release);
-        let mut process = self.process.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = process.kill();
-        let _ = process.wait();
+        stack_child::end_by_force(&mut self.process.lock().unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -388,7 +292,7 @@ struct Reader {
     shared: Arc<SinkShared>,
     media: SyncSender<SinkPacket>,
     name: Arc<Mutex<Option<String>>>,
-    ready: Option<mpsc::Sender<Option<Msg>>>,
+    ready: ReadyReport,
     changed: Box<dyn Fn() + Send>,
 }
 
@@ -408,17 +312,10 @@ impl Reader {
             match frame {
                 (FRAME_READY, payload) => {
                     let msg = match serde_json::from_slice::<Ready>(&payload) {
-                        Ok(Ready { error: None, .. }) => None,
-                        Ok(Ready { error: Some(key), args }) => {
-                            let mut m = Msg::new(known_key(&key));
-                            m.args = args;
-                            Some(m)
-                        }
+                        Ok(Ready { error, args }) => ready_message(error, args),
                         Err(_) => Some(Msg::new(UNAVAILABLE)),
                     };
-                    if let Some(tx) = self.ready.take() {
-                        let _ = tx.send(msg);
-                    }
+                    self.ready.tell(msg);
                 }
                 (FRAME_STATE, payload) => {
                     if let Ok(w) = serde_json::from_slice::<WireState>(&payload) {
@@ -449,10 +346,7 @@ impl Reader {
                 _ => {}
             }
         }
-        if let Some(tx) = self.ready.take() {
-            let _ = tx.send(Some(Msg::new(UNAVAILABLE)));
-        }
-        tracing::info!("A2DP sink: the second adapter's process closed its output");
+        CHILD.output_ended(&mut self.ready);
         let Reader { shared, media, changed, .. } = self;
         shared.set(SinkState { generation: shared.state().generation, ..Default::default() });
         // The decoder sees the end of its queue: the tool is off
@@ -461,52 +355,12 @@ impl Reader {
     }
 }
 
-/// The child's log lines into the core's log, at their level
-fn relay_log(err: impl Read) {
-    relay_log_as(err, "sink adapter")
-}
-
-/// A child process's log lines into the core's log, at their level, each
-/// after `who`
-pub(crate) fn relay_log_as(err: impl Read, who: &str) {
-    for line in BufReader::new(err).lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let line: String = line.chars().take(2000).collect();
-        let (level, text) = split_level(&line);
-        match level {
-            tracing::Level::ERROR => tracing::error!("{who}: {text}"),
-            tracing::Level::WARN => tracing::warn!("{who}: {text}"),
-            tracing::Level::INFO => tracing::info!("{who}: {text}"),
-            tracing::Level::DEBUG => tracing::debug!("{who}: {text}"),
-            tracing::Level::TRACE => tracing::trace!("{who}: {text}"),
-        }
-    }
-}
-
-/// "  INFO text" (the child's format) -> (INFO, "text"); a line without a
-/// level (a panic) is a warning
-fn split_level(line: &str) -> (tracing::Level, &str) {
-    let trimmed = line.trim_start();
-    for (name, level) in [
-        ("ERROR", tracing::Level::ERROR),
-        ("WARN", tracing::Level::WARN),
-        ("INFO", tracing::Level::INFO),
-        ("DEBUG", tracing::Level::DEBUG),
-        ("TRACE", tracing::Level::TRACE),
-    ] {
-        if let Some(rest) = trimmed.strip_prefix(name)
-            && rest.starts_with(' ')
-        {
-            return (level, rest.trim_start());
-        }
-    }
-    (tracing::Level::WARN, trimmed)
-}
-
 // ---- The child ---------------------------------------------------------
+
+/// The options only this child has
+fn own_options(codecs: &[codec::CodecKind]) -> [(&'static str, String); 1] {
+    [("--codecs", codec_keys(codecs))]
+}
 
 /// Codec keys as the child takes them: "sbc,aac"
 fn codec_keys(codecs: &[codec::CodecKind]) -> String {
@@ -514,37 +368,23 @@ fn codec_keys(codecs: &[codec::CodecKind]) -> String {
 }
 
 #[derive(Debug, PartialEq)]
-struct ChildArgs {
-    transport: ChildTransport,
-    config: PathBuf,
-    service_scope: bool,
+struct SinkArgs {
+    child: ChildArgs,
     /// Absent: the default ones
     codecs: Vec<codec::CodecKind>,
 }
 
-fn parse_child(args: &[String]) -> Result<ChildArgs, String> {
-    let (mut transport, mut config, mut service_scope) = (None, None, false);
+fn parse_child(args: &[String]) -> Result<SinkArgs, String> {
     let mut codecs = codec::caps::sink_default_codecs();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--usb" => transport = it.next().map(|v| ChildTransport::Usb(v.clone())),
-            "--hci-tcp" => transport = it.next().map(|v| ChildTransport::Tcp(v.clone())),
-            "--config" => config = it.next().map(PathBuf::from),
-            "--service-scope" => service_scope = true,
-            "--codecs" => {
-                let keys: Vec<&str> = it.next().map(|v| v.split(',').collect()).unwrap_or_default();
-                codecs = codec::caps::sink_codecs_from_keys(&keys).map_err(|k| format!("unknown codec {k}"))?;
-            }
-            other => return Err(format!("unknown argument {other}")),
+    let child = parse_args(args, |option, it| {
+        if option != "--codecs" {
+            return Ok(false);
         }
-    }
-    Ok(ChildArgs {
-        transport: transport.ok_or("--usb or --hci-tcp missing")?,
-        config: config.ok_or("--config missing")?,
-        service_scope,
-        codecs,
-    })
+        let keys: Vec<&str> = it.next().map(|v| v.split(',').collect()).unwrap_or_default();
+        codecs = codec::caps::sink_codecs_from_keys(&keys).map_err(|k| format!("unknown codec {k}"))?;
+        Ok(true)
+    })?;
+    Ok(SinkArgs { child, codecs })
 }
 
 /// The child's frames to the core (stdout); false once the core is gone
@@ -574,16 +414,9 @@ pub fn run_child(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if opts.service_scope {
-        crate::os_hooks::os().use_service_scope();
-    }
-    // As the core (PR #761): Windows throttles a service's threads, which
-    // delays the USB completions
-    if let Err(e) = crate::os_hooks::os().run_at_full_speed() {
-        tracing::warn!("power throttling could not be turned off: {e}");
-    }
+    CHILD.set_up_process(&opts.child);
     let mut frames = Frames(io::stdout().lock());
-    let host = match start_host(&opts) {
+    let host = match CHILD.start_stack(&opts.child, |_, _| {}) {
         Ok(h) => h,
         Err(m) => {
             frames.ready(Some(&m));
@@ -687,71 +520,10 @@ pub fn run_child(args: &[String]) -> i32 {
     0
 }
 
-/// The child's stack on the adapter named
-fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
-    let own = sink_dir(&opts.config);
-    let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
-    let mut settings = crate::settings::Settings::default();
-    let mut transport = match &opts.transport {
-        ChildTransport::Tcp(addr) => TransportConfig::Tcp(addr.clone()),
-        ChildTransport::Usb(id) => {
-            // The main settings' own-driver switch: an adapter on
-            // BlueCaster's own driver is this tool's only while it is on
-            let saved = crate::settings::Settings::load(&opts.config);
-            settings.debug_mode = saved.debug_mode;
-            settings.own_driver = saved.own_driver;
-            check_adapter(id, settings.own_driver())?;
-            settings.adapter_id = id.clone();
-            TransportConfig::Usb(hci_transport::usb::UsbSelector {
-                instance_id: Some(id.clone()),
-                preferred: Some(id.clone()),
-                ..Default::default()
-            })
-        }
-    };
-    let mut c = HostConfig::new(crate::a2dp_stack::setup());
-    c.link_key_file = Some(crate::paths::link_keys_file(&own));
-    c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
-    crate::adapter::configure(&mut c, &mut transport, &settings, &own);
-    c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
-    let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
-    match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
-        Ok(h) => Ok(h),
-        Err(f) => {
-            tracing::warn!("sink host: the stack did not start ({f:?})");
-            Err(crate::service::start_failure_message(f, crate::stack::firmware_failure()))
-        }
-    }
-}
-
-/// The adapter is there, on WinUSB (or BlueCaster's own driver while
-/// `own_driver` is on), and no other program has it. Its instance ID is not
-/// logged (it holds the serial number or address).
-pub(crate) fn check_adapter(id: &str, own_driver: bool) -> Result<(), Msg> {
-    let present = crate::adapter::adapters(false, false);
-    let Some(a) = present.iter().find(|a| a.device.instance_id.eq_ignore_ascii_case(id.trim())) else {
-        tracing::warn!("second adapter: not connected");
-        return Err(Msg::new(UNAVAILABLE));
-    };
-    if !crate::adapter::usable(a, own_driver) {
-        tracing::warn!(
-            "second adapter: {:04X}:{:04X} uses driver {:?}, not WinUSB",
-            a.device.vid,
-            a.device.pid,
-            a.device.driver_kind
-        );
-        return Err(Msg::new(UNAVAILABLE));
-    }
-    if a.device.in_use() {
-        tracing::warn!("second adapter: {:04X}:{:04X} is in use by another program", a.device.vid, a.device.pid);
-        return Err(Msg::new(UNAVAILABLE));
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::stack_child::ChildTransport;
 
     #[test]
     fn frames_round_trip_and_end_cleanly() {
@@ -800,15 +572,40 @@ mod tests {
         }
     }
 
+    /// The command line the core writes, whole and in order, and what the
+    /// child reads back
+    #[test]
+    fn what_the_core_writes_the_child_reads() {
+        let codecs = vec![codec::CodecKind::Sbc, codec::CodecKind::Aac];
+        let usb = r"USB\VID_0BDA&PID_8771\1";
+        for (transport, option, value) in [
+            (ChildTransport::Usb(usb.into()), "--usb", usb),
+            (ChildTransport::Tcp("127.0.0.1:9".into()), "--hci-tcp", "127.0.0.1:9"),
+        ] {
+            for service_scope in [false, true] {
+                let spec = stack_child::ChildSpec { transport: transport.clone(), config_dir: "C:/a b".into() };
+                let written = CHILD.arguments(&spec, &own_options(&codecs), service_scope);
+                let written: Vec<String> = written.into_iter().map(|a| a.into_string().unwrap()).collect();
+                let mut expected = vec!["--sink-host", option, value, "--config", "C:/a b", "--codecs", "sbc,aac"];
+                if service_scope {
+                    expected.push("--service-scope");
+                }
+                assert_eq!(written, expected);
+                let child = ChildArgs { transport: transport.clone(), config: "C:/a b".into(), service_scope };
+                assert_eq!(parse_child(&written[1..]), Ok(SinkArgs { child, codecs: codecs.clone() }));
+            }
+        }
+    }
+
     #[test]
     fn child_arguments() {
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         let a = parse_child(&args("--hci-tcp 127.0.0.1:9 --config C:/x --service-scope")).unwrap();
-        assert_eq!(a.transport, ChildTransport::Tcp("127.0.0.1:9".into()));
-        assert_eq!((a.config, a.service_scope), (PathBuf::from("C:/x"), true));
+        assert_eq!(a.child.transport, ChildTransport::Tcp("127.0.0.1:9".into()));
+        assert_eq!((a.child.config, a.child.service_scope), (std::path::PathBuf::from("C:/x"), true));
         let a = parse_child(&args(r"--usb USB\VID_0BDA&PID_8771\1 --config C:/x")).unwrap();
-        assert_eq!(a.transport, ChildTransport::Usb(r"USB\VID_0BDA&PID_8771\1".into()));
-        assert!(!a.service_scope);
+        assert_eq!(a.child.transport, ChildTransport::Usb(r"USB\VID_0BDA&PID_8771\1".into()));
+        assert!(!a.child.service_scope);
         assert_eq!(a.codecs, codec::caps::sink_default_codecs());
         let a = parse_child(&args("--hci-tcp x --config C:/x --codecs aac,opus")).unwrap();
         assert_eq!(a.codecs, vec![codec::CodecKind::Sbc, codec::CodecKind::Aac, codec::CodecKind::Opus]);
@@ -818,20 +615,6 @@ mod tests {
         assert!(parse_child(&args("--hci-tcp x --config C:/x --codecs ldac")).is_err());
         assert!(parse_child(&args("--config C:/x")).is_err());
         assert!(parse_child(&args("--usb x --config C:/x --other")).is_err());
-    }
-
-    #[test]
-    fn child_names_and_levels() {
-        assert_eq!(child_instance(""), "sink");
-        assert_eq!(child_instance("-emu-9100"), "emu-9100-sink");
-        let long = format!("-{}", "a".repeat(32));
-        assert_eq!(child_instance(&long).len(), 32);
-        assert!(child_instance(&long).ends_with("-sink"));
-        assert_eq!(split_level("  INFO A2DP sink: on"), (tracing::Level::INFO, "A2DP sink: on"));
-        assert_eq!(split_level(" WARN x"), (tracing::Level::WARN, "x"));
-        assert_eq!(split_level("thread 'main' panicked"), (tracing::Level::WARN, "thread 'main' panicked"));
-        assert_eq!(known_key("error.btstack_no_answer"), "error.btstack_no_answer");
-        assert_eq!(known_key("something else"), UNAVAILABLE);
     }
 
     #[test]
@@ -845,14 +628,14 @@ mod tests {
         write_frame(&mut buf, FRAME_MEDIA, &media).unwrap();
         let shared = Arc::new(SinkShared::default());
         let (tx, rx) = mpsc::sync_channel(4);
-        let (ready_tx, ready_rx) = mpsc::channel();
+        let (ready, ready_rx) = ready_channel();
         let count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let c = count.clone();
         let reader = Reader {
             shared: shared.clone(),
             media: tx,
             name: Arc::new(Mutex::new(None)),
-            ready: Some(ready_tx),
+            ready,
             changed: Box::new(move || {
                 c.fetch_add(1, Ordering::Relaxed);
             }),
