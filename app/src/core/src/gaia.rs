@@ -853,7 +853,8 @@ impl Session {
                 self.read(MUSIC, GET_PRESET, &[]);
             }
             Cmd::Gains(gains) => {
-                if gains.len() != self.gs.bands.len() {
+                // No bands (not read yet, or in no scale known): no gains
+                if gains.is_empty() || gains.len() != self.gs.bands.len() {
                     return;
                 }
                 if self.gs.preset != Some(USER_SET) {
@@ -871,7 +872,9 @@ impl Session {
                     return;
                 }
                 for (i, g) in gains.iter().enumerate() {
-                    if *g == self.gs.bands[i].gain {
+                    // A notice among the answers may bring other bands
+                    let Some(band) = self.gs.bands.get(i) else { return };
+                    if *g == band.gain {
                         continue;
                     }
                     let mut payload = vec![i as u8, i as u8];
@@ -884,13 +887,13 @@ impl Session {
                     .iter()
                     .enumerate()
                     .map(|(i, g)| match self.scale {
-                        Scale::HalfDb => self.curve.get(i).copied().unwrap_or(0) + 30 * self.encode(*g),
+                        Scale::HalfDb => self.curve.get(i).copied().unwrap_or(0).saturating_add(30 * self.encode(*g)),
                         _ => self.encode(*g),
                     })
                     .collect();
                 self.await_gains(&want);
-                let last = (self.gs.bands.len() - 1) as u8;
-                self.read(MUSIC, GET_CONFIG, &[0, last]);
+                let Some(last) = self.gs.bands.len().checked_sub(1) else { return };
+                self.read(MUSIC, GET_CONFIG, &[0, last as u8]);
             }
             Cmd::AncMode(mode) => {
                 self.gs.anc_choice = mode;
@@ -1281,6 +1284,50 @@ mod tests {
         s.command(Cmd::Gains(vec![30, -20]));
         assert_eq!(s.scale, Scale::Odd);
         assert!(s.gs.bands.is_empty());
+    }
+
+    /// Gains from a client while no bands are known (gaia.set_gains with an
+    /// empty list), and bands that become fewer while gains are written
+    #[test]
+    fn gains_without_their_bands_are_not_written() {
+        crate::os::install();
+        let (mut s, raw) = eq_session(None, vec![60, 0]);
+        s.gs.bands.clear();
+        s.scale = Scale::Sixtieths;
+        s.command(Cmd::Gains(Vec::new()));
+        assert_eq!(*raw.lock().unwrap(), [60, 0]);
+
+        /// Tells of one band only with the first gain written
+        struct Fewer(FakeEq);
+        impl Link for Fewer {
+            fn send(&mut self, pdu: &[u8]) -> bool {
+                let p = parse_pdu(pdu).unwrap();
+                if (p.feature, p.command) == (MUSIC, SET_CONFIG) {
+                    let payload = vec![0, 0, 0, 100, 0x10, 0x00, 0x0D, 0, 0];
+                    self.0.queue.push_back(Packet { feature: MUSIC, kind: NOTICE, command: GET_CONFIG, payload });
+                }
+                self.0.send(pdu)
+            }
+            fn recv(&mut self, until: Instant) -> Result<Option<Packet>, ()> {
+                self.0.recv(until)
+            }
+            fn close(&mut self) {}
+        }
+        let (mut s, raw) = eq_session(None, vec![0, 0]);
+        s.scale = Scale::Sixtieths;
+        let shown = vec![0, 0];
+        s.link = Box::new(Fewer(FakeEq {
+            hz: vec![100, 1000],
+            raw: raw.clone(),
+            curve: None,
+            queue: VecDeque::new(),
+            lag: 0,
+            stale: 0,
+            shown,
+        }));
+        s.command(Cmd::Gains(vec![30, -20]));
+        assert_eq!(*raw.lock().unwrap(), [180, 0]);
+        assert_eq!(s.gs.bands.len(), 1);
     }
 
     #[test]
