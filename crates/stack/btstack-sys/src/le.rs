@@ -146,6 +146,11 @@ impl Stack {
         transport::controller_iso()
     }
 
+    /// Whether this adapter advertised LE Read ISO TX Sync at startup.
+    pub fn supports_iso_tx_sync(&self) -> bool {
+        transport::supports_iso_tx_sync()
+    }
+
     /// Hides the controller's address resolution from BTstack (the default
     /// of every run; see crate::transport): off, BTstack keeps the
     /// controller's resolving list with the IRKs of the LE bonds and turns

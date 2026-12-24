@@ -33,6 +33,7 @@ use ipc::{
 use media_queue::LinkStats;
 use serde_json::Value;
 use tokio::sync::broadcast;
+use win_sys::process::{Boost, PriorityBoost};
 
 pub(crate) use crate::stream_requests::{
     BroadcastStream, CustomStream, bad_request, broadcast_quality, broadcast_request, broadcast_source, custom_request,
@@ -163,7 +164,29 @@ struct Fallback {
     tried: bool,
 }
 
+/// The boost Windows is asked for with a process priority chosen
+fn boost_of(p: ipc::ProcessPriority) -> Option<Boost> {
+    match p {
+        ipc::ProcessPriority::Normal => None,
+        ipc::ProcessPriority::High => Some(Boost::High),
+        ipc::ProcessPriority::Realtime => Some(Boost::Realtime),
+    }
+}
+
+fn apply_saved_priority(priority: &mut PriorityBoost, settings: &mut CoreSettings, service: &Service) {
+    if let Err(e) = priority.set(boost_of(settings.process_priority())) {
+        tracing::warn!("core: applying saved scheduling priority: {e}");
+        settings.dev_debug.process_priority = match priority.boost() {
+            None => ipc::ProcessPriority::Normal,
+            Some(Boost::High) => ipc::ProcessPriority::High,
+            Some(Boost::Realtime) => ipc::ProcessPriority::Realtime,
+        };
+        service.set_settings(settings.clone());
+    }
+}
+
 pub struct CoreState {
+    priority: Mutex<PriorityBoost>,
     snapshot: Mutex<(u64, Snapshot)>,
     events: broadcast::Sender<(u64, Arc<Event>)>,
     pub service: Arc<Service>,
@@ -943,6 +966,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
             mtk_command_before_reset: s.dev_debug.mtk_command_before_reset,
             mtk_register: s.dev_debug.mtk_register.clone(),
             le_keys_to_windows: s.dev_debug.le_keys_to_windows,
+            process_priority: s.dev_debug.process_priority,
             le_latency_c_to_p_ms: s.dev_debug.le_latency_c_to_p_ms,
             le_latency_p_to_c_ms: s.dev_debug.le_latency_p_to_c_ms,
             le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p,
@@ -999,6 +1023,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         auto_codec: s.auto_codec,
         hid_host: s.hid_host,
         own_driver: s.own_driver,
+        core_priority: win_sys::process::priority_class().to_owned(),
     }
 }
 
@@ -1260,6 +1285,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
         mtk_command_before_reset: s.dev_debug.mtk_command_before_reset,
         mtk_register: s.dev_debug.mtk_register.trim().to_string(),
         le_keys_to_windows: s.dev_debug.le_keys_to_windows,
+        process_priority: s.dev_debug.process_priority,
         le_latency_c_to_p_ms: s.dev_debug.le_latency_c_to_p_ms.min(4000),
         le_latency_p_to_c_ms: s.dev_debug.le_latency_p_to_c_ms.min(4000),
         le_rtn_c_to_p: s.dev_debug.le_rtn_c_to_p.map(|r| r.min(15)),
@@ -3262,6 +3288,8 @@ impl CoreState {
             let _ = settings.save(&dir);
             service.set_settings(settings.clone());
         }
+        let mut priority = PriorityBoost::default();
+        apply_saved_priority(&mut priority, &mut settings, &service);
         // The broadcast's level and follow as last set
         if let Some(level) = settings.other.get(AURACAST_VOLUME).and_then(Value::as_u64) {
             bluecaster_core::broadcast_volume::set_level(level.min(127) as u8);
@@ -3337,6 +3365,7 @@ impl CoreState {
         };
         let (events, _) = broadcast::channel(256);
         let state = Arc::new(CoreState {
+            priority: Mutex::new(priority),
             snapshot: Mutex::new((0, snapshot)),
             events,
             service,
@@ -4138,7 +4167,12 @@ impl CoreState {
     /// first agent connected): settings, profiles and devices read again
     /// from the folder and published, as if the core had started with them
     pub(crate) fn reload_from_disk(&self) {
-        let settings = self.service.reload_saved();
+        let mut settings = self.service.reload_saved();
+        apply_saved_priority(
+            &mut self.priority.lock().unwrap_or_else(|e| e.into_inner()),
+            &mut settings,
+            &self.service,
+        );
         crate::logging::set_dev(&settings.log());
         self.apply_crossfeed();
         self.publish(Event::Settings(Box::new(to_ipc_settings(&settings))));
@@ -4417,7 +4451,20 @@ impl CoreState {
     }
 
     fn save_settings(&self, s: CoreSettings) -> Result<(), ErrorInfo> {
-        s.save(&self.config_dir()).map_err(|_| err("settings.save_failed", "error.settings_save"))?;
+        let mut priority = self.priority.lock().unwrap_or_else(|e| e.into_inner());
+        let previous = priority.boost();
+        priority.set(boost_of(s.process_priority())).map_err(|e| {
+            tracing::warn!("core: changing scheduling priority: {e}");
+            err("settings.priority_failed", "error.core_priority")
+        })?;
+        if let Err(e) = s.save(&self.config_dir()) {
+            if let Err(restore) = priority.set(previous) {
+                tracing::warn!("core: restoring scheduling priority: {restore}");
+            }
+            tracing::warn!("core: saving settings: {e}");
+            return Err(err("settings.save_failed", "error.settings_save"));
+        }
+        drop(priority);
         crate::logging::set_dev(&s.log());
         let ui = to_ipc_settings(&s);
         let hid_on = s.hid_host();
@@ -8953,6 +9000,26 @@ fn local_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn process_priority_defaults_to_normal_and_round_trips() {
+        use ipc::ProcessPriority::{High, Normal, Realtime};
+        crate::os::install();
+        let mut saved = CoreSettings::default();
+        assert_eq!(to_ipc_settings(&saved).dev_debug.process_priority, Normal);
+        for p in [High, Realtime, Normal] {
+            let mut ui = to_ipc_settings(&saved);
+            ui.dev_debug.process_priority = p;
+            saved = merge_settings(&saved, &ui);
+            assert_eq!(saved.dev_debug.process_priority, p);
+            assert_eq!(to_ipc_settings(&saved).dev_debug.process_priority, p);
+            // In force in developer mode only
+            saved.debug_mode = false;
+            assert_eq!(saved.process_priority(), Normal);
+            saved.debug_mode = true;
+            assert_eq!(saved.process_priority(), p);
+        }
+    }
 
     #[test]
     fn a_rear_at_another_sample_rate_is_left_to_the_broadcast() {
