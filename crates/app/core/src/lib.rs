@@ -9,6 +9,7 @@ pub mod a2dp_stack;
 pub mod adapter;
 pub mod adapter_health;
 pub mod adapter_registry;
+pub mod adapter_watch;
 pub mod asha;
 mod asha_stream;
 pub mod assist_child;
@@ -51,6 +52,8 @@ pub mod service_data;
 pub mod settings;
 pub mod sink;
 pub mod sink_child;
+#[cfg(test)]
+mod start_stack_tests;
 pub mod stream;
 pub mod surround_rear;
 /// The LE Audio channels of the stream, beside what applies them
@@ -69,8 +72,8 @@ pub use le_stream::{
 };
 pub use messages::{CodecStop, CodecStopKind, Msg};
 pub use service::{
-    IdleListen, LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange,
-    is_start_error, preflight_remedy,
+    IdleListen, LeCliOptions, NamedController, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions,
+    VoiceChange, is_start_error, preflight_remedy,
 };
 pub use stack::realtek_usb_firmware;
 pub use stream::{

@@ -46,6 +46,8 @@ mod headless;
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]
+mod idle_listen;
+#[cfg(windows)]
 mod pairing;
 #[cfg(windows)]
 mod quit;
@@ -76,22 +78,27 @@ mod vb_cable;
 #[cfg(windows)]
 mod zip;
 
+use pipeline::path_thread;
+
 fn main() {
     // What the core and the crates below it take from the system, before
     // anything uses them (every mode of this program)
     os::install();
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // The two processes for a second adapter run on a thread for audio paths:
+    // they may build one, and this thread has whatever stack the linker gave it.
+    //
     // The A2DP sink tool on a second adapter (developer mode), started by a
     // core: logs to its stderr, which that core writes into its own log
     if args.first().map(String::as_str) == Some(bluecaster_core::sink_child::CHILD_ARG) {
         logging::init_child();
-        std::process::exit(bluecaster_core::sink_child::run_child(&args[1..]));
+        std::process::exit(path_thread::run("sink-host", || bluecaster_core::sink_child::run_child(&args[1..])));
     }
     // An Auracast broadcast's assistants on a second adapter (developer
     // mode), started by a core: logs to its stderr, as the sink tool's
     if args.first().map(String::as_str) == Some(bluecaster_core::assist_child::CHILD_ARG) {
         logging::init_child();
-        std::process::exit(bluecaster_core::assist_child::run_child(&args[1..]));
+        std::process::exit(path_thread::run("assist-host", || bluecaster_core::assist_child::run_child(&args[1..])));
     }
     std::process::exit(start::run(&args));
 }

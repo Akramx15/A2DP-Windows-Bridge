@@ -6,11 +6,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
 
 use crate::OsError;
+use crate::adapters::{AdapterCallback, AdapterEvent, AdapterWatch};
 use crate::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use crate::process::ProAudio;
 use crate::radios::WindowsRadio;
@@ -22,9 +24,52 @@ use crate::wifi::{AccessPoint, ScanError, WifiSurvey};
 #[derive(Debug, Default)]
 pub struct FakeOs {
     service_scope: AtomicBool,
+    adapter_watches: AdapterWatches,
+}
+
+/// The callbacks of the [`crate::Adapters::watch_adapters`] that run
+#[derive(Clone, Default)]
+struct AdapterWatches(Arc<Mutex<Vec<Arc<AdapterCallback>>>>);
+
+impl std::fmt::Debug for AdapterWatches {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} adapter watch(es)", self.lock().len())
+    }
+}
+
+impl AdapterWatches {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Arc<AdapterCallback>>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+struct FakeAdapterWatch {
+    watches: AdapterWatches,
+    callback: Arc<AdapterCallback>,
+}
+
+impl AdapterWatch for FakeAdapterWatch {}
+
+impl Drop for FakeAdapterWatch {
+    fn drop(&mut self) {
+        self.watches.lock().retain(|c| !Arc::ptr_eq(c, &self.callback));
+    }
 }
 
 impl FakeOs {
+    /// Tells every running [`crate::Adapters::watch_adapters`] of `event`
+    pub fn send_adapter_event(&self, event: &AdapterEvent) {
+        let watches = self.adapter_watches.lock().clone();
+        for callback in watches {
+            callback(event.clone());
+        }
+    }
+
+    /// How many [`crate::Adapters::watch_adapters`] run
+    pub fn adapter_watches(&self) -> usize {
+        self.adapter_watches.lock().len()
+    }
+
     /// Starts each blob: one of the other scope, or garbage, does not decrypt
     fn tag(&self) -> &'static [u8] {
         match crate::Secrets::secret_scope(self) {
@@ -97,6 +142,12 @@ impl crate::Adapters for FakeOs {
 
     fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
         Vec::new()
+    }
+
+    fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
+        let callback = Arc::new(callback);
+        self.adapter_watches.lock().push(callback.clone());
+        Ok(Some(Box::new(FakeAdapterWatch { watches: self.adapter_watches.clone(), callback })))
     }
 }
 

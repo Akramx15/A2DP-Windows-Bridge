@@ -67,10 +67,10 @@ const PER_SECOND: &[&str] =
 
 /// A Linux or macOS path at `i`. A '/' is no sign of one by itself
 /// ("audio/x-sbc", "3/4", "https://a.b/c", "/UPDATE"), so:
-/// - `~/name` and `/folder/name` count at the start of a word: at the start
-///   of the text, after white space (Rust's and JSON's `\\n` too), an opening
-///   quote or bracket, `=`, `,`, `;`, `|` or `file://`. The folder has no space
-///   and at least one letter.
+/// - `~/name`, `~user/` ([`home_folder`]) and `/folder/name` count at the
+///   start of a word: at the start of the text, after white space (Rust's and
+///   JSON's `\\n` too), an opening quote or bracket, `=`, `,`, `;`, `|` or
+///   `file://`. The folder has no space and at least one letter.
 /// - below a top folder of the system ([`POSIX_ROOTS`]) `/folder/name` also
 ///   counts after any other character that is no part of a path, a URL or an
 ///   ASCII word (`path:/home/...`, or a Japanese word).
@@ -79,17 +79,19 @@ const PER_SECOND: &[&str] =
 /// `/users/...` in lower case, as in the core's masker.
 fn posix_path_at(text: &str, i: usize) -> bool {
     let b = text.as_bytes();
-    let home = b[i..].starts_with(b"~/");
-    let slash = i + usize::from(home);
+    let home = home_folder(text, i);
+    let slash = i + home.unwrap_or(0);
     let name_at = |k: usize| b.get(k).is_some_and(|&c| !name_ends(c) && c != b' ');
-    if b.get(slash) != Some(&b'/') || !name_at(slash + 1) {
+    // `~user/` tells the user's name with nothing after it too
+    let user = home.is_some_and(|len| len > 1);
+    if b.get(slash) != Some(&b'/') || !(user || name_at(slash + 1)) {
         return false;
     }
     let before = &text[..i];
     let prev = before.chars().next_back();
     let starts_word = prev.is_none_or(|c| c.is_whitespace() || "\"'`\u{201C}\u{2018}\u{AB}([{=,;|".contains(c))
         || ["file://", "\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
-    if home {
+    if home.is_some() {
         return starts_word;
     }
     let mut end = slash + 1;
@@ -110,6 +112,18 @@ fn posix_path_at(text: &str, i: usize) -> bool {
         return starts_word || prev.is_some_and(|c| !joins(c));
     }
     starts_word && folder.chars().any(char::is_alphabetic)
+}
+
+/// The length of the home folder at `i`, up to the '/' after it: `~`, or `~`
+/// and a user's name. A name starts with a letter or '_', as '~' before a
+/// number means "about" ("~3/4"), and "~kbit/s" is a unit.
+fn home_folder(text: &str, i: usize) -> Option<usize> {
+    let after = text.as_bytes()[i..].starts_with(b"~").then(|| &text[i + 1..])?;
+    let (user, _) = after.split_once('/')?;
+    let starts = user.chars().next().is_none_or(|c| c.is_alphabetic() || c == '_');
+    let word = after.split_whitespace().next().unwrap_or_default();
+    (starts && user.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) && !ratio_or_unit(word))
+        .then_some(1 + user.len())
 }
 
 /// A word with a '/' that is a ratio, a date or a unit ("3/4", "2026/12/23",
@@ -489,6 +503,7 @@ mod tests {
             ("temp /private/var/folders/x1/abc123/T/bc.sock: refused", "temp <path>: refused"),
             ("socket=/run/user/1000/bluecaster.sock", "<path>"),
             ("config ~/.config/bluecaster found", "config <path> found"),
+            ("config ~taro/.config/bluecaster found", "config <path> found"),
             ("('/mnt/c/Users/taro/x') and path:/home/taro", "('<path>') and <path>"),
             ("file:///home/taro/x.wav opened", "<path> opened"),
             ("moved /home/a/x.log to /tmp/b/x.log", "moved <path>"),
@@ -504,9 +519,22 @@ mod tests {
             "3/4 of 48000/2, 1/6 voice links on 2026/12/23 (87.5 /s)",
             "990 kbit/s, 84 pkt/s, 5 ms/frame",
             r"at /rustc/0123456789/library/std/src/backtrace.rs:331",
-            "started with /UPDATE /SILENT, ~3/4 done",
+            "started with /UPDATE /SILENT, ~3/4 done, ~5 ms, ~48 kHz, ~990 kbit/s",
         ] {
             assert_eq!(reduce(line), line);
+        }
+    }
+
+    /// The two maskers' cases (posix_paths.txt): the same texts hold a path
+    #[test]
+    fn what_counts_as_a_path_is_as_in_the_maskers() {
+        for line in include_str!("../../../app/ui-model/src/posix_paths.txt").lines() {
+            let paths = |text: &str| (0..text.len()).any(|i| text.is_char_boundary(i) && posix_path_at(text, i));
+            if let Some(text) = line.strip_prefix("< ") {
+                assert!(paths(text), "{text}");
+            } else if let Some(text) = line.strip_prefix("= ") {
+                assert!(!paths(text), "{text}");
+            }
         }
     }
 

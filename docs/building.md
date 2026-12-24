@@ -90,7 +90,7 @@ BlueCaster/
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
 │   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)

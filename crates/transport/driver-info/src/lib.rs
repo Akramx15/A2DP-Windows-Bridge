@@ -7,6 +7,7 @@
 //!   ([`DriverKind`])
 //! - [`binding`]: how BlueCaster takes an adapter over from Windows
 //! - [`usb`]: a present USB device with its IDs, classes and driver
+//! - [`version`]: which of two builds of BlueCaster's own driver is newer
 //! - [`node`]: Device Manager's status of a device, and the functions of a
 //!   composite one
 //!
@@ -26,6 +27,7 @@ pub mod inf;
 mod kind;
 pub mod node;
 pub mod usb;
+pub mod version;
 
 pub use kind::DriverKind;
 
@@ -39,6 +41,8 @@ pub struct DriverInfo {
     pub inf_section: String,
     /// `10.0.26100.1`
     pub version: String,
+    /// The date of its `DriverVer`; None where Windows tells none
+    pub date: Option<version::DriverDate>,
     pub provider: String,
     pub description: String,
     /// Setup class name: Bluetooth, USBDevice, USB

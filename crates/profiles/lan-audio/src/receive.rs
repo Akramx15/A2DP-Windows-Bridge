@@ -242,9 +242,12 @@ pub(crate) struct Engine {
     /// The last join or restart logged, and those not logged since
     join_logged: Option<Instant>,
     joins_quiet: u64,
-    out: [u8; MAX_DATAGRAM],
-    pcm: [i16; MAX_FRAMES * 2],
+    out: Box<[u8; MAX_DATAGRAM]>,
+    pcm: Box<[i16; MAX_FRAMES * 2]>,
 }
+
+// Its buffers are on the heap: it moves into its thread by value
+const _: () = assert!(size_of::<Engine>() <= 4 * 1024);
 
 impl Engine {
     pub(crate) fn new(me: Identity, pairings: &[Pairing], now: Instant) -> Engine {
@@ -279,8 +282,8 @@ impl Engine {
             stats: ReceiverStats::default(),
             join_logged: None,
             joins_quiet: 0,
-            out: [0; MAX_DATAGRAM],
-            pcm: [0; MAX_FRAMES * 2],
+            out: Box::new([0; MAX_DATAGRAM]),
+            pcm: Box::new([0; MAX_FRAMES * 2]),
         };
         crypto::random(&mut e.cookie_secrets[0]);
         crypto::random(&mut e.cookie_secrets[1]);
@@ -385,7 +388,7 @@ impl Engine {
         match h.kind {
             kind::PROBE => {
                 if self.announces.take(now) {
-                    let len = wire::encode_announce(&mut self.out, &self.me.id, &self.me.name, self.desk.is_open());
+                    let len = wire::encode_announce(&mut self.out[..], &self.me.id, &self.me.name, self.desk.is_open());
                     send(&self.out[..len], from);
                 }
             }
@@ -445,7 +448,7 @@ impl Engine {
                 return;
             }
             let cookie = self.cookie(0, from, &sender, &nonce_s);
-            let c = &mut self.out;
+            let c = &mut self.out[..];
             wire::write_header(c, kind::SESSION_COOKIE, 0, 0, 0);
             c[HEADER..HEADER + ID_LEN].copy_from_slice(&sender);
             c[HEADER + ID_LEN..o].copy_from_slice(&self.me.id);
@@ -485,7 +488,7 @@ impl Engine {
             sealer: Sealer::new(&to_sender, DIR_TO_SENDER, session),
             created: now,
         });
-        let o = &mut self.out;
+        let o = &mut self.out[..];
         wire::write_header(o, kind::SESSION_ACCEPT, 0, session, 0);
         o[HEADER..HEADER + ID_LEN].copy_from_slice(&sender);
         o[HEADER + ID_LEN..HEADER + 2 * ID_LEN].copy_from_slice(&self.me.id);
@@ -696,7 +699,7 @@ impl Engine {
             self.out[HEADER..HEADER + 8].copy_from_slice(&slot.packets.to_le_bytes());
             self.out[HEADER + 8..HEADER + 16].copy_from_slice(&slot.lost.to_le_bytes());
             // A failed report is not retried: the next one follows in a second
-            if let Some(len) = sealer.seal(&mut self.out, kind::REPORT, 0, REPORT_PLAIN) {
+            if let Some(len) = sealer.seal(&mut self.out[..], kind::REPORT, 0, REPORT_PLAIN) {
                 send(&self.out[..len], slot.addr);
             }
         }
@@ -710,7 +713,7 @@ impl Engine {
         }
         for slot in self.slots.iter_mut().filter(|s| s.active && s.wants_mic) {
             let Some(sealer) = slot.sealer.as_mut() else { continue };
-            let o = &mut self.out;
+            let o = &mut self.out[..];
             o[HEADER..HEADER + 4].copy_from_slice(&slot.mic_seq.to_le_bytes());
             o[HEADER + 4..HEADER + 8].copy_from_slice(&rate.to_le_bytes());
             o[HEADER + 8] = channels as u8;
@@ -985,6 +988,9 @@ struct ReceiveLoop {
 
 impl ReceiveLoop {
     fn run(&mut self) {
+        // As the stream that plays the audio: it keeps 80 ms, and on a busy
+        // PC a thread of normal priority waits longer than that for its turn
+        let _mmcss = audio_capture::register_mmcss();
         // One byte more than the longest datagram: a longer one shows as too long
         let mut buf = [0u8; MAX_DATAGRAM + 1];
         let mut next_tick = Instant::now() + TICK;
@@ -1003,7 +1009,7 @@ impl ReceiveLoop {
                 fast = wanted;
                 let _ = socket.set_read_timeout(Some(if fast { MIC_RECV_TIMEOUT } else { RECV_TIMEOUT }));
             }
-            match socket.recv_from(&mut buf) {
+            match crate::recv_timed(socket, &mut buf) {
                 Ok((len, from)) => {
                     let now = Instant::now();
                     let mut push = |e: PairingEvent| {

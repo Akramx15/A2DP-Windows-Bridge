@@ -15,5 +15,9 @@ tracing.workspace = true
 wasapi = "0.26.0"
 win-sys.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal.workspace = true
+tracing.workspace = true
+
 [lints]
 workspace = true

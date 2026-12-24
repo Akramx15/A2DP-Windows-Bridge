@@ -1363,7 +1363,7 @@ mod tests {
             let (tx, _rx) = std::sync::mpsc::channel();
             let options = crate::ServiceOptions {
                 config_dir: dir.clone(),
-                hci_tcp,
+                hci_tcp: hci_tcp.map(crate::NamedController::Tcp),
                 capture: bt_hci::capture::HciCapture::new(),
                 afh: None,
                 usb: Default::default(),

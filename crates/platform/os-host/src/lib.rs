@@ -15,6 +15,9 @@
 //!   says so, too.
 //! - `linux_text`: reads those files and the language variables. Its tests
 //!   run on every system.
+//! - `linux_usb`: the USB devices from the files in /sys.
+//! - `linux_hci`: the Bluetooth controllers of the kernel's driver, from the
+//!   files in /sys.
 //! - `linux_keystore`: the key of the secret files in the desktop's keyring.
 //! - `secret_store`: the secret files on every system but Windows, encrypted
 //!   with a key in the system's keystore.
@@ -33,9 +36,13 @@
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]
+mod linux_hci;
+#[cfg(target_os = "linux")]
 mod linux_keystore;
 #[cfg(any(target_os = "linux", test))]
 mod linux_text;
+#[cfg(target_os = "linux")]
+mod linux_usb;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

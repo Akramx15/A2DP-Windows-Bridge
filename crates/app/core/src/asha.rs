@@ -698,8 +698,7 @@ impl Beside {
             let stop = stop.clone();
             move || stop.load(std::sync::atomic::Ordering::Acquire)
         };
-        let thread = std::thread::Builder::new()
-            .name("asha-beside".into())
+        let thread = pipeline::path_thread::builder("asha-beside")
             .spawn(move || Beside::run(&*host, aid, &stopped, &set))
             .map_err(|e| tracing::error!("ASHA: the hearing aid's thread did not start: {e}"))
             .ok();

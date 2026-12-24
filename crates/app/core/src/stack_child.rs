@@ -142,6 +142,7 @@ pub fn ready_message(error: Option<String>, args: Vec<String>) -> Option<Msg> {
 fn known_key(key: &str) -> &'static str {
     match key {
         "error.btstack_init" => "error.btstack_init",
+        "error.adapter_no_access" => "error.adapter_no_access",
         "error.btstack_no_answer" => "error.btstack_no_answer",
         "error.btstack_not_supported" => "error.btstack_not_supported",
         "error.firmware_missing" => "error.firmware_missing",

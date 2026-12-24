@@ -3927,6 +3927,7 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
         let mut codec_gone = false;
         let mut attempt = 0u32;
         let mut restarted = false;
+        let mut arrivals = inner.adapter_arrivals();
         loop {
             if stopped() {
                 break;
@@ -3972,6 +3973,12 @@ fn session(inner: &Arc<Inner>, req: StreamRequest, again: &std::cell::Cell<bool>
             let until = Instant::now() + wait;
             while Instant::now() < until && !stopped() {
                 if should_wait_for_late_device_off(back_on, restart_why, host.lost_to_the_device()) {
+                    break;
+                }
+                // The adapter is back: the new stack starts now
+                if restart_why.is_some() && inner.adapter_arrivals() != arrivals {
+                    tracing::debug!("reconnect: an adapter arrived, attempt {attempt} starts now");
+                    arrivals = inner.adapter_arrivals();
                     break;
                 }
                 if away {

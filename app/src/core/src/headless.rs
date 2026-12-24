@@ -523,6 +523,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
             .expect("spawning the service event thread");
     }
     state.watch_idle_listen();
+    state.watch_adapters();
     state.watch_le_returning();
     // Service mode: when the user's agent connects (below)
     if !service_mode {
@@ -633,6 +634,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
     // service's stop (request_stop)
     let _ = quit_rx.recv();
     tracing::info!("exiting");
+    state.stop_watching_adapters();
     // Streaming stops and the adapter is released before exit
     service.shutdown();
     // The agent's connection closes: its tray goes, the child agent exits

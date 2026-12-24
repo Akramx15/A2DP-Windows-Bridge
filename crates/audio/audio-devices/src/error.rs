@@ -23,6 +23,8 @@ pub enum CaptureError {
     UnsupportedFormat(String),
     #[error("{context} failed: HRESULT 0x{hresult:08x} ({message})")]
     Windows { context: &'static str, hresult: u32, message: String },
+    /// A failure without an HRESULT, also from the audio library of a system
+    /// other than Windows
     #[error("{context} failed: {message}")]
     Wasapi { context: &'static str, message: String },
     #[error("{0} timed out")]

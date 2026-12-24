@@ -519,8 +519,7 @@ fn spawn(a: Attached, addr: [u8; 6], status: Arc<Mutex<OutputStatus>>, offset: A
     let stop = Arc::new(AtomicBool::new(false));
     let thread = {
         let stop = stop.clone();
-        std::thread::Builder::new()
-            .name("more-headphones".into())
+        pipeline::path_thread::builder("more-headphones")
             .spawn(move || run(&a, addr, &status, &offset, &stop))
             .map_err(|e| tracing::error!("more headphones: the thread did not start: {e}"))
             .ok()

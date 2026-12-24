@@ -1160,7 +1160,7 @@ pub struct UsbTransport<L: UsbLink = OsLink> {
 }
 
 impl UsbTransport<OsLink> {
-    /// The adapter on WinUSB, on macOS through IOKit (the selector's link
+    /// The adapter on WinUSB, on macOS through IOKit, on Linux through usbfs (the selector's link
     /// method is not looked at; [`usb_backend`] goes by it)
     pub fn new(selector: UsbSelector) -> UsbTransport<OsLink> {
         UsbTransport::with_link(OsLink, selector)
@@ -1737,7 +1737,7 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
                     .control_out_raw(request.setup_packet(), data, COMMAND_TIMEOUT)
                     .map(|_| Vec::new())
                     .map_err(|e| {
-                        // The only error of a link without them (macOS)
+                        // The only error of a link without them (macOS, Linux)
                         #[cfg(not(windows))]
                         if e == crate::usb_link::NOT_SUPPORTED {
                             return "reserved recipients are not supported on this system".to_owned();

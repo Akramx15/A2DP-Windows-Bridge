@@ -11,6 +11,8 @@
 use driver_info::DriverKind;
 use driver_info::node::{DevNodeStatus, problem};
 use driver_info::usb::UsbDevice;
+use driver_info::version::{DriverVer, is_update};
+use hci_transport::hci_socket::{OpenFailure as HciSocketFailure, Refusal};
 use hci_transport::usb::{OpenFailure, OpenRefusal};
 use hci_transport::usb_link::Unavailable;
 use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
@@ -20,6 +22,12 @@ use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
 const GONE_ERRORS: [u32; 3] = [2, 1167, 433];
 /// ERROR_ACCESS_DENIED: another program has the adapter open
 const IN_USE_ERROR: u32 = 5;
+
+/// The advice for a start that failed with no more to tell. Outside Windows
+/// there is no driver to check: the likely cause is that the user may not
+/// open the adapter.
+pub const START_FAILED: &str = if cfg!(windows) { "error.btstack_init" } else { NO_ACCESS };
+const NO_ACCESS: &str = "error.adapter_no_access";
 
 /// What the rules look at of one adapter
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -44,16 +52,22 @@ pub struct Facts {
     /// On BlueCaster's own driver while that is turned off
     /// (Settings::own_driver): bound to BlueCaster, but no stack opens it
     pub own_driver_off: bool,
+    /// On BlueCaster's own driver, older than the package this BlueCaster
+    /// ships
+    pub own_driver_outdated: bool,
 }
 
 impl Facts {
-    /// The facts of a listed device; `own_driver`: Settings::own_driver
-    pub fn of(d: &UsbDevice, own_driver: bool) -> Facts {
+    /// The facts of a listed device; `own_driver`: Settings::own_driver,
+    /// `shipped`: driver_packages::shipped_for
+    pub fn of(d: &UsbDevice, own_driver: bool, shipped: Option<DriverVer>) -> Facts {
         Facts {
             driver: Some(d.driver_kind),
             status: d.status,
             winusb_function: d.winusb_function().map(|f| f.interface.unwrap_or(0)),
             own_driver_off: d.driver_kind == DriverKind::OwnDriver && !own_driver,
+            own_driver_outdated: d.driver_kind == DriverKind::OwnDriver
+                && is_update(shipped, DriverVer::of_device(&d.driver)),
             ..Facts::default()
         }
     }
@@ -112,7 +126,11 @@ pub fn assess(f: &Facts) -> Option<AdapterHealth> {
             health(AdapterIssue::RestartPending, msg("error.adapter_restart_pending"), Some(RepairAction::Restart))
         };
     }
-    let code = s.problem?;
+    let Some(code) = s.problem else {
+        // Nothing is wrong with it. A newer driver than the shipped one is
+        // no issue either: the handshake refuses one that does not work.
+        return outdated(f);
+    };
     match code {
         // The drivers are not installed: the card says "No driver" and
         // offers WinUSB
@@ -135,6 +153,15 @@ pub fn assess(f: &Facts) -> Option<AdapterHealth> {
     }
 }
 
+/// The update offered for an adapter on an older own driver
+fn outdated(f: &Facts) -> Option<AdapterHealth> {
+    f.own_driver_outdated
+        .then(|| {
+            health(AdapterIssue::OwnDriverOutdated, msg("error.driver_outdated"), Some(RepairAction::UpdateDriver))
+        })
+        .flatten()
+}
+
 /// One listed adapter for [`diagnose_start`]
 #[derive(Debug, Clone)]
 pub struct Listed<'a> {
@@ -144,14 +171,37 @@ pub struct Listed<'a> {
 
 /// Why the stack could not open an adapter, from how the open failed
 /// (hci-transport) and the adapters' state now: the message to show in
-/// place of error.btstack_init, None when neither tells more
+/// place of [`START_FAILED`], None when neither tells more
 pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
+    if cfg!(windows) { with_drivers(failure, adapters) } else { without_drivers(failure, adapters) }
+}
+
+/// [`diagnose_start`] where adapters need no driver of BlueCaster's: no
+/// advice on Windows drivers
+fn without_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
+    if let Some(OpenFailure::Open { refusal, .. } | OpenFailure::Claim { refusal, .. }) = failure
+        && *refusal == OpenRefusal::PermissionDenied
+    {
+        return Some(msg(NO_ACCESS));
+    }
+    with_drivers(failure, adapters).and_then(|m| match m.key.as_str() {
+        "error.adapter_none" | "error.adapter_in_use" | "error.adapter_gone" => Some(m),
+        // The devices listed are no adapters
+        "error.adapter_not_winusb" => Some(msg("error.adapter_none")),
+        _ => None,
+    })
+}
+
+/// [`diagnose_start`] on Windows
+fn with_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
     let failure = failure?;
     let find = |id: &str| adapters.iter().find(|a| a.instance_id.eq_ignore_ascii_case(id));
-    let health_of = |id: &str| find(id).and_then(|a| assess(&a.facts)).map(|h| h.message);
+    // An outdated driver explains a refused handshake only
+    let cause = |a: &Listed| assess(&a.facts).filter(|h| h.issue != AdapterIssue::OwnDriverOutdated).map(|h| h.message);
+    let health_of = |id: &str| find(id).and_then(cause);
     match failure {
         OpenFailure::NoneFound => {
-            if let Some(m) = adapters.iter().find_map(|a| assess(&a.facts)).map(|h| h.message) {
+            if let Some(m) = adapters.iter().find_map(cause) {
                 return Some(m);
             }
             if adapters.is_empty() {
@@ -203,12 +253,50 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
         // on Windows drivers, so the general one stays
         #[cfg(not(windows))]
         OpenFailure::LinkUnavailable { reason: Unavailable::NotSupported, .. } => None,
-        OpenFailure::DriverMismatch { .. } => Some(msg("error.own_driver_version")),
+        // The shipped package is newer: the update makes them match
+        OpenFailure::DriverMismatch { instance_id, .. } => Some(
+            find(instance_id)
+                .and_then(|a| outdated(&a.facts))
+                .map_or_else(|| msg("error.own_driver_version"), |h| h.message),
+        ),
     }
 }
 
+/// Why the controller `name` of the system's driver did not open: the
+/// message in place of [`START_FAILED`], None when there is no more to tell
+pub fn system_controller_failure(name: &str) -> Option<crate::messages::Msg> {
+    let failure = hci_transport::hci_socket::last_open_failure()?;
+    let blocked = crate::os_hooks::os().system_controllers().iter().any(|c| c.id == name && c.blocked);
+    let key = system_controller_key(failure, blocked);
+    tracing::info!("adapter: {name} did not open: {failure} -> {}", key.unwrap_or("no more to tell"));
+    key.map(crate::messages::Msg::new)
+}
+
+/// `blocked`: the system's wireless switch is off, which a controller that
+/// is off may be refused for by another name
+fn system_controller_key(failure: HciSocketFailure, blocked: bool) -> Option<&'static str> {
+    Some(match failure {
+        HciSocketFailure::Refused(Refusal::Permission) => "error.adapter_permission",
+        HciSocketFailure::Refused(Refusal::Blocked) => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy | Refusal::Other(_)) if blocked => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy) => "error.adapter_system_busy",
+        HciSocketFailure::Refused(Refusal::Missing | Refusal::BadName) => "error.adapter_none",
+        HciSocketFailure::HelperMissing | HciSocketFailure::HelperFailed => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Protocol) => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Unsupported) | HciSocketFailure::NotSupported => {
+            "error.btstack_not_supported"
+        }
+        HciSocketFailure::Refused(Refusal::Other(_)) => return None,
+    })
+}
+
 /// Every message these rules give
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 24] = [
+    NO_ACCESS,
+    "error.adapter_permission",
+    "error.adapter_system_busy",
+    "error.adapter_blocked",
+    "error.adapter_helper_missing",
     "error.adapter_wrong_node",
     "error.adapter_generated_package",
     "error.adapter_disabled",
@@ -227,11 +315,12 @@ pub const KEYS: [&str; 18] = [
     "error.own_driver_unknown",
     "error.own_driver_needs_service",
     "error.own_driver_version",
+    "error.driver_outdated",
 ];
 
 /// A message of these rules as the core's own (whose keys are static)
 pub fn core_msg(m: &Msg) -> crate::messages::Msg {
-    let key = KEYS.iter().find(|k| **k == m.key).copied().unwrap_or("error.btstack_init");
+    let key = KEYS.iter().find(|k| **k == m.key).copied().unwrap_or(START_FAILED);
     crate::messages::Msg { args: m.args.clone(), ..crate::messages::Msg::new(key) }
 }
 
@@ -383,7 +472,46 @@ mod tests {
     }
 
     fn diagnosed(failure: OpenFailure, adapters: &[Listed]) -> Option<String> {
-        diagnose_start(Some(&failure), adapters).map(|m| m.key)
+        with_drivers(Some(&failure), adapters).map(|m| m.key)
+    }
+
+    #[test]
+    fn a_controller_of_the_systems_driver_tells_what_to_do() {
+        let told = |r| system_controller_key(HciSocketFailure::Refused(r), false);
+        assert_eq!(told(Refusal::Permission), Some("error.adapter_permission"));
+        assert_eq!(told(Refusal::Busy), Some("error.adapter_system_busy"));
+        assert_eq!(told(Refusal::Missing), Some("error.adapter_none"));
+        assert_eq!(told(Refusal::Blocked), Some("error.adapter_blocked"));
+        assert_eq!(told(Refusal::Unsupported), Some("error.btstack_not_supported"));
+        assert_eq!(told(Refusal::Protocol), Some("error.adapter_helper_missing"));
+        assert_eq!(told(Refusal::Other(22)), None);
+        assert_eq!(system_controller_key(HciSocketFailure::HelperMissing, true), Some("error.adapter_helper_missing"));
+        let off = |r| system_controller_key(HciSocketFailure::Refused(r), true);
+        assert_eq!(off(Refusal::Busy), Some("error.adapter_blocked"));
+        assert_eq!(off(Refusal::Permission), Some("error.adapter_permission"));
+        // The Connect page takes each of them for the adapter's
+        for r in [Refusal::Permission, Refusal::Busy, Refusal::Blocked, Refusal::Protocol] {
+            assert!(crate::service::is_start_error(told(r).unwrap()));
+        }
+    }
+
+    #[test]
+    fn without_windows_drivers_no_message_names_one() {
+        let ok = listed(facts(DriverKind::WinUsb, running()));
+        let other = listed(facts(DriverKind::Other, running()));
+        let told = |f: OpenFailure, adapters: &[Listed]| without_drivers(Some(&f), adapters).map(|m| m.key);
+        let open = |refusal, code| OpenFailure::Open { instance_id: ID.into(), refusal, code };
+        let claim = |refusal, code| OpenFailure::Claim { instance_id: ID.into(), refusal, code };
+        // errno EACCES of the open, EPERM of the claim
+        assert_eq!(told(open(OpenRefusal::PermissionDenied, Some(13)), &ok).as_deref(), Some(NO_ACCESS));
+        assert_eq!(told(claim(OpenRefusal::PermissionDenied, Some(1)), &ok).as_deref(), Some(NO_ACCESS));
+        assert_eq!(told(claim(OpenRefusal::Busy, Some(16)), &ok).as_deref(), Some("error.adapter_in_use"));
+        assert_eq!(told(open(OpenRefusal::Disconnected, Some(19)), &ok).as_deref(), Some("error.adapter_gone"));
+        assert_eq!(told(OpenFailure::NoneFound, &other).as_deref(), Some("error.adapter_none"));
+        // Windows' advice (restart it, restore the driver) is left out
+        assert_eq!(told(claim(OpenRefusal::Other, Some(22)), &ok), None);
+        assert_eq!(told(OpenFailure::NoHciEndpoints { instance_id: ID.into() }, &ok), None);
+        assert_eq!(without_drivers(None, &ok), None);
     }
 
     #[test]
@@ -461,13 +589,75 @@ mod tests {
     }
 
     #[test]
+    fn an_older_own_driver_is_offered_the_update() {
+        let ver = |t: &str| DriverVer::parse(t);
+        let device = |version: &str, day: u8| {
+            let mut d = driver_info::usb::UsbDevice {
+                instance_id: ID.into(),
+                device_path: String::new(),
+                vid: 0x0BDA,
+                pid: 0x8771,
+                name: String::new(),
+                bus_reported_name: None,
+                manufacturer: String::new(),
+                hardware_ids: Vec::new(),
+                compatible_ids: Vec::new(),
+                usb_class: None,
+                function_classes: Vec::new(),
+                driver: Default::default(),
+                driver_kind: DriverKind::OwnDriver,
+                problem_code: None,
+                probe: None,
+                status: running(),
+                functions: Vec::new(),
+            };
+            d.driver.version = version.into();
+            d.driver.date = Some(driver_info::version::DriverDate { year: 2026, month: 12, day });
+            d
+        };
+        let shipped = ver("12/22/2026,0.2.0.0");
+        let old = Facts::of(&device("0.1.0.0", 20), true, shipped);
+        assert_eq!(
+            key(&old),
+            Some((
+                AdapterIssue::OwnDriverOutdated,
+                "error.driver_outdated".into(),
+                vec![],
+                Some(RepairAction::UpdateDriver)
+            ))
+        );
+        // The same, a newer one, or no package to update to: nothing to tell
+        assert_eq!(assess(&Facts::of(&device("0.2.0.0", 22), true, shipped)), None);
+        assert_eq!(assess(&Facts::of(&device("0.3.0.0", 24), true, shipped)), None);
+        assert_eq!(assess(&Facts::of(&device("0.1.0.0", 20), true, None)), None);
+        // WinUSB has no version of ours
+        let winusb = UsbDevice { driver_kind: DriverKind::WinUsb, ..device("0.1.0.0", 20) };
+        assert_eq!(assess(&Facts::of(&winusb, true, shipped)), None);
+        // What keeps the adapter from working comes first
+        let off = Facts::of(&device("0.1.0.0", 20), false, shipped);
+        assert_eq!(assess(&off).map(|h| h.issue), Some(AdapterIssue::OwnDriverOff));
+        let disabled = Facts { status: with_problem(problem::DISABLED), ..old.clone() };
+        assert_eq!(assess(&disabled).map(|h| h.issue), Some(AdapterIssue::Disabled));
+        // The handshake refused it: the update is the way out
+        let mismatch = OpenFailure::DriverMismatch {
+            instance_id: ID.into(),
+            mismatch: driver_proto::Mismatch::Major { driver: 1, app: 2 },
+        };
+        assert_eq!(diagnosed(mismatch, &listed(old.clone())).as_deref(), Some("error.driver_outdated"));
+        // Any other failure has another cause
+        let open = OpenFailure::Open { instance_id: ID.into(), refusal: OpenRefusal::Other, code: Some(31) };
+        assert_eq!(diagnosed(open, &listed(old.clone())), None);
+        assert_eq!(diagnosed(OpenFailure::NoneFound, &listed(old)), None);
+    }
+
+    #[test]
     fn messages_reach_the_core_with_their_key_and_code() {
         for key in KEYS {
             assert_eq!(core_msg(&msg(key)).key, key);
         }
         let m = core_msg(&msg_code("error.adapter_start_failed", 43));
         assert_eq!((m.key, m.args), ("error.adapter_start_failed", vec!["43".to_string()]));
-        assert_eq!(core_msg(&msg("error.other")).key, "error.btstack_init");
+        assert_eq!(core_msg(&msg("error.other")).key, START_FAILED);
         // Every key has its English text
         for key in KEYS {
             assert_ne!(crate::messages::Msg::new(key).english(), key, "{key} missing from en.json");

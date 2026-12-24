@@ -8,7 +8,10 @@
 #![forbid(unsafe_code)]
 
 pub mod afh;
+mod loader_failure;
 pub mod media_flush;
+
+pub use loader_failure::loader_failure;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -72,6 +75,10 @@ pub struct HostConfig {
     /// Realtek's Windows driver first (bt_chips::realtek_btnic):
     /// its VID:PID
     pub realtek_driver_chip: Option<(u16, u16)>,
+    /// VID:PID of a present Realtek adapter of another chip, whether or not
+    /// a table names the chip (`realtek_pid`): a loader that asks the chip
+    /// itself runs for it (bt_chips::realtek_common)
+    pub realtek_adapter: Option<(u16, u16)>,
     /// VID:PID of present Broadcom adapters (PatchRAM file names)
     pub broadcom_ids: Vec<(u16, u16)>,
     /// Where the Broadcom loader remembers a failed patch per adapter
@@ -216,6 +223,7 @@ impl HostConfig {
             qualcomm_loader: false,
             atheros_loader: false,
             realtek_driver_chip: None,
+            realtek_adapter: None,
             broadcom_ids: Vec::new(),
             broadcom_marks: None,
             media_payload_limit: media_queue::media::MEDIA_PAYLOAD_LIMIT_DEFAULT,
@@ -232,20 +240,6 @@ impl HostConfig {
             firmware_adapter: None,
             a2dp,
         }
-    }
-
-    /// The firmware loader the adapter needs before a stack can use it, by
-    /// its chip maker; None: none
-    pub fn firmware_loader(&self) -> Option<&'static str> {
-        let loaders = [
-            (self.realtek_pid != 0 || self.realtek_files.is_some() || self.realtek_driver_chip.is_some(), "Realtek"),
-            (self.intel_loader, "Intel"),
-            (self.mediatek_loader, "MediaTek"),
-            (self.qualcomm_loader, "Qualcomm"),
-            (self.atheros_loader, "Atheros"),
-            (!self.broadcom_ids.is_empty(), "Broadcom"),
-        ];
-        loaders.into_iter().find(|(needed, _)| *needed).map(|(_, maker)| maker)
     }
 }
 

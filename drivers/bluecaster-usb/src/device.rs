@@ -17,8 +17,11 @@
 use core::cell::UnsafeCell;
 use core::mem::size_of;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
+use driver_logic::flight::InFlight;
+use driver_logic::power::Power;
+use driver_logic::table::{self, MAX_INTERFACES, Table};
 use driver_proto::{INTERFACE_GUID, MAX_PIPES, PipeEntry, Speed};
 use wdk_sys::{
     _WDF_EXECUTION_LEVEL, _WDF_FILEOBJECT_CLASS, _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_IO_TARGET_PURGE_IO_ACTION,
@@ -37,8 +40,6 @@ use crate::status::{self, NtStatus};
 use crate::transfer::REQUEST_CONTEXT_INFO;
 use crate::wdf::{self, SpinGuard, context};
 
-/// Interfaces the driver keeps track of (Bluetooth adapters have 2 to 4)
-pub const MAX_INTERFACES: usize = 16;
 /// Configurations whose descriptors are read at start (nearly every
 /// device has one)
 pub const MAX_CONFIGS: usize = 4;
@@ -78,45 +79,14 @@ impl Info {
     }
 }
 
-/// One endpoint of an interface's current setting
-#[derive(Clone, Copy)]
-pub struct Pipe {
-    pub entry: PipeEntry,
-    pub handle: WDFUSBPIPE,
-}
-
-/// An interface and its current setting's pipes
-#[derive(Clone, Copy)]
-pub struct Interface {
-    pub handle: WDFUSBINTERFACE,
-    pub number: u8,
-    /// bAlternateSetting of the current setting
-    pub alt: u8,
-    pub pipes: [Pipe; MAX_PIPES],
-    pub pipe_count: usize,
-    /// Pipes are being replaced or stopped: new transfers get DEVICE_BUSY
-    pub changing: bool,
-}
-
-impl Interface {
-    pub fn pipe(&self, address: u8) -> Option<&Pipe> {
-        self.pipes[..self.pipe_count].iter().find(|p| p.entry.address == address)
-    }
-}
+pub type Pipe = table::Pipe<WDFUSBPIPE>;
+pub type Interface = table::Interface<WDFUSBINTERFACE, WDFUSBPIPE>;
 
 /// Behind the device's spin lock
 pub struct Locked {
-    pub interfaces: [Interface; MAX_INTERFACES],
-    pub interface_count: usize,
+    pub table: Table<WDFUSBINTERFACE, WDFUSBPIPE>,
     /// The open handle's file object (null when none)
     pub open_file: wdk_sys::WDFFILEOBJECT,
-}
-
-impl Locked {
-    /// The table index of interface number `number`
-    pub fn index_of(&self, number: u8) -> Option<usize> {
-        self.interfaces[..self.interface_count].iter().position(|i| i.number == number)
-    }
 }
 
 pub struct DeviceContext {
@@ -125,17 +95,17 @@ pub struct DeviceContext {
     pub lock: WDFSPINLOCK,
     pub ops: WDFWAITLOCK,
     pub passive_queue: WDFQUEUE,
-    /// Surprise removal or D0 exit: every request fails DEVICE_NOT_CONNECTED
-    pub gone: AtomicBool,
-    /// Grows at each D0 entry; a handle opened in an older one is dead
-    pub generation: AtomicU32,
+    /// Surprise removal or D0 exit: every request fails
+    /// DEVICE_NOT_CONNECTED. Each D0 entry begins a generation; a handle
+    /// opened in an older one is dead.
+    pub power: Power,
     /// A handle is open (exclusive; WDF refuses a second open too)
     pub open: AtomicBool,
     pub info_ready: AtomicBool,
     info: UnsafeCell<Info>,
     state: UnsafeCell<Locked>,
     /// Transfers sent on each interface's pipes, not completed yet
-    pub pending: [AtomicU32; MAX_INTERFACES],
+    pub pending: [InFlight; MAX_INTERFACES],
 }
 
 context!(DeviceContext, DEVICE_CONTEXT_INFO, device_context_ptr);
@@ -190,12 +160,12 @@ impl DeviceContext {
     }
 
     pub fn is_gone(&self) -> bool {
-        self.gone.load(Ordering::Acquire)
+        self.power.is_gone()
     }
 
     /// A transfer on interface `index` finished (completion or failed send)
     pub fn transfer_done(&self, index: usize) {
-        self.pending[index].fetch_sub(1, Ordering::AcqRel);
+        self.pending[index].done();
     }
 
     /// Holds the operations lock for its lifetime (PASSIVE_LEVEL)
@@ -637,9 +607,9 @@ fn build_interface_table(ctx: &DeviceContext) -> NtStatus {
             return status::ADAPTER_HARDWARE_ERROR;
         }
         let iface = read_interface(handle, info);
-        ctx.lock().state().interfaces[index] = iface;
+        ctx.lock().state().table.interfaces[index] = iface;
     }
-    ctx.lock().state().interface_count = count;
+    ctx.lock().state().table.interface_count = count;
     status::SUCCESS
 }
 
@@ -660,14 +630,7 @@ pub fn read_interface(handle: WDFUSBINTERFACE, info: &Info) -> Interface {
     let speed = Speed::from_u8(info.speed);
     let parsed = descriptors::pipes_of(info.active_config(), number, alt, speed, &mut entries).unwrap_or(0);
 
-    let mut iface = Interface {
-        handle,
-        number,
-        alt,
-        pipes: [Pipe { entry: PipeEntry::default(), handle: null_mut() }; MAX_PIPES],
-        pipe_count: 0,
-        changing: false,
-    };
+    let mut iface = Interface::new(handle, number, alt, null_mut());
     // SAFETY: as above.
     let configured =
         unsafe { call_unsafe_wdf_function_binding!(WdfUsbInterfaceGetNumConfiguredPipes, handle) } as usize;
@@ -687,8 +650,8 @@ pub fn read_interface(handle: WDFUSBINTERFACE, info: &Info) -> Interface {
         // bInterval); an endpoint WDF has but the descriptor lacks is left
         // out, so no transfer can reach it
         if let Some(entry) = entries[..parsed].iter().find(|e| e.address == pipe_info.EndpointAddress) {
-            iface.pipes[iface.pipe_count] = Pipe { entry: *entry, handle: pipe };
-            iface.pipe_count += 1;
+            // Room for MAX_PIPES, as many as the loop looks at
+            let _ = iface.push(Pipe { entry: *entry, handle: pipe });
         }
     }
     iface
@@ -738,9 +701,9 @@ pub fn quiesce_interface(ctx: &DeviceContext, index: usize) {
     let mut pipes = [null_mut(); MAX_PIPES];
     let count = {
         let mut g = ctx.lock();
-        let iface = &mut g.state().interfaces[index];
+        let iface = &mut g.state().table.interfaces[index];
         iface.changing = true;
-        for (i, p) in iface.pipes[..iface.pipe_count].iter().enumerate() {
+        for (i, p) in iface.pipes().iter().enumerate() {
             pipes[i] = p.handle;
         }
         iface.pipe_count
@@ -758,8 +721,8 @@ pub fn resume_interface(ctx: &DeviceContext, index: usize) -> NtStatus {
     let mut pipes = [null_mut(); MAX_PIPES];
     let count = {
         let mut g = ctx.lock();
-        let iface = &g.state().interfaces[index];
-        for (i, p) in iface.pipes[..iface.pipe_count].iter().enumerate() {
+        let iface = &g.state().table.interfaces[index];
+        for (i, p) in iface.pipes().iter().enumerate() {
             pipes[i] = p.handle;
         }
         iface.pipe_count
@@ -771,7 +734,7 @@ pub fn resume_interface(ctx: &DeviceContext, index: usize) -> NtStatus {
             result = st;
         }
     }
-    ctx.lock().state().interfaces[index].changing = false;
+    ctx.lock().state().table.interfaces[index].changing = false;
     result
 }
 
@@ -806,13 +769,13 @@ const DRAIN_LIMIT_MS: u32 = 10_000;
 /// the pipe objects stay alive (WDF keeps a reference per sent request),
 /// so a late completion still finds valid objects.
 pub fn wait_drained(ctx: &DeviceContext, index: usize) {
-    wdf::wait_until_zero(&ctx.pending[index], DRAIN_LIMIT_MS);
+    wdf::wait_until_empty(&ctx.pending[index], DRAIN_LIMIT_MS);
 }
 
 /// Purges every pipe and the default pipe target (D0 exit, PASSIVE_LEVEL,
 /// ops held)
 fn stop_all(ctx: &DeviceContext) {
-    let count = ctx.lock().state().interface_count;
+    let count = ctx.lock().state().table.interface_count;
     for index in 0..count {
         quiesce_interface(ctx, index);
     }
@@ -822,7 +785,7 @@ fn stop_all(ctx: &DeviceContext) {
 /// Starts the default target and every pipe (D0 entry); the first failure
 fn start_all(ctx: &DeviceContext) -> NtStatus {
     let mut result = start_target(wdf::device_target(ctx.usb));
-    let count = ctx.lock().state().interface_count;
+    let count = ctx.lock().state().table.interface_count;
     for index in 0..count {
         let st = resume_interface(ctx, index);
         if status::succeeded(result) {
@@ -843,7 +806,7 @@ unsafe extern "C" fn evt_d0_entry(device: WDFDEVICE, _previous: WDF_POWER_DEVICE
     let _ops = ctx.ops();
     // Handles opened before this entry are dead (their claims and settings
     // may not hold after a power cycle); the app opens again
-    ctx.generation.fetch_add(1, Ordering::AcqRel);
+    ctx.power.enter();
     // A target that does not start fails D0 entry (the KMDF rule
     // FailD0EntryIoTargetState): PnP then stops the device instead of
     // leaving it half started
@@ -851,7 +814,7 @@ unsafe extern "C" fn evt_d0_entry(device: WDFDEVICE, _previous: WDF_POWER_DEVICE
     if !status::succeeded(st) {
         return st;
     }
-    ctx.gone.store(false, Ordering::Release);
+    ctx.power.ready();
     status::SUCCESS
 }
 
@@ -862,7 +825,7 @@ const D0_EXIT_OPS_WAIT_MS: i64 = 10_000;
 unsafe extern "C" fn evt_d0_exit(device: WDFDEVICE, _target: WDF_POWER_DEVICE_STATE) -> NTSTATUS {
     // SAFETY: our live device.
     let ctx = unsafe { DeviceContext::of(device) };
-    ctx.gone.store(true, Ordering::Release);
+    ctx.power.leave();
     if ctx.usb.is_null() {
         return status::SUCCESS;
     }
@@ -877,7 +840,7 @@ unsafe extern "C" fn evt_d0_exit(device: WDFDEVICE, _target: WDF_POWER_DEVICE_ST
         // The operation still running owns the pipe targets (WDF forbids
         // overlapping start / stop / purge calls on one target, and the
         // operation may be replacing the pipes). Only the default target,
-        // which no operation starts or stops, is purged; `gone` makes new
+        // which no operation starts or stops, is purged; `power` makes new
         // requests fail, and the pipes' transfers end when the adapter
         // powers down.
         purge_target(wdf::device_target(ctx.usb));
@@ -905,7 +868,7 @@ unsafe extern "C" fn evt_d0_exit(device: WDFDEVICE, _target: WDF_POWER_DEVICE_ST
 unsafe extern "C" fn evt_surprise_removal(device: WDFDEVICE) {
     // SAFETY: our live device.
     let ctx = unsafe { DeviceContext::of(device) };
-    ctx.gone.store(true, Ordering::Release);
+    ctx.power.leave();
 }
 
 /// EvtDeviceReleaseHardware: the interface table goes; WDF deletes the
@@ -914,11 +877,11 @@ unsafe extern "C" fn evt_surprise_removal(device: WDFDEVICE) {
 unsafe extern "C" fn evt_release_hardware(device: WDFDEVICE, _translated: WDFCMRESLIST) -> NTSTATUS {
     // SAFETY: our live device.
     let ctx = unsafe { DeviceContext::of(device) };
-    ctx.gone.store(true, Ordering::Release);
+    ctx.power.leave();
     let _ops = ctx.ops();
     let mut g = ctx.lock();
     let state = g.state();
-    state.interface_count = 0;
+    state.table.interface_count = 0;
     status::SUCCESS
 }
 

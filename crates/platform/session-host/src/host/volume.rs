@@ -285,12 +285,14 @@ mod tests {
         assert_eq!(LocalHost.volume_default_output(), audio_capture::default_render_device());
         assert!(!LocalHost.host_keeps_mute());
         assert!(LocalHost.open_output_volume("no such device").is_err());
-        if let Some(id) = audio_capture::default_render_device() {
+        // A system may list its devices without reaching their volume
+        if let Some(id) = audio_capture::default_render_device()
+            && let Ok(direct) = audio_capture::EndpointVolume::open(Some(&id))
+        {
             let v = LocalHost.open_output_volume(&id).unwrap();
             assert_eq!(v.device_id(), id);
             assert!(!v.keeps_mute());
             // Read only: this PC's volume and mute stay as they are
-            let direct = audio_capture::EndpointVolume::open(Some(&id)).unwrap();
             assert_eq!(v.muted(), direct.muted().ok());
         }
     }
