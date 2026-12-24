@@ -1,8 +1,8 @@
-//! Windows audio devices around the capture and the render: the render and
-//! capture device lists (with v1's virtual device heuristic), the default
-//! device and switching it, the mix rate and format, the endpoint volume
-//! primitives of volume sync, which apps record from a microphone, and the
-//! per-app volume of Windows' volume mixer ([`mixer_apps`]).
+//! Audio devices around the capture and the render: the output and input
+//! device lists, the default device and switching it, the mix rate and
+//! format, the device volume primitives of volume sync, which apps record
+//! from a microphone, and the per-app volume of Windows' volume mixer
+//! ([`mixer_apps`]).
 //!
 //! The crate moved out of audio-capture, which re-exports it at the old
 //! paths (`audio_capture::render_devices`, ...), together with the error
@@ -11,18 +11,17 @@
 //! streams, nothing from the Bluetooth side or the app's settings, and no
 //! unsafe code (Win32 goes through win-sys).
 //!
-//! Each system has its own `devices` and `mixer` module with the same
-//! functions, in `src/windows/` and `src/portable/` (every other system). The
-//! portable ones reach no device: empty lists, and
-//! [`CaptureError::Unsupported`].
+//! Each system has its own `devices` module with the same functions:
+//! `src/windows/` (WASAPI), `src/macos/` (Core Audio) and `src/portable/`
+//! (every other system). The portable one reaches no device: empty lists, and
+//! [`CaptureError::Unsupported`]. The macOS one reads the devices but does not
+//! change them. The per-app volume and the device volume exist on Windows
+//! only; every other system uses the portable `mixer` and `volume` modules.
 
 #![forbid(unsafe_code)]
-// The code around the devices is shared; only a device backend calls some of
-// it, and so far only Windows has one. A system that gets one leaves this.
-#![cfg_attr(not(windows), allow(dead_code))]
-
 #[cfg_attr(windows, path = "windows/devices.rs")]
-#[cfg_attr(not(windows), path = "portable/devices.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/devices.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/devices.rs")]
 mod devices;
 mod error;
 mod info;
@@ -30,6 +29,9 @@ mod info;
 #[cfg_attr(not(windows), path = "portable/mixer.rs")]
 mod mixer;
 mod mixer_app;
+#[cfg(not(windows))]
+#[path = "portable/volume.rs"]
+mod volume;
 #[cfg(windows)]
 #[path = "windows/wasapi_error.rs"]
 mod wasapi_error;
