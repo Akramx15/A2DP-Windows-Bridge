@@ -576,9 +576,11 @@ Status and profile:
 ### Clock drift during stereo playback
 
 Every ten seconds the unicast sender compares the median completion delays
-of the active CIS. When at least two CIS have enough samples, no late SDUs
-and less than one frame of difference, the shorter median guides the common
-send rate. The delay held is the stream's own: the first such median after
+of the active CIS. When at least two CIS have enough samples and no late
+SDUs, the shortest median guides the common send rate only if the adjusted
+medians differ by less than 80 % of a frame or the controller reports
+them together. This keeps a one-sided timing change from speeding up both
+streams. The delay held is the stream's own: the first such median after
 a start, an underrun, a realignment or a trim (the report with that event
 in it is left out). How long a completion takes differs by controller and
 follows the send lead, so no fixed delay fits all. Only a first median
@@ -735,6 +737,23 @@ Details:
 - While sending, the system timer resolution is 1 ms
   (`btstack_sys::HighTimerResolution`, like v1's `timeBeginPeriod(1)`).
   Otherwise BTstack's Windows run loop and its clock move in 15.6 ms steps.
+
+### Process priority of the core
+
+**Developer > Debug > Core process priority** can keep other programs from
+delaying the audio threads. **Normal** changes nothing. **High** asks Windows
+for the High class. **Realtime** asks for the Realtime class, which Windows
+grants only to a core that runs elevated; otherwise the core gets High. The
+line under the setting shows the class the core has. The choice is saved and
+applied at every start while developer mode is on. Back at **Normal**, or with
+developer mode off, the core has its original class again.
+
+If the PC stops responding with **Realtime**, restart it in Safe Mode, where
+BlueCaster does not start. In the
+[settings folder](architecture#settings-and-files)
+(`%ProgramData%\BlueCaster` for the service), open `settings.json`, set
+`process_priority` under `dev_debug` to `"normal"`, then restart the PC
+normally.
 
 ### Sending a broadcast (BIG)
 
@@ -1626,8 +1645,8 @@ hold the LE keys of classic devices (issue #86).
 - **Broadcast** works only as a source (developer mode, see above). BASS only
   as the assistant of its own broadcast. No CAP procedures beyond what BAP
   needs.
-- **Timing**: SDUs without time stamps; no LE Read ISO TX Sync; a simple
-  jitter buffer (the prefill only grows).
+- **Timing**: The sender uses SDUs without time stamps and a jitter buffer
+  whose prefill only grows.
   - Without time stamps, the controller puts an SDU in the next event of its
     CIS. So a CIS whose first SDUs (or those after an underrun) just missed
     their event plays a frame behind the others.
@@ -1661,6 +1680,31 @@ hold the LE keys of classic devices (issue #86).
   comes first, a frame behind, completes only 7 ms after the other one.
 - A start or an underrun arms the check. The first window after one is left
   out.
+- For a pair of CIS, a controller that advertises LE Read ISO TX Sync can
+  also report the sequence number and CIG reference point of a transmitted
+  SDU on each side (Core Vol 4 Part E, 7.8.96). The sender reads a pair
+  after settling, while confirming a lag and after a correction until the
+  CIS are in line again. Audio sends take priority. A refused command
+  suspends reads for this stream. An unanswered one suspends them until
+  its reply arrives, and that late reply is dropped.
+- The sender subtracts the difference in sequence numbers times the frame
+  duration from the difference in controller time stamps. Several unframed
+  SDUs can share a reference point. Their positions within an event can
+  explain up to one ISO interval less one frame of the difference. Only
+  the remaining lag counts. With one frame per event, a difference of
+  less than half a frame counts as in line and breaks confirmation.
+  A clear lag on the opposite side also breaks confirmation. TX Sync
+  describes the controller's schedule, not playback inside an earbud.
+- With multiple frames per event, a single pair of matching sequence
+  numbers cannot resolve a one-frame difference. If two consecutive
+  pairs report matching sequences less than half a frame apart while
+  completions put the same CIS one frame behind, the sender defers the
+  skip. Six consecutive windows of skew, with the adjusted median also
+  behind by at least 80 % of a frame in the last three, request a joint
+  restart. If none has come after twelve windows (automatic reconnection
+  is off, or the last restart was too recent), the sender skips the frame
+  after all. A missing or changed reading during deferral starts a fresh
+  confirmation period.
 - A CIS later than in line by 80 % of a frame or more, in three windows in a
   row, gets one SDU left out for every frame confirmed in all three windows,
   3 at most. With fast realignment, the adjusted median must also lag by
@@ -1679,11 +1723,18 @@ hold the LE keys of classic devices (issue #86).
   previously confirmed lag by at least 80 % of a frame. The sender
   skips only as many frames as both measurements support across all
   three windows, up to the same limit of 3.
+- On a stereo pair, a transient delay can disappear just after the sender
+  skips a frame. If the opposite CIS now trails by at least 80 % of a
+  frame on both the adjusted 10th percentile and median for three clean
+  windows, the sender skips one frame on that CIS. It then waits for three
+  in-line windows before correcting either side again. This prevents a
+  pair of fixed reporting offsets from causing alternating skips.
 - Completions less than 20 % of a frame apart are left alone whatever the
   places say, for a controller that reports all CIS together.
 - A window with late or failed SDUs breaks the run of confirmations.
   When trimming a standing queue, start at the newest queue head so a
   slower CIS still sends the frames already sent to the other earbud.
+  After a trim, start confirmation again with fresh completion samples.
 - With automatic reconnection enabled, a multi-CIS stream can recover
   from heavy loss even when both controller queues report similar delays.
   The sender reports once a second. After three reports in a row in which
@@ -1696,14 +1747,18 @@ hold the LE keys of classic devices (issue #86).
   same side trails by at least three frames in three consecutive clean,
   saturated 2 s windows, it requests a joint restart before another trim.
   Missing completions break the count.
-- A partial correction can leave one queue full and the other shorter.
-  After at least 50 losses since the last confirmed in-line period,
-  three clean alignment windows can request a restart if the same CIS
-  still trails by three or more rounded frames on both the adjusted
-  low percentile and median, and no follow-up skip is warranted.
+- After a correction, if no further skip is warranted, six consecutive
+  clean windows with the same CIS still behind by three or more rounded
+  frames on both the adjusted 10th percentile and median request a joint
+  restart. After at least 50 losses since the last confirmed in-line
+  period, three such windows suffice. A smaller lag also qualifies if
+  both percentiles and TX Sync each show at least 80 % of a frame on
+  the same side for three consecutive clean windows.
   All restart paths require
   automatic reconnection, can interrupt playback briefly and run at
-  most once a minute. A CIS that gets no audio through after such a
+  most once a minute. If the earbuds are out of step again after a
+  restart, the wait before the next one doubles, up to 32 minutes. It is
+  back to a minute once no restart was needed for five minutes. A CIS that gets no audio through after such a
   restart is set up once more, as after a start.
 
 </details>
@@ -1765,5 +1820,5 @@ emulator.
   reports.
 - [ ] TMAP / GMAP roles in the UI's device list (the diagnostics show them).
   TMAP low-latency 48_x_1 presets are only used with `--le-preset`.
-- [ ] Core: SDU time stamps / LE Read ISO TX Sync, a better jitter buffer,
+- [ ] Core: outgoing SDU time stamps, a better jitter buffer,
   application capture mode.

@@ -514,6 +514,10 @@ pub struct DevDebug {
     /// Restore original driver writes BlueCaster's LE keys to Windows too
     /// (core driver.rs; only where Windows keeps LE keys of the device)
     pub le_keys_to_windows: bool,
+    /// The core's process priority ([`Settings::process_priority`]). A value
+    /// this version does not know (a file edited by hand) is Normal
+    #[serde(deserialize_with = "process_priority")]
+    pub process_priority: ipc::ProcessPriority,
     /// LE Audio CIG (bt_api::tuning::CigOverrides): max transport latency C->P
     /// and P->C in ms, 0: as planned
     pub le_latency_c_to_p_ms: u16,
@@ -585,6 +589,11 @@ pub struct DevDebug {
     /// Game Mode's presentation delay in ms, the time the headphones have
     /// to decode a frame (kept within what they take); 0: the preset's
     pub le_game_presentation_ms: u8,
+}
+
+fn process_priority<'de, D: serde::Deserializer<'de>>(d: D) -> Result<ipc::ProcessPriority, D::Error> {
+    let saved = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(saved).unwrap_or_default())
 }
 
 impl DevDebug {
@@ -881,6 +890,11 @@ impl Settings {
         self.own_driver && self.debug_mode
     }
 
+    /// The process priority in force: raised only in developer mode
+    pub fn process_priority(&self) -> ipc::ProcessPriority {
+        if self.debug_mode { self.dev_debug.process_priority } else { ipc::ProcessPriority::Normal }
+    }
+
     /// The shared radio in force: its adapter and peripherals, only in
     /// developer mode with sharing on (the list stays while it is off)
     pub fn shared_radio(&self) -> Option<(String, Vec<String>)> {
@@ -1041,6 +1055,16 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unknown_process_priority_is_normal_and_keeps_the_settings() {
+        use ipc::ProcessPriority::{High, Normal};
+        for (saved, read) in [(r#""high""#, High), (r#""Normal""#, Normal), ("true", Normal)] {
+            let text = format!(r#"{{"auto_reconnect": false, "dev_debug": {{"process_priority": {saved}}}}}"#);
+            let s: Settings = serde_json::from_str(&text).unwrap();
+            assert_eq!((s.auto_reconnect, s.dev_debug.process_priority), (false, read), "{saved}");
+        }
+    }
 
     #[test]
     fn the_shared_radio_runs_only_in_developer_mode() {
