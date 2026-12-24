@@ -28,7 +28,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use bt_api::Host;
+use bt_api::{Host, InitFailure};
 use bt_config::HostConfig;
 use hci_transport::{Transport, TransportConfig};
 
@@ -41,6 +41,9 @@ const LOG_TARGET: &str = "bluecaster_core::sink_child";
 /// The child's stack is up: a firmware download comes first. Off Windows
 /// the system may ask the user to let the child read the pairings, too.
 pub const READY_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 45 } else { 45 + 75 });
+/// A child resets the USB port of an adapter that did not start only when
+/// its start failed within this: the core waits [`READY_WAIT`] for it
+const RESET_WITHIN: Duration = Duration::from_secs(10);
 /// No console window for the child (the core has none)
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -273,6 +276,13 @@ impl ChildKind {
     }
 }
 
+/// One start of a child's stack
+struct Attempt {
+    stack: Result<Arc<dyn Host>, InitFailure>,
+    /// It went through BlueCaster's own driver
+    own_driver: bool,
+}
+
 /// The child still runs
 pub fn running(process: &mut Child) -> bool {
     matches!(process.try_wait(), Ok(None))
@@ -369,12 +379,25 @@ impl ChildKind {
     }
 
     /// The child's stack on the adapter named. `adjust` changes its
-    /// configuration last; it gets the child's own folder.
-    pub fn start_stack(
-        &self,
-        args: &ChildArgs,
-        adjust: impl FnOnce(&mut HostConfig, &Path),
-    ) -> Result<Arc<dyn Host>, Msg> {
+    /// configuration last; it gets the child's own folder. An adapter on
+    /// BlueCaster's own driver that hangs is started once more after a reset
+    /// of its USB port ([`crate::port_cycle`]): this process had it open, so
+    /// this process resets it.
+    pub fn start_stack(&self, args: &ChildArgs, adjust: impl Fn(&mut HostConfig, &Path)) -> Result<Arc<dyn Host>, Msg> {
+        let started = Instant::now();
+        let mut attempt = self.try_start(args, &adjust)?;
+        if let Err(f) = attempt.stack
+            && started.elapsed() < RESET_WITHIN
+            && crate::port_cycle::after_failed_start(f, attempt.own_driver, &|| false)
+        {
+            attempt = self.try_start(args, &adjust)?;
+        }
+        attempt.stack.map_err(|f| crate::service::start_failure_message(f, crate::stack::firmware_failure()))
+    }
+
+    /// One start of [`ChildKind::start_stack`]. Err: the adapter was not
+    /// opened at all.
+    fn try_start(&self, args: &ChildArgs, adjust: &impl Fn(&mut HostConfig, &Path)) -> Result<Attempt, Msg> {
         let own = self.dir(&args.config);
         let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
         let mut settings = crate::settings::Settings::default();
@@ -407,10 +430,12 @@ impl ChildKind {
             crate::os_hooks::unlock_secrets(dir);
         }
         let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
-        crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())).map_err(|f| {
+        let own_driver = crate::port_cycle::on_own_driver(&c.transport.config);
+        let stack = crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default()));
+        if let Err(f) = &stack {
             (self.warn)(format_args!("{}: the stack did not start ({f:?})", self.host_name));
-            crate::service::start_failure_message(f, crate::stack::firmware_failure())
-        })
+        }
+        Ok(Attempt { stack, own_driver })
     }
 }
 

@@ -562,6 +562,15 @@ pub fn repair(
         ipc::RepairAction::RemovePackages => remove_packages_now(state, &adapter, &packages),
         ipc::RepairAction::UpdateDriver => update(state, &adapter),
         ipc::RepairAction::Enable | ipc::RepairAction::Restart => {
+            // The own driver resets the port without administrator rights;
+            // where that does not help, the helper's steps run as before
+            if resets_port_itself(action, adapter.driver, &state.service.settings()) && port_reset_repairs(instance_id)
+            {
+                forget_repair(instance_id);
+                state.refresh_adapters();
+                state.driver_changed();
+                return Ok(serde_json::to_value(state.snapshot().1.adapter.adapters).unwrap_or(Value::Null));
+            }
             let goal = if action == ipc::RepairAction::Enable { "enable" } else { "restart" };
             let (code, result) = run(&config, &["repair", instance_id, "--action", goal])?;
             tracing::info!(
@@ -599,6 +608,42 @@ pub fn repair(
             }
         }
     }
+}
+
+/// Whether a repair starts with a reset of the USB port through
+/// BlueCaster's own driver: only a restart, of an adapter on that driver,
+/// while the driver may be used
+fn resets_port_itself(
+    action: ipc::RepairAction,
+    driver: ipc::DriverKind,
+    settings: &bluecaster_core::settings::Settings,
+) -> bool {
+    action == ipc::RepairAction::Restart && driver == ipc::DriverKind::OwnDriver && settings.own_driver()
+}
+
+/// Resets the port of an adapter that no stack has open; whether the adapter
+/// is back and works. An adapter whose driver does not run cannot be opened,
+/// so the driver refuses at once.
+fn port_reset_repairs(instance_id: &str) -> bool {
+    use bluecaster_core::port_cycle::{Outcome, recover};
+    // As while the helper runs: arrivals are reported once it is over
+    let _running = Run::begin();
+    let outcome = recover(instance_id, &|| false);
+    let runs = outcome == Outcome::Back && win_sys::driver::driver_state(instance_id).is_ok_and(|s| runs_on_own(&s));
+    tracing::info!(
+        "driver: repair: USB port reset through BlueCaster's own driver: {outcome:?}{}",
+        if runs { "" } else { ", the helper's steps follow" }
+    );
+    runs
+}
+
+/// The adapter runs on BlueCaster's own driver, with nothing left to do
+fn runs_on_own(s: &win_sys::driver::DriverState) -> bool {
+    s.present
+        && s.kind == win_sys::driver::DriverKind::OwnDriver
+        && s.problem_code.is_none()
+        && s.status.started
+        && !s.status.need_restart
 }
 
 /// Whether adapter.repair may update the own driver of an adapter on
@@ -1149,6 +1194,46 @@ mod tests {
         for kind in [ipc::DriverKind::Winusb, ipc::DriverKind::Bluetooth, ipc::DriverKind::None] {
             assert_eq!(code(&on, kind, shipped).as_deref(), Some("adapter.driver_failed"));
         }
+    }
+
+    #[test]
+    fn only_a_restart_on_the_own_driver_resets_the_port_without_the_helper() {
+        crate::os::install();
+        use bluecaster_core::settings::Settings;
+        use ipc::RepairAction;
+        let on = Settings { debug_mode: true, own_driver: true, ..Settings::default() };
+        let own = ipc::DriverKind::OwnDriver;
+        assert!(resets_port_itself(RepairAction::Restart, own, &on));
+        // WinUSB keeps the helper's steps alone
+        assert!(!resets_port_itself(RepairAction::Restart, ipc::DriverKind::Winusb, &on));
+        // A disabled adapter's driver does not run
+        assert!(!resets_port_itself(RepairAction::Enable, own, &on));
+        // The driver may not be used
+        assert!(!resets_port_itself(RepairAction::Restart, own, &Settings::default()));
+        assert!(!resets_port_itself(RepairAction::Restart, own, &Settings { debug_mode: false, ..on }));
+    }
+
+    #[test]
+    fn a_port_reset_that_leaves_something_to_do_is_no_repair() {
+        use win_sys::device_health::DevNodeStatus;
+        use win_sys::driver::{DriverInfo, DriverKind, DriverState};
+        let status = DevNodeStatus { present: true, started: true, driver_loaded: true, ..Default::default() };
+        let works = DriverState {
+            instance_id: "X".into(),
+            present: true,
+            kind: DriverKind::OwnDriver,
+            driver: DriverInfo::default(),
+            problem_code: None,
+            interface_guids: Vec::new(),
+            status,
+        };
+        assert!(runs_on_own(&works));
+        assert!(!runs_on_own(&DriverState { kind: DriverKind::WinUsb, ..works.clone() }));
+        assert!(!runs_on_own(&DriverState { problem_code: Some(10), ..works.clone() }));
+        let restart = DevNodeStatus { need_restart: true, ..status };
+        assert!(!runs_on_own(&DriverState { status: restart, ..works.clone() }));
+        let stopped = DevNodeStatus { started: false, ..status };
+        assert!(!runs_on_own(&DriverState { status: stopped, ..works }));
     }
 
     #[test]

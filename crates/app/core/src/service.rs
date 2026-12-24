@@ -1572,6 +1572,9 @@ impl Inner {
         // away: opening it resets its USB pipes, which can be enough
         let attempts = 2;
         let mut last = InitFailure::Failed;
+        // After those, an adapter on BlueCaster's own driver is started once
+        // more when a reset of its USB port brought it back
+        let mut port_reset = false;
         let le_on = self.le_wanted();
         let asha_on = self.asha_wanted();
         if le_on {
@@ -1580,16 +1583,19 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
-        for attempt in 1..=attempts {
-            if attempt > 1 {
+        for attempt in 1.. {
+            if attempt > 1 && !port_reset {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
             }
             let t = Instant::now();
             // Not while a free adapter is open to read its address (#786)
-            let _opening = self.opts.hci_tcp.is_none().then(crate::adapter::opening);
-            let started = crate::stack::start(self.host_config(le_on, asha_on, true), self.stats.clone());
+            let opening = self.opts.hci_tcp.is_none().then(crate::adapter::opening);
+            let config = self.host_config(le_on, asha_on, true);
+            let own_driver = crate::port_cycle::on_own_driver(&config.transport.config);
+            let started = crate::stack::start(config, self.stats.clone());
             tracing::debug!(
-                "host start: attempt {attempt}/{attempts} {} after {} ms",
+                "host start: attempt {attempt}/{attempts}{} {} after {} ms",
+                if port_reset { " (after a USB port reset)" } else { "" },
                 if started.is_ok() { "ok" } else { "failed" },
                 t.elapsed().as_millis()
             );
@@ -1612,9 +1618,18 @@ impl Inner {
                 Err(f) => {
                     tracing::debug!("host start: {f:?}");
                     last = f;
-                    if f != InitFailure::NoAnswer {
+                    match next_attempt(f, attempt, attempts, port_reset) {
+                        NextAttempt::OpenAgain => continue,
+                        NextAttempt::None => break,
+                        NextAttempt::AfterPortReset => {}
+                    }
+                    drop(opening);
+                    let stop =
+                        || self.power.suspending() || self.running.load(Ordering::Acquire) && self.stop_requested();
+                    if !crate::port_cycle::after_failed_start(f, own_driver, &stop) {
                         break;
                     }
+                    port_reset = true;
                 }
             }
         }
@@ -2737,6 +2752,30 @@ pub fn start_error(
 /// a firmware loader's remedy), not a stream's
 pub fn is_start_error(key: &str) -> bool {
     key.starts_with("error.btstack") || key.starts_with("error.firmware_") || crate::adapter_health::KEYS.contains(&key)
+}
+
+/// What follows a failed attempt to start the stack
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextAttempt {
+    /// The adapter is opened once more as it is
+    OpenAgain,
+    /// Once more if a reset of its USB port brings it back
+    /// (crate::port_cycle decides: only on BlueCaster's own driver)
+    AfterPortReset,
+    None,
+}
+
+/// After attempt number `attempt` failed with `failure`: up to `attempts` in
+/// a row for a controller that did not answer, then at most one more after a
+/// port reset (`port_reset`: that was this one)
+fn next_attempt(failure: InitFailure, attempt: u32, attempts: u32, port_reset: bool) -> NextAttempt {
+    if port_reset {
+        NextAttempt::None
+    } else if failure == InitFailure::NoAnswer && attempt < attempts {
+        NextAttempt::OpenAgain
+    } else {
+        NextAttempt::AfterPortReset
+    }
 }
 
 /// The error of a stack that did not start. A firmware loader's failure
@@ -4742,6 +4781,18 @@ mod tests {
             assert!(is_start_error(key), "{key}");
         }
         assert!(!is_start_error("error.connect_no_answer"));
+    }
+
+    #[test]
+    fn a_port_reset_comes_after_the_second_open_and_only_once() {
+        use NextAttempt::{AfterPortReset, None, OpenAgain};
+        assert_eq!(next_attempt(InitFailure::NoAnswer, 1, 2, false), OpenAgain);
+        assert_eq!(next_attempt(InitFailure::NoAnswer, 2, 2, false), AfterPortReset);
+        // Only a controller that did not answer is opened again as it is
+        assert_eq!(next_attempt(InitFailure::NeedsReplug, 1, 2, false), AfterPortReset);
+        for attempt in 2..4 {
+            assert_eq!(next_attempt(InitFailure::NoAnswer, attempt, 2, true), None);
+        }
     }
 
     #[test]
