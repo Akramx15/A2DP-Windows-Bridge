@@ -8,12 +8,14 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::system;
+
 /// Opens a web page in the user's browser (https only)
 pub fn open_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("only https URLs are opened".into());
     }
-    win_sys::shell::open(url.as_ref()).map_err(|e| e.to_string())
+    system::open(url.as_ref()).map_err(|e| e.to_string())
 }
 
 /// Opens a folder in Explorer (the settings folder), creating it first if it
@@ -31,7 +33,7 @@ pub fn open_folder(path: &Path) -> Result<(), String> {
     if !path.is_dir() {
         return Err(format!("{shown} is not a folder"));
     }
-    win_sys::shell::open(path.as_os_str()).map_err(|e| e.to_string())
+    system::open(path.as_os_str()).map_err(|e| e.to_string())
 }
 
 /// Shows a file selected in Explorer (an HCI capture)
@@ -39,7 +41,7 @@ pub fn reveal_path(path: &Path) -> Result<(), String> {
     if !path.is_absolute() || !path.exists() {
         return Err(format!("{} does not exist", path.display()));
     }
-    win_sys::shell::reveal(path).map_err(|e| e.to_string())
+    system::reveal(path).map_err(|e| e.to_string())
 }
 
 /// Longest text [`save_text_file`] writes
@@ -67,7 +69,7 @@ pub fn save_text_file(owner: isize, name: String, text: String) -> oneshot::Rece
     }
     let spawned = std::thread::Builder::new().name("save-dialog".into()).spawn(move || {
         let result = (|| {
-            let picked = win_sys::file_dialog::save_file(owner, &name, "txt").map_err(|e| e.to_string())?;
+            let picked = system::save_file(owner, &name, "txt")?;
             let Some(path) = picked else { return Ok(false) };
             std::fs::write(&path, &text).map_err(|e| e.to_string())?;
             tracing::info!("text file saved ({} bytes)", text.len());
@@ -90,13 +92,13 @@ pub fn pick_save_path(
     name: String,
     extension: &'static str,
 ) -> oneshot::Receiver<Result<Option<PathBuf>, String>> {
-    pick(move || win_sys::file_dialog::save_file(owner, &name, extension).map_err(|e| e.to_string()))
+    pick(move || system::save_file(owner, &name, extension))
 }
 
 /// Asks in Windows' Open dialog for a file of `extension` (a settings
 /// backup) -> its path, None when cancelled
 pub fn pick_open_path(owner: isize, extension: &'static str) -> oneshot::Receiver<Result<Option<PathBuf>, String>> {
-    pick(move || win_sys::file_dialog::open_file(owner, extension).map_err(|e| e.to_string()))
+    pick(move || system::open_file(owner, extension))
 }
 
 /// A text file's contents: UTF-16 with its byte order mark (as Notepad may
@@ -127,7 +129,7 @@ pub fn open_text_file(owner: isize) -> oneshot::Receiver<Result<Option<String>, 
     let (tx, rx) = oneshot::channel();
     let spawned = std::thread::Builder::new().name("open-dialog".into()).spawn(move || {
         let result = (|| {
-            let picked = win_sys::file_dialog::open_file(owner, "txt").map_err(|e| e.to_string())?;
+            let picked = system::open_file(owner, "txt")?;
             let Some(path) = picked else { return Ok(None) };
             let size = std::fs::metadata(&path).map_err(|e| e.to_string())?.len();
             if size > SAVE_TEXT_MAX as u64 {
@@ -176,7 +178,7 @@ pub struct Accent {
 /// Windows' accent colours (read again when the window gets the focus, so a
 /// change in Settings shows); None keeps the UI's default
 pub fn accent_colors() -> Option<Accent> {
-    win_sys::accent::accent_colors().map(|a| Accent { light: a.light, dark: a.dark })
+    system::accent_colors()
 }
 
 #[cfg(test)]

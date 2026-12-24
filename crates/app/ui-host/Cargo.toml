@@ -10,7 +10,6 @@ publish.workspace = true
 ipc.workspace = true
 # Whether the service's pipe is the service's
 service-trust.workspace = true
-win-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 # The host's own runtime: the window's toolkit has no tokio context
@@ -30,7 +29,11 @@ minisign-verify = "0.3"
 base64 = "0.22"
 semver = "1"
 tempfile = "3"
-# logging.rs: a panic the window's UI Automation provider catches is no crash
+
+# windows/
+[target.'cfg(windows)'.dependencies]
+win-sys.workspace = true
+# system.rs: a panic the window's UI Automation provider catches is no crash
 # (the vendored copy, crates/vendored/accesskit-windows)
 accesskit_windows = "0.34"
 

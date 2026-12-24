@@ -41,6 +41,7 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 
 use crate::connection::{Host, HostEvent, lock};
+use crate::system;
 
 /// Manifests are taken from this repository's releases only
 const MANIFEST_PREFIX: &str = "https://github.com/SeiyaFunaokaJP/BlueCaster/releases/download/";
@@ -108,9 +109,10 @@ fn has_pubkey() -> bool {
 }
 
 /// Installed by the Inno Setup installer (installer/BlueCaster.iss), which
-/// leaves its uninstaller here
+/// leaves its uninstaller here. There is no installer for other systems, so
+/// nothing updates itself there
 fn installed() -> bool {
-    std::env::current_exe().map(|e| e.with_file_name("unins000.exe").is_file()).unwrap_or(false)
+    cfg!(windows) && std::env::current_exe().map(|e| e.with_file_name("unins000.exe").is_file()).unwrap_or(false)
 }
 
 impl Updates {
@@ -406,7 +408,7 @@ async fn install(host: &Arc<Host>) -> Result<bool, Failure> {
         Err(e) => return Err(("update.core", e.code)),
     }
     let start = Instant::now();
-    while win_sys::single_instance::is_held(&ipc::core_mutex_name()) {
+    while system::core_runs() {
         if start.elapsed() >= CORE_EXIT_TIMEOUT {
             return Err(("update.core_running", "bluecaster-core.exe did not exit".into()));
         }
@@ -450,7 +452,7 @@ fn run_installer(ready: &Ready) -> Result<(), String> {
     // Deleted again if it cannot be started; left for the installer when
     // it was (the process ends without dropping it)
     let path = file.into_temp_path();
-    win_sys::shell::run(&path, INSTALLER_ARGS).map_err(|e| e.to_string())?;
+    system::start_installer(&path, INSTALLER_ARGS).map_err(|e| e.to_string())?;
     tracing::info!("update: installer started; bluecaster exiting");
     std::process::exit(0);
 }

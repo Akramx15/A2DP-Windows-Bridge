@@ -13,8 +13,8 @@
 //! then the same two switches come from the core's state over the
 //! connection ([`follow_core`]), and take effect at once.
 //!
-//! Panics and crashes in native code leave crash reports in `logs\crash\`
-//! (win_sys::crash).
+//! On Windows, panics and crashes in native code leave crash reports in
+//! `logs\crash\` (win_sys::crash). Elsewhere a panic is only logged.
 
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -24,6 +24,8 @@ use tracing_subscriber::fmt::format::Writer;
 use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
+
+use crate::system;
 
 /// The settings folder's layout, shared with the core (bluecaster_core::paths,
 /// compiled here as well: this process does not link the core's crate)
@@ -81,14 +83,7 @@ pub fn local_stamp() -> (String, std::path::PathBuf) {
 /// but not under a 2.0.x core or v1 that still writes to it (the core
 /// stops them and moves it then). Call before [`init`].
 pub fn set_old_app_check() {
-    paths::set_old_app_check(old_app_runs);
-}
-
-/// A 2.0.x core or v1 runs (not when a core of this version runs already:
-/// it holds their mutexes itself, and has dealt with their folder)
-fn old_app_runs() -> bool {
-    use win_sys::single_instance::{V1_MUTEX_NAME, is_held};
-    !is_held(&ipc::core_mutex_name()) && (is_held(&ipc::old_core_mutex_name()) || is_held(V1_MUTEX_NAME))
+    paths::set_old_app_check(system::old_app_runs);
 }
 
 /// Installs the file logger and the panic hook; keep the guard until exit
@@ -117,14 +112,14 @@ pub fn init() -> Option<WorkerGuard> {
         tracing::info!("verbose logging ({l}) as the core's");
     }
     let about = format!("bluecaster-ui {}", env!("CARGO_PKG_VERSION"));
-    win_sys::crash::install(&paths::crash_dir(&config), "bluecaster-ui", &about);
+    system::install_crash_reports(&paths::crash_dir(&config), "bluecaster-ui", &about);
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let reason = format!("panic in thread {}: {info}", std::thread::current().name().unwrap_or("unnamed"));
         // A panic while a screen reader, an input method or another program
         // reads the window through UI Automation: that request fails and the
         // window keeps running, so a log line and no crash report (#954)
-        if accesskit_windows::is_catching_panic() {
+        if system::catches_panic() {
             // The same program usually repeats the request: the first few only
             static LOGGED: AtomicU32 = AtomicU32::new(0);
             match LOGGED.fetch_add(1, Ordering::Relaxed) {
@@ -138,7 +133,7 @@ pub fn init() -> Option<WorkerGuard> {
         }
         tracing::error!("{reason}");
         let backtrace = std::backtrace::Backtrace::force_capture().to_string();
-        if let Some(p) = win_sys::crash::write(&reason, &backtrace) {
+        if let Some(p) = system::write_crash_report(&reason, &backtrace) {
             tracing::error!("crash report written: {}", p.display());
         }
         default_hook(info);
