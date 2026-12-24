@@ -188,6 +188,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/audio` | `audio-devices` | The system's audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer, Windows only) |
 | `crates/audio` | `audio-driver-proto` | The messages between the app and BlueCaster's own virtual audio driver |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
+| `crates/audio` | `resample` | Converts the sample rate of streaming audio on systems whose audio API does not. Band-limited, and safe to run in an audio callback |
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
 | `crates/codecs` | `sbc-voice-sys` | Builds BTstack's codecs separately from the stack: the SBC decoder, the mSBC encoder and decoder, CVSD packet loss concealment |

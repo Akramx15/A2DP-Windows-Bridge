@@ -64,6 +64,7 @@ members = [
     "crates/profiles/voice-link",
     "crates/processing/dsp",
     "crates/audio/test-signal",
+    "crates/audio/resample",
     "crates/profiles/link-api",
     "crates/profiles/hid-types",
     "crates/profiles/hid-input",
@@ -162,6 +163,7 @@ aptx-adaptive = { path = "crates/codecs/aptx-adaptive" }
 voice-link = { path = "crates/profiles/voice-link" }
 dsp = { path = "crates/processing/dsp" }
 test-signal = { path = "crates/audio/test-signal" }
+resample = { path = "crates/audio/resample" }
 hid-types = { path = "crates/profiles/hid-types" }
 hid-input = { path = "crates/profiles/hid-input" }
 input-helper = { path = "crates/profiles/input-helper" }
