@@ -132,7 +132,7 @@ for size in 16 32 128 256 512; do
 done
 iconutil -c icns "$iconset" -o "$resources/AppIcon.icns"
 
-# --- Licences: the same files as in the Windows packages ---
+# --- Licences: as in the Windows packages, without what only Windows has ---
 ext=$repo/extern
 grep -q 'Version 2\.1' "$ext/libopenaptx/COPYING" ||
     die "extern/libopenaptx must be 0.2.0 (THIRD_PARTY_LICENSES.md)"
@@ -145,6 +145,8 @@ lucide=$(cargo metadata --format-version 1 --locked --manifest-path "$repo/Cargo
 cp "$repo/LICENSE" "$repo/LICENSE-APACHE" "$repo/LICENSE-MIT" "$licenses/bluecaster/"
 third=$licenses/third-party
 cp "$repo/THIRD_PARTY_LICENSES.md" "$third/"
+# The Bluetooth stack here is not BTstack, but the voice codecs use three of
+# its files (crates/codecs/sbc-voice-sys)
 cp "$ext/btstack/LICENSE" "$third/BTstack-LICENSE.txt"
 cp "$ext/libldac/LICENSE" "$third/libldac-LICENSE.txt"
 cp "$ext/libldac/NOTICE" "$third/libldac-NOTICE.txt"
@@ -158,11 +160,10 @@ cp "$ext/opus/COPYING" "$third/opus-COPYING.txt"
 cp "$ext/ssc-enc/LICENSE" "$third/ssc-enc-LICENSE.txt"
 cp "$repo/crates/codecs/aptx-adaptive/LICENSE" "$third/aptx-adaptive-LICENSE.txt"
 cp "$ext/btstack/3rd-party/lc3-google/LICENSE" "$third/liblc3-LICENSE.txt"
-cp "$ext/btstack/3rd-party/micro-ecc/LICENSE.txt" "$third/micro-ecc-LICENSE.txt"
 cp "$repo/app/src/ui/LICENSES/fluentui-system-icons.txt" "$third/"
 cp "$lucide" "$third/lucide-LICENSE.txt"
 # The template's title names the Windows programs
-sed -e '1s/ (.*//' -e '2s/.*/========================/' "$repo/installer/about.hbs" > "$stage/about.hbs"
+sed -e '1s/ (.*//' -e '2s/.*/=========================/' "$repo/installer/about.hbs" > "$stage/about.hbs"
 # $targets is a list of options
 # shellcheck disable=SC2086
 cargo about generate --workspace --locked --fail --manifest-path "$repo/Cargo.toml" \

@@ -32,8 +32,8 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>BlueCaster shares sound with your other computers on this network.</string>
+	<string>BlueCaster shares sound with other computers on your network.</string>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>BlueCaster sends sound from your microphone or another audio input to your Bluetooth headphones.</string>
+	<string>BlueCaster sends sound from a microphone or other audio input to your Bluetooth headphones.</string>
 </dict>
 </plist>
