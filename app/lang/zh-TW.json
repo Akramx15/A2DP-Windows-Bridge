@@ -110,6 +110,7 @@
   "error.connect_link_lost": "連線隨即中斷。請再試一次，或將介面卡移近裝置。",
   "error.connect_refused": "裝置中斷了連線。裝置可能正在關機、充電，或已連線到其他裝置。請檢查後再試一次。",
   "error.connect_auth_failed": "驗證失敗。請讓裝置進入配對模式，或移除裝置與此電腦的配對，然後再試一次。",
+  "error.pairings_locked": "BlueCaster 無法存取已儲存的配對。請重新啟動 BlueCaster，並在出現提示時允許存取。",
   "error.pairing_hint": "無法連線。請確認裝置處於配對模式。",
   "error.le_audio_disabled": "此音訊裝置僅透過 LE Audio 配對，但在設定與 Windows 共用期間 LE Audio 會關閉。請在「工具 > 周邊裝置」中關閉共用。若要在不使用 LE Audio 的情況下連線，請移除此裝置，然後重新新增。",
   "error.le_audio_unavailable": "無法啟動 LE Audio。此藍牙介面卡可能不支援。",

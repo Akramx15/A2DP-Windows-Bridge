@@ -110,6 +110,7 @@
   "error.connect_link_lost": "Die Verbindung brach sofort ab. Erneut versuchen oder den Adapter näher an das Gerät stellen.",
   "error.connect_refused": "Das Gerät hat die Verbindung beendet. Möglicherweise schaltet es sich aus, lädt oder ist mit einem anderen Gerät verbunden. Gerät prüfen und erneut versuchen.",
   "error.connect_auth_failed": "Authentifizierung fehlgeschlagen. Versetzen Sie das Gerät in den Kopplungsmodus oder entfernen Sie dort die Kopplung mit diesem PC. Versuchen Sie es dann erneut.",
+  "error.pairings_locked": "BlueCaster kann nicht auf die gespeicherten Kopplungen zugreifen. Starten Sie BlueCaster neu und erlauben Sie den Zugriff, wenn Sie gefragt werden.",
   "error.pairing_hint": "Verbindung fehlgeschlagen. Stellen Sie sicher, dass sich das Gerät im Kopplungsmodus befindet.",
   "error.le_audio_disabled": "Dieses Audiogerät ist nur über LE Audio gekoppelt, aber solange die Freigabe an Windows eingerichtet ist, ist LE Audio ausgeschaltet. Schalten Sie die Freigabe unter „Tools > Peripheriegeräte“ aus. Um das Gerät ohne LE Audio zu verbinden, entfernen Sie es und fügen Sie es erneut hinzu.",
   "error.le_audio_unavailable": "LE Audio konnte nicht starten. Dieser Bluetooth-Adapter unterstützt es möglicherweise nicht.",

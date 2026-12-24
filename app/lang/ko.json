@@ -110,6 +110,7 @@
   "error.connect_link_lost": "연결이 바로 끊겼습니다. 다시 시도하거나 어댑터를 장치에 더 가깝게 두세요.",
   "error.connect_refused": "장치가 연결을 종료했습니다. 전원이 꺼지는 중이거나 충전 중이거나 다른 장치에 연결되어 있을 수 있습니다. 장치를 확인한 후 다시 시도하세요.",
   "error.connect_auth_failed": "인증에 실패했습니다. 장치를 페어링 모드로 전환하거나 장치에서 이 PC와의 페어링을 삭제한 후 다시 시도하세요.",
+  "error.pairings_locked": "저장된 페어링에 액세스할 수 없습니다. BlueCaster를 다시 시작하고, 확인 메시지가 나타나면 액세스를 허용하세요.",
   "error.pairing_hint": "연결하지 못했습니다. 장치가 페어링 모드인지 확인하세요.",
   "error.le_audio_disabled": "이 오디오 장치는 LE Audio로만 페어링되어 있지만, Windows와 공유가 설정된 동안에는 LE Audio가 꺼집니다. 도구 > 주변 장치에서 공유를 끄세요. LE Audio 없이 연결하려면 장치를 제거한 후 다시 추가하세요.",
   "error.le_audio_unavailable": "LE Audio를 시작할 수 없습니다. 이 Bluetooth 어댑터가 지원하지 않을 수 있습니다.",

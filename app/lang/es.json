@@ -110,6 +110,7 @@
   "error.connect_link_lost": "La conexión se cortó enseguida. Vuelva a intentarlo o acerque el adaptador al dispositivo.",
   "error.connect_refused": "El dispositivo cerró la conexión. Puede que se esté apagando, cargando o esté conectado a otro dispositivo. Compruébelo y vuelva a intentarlo.",
   "error.connect_auth_failed": "Error de autenticación. Ponga el dispositivo en modo de emparejamiento o quite su emparejamiento con este PC, y vuelva a intentarlo.",
+  "error.pairings_locked": "BlueCaster no puede acceder a los emparejamientos guardados. Reinicie BlueCaster y permita el acceso cuando se le pida.",
   "error.pairing_hint": "No se pudo conectar. Asegúrese de que el dispositivo esté en modo de emparejamiento.",
   "error.le_audio_disabled": "Este dispositivo de audio solo está emparejado mediante LE Audio, pero LE Audio está desactivado mientras el uso compartido con Windows está configurado. Desactive el uso compartido en Herramientas > Periféricos. Para conectar el dispositivo sin LE Audio, quítelo y vuelva a agregarlo.",
   "error.le_audio_unavailable": "No se pudo iniciar LE Audio. Es posible que este adaptador Bluetooth no lo admita.",
