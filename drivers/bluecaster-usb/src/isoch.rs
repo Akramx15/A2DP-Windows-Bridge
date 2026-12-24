@@ -45,8 +45,8 @@ use driver_logic::stats::{self, Timeline};
 use driver_proto::check::IsochPipe;
 use driver_proto::{IsochPacket, IsochRegister, IsochStream, IsochTransfer, MAX_ISOCH_SLOTS, Wire};
 use wdk_sys::{
-    PMDL, PURB, PWDF_REQUEST_COMPLETION_PARAMS, WDFCONTEXT, WDFIOTARGET, WDFMEMORY, WDFOBJECT,
-    WDFREQUEST, WDFUSBPIPE, call_unsafe_wdf_function_binding,
+    PMDL, PURB, PWDF_REQUEST_COMPLETION_PARAMS, WDFCONTEXT, WDFIOTARGET, WDFMEMORY, WDFOBJECT, WDFREQUEST, WDFUSBPIPE,
+    call_unsafe_wdf_function_binding,
 };
 
 use crate::device::DeviceContext;
@@ -120,13 +120,7 @@ const REF_FILE: &core::ffi::CStr = c"isoch.rs";
 fn obj_ref(obj: WDFOBJECT) {
     // SAFETY: obj is live (in the table, under the lock, or referenced).
     unsafe {
-        call_unsafe_wdf_function_binding!(
-            WdfObjectReferenceActual,
-            obj,
-            null_mut(),
-            line!() as i32,
-            REF_FILE.as_ptr()
-        )
+        call_unsafe_wdf_function_binding!(WdfObjectReferenceActual, obj, null_mut(), line!() as i32, REF_FILE.as_ptr())
     };
 }
 
