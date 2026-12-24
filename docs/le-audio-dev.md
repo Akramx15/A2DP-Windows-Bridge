@@ -1739,7 +1739,9 @@ hold the LE keys of classic devices (issue #86).
   the same side for three consecutive clean windows.
   All restart paths require
   automatic reconnection, can interrupt playback briefly and run at
-  most once a minute. A CIS that gets no audio through after such a
+  most once a minute. If the earbuds are out of step again after a
+  restart, the wait before the next one doubles, up to 32 minutes. It is
+  back to a minute once no restart was needed for five minutes. A CIS that gets no audio through after such a
   restart is set up once more, as after a start.
 
 </details>
