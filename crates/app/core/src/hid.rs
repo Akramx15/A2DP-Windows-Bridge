@@ -402,6 +402,14 @@ impl Inner {
     /// What the next stack runs HID with: None, no HID at all
     pub(crate) fn hid_config(&self) -> Option<bt_config::HidConfig> {
         let mut config = self.hid_config_base();
+        // An emulated device's input never reaches the machine that runs
+        // the test, whoever turned keyboards and mice on (the command line
+        // or a client of the IPC). A recording helper still gets it.
+        if self.emulated()
+            && let Some(c) = &mut config
+        {
+            c.dry_run = true;
+        }
         #[cfg(windows)]
         if let Some(c) = &mut config {
             c.virtual_keyboard = Some(start_virtual_keyboard);
@@ -1341,6 +1349,41 @@ mod tests {
         let sink = service.inner.hid_config().unwrap().sink;
         assert!(format!("{sink:?}").contains("LocalSink"), "{sink:?}");
         drop(service);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Over --hci-tcp (the emulator) nothing goes to Windows, although the
+    /// setting is on as `hid.enable` leaves it, or the command line asks for
+    /// real input
+    #[test]
+    fn an_emulated_adapter_never_gets_the_sink_that_injects() {
+        let dir = std::env::temp_dir().join(format!("bc-hid-emu-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = |hci_tcp: Option<String>, cli: bool| {
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let options = crate::ServiceOptions {
+                config_dir: dir.clone(),
+                hci_tcp: hci_tcp.map(crate::NamedController::Tcp),
+                capture: bt_hci::capture::HciCapture::new(),
+                afh: None,
+                usb: Default::default(),
+            };
+            let service = Service::new(options, tx);
+            if cli {
+                service.set_hid_cli(vec![[0, 1, 2, 3, 4, 5]], Vec::new(), false);
+            } else {
+                let mut s = service.inner.settings.lock().unwrap();
+                s.debug_mode = true;
+                s.hid_host = true;
+            }
+            service.inner.hid_config().unwrap()
+        };
+        for cli in [false, true] {
+            let real = config(None, cli);
+            assert!(!real.dry_run && real.sink.is_some(), "cli={cli}");
+            let emulated = config(Some("127.0.0.1:1".into()), cli);
+            assert!(emulated.dry_run && emulated.sink.is_none(), "cli={cli}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
