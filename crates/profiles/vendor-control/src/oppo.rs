@@ -63,6 +63,8 @@ const REQUEST_GAP: Duration = Duration::from_millis(200);
 const ANSWER_TIMEOUT: Duration = Duration::from_millis(3500);
 /// Longest packet accepted (more: not a packet start)
 const MAX_LENGTH: usize = 4096;
+/// Longest message joined from its pieces (a payload length has 16 bits)
+const MAX_MESSAGE: usize = 1 << 16;
 
 /// How the earbuds took a write
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,8 @@ pub(super) struct Packets {
     buf: Vec<u8>,
     /// The pieces of a long message so far
     pieces: Vec<u8>,
+    /// The message went past [`MAX_MESSAGE`]: its other pieces are dropped
+    too_long: bool,
 }
 
 impl Packets {
@@ -148,10 +152,20 @@ impl Packets {
         let piece = body[0] & 3;
         match piece {
             0 => return Some(body.get(2..)?.to_vec()),
-            1 => self.pieces.clear(),
+            1 => {
+                self.pieces.clear();
+                self.too_long = false;
+            }
             _ => {}
         }
-        self.pieces.extend_from_slice(body.get(3..)?);
+        let part = body.get(3..)?;
+        if self.too_long || self.pieces.len() + part.len() > MAX_MESSAGE {
+            self.pieces = Vec::new();
+            // The last piece ends the message, too long or not
+            self.too_long = piece != 3;
+            return None;
+        }
+        self.pieces.extend_from_slice(part);
         (piece == 3).then(|| std::mem::take(&mut self.pieces))
     }
 }
@@ -424,6 +438,29 @@ mod tests {
         let stream = [piece(1, &message[..4]), piece(2, &message[4..6]), piece(3, &message[6..])].concat();
         let got = Packets::default().feed(&stream);
         assert_eq!(got, [Answer { command: 0x8100, sequence: 7, payload: vec![0xA, 0xB, 0xC] }]);
+    }
+
+    #[test]
+    fn a_message_without_an_end_is_not_kept() {
+        let piece = |kind: u8, data: &[u8]| {
+            let mut p = vec![START];
+            let length = data.len() + 3;
+            p.extend([(length & 0x7F) as u8 | 0x80, (length >> 7) as u8, kind, 0, 0]);
+            p.extend(data);
+            p
+        };
+        let mut packets = Packets::default();
+        assert!(packets.feed(&piece(1, &[0; 1000])).is_empty());
+        for _ in 0..1000 {
+            assert!(packets.feed(&piece(2, &[0; 1000])).is_empty());
+            assert!(packets.pieces.capacity() <= 2 * MAX_MESSAGE);
+        }
+        // Its last piece alone is no message
+        assert!(packets.feed(&piece(3, &[0; 10])).is_empty());
+        // The next message is read again
+        let mut got = packets.feed(&piece(1, &[0x00, 0x81, 7, 3]));
+        got.extend(packets.feed(&piece(3, &[0, 0xA])));
+        assert_eq!(got, [Answer { command: 0x8100, sequence: 7, payload: vec![0xA] }]);
     }
 
     #[test]
