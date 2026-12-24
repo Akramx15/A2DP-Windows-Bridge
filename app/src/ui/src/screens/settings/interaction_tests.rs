@@ -90,6 +90,8 @@ fn earbuds_with_noise_control_show_the_rows(cx: &mut TestAppContext) {
     assert!(shows(&mut h, cx, w, "key-noise_off"));
 }
 
+// No key is recorded on other systems yet (os/portable/hotkey.rs)
+#[cfg(windows)]
 #[gpui_kit::test]
 fn a_row_records_the_shortcut_pressed(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, json!({"resync": "ctrl+alt+r"}));
@@ -108,6 +110,8 @@ fn a_row_records_the_shortcut_pressed(cx: &mut TestAppContext) {
 /// The press comes from the test, not the keyboard: no VK_NUMPAD* key is
 /// held, so a digit is the one above the letters and a "+" no key at all
 /// (the numpad's own keys: shortcut_keys' tests)
+// No key is recorded on other systems yet (os/portable/hotkey.rs)
+#[cfg(windows)]
 #[gpui_kit::test]
 fn a_digit_from_the_main_keyboard_stays_a_digit(cx: &mut TestAppContext) {
     let (mut h, w, view) = open(cx, json!({"resync": "ctrl+alt+num1"}));

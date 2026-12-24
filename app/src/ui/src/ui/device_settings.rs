@@ -106,10 +106,9 @@ pub fn field_warn(text: impl Into<SharedString>, with_icon: bool, cx: &App) -> D
         .child(div().flex_1().min_w_0().child(text.into()))
 }
 
-/// Whether this Windows can capture one application (build 19041 or
-/// later); the core still refuses the stream on an older one
+/// Whether this system can capture one application
 pub fn app_capture_support() -> AppCaptureSupport {
-    if windows_version::OsVersion::current().build >= 19041 { AppCaptureSupport::Yes } else { AppCaptureSupport::No }
+    if crate::system::captures_apps() { AppCaptureSupport::Yes } else { AppCaptureSupport::No }
 }
 
 /// The narrowest an output or input column gets before they stack: both
