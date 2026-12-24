@@ -84,6 +84,8 @@
   "error.no_compatible_codec": "Cihazda uyumlu codec yok",
   "error.wasapi_init": "Ses yakalama başlatılamadı",
   "error.no_output_device": "Windows'ta ses çıkış cihazı yok. Ses cihazları ekranından VB-CABLE'ı yükleyin veya Windows Ses ayarlarında bir çıkış cihazını etkinleştirin.",
+  "error.no_output_device_linux": "Ses çıkış cihazı bulunamadı. Sistem ses ayarlarında çıkış cihazını kontrol edin.",
+  "error.no_audio_server": "PipeWire çalışmadığı için BlueCaster sesi yakalayamıyor. PipeWire'ı yükleyin veya başlatın, ardından yeniden bağlanın.",
   "error.codec_configure": "Codec ayarlanamadı",
   "error.codec_unsupported_refused": "Ses cihazı %s codec'ini desteklemiyor. Başka bir codec seçin veya otomatik seçimi açın.",
   "error.codec_unlisted_refused": "Ses cihazı bu %s ayarlarını desteklemiyor. Codec ayarlarında yalnızca desteklenen seçenekleri gösterin.",

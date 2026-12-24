@@ -84,6 +84,8 @@
   "error.no_compatible_codec": "このデバイスで使えるコーデックがありません",
   "error.wasapi_init": "オーディオキャプチャを開始できませんでした",
   "error.no_output_device": "Windows にサウンドの出力デバイスがありません。[オーディオデバイス] 画面で VB-CABLE をインストールするか、Windows のサウンド設定で出力デバイスを有効にしてください。",
+  "error.no_output_device_linux": "サウンドの出力デバイスが見つかりません。システムのサウンド設定で出力デバイスを確認してください。",
+  "error.no_audio_server": "PipeWire が実行されていないため、サウンドをキャプチャできません。PipeWire をインストールまたは起動してから、もう一度接続してください。",
   "error.codec_configure": "コーデックを設定できませんでした",
   "error.codec_unsupported_refused": "オーディオデバイスが %s に対応していません。別のコーデックを選ぶか、自動選択をオンにしてください。",
   "error.codec_unlisted_refused": "オーディオデバイスがこの %s の設定に対応していません。コーデックの設定で、対応しているオプションだけを表示してください。",

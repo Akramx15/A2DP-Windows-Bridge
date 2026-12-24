@@ -283,7 +283,7 @@ BlueCaster uses the first adapter with WinUSB it finds. To use another one, pres
 
 ## Linux (Experimental) {#linux}
 
-There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, from source. BlueCaster has not been tested with real USB adapters on Linux yet.
+There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, [from source](building#linux). BlueCaster has not been tested with real USB adapters on Linux yet.
 
 You do not need to install a driver on Linux. BlueCaster can use an adapter in two ways:
 
@@ -346,3 +346,18 @@ While BlueCaster is using an adapter, the system's own Bluetooth cannot use that
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
 - **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress these files into BlueCaster's firmware folder.
 - **Realtek adapters:** The firmware loader for adapters such as the TP-Link UB500 is new and not yet tested on real hardware. See [Realtek chips on Linux](chip-support#realtek-chips-on-linux).
+
+### Choosing what to send {#linux-sound}
+
+BlueCaster needs [PipeWire](https://pipewire.org) with the WirePlumber session manager to capture sound. Current desktop editions of Ubuntu, Fedora and Debian (with GNOME) use PipeWire by default. On a system that uses PulseAudio, switch to PipeWire first.
+
+| Option | Sends | Your speakers |
+|:-------|:------|:--------------|
+| None | The sound of the default output device | Keep playing |
+| `-m virtual` | Everything apps play to the **BlueCaster** output device | Silent |
+| `-m virtual --audio-device <name>` | The sound of the output device with that PipeWire node name | Silent, unless you choose the speakers' own device |
+
+- **To hear the sound only in your headphones**, use `-m virtual`. BlueCaster adds an output device named **BlueCaster** and makes it the default while streaming. When streaming ends, BlueCaster restores your previous default output device.
+- **Without an option**, your speakers keep playing too. If you mute the speakers, the headphones keep playing.
+- If you change the default output device while streaming, BlueCaster switches to the new device.
+- BlueCaster cannot capture a single app on Linux yet.

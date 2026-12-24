@@ -1,0 +1,17 @@
+{
+  "description": "Share with Windows: what does not pass the broker yet (docs/debug-peer.md). A step that starts to work fails here: move it to another scenario then",
+  "peers": ["device", "windows"],
+  "steps": [
+    {"comment": "A device with a changing private address stays invisible", "peer": "device", "do": "start_role", "role": "hogp", "le_address": "private"},
+    {"peer": "windows", "do": "scan", "seconds": 2, "expect": {"devices": []}},
+    {"peer": "device", "do": "stop_role", "role": "hogp"},
+    {"comment": "Files: Windows cannot open a classic connection", "peer": "device", "do": "serve"},
+    {"peer": "windows", "do": "push", "address": "00:A2:D0:00:00:20", "text": "a file", "connect_timeout": 5, "expect_error": "COMMAND_DISALLOWED"},
+    {"comment": "...and never hears of one that a device opens: BlueCaster gets it", "peer": "device", "do": "start_role", "role": "hid"},
+    {"peer": "device", "do": "connect", "connect_timeout": 5, "expect_error": "the control channel"},
+    {"comment": "Write Inquiry Scan Type: the features offer it", "peer": "windows", "do": "hci", "hex": "43 0c 01 01", "answer_timeout": 1, "expect_error": "no answer"},
+    {"comment": "LE Encrypt: the supported commands list it", "peer": "windows", "do": "hci", "hex": "17 20 20 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", "answer_timeout": 1, "expect_error": "no answer"},
+    {"comment": "LE Remove Device From Resolving List: listed too", "peer": "windows", "do": "hci", "hex": "28 20 07 00 20 00 00 d0 a2 00", "answer_timeout": 1, "expect_error": "no answer"},
+    {"peer": "windows", "do": "broker", "count_only": true, "expect": {"refused": {"0x0405 status 0x0c": 1}, "events": {"0x04": {"bluecaster": 1}}, "unanswered": {"command 0x0c43": 1, "command 0x2017": 1, "command 0x2028": 1}}}
+  ]
+}
