@@ -535,6 +535,9 @@ struct HidArgs {
     /// --hid-helper-record: test switch of debug builds, the input goes
     /// through a real input helper that records it instead of injecting
     helper_record: bool,
+    /// --hid-helper-record-file: with it, the recorded inputs are written
+    /// to this file at the end, one per line (the emulator's input only)
+    helper_record_file: Option<String>,
     /// --hid-confirm: the countdown for --hid-connect's device
     confirm: Option<u64>,
 }
@@ -1030,6 +1033,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--hid-connect" => a.hid.connect = Some(value(&mut it, "--hid-connect")?),
             "--hid-inject" => a.hid.inject = true,
             "--hid-helper-record" => a.hid.helper_record = true,
+            "--hid-helper-record-file" => {
+                a.hid.helper_record_file = Some(value(&mut it, "--hid-helper-record-file")?);
+            }
             "--hid-confirm" => {
                 let v = value(&mut it, "--hid-confirm")?;
                 a.hid.confirm = Some(
@@ -1082,6 +1088,10 @@ fn parse(args: &[String]) -> Result<Args, String> {
         !a.hid.devices.is_empty() || !a.hid.le_devices.is_empty() || a.hid.connect.is_some() || a.hid.inject;
     if a.hid.helper_record && (a.hid.test.is_none() || a.hid.inject) {
         return Err("--hid-helper-record needs --hid-test and cannot be used with --hid-inject".into());
+    }
+    // What a real keyboard types is never written anywhere
+    if a.hid.helper_record_file.is_some() && (!a.hid.helper_record || a.hci_tcp.is_none()) {
+        return Err("--hid-helper-record-file needs --hid-helper-record and --hci-tcp".into());
     }
     if a.hid.test.is_none() && (hid_options || a.hid.leds.is_some()) {
         return Err("--hid-device, --hid-le-device, --hid-connect, --hid-inject and --hid-leds need --hid-test".into());
@@ -2496,6 +2506,12 @@ fn hid_test(a: &Args, service: &Service, secs: u64, running: &AtomicBool) -> i32
         let inputs = lines.iter().filter(|l| !l.starts_with("exit")).count();
         let held = record_held(&lines);
         outln!("hid helper: started={started} connected={} recorded={inputs} held={held}", u8::from(connected));
+        if let Some(path) = &a.hid.helper_record_file
+            && let Err(e) = std::fs::write(path, lines.iter().map(|l| format!("{l}\n")).collect::<String>())
+        {
+            eoutln!("the record could not be written: {e}");
+            return 1;
+        }
     }
     0
 }
@@ -3717,6 +3733,13 @@ mod tests {
         assert_eq!(le.iter().map(|l| l.addr_type).collect::<Vec<_>>(), [0, 1]);
         assert!(parse(&args("--cli --hid-test 5 --hid-le-device 00:A2:D0:00:00:05/static")).is_err());
         assert!(parse(&args("--cli --hid-le-device 00:A2:D0:00:00:05")).is_err());
+        // The record file holds what was typed: for the emulator only
+        let a =
+            parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt"))
+                .unwrap();
+        assert_eq!(a.hid.helper_record_file.as_deref(), Some("r.txt"));
+        assert!(parse(&args("--cli --hid-test 5 --hid-helper-record --hid-helper-record-file r.txt")).is_err());
+        assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --hid-test 5 --hid-helper-record-file r.txt")).is_err());
         assert_eq!(parse(&args("--cli --hid-scan 6")).unwrap().hid.scan, Some(6));
         assert!(parse(&args("--cli --hid-scan 6 --hid-test 5")).is_err());
         let a = parse(&args(
