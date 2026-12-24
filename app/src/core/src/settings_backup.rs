@@ -409,8 +409,10 @@ pub fn start_again() {
     let started = std::env::current_exe().and_then(|exe| {
         let mut cmd = std::process::Command::new(exe);
         crate::system::detach(&mut cmd);
-        cmd.args(["--background", RESTARTED_ARG])
-            .stdin(std::process::Stdio::null())
+        cmd.args(["--background", RESTARTED_ARG]);
+        #[cfg(not(windows))]
+        cmd.args(crate::start::adapter_args(std::env::args()));
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()

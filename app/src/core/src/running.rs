@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bluecaster_core::{Service, ServiceEvent, ServiceOptions};
 use bt_hci::capture::HciCapture;
+use hci_transport::UsbSelector;
 
 use crate::state::CoreState;
 
@@ -19,11 +20,17 @@ const AUDIO_ENDPOINTS_SETTLE: Duration = Duration::from_millis(500);
 /// one before it to exit (it releases the adapter first)
 pub(crate) const RESTART_WAIT: Duration = Duration::from_secs(30);
 
-/// The core service on the USB adapter of the settings in `config_dir`
+/// The core service on the adapter of the settings in `config_dir`
+#[cfg(windows)]
 pub(crate) fn service(config_dir: PathBuf, events: Sender<ServiceEvent>) -> Arc<Service> {
+    service_on(Default::default(), config_dir, events)
+}
+
+/// The same on the adapter `usb` names, if it names one
+pub(crate) fn service_on(usb: UsbSelector, config_dir: PathBuf, events: Sender<ServiceEvent>) -> Arc<Service> {
     let capture = HciCapture::new();
     crate::know_saved_names(&capture, &config_dir);
-    let options = ServiceOptions { config_dir, hci_tcp: None, capture, afh: None, usb: Default::default() };
+    let options = ServiceOptions { config_dir, hci_tcp: None, capture, afh: None, usb };
     Arc::new(Service::new(options, events))
 }
 

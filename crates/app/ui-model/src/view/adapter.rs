@@ -703,6 +703,7 @@ mod tests {
             problem_code: None,
             health: None,
             driver_packages: None,
+            way: None,
             firmware_source: None,
         }
     }

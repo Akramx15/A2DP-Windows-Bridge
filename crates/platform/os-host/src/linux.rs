@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
 use os_api::OsError;
-use os_api::adapters::SystemController;
+use os_api::adapters::{AdapterCallback, AdapterWatch, SystemController};
 use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
 use os_api::radios::WindowsRadio;
@@ -26,6 +26,7 @@ use crate::linux_hci;
 use crate::linux_keystore::SecretService;
 use crate::linux_text;
 use crate::linux_usb;
+use crate::linux_usb_events;
 use crate::secret_store::{SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, not_yet};
 
@@ -62,6 +63,17 @@ impl os_api::Adapters for LinuxOs {
 
     fn system_controllers(&self) -> Vec<SystemController> {
         linux_hci::controllers(Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES))
+    }
+
+    fn may_open(&self, instance_id: &str) -> Option<bool> {
+        linux_usb::may_open(Path::new(linux_usb::DEVICES), Path::new(linux_usb::NODES), instance_id)
+    }
+
+    fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
+        linux_usb_events::watch(callback).map(|w| Some(Box::new(w) as Box<dyn AdapterWatch>)).map_err(|e| {
+            let code = e.raw_os_error().unwrap_or_default().unsigned_abs();
+            OsError { code, text: format!("the kernel's messages on USB devices: {e}") }
+        })
     }
 }
 

@@ -10,6 +10,7 @@ pub mod adapter;
 pub mod adapter_health;
 pub mod adapter_registry;
 pub mod adapter_watch;
+pub mod adapter_way;
 pub mod asha;
 mod asha_stream;
 pub mod assist_child;

@@ -1,5 +1,5 @@
 //! Group `endpoints`: the system's audio endpoints changing (one came, went,
-//! or a default device changed; Windows and macOS), and the apps that have an
+//! or a default device changed), and the apps that have an
 //! audio session (the Application source's list).
 //!
 //! The watch runs where the endpoints are: in this process
@@ -148,7 +148,7 @@ mod tests {
 
     /// Registers with the system and stops, twice (nothing changes on this
     /// computer)
-    #[cfg(any(windows, target_os = "macos"))]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     #[test]
     fn the_local_watch_starts_and_stops() {
         for _ in 0..2 {

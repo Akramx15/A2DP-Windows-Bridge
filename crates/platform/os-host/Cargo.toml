@@ -32,6 +32,9 @@ ipc.workspace = true
 oo7 = { version = "0.6", default-features = false, features = ["async-std", "native_crypto"] }
 async-io = "2"
 futures-lite = "2"
+# linux_usb.rs: whether the user may open a device; linux_usb_events.rs: the
+# kernel's messages on devices that come and go
+rustix = { version = "1", features = ["event", "fs", "net"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mac-sys.workspace = true

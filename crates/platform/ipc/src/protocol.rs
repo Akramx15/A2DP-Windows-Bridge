@@ -226,6 +226,21 @@ pub struct AdapterInfo {
     #[ts(optional = nullable)]
     #[serde(default)]
     pub driver_packages: Option<AdapterDriverPackages>,
+    /// How BlueCaster reaches the adapter on a system with two ways (Linux);
+    /// None on other systems, or when neither way works (`health` tells why)
+    #[ts(optional = nullable)]
+    #[serde(default)]
+    pub way: Option<AdapterWay>,
+}
+
+/// The way to an adapter ([`AdapterInfo::way`])
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AdapterWay {
+    /// BlueCaster opens the adapter itself
+    Direct,
+    /// Through the system's driver: no headset microphone
+    System,
 }
 
 /// What this PC's driver setup tells about an adapter
@@ -2276,6 +2291,10 @@ fn device_order_by_name() -> String {
     "name".into()
 }
 
+fn adapter_way_auto() -> String {
+    "auto".into()
+}
+
 fn headset_mic_off() -> String {
     "off".into()
 }
@@ -2906,6 +2925,11 @@ pub struct Settings {
     /// A change restarts Bluetooth (at once when idle).
     #[serde(default)]
     pub adapter_id: String,
+    /// How BlueCaster reaches adapters on a system with two ways (Linux):
+    /// "auto", "direct" or "system" (through the system's driver). A change
+    /// restarts Bluetooth, as one of `adapter_id` does.
+    #[serde(default = "adapter_way_auto")]
+    pub adapter_way: String,
     /// The adapter Auracast broadcasts go on (developer mode), an
     /// AdapterInfo::instance_id: Bluetooth restarts on it for a broadcast,
     /// and back on `adapter_id` for the next scan or connection; empty: the

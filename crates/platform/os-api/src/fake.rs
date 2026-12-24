@@ -1,5 +1,5 @@
-//! A stand-in for the core's tests: a PC with nothing on it. No USB device,
-//! no radio, no Wi-Fi, no setting; it never sleeps and refuses nothing. Its
+//! A stand-in for the core's tests: a PC with nothing on it. No USB device
+//! (unless a test plugs one in), no radio, no Wi-Fi, no setting; it never sleeps and refuses nothing. Its
 //! secret files are really written, scrambled so that a test can tell them
 //! from plain text. That is no encryption: never use it outside tests.
 
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use driver_info::usb::{UsbDevice, UsbNode};
 
 use crate::OsError;
-use crate::adapters::{AdapterCallback, AdapterEvent, AdapterWatch};
+use crate::adapters::{AdapterCallback, AdapterEvent, AdapterWatch, SystemController};
 use crate::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use crate::process::ProAudio;
 use crate::radios::WindowsRadio;
@@ -26,7 +26,17 @@ use crate::wifi::{AccessPoint, ScanError, WifiSurvey};
 pub struct FakeOs {
     service_scope: AtomicBool,
     adapter_watches: AdapterWatches,
+    adapters: Mutex<FakeAdapters>,
     keystore: Option<FakeKeystore>,
+}
+
+/// The adapters of the PC ([`FakeOs::set_adapters`])
+#[derive(Debug, Clone, Default)]
+pub struct FakeAdapters {
+    pub usb: Vec<UsbDevice>,
+    pub controllers: Vec<SystemController>,
+    /// The answer of [`crate::Adapters::may_open`] for each of `usb`
+    pub may_open: Option<bool>,
 }
 
 type UnlockAnswer = dyn Fn(&Path) -> io::Result<()> + Send + Sync;
@@ -101,6 +111,15 @@ impl FakeOs {
     /// unlocked: each would have shown the user a prompt where it was called
     pub fn secrets_used_unasked(&self) -> u32 {
         self.keystore.as_ref().map_or(0, |k| k.unasked.load(Ordering::SeqCst))
+    }
+
+    /// Plugs in these adapters in place of those before
+    pub fn set_adapters(&self, adapters: FakeAdapters) {
+        *self.adapters.lock().unwrap_or_else(|e| e.into_inner()) = adapters;
+    }
+
+    fn plugged(&self) -> FakeAdapters {
+        self.adapters.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Tells every running [`crate::Adapters::watch_adapters`] of `event`
@@ -188,7 +207,16 @@ impl crate::Secrets for FakeOs {
 
 impl crate::Adapters for FakeOs {
     fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
-        Ok(Vec::new())
+        Ok(self.plugged().usb)
+    }
+
+    fn system_controllers(&self) -> Vec<SystemController> {
+        self.plugged().controllers
+    }
+
+    fn may_open(&self, instance_id: &str) -> Option<bool> {
+        let plugged = self.plugged();
+        plugged.usb.iter().any(|d| d.instance_id == instance_id).then_some(plugged.may_open).flatten()
     }
 
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {

@@ -731,7 +731,7 @@ All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode
 | `--device-name <name>` | The device's name, with `-d`, as for a saved device |
 | `--noise-control <mode>` | Earbuds with noise control: switches to this noise control mode (`off`, `anc`, `transparency`, `adaptive`) once the earbuds support it |
 | `-l` | List the Bluetooth devices paired with Windows and exit |
-| `-u <adapter>` | The USB adapter to use when several have WinUSB: instance ID, device path or `VID:PID` (e.g. `0bda:8771`) |
+| `-u <adapter>` | The USB adapter to use when several have WinUSB: instance ID, device path or `VID:PID` (e.g. `0bda:8771`). On Linux, you can also use the system's name for the adapter, such as `hci0` |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (default: `auto`) |
 | `-q <mode>` | Quality: `hq` (High, default); LDAC and LHDC V5 also `sq` (Medium) and `mq` (Low), LHDC V5 also `mhq` (Medium-High); aptX Adaptive also `ll` (Low Latency). Other codecs run any level as `hq` |
 | `-a` | ABR (LDAC, LHDC V5 and aptX Adaptive; SBC / SBC XQ: adaptive bitpool) |
@@ -776,7 +776,8 @@ See [Building](building#emu).
 | Option | Description |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | A virtual controller over TCP instead of the WinUSB adapter |
-| `--hci-socket <hciN>` | Linux: use this adapter, such as `hci0`, through the system's driver. See [Setup](setup#linux-system-driver) |
+| `--adapter-way <way>` | Linux: how to use the adapter: `auto` (default), `direct` or `system`. See [Setup](setup#linux-choose-adapter) |
+| `--hci-socket <hciN>` | Linux: use this adapter, such as `hci0`, through the system's driver, regardless of other options |
 | `--test-tone` | 1 kHz left / 1.5 kHz right instead of captured audio |
 | `--duration <s>` | Stop after this many seconds |
 | `--sessions <n>` | Stream n times in a row, like Disconnect / Connect in the app |

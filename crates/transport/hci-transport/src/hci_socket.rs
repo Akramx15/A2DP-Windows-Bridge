@@ -31,9 +31,9 @@ mod absent;
 mod linux;
 
 #[cfg(not(target_os = "linux"))]
-pub use absent::SystemOpener;
+pub use absent::{SystemOpener, helper};
 #[cfg(target_os = "linux")]
-pub use linux::SystemOpener;
+pub use linux::{SystemOpener, helper};
 
 /// The most data the socket takes in one ACL packet (measured: one byte more
 /// is refused)
@@ -68,6 +68,17 @@ impl std::fmt::Display for OpenFailure {
             OpenFailure::NotSupported => f.write_str("the system's controllers are not supported on this system"),
         }
     }
+}
+
+/// The helper program, as far as it can be told without starting it
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Helper {
+    /// Not installed (or not needed on this system)
+    Missing,
+    /// It is there, but was not given its privilege, or the user may not
+    /// start it
+    NotAllowed,
+    Ready,
 }
 
 /// Whether `name` is a controller's name, "hci0"

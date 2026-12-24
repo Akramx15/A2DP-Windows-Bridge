@@ -486,6 +486,15 @@ pub fn preflight_in(
     out
 }
 
+/// Whether the loader of `src` finds a usable file `name`: in the firmware
+/// folder `dir`, else in the system's
+pub fn is_there(dir: &Path, src: Source, name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    let family = Family { src, wants: Box::new(move |n| n == name), optional: false };
+    let folders = [Some(dir), system_folder()];
+    folders.into_iter().flatten().any(|d| preflight_in(&family, d, None, None, (0, 0)).available)
+}
+
 /// The loader family of an adapter, None for a chip no loader of
 /// BlueCaster loads firmware into here (Realtek chips of BTstack's table
 /// have their own check, chips::firmware_check). `btstack_table`: the host
@@ -563,6 +572,20 @@ mod tests {
         packages: |_| true,
         extra: no_extra,
     };
+
+    #[test]
+    fn a_file_is_there_once_it_is_usable() {
+        let dir = std::env::temp_dir().join(format!("bluecaster-fw-there-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("test")).unwrap();
+        assert!(!is_there(&dir, SRC, "A.bin"));
+        std::fs::write(dir.join("a.bin"), b"<html>").unwrap();
+        assert!(!is_there(&dir, SRC, "A.bin"));
+        std::fs::write(dir.join("test").join("a.bin"), b"FW1").unwrap();
+        assert!(is_there(&dir, SRC, "A.bin"));
+        assert!(!is_there(&dir, SRC, "b.bin"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn web_pages_and_empty_files_are_no_firmware() {

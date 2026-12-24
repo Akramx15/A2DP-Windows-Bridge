@@ -20,6 +20,7 @@
 //! - `linux_text`: reads those files and the language variables. Its tests
 //!   run on every system.
 //! - `linux_usb`: the USB devices from the files in /sys.
+//! - `linux_usb_events`: the kernel's messages on devices that come and go.
 //! - `linux_hci`: the Bluetooth controllers of the kernel's driver, from the
 //!   files in /sys.
 //! - `linux_keystore`: the key of the secret files in the desktop's keyring.
@@ -47,6 +48,8 @@ mod linux_keystore;
 mod linux_text;
 #[cfg(target_os = "linux")]
 mod linux_usb;
+#[cfg(target_os = "linux")]
+mod linux_usb_events;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]

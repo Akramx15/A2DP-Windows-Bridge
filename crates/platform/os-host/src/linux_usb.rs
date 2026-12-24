@@ -7,14 +7,18 @@
 //! adapter. Whether the user may open it shows only then.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use driver_info::node::DevNodeStatus;
 use driver_info::usb::{InterfaceProbe, UsbClass, UsbDevice, UsbNode};
 use driver_info::{DriverInfo, DriverKind};
+use rustix::fs::Access;
 
 /// One folder per device ("1-4.2", "usb1") and per interface ("1-4.2:1.0")
 pub(crate) const DEVICES: &str = "/sys/bus/usb/devices";
+
+/// A device's file is `<bus>/<device>` in here, each with three digits
+pub(crate) const NODES: &str = "/dev/bus/usb";
 
 /// The driver an interface has while a program holds it
 const CLAIMED: &str = "usbfs";
@@ -156,6 +160,22 @@ pub(crate) fn devices(root: &Path) -> Vec<UsbDevice> {
     all.iter().filter(|n| !n.contains(':') && !is_root(n)).filter_map(|n| device(root, n, &all)).collect()
 }
 
+/// The file in `nodes` (/dev/bus/usb) a program opens the device by
+fn node(root: &Path, nodes: &Path, instance_id: &str) -> Option<PathBuf> {
+    let (_, port) = instance_id.rsplit_once('\\')?;
+    // The port comes from outside: a folder's name, never a path
+    let port = folders(root).into_iter().find(|n| n == port)?;
+    let number = |name: &str| text(&root.join(&port), name)?.parse::<u16>().ok();
+    Some(nodes.join(format!("{:03}", number("busnum")?)).join(format!("{:03}", number("devnum")?)))
+}
+
+/// Whether the user may open the device, by its file's permissions alone.
+/// None: there is no such device.
+pub(crate) fn may_open(root: &Path, nodes: &Path, instance_id: &str) -> Option<bool> {
+    let node = node(root, nodes, instance_id)?;
+    Some(rustix::fs::access(&node, Access::READ_OK | Access::WRITE_OK).is_ok())
+}
+
 /// The folder of the hub `port` is on: "1-4.2" is on "1-4", which is on
 /// "usb1"
 fn hub_of(port: &str) -> Option<String> {
@@ -194,7 +214,6 @@ pub(crate) fn nodes(root: &Path) -> Vec<UsbNode> {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
-    use std::path::PathBuf;
 
     struct Sys(PathBuf);
 
@@ -295,6 +314,22 @@ mod tests {
         assert_eq!(nodes[0].hub.as_deref(), Some(r"USB\ROOT_HUB\usb1"));
         assert_eq!(nodes[1].hub.as_deref(), Some(r"USB\VID_05E3&PID_0610\1-4"));
         assert_eq!(nodes[1].root_hub, nodes[0].hub);
+    }
+
+    #[test]
+    fn whether_the_user_may_open_a_device() {
+        let sys = Sys::new("access");
+        sys.device("1-4.2", "0a12", "0001", BLUETOOTH);
+        let asked = |id: &str| may_open(&sys.0, &sys.0.join("nodes"), id);
+        let id = r"USB\VID_0A12&PID_0001\1-4.2";
+        assert_eq!(asked(id), None, "its file is not known");
+        sys.files("1-4.2", &[("busnum", "1"), ("devnum", "12")]);
+        assert_eq!(asked(id), Some(false), "it has no file");
+        sys.files("nodes/001", &[("012", "")]);
+        assert_eq!(asked(id), Some(true));
+        assert_eq!(asked(r"USB\VID_0A12&PID_0001\1-9"), None);
+        assert_eq!(asked(r"USB\VID_0A12&PID_0001\../nodes"), None);
+        assert_eq!(asked("1-4.2"), None);
     }
 
     #[test]
