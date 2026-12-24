@@ -15,9 +15,14 @@
 //!   given. Where Core Audio reports the refusal, `start` fails; where it
 //!   delivers zeros instead, the capture is silent. The microphone is the
 //!   same.
-//! - cpal records a device that also has an input through that input. For a
-//!   headset that is the microphone, so such a device is refused here. A
-//!   loopback driver is recorded as an input device instead.
+//! - cpal taps only a device without an input. It records any other one
+//!   through that input. For a headset that is the microphone, not what
+//!   plays, so hardware with both sides is refused here.
+//!
+//! A loopback driver (a virtual device with both sides) needs no tap: what is
+//! played to it comes out of its input, which is recorded in its place. Core
+//! Audio tells such a driver by its transport type ([`crate::side`]). As
+//! with every input, it takes the permission for the microphone.
 //!
 //! What differs from the WASAPI backend:
 //! - The device keeps its rate. A stream at another rate would make cpal
@@ -46,15 +51,15 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, ErrorKind, InputCallbackInfo, Stream, StreamConfig};
+use mac_sys::audio::{self, Transport};
 
 use crate::format::STEREO_MASK;
 use crate::packets::{Packets, StreamShape};
+use crate::side::{Playing, Side};
 use crate::silence::silence_threshold;
 use crate::target::Target;
 use crate::{CaptureError, CaptureOptions, EndReason, Format, SampleFormat, Shared, Sink};
 
-/// The first macOS on which cpal records an output device (its README)
-const TAP_MIN_VERSION: (u32, u32) = (14, 6);
 /// Names the running macOS version
 const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 /// How long `start` waits for Core Audio
@@ -75,37 +80,25 @@ pub(crate) struct Opened {
     options: CaptureOptions,
 }
 
-/// Which side of a device is captured
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Side {
-    Output,
-    Input,
-}
-
 impl Opened {
     pub fn open(target: Target, options: &CaptureOptions) -> Result<Opened, CaptureError> {
         let host = cpal::default_host();
         let (device, side) = match target {
-            // Without a default device cpal can return one that does not exist
-            Target::Device(None) => {
-                (host.default_output_device().filter(|d| d.id().is_ok()).ok_or(CaptureError::NoDevice)?, Side::Output)
-            }
-            Target::Device(Some(id)) => {
-                (find(host.output_devices().map_err(|e| error("listing the output devices", &e))?, id)?, Side::Output)
+            Target::Device(id) => {
+                let device = match id {
+                    // Without a default device cpal can return one that does not exist
+                    None => host.default_output_device().filter(|d| d.id().is_ok()).ok_or(CaptureError::NoDevice)?,
+                    Some(id) => find(host.output_devices().map_err(|e| error("listing the output devices", &e))?, id)?,
+                };
+                let playing = Playing { has_input: device.supports_input(), is_virtual: is_virtual(&device) };
+                let side = playing.side(macos_version()).map_err(CaptureError::Unsupported)?;
+                (device, side)
             }
             Target::Input(id) => {
                 (find(host.input_devices().map_err(|e| error("listing the input devices", &e))?, id)?, Side::Input)
             }
             Target::Process(_) => return Err(CaptureError::Unsupported("capturing an application")),
         };
-        if side == Side::Output {
-            if macos_version().is_some_and(|v| v < TAP_MIN_VERSION) {
-                return Err(CaptureError::Unsupported("capturing an output device before macOS 14.6"));
-            }
-            if device.supports_input() {
-                return Err(CaptureError::Unsupported("capturing an output device that also has an input"));
-            }
-        }
         let (device_rate, channels) = device_format(&device, side)?;
         let format = Format {
             sample_rate: options.preferred_rate.filter(|&r| r > 0).unwrap_or(device_rate),
@@ -338,6 +331,13 @@ fn find(mut devices: impl Iterator<Item = Device>, id: String) -> Result<Device,
     devices.find(|d| d.id().is_ok_and(|known| known.id() == id)).ok_or(CaptureError::DeviceNotFound(id))
 }
 
+/// Whether Core Audio says the device is a driver without hardware. False if
+/// it does not tell: the device's input could be a microphone.
+fn is_virtual(device: &Device) -> bool {
+    let known = device.id().ok().and_then(|id| audio::Device::from_uid(id.id()).ok().flatten());
+    known.is_some_and(|d| d.transport() == Ok(Transport::Virtual))
+}
+
 /// The rate and channels the device runs at
 fn device_format(device: &Device, side: Side) -> Result<(u32, u16), CaptureError> {
     let config = match side {
@@ -397,12 +397,23 @@ mod tests {
         assert_eq!(product_version(&plist("15")), Some((15, 0)));
         assert_eq!(product_version(&plist("x")), None);
         assert_eq!(product_version(""), None);
-        assert!((14, 5) < TAP_MIN_VERSION && (14, 6) >= TAP_MIN_VERSION && (15, 0) >= TAP_MIN_VERSION);
     }
 
     #[test]
     fn this_mac_tells_its_version() {
         assert!(macos_version().is_some_and(|(major, _)| major >= 11));
+    }
+
+    /// Opening reads the format only. A machine without a loopback driver
+    /// passes.
+    #[test]
+    fn a_loopback_driver_opens_on_its_input() {
+        for d in crate::render_devices().unwrap().into_iter().filter(|d| d.capture_name.is_some()) {
+            match Opened::open(Target::Device(Some(d.id)), &CaptureOptions::default()) {
+                Ok(opened) => assert_eq!(opened.side, Side::Input),
+                Err(e) => assert!(!matches!(e, CaptureError::Unsupported(_)), "refused"),
+            }
+        }
     }
 
     #[test]
