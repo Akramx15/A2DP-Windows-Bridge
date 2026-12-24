@@ -167,6 +167,41 @@ impl Compressor {
     }
 }
 
+/// The smallest of the last `window` values, for values up to 1.0 (as if only
+/// 1.0 came before the first). It keeps those that can still become the
+/// smallest, oldest first and each larger than the one before, so a value
+/// costs a few comparisons however long the window is.
+struct MinHold {
+    /// A ring of (when it came, the value)
+    kept: Box<[(usize, f32)]>,
+    first: usize,
+    len: usize,
+}
+
+impl MinHold {
+    fn new(window: usize) -> MinHold {
+        MinHold { kept: vec![(0, 1.0); window.max(1)].into_boxed_slice(), first: 0, len: 0 }
+    }
+
+    /// Value number `at` (one more with every call); returns the smallest
+    #[inline]
+    fn push(&mut self, at: usize, value: f32) -> f32 {
+        let window = self.kept.len();
+        let slot = |i: usize| if i >= window { i - window } else { i };
+        // One leaves the window at most, as one comes per call
+        if self.len > 0 && at.wrapping_sub(self.kept[self.first].0) >= window {
+            self.first = slot(self.first + 1);
+            self.len -= 1;
+        }
+        while self.len > 0 && self.kept[slot(self.first + self.len - 1)].1 >= value {
+            self.len -= 1;
+        }
+        self.kept[slot(self.first + self.len)] = (at, value);
+        self.len += 1;
+        self.kept[self.first].1
+    }
+}
+
 /// Look-ahead brick-wall limiter: min-hold of the required gain over the
 /// look-ahead window, then a box filter of the same length. The box average at
 /// the time a peak leaves the delay line only contains values at or below that
@@ -174,8 +209,12 @@ impl Compressor {
 /// hard clipping v1.x relied on.
 pub struct Limiter {
     delay: Vec<f32>,
-    targets: Vec<f32>,
+    /// The gain each sample of the window needs (look-ahead + 1 samples)
+    needed: MinHold,
     smooth: Vec<f32>,
+    /// Where `delay` and `smooth` are written next
+    at: usize,
+    /// Samples so far
     pos: usize,
     sum: f64,
     release_gain: f32,
@@ -187,8 +226,9 @@ impl Limiter {
         let lookahead = ((0.0015 * sample_rate) as usize).max(1);
         Limiter {
             delay: vec![0.0; lookahead],
-            targets: vec![1.0; lookahead + 1],
+            needed: MinHold::new(lookahead + 1),
             smooth: vec![1.0; lookahead],
+            at: 0,
             pos: 0,
             sum: lookahead as f64,
             release_gain: 1.0,
@@ -211,17 +251,16 @@ impl Limiter {
             let a = x.abs();
             let target = if a > ceiling { ceiling / a } else { 1.0 };
 
-            // Min-hold over the window (n + 1 samples). n is tiny (72 @ 48 kHz).
-            let tpos = self.pos % self.targets.len();
-            self.targets[tpos] = target;
-            let held = self.targets.iter().copied().fold(1.0f32, f32::min);
+            // Min-hold over the window (n + 1 samples)
+            let held = self.needed.push(self.pos, target);
 
             // Instant attack, smooth release.
             self.release_gain =
                 if held < self.release_gain { held } else { held + (self.release_gain - held) * self.release };
 
             // Box filter over n samples.
-            let spos = self.pos % n;
+            let spos = self.at;
+            self.at = if spos + 1 == n { 0 } else { spos + 1 };
             self.sum += self.release_gain as f64 - self.smooth[spos] as f64;
             self.smooth[spos] = self.release_gain;
             let g = (self.sum / n as f64) as f32;
@@ -254,6 +293,92 @@ mod tests {
         let ceiling = db_to_lin(-1.0);
         let peak = buf.iter().fold(0.0f32, |m, &v| m.max(v.abs()));
         assert!(peak <= ceiling + 1e-6, "{peak}");
+    }
+
+    /// The limiter as it was: the smallest gain looked for in the whole
+    /// window for every sample
+    struct Scanning {
+        delay: Vec<f32>,
+        targets: Vec<f32>,
+        smooth: Vec<f32>,
+        pos: usize,
+        sum: f64,
+        release_gain: f32,
+        release: f32,
+    }
+
+    impl Scanning {
+        fn new(rate: f32) -> Scanning {
+            let n = ((0.0015 * rate) as usize).max(1);
+            Scanning {
+                delay: vec![0.0; n],
+                targets: vec![1.0; n + 1],
+                smooth: vec![1.0; n],
+                pos: 0,
+                sum: n as f64,
+                release_gain: 1.0,
+                release: coef(80.0, rate),
+            }
+        }
+
+        fn process(&mut self, buf: &mut [f32], ceiling_db: f32) -> f32 {
+            let ceiling = db_to_lin(ceiling_db.min(0.0));
+            let n = self.delay.len();
+            let mut min_gain: f32 = 1.0;
+            for s in buf.iter_mut() {
+                let (x, a) = (*s, s.abs());
+                let len = self.targets.len();
+                self.targets[self.pos % len] = if a > ceiling { ceiling / a } else { 1.0 };
+                let held = self.targets.iter().copied().fold(1.0f32, f32::min);
+                self.release_gain =
+                    if held < self.release_gain { held } else { held + (self.release_gain - held) * self.release };
+                let spos = self.pos % n;
+                self.sum += self.release_gain as f64 - self.smooth[spos] as f64;
+                self.smooth[spos] = self.release_gain;
+                let g = (self.sum / n as f64) as f32;
+                let delayed = std::mem::replace(&mut self.delay[spos], x);
+                self.pos = self.pos.wrapping_add(1);
+                min_gain = min_gain.min(g);
+                *s = (delayed * g).clamp(-ceiling, ceiling);
+            }
+            if self.pos % (1 << 16) < buf.len() {
+                self.sum = self.smooth.iter().map(|&v| v as f64).sum();
+            }
+            min_gain
+        }
+    }
+
+    #[test]
+    fn limiter_keeps_every_bit_of_the_one_that_scanned_its_window() {
+        let mut seed = 5u32;
+        let mut noise = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as f32 / 32_768.0 - 1.0
+        };
+        // (400 Hz: a window of two samples)
+        for rate in [400.0, 8_000.0, 44_100.0, 48_000.0, 96_000.0] {
+            let (mut now, mut before) = (Limiter::new(rate), Scanning::new(rate));
+            // Past the point where the sum is taken anew; quiet, loud, rising
+            // and falling stretches, and values a capture should never give
+            let mut at = 0;
+            while at < 150_000 {
+                let len = 1 + (noise().abs() * 600.0) as usize;
+                let level = [0.0, 0.3, 1.2, 8.0][(at / 3_000) % 4];
+                let mut a: Vec<f32> = (0..len)
+                    .map(|i| match (at + i) % 40_000 {
+                        39_000 => f32::NAN,
+                        39_500 => f32::INFINITY,
+                        k if k % 7_000 < 500 => 4.0 - (k % 7_000) as f32 / 125.0,
+                        _ => noise() * level,
+                    })
+                    .collect();
+                let mut b = a.clone();
+                let (g, h) = (now.process(&mut a, -0.3), before.process(&mut b, -0.3));
+                assert_eq!(g.to_bits(), h.to_bits(), "{rate} Hz, from {at}");
+                assert!(a.iter().zip(&b).all(|(x, y)| x.to_bits() == y.to_bits()), "{rate} Hz, from {at}");
+                at += len;
+            }
+        }
     }
 
     #[test]

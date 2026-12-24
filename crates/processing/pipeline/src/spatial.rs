@@ -20,7 +20,8 @@
 use chain_api::SpatialModule;
 
 use crate::SampleType;
-use crate::le::{LANES, MAX_INPUT, input_sample};
+use crate::convert;
+use crate::le::{LANES, MAX_INPUT};
 
 /// Room for the slot's input and output
 pub(crate) struct SpatialSlot {
@@ -52,11 +53,10 @@ impl SpatialSlot {
         frames: usize,
     ) -> &mut [[f32; LANES]] {
         let sound = &mut self.sound[..self.used * frames];
-        for (f, ch) in sound.chunks_exact_mut(self.used).enumerate() {
-            for (c, v) in ch.iter_mut().enumerate() {
-                *v = input_sample(raw, (first + f) * self.channels + c, t);
-            }
-        }
+        // (Exactly `frames` of them, or this panics: never the lanes of a
+        // block before)
+        let frame = self.channels * t.bytes();
+        convert::to_f32(&raw[first * frame..(first + frames) * frame], t, self.channels, self.used, sound);
         let lanes = &mut self.lanes[..frames];
         module.process(sound, lanes.as_flattened_mut());
         lanes

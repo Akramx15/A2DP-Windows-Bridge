@@ -63,12 +63,17 @@ impl DelayLine {
 
     /// Appends `data`; returns what is due now (empty while the delay fills)
     pub(crate) fn feed(&mut self, data: &[u8], out: &mut Vec<u8>) {
-        self.buf.extend(data);
         out.clear();
-        if self.buf.len() > self.target {
-            let n = self.buf.len() - self.target;
-            out.extend(self.buf.drain(..n));
-        }
+        let due = (self.buf.len() + data.len()).saturating_sub(self.target);
+        // What was held first, then what goes straight through
+        let held = due.min(self.buf.len());
+        let (a, b) = self.buf.as_slices();
+        out.extend_from_slice(&a[..held.min(a.len())]);
+        out.extend_from_slice(&b[..held.saturating_sub(a.len())]);
+        self.buf.drain(..held);
+        let (through, keep) = data.split_at(due - held);
+        out.extend_from_slice(through);
+        self.buf.extend(keep);
     }
 }
 
@@ -88,6 +93,58 @@ mod tests {
         assert_eq!(added_delays(100_000, &[(100_000, 30_000)]), (0, vec![30_000]));
         // ...or sooner, the others then later, to a tenth of a millisecond
         assert_eq!(added_delays(100_000, &[(100_000, -300)]), (300, vec![0]));
+    }
+
+    /// Blocks and targets of every size, against a plain queue of bytes
+    #[test]
+    fn a_delay_line_gives_what_a_queue_gives() {
+        let mut l = DelayLine::default();
+        let (mut queue, mut target) = (Vec::<u8>::new(), 0usize);
+        let (mut out, mut seed) = (vec![1, 2, 3], 7u32);
+        let mut random = |below: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 16) as usize % below
+        };
+        for round in 0..5_000 {
+            if random(20) == 0 {
+                let new = random(300) * random(2);
+                if new > target {
+                    queue.extend(vec![0; new - target]);
+                } else {
+                    queue.drain(..(target - new).min(queue.len()));
+                }
+                target = new;
+                l.set_target(new);
+            }
+            let data: Vec<u8> = (0..random(200)).map(|_| random(256) as u8).collect();
+            queue.extend(&data);
+            let due: Vec<u8> = queue.drain(..queue.len().saturating_sub(target)).collect();
+            l.feed(&data, &mut out);
+            assert_eq!(out, due, "round {round}");
+            assert_eq!(l.idle(), target == 0 && queue.is_empty());
+        }
+    }
+
+    /// A block of 10 ms (stereo float at 48 kHz) through the line, the best
+    /// of many: `cargo test -p multi-output --release -- --ignored --nocapture bench_`
+    #[test]
+    #[ignore = "benchmark"]
+    fn bench_delay_line() {
+        let data = [7u8; 3840];
+        for ms in [0, 100] {
+            let mut l = DelayLine::default();
+            l.set_target(ms * 384);
+            let mut out = Vec::new();
+            let best = (0..50_000)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    l.feed(std::hint::black_box(&data), &mut out);
+                    std::hint::black_box(&out);
+                    t.elapsed().as_nanos()
+                })
+                .min();
+            println!("{ms} ms held back: {} ns", best.unwrap_or(0));
+        }
     }
 
     #[test]
