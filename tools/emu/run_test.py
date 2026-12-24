@@ -233,6 +233,12 @@ instead of the app's 30 s):
     BlueCaster closes its link
 Outputs go to tools/emu/out/hid-<case>/.
 
+    python tools/emu/run_test.py --peer [peer-typing peer-push ...]
+
+runs the debug peer cases instead (docs/debug-peer.md): debug_peer.py is a
+keyboard, mouse and file transfer counterpart driven by commands. The cases
+are described in peer_tests.py.
+
     python tools/emu/run_test.py --jobs 4 [...]
 
 runs up to 4 cases at a time (default: 1). Each case gets its own ports,
@@ -267,6 +273,7 @@ import wave
 
 import asha_tests
 import multi_tests
+import peer_tests
 import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
@@ -4293,6 +4300,9 @@ def main():
                         help='run the keyboard and mouse cases instead '
                              f'({", ".join(list(HID_CASES) + list(HID_LE_CASES) + list(HID_CONFIRM_CASES))}; '
                              'default: all of them)')
+    parser.add_argument('--peer', nargs='*', metavar='CASE',
+                        help=f'run the debug peer cases instead ({", ".join(peer_tests.CASES)}; '
+                             'default: all of them)')
     parser.add_argument('--asha', nargs='*', metavar='CASE',
                         help=f'run the hearing aid cases instead ({", ".join(asha_tests.CASES)}; '
                              'default: all of them)')
@@ -4323,9 +4333,11 @@ def main():
         voice_decodes = args.voice is not None and any(c.endswith('-roundtrip') for c in args.voice or VOICE_CASES)
         if path == args.decoder and (args.scan is not None or args.link is not None or args.le_pairing is not None
                                      or args.hid is not None or args.auracast is not None
-                                     or args.asha is not None
+                                     or args.asha is not None or args.peer is not None
                                      or (args.voice is not None and not voice_decodes)):
             continue  # a scan or HID case streams nothing, a link or voice case decodes nothing (but a round trip)
+        if path == args.bluecaster and args.peer is not None:
+            continue  # two debug peers need no core; the other cases say so
         if not os.path.exists(path):
             sys.exit(f'Missing {path} ({hint})')
     if args.le_audio is not None:
@@ -4342,6 +4354,8 @@ def main():
         main_le_pairing(args)
     if args.hid is not None:
         main_hid(args)
+    if args.peer is not None:
+        peer_tests.main(sys.modules[__name__], args)
     if args.asha is not None:
         asha_tests.main(sys.modules[__name__], args)
     if args.sink is not None:
