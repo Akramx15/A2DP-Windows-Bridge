@@ -299,7 +299,8 @@ and not kept: it gave no gain, and its maximum under load was worse.
    Center Hardware Dashboard, which requires an EV certificate to register)
    or WHQL.
 2. **Build.** Done: the driver builds with the WDK (`cargo wdk build`, see
-   the driver's README, "Building"). The remaining open points need hardware.
+   the driver's README, "Building"), and CI builds the unsigned package for
+   x64 and ARM64. The remaining open points need hardware.
 3. **Hardware bring-up** on a separate test PC with Driver Verifier and a
    kernel debugger: follow "First hardware bring-up" in
    [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).

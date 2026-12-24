@@ -92,6 +92,25 @@ but it needs permission to create symbolic links (Developer Mode or an
 elevated shell). With current Cargo, its scripts can also fail to link
 (LNK1104) because their paths exceed 260 characters.
 
+`Cargo.lock` names the version of `driver-proto`, which is the app's
+version. After a version bump, `cargo update driver-proto` brings the entry
+up to date. A build without `--locked` does the same.
+
+### CI
+
+The `driver` workflow (`.github/workflows/driver.yml`) builds the package for
+x64 and ARM64 on every pull request that touches the driver or `driver-proto`.
+The workflow also runs clippy, checks the crates' licences and checks the INF
+with InfVerif: `/u` (part of `cargo wdk build`), `/w` (Windows Driver rules) and
+`/h` (what a signature from Microsoft requires). The unsigned packages are
+attached to the run for 7 days.
+
+The runner image has no WDK, so the workflow takes WDK 10.0.26100 from
+Microsoft's NuGet packages. LLVM is 17.0.6, as in `setup-host.ps1`. Change the
+versions in both places. ARM64 is compiled on x64 and has never run on a
+device. `cargo fmt --check` only reports for now, because the sources have
+not been formatted yet.
+
 ### Tests
 
 The driver crate itself has no unit tests: a test program would link the
