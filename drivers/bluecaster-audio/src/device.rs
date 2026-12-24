@@ -7,7 +7,7 @@ use wdk_sys::{
     call_unsafe_wdf_function_binding,
 };
 
-use crate::acx::{ACX_DEVICE_CONFIG, ACX_DEVICEINIT_CONFIG, ACXCIRCUIT, acx_call};
+use crate::acx::{ACX_DEVICE_CONFIG, ACXCIRCUIT, acx_call, device_init_config};
 use crate::speaker;
 use crate::wdf::{attributes_with, check, context, status};
 
@@ -25,7 +25,7 @@ pub unsafe extern "C" fn evt_device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INI
 /// # Safety
 /// `init` comes from EvtDriverDeviceAdd, at PASSIVE_LEVEL.
 unsafe fn add_device(mut init: PWDFDEVICE_INIT) -> Result<(), NTSTATUS> {
-    let mut init_config = ACX_DEVICEINIT_CONFIG::init();
+    let mut init_config = device_init_config();
     // SAFETY: init is valid until WdfDeviceCreate takes it over.
     check(unsafe { acx_call!(AcxDeviceInitInitialize(init, &mut init_config)) })?;
 
