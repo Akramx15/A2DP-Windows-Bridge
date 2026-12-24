@@ -286,9 +286,6 @@ class DebugPeer(Central):
             adapter.host.snooper = PacketLoggerSnooper(capture)
         d = self.device = Device(name=PEER_NAME, host=adapter.host)
         d.classic_enabled = d.le_enabled = True
-        if adapter.stand_in:
-            # The virtual controller never answers Write Inquiry Scan Type
-            d.classic_interlaced_scan_enabled = False
         d.class_of_device = HID_CLASS_OF_DEVICE | OBJECT_TRANSFER
         d.keystore = JsonKeyStore(None, keys) if keys else MemoryKeyStore()
         # Bonded with Just Works, as a mouse without display or keys pairs
