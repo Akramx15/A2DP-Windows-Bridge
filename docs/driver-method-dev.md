@@ -123,10 +123,18 @@ of `driver-proto` (its crate docs hold the full table):
 | `LinkPipe::clear_halt` | `RESET_PIPE` |
 | `IsochInStream::submit` / `IsochOutStream::submit` | `ISOCH_READ` / `ISOCH_WRITE` (`ISOCH_CONTINUE`) |
 | `IsochInStream::abort` / `IsochOutStream::abort` | `ABORT_PIPE` + `CancelIoEx` |
+| (the link itself, for the log) | `GET_STATS` on a 1.2 driver |
 | (not used yet) | `CYCLE_PORT` |
 
 Errors keep WinUSB's Win32 codes (`driver_proto::status`), so the transport
 reads a stall, a cancel or a gone adapter the same way on both links.
+
+An `ISOCH_READ` that lost every packet succeeds, and each packet carries its
+USBD status. This is a behaviour fix within protocol 1.1, without a
+capability bit: the layout is unchanged, and the app already had to handle
+failed packets in a successful read. An older driver fails such a read with
+Win32 57 instead. The transport treats both the same: it drops the SCO
+packet that was cut short and continues with the next read.
 
 The scenarios in `usb_link/scenarios.rs` run the same on the WinUSB-style
 fake link and on the driver link over an in-memory driver. Both must
@@ -236,6 +244,11 @@ Protocol 1.1 adds `CAP_READ_TIME`, which is optional. The app opens a 1.0
 driver as before and only goes without the read timing below. A 1.1 driver
 behaves like 1.0 for an app that never sets `PIPE_READ_TIME`.
 
+Protocol 1.2 adds `CAP_STATS` and its IOCTL `GET_STATS`, also optional. With
+a 1.1 or 1.0 driver, the app never sends `GET_STATS`, and the log has no
+driver counters. The answer has a fixed size of 384 bytes. Reserved fields
+are 0, so a later minor version can use them.
+
 ### Updating an installed driver
 
 An app update can ship a newer driver than the one an adapter is on. The
@@ -295,9 +308,22 @@ What the driver method adds over WinUSB to keep delay low:
   line in the log shows the result as "driver: event reads picked up <= x
   ms (avg, pipe thread, reads), ACL reads <= y ms". The line contains
   only numbers. WinUSB and 1.0 drivers show nothing there.
+- **Driver counters** (protocol 1.2). The driver counts how its USB transfers
+  end, separately for control, bulk and interrupt in and out, and
+  isochronous in and out. It also counts failed isochronous packets, gaps in
+  isochronous streams, opens and power changes, and keeps the longest time a
+  completion routine took. The stream health line adds the sums of the
+  interval as "driver counted: ...". When the adapter is closed, a debug line
+  lists every counter since the open. WinUSB and older drivers show neither.
 
-The scenarios in `usb_link/scenarios.rs` run the driver link on a 1.1 and
-on a 1.0 driver.
+A gap is an isochronous transfer that did not start in the frame right after
+the previous one. The driver takes the start frame from the finished URB
+(`StartFrame`). If the USB stack reports 0 there, or the endpoint is polled
+less often than once per frame, no gaps are counted. Whether the USB stack
+fills in the field on a real adapter is not verified yet.
+
+The scenarios in `usb_link/scenarios.rs` run the driver link on a 1.2, a
+1.1 and a 1.0 driver.
 
 Measured on 2026-12-22 in the test VM with Driver Verifier on (full-speed
 adapter, 4 virtual CPUs). The `driver_link_timing` example of
@@ -320,7 +346,7 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Part | State |
 |---|---|
 | `driver-proto` (layouts, checks, handshake) | Unit tests |
-| `driver-logic` (status mapping, descriptors, pipe lookup, isochronous layout, slots, power state) | Unit tests |
+| `driver-logic` (status mapping, descriptors, pipe lookup, isochronous layout, slots, power state, counters) | Unit tests |
 | Driver link against an in-memory driver | Unit tests (`usb_link/scenarios.rs`, both links) |
 | Link choice, health rules, messages | Unit tests (`adapter.rs`, `adapter_health.rs`) |
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
@@ -328,14 +354,14 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | `win-sys` port (real IOCTLs) | Compiles only |
 | Driver versions: parsing, comparison, the update offer, who may update | Unit tests. Reading the date and version of installed drivers also ran against real devices, read-only |
 | Updating the driver (`bluecaster-driver.exe update`), removing replaced packages | Compiles only. Not run on any PC or VM |
-| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier |
+| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier. Protocol 1.2 (`GET_STATS`): builds, has not run on an adapter yet |
 | Driver link timing on the driver | In the VM: the `driver_link_timing` example of hci-transport (see [Timing](#timing)) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
 | A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
 | Realtek firmware download over the driver | In the VM, with Driver Verifier on: after the adapter lost power, the service downloaded the patch in 0.45 s and the firmware started |
 | Binding through the service (`adapter.assign`, `adapter.restore_driver`) | In the VM: `adapter.restore_driver` put the adapter back on the vendor's driver, and `adapter.assign` bound the adapter to the driver again. Each needed the user to confirm the elevation prompt |
 | Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
-| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads fail while a link runs (driver README, open point 10) |
+| SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads failed while a link ran. The driver has since changed how it reports such reads, which has not run on hardware yet (driver README, open point 10) |
 | Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check (before the core was notified of arrivals) |
 | Notification of arrival and removal | Unit tests; registering and unregistering on a real PC. Not yet run with a real unplug or driver change |
 

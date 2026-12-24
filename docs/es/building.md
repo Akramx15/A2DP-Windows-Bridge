@@ -64,6 +64,23 @@ Mantenga los tres programas en la misma carpeta.
 cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 ```
 
+## Compilar en Linux {#linux}
+
+En Linux solo se puede compilar el programa de línea de comandos, `bluecaster-core`. En Ubuntu 24.04 o Debian, instale los paquetes necesarios y después compile:
+
+```bash
+sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
+cargo build --release -p bluecaster-core-exe
+```
+
+Las pruebas que capturan sonido necesitan además los paquetes `pipewire`, `pipewire-bin` y `wireplumber`. Las pruebas se ejecutan en su propia sesión de PipeWire, separada de la del escritorio:
+
+```bash
+python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewire -- --test-threads 1
+```
+
+Inicie el programa con `target/release/bluecaster-core --cli`. La [guía de instalación](setup#linux) explica cómo preparar el acceso al adaptador y elegir qué enviar.
+
 ## Si ya clonó sin `--recursive`
 
 ```bash
@@ -91,7 +108,7 @@ BlueCaster/
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
 │   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model y ui-host (la lógica de la ventana)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (crates de terceros con cambios)

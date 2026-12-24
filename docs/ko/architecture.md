@@ -129,12 +129,32 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 - HCI 명령에 시간 제한을 둠
 - 어댑터를 닫을 때 HCI Reset을 보냄(아직 부트로더 상태인 컨트롤러는 제외)
 
+### USB에서 동작하는 BlueCaster 자체 스택
+
+BlueCaster 자체 스택(`bt-stack-host`)도 같은 USB 전송 계층을 사용합니다. Windows 밖에서는 이 스택만 사용할 수 있습니다. Windows에서는 개발용으로 환경 변수 `BLUECASTER_STACK=rust`를 지정하면 이 스택이 선택됩니다.
+
+- **Linux**: 전송 계층이 usbfs를 통해 커널의 Bluetooth 드라이버에서 어댑터를 넘겨받고, 닫을 때 어댑터를 그 드라이버에 돌려줍니다. 이 전송 계층은 등시성 전송을 지원하지 않으므로 헤드셋 마이크는 작동하지 않습니다.
+- **펌웨어**: `bt-stack`은 컨트롤러를 설정하기 전에 `bt-chips`의 칩 로더를 실행합니다. `realtek_common`이 대부분의 Realtek 칩(RTL8761B 등)을 담당합니다. 로더가 없는 Realtek 칩은 `bt-stack`이 거부합니다.
+- **패킷 순서**: 이벤트와 ACL 데이터는 서로 다른 USB 엔드포인트로 들어오므로 순서가 바뀌어 도착할 수 있습니다. `bt-engine`은 새 링크를 알리는 이벤트가 도착할 때까지 그 링크의 데이터를 보류합니다.
+
+### 커널의 Bluetooth 드라이버를 통해 동작하는 BlueCaster 자체 스택 (Linux)
+
+`--hci-socket hci0`을 지정하면 커널의 Bluetooth 드라이버가 어댑터를 계속 맡고 펌웨어도 로드합니다. BlueCaster는 사용자 채널 모드의 원시 HCI 소켓으로 컨트롤러와 HCI 패킷을 주고받습니다. 사용자 채널 모드에서는 한 프로그램이 컨트롤러를 단독으로 사용합니다.
+
+- **도우미**: 채널을 열려면 `CAP_NET_ADMIN`이 필요합니다. 이 권한은 `bluecaster-hci-open`에만 있습니다. 코어는 소켓 쌍의 한쪽 끝을 표준 입력으로 넘겨 도우미를 시작합니다. 도우미는 컨트롤러를 끄고, 채널을 열고, 권한을 내려놓고, 소켓을 코어에 넘긴 다음 종료합니다. 도우미의 인수와 코어에 보내는 응답은 `hci-open-proto`가 정의합니다.
+- **펌웨어**: `bt-stack`이 칩 로더를 건너뛰므로 Realtek 칩도 작동합니다.
+- **패킷**: 읽기와 쓰기 한 번에 패킷 하나가 통째로 오갑니다. 소켓은 데이터가 1023바이트를 넘는 ACL 패킷을 거부하므로, `bt-engine`이 패킷을 이 한도 안으로 유지합니다.
+- **지원되지 않음**: 음성 링크. 커널이 패킷을 받기는 하지만 어댑터로 보내지 않습니다.
+- **반환**: 소켓이 닫히면, 충돌 뒤라도 커널이 컨트롤러를 꺼진 상태로 시스템에 돌려줍니다. 정상 종료할 때는 BlueCaster가 먼저 컨트롤러를 재설정합니다. 충돌 뒤에는 컨트롤러를 다시 켤 때까지 연결된 헤드폰이 연결된 채로 남습니다.
+
+`tools/emu/hci_socket_test.py`가 커널의 가상 USB 어댑터로 이 경로를 테스트합니다.
+
 ## 크레이트 구조
 
 코드는 Cargo 워크스페이스 하나(저장소 루트의 `Cargo.toml`)입니다.
 
 - **라이브러리**: `crates/<layer>/<crate>`. 계층마다 폴더가 하나씩 있습니다.
-- **프로그램**: `app/src/core`, `app/src/ui`, `app/src/driver`.
+- **프로그램**: `app/src/core`, `app/src/ui`, `app/src/driver`, `app/src/hci-open`.
 - 외부에서 가져온 `aptx-adaptive` 크레이트는 `codec-aptx-adaptive`의 경로 종속성이며 워크스페이스에는 포함되지 않습니다.
 - `unsafe` 코드는 `*-sys` 크레이트와 `win-sys`에만 허용됩니다. 그 밖의 모든 크레이트에는 `#![forbid(unsafe_code)]`가 지정되어 있습니다.
 
@@ -143,7 +163,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 - transport의 크레이트는 스택(`btstack-sys`, `bt-host`)에 의존하지 않습니다.
 - processing의 크레이트도 스택에 의존하지 않습니다.
 - `vendor-control`도 스택에 의존하지 않습니다. 연결된 장치와는 `link-api`의 트레이트를 통해서만 통신하며, `bt-host`가 이 트레이트를 구현합니다.
-- `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. `bt-host`는 스택의 구성과 시작에만 직접 사용합니다. 키 파일은 `bt-store`에, HCI 캡처는 `bt-hci`에 있습니다.
+- `bluecaster-core`도 실행 중인 스택을 `bt-api`를 통해서만 호출합니다. 스택이 시작할 때 쓰는 구성은 `bt-config`에 있습니다. 스택의 이름을 직접 쓰는 곳은 `stack.rs`뿐입니다. Windows의 `bt-host` 또는 BlueCaster 자체 스택 `bt-stack-host`입니다. 키 파일은 `bt-store`에, HCI 캡처는 `bt-hci`에 있습니다.
 - 스택은 인코더에 의존하지 않으며 코덱도 알지 못합니다. `bt-host`는 자신의 스트림 엔드포인트와 각 구성을 `bt-api`를 통해 원시 코덱 정보로 받고, 장치의 기능도 같은 방식으로 위로 전달합니다. 인코딩된 패킷은 `media-queue`에서 받습니다.
 - 스택은 운영 체제를 호출하는 크레이트에 직접적으로도 간접적으로도 의존하지 않습니다. 시작할 때 코어가 `bt-hci`의 `TransportSource` 트레이트로 `bt-host`에 전송 계층을 전달합니다. 이 트레이트는 `hci-transport`가 구현합니다.
 
@@ -164,9 +184,9 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 
 | 폴더 | 크레이트 | 역할 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백), 앱 목록, 테스트 톤, 멈춘 소스 다시 열기(`supervise`) |
+| `crates/audio` | `audio-capture` | WASAPI 캡처(`wasapi` 크레이트): 시스템 루프백, 가상 장치, 한 응용 프로그램(프로세스 루프백). Linux에서는 PipeWire 캡처(`pipewire` 크레이트): 기본 출력 장치, BlueCaster 자체 출력 장치. 앱 목록, 테스트 톤, 멈춘 소스 다시 열기(`supervise`) |
 | `crates/audio` | `audio-render` | Windows로 내보내는 오디오: 헤드셋 마이크와 A2DP 싱크 도구의 음악을 출력 장치에서 재생(WASAPI), WAV 파일, 두 번째 출력의 테스트 신호 |
-| `crates/audio` | `audio-devices` | Windows 오디오 장치: 장치 목록, 기본 장치, 출력 볼륨, 앱별 볼륨(볼륨 믹서) |
+| `crates/audio` | `audio-devices` | 시스템의 오디오 장치: 장치 목록, 기본 장치, 출력 볼륨, 앱별 볼륨(볼륨 믹서, Windows 전용) |
 | `crates/audio` | `audio-driver-proto` | 앱과 BlueCaster 자체 가상 오디오 드라이버 사이의 메시지 |
 | `crates/audio` | `pcm-link` | 두 프로세스 사이의 PCM: 공유 메모리의 lock-free 링 버퍼와 깨우기 이벤트 |
 | `crates/audio` | `test-signal` | 측정용 테스트 신호(톤, 스윕, 노이즈, 클릭)와 그 WAV 파일 |
@@ -195,12 +215,16 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `crates/profiles` | `vendor-control` | 헤드폰 제조사 고유의 제어 프로토콜(노이즈 컨트롤, EQ, 멀티포인트, 배터리, 코덱 설정). RFCOMM, 클래식 L2CAP, GATT 사용 |
 | `crates/stack` | `btstack-sys` | `cc`(MSVC)로 BTstack 빌드, 직접 작성한 FFI 선언과 안전한 래퍼, `btstack_config.h`. BTstack은 자체 run loop 스레드에서만 호출할 수 있으며, `!Send`인 `Stack` 토큰이 이를 강제함 |
 | `crates/stack` | `bt-host` | BTstack을 전용 스레드에서 실행하고, 명령과 타입이 지정된 이벤트로 구동: GAP, A2DP Source, AVRCP, SDP, 패스스루용 RFCOMM 채널(`rfcomm.*`), 장치의 SDP 서비스, AFH, `bt-chips`의 칩 로더, 칩 프로브, 칩 스크립트 실행, LE Audio(`le/`) |
+| `crates/stack` | `bt-config` | 스택 자체는 포함하지 않는, 스택의 시작 구성: `HostConfig`, 어댑터 이름, AFH 채널 정책, 미디어 플러시 시간 제한 |
 | `crates/stack` | `bt-api` | 스택 위의 코드가 사용하는, 스택에 의존하지 않는 API. 역할별 호출(A2DP 스트림, 볼륨과 버튼, 음성 링크, LE Audio, 브로드캐스트, 보청기, 키보드와 마우스, 페어링, 장치 검색, RFCOMM, L2CAP, GATT, SDP)의 트레이트와 그 데이터 타입. 원시 코덱 정보로 된 A2DP 스트림 엔드포인트. `bt-host`가 `BtHost`에 구현함 |
 | `crates/stack` | `bt-store` | 페어링 파일: 링크 키, LE 본드, Windows에서 가져온 LE 키, 조정 세트, GATT 캐시, HID 디스크립터. 스택이 실행 중일 때는 `bt-host`가 사용하고, 중지되어 있을 때는 코어가 변경함 |
 | `crates/transport` | `bt-hci` | 스택과 HCI 전송 계층 사이의 약속: 패킷, USB 제어 요청, 스택으로 돌아가는 경로, HCI 캡처(`.pklg`) |
-| `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2"), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4 |
+| `crates/transport` | `hci-transport` | `nusb`를 사용한 USB를 통한 HCI("H2")(WinUSB, macOS의 IOKit, Linux의 usbfs), 가상 컨트롤러(`tools/emu`)로의 TCP를 통한 H4, 그리고 Linux에서는 `bluecaster-hci-open`이 여는 원시 소켓을 통한 HCI |
 | `crates/transport` | `bt-chips` | HCI 초기화 전 컨트롤러 준비: 칩 로더(`bringup`), 펌웨어 찾기, 칩 프로브와 칩 스크립트, 칩 감지 |
+| `crates/transport` | `hci-socket-sys` | 커널의 Bluetooth 드라이버에서 컨트롤러를 넘겨받는 Linux 시스템 호출: 소켓 열기, 컨트롤러 끄기, 바인드. `bluecaster-hci-open`만 사용 |
+| `crates/transport` | `hci-open-proto` | 코어가 `bluecaster-hci-open`에 넘기는 인수와 도우미의 응답 |
 | `crates/transport` | `driver-proto` | 앱과 BlueCaster 자체 USB 드라이버가 주고받는 메시지 |
+| `crates/transport` | `driver-logic` | BlueCaster 자체 USB 드라이버가 Windows를 호출하지 않고 내리는 판단. 드라이버 키트 없이 테스트할 수 있음. 드라이버만 사용 |
 | `crates/transport` | `driver-info` | USB 어댑터와 드라이버에 대해 Windows가 가진 정보를 담은 데이터: 장치의 ID와 상태, 드라이버 패키지의 INF, Zadig 같은 도구가 생성한 패키지, 설치된 드라이버. `win-sys`가 읽고 `bt-chips`와 코어가 사용 |
 | `crates/platform` | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
 | `crates/platform` | `os-api` | 코어가 Windows에서 필요로 하는 기능: 역할별 트레이트(암호화된 파일, USB 어댑터, Windows 자체 Bluetooth, Wi-Fi, 전원, 시스템 정보, 프로세스, 입력, 이름)와 데이터 형식 |
@@ -216,6 +240,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: 코어, 트레이(`tao` 이벤트 루프 위의 `tray-icon`), IPC 서버, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI(`gpui-kit`)로 만든 화면, 컨트롤, 테마와 트레이 플라이아웃 창 |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: 관리자 권한으로 실행되는 도우미 |
+| `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | 코어를 위해 커널의 Bluetooth 드라이버에서 컨트롤러를 넘겨받는 Linux용 도우미 |
 
 ## 오디오 경로와 스레드
 
@@ -385,7 +410,7 @@ sequenceDiagram
   - AVRCP 절대 볼륨과 헤드폰 버튼
   - AFH 호스트 채널 분류 및 연결 품질 화면용 RSSI / AFH 읽기
 - **펌웨어 로딩**
-  - Realtek과 Broadcom은 BTstack의 칩셋 드라이버로 처리
+  - Realtek과 Broadcom은 BTstack의 칩셋 드라이버로 처리. BlueCaster 자체 스택은 그 대신 `bt-chips`의 로더를 사용
   - Intel(레거시 및 TLV 부트로더)은 공통 칩 로더 인터페이스(`bringup`) 위의 Rust 코드로 처리
   - 로더, 칩 프로브, 칩 스크립트는 `bt-chips` 크레이트에 있음. `bt-host`가 자체 스레드에서 이를 실행
   - 어댑터가 시작되는 동안 어댑터 화면에 진행 상황이 표시됨
@@ -404,11 +429,15 @@ sequenceDiagram
 
 ### 오디오 캡처 (`audio-capture`)
 
-Windows Audio Session API로 오디오를 실시간 캡처합니다.
+오디오를 실시간으로 캡처합니다. Windows에서는 `audio-capture`가 Windows Audio Session API를 사용합니다.
 
 - **소스**: 기본 출력 장치의 시스템 루프백, 선택한 (가상) 장치의 루프백, 또는 한 응용 프로그램과 그 하위 프로세스의 프로세스 루프백(Windows 10 빌드 19041 이상)
 - **형식**: 장치의 공유 모드 믹스 형식(보통 float32)을 그대로 넘깁니다. 파이프라인이 인코더용으로 변환합니다.
 - **응용 프로그램 모드**: 응용 프로그램이 시작되기를 기다리고, 다시 시작되면 캡처를 재개합니다.
+- **Linux**(`src/linux/`): PipeWire(`pipewire` 크레이트)로 캡처합니다. 응용 프로그램 하나만 캡처하는 소스는 없습니다.
+  - 시스템 루프백은 기본 출력 장치를 녹음하고, 기본 장치가 바뀌면 새 장치를 따라갑니다.
+  - 가상 장치는 BlueCaster 자체 가상 오디오 장치(스피커만)입니다. 이 장치는 캡처 스트림 자체이므로 캡처하는 동안에만 존재하고 드라이버가 필요 없습니다. 같은 용도의 [Windows 드라이버](../virtual-audio-driver-dev)는 개발 중입니다.
+  - PipeWire가 소리를 요청된 샘플링 속도로 변환하고, 자체 실시간 스레드에서 float32로 넘깁니다.
 - **앱 볼륨**(`audio-devices`): Windows 볼륨 믹서처럼 기본 출력에서 앱의 볼륨과 음소거를 설정합니다.
   - 세션 볼륨은 루프백 캡처에도 반영됩니다.
   - System Loopback 스트림 중 코어가 그 출력을 음소거하고 있을 때도 마찬가지입니다(`bluecaster-core::mute_output`).

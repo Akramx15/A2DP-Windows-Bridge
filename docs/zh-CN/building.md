@@ -64,6 +64,23 @@ pwsh ./build.ps1
 cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-ui
 ```
 
+## 在 Linux 上构建 {#linux}
+
+在 Linux 上只能构建命令行程序 `bluecaster-core`。在 Ubuntu 24.04 或 Debian 上，先安装所需的软件包，再构建：
+
+```bash
+sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
+cargo build --release -p bluecaster-core-exe
+```
+
+捕获声音的测试还需要 `pipewire`、`pipewire-bin` 和 `wireplumber` 软件包。这些测试在自己的 PipeWire 会话中运行，与桌面的会话相互独立：
+
+```bash
+python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewire -- --test-threads 1
+```
+
+使用 `target/release/bluecaster-core --cli` 启动程序。如何设置适配器的访问权限、如何选择要发送的声音，请参阅[安装与设置](setup#linux)。
+
 ## 如果克隆时没有使用 `--recursive`
 
 ```bash
@@ -91,7 +108,7 @@ BlueCaster/
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout
 │   ├── profiles/           le-audio, auracast, voice-link, lan-audio, hid-types, hid-input, input-helper, link-api, vendor-control
 │   ├── stack/              bt-api, bt-store, bt-host, btstack-sys
-│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-info
+│   ├── transport/          bt-hci, bt-chips, hci-transport, driver-proto, driver-logic, driver-info
 │   ├── platform/           win-sys, os-api, os-host, ipc, service-trust, session-host, extern-version
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)

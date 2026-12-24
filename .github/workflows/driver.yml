@@ -12,8 +12,10 @@ on:
   pull_request:
     paths: &paths
       - "drivers/**"
-      # The contract with the app: the driver builds it by path
+      # The contract with the app and the logic without WDK calls: the USB
+      # driver builds both by path
       - "crates/transport/driver-proto/**"
+      - "crates/transport/driver-logic/**"
       # What the driver's build takes from the repository
       - ".cargo/config.toml"
       - "rust-toolchain.toml"

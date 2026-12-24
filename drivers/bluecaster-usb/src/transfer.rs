@@ -14,6 +14,7 @@ use core::mem::size_of;
 use core::ptr::null_mut;
 
 use driver_logic::request;
+use driver_logic::stats;
 use driver_logic::table::{Claims, Table};
 use driver_proto::{ControlRequest, PIPE_READ_TIME, PipeRequest, check};
 use wdk_sys::{
@@ -357,6 +358,7 @@ unsafe extern "C" fn completed(
     _params: PWDF_REQUEST_COMPLETION_PARAMS,
     _context: WDFCONTEXT,
 ) {
+    let returned_at = wdf::interrupt_time_precise();
     // SAFETY: WDF returns the request we sent, ours again; its context was
     // filled before sending.
     let rctx = unsafe { request_context(request) };
@@ -366,15 +368,18 @@ unsafe extern "C" fn completed(
     let nt = unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, request) };
     // SAFETY: rctx.urb is the request's URB (memory parented to the request,
     // alive until it completes); the USB stack is done with it.
-    let (usbd, transferred) = unsafe {
+    let (usbd, transferred, kind) = unsafe {
         match rctx.kind {
             Kind::Control => {
+                // Both directions are one kind
                 let t = &(*rctx.urb).__bindgen_anon_1.UrbControlTransferEx;
-                (t.Hdr.Status, t.TransferBufferLength as usize)
+                (t.Hdr.Status, t.TransferBufferLength as usize, stats::Kind::Control)
             }
             _ => {
                 let t = &(*rctx.urb).__bindgen_anon_1.UrbBulkOrInterruptTransfer;
-                (t.Hdr.Status, t.TransferBufferLength as usize)
+                let read = t.TransferFlags & urb::TRANSFER_DIRECTION_IN != 0;
+                let kind = if read { stats::Kind::PipeIn } else { stats::Kind::PipeOut };
+                (t.Hdr.Status, t.TransferBufferLength as usize, kind)
             }
         }
     };
@@ -400,5 +405,6 @@ unsafe extern "C" fn completed(
     }
     // Never report more than the app's buffer holds
     let transferred = transferred.min(rctx.length);
+    ctx.stats.transfer(kind, st, transferred, wdf::interrupt_time_precise().saturating_sub(returned_at));
     wdf::complete(request, st, if status::succeeded(st) { transferred } else { 0 });
 }

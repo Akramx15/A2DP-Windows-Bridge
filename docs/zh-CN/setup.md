@@ -279,3 +279,86 @@ BlueCaster 会使用找到的第一个使用 WinUSB 的适配器。要使用另�
 - 冷启动后，适配器需要日志中列出的 `ibt-*.sfi` 和 `ibt-*.ddc` 文件。
 - 如果装有 Intel 的 Windows 驱动程序，BlueCaster 会从中读取这些文件。否则，请将 linux-firmware `intel/` 中的文件放入固件文件夹。
 - 7260 / 3160 / 7265 / 3165 / 3168 无需文件。
+
+---
+
+## Linux（实验性） {#linux}
+
+目前还没有发布 Linux 版本。你可以[从源代码构建](building#linux) BlueCaster 的命令行程序 `bluecaster-core`。BlueCaster 尚未在 Linux 上用真实的 USB 适配器测试过。
+
+在 Linux 上无需安装驱动程序。BlueCaster 可以通过两种方式使用适配器：
+
+| | 通过系统的驱动程序 | 直接使用 |
+|:--|:--|:--|
+| 适配器 | Linux 支持的所有蓝牙适配器，包括内置适配器 | 仅部分 USB 适配器。许多 Realtek 适配器（如 TP-Link UB500）无法使用 |
+| 耳机麦克风 | 不支持 | 尚不支持 |
+| 准备工作 | 安装一个小型辅助程序 | 安装一条 udev 规则 |
+| 选项 | `--hci-socket hci0` | 无（默认） |
+
+请先尝试通过系统的驱动程序使用适配器。只有在无法安装辅助程序时，才直接使用适配器。
+
+两种方式目前都不支持 LE Audio。
+
+{: .warning }
+BlueCaster 使用适配器期间，系统自带的蓝牙无法使用该适配器。通过该适配器连接的键盘、鼠标和其他设备会断开连接。
+
+### 通过系统的驱动程序使用 {#linux-system-driver}
+
+1. 构建 BlueCaster 及其辅助程序：
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. 安装辅助程序。脚本需要 `setcap`（在 Debian 和 Ubuntu 上是 `libcap2-bin` 软件包，在 Fedora 上是 `libcap`）。
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. 查看适配器的名称。第一个适配器通常是 `hci0`。
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. 用该名称和耳机的蓝牙地址启动 BlueCaster：
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **权限**：辅助程序替 BlueCaster 打开适配器，因此运行 BlueCaster 时无需 `sudo`。这台计算机上的所有用户都可以使用辅助程序。
+- **更新**：更新 BlueCaster 后，请重新运行安装脚本。
+- **适配器正在使用中**：如果 BlueCaster 提示适配器正在使用中，请在系统设置中关闭蓝牙，然后重试。
+- **把适配器交还给系统**：退出 BlueCaster，系统就能重新使用适配器。如果蓝牙仍处于关闭状态，请在系统设置中打开蓝牙。
+
+### 直接使用适配器 {#linux-direct}
+
+1. 安装源代码文件夹中的 udev 规则：
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. 拔下适配器后重新插入。
+
+- **把适配器交还给系统**：退出 BlueCaster。如果系统的蓝牙仍然无法使用适配器，请拔下适配器后重新插入。
+- **固件**：BlueCaster 先在自己的固件文件夹中查找，然后在 `/lib/firmware` 中查找。BlueCaster 无法读取压缩文件（`.zst`、`.xz`）。请把这些文件解压到 BlueCaster 的固件文件夹中。
+- **Realtek 适配器**：用于 TP-Link UB500 等适配器的固件加载程序是新编写的，尚未在实际硬件上测试。请参阅 [Linux 上的 Realtek 芯片](chip-support#realtek-chips-on-linux)。
+
+### 选择要发送的声音 {#linux-sound}
+
+BlueCaster 需要 [PipeWire](https://pipewire.org) 和 WirePlumber 会话管理器才能捕获声音。Ubuntu、Fedora 和 Debian（使用 GNOME）当前的桌面版默认使用 PipeWire。如果系统使用 PulseAudio，请先切换到 PipeWire。
+
+| 选项 | 发送的声音 | 扬声器 |
+|:-------|:------|:--------------|
+| 无 | 默认输出设备的声音 | 继续播放 |
+| `-m virtual` | 应用向 **BlueCaster** 输出设备播放的所有声音 | 无声 |
+| `-m virtual --audio-device <name>` | PipeWire 节点名称为 `<name>` 的输出设备的声音 | 无声，除非选择的是扬声器自身的设备 |
+
+- **如果只想在耳机中听到声音**，请使用 `-m virtual`。BlueCaster 会添加一个名为 **BlueCaster** 的输出设备，并在串流期间把它设为默认设备。串流结束后，BlueCaster 会恢复之前的默认输出设备。
+- **不带选项时**，扬声器也会继续播放。即使把扬声器静音，耳机仍会继续播放。
+- 如果在串流期间更改默认输出设备，BlueCaster 会切换到新设备。
+- 在 Linux 上，BlueCaster 目前还不能只捕获单个应用。

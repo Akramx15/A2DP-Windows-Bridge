@@ -279,3 +279,86 @@ BlueCaster, bulduğu ilk WinUSB bağdaştırıcısını kullanır. Başka bir ba
 - Soğuk başlatmadan sonra bağdaştırıcı, günlükte adı geçen `ibt-*.sfi` ve `ibt-*.ddc` dosyalarına ihtiyaç duyar.
 - Intel'in Windows sürücüsü yüklüyse BlueCaster bu dosyaları sürücüden okur. Yüklü değilse linux-firmware `intel/` klasöründeki dosyaları üretici yazılımı klasörüne koyun.
 - 7260 / 3160 / 7265 / 3165 / 3168 için dosya gerekmez.
+
+---
+
+## Linux (Deneysel) {#linux}
+
+Henüz bir Linux sürümü yok. BlueCaster'ın komut satırı programı `bluecaster-core`'u [kaynak koddan](building#linux) derleyebilirsiniz. BlueCaster, Linux'ta henüz gerçek USB bağdaştırıcılarıyla test edilmedi.
+
+Linux'ta sürücü yüklemeniz gerekmez. BlueCaster bir bağdaştırıcıyı iki yolla kullanabilir:
+
+| | Sistemin sürücüsü üzerinden | Doğrudan |
+|:--|:--|:--|
+| Bağdaştırıcılar | Yerleşik olanlar dahil, Linux'un desteklediği tüm Bluetooth bağdaştırıcıları | Yalnızca bazı USB bağdaştırıcıları. TP-Link UB500 gibi birçok Realtek bağdaştırıcısı çalışmaz |
+| Kulaklık seti mikrofonu | Desteklenmez | Henüz desteklenmiyor |
+| Kurulum | Küçük bir yardımcı program yükleyin | Bir udev kuralı yükleyin |
+| Seçenek | `--hci-socket hci0` | Yok (varsayılan) |
+
+Sistemin sürücüsüyle başlayın. Bağdaştırıcıyı yalnızca yardımcı programı yükleyemiyorsanız doğrudan kullanın.
+
+İki yol da henüz LE Audio'yu desteklemiyor.
+
+{: .warning }
+BlueCaster bir bağdaştırıcıyı kullanırken sistemin kendi Bluetooth'u o bağdaştırıcıyı kullanamaz. O bağdaştırıcı üzerinden bağlı klavyelerin, farelerin ve diğer cihazların bağlantısı kesilir.
+
+### Sistemin sürücüsünü kullanma {#linux-system-driver}
+
+1. BlueCaster'ı ve yardımcı programını derleyin:
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. Yardımcı programı yükleyin. Betik `setcap` komutuna ihtiyaç duyar (Debian ve Ubuntu'da `libcap2-bin`, Fedora'da `libcap` paketi).
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. Bağdaştırıcınızın adını bulun. İlk bağdaştırıcının adı genellikle `hci0` olur.
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. BlueCaster'ı bu adla ve kulaklığınızın Bluetooth adresiyle başlatın:
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **İzin:** Yardımcı program bağdaştırıcıyı BlueCaster için açar. Bu nedenle BlueCaster'ı `sudo` olmadan çalıştırabilirsiniz. Bu bilgisayarın tüm kullanıcıları yardımcı programı kullanabilir.
+- **Güncelleştirmeler:** BlueCaster'ı güncelleştirdikten sonra yükleme betiğini yeniden çalıştırın.
+- **Bağdaştırıcı kullanımda:** BlueCaster bağdaştırıcının kullanımda olduğunu bildirirse sistem ayarlarından Bluetooth'u kapatın ve yeniden deneyin.
+- **Bağdaştırıcıyı sisteme geri verme:** BlueCaster'dan çıkın. Ardından sistem bağdaştırıcıyı yeniden kullanabilir. Bluetooth kapalı kalırsa sistem ayarlarından Bluetooth'u açın.
+
+### Bağdaştırıcıyı doğrudan kullanma {#linux-direct}
+
+1. Kaynak kod klasöründeki udev kuralını yükleyin:
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. Bağdaştırıcıyı çıkarıp yeniden takın.
+
+- **Bağdaştırıcıyı sisteme geri verme:** BlueCaster'dan çıkın. Sistemin Bluetooth'u bağdaştırıcıyı hâlâ kullanamıyorsa bağdaştırıcıyı çıkarıp yeniden takın.
+- **Üretici yazılımı:** BlueCaster önce kendi üretici yazılımı klasörüne, sonra `/lib/firmware` klasörüne bakar. BlueCaster sıkıştırılmış dosyaları (`.zst`, `.xz`) okuyamaz. Bu dosyaların sıkıştırmasını BlueCaster'ın üretici yazılımı klasörüne açın.
+- **Realtek bağdaştırıcıları:** TP-Link UB500 gibi bağdaştırıcıların üretici yazılımı yükleyicisi yenidir ve henüz gerçek donanımda test edilmedi. Bkz. [Linux'ta Realtek yongaları](chip-support#realtek-chips-on-linux).
+
+### Gönderilecek sesi seçme {#linux-sound}
+
+BlueCaster'ın ses yakalaması için WirePlumber oturum yöneticisiyle birlikte [PipeWire](https://pipewire.org) gerekir. Ubuntu, Fedora ve Debian'ın (GNOME ile) güncel masaüstü sürümleri varsayılan olarak PipeWire kullanır. PulseAudio kullanan bir sistemde önce PipeWire'a geçin.
+
+| Seçenek | Gönderilen | Hoparlörleriniz |
+|:--------|:-----------|:----------------|
+| Yok | Varsayılan çıkış cihazının sesi | Çalmaya devam eder |
+| `-m virtual` | Uygulamaların **BlueCaster** çıkış cihazında çaldığı her şey | Sessiz |
+| `-m virtual --audio-device <name>` | PipeWire düğüm adı bu olan çıkış cihazının sesi | Sessiz (hoparlörlerin kendi cihazını seçmediyseniz) |
+
+- **Sesi yalnızca kulaklıkta duymak için** `-m virtual` kullanın. BlueCaster, **BlueCaster** adlı bir çıkış cihazı ekler ve akış sırasında bu cihazı varsayılan yapar. Akış bitince BlueCaster önceki varsayılan çıkış cihazınızı geri yükler.
+- **Seçenek vermezseniz** hoparlörleriniz de çalmaya devam eder. Hoparlörlerin sesini kapatırsanız kulaklık çalmaya devam eder.
+- Akış sırasında varsayılan çıkış cihazını değiştirirseniz BlueCaster yeni cihaza geçer.
+- BlueCaster, Linux'ta henüz tek bir uygulamanın sesini yakalayamaz.

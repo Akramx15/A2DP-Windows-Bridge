@@ -118,6 +118,7 @@ fn default_dispatch(
         ioctl::GET_DEVICE_INFO => get_device_info(ctx, request, input_len, output_len).into(),
         ioctl::GET_CONFIG_DESCRIPTOR => get_config_descriptor(ctx, request, input_len, output_len).into(),
         ioctl::GET_ALT_SETTING => get_alt_setting(ctx, fctx, request, input_len, output_len).into(),
+        ioctl::GET_STATS => get_stats(ctx, request, input_len, output_len).into(),
         ioctl::QUERY_PIPES => query_pipes(ctx, fctx, request, input_len, output_len).into(),
         ioctl::CONTROL_IN => sent(transfer::control(ctx, request, input_len, output_len, true)),
         ioctl::CONTROL_OUT => sent(transfer::control(ctx, request, input_len, output_len, false)),
@@ -192,6 +193,11 @@ fn passive_dispatch(
 fn get_version(request: WDFREQUEST, input_len: usize, output_len: usize) -> Result<usize, NtStatus> {
     request::no_input(input_len)?;
     wdf::write_output(request, output_len, &VersionInfo::current(DRIVER_VERSION))
+}
+
+fn get_stats(ctx: &DeviceContext, request: WDFREQUEST, input_len: usize, output_len: usize) -> Result<usize, NtStatus> {
+    check::stats(input_len, output_len).map_err(status::invalid)?;
+    wdf::write_output(request, output_len, &ctx.stats.answer())
 }
 
 fn get_device_info(ctx: &DeviceContext, request: WDFREQUEST, input_len: usize, output_len: usize) -> Result<usize, NtStatus> {

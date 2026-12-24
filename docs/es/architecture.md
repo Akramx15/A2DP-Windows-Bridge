@@ -129,12 +129,32 @@ El transporte USB conserva los pasos de recuperación que necesitaron los adapta
 - Aplica un tiempo de espera a los comandos HCI
 - Envía HCI Reset al cerrar el adaptador, salvo a un controlador que sigue en su bootloader
 
+### La pila propia de BlueCaster sobre USB {#bluecasters-own-stack-on-usb}
+
+La pila propia de BlueCaster (`bt-stack-host`) usa el mismo transporte USB. Es la única pila fuera de Windows. En Windows, la variable de entorno `BLUECASTER_STACK=rust` selecciona esta pila para el desarrollo.
+
+- **Linux**: El transporte toma el adaptador del controlador Bluetooth del kernel a través de usbfs y, al cerrar, lo devuelve a ese controlador. El transporte no admite transferencias isócronas, así que el micrófono de los auriculares no funciona.
+- **Firmware**: `bt-stack` ejecuta los cargadores de chips de `bt-chips` antes de configurar el controlador HCI. `realtek_common` cubre la mayoría de los chips Realtek (RTL8761B y otros). `bt-stack` rechaza los chips Realtek que no tienen cargador.
+- **Orden de los paquetes**: Los eventos y los datos ACL llegan por endpoints USB distintos, así que pueden llegar desordenados. `bt-engine` retiene los datos de un enlace nuevo hasta que llega el evento que anuncia ese enlace.
+
+### La pila propia de BlueCaster sobre el controlador Bluetooth del kernel (Linux) {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
+
+Con `--hci-socket hci0`, el controlador Bluetooth del kernel conserva el adaptador y carga su firmware. BlueCaster intercambia paquetes HCI con el controlador HCI a través de un socket HCI sin procesar en modo de canal de usuario, que da a un solo programa el uso exclusivo del controlador HCI.
+
+- **Programa auxiliar**: Abrir el canal requiere `CAP_NET_ADMIN`. Solo `bluecaster-hci-open` tiene esta capacidad. El núcleo inicia el programa auxiliar con un extremo de un par de sockets como entrada estándar. El programa auxiliar apaga el controlador HCI, abre el canal, renuncia a la capacidad, pasa el socket al núcleo y termina. `hci-open-proto` define los argumentos del programa auxiliar y sus respuestas al núcleo.
+- **Firmware**: `bt-stack` omite los cargadores de chips, así que los chips Realtek también funcionan.
+- **Paquetes**: Cada lectura y cada escritura lleva un paquete completo. El socket rechaza los paquetes ACL con más de 1023 bytes de datos, así que `bt-engine` mantiene los paquetes dentro de ese límite.
+- **No compatible**: Los enlaces de voz. El kernel acepta los paquetes, pero no los envía al adaptador.
+- **Devolución**: Cuando el socket se cierra, incluso tras un fallo, el kernel devuelve el controlador HCI al sistema, apagado. En una salida normal, BlueCaster restablece antes el controlador HCI. Tras un fallo, los auriculares conectados siguen conectados hasta que el controlador HCI se vuelve a encender.
+
+`tools/emu/hci_socket_test.py` prueba esta ruta con un adaptador USB virtual en el kernel.
+
 ## Estructura de crates {#crate-structure}
 
 El código es un único workspace de Cargo (`Cargo.toml` en la raíz del repositorio).
 
 - **Bibliotecas**: `crates/<layer>/<crate>`, una carpeta por capa.
-- **Programas**: `app/src/core`, `app/src/ui` y `app/src/driver`.
+- **Programas**: `app/src/core`, `app/src/ui`, `app/src/driver` y `app/src/hci-open`.
 - El crate `aptx-adaptive`, incluido en el repositorio, es una dependencia por ruta de `codec-aptx-adaptive` y queda fuera del workspace.
 - Solo los crates `*-sys` y `win-sys` pueden contener código `unsafe`. Todos los demás crates tienen `#![forbid(unsafe_code)]`.
 
@@ -143,7 +163,7 @@ El audio pasa por las capas en este orden: audio → codecs → processing → p
 - Los crates de transport no dependen de la pila (`btstack-sys`, `bt-host`).
 - Los crates de processing tampoco dependen de la pila.
 - `vendor-control` tampoco depende de la pila. Solo se comunica con un dispositivo conectado a través de los traits de `link-api`, que implementa `bt-host`.
-- `bluecaster-core` también llama a la pila en ejecución solo a través de `bt-api`. Usa `bt-host` directamente solo para configurar e iniciar la pila. Los archivos de claves están en `bt-store` y la captura HCI, en `bt-hci`.
+- `bluecaster-core` también llama a la pila en ejecución solo a través de `bt-api`. `bt-config` contiene la configuración con la que se inicia una pila. Solo `stack.rs` nombra una pila: `bt-host` en Windows, o `bt-stack-host`, la pila propia de BlueCaster. Los archivos de claves están en `bt-store` y la captura HCI, en `bt-hci`.
 - La pila no depende de los codificadores ni conoce ningún códec. `bt-host` recibe sus extremos de transmisión y cada configuración a través de `bt-api` como información de códec sin procesar, y entrega las capacidades de un dispositivo de la misma forma. `bt-host` recibe los paquetes codificados de `media-queue`.
 - La pila no depende de ningún crate que llame al sistema operativo, ni siquiera de forma indirecta. Al iniciarse, el núcleo entrega a `bt-host` su transporte como el trait `TransportSource` de `bt-hci`. `hci-transport` implementa ese trait.
 
@@ -164,9 +184,9 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 
 | Carpeta | Crate | Función |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback del sistema, dispositivo virtual, una aplicación (loopback de proceso); lista de aplicaciones, tono de prueba, reapertura de una fuente que se detuvo (`supervise`) |
+| `crates/audio` | `audio-capture` | Captura WASAPI (crate `wasapi`): loopback del sistema, dispositivo virtual, una aplicación (loopback de proceso); en Linux, captura PipeWire (crate `pipewire`): dispositivo de salida predeterminado, dispositivo de salida propio de BlueCaster; lista de aplicaciones, tono de prueba, reapertura de una fuente que se detuvo (`supervise`) |
 | `crates/audio` | `audio-render` | Reproducción en Windows: el micrófono del auricular y la música de la herramienta de receptor A2DP en un dispositivo de salida (WASAPI), archivos WAV, señales de prueba en una segunda salida |
-| `crates/audio` | `audio-devices` | Los dispositivos de audio de Windows: listas de dispositivos, dispositivo predeterminado, volumen de salida, volumen por aplicación (Mezclador de volumen) |
+| `crates/audio` | `audio-devices` | Los dispositivos de audio del sistema: listas de dispositivos, dispositivo predeterminado, volumen de salida, volumen por aplicación (Mezclador de volumen, solo en Windows) |
 | `crates/audio` | `audio-driver-proto` | Los mensajes entre la aplicación y el controlador de audio virtual propio de BlueCaster |
 | `crates/audio` | `pcm-link` | PCM entre dos procesos: un búfer circular sin bloqueos en memoria compartida y un evento de activación |
 | `crates/audio` | `test-signal` | Señales de prueba para mediciones (tono, barrido, ruido, clics) y sus archivos WAV |
@@ -195,12 +215,16 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/profiles` | `vendor-control` | Los protocolos de control propios de los fabricantes de auriculares (cancelación de ruido, ecualizador, multipunto, batería, ajustes de códec) sobre RFCOMM, L2CAP clásico y GATT |
 | `crates/stack` | `btstack-sys` | Compila BTstack con `cc` (MSVC), declaraciones FFI escritas a mano y envoltorios seguros, `btstack_config.h`. BTstack solo puede llamarse en el hilo de su bucle de ejecución, algo que garantiza el token `!Send` `Stack` |
 | `crates/stack` | `bt-host` | Ejecuta BTstack en su propio hilo, controlado mediante comandos y eventos tipados: GAP, A2DP Source, AVRCP, SDP, canales RFCOMM para el paso directo (`rfcomm.*`), los servicios SDP de un dispositivo, AFH, la ejecución de los cargadores de chips, la lectura de datos del chip y los scripts de chip de `bt-chips`, LE Audio (`le/`) |
+| `crates/stack` | `bt-config` | Lo necesario para iniciar una pila, sin la pila: `HostConfig`, el nombre del adaptador, la política de canales AFH, el tiempo de espera de descarte de los paquetes multimedia |
 | `crates/stack` | `bt-api` | La interfaz independiente de la pila para el código que está por encima de ella: las llamadas por función (la transmisión A2DP, el volumen y los botones, el enlace de voz, LE Audio, las difusiones, los audífonos, los teclados y ratones, el emparejamiento, la búsqueda de dispositivos, RFCOMM, L2CAP, GATT, SDP) como traits y sus tipos de datos, además de los extremos de transmisión A2DP como información de códec sin procesar; `bt-host` implementa los traits para `BtHost` |
 | `crates/stack` | `bt-store` | Los archivos de emparejamiento: claves de enlace, vínculos LE, claves LE tomadas de Windows, conjuntos coordinados, la caché GATT y los descriptores HID. `bt-host` los usa mientras la pila está en ejecución, y el núcleo los modifica mientras está detenida |
 | `crates/transport` | `bt-hci` | El contrato entre la pila y sus transportes HCI: paquetes, solicitudes de control USB, el camino de vuelta a la pila; la captura HCI (`.pklg`) |
-| `crates/transport` | `hci-transport` | HCI sobre USB («H2») con `nusb`, y H4 sobre TCP hacia un controlador virtual (`tools/emu`) |
+| `crates/transport` | `hci-transport` | HCI sobre USB («H2») con `nusb` (WinUSB, IOKit en macOS, usbfs en Linux), H4 sobre TCP hacia un controlador virtual (`tools/emu`) y, en Linux, HCI sobre el socket sin procesar que abre `bluecaster-hci-open` |
 | `crates/transport` | `bt-chips` | La puesta en marcha del controlador antes de iniciar HCI: los cargadores de chips (`bringup`), la búsqueda del firmware, la lectura de datos del chip y los scripts de chip, la detección de chips |
+| `crates/transport` | `hci-socket-sys` | Las llamadas al sistema de Linux que toman un controlador HCI del controlador Bluetooth del kernel: abrir el socket, apagar el controlador HCI, enlazar. Solo lo usa `bluecaster-hci-open` |
+| `crates/transport` | `hci-open-proto` | Los argumentos que el núcleo pasa a `bluecaster-hci-open` y las respuestas del programa auxiliar |
 | `crates/transport` | `driver-proto` | Los mensajes entre la aplicación y el controlador USB propio de BlueCaster |
+| `crates/transport` | `driver-logic` | Lo que el controlador USB propio de BlueCaster decide sin llamar a Windows, para poder probarlo sin el kit de controladores. Solo lo usa ese controlador |
 | `crates/transport` | `driver-info` | Lo que Windows sabe de un adaptador USB y de su controlador, como datos simples: el dispositivo con sus identificadores y su estado, los INF de los paquetes de controladores, los paquetes generados por herramientas como Zadig y el controlador instalado. `win-sys` lee los datos; `bt-chips` y el núcleo los utilizan |
 | `crates/platform` | `win-sys` | API de Win32 sin biblioteca de Rust: MMCSS, el dispositivo de audio predeterminado (IPolicyConfig), la API WLAN (AFH), las notificaciones de energía, la clave Run, las teclas multimedia, la DACL de la canalización, la elevación, la asignación del controlador WinUSB (SetupAPI) y el Bluetooth propio de Windows (sus radios, dispositivos emparejados y claves de enlace) |
 | `crates/platform` | `os-api` | Lo que el núcleo necesita de Windows, con un trait por función (archivos cifrados, adaptadores USB, el Bluetooth de Windows, Wi-Fi, energía, información del sistema, el proceso, entrada y nombres), y sus tipos de datos |
@@ -216,6 +240,7 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: núcleo, bandeja (`tray-icon` sobre un bucle de eventos `tao`), servidor IPC, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: las pantallas, los controles y el tema, creados sobre GPUI (`gpui-kit`), y la ventana del panel desplegable de la bandeja |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: el auxiliar elevado |
+| `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | El programa auxiliar de Linux que toma un controlador HCI del controlador Bluetooth del kernel para el núcleo |
 
 ## Ruta del audio e hilos {#audio-path-and-threads}
 
@@ -385,7 +410,7 @@ Las betas de 2.0.2 tenían un solo orden de códecs para todos los dispositivos,
   - Volumen absoluto AVRCP y los botones de los auriculares
   - Clasificación de canales AFH del host y lecturas de RSSI / AFH para la vista de calidad del enlace
 - **Carga de firmware**
-  - Realtek y Broadcom mediante los controladores de chipset de BTstack
+  - Realtek y Broadcom mediante los controladores de chipset de BTstack. La pila propia de BlueCaster usa en su lugar los cargadores de `bt-chips`
   - Intel (bootloaders heredado y TLV) en Rust sobre la interfaz común de cargadores de chips (`bringup`)
   - Los cargadores, la lectura de datos del chip y los scripts de chip están en el crate `bt-chips`. `bt-host` los ejecuta en su propio hilo.
   - La pantalla Adaptador muestra el progreso de la carga mientras se inicia el adaptador
@@ -404,11 +429,15 @@ Las betas de 2.0.2 tenían un solo orden de códecs para todos los dispositivos,
 
 ### Captura de audio (`audio-capture`) {#audio-capture-audio-capture}
 
-Captura el audio en tiempo real mediante Windows Audio Session API.
+Captura el audio en tiempo real. En Windows, `audio-capture` usa Windows Audio Session API:
 
 - **Orígenes**: loopback del sistema del dispositivo de salida predeterminado, loopback de un dispositivo (virtual) elegido, o loopback de proceso de una aplicación y sus procesos secundarios (Windows 10 compilación 19041 o posterior)
 - **Formato**: entrega el formato de mezcla del modo compartido del dispositivo (normalmente float32). El pipeline lo convierte para el codificador.
 - **Modo Aplicación**: espera a que se inicie la aplicación y vuelve a capturarla tras un reinicio
+- **En Linux** (`src/linux/`), captura a través de PipeWire (crate `pipewire`), sin origen de una sola aplicación.
+  - El loopback del sistema graba el dispositivo de salida predeterminado y sigue al nuevo dispositivo cuando el predeterminado cambia.
+  - El dispositivo virtual es el dispositivo de audio virtual propio de BlueCaster (solo altavoz). El dispositivo es el propio flujo de captura, así que solo existe durante una captura y no necesita controlador. El [controlador de Windows](../virtual-audio-driver-dev) con el mismo fin está en desarrollo.
+  - PipeWire convierte el sonido a la frecuencia solicitada y entrega float32 en su hilo de tiempo real.
 - **Volumen de la aplicación** (`audio-devices`): ajusta el volumen y el silencio de una aplicación en la salida predeterminada, como hace el mezclador de volumen de Windows.
   - El volumen de una sesión se aplica a la captura loopback.
   - Esto se mantiene incluso mientras el núcleo silencia esa salida durante una transmisión con Loopback del sistema (`bluecaster-core::mute_output`).

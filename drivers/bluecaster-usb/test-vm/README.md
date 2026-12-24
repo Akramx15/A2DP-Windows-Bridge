@@ -211,6 +211,15 @@ the repository's `target\release`. Commands in the guest:
 With a protocol 1.1 driver, `hci` also checks reads that carry their
 completion time (`PIPE_READ_TIME`).
 
+With a protocol 1.2 driver, `basic`, `hci`, `sco`, `cycle` and `sleep` also
+check the driver's counters (`GET_STATS`). `sco` prints how many gaps the
+driver counted. The pauses described below should add some. If the count stays at 0
+there, the USB stack probably does not report the start frame.
+
+`sco` also reads after pauses of 5 to 300 ms, so that some reads lose every
+packet. These reads must succeed. The line shows how many reads lost every
+packet and with which USBD statuses. If none did, the check proves nothing.
+
 `driver_link_timing.exe` (`cargo build --release -p hci-transport
 --example driver_link_timing`, `examples\driver_link_timing.exe` in
 `AppFiles`) opens the adapter through the app's driver link and measures

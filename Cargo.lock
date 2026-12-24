@@ -578,6 +578,7 @@ version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "audio-devices",
  "cpal",
+ "mac-sys",
  "pcm-link",
  "pipewire",
  "serde",
@@ -594,6 +595,7 @@ name = "audio-devices"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "cpal",
+ "mac-sys",
  "pipewire",
  "serde",
  "serde_json",
@@ -4376,6 +4378,7 @@ name = "hci-transport"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-hci",
+ "driver-logic",
  "driver-proto",
  "hci-open-proto",
  "nusb",
@@ -5531,6 +5534,16 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "time",
  "uuid",
+]
+
+[[package]]
+name = "mac-sys"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "libc",
+ "mach2 0.6.0",
+ "objc2-core-audio",
+ "objc2-core-foundation",
 ]
 
 [[package]]
@@ -6728,6 +6741,7 @@ dependencies = [
  "futures-lite",
  "getrandom 0.3.4",
  "ipc",
+ "mac-sys",
  "oo7",
  "os-api",
  "security-framework",

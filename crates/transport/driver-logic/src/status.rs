@@ -33,16 +33,135 @@ const STATUS_DEVICE_REMOVED: NtStatus = nt(0xC000_02B6);
 const STATUS_INVALID_DEVICE_STATE: NtStatus = nt(0xC000_0184);
 const STATUS_DEVICE_DOES_NOT_EXIST: NtStatus = nt(0xC000_00C0);
 
-/// USBD_STATUS values, as usb.h (10.0.26100) defines them. bindgen has no
-/// constants for them (each is a cast macro), so they cannot be asserted
-/// against wdk-sys.
+/// USBD_STATUS values a transfer can end with, as usb.h (10.0.26100) defines
+/// them. bindgen has no constants for them (each is a cast macro), so they
+/// cannot be asserted against wdk-sys.
 pub mod usbd {
-    pub const SUCCESS: i32 = 0;
-    pub const STALL_PID: i32 = 0xC000_0004_u32 as i32;
-    pub const ENDPOINT_HALTED: i32 = 0xC000_0030_u32 as i32;
-    pub const CANCELED: i32 = 0xC001_0000_u32 as i32;
-    pub const TIMEOUT: i32 = 0xC000_6000_u32 as i32;
-    pub const DEVICE_GONE: i32 = 0xC000_7000_u32 as i32;
+    macro_rules! values {
+        ($($name:ident = $value:literal,)*) => {
+            $(pub const $name: i32 = $value as u32 as i32;)*
+            /// Each of them, for the tests
+            #[cfg(test)]
+            pub const ALL: &[i32] = &[$($name),*];
+        };
+    }
+
+    values! {
+        SUCCESS = 0,
+        CRC = 0xC000_0001_u32,
+        BTSTUFF = 0xC000_0002_u32,
+        DATA_TOGGLE_MISMATCH = 0xC000_0003_u32,
+        STALL_PID = 0xC000_0004_u32,
+        DEV_NOT_RESPONDING = 0xC000_0005_u32,
+        PID_CHECK_FAILURE = 0xC000_0006_u32,
+        UNEXPECTED_PID = 0xC000_0007_u32,
+        DATA_OVERRUN = 0xC000_0008_u32,
+        DATA_UNDERRUN = 0xC000_0009_u32,
+        BUFFER_OVERRUN = 0xC000_000C_u32,
+        BUFFER_UNDERRUN = 0xC000_000D_u32,
+        NOT_ACCESSED = 0xC000_000F_u32,
+        FIFO = 0xC000_0010_u32,
+        XACT_ERROR = 0xC000_0011_u32,
+        BABBLE_DETECTED = 0xC000_0012_u32,
+        DATA_BUFFER_ERROR = 0xC000_0013_u32,
+        NO_PING_RESPONSE = 0xC000_0014_u32,
+        ENDPOINT_HALTED = 0xC000_0030_u32,
+        INVALID_URB_FUNCTION = 0x8000_0200_u32,
+        INVALID_PARAMETER = 0x8000_0300_u32,
+        ERROR_BUSY = 0x8000_0400_u32,
+        INVALID_PIPE_HANDLE = 0x8000_0600_u32,
+        NO_BANDWIDTH = 0x8000_0700_u32,
+        INTERNAL_HC_ERROR = 0x8000_0800_u32,
+        ERROR_SHORT_TRANSFER = 0x8000_0900_u32,
+        BAD_START_FRAME = 0xC000_0A00_u32,
+        ISOCH_REQUEST_FAILED = 0xC000_0B00_u32,
+        NOT_SUPPORTED = 0xC000_0E00_u32,
+        INSUFFICIENT_RESOURCES = 0xC000_1000_u32,
+        BUFFER_TOO_SMALL = 0xC000_3000_u32,
+        INVALID_PIPE_FLAGS = 0xC000_5000_u32,
+        TIMEOUT = 0xC000_6000_u32,
+        DEVICE_GONE = 0xC000_7000_u32,
+        STATUS_NOT_MAPPED = 0xC000_8000_u32,
+        HUB_INTERNAL_ERROR = 0xC000_9000_u32,
+        CANCELED = 0xC001_0000_u32,
+        ISO_NOT_ACCESSED_BY_HW = 0xC002_0000_u32,
+        ISO_TD_ERROR = 0xC003_0000_u32,
+        ISO_NA_LATE_USBPORT = 0xC004_0000_u32,
+        ISO_NOT_ACCESSED_LATE = 0xC005_0000_u32,
+    }
+}
+
+/// What a USBD status says about a transfer
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// USBD_SUCCESS: not negative
+    Done,
+    /// The endpoint is halted
+    Stalled,
+    Cancelled,
+    TimedOut,
+    /// The adapter is gone
+    Gone,
+    /// No memory in the USB stack
+    NoMemory,
+    /// Isochronous: not one packet of the transfer got through
+    NoPacket,
+    /// An error on the bus or in the host controller
+    Bus,
+    /// The USB stack did not take the request
+    Refused,
+    /// Not a status usb.h lists for a transfer
+    Unknown,
+}
+
+/// The [`Outcome`] of a URB's status
+pub const fn outcome(usbd_status: i32) -> Outcome {
+    match usbd_status {
+        0.. => Outcome::Done,
+        usbd::STALL_PID | usbd::ENDPOINT_HALTED => Outcome::Stalled,
+        usbd::CANCELED => Outcome::Cancelled,
+        usbd::TIMEOUT => Outcome::TimedOut,
+        usbd::DEVICE_GONE => Outcome::Gone,
+        usbd::INSUFFICIENT_RESOURCES => Outcome::NoMemory,
+        // _URB_ISOCH_TRANSFER's docs: every packet ended with an error, was
+        // too late, or lay outside the frames the stack takes. The other
+        // three are packet statuses, taken the same should a URB have them.
+        usbd::ISOCH_REQUEST_FAILED
+        | usbd::ISO_NOT_ACCESSED_LATE
+        | usbd::BAD_START_FRAME
+        | usbd::ISO_NA_LATE_USBPORT
+        | usbd::ISO_NOT_ACCESSED_BY_HW
+        | usbd::ISO_TD_ERROR => Outcome::NoPacket,
+        usbd::CRC
+        | usbd::BTSTUFF
+        | usbd::DATA_TOGGLE_MISMATCH
+        | usbd::DEV_NOT_RESPONDING
+        | usbd::PID_CHECK_FAILURE
+        | usbd::UNEXPECTED_PID
+        | usbd::DATA_OVERRUN
+        | usbd::DATA_UNDERRUN
+        | usbd::BUFFER_OVERRUN
+        | usbd::BUFFER_UNDERRUN
+        | usbd::NOT_ACCESSED
+        | usbd::FIFO
+        | usbd::XACT_ERROR
+        | usbd::BABBLE_DETECTED
+        | usbd::DATA_BUFFER_ERROR
+        | usbd::NO_PING_RESPONSE
+        | usbd::INTERNAL_HC_ERROR
+        | usbd::ERROR_SHORT_TRANSFER
+        | usbd::STATUS_NOT_MAPPED
+        | usbd::HUB_INTERNAL_ERROR => Outcome::Bus,
+        usbd::INVALID_URB_FUNCTION
+        | usbd::INVALID_PARAMETER
+        | usbd::ERROR_BUSY
+        | usbd::INVALID_PIPE_HANDLE
+        | usbd::NO_BANDWIDTH
+        | usbd::NOT_SUPPORTED
+        | usbd::BUFFER_TOO_SMALL
+        | usbd::INVALID_PIPE_FLAGS => Outcome::Refused,
+        _ => Outcome::Unknown,
+    }
 }
 
 /// Whether an NTSTATUS is a success (NT_SUCCESS)
@@ -59,10 +178,11 @@ pub const fn invalid(why: Invalid) -> NtStatus {
 /// (the IRP's status) and `usbd` (the URB's status). `gone`: the driver
 /// already knows the adapter left (surprise removal, D0 exit).
 pub fn transfer(nt_status: NtStatus, usbd_status: i32, gone: bool) -> NtStatus {
-    if succeeded(nt_status) && usbd_status >= 0 {
+    let usb = outcome(usbd_status);
+    if succeeded(nt_status) && usb == Outcome::Done {
         return SUCCESS;
     }
-    if usbd_status == usbd::DEVICE_GONE
+    if usb == Outcome::Gone
         || matches!(
             nt_status,
             DEVICE_NOT_CONNECTED | STATUS_NO_SUCH_DEVICE | STATUS_DEVICE_REMOVED | STATUS_DEVICE_DOES_NOT_EXIST
@@ -70,23 +190,25 @@ pub fn transfer(nt_status: NtStatus, usbd_status: i32, gone: bool) -> NtStatus {
     {
         return DEVICE_NOT_CONNECTED;
     }
-    if nt_status == CANCELLED || usbd_status == usbd::CANCELED {
+    if nt_status == CANCELLED || usb == Outcome::Cancelled {
         // A cancel caused by the removal is a removal for the app
         return if gone { DEVICE_NOT_CONNECTED } else { CANCELLED };
     }
-    if nt_status == IO_TIMEOUT || usbd_status == usbd::TIMEOUT {
+    if nt_status == IO_TIMEOUT || usb == Outcome::TimedOut {
         return IO_TIMEOUT;
     }
-    if usbd_status == usbd::STALL_PID || usbd_status == usbd::ENDPOINT_HALTED {
+    if usb == Outcome::Stalled {
         return UNSUCCESSFUL;
     }
     if gone || nt_status == STATUS_INVALID_DEVICE_STATE {
         // A stopped I/O target (D0 exit) refuses with INVALID_DEVICE_STATE
         return DEVICE_NOT_CONNECTED;
     }
-    if nt_status == INSUFFICIENT_RESOURCES {
+    if nt_status == INSUFFICIENT_RESOURCES || usb == Outcome::NoMemory {
         return INSUFFICIENT_RESOURCES;
     }
+    // Outcome::Bus, Refused, NoPacket (a read: isoch::read_end goes on from
+    // here) and Unknown, and any other NTSTATUS
     ADAPTER_HARDWARE_ERROR
 }
 
@@ -132,6 +254,32 @@ mod tests {
         assert_eq!(transfer(STATUS_NO_SUCH_DEVICE, 0, false), DEVICE_NOT_CONNECTED);
         assert_eq!(transfer(UNSUCCESSFUL, 0xC000_0001_u32 as i32, false), ADAPTER_HARDWARE_ERROR);
         assert_eq!(transfer(STATUS_INVALID_DEVICE_STATE, 0, false), DEVICE_NOT_CONNECTED);
+    }
+
+    #[test]
+    fn every_listed_usbd_status_has_a_known_outcome() {
+        for &u in usbd::ALL {
+            assert_ne!(outcome(u), Outcome::Unknown, "{u:#x}");
+            assert_eq!(outcome(u) == Outcome::Done, u == usbd::SUCCESS, "{u:#x}");
+        }
+        // USBD_STATUS_PENDING and other values that are not errors
+        assert_eq!(outcome(0x4000_0000), Outcome::Done);
+        // RESERVED1, and a status that is only in newer headers
+        assert_eq!(outcome(nt(0xC000_000A)), Outcome::Unknown);
+        assert_eq!(outcome(-1), Outcome::Unknown);
+        assert_eq!(transfer(UNSUCCESSFUL, -1, false), ADAPTER_HARDWARE_ERROR);
+    }
+
+    #[test]
+    fn transfers_without_a_packet_and_refusals() {
+        for u in [usbd::ISOCH_REQUEST_FAILED, usbd::ISO_NOT_ACCESSED_LATE, usbd::BAD_START_FRAME] {
+            assert_eq!(outcome(u), Outcome::NoPacket);
+            assert_eq!(transfer(UNSUCCESSFUL, u, false), ADAPTER_HARDWARE_ERROR);
+            assert_eq!(transfer(CANCELLED, u, false), CANCELLED);
+            assert_eq!(transfer(UNSUCCESSFUL, u, true), DEVICE_NOT_CONNECTED);
+        }
+        assert_eq!(transfer(UNSUCCESSFUL, usbd::INSUFFICIENT_RESOURCES, false), INSUFFICIENT_RESOURCES);
+        assert_eq!(transfer(INVALID_PARAMETER, usbd::INVALID_PIPE_HANDLE, false), ADAPTER_HARDWARE_ERROR);
     }
 
     #[test]

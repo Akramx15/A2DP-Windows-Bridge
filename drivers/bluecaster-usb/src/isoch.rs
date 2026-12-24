@@ -40,7 +40,8 @@ use core::ptr::null_mut;
 use core::sync::atomic::Ordering;
 
 use driver_logic::flight::{Busy, InFlight};
-use driver_logic::isoch::{Layout, Shape, next_stream, packet_result, urb_len};
+use driver_logic::isoch::{Layout, Shape, next_stream, packet_result, read_end, urb_len};
+use driver_logic::stats::{self, Timeline};
 use driver_proto::check::IsochPipe;
 use driver_proto::{IsochPacket, IsochRegister, IsochStream, IsochTransfer, MAX_ISOCH_SLOTS, Wire};
 use wdk_sys::{
@@ -74,6 +75,8 @@ pub struct StreamContext {
     pub shape: Shape,
     /// Transfers sent and not completed
     pub pending: InFlight,
+    /// The frames the transfers started in, for GET_STATS
+    pub timeline: Timeline,
     pub slot: [Slot; MAX_ISOCH_SLOTS as usize],
 }
 
@@ -535,6 +538,7 @@ unsafe extern "C" fn completed(
     _params: PWDF_REQUEST_COMPLETION_PARAMS,
     _context: WDFCONTEXT,
 ) {
+    let returned_at = wdf::interrupt_time_precise();
     // SAFETY: WDF returns the request we sent; its context was filled.
     let rctx = unsafe { request_context(request) };
     // SAFETY: the device outlives its requests.
@@ -545,16 +549,29 @@ unsafe extern "C" fn completed(
     let nt = unsafe { call_unsafe_wdf_function_binding!(WdfRequestGetStatus, request) };
     // SAFETY: the slot's URB (its memory referenced by this transfer); the
     // USB stack is done with it.
-    let usbd = unsafe { (*rctx.urb).__bindgen_anon_1.UrbIsochronousTransfer.Hdr.Status };
-    let st = transfer::finish_status(ctx, rctx, nt, usbd);
+    let (usbd, start_frame, error_count) = unsafe {
+        let iso = &(*rctx.urb).__bindgen_anon_1.UrbIsochronousTransfer;
+        (iso.Hdr.Status, iso.StartFrame, iso.ErrorCount)
+    };
+    let ran = status::succeeded(nt) && usbd >= 0;
+    let mut st = transfer::finish_status(ctx, rctx, nt, usbd);
 
     let mut information = 0;
-    if rctx.kind == Kind::IsochIn {
+    // OUT: the stack's own count; IN: counted below with the results
+    let (mut bytes, mut failed_packets) = (rctx.length, error_count);
+    let read = rctx.kind == Kind::IsochIn;
+    if read {
+        (bytes, failed_packets) = (0, 0);
+        let urb = rctx.urb;
+        // SAFETY: the URB holds rctx.packets descriptors.
+        let statuses = (0..rctx.packets).map(|i| unsafe { (*packet(urb, i)).Status });
+        let end = read_end(st, usbd, statuses);
+        st = end.status;
         if !rctx.results.is_null() {
             for i in 0..rctx.packets {
                 // SAFETY: the URB holds rctx.packets descriptors.
                 let d = unsafe { &*packet(rctx.urb, i) };
-                let result = packet_result(i, rctx.packet_len, d.Length, d.Status);
+                let result = packet_result(i, rctx.packet_len, d.Length, d.Status, end.failed);
                 // SAFETY: results points at the output buffer's system
                 // address, which holds rctx.packets results first
                 // (isoch_read_len, checked at submit).
@@ -562,6 +579,11 @@ unsafe extern "C" fn completed(
                     core::slice::from_raw_parts_mut(rctx.results.add(i as usize * IsochPacket::SIZE), IsochPacket::SIZE)
                 };
                 result.encode_into(out);
+                if result.status == 0 {
+                    bytes += result.length as usize;
+                } else {
+                    failed_packets += 1;
+                }
             }
         }
         if !rctx.partial_mdl.is_null() {
@@ -573,6 +595,17 @@ unsafe extern "C" fn completed(
     if status::succeeded(st) {
         information = rctx.length;
     }
+    // The frame it started in: only of a URB that ran, and 0 (as sent) when
+    // the stack left it out
+    let start = (ran && start_frame != 0).then_some(start_frame);
+    if let Some(frames) = stats::frames(rctx.packets, &s.shape.pipe)
+        && s.timeline.transfer(start, frames)
+    {
+        ctx.stats.isoch_gap();
+    }
+    ctx.stats.packets(read, st, failed_packets, rctx.packets);
+    let kind = if read { stats::Kind::IsochIn } else { stats::Kind::IsochOut };
+    ctx.stats.transfer(kind, st, bytes, wdf::interrupt_time_precise().saturating_sub(returned_at));
     release_slot(ctx, rctx.stream, s, rctx.slot);
     wdf::complete(request, st, information);
 }

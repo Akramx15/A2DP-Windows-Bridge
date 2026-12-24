@@ -29,9 +29,17 @@ pub(crate) struct FakeState {
     log: Mutex<Vec<String>>,
     inbound: Mutex<HashMap<u8, VecDeque<Vec<u8>>>>,
     arrived: Condvar,
+    /// Isochronous transfers the adapter sends, by endpoint
+    isoch: Mutex<HashMap<u8, VecDeque<IsochTransferIn>>>,
+    /// What a read that lost every packet ends with: None, a success with
+    /// each packet's status; Some, this error
+    pub(super) all_failed_error: Mutex<Option<Win32Error>>,
     /// Endpoints GET_STATUS reports halted
     pub(super) halted: Mutex<Vec<u8>>,
 }
+
+/// The packets of one isochronous transfer: data, or a USBD status
+pub(crate) type IsochTransferIn = Vec<Result<Vec<u8>, i32>>;
 
 impl FakeState {
     pub(super) fn note(&self, entry: String) {
@@ -46,6 +54,16 @@ impl FakeState {
     pub(crate) fn push_in(&self, address: u8, data: &[u8]) {
         self.inbound.lock().unwrap().entry(address).or_default().push_back(data.to_vec());
         self.arrived.notify_all();
+    }
+
+    /// One transfer the adapter sends on isochronous IN endpoint `address`;
+    /// packets left out are empty
+    pub(crate) fn push_isoch(&self, address: u8, packets: IsochTransferIn) {
+        self.isoch.lock().unwrap().entry(address).or_default().push_back(packets);
+    }
+
+    pub(super) fn take_isoch(&self, address: u8) -> Option<IsochTransferIn> {
+        self.isoch.lock().unwrap().get_mut(&address)?.pop_front()
     }
 
     pub(crate) fn set_halted(&self, addresses: &[u8]) {
@@ -311,12 +329,12 @@ impl LinkInterface for FakeInterface {
 
     fn isoch_in(&self, pipe: u8, transfers: usize, packets: usize, packet_len: usize) -> Result<FakeIsoch, Win32Error> {
         self.state.note(format!("isoch_in 0x{pipe:02x} {transfers}x{packets}x{packet_len}"));
-        FakeIsoch::new(transfers)
+        FakeIsoch::new(self.state.clone(), pipe, transfers)
     }
 
     fn isoch_out(&self, pipe: u8, slots: usize, slot_len: usize) -> Result<FakeIsoch, Win32Error> {
         self.state.note(format!("isoch_out 0x{pipe:02x} {slots}x{slot_len}"));
-        FakeIsoch::new(slots)
+        FakeIsoch::new(self.state.clone(), pipe, slots)
     }
 }
 
@@ -387,15 +405,31 @@ impl LinkPipe for FakePipe {
     }
 }
 
-/// Isochronous streams that never complete a transfer
+/// Isochronous streams: reads complete with what the test pushed, in the
+/// order they were submitted; writes never complete
 pub(crate) struct FakeIsoch {
+    state: Arc<FakeState>,
+    pipe: u8,
     slots: usize,
     never: Event,
+    /// Signalled when the oldest pending read has completed
+    done: Event,
+    pending: VecDeque<usize>,
+    /// Each slot's last transfer
+    received: Vec<IsochTransferIn>,
 }
 
 impl FakeIsoch {
-    fn new(slots: usize) -> Result<FakeIsoch, Win32Error> {
-        Ok(FakeIsoch { slots, never: Event::new(true)? })
+    fn new(state: Arc<FakeState>, pipe: u8, slots: usize) -> Result<FakeIsoch, Win32Error> {
+        Ok(FakeIsoch {
+            state,
+            pipe,
+            slots,
+            never: Event::new(true)?,
+            done: Event::new(true)?,
+            pending: VecDeque::new(),
+            received: vec![Vec::new(); slots],
+        })
     }
 }
 
@@ -404,23 +438,43 @@ impl IsochInStream for FakeIsoch {
         self.slots
     }
 
-    fn submit(&mut self, _: usize, _: bool) -> Result<(), Win32Error> {
+    fn submit(&mut self, slot: usize, _: bool) -> Result<(), Win32Error> {
+        self.pending.push_back(slot);
         Ok(())
     }
 
-    fn wait_handle(&self, _: usize) -> WaitHandle<'_> {
+    fn wait_handle(&self, slot: usize) -> WaitHandle<'_> {
+        let arrived = self.state.isoch.lock().unwrap().get(&self.pipe).is_some_and(|q| !q.is_empty());
+        if arrived && self.pending.front() == Some(&slot) {
+            self.done.set();
+            return self.done.wait_handle();
+        }
         self.never.wait_handle()
     }
 
-    fn complete(&mut self, _: usize) -> Option<Result<(), Win32Error>> {
-        None
+    fn complete(&mut self, slot: usize) -> Option<Result<(), Win32Error>> {
+        if self.pending.front() != Some(&slot) {
+            return None;
+        }
+        let packets = self.state.take_isoch(self.pipe)?;
+        self.pending.pop_front();
+        let all_failed = packets.iter().all(Result::is_err);
+        self.received[slot] = packets;
+        match *self.state.all_failed_error.lock().unwrap() {
+            Some(e) if all_failed => Some(Err(e)),
+            _ => Some(Ok(())),
+        }
     }
 
-    fn packets(&self, _: usize) -> Vec<Result<&[u8], i32>> {
-        Vec::new()
+    fn packets(&self, slot: usize) -> Vec<Result<&[u8], i32>> {
+        if self.pending.contains(&slot) {
+            return Vec::new();
+        }
+        self.received[slot].iter().map(|p| p.as_deref().map_err(|e| *e)).collect()
     }
 
     fn abort(&mut self) -> bool {
+        self.pending.clear();
         true
     }
 }

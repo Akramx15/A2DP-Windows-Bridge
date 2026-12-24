@@ -28,7 +28,8 @@ pub const fn queue_of(code: u32) -> Option<Queue> {
         | ioctl::READ_PIPE
         | ioctl::WRITE_PIPE
         | ioctl::ISOCH_READ
-        | ioctl::ISOCH_WRITE => Some(Queue::Default),
+        | ioctl::ISOCH_WRITE
+        | ioctl::GET_STATS => Some(Queue::Default),
         ioctl::CLAIM_INTERFACE
         | ioctl::RELEASE_INTERFACE
         | ioctl::SET_ALT_SETTING

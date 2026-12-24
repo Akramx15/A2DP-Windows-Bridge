@@ -11,7 +11,10 @@
 //!   [`LinkPipe::poll_next_complete`] waiter (nusb completes on its own
 //!   threads the same way)
 //! - isochronous streams: registered with the driver once, each slot one
-//!   overlapped IOCTL whose event is the slot's wait handle
+//!   overlapped IOCTL whose event is the slot's wait handle. A read that
+//!   lost every packet succeeds, with each packet's USBD status in
+//!   [`IsochInStream::packets`]; a driver built before 2026-12-24 fails it
+//!   with error 57 instead (same protocol: the transport handles both).
 //!
 //! Errors keep WinUSB's codes (driver_proto::status), so the transport
 //! reads a stall, a cancel or a gone adapter the same on both links.
@@ -25,6 +28,10 @@
 //!   interface 0's reads carry the time the driver completed them, so the
 //!   link measures how late the app picked each one up ([`take_read_timing`],
 //!   the stream health log)
+//!
+//! With a driver of protocol 1.2 ([`driver_proto::CAP_STATS`]), the link
+//! reads the driver's own counters when the stream health log asks for them
+//! ([`take_driver_stats`]) and once more when the adapter is closed.
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
@@ -33,6 +40,7 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+pub use driver_proto::DriverStats;
 use driver_proto::status::win32;
 use driver_proto::{
     ConfigRequest, ControlRequest, DeviceInfo, InterfaceRequest, IsochRegister, IsochStream, IsochTransfer, PipeEntry,
@@ -55,6 +63,8 @@ pub mod port;
 
 /// The handshake and other requests that only read the driver's state
 const QUERY_TIMEOUT: Duration = Duration::from_secs(5);
+/// GET_STATS: the driver answers it at once
+const STATS_TIMEOUT: Duration = Duration::from_millis(100);
 /// Claim, release, alternate settings, reset and abort: the driver does
 /// them at once, or within a control transfer's time
 const STATE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -126,6 +136,90 @@ pub struct ReadTiming {
 /// driver before protocol 1.1, the WinUSB link, or nothing read)
 pub fn take_read_timing() -> (Option<ReadTiming>, Option<ReadTiming>) {
     (EVENT_READS.take(), ACL_READS.take())
+}
+
+/// The driver's counters of the adapters this process has open, and what
+/// closed ones counted since the last [`take_driver_stats`]
+#[derive(Default)]
+struct Counting {
+    open: Vec<Counted>,
+    closed: Option<DriverStats>,
+}
+
+/// An open adapter's counters
+struct Counted {
+    /// Of [`DriverDevice`]
+    id: u64,
+    /// GET_STATS; None: it failed (the adapter is gone)
+    read: Box<dyn Fn() -> Option<DriverStats> + Send>,
+    /// The answer at the open, and the last one
+    first: DriverStats,
+    last: DriverStats,
+    /// The longest completion since the open
+    completion_max: u64,
+}
+
+impl Counted {
+    /// What the driver counted since the last call
+    fn take(&mut self) -> Option<DriverStats> {
+        let now = (self.read)()?;
+        let counted = now.since(&self.last);
+        self.last = now;
+        self.completion_max = self.completion_max.max(now.completion_max);
+        Some(counted)
+    }
+}
+
+static COUNTING: Mutex<Counting> = Mutex::new(Counting { open: Vec::new(), closed: None });
+
+fn counting() -> MutexGuard<'static, Counting> {
+    COUNTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the driver counted since the last call, or since the adapter was
+/// opened; None: no adapter on a driver of protocol 1.2 or later. Asks the
+/// driver (one short IOCTL), so not for a thread that carries packets.
+pub fn take_driver_stats() -> Option<DriverStats> {
+    let mut c = counting();
+    let closed = c.closed.take();
+    let open = c.open.iter_mut().filter_map(Counted::take);
+    closed.into_iter().chain(open).reduce(|a, b| a.plus(&b))
+}
+
+fn read_stats<F: PortFile>(file: &F) -> Option<DriverStats> {
+    match call(file, ioctl::GET_STATS, &[], vec![0; DriverStats::SIZE], STATS_TIMEOUT) {
+        Ok(b) => DriverStats::decode(&b),
+        Err(e) => {
+            tracing::debug!("USB: the driver's counters could not be read: error {e}");
+            None
+        }
+    }
+}
+
+/// The counters of an open adapter, one line for the log
+fn stats_text(s: &DriverStats) -> String {
+    let kind = |t: &driver_proto::TransferStats| {
+        format!(
+            "{} ({} B, failed {}, timed out {}, cancelled {})",
+            t.completed, t.bytes, t.failed, t.timed_out, t.cancelled
+        )
+    };
+    format!(
+        "control {}, bulk/interrupt in {}, out {}, isochronous in {}, out {}; isochronous packets failed in {} out {}, \
+         reads without one good packet {}, gaps {}; completions <= {:.1} us; power up {} down {}",
+        kind(&s.control),
+        kind(&s.pipe_in),
+        kind(&s.pipe_out),
+        kind(&s.isoch_in),
+        kind(&s.isoch_out),
+        s.isoch_in_packets_failed,
+        s.isoch_out_packets_failed,
+        s.isoch_reads_lost,
+        s.isoch_gaps,
+        s.completion_max as f64 / 10.0,
+        s.d0_entries,
+        s.d0_exits
+    )
 }
 
 /// µs from `completed` (the driver's interrupt time) to now; None for a
@@ -264,6 +358,37 @@ pub struct DriverDevice<F: PortFile> {
     configs: Vec<Arc<Vec<u8>>>,
     /// The driver offers [`driver_proto::PIPE_READ_TIME`]
     read_time: bool,
+    /// Its entry in [`COUNTING`] (a driver with [`driver_proto::CAP_STATS`])
+    counted: Option<u64>,
+}
+
+/// The last look at the counters. The file stays open until the interfaces
+/// are gone too, but nothing reads the counters after this, so
+/// [`take_driver_stats`] never keeps a closed adapter open.
+impl<F: PortFile> Drop for DriverDevice<F> {
+    fn drop(&mut self) {
+        let Some(id) = self.counted else { return };
+        let mut c = counting();
+        let Some(at) = c.open.iter().position(|o| o.id == id) else { return };
+        let mut counted = c.open.swap_remove(at);
+        if let Some(rest) = counted.take() {
+            c.closed = Some(c.closed.map_or(rest, |closed| closed.plus(&rest)));
+        }
+        drop(c);
+        let total = DriverStats { completion_max: counted.completion_max, ..counted.last.since(&counted.first) };
+        tracing::debug!("USB: the driver counted since the open: {}", stats_text(&total));
+    }
+}
+
+/// Counts from here on what the driver does for `file`
+fn start_counting<F: PortFile>(file: &Arc<F>) -> Option<u64> {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let first = read_stats(&**file)?;
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let file = file.clone();
+    let read = Box::new(move || read_stats(&*file));
+    counting().open.push(Counted { id, read, first, last: first, completion_max: 0 });
+    Some(id)
 }
 
 impl<F: PortFile> DriverDevice<F> {
@@ -295,7 +420,13 @@ impl<F: PortFile> DriverDevice<F> {
         }
         let read_time = version.capabilities & driver_proto::CAP_READ_TIME != 0;
         tracing::debug!("USB: read completion times {}", if read_time { "on" } else { "not offered by the driver" });
-        Ok(DriverDevice { file, info, configs, read_time })
+        let counted = if version.capabilities & driver_proto::CAP_STATS != 0 {
+            start_counting(&file)
+        } else {
+            tracing::debug!("USB: the driver offers no counters");
+            None
+        };
+        Ok(DriverDevice { file, info, configs, read_time, counted })
     }
 
     fn active(&self) -> Option<&Arc<Vec<u8>>> {
