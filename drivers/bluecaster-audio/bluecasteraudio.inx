@@ -1,9 +1,6 @@
 ;
 ; bluecasteraudio.inx: BlueCaster's virtual audio device (KMDF + ACX)
 ;
-; Passes stampinf, InfVerif and Inf2Cat. Never installed yet (README.md,
-; "Status").
-;
 ; The .inx goes through stampinf (DriverVer, $ARCH$, $KMDFVERSION$) when the
 ; package is built. The device has no hardware: the installer creates it
 ; under the ROOT enumerator with the hardware ID below.

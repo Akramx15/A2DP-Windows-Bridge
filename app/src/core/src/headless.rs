@@ -543,7 +543,7 @@ pub(crate) fn run_with(args: &[String], running: Option<Running>) -> i32 {
                     }
                 };
                 rt.block_on(async move {
-                    tokio::spawn(crate::resident::sampler(state.clone()));
+                    tokio::spawn(crate::sampler::sampler(state.clone()));
                     if watches_v1 {
                         tokio::spawn(crate::resident::watch_v1(state.clone()));
                     }

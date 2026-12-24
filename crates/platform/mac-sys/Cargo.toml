@@ -1,0 +1,19 @@
+[package]
+name = "mac-sys"
+description = "macOS APIs BlueCaster needs that no safe Rust library covers (unsafe allowed here; empty on other systems)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# thread_priority.rs: pthread's quality of service classes; clock.rs
+libc = "0.2"
+# thread_priority.rs: the Mach calls, which libc hands over to this crate
+mach2 = "0.6"
+# audio.rs: Core Audio's device properties, and the strings that hold a UID
+objc2-core-audio = { version = "0.3.2", default-features = false, features = ["std", "AudioHardware"] }
+objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["std", "CFString"] }
+
+[lints]
+workspace = true

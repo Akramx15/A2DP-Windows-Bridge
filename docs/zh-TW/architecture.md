@@ -187,6 +187,7 @@ BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸�
 | `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；在 Linux 上則是 PipeWire 擷取（`pipewire` crate）：預設輸出裝置、BlueCaster 自有的輸出裝置；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
 | `crates/audio` | `audio-render` | 輸出到 Windows 的音訊：在輸出裝置上播放耳機麥克風與 A2DP 接收工具的音樂（WASAPI）、WAV 檔案、在第二個輸出上播放測試訊號 |
 | `crates/audio` | `audio-devices` | 系統的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式，僅限 Windows） |
+| `crates/audio` | `audio-driver-proto` | 應用程式與 BlueCaster 自有虛擬音訊驅動程式之間的訊息 |
 | `crates/audio` | `pcm-link` | 在兩個處理程序之間傳遞 PCM：共用記憶體中的無鎖環形緩衝區，以及喚醒事件 |
 | `crates/audio` | `test-signal` | 量測用的測試訊號（音調、掃頻、雜訊、喀噠聲）及其 WAV 檔案 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |

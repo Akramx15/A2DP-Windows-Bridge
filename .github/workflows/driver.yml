@@ -12,8 +12,9 @@ on:
   pull_request:
     paths: &paths
       - "drivers/**"
-      # The contract with the app and the logic without WDK calls: the USB
-      # driver builds both by path
+      # The contracts with the app and the logic without WDK calls: the
+      # drivers build them by path
+      - "crates/audio/audio-driver-proto/**"
       - "crates/transport/driver-proto/**"
       - "crates/transport/driver-logic/**"
       # What the driver's build takes from the repository
@@ -140,10 +141,11 @@ jobs:
         # The release profile: the bindings of the build above are used again
         run: cargo clippy --release --workspace --all-targets --locked --target ${{ matrix.triple }} -- -D warnings
       - name: Unit tests
-        # The clock and packet arithmetic, which needs no WDK. The tests of
-        # the USB driver's logic run in ci.yml (driver-logic, driver-proto)
+        # The clock and packet arithmetic and the test tool's sample
+        # conversion. The tests of the crates under crates/ run in ci.yml
+        # (driver-logic, driver-proto, audio-driver-proto)
         if: matrix.driver == 'audio' && matrix.arch == 'x64'
-        run: cargo test --locked -p packet-clock
+        run: cargo test --locked -p packet-clock -p audio-check
       - name: InfVerif
         # /w: Windows Driver rules, stricter than /u. /h: what a signature
         # from Microsoft requires

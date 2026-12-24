@@ -1,5 +1,5 @@
-//! os-api's roles on macOS, as far as std and the tools macOS comes with
-//! reach. Each call is one of:
+//! os-api's roles on macOS, as far as std, the tools macOS comes with and
+//! mac-sys reach. Each call is one of:
 //!
 //! - answered (names, uptime, power source, running programs, ...);
 //! - nothing to do or to report, as only Windows has such a thing (the
@@ -13,6 +13,7 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use driver_info::usb::{UsbDevice, UsbNode};
+use mac_sys::thread_priority::RealTimeGuard;
 use os_api::OsError;
 use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
@@ -135,7 +136,7 @@ impl os_api::Power for MacOs {
 
 impl os_api::Process for MacOs {
     fn steady_moment(&self) -> (Instant, u64) {
-        unix::steady_moment()
+        mac_sys::clock::steady_moment()
     }
 
     /// Not there yet. `ps` knows it, but the stream's health log asks while
@@ -159,9 +160,15 @@ impl os_api::Process for MacOs {
         Err(not_yet("opting out of App Nap"))
     }
 
-    /// Not there yet: a thread's time constraint policy is a Mach call
+    /// Real-time scheduling. Every thread that asks (encoding, the Bluetooth
+    /// stack, the USB transfers) handles each block of audio on its way to
+    /// the adapter, with a short piece of work, and a late block is heard.
+    /// A quality of service class would not do: its threads still wait for
+    /// others on a busy Mac.
     fn raise_to_pro_audio(&self) -> Result<ProAudio, OsError> {
-        Err(not_yet("real-time thread priority"))
+        let guard =
+            RealTimeGuard::for_audio().map_err(|e| OsError { code: e.code.cast_unsigned(), text: e.to_string() })?;
+        Ok(ProAudio { task: 0, guard: Box::new(guard) })
     }
 
     fn in_service_session(&self) -> bool {
@@ -214,6 +221,14 @@ impl os_api::Secrets for MacOs {
 
     fn secret_scope(&self) -> Scope {
         Scope::User
+    }
+
+    fn may_ask_user(&self) -> bool {
+        true
+    }
+
+    fn unlock(&self, folder: &Path) -> io::Result<()> {
+        SECRETS.unlock(folder)
     }
 }
 
@@ -279,6 +294,28 @@ mod tests {
     fn it_has_every_role() {
         let os: std::sync::Arc<dyn Os> = std::sync::Arc::new(crate::HostOs {});
         assert_eq!(os.secret_scope(), Scope::User);
+    }
+
+    #[test]
+    fn a_threads_priority_is_given_back_on_its_thread() {
+        use os_api::Process as _;
+        std::thread::spawn(|| {
+            let raised = MacOs.raise_to_pro_audio().unwrap();
+            assert!(raised.guard.is::<RealTimeGuard>());
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// The number is a reading of the clock behind `Instant`, whose `Debug`
+    /// text shows it. The two are read one after the other, so they differ a
+    /// little.
+    #[test]
+    fn the_moment_is_read_from_the_steady_clock() {
+        use os_api::Process as _;
+        let (at, us) = MacOs.steady_moment();
+        let shown = unix::instant_us(&format!("{at:?}")).unwrap();
+        assert!(shown.abs_diff(us) < 1_000, "{shown} us, {us} us");
     }
 
     #[test]

@@ -38,8 +38,9 @@ use crate::stack::StackConfig;
 /// The relayed log lines and the adapter check have this target for every
 /// kind of child: the code was in sink_child.rs
 const LOG_TARGET: &str = "bluecaster_core::sink_child";
-/// The child's stack is up: a firmware download comes first
-pub const READY_WAIT: Duration = Duration::from_secs(45);
+/// The child's stack is up: a firmware download comes first. Off Windows
+/// the system may ask the user to let the child read the pairings, too.
+pub const READY_WAIT: Duration = Duration::from_secs(if cfg!(windows) { 45 } else { 45 + 75 });
 /// A child resets the USB port of an adapter that did not start only when
 /// its start failed within this: the core waits [`READY_WAIT`] for it
 const RESET_WITHIN: Duration = Duration::from_secs(10);
@@ -423,6 +424,11 @@ impl ChildKind {
         crate::adapter::configure(&mut c, &mut transport, &settings, &own);
         c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
         adjust(&mut c, &own);
+        // Its own keys and the core's; without them it starts as the core
+        // does
+        for dir in [&own, &args.config] {
+            crate::os_hooks::unlock_secrets(dir);
+        }
         let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
         let own_driver = crate::port_cycle::on_own_driver(&c.transport.config);
         let stack = crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default()));
@@ -526,7 +532,7 @@ mod tests {
         assert_eq!(KIND.wait_ready(&rx), Err(NotReady::Refused(Msg::new(UNAVAILABLE))));
         assert_eq!(ready_message(Some("something else".into()), Vec::new()), Some(Msg::new(UNAVAILABLE)));
 
-        // The reading thread died: no 45 s of waiting
+        // The reading thread died: no waiting
         let (report, rx) = ready_channel();
         drop(report);
         assert_eq!(KIND.wait_ready(&rx), Err(NotReady::NoAnswer));
@@ -570,7 +576,7 @@ mod tests {
             vec![
                 format!("INFO {target} {name}: on, on the second adapter"),
                 format!("WARN {target} {name}: the second adapter did not open (error.sink_adapter_unavailable)"),
-                format!("WARN {target} {name}: the second adapter did not open within 45 s"),
+                format!("WARN {target} {name}: the second adapter did not open within {} s", READY_WAIT.as_secs()),
                 format!("INFO {target} {name}: the second adapter's process closed its output"),
                 format!("INFO bluecaster_core::sink_child {prefix}: Bluetooth stack: x"),
                 format!("WARN bluecaster_core::sink_child {prefix}: thread 'main' panicked"),

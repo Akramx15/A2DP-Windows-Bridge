@@ -28,6 +28,13 @@
 //! - A plain one is read as it is, and encrypted once there is a keystore.
 //! - One of Windows' (DPAPI) cannot be read here and stays as it is.
 //!
+//! When the keystore is asked: it may show a prompt and take minutes to
+//! answer, so [`SecretStore::unlock`] asks it once, before a Bluetooth stack
+//! starts. Reads and writes after that use its answer from memory, be it the
+//! key or an error, and never wait. Only a program that did not unlock the
+//! store has its reads and writes ask. The key is in this process's memory
+//! alone and goes with it.
+//!
 //! Logs name no file (some names hold an adapter's address), no folder and
 //! no text of the keystore's that could name either.
 
@@ -228,7 +235,10 @@ pub(crate) struct SecretStore {
     without: WithoutKeystore,
     name: ItemName,
     ask_again_after: Duration,
+    /// Never held while the keystore is asked
     keys: Mutex<Keys>,
+    /// Held while the keystore is asked: one question at a time
+    asking: Mutex<()>,
     /// The files whose content the keystore kept from this process. The core
     /// takes such a file for an empty one, and what it writes next lacks the
     /// keys in it.
@@ -242,6 +252,26 @@ struct Keys {
     /// What the keystore had, never empty
     known: Option<Arc<Vec<FileKey>>>,
     error: Option<(Instant, KeystoreError)>,
+    /// [`SecretStore::unlock`] has ended: the above is the answer, and only
+    /// another unlock asks again
+    settled: bool,
+    /// Encrypted content that no key opened when the keystore was last asked
+    foreign: Vec<Vec<u8>>,
+}
+
+impl Keys {
+    fn open(&self, blob: &[u8]) -> Option<Vec<u8>> {
+        open_with(self.known.as_ref()?, blob)
+    }
+
+    /// Why a settled store has no key
+    fn why_none(&self) -> KeystoreError {
+        self.error.as_ref().map_or_else(|| KeystoreError::Failed("no key".to_owned()), |(_, e)| e.clone())
+    }
+}
+
+fn open_with(keys: &[FileKey], blob: &[u8]) -> Option<Vec<u8>> {
+    keys.iter().find_map(|key| open(key, SCOPE, blob))
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -260,8 +290,40 @@ impl SecretStore {
             name,
             ask_again_after: ASK_AGAIN_AFTER,
             keys: Mutex::default(),
+            asking: Mutex::default(),
             unread: Mutex::default(),
             warned: AtomicBool::new(false),
+        }
+    }
+
+    /// os-api's `unlock`. Asks nothing if the key is known and opens every
+    /// file of `folder`.
+    pub(crate) fn unlock(&self, folder: &Path) -> io::Result<()> {
+        let files = encrypted_files(folder);
+        let known_before = lock(&self.keys).known.is_some();
+        let mut answer = self.fetch_or_make(None);
+        if known_before && let Ok(keys) = &answer {
+            // Another process may have stored its key since the keystore was
+            // asked
+            let foreign = lock(&self.keys).foreign.clone();
+            if files.iter().any(|blob| !foreign.contains(blob) && open_with(keys, blob).is_none()) {
+                answer = self.fetch_or_make(Some(keys));
+            }
+        }
+        let mut state = lock(&self.keys);
+        if let Ok(keys) = &answer {
+            for blob in &files {
+                if !state.foreign.contains(blob) && open_with(keys, blob).is_none() {
+                    state.foreign.push(blob.clone());
+                }
+            }
+        }
+        state.settled = true;
+        match answer {
+            Ok(_) => Ok(()),
+            // Plain files, and none that needs the key
+            Err(KeystoreError::Missing) if self.without == WithoutKeystore::PlainFiles && files.is_empty() => Ok(()),
+            Err(e) => Err(e.into()),
         }
     }
 
@@ -331,13 +393,25 @@ impl SecretStore {
             }
             None => return Err(io::ErrorKind::InvalidData.into()),
         }
-        let known = lock(&self.keys).known.clone();
-        if let Some(data) = known.iter().flat_map(|k| k.iter()).find_map(|key| open(key, SCOPE, blob)) {
-            return Ok(data);
-        }
+        let known = {
+            let state = lock(&self.keys);
+            if let Some(data) = state.open(blob) {
+                return Ok(data);
+            }
+            if state.settled {
+                return Err(match &state.known {
+                    None => state.why_none().into(),
+                    Some(_) if state.foreign.iter().any(|f| f == blob) => io::ErrorKind::InvalidData.into(),
+                    // Written since the unlock, perhaps with another
+                    // process's key: the next unlock finds out
+                    Some(_) => io::Error::other("the file was encrypted with a key that is not known yet"),
+                });
+            }
+            state.known.clone()
+        };
         // Another process may have stored its key after this one looked
-        let keys = self.ask(&mut lock(&self.keys), |s| s.keystore.keys(&s.name))?;
-        keys.iter().find_map(|key| open(key, SCOPE, blob)).ok_or_else(|| io::ErrorKind::InvalidData.into())
+        let keys = self.ask(known.as_ref(), |s| s.keystore.keys(&s.name))?;
+        open_with(&keys, blob).ok_or_else(|| io::ErrorKind::InvalidData.into())
     }
 
     /// Encrypts a plain file that was just read. It stays plain if that
@@ -359,11 +433,25 @@ impl SecretStore {
 
     /// The key for new files, made and stored if there is none yet
     fn key_for_writing(&self) -> Result<FileKey, KeystoreError> {
-        let mut state = lock(&self.keys);
-        if let Some(key) = state.known.as_ref().and_then(|k| k.first()) {
-            return Ok(key.clone());
-        }
-        let keys = self.ask(&mut state, |s| {
+        let held = {
+            let state = lock(&self.keys);
+            match &state.known {
+                Some(keys) => Some(keys.clone()),
+                None if state.settled => return Err(state.why_none()),
+                None => None,
+            }
+        };
+        let keys = match held {
+            Some(keys) => keys,
+            None => self.fetch_or_make(None)?,
+        };
+        keys.first().cloned().ok_or_else(|| KeystoreError::Failed("no key".to_owned()))
+    }
+
+    /// The keystore's keys, one made and stored if there is none yet.
+    /// `stale` as in [`SecretStore::ask`].
+    fn fetch_or_make(&self, stale: Option<&Arc<Vec<FileKey>>>) -> Result<Arc<Vec<FileKey>>, KeystoreError> {
+        self.ask(stale, |s| {
             let keys = s.keystore.keys(&s.name)?;
             if !keys.is_empty() {
                 return Ok(keys);
@@ -375,27 +463,39 @@ impl SecretStore {
             // with room for one key (the Keychain) has only the other's then
             let keys = s.keystore.keys(&s.name)?;
             if keys.is_empty() { Err(KeystoreError::Failed("the key was not kept".to_owned())) } else { Ok(keys) }
-        })?;
-        keys.first().cloned().ok_or_else(|| KeystoreError::Failed("no key".to_owned()))
+        })
     }
 
-    /// Asks the keystore and keeps its answer. `state` stays locked, so other
-    /// threads wait for the same answer instead of asking the user again.
+    /// Asks the keystore and keeps its answer. Not if the keys are known,
+    /// unless they are `stale`: those the caller found not to be enough.
+    /// Other threads wait for the same answer instead of asking the user
+    /// again.
     fn ask(
         &self,
-        state: &mut Keys,
+        stale: Option<&Arc<Vec<FileKey>>>,
         question: impl FnOnce(&SecretStore) -> Result<Vec<FileKey>, KeystoreError>,
     ) -> Result<Arc<Vec<FileKey>>, KeystoreError> {
-        if let Some((at, e)) = &state.error
-            && at.elapsed() < self.ask_again_after
+        let _asking = lock(&self.asking);
         {
-            return Err(e.clone());
+            let state = lock(&self.keys);
+            if let Some(known) = &state.known
+                && !stale.is_some_and(|s| Arc::ptr_eq(s, known))
+            {
+                return Ok(known.clone());
+            }
+            if let Some((at, e)) = &state.error
+                && at.elapsed() < self.ask_again_after
+            {
+                return Err(e.clone());
+            }
         }
-        state.error = None;
-        match question(self) {
+        let answer = question(self);
+        let mut state = lock(&self.keys);
+        match answer {
             Ok(keys) => {
                 let keys = Arc::new(keys);
                 state.known = (!keys.is_empty()).then(|| keys.clone());
+                state.error = None;
                 Ok(keys)
             }
             Err(e) => {
@@ -412,6 +512,19 @@ impl SecretStore {
             );
         }
     }
+}
+
+/// What follows the magic in each file of `folder` that a key of the
+/// keystore may open. Not those set aside, which nobody reads.
+fn encrypted_files(folder: &Path) -> Vec<Vec<u8>> {
+    let Ok(files) = fs::read_dir(folder) else { return Vec::new() };
+    files
+        .flatten()
+        .map(|file| file.path())
+        .filter(|path| !path.extension().is_some_and(|e| e == "undecryptable" || e == "tmp"))
+        .filter_map(|path| fs::read(path).ok()?.strip_prefix(KEYSTORE_MAGIC.as_slice()).map(<[u8]>::to_vec))
+        .filter(|blob| blob.first() == Some(&VERSION))
+        .collect()
 }
 
 fn from_windows() -> io::Error {
@@ -925,6 +1038,155 @@ pub(crate) mod tests {
             assert!(s.write_secret(&file, b"key").is_err());
         }
         assert_eq!(keystore.asked(), 1);
+    }
+
+    // ---- Unlocked before the stack starts
+
+    /// A keystore with a prompt on the screen: it answers once the lock is
+    /// free
+    #[derive(Clone, Default)]
+    struct Prompt(Fake, Arc<Mutex<()>>);
+
+    impl Keystore for Prompt {
+        fn keys(&self, name: &ItemName) -> Result<Vec<FileKey>, KeystoreError> {
+            let keys = self.0.keys(name);
+            drop(lock(&self.1));
+            keys
+        }
+
+        fn store(&self, name: &ItemName, key: &FileKey) -> Result<(), KeystoreError> {
+            self.0.store(name, key)
+        }
+    }
+
+    #[test]
+    fn an_unlocked_store_asks_no_more() {
+        let (dir, keystore) = (Folder::new("unlock"), Fake::default());
+        let (file, s) = (dir.file(), process(&keystore));
+        // Nothing saved yet, not even a folder: the key is made already
+        s.unlock(file.parent().unwrap()).unwrap();
+        assert_eq!((keystore.asked(), lock(&keystore.0).items.len()), (2, 1));
+        // From here on a question would fail
+        keystore.fails(Some(KeystoreError::NoAnswer));
+        s.write_secret(&file, b"key").unwrap();
+        assert!(is_ours(&file));
+        assert_eq!(s.read_secret(&file).unwrap(), b"key");
+        s.unlock(file.parent().unwrap()).unwrap();
+        assert_eq!(keystore.asked(), 2);
+        // The next start reads it with one question
+        keystore.fails(None);
+        let next = process(&keystore);
+        next.unlock(file.parent().unwrap()).unwrap();
+        assert_eq!(next.read_secret(&file).unwrap(), b"key");
+        assert_eq!(keystore.asked(), 3);
+    }
+
+    #[test]
+    fn a_refused_store_fails_at_once_and_keeps_the_files() {
+        for without in [WithoutKeystore::PlainFiles, WithoutKeystore::Refuse] {
+            let (dir, keystore) = (Folder::new("refused"), Fake::default());
+            let file = dir.file();
+            let (folder, new) = (file.parent().unwrap(), file.with_file_name("new"));
+            process(&keystore).write_secret(&file, b"key").unwrap();
+            let on_disk = fs::read(&file).unwrap();
+            let s = store(keystore.clone(), without, "");
+            keystore.fails(Some(KeystoreError::Locked));
+            assert_eq!(kind(s.unlock(folder)), io::ErrorKind::PermissionDenied);
+            let asked = keystore.asked();
+            // Unlocked by now, but nothing asks before the next unlock
+            keystore.fails(None);
+            assert_eq!(kind(s.read_secret(&file)), io::ErrorKind::PermissionDenied);
+            assert_eq!(kind(s.write_secret(&file, b"other")), io::ErrorKind::PermissionDenied);
+            assert_eq!(kind(s.write_secret(&new, b"new")), io::ErrorKind::PermissionDenied);
+            assert_eq!(keystore.asked(), asked);
+            assert_eq!(fs::read(&file).unwrap(), on_disk);
+            assert!(!new.exists());
+            s.unlock(folder).unwrap();
+            assert_eq!(s.read_secret(&file).unwrap(), b"key");
+            s.write_secret(&new, b"new").unwrap();
+        }
+    }
+
+    #[test]
+    fn a_missing_keystore_is_an_error_only_if_it_is_needed() {
+        let dir = Folder::new("unlock-missing");
+        let file = dir.file();
+        let folder = file.parent().unwrap();
+        assert_eq!(
+            kind(store(NoKeystore, WithoutKeystore::Refuse, "").unlock(folder)),
+            io::ErrorKind::Unsupported,
+            "nothing can be saved"
+        );
+        let s = store(NoKeystore, WithoutKeystore::PlainFiles, "");
+        s.unlock(folder).unwrap();
+        s.write_secret(&file, b"plain").unwrap();
+        assert_eq!(fs::read(&file).unwrap(), b"plain");
+        process(&Fake::default()).write_secret(&file, b"key").unwrap();
+        assert_eq!(kind(s.unlock(folder)), io::ErrorKind::Unsupported);
+        assert!(s.write_secret(&file, b"plain").is_err());
+        assert!(is_ours(&file));
+        // One set aside is not needed
+        fs::rename(&file, file.with_file_name("keys.undecryptable")).unwrap();
+        s.unlock(folder).unwrap();
+    }
+
+    #[test]
+    fn an_unlock_tells_foreign_files_from_new_ones() {
+        let (dir, keystore) = (Folder::new("unlock-foreign"), Fake::default());
+        let file = dir.file();
+        let (folder, late) = (file.parent().unwrap(), file.with_file_name("late"));
+        process(&keystore).write_secret(&file, b"key").unwrap();
+        keystore.clear();
+        let s = process(&keystore);
+        s.unlock(folder).unwrap();
+        // Another process stores a key and writes a file after the unlock
+        let other = FileKey::random().unwrap();
+        keystore.store(&ItemName::new("", SCOPE), &other).unwrap();
+        fs::write(&late, seal(&other, SCOPE, b"late").unwrap()).unwrap();
+        let asked = keystore.asked();
+        assert_eq!(kind(s.read_secret(&file)), io::ErrorKind::NotFound);
+        assert!(file.with_file_name("keys.undecryptable").exists());
+        assert_eq!(kind(s.read_secret(&late)), io::ErrorKind::Other);
+        assert_eq!(keystore.asked(), asked);
+        s.unlock(folder).unwrap();
+        assert_eq!(s.read_secret(&late).unwrap(), b"late");
+    }
+
+    /// The stack's thread, while another one unlocks the store again
+    #[test]
+    fn a_prompt_holds_up_no_read_or_write() {
+        let (dir, keystore) = (Folder::new("prompt"), Prompt::default());
+        let file = dir.file();
+        let folder = file.parent().unwrap();
+        let s = store(keystore.clone(), WithoutKeystore::Refuse, "");
+        keystore.0.fails(Some(KeystoreError::Locked));
+        assert!(s.unlock(folder).is_err());
+        let asked = keystore.0.asked();
+        let prompt = lock(&keystore.1);
+        std::thread::scope(|scope| {
+            let again = scope.spawn(|| s.unlock(folder));
+            while keystore.0.asked() == asked {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(kind(s.write_secret(&file, b"key")), io::ErrorKind::PermissionDenied);
+            assert!(!again.is_finished());
+            drop(prompt);
+            assert!(again.join().unwrap().is_err());
+        });
+    }
+
+    /// Two threads at the start: one question
+    #[test]
+    fn threads_share_one_answer() {
+        let (dir, keystore) = (Folder::new("shared"), Prompt::default());
+        let file = dir.file();
+        let s = store(keystore.clone(), WithoutKeystore::Refuse, "");
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| s.unlock(file.parent().unwrap()).unwrap());
+            }
+        });
+        assert_eq!(keystore.0.asked(), 2, "looked, stored, read back");
     }
 
     #[test]
