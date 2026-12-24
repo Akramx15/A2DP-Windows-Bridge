@@ -5544,7 +5544,9 @@ dependencies = [
 name = "mac-sys"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "block2 0.6.2",
  "core-foundation 0.10.1",
+ "dispatch2",
  "io-kit-sys",
  "libc",
  "mach2 0.6.0",
@@ -6318,6 +6320,7 @@ version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e1eebcea8b0dbff5f7c8504f3107c68fc061a3eb44932051c8cf8a68d969c3b2"
 dependencies = [
+ "block2 0.6.2",
  "dispatch2",
  "objc2 0.6.5",
  "objc2-core-audio-types",
@@ -8501,6 +8504,7 @@ dependencies = [
  "audio-render",
  "ipc",
  "le-audio",
+ "mac-sys",
  "pcm-link",
  "serde",
  "serde_json",

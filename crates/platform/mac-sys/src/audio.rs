@@ -32,7 +32,7 @@ const VIRTUAL_MAIN_VOLUME: AudioObjectPropertySelector = u32::from_be_bytes(*b"v
 const TRANSPORT_AUTO_AGGREGATE: u32 = u32::from_be_bytes(*b"fgrp");
 
 /// The object the system's own properties belong to
-const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
+pub(crate) const SYSTEM: AudioObjectID = kAudioObjectSystemObject as AudioObjectID;
 
 /// The side of a device
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,13 +162,23 @@ impl OutputVolume {
     pub fn set_muted(&self, muted: bool) -> Result<(), Error> {
         write(self.device, &on(Side::Output, kAudioDevicePropertyMute), u32::from(muted))
     }
+
+    pub(crate) fn device(&self) -> AudioObjectID {
+        self.device
+    }
+
+    /// The volume, and the mute if there is one
+    pub(crate) fn addresses(&self) -> impl Iterator<Item = AudioObjectPropertyAddress> {
+        let mute = self.has_mute().then(|| on(Side::Output, kAudioDevicePropertyMute));
+        std::iter::once(self.address).chain(mute)
+    }
 }
 
 fn address(selector: AudioObjectPropertySelector, scope: AudioObjectPropertyScope) -> AudioObjectPropertyAddress {
     AudioObjectPropertyAddress { mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain }
 }
 
-fn global(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
+pub(crate) fn global(selector: AudioObjectPropertySelector) -> AudioObjectPropertyAddress {
     address(selector, kAudioObjectPropertyScopeGlobal)
 }
 
@@ -180,7 +190,7 @@ fn on(side: Side, selector: AudioObjectPropertySelector) -> AudioObjectPropertyA
     address(selector, scope)
 }
 
-fn check(call: &'static str, status: i32) -> Result<(), Error> {
+pub(crate) fn check(call: &'static str, status: i32) -> Result<(), Error> {
     if status == 0 { Ok(()) } else { Err(Error { call, code: status }) }
 }
 
@@ -235,6 +245,13 @@ fn settable(object: AudioObjectID, address: &AudioObjectPropertyAddress) -> bool
     }
 }
 
+/// The default output device, for the tests; None without one
+#[cfg(test)]
+pub(crate) fn default_output() -> Option<Device> {
+    let id = read::<u32>(SYSTEM, &global(kAudioHardwarePropertyDefaultOutputDevice)).unwrap();
+    (id != kAudioObjectUnknown).then_some(Device(id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -264,11 +281,7 @@ mod tests {
     /// Read only. A machine without a default output passes.
     #[test]
     fn the_default_output_tells_about_itself() {
-        let id = read::<u32>(SYSTEM, &global(kAudioHardwarePropertyDefaultOutputDevice)).unwrap();
-        if id == kAudioObjectUnknown {
-            return;
-        }
-        let device = Device(id);
+        let Some(device) = default_output() else { return };
         assert!(device.can_be_default(Side::Output));
         assert!(device.transport().is_ok());
         if let Some(volume) = device.output_volume() {
