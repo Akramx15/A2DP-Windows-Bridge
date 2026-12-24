@@ -90,3 +90,62 @@ impl std::fmt::Debug for SbcDecoder {
         f.write_str("SbcDecoder")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// CRC-8 of an SBC frame's protected bits (A2DP 12.6.1): the header's
+    /// bytes 1 and 2, then `bits` bits from byte 4 on
+    fn crc(frame: &[u8], bits: usize) -> u8 {
+        let bit = |i: usize| frame[i / 8] >> (7 - i % 8) & 1;
+        let mut crc = 0x0Fu8;
+        for i in (8..24).chain(32..32 + bits) {
+            let top = crc >> 7 ^ bit(i);
+            crc = crc << 1 ^ if top != 0 { 0x1D } else { 0 };
+        }
+        crc
+    }
+
+    /// Mode bits of the header's second byte
+    const MONO: u8 = 0;
+    const DUAL: u8 = 1;
+    const STEREO: u8 = 2;
+    const JOINT: u8 = 3;
+
+    /// A 48 kHz frame of 16 blocks with a right CRC and length, `fill` in
+    /// its scale factors and samples
+    fn frame(mode: u8, subbands: usize, bitpool: u8, fill: impl Fn(usize) -> u8) -> Vec<u8> {
+        let channels = if mode == MONO { 1 } else { 2 };
+        let join = if mode == JOINT { subbands } else { 0 };
+        let side = join + 4 * subbands * channels;
+        let samples = 16 * usize::from(bitpool) * if mode == DUAL { 2 } else { 1 };
+        let mut f: Vec<u8> = (0..4 + (side + samples).div_ceil(8)).map(fill).collect();
+        f[0] = 0x9C;
+        f[1] = 0xF0 | mode << 2 | u8::from(subbands == 8);
+        f[2] = bitpool;
+        f[3] = crc(&f, side);
+        f
+    }
+
+    const PCM: [i16; SBC_MAX_FRAME_SAMPLES] = [0; SBC_MAX_FRAME_SAMPLES];
+
+    /// A bitpool above what the mode can use up (16 bits a subband) sent
+    /// the bit allocation past its table, over the rest of the decoder
+    #[test]
+    fn a_bitpool_above_the_modes_maximum_is_refused() {
+        for (mode, subbands, max) in
+            [(MONO, 4, 64), (MONO, 8, 128), (DUAL, 4, 64), (DUAL, 8, 128), (STEREO, 4, 128), (JOINT, 4, 128)]
+        {
+            for bitpool in [max, max + 1, 255] {
+                let mut dec = SbcDecoder::new(2);
+                let f = frame(mode, subbands, bitpool, |i| (i * 37) as u8);
+                let got = dec.decode(&f, &mut PCM.clone());
+                assert_eq!(got.is_ok(), bitpool == max, "mode {mode}, {subbands} subbands, bitpool {bitpool}: {got:?}");
+            }
+        }
+        // Stereo with 8 subbands takes every bitpool
+        let f = frame(JOINT, 8, 255, |i| (i * 37) as u8);
+        assert_eq!(SbcDecoder::new(2).decode(&f, &mut PCM.clone()).unwrap().bytes, f.len());
+    }
+}

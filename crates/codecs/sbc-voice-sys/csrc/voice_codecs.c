@@ -256,6 +256,14 @@ void *bluecaster_sbc_decoder_new(int channels) {
     return d;
 }
 
+/* The largest bitpool of the frame whose header starts at `header`: 16 bits
+ * a subband and channel, shared by the channels in stereo and joint stereo */
+static OI_UINT32 sbc_max_bitpool(const uint8_t *header) {
+    OI_UINT32 subbands = (header[1] & 0x01) ? 8 : 4;
+    OI_UINT8 mode = (header[1] >> 2) & 0x03;
+    return (mode == SBC_STEREO || mode == SBC_JOINT_STEREO ? 32 : 16) * subbands;
+}
+
 /* Decodes the frame at the start of `data` (`len` bytes there). Returns the
  * bytes the frame took (0: an error, `*status` the decoder's), the PCM in
  * `pcm` (interleaved, room for `pcm_cap` samples) as `*samples` samples per
@@ -266,6 +274,17 @@ int bluecaster_sbc_decode_frame(void *decoder, const uint8_t *data, uint32_t len
     const OI_BYTE *p = (const OI_BYTE *)data;
     OI_UINT32 left = len;
     OI_UINT32 bytes = pcm_cap * sizeof(int16_t);
+    while (left > 0 && *p != OI_SBC_SYNCWORD) {
+        ++p;
+        --left;
+    }
+    /* The decoder checks the bitpool in debug builds (OI_DEBUG) only. Bits
+     * the subbands have no room for go past its bit table, one byte each:
+     * over the decoder's stride and filter buffers. */
+    if (left >= SBC_HEADER_LEN && p[2] > sbc_max_bitpool(p)) {
+        *status = OI_STATUS_INVALID_PARAMETERS;
+        return 0;
+    }
     OI_STATUS st = OI_CODEC_SBC_DecodeFrame(&d->context, &p, &left, (OI_INT16 *)pcm, &bytes);
     *status = (int)st;
     if (st != OI_OK) return 0;
