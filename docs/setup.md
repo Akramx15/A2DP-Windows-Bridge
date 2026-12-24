@@ -278,3 +278,27 @@ BlueCaster uses the first adapter with WinUSB it finds. To use another one, pres
 - After a cold boot, the adapter needs the `ibt-*.sfi` and `ibt-*.ddc` files named in the log.
 - BlueCaster reads them from Intel's Windows driver, if installed. Otherwise, put the files from linux-firmware `intel/` in the firmware folder.
 - The 7260 / 3160 / 7265 / 3165 / 3168 need no files.
+
+---
+
+## Linux (Experimental) {#linux}
+
+There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, from source. USB adapters are not yet tested on real hardware.
+
+BlueCaster needs no driver on Linux, but your user account needs access to the adapter:
+
+1. Install the udev rule from the source folder:
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. Unplug the adapter and plug it back in.
+
+{: .warning }
+While BlueCaster is running, the system's own Bluetooth cannot use the adapter. Devices connected through the adapter, such as a keyboard or mouse, stop working.
+
+- **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
+- **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. If a file is compressed (`.zst`, `.xz`), decompress it into the firmware folder.
+- **Not supported yet:** The headset microphone, LE Audio, and Realtek adapters that need firmware, such as the TP-Link UB500.

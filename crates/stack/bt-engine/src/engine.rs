@@ -18,10 +18,15 @@ use crate::l2cap::{self, Client, L2cap};
 use crate::link::{self, Links};
 use crate::sdp::{self, SdpClient, SdpServer};
 
-/// Data of a link can arrive before the event that announces the link: over
-/// USB they take different pipes. So much is kept, for so long.
-const EARLY_PACKETS: usize = 16;
-const EARLY_TIMEOUT: Duration = Duration::from_secs(1);
+/// Over USB, events and data take different pipes, so data of a link can
+/// arrive before the event that announces the link. So much is kept, for so
+/// long: the event is a few milliseconds late at most.
+const EARLY_PACKETS: usize = 32;
+const EARLY_TIMEOUT: Duration = Duration::from_millis(200);
+/// Likewise the last data of a link can arrive after the event of its end,
+/// and must not be taken for that of the next link with the same handle.
+/// Less than a new link takes to come up.
+const STALE_TIME: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -122,6 +127,9 @@ pub struct Engine {
     core: Core,
     rx: Vec<(u16, AclRx)>,
     early: VecDeque<(Time, Vec<u8>)>,
+    /// Handles of links that just ended, and until when their data is stale
+    ended: Vec<(u16, Time)>,
+    unclaimed: u64,
     sdp_server: SdpServer,
     a2dp: A2dp,
     flushed: u64,
@@ -150,6 +158,8 @@ impl Engine {
             },
             rx: Vec::new(),
             early: VecDeque::new(),
+            ended: Vec::new(),
+            unclaimed: 0,
             sdp_server,
             a2dp: A2dp::new(config.endpoints.clone()),
             flushed: 0,
@@ -160,6 +170,12 @@ impl Engine {
     }
 
     // ---- commands ----
+
+    /// Commands this controller lists and answers wrongly (octet and bit of
+    /// Read Local Supported Commands), told before [`Engine::start`]
+    pub fn set_broken_commands(&mut self, broken: &'static [(usize, u8)]) {
+        self.hci.set_broken_commands(broken);
+    }
 
     /// Sets the controller up; [`Event::Ready`] or [`Event::Failed`] follows
     pub fn start(&mut self) {
@@ -300,9 +316,12 @@ impl Engine {
             return;
         };
         let Some((_, rx)) = self.rx.iter_mut().find(|r| r.0 == header.handle) else {
-            self.early.retain(|e| e.0 + EARLY_TIMEOUT > now);
-            if self.early.len() < EARLY_PACKETS {
+            self.expire_early(now);
+            let stale = self.ended.iter().any(|e| e.0 == header.handle);
+            if !stale && self.early.len() < EARLY_PACKETS {
                 self.early.push_back((now, packet.to_vec()));
+            } else {
+                self.unclaimed += 1;
             }
             return;
         };
@@ -336,11 +355,13 @@ impl Engine {
             c.l2cap.next_timeout(),
             c.sdp.next_timeout(),
             self.a2dp.next_timeout(),
+            self.early.front().map(|e| e.0 + EARLY_TIMEOUT),
         ];
         all.into_iter().flatten().min()
     }
 
     pub fn handle_timeout(&mut self, now: Time) {
+        self.expire_early(now);
         self.hci.on_timeout(now);
         self.core.links.on_timeout(now);
         self.core.l2cap.on_timeout(now);
@@ -352,6 +373,22 @@ impl Engine {
     /// Media packets the controller dropped after the flush timeout
     pub fn flushed(&self) -> u64 {
         self.flushed
+    }
+
+    /// Data packets dropped because no link they belong to was announced in
+    /// time, or it had ended
+    pub fn unclaimed(&self) -> u64 {
+        self.unclaimed
+    }
+
+    /// Whether a packet of this kind waits, which [`Engine::next_command`]
+    /// or [`Engine::next_acl`] would give
+    pub fn has_command(&self) -> bool {
+        self.hci.has_command()
+    }
+
+    pub fn has_acl(&self) -> bool {
+        self.core.tx.has_packet()
     }
 
     /// Packets nobody could read
@@ -417,6 +454,7 @@ impl Engine {
                     self.core.tx.link_up(handle);
                     self.core.l2cap.on_link_up(handle);
                     self.rx.push((handle, AclRx::default()));
+                    self.ended.retain(|e| e.0 != handle);
                     if let Some(t) = self.config.media_flush.filter(|_| self.hci.info().non_flushable_packets()) {
                         // 11 bits, in slots
                         let slots = (t.as_micros() / 625).clamp(1, 0x07FF) as u16;
@@ -436,6 +474,8 @@ impl Engine {
                 let completed = self.core.tx.completed(handle);
                 self.events.push_back(Event::LinkDown { addr, handle, reason, completed });
                 self.rx.retain(|r| r.0 != handle);
+                self.ended.retain(|e| e.0 != handle);
+                self.ended.push((handle, now + STALE_TIME));
                 self.core.tx.link_down(handle);
                 self.a2dp.on_link_down(now, &mut self.core, handle, reason);
                 self.core.l2cap.on_link_down(handle);
@@ -457,14 +497,23 @@ impl Engine {
         }
     }
 
+    /// Drops the data whose link nothing announced in time
+    fn expire_early(&mut self, now: Time) {
+        self.ended.retain(|e| e.1 > now);
+        while self.early.front().is_some_and(|e| e.0 + EARLY_TIMEOUT <= now) {
+            self.early.pop_front();
+            self.unclaimed += 1;
+        }
+    }
+
     fn replay_early(&mut self, now: Time, handle: u16) {
+        self.expire_early(now);
         let early = std::mem::take(&mut self.early);
         for (at, packet) in early {
             let Ok((header, data)) = AclHeader::parse(&packet) else { continue };
             if header.handle != handle {
                 self.early.push_back((at, packet));
-            } else if at + EARLY_TIMEOUT > now
-                && let Some((_, rx)) = self.rx.iter_mut().find(|r| r.0 == handle)
+            } else if let Some((_, rx)) = self.rx.iter_mut().find(|r| r.0 == handle)
                 && let Ok(Some(frame)) = rx.push(header.boundary, data)
             {
                 self.core.l2cap.on_frame(now, handle, &frame);

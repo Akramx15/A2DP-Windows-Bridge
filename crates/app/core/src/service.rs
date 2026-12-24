@@ -2620,7 +2620,7 @@ pub struct Service {
 /// The error of a stack that did not start, by one path per failure: an
 /// adapter that did not open (InitFailure::Failed) is named by its state
 /// (`diagnose`, crate::adapter_health::diagnose_start), a firmware loader's
-/// failure by [`start_failure_message`]; error.btstack_init stays for what
+/// failure by [`start_failure_message`]; START_FAILED stays for what
 /// neither tells. `diagnose` runs only for a failed open, so a stale open
 /// failure never names a firmware problem and a stale firmware failure
 /// never names an open that failed.
@@ -2666,7 +2666,7 @@ pub fn start_failure_message(last: InitFailure, firmware: Option<bt_api::Firmwar
         (InitFailure::FirmwareFailed, None) => Msg::new("error.firmware_load_failed"),
         (InitFailure::NoAnswer | InitFailure::NeedsReplug, _) => Msg::new("error.btstack_no_answer"),
         (InitFailure::NotSupported, _) => Msg::new("error.btstack_not_supported"),
-        _ => Msg::new("error.btstack_init"),
+        _ => Msg::new(crate::adapter_health::START_FAILED),
     }
 }
 
@@ -4610,10 +4610,10 @@ mod tests {
         let in_use = || Some(Msg::new("error.adapter_in_use"));
         // An adapter that did not open: its state, else the general advice
         assert_eq!(start_error(InitFailure::Failed, None, in_use).key, "error.adapter_in_use");
-        assert_eq!(start_error(InitFailure::Failed, None, || None).key, "error.btstack_init");
+        assert_eq!(start_error(InitFailure::Failed, None, || None).key, crate::adapter_health::START_FAILED);
         // ... even with a firmware failure left from an earlier start
         assert_eq!(start_error(InitFailure::Failed, missing(), in_use).key, "error.adapter_in_use");
-        assert_eq!(start_error(InitFailure::Failed, missing(), || None).key, "error.btstack_init");
+        assert_eq!(start_error(InitFailure::Failed, missing(), || None).key, crate::adapter_health::START_FAILED);
         // A loader's failure: its own remedy, the adapter's state is not
         // asked (an open failure left from an earlier start says nothing)
         let asked = std::cell::Cell::new(false);
@@ -4671,8 +4671,8 @@ mod tests {
         let stopped = FirmwareFailure::Download { vendor: "MediaTek".into(), step: "download".into() };
         assert_eq!(msg(InitFailure::FirmwareFailed, Some(stopped)).0, "error.firmware_load_failed");
         assert_eq!(msg(InitFailure::NeedsReplug, None).0, "error.btstack_no_answer");
-        assert_eq!(msg(InitFailure::Failed, None).0, "error.btstack_init");
-        assert_eq!(msg(InitFailure::FirmwareMissing, None).0, "error.btstack_init");
+        assert_eq!(msg(InitFailure::Failed, None).0, crate::adapter_health::START_FAILED);
+        assert_eq!(msg(InitFailure::FirmwareMissing, None).0, crate::adapter_health::START_FAILED);
     }
 
     #[test]

@@ -104,7 +104,12 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
     }
     let adapters = devices
         .into_iter()
-        .filter_map(|d| {
+        .filter_map(|mut d| {
+            // No driver to assign outside Windows: an adapter the tables know
+            // by its ID alone (vendor class) is open to BlueCaster, too
+            if cfg!(not(windows)) && known_adapter_id(d.vid, d.pid) {
+                d.driver_kind = DriverKind::WinUsb;
+            }
             // The shared radio's controller for Windows (USB/IP): Windows'
             // own, never BlueCaster's to take
             if (d.vid, d.pid) == hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID {

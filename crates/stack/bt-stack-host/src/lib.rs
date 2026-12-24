@@ -13,6 +13,7 @@
 //! | File | What |
 //! |:--|:--|
 //! | `config.rs` | [`HostConfig`], what a stack is started from |
+//! | `firmware.rs` | the chip loader that runs first, and its failure |
 //! | `state.rs` | what is known of the links and the stream |
 //! | `watcher.rs` | the stack's events: state, `HostEvent`s, log lines |
 //! | `policy.rs` | connecting, trying again, reconnecting |
@@ -26,6 +27,7 @@
 mod adapter;
 mod afh;
 mod config;
+mod firmware;
 mod keys;
 mod links;
 mod missing;
@@ -43,13 +45,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_api::{HostEvent, InitFailure};
-use bt_hci::TransportSource;
+use bt_chips::quirks;
+use bt_hci::{TransportKind, TransportSource};
 use bt_stack::{Canceller, Fault, LocalEndpoint, Setup, Stack, StartError, Tuning};
 use hid_types::HidCounters;
 use media_queue::LinkStats;
 
 pub use afh::{ChannelChoice, ChannelChooser};
 pub use config::HostConfig;
+pub use firmware::{ChipFirmware, Firmware, firmware_failure};
 
 use keys::Keys;
 use state::{LastStream, Shared, lock};
@@ -93,8 +97,9 @@ fn media_flush() -> Option<Duration> {
         .map(|ms| Duration::from_millis(ms.into()))
 }
 
-fn init_failure(e: &StartError) -> InitFailure {
+fn init_failure(e: &StartError, adapter: Option<(u16, u16)>) -> InitFailure {
     match e {
+        StartError::Firmware(why) => firmware::failed(why, adapter),
         StartError::Open(why) => {
             tracing::error!("could not open the Bluetooth adapter: {why}");
             InitFailure::Failed
@@ -124,8 +129,21 @@ impl StackHost {
     ) -> Result<StackHost, InitFailure> {
         let started = Instant::now();
         tracing::info!("hci_init done, powering on");
-        let HostConfig { local_name, link_key_file, media_payload_limit, capture, a2dp, channels, thread_priority } =
-            config;
+        let HostConfig {
+            local_name,
+            link_key_file,
+            media_payload_limit,
+            capture,
+            a2dp,
+            channels,
+            thread_priority,
+            firmware,
+            usb,
+        } = config;
+        let adapter = firmware.as_ref().and_then(|f| f.adapter);
+        let loader = firmware::setup(firmware);
+        // An adapter that got no firmware from here
+        let bare = transport.kind() == TransportKind::Usb && loader.is_none();
         let (events, events_out) = mpsc::channel();
         let shared = Arc::new(Shared::new(events, stats.clone()));
         let keys = Keys::new(link_key_file);
@@ -143,6 +161,8 @@ impl StackHost {
                     .collect(),
             },
             transport,
+            usb,
+            loader,
             capture,
             keys: Box::new(keys.clone()),
             stats: stats.clone(),
@@ -150,7 +170,12 @@ impl StackHost {
             tuning,
             thread_priority,
         };
-        let stack = Arc::new(Stack::start(setup).map_err(|e| init_failure(&e))?);
+        let stack = Arc::new(Stack::start(setup).map_err(|e| init_failure(&e, adapter))?);
+        let c = stack.controller();
+        if bare && quirks::realtek_without_firmware(c.manufacturer, c.lmp_subversion, c.hci_version) {
+            tracing::error!("this Realtek adapter runs without its firmware, which BlueCaster's own stack cannot load");
+            return Err(InitFailure::NotSupported);
+        }
         shared.update(|s| s.ready = true);
         tracing::info!("HCI ready (took {} ms)", started.elapsed().as_millis());
         let host = StackHost {

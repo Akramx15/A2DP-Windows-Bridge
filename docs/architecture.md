@@ -128,6 +128,14 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 - Times out HCI commands
 - Sends HCI Reset when it closes the adapter, except to a controller still in its bootloader
 
+### BlueCaster's own stack on USB
+
+BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the only stack outside Windows. On Windows, the environment variable `BLUECASTER_STACK=rust` selects this stack for development.
+
+- **Linux**: The transport takes the adapter over from the kernel's Bluetooth driver through usbfs, and returns the adapter to that driver on close. It does not support isochronous transfers, so the headset microphone does not work.
+- **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. It refuses Realtek chips that need BTstack's loader (RTL8761B and others).
+- **Packet order**: Events and ACL data arrive on different USB endpoints, so they can arrive out of order. `bt-engine` holds data for a new link until the event that announces the link arrives.
+
 ## Crate Structure
 
 The code is one Cargo workspace (`Cargo.toml` at the repository root).
@@ -197,7 +205,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
 | `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
 | `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |
-| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb`, and H4 over TCP to a virtual controller (`tools/emu`) |
+| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb` (WinUSB, IOKit on macOS, usbfs on Linux), and H4 over TCP to a virtual controller (`tools/emu`) |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
 | `crates/transport` | `driver-proto` | The messages between the app and BlueCaster's own USB driver |
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |

@@ -131,6 +131,11 @@ impl AclTx {
         }
     }
 
+    /// Whether [`AclTx::next_packet`] has one
+    pub fn has_packet(&self) -> bool {
+        self.free > 0 && self.packet_len > 0 && self.links.iter().any(LinkTx::has_data)
+    }
+
     /// The next packet, if the controller has room
     pub fn next_packet(&mut self) -> Option<Vec<u8>> {
         if self.free == 0 || self.packet_len == 0 {
@@ -241,10 +246,12 @@ mod tests {
         assert!(t.next_packet().is_some());
         assert!(t.media_sent(1));
         assert!(t.next_packet().is_some());
+        assert!(!t.has_packet());
         assert_eq!(t.next_packet(), None);
         assert_eq!(t.in_controller(1), 2);
         assert!(!t.media_ready(1));
         t.on_completed(1, 1);
+        assert!(t.has_packet());
         assert_eq!(t.next_packet().unwrap()[4], 2);
         // More than it holds gives no extra credits; an unknown link neither
         t.on_completed(1, 50);

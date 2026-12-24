@@ -1,6 +1,6 @@
 [package]
 name = "hci-transport"
-description = "HCI transports for the host stack (bt-hci contract): USB (WinUSB or macOS' IOKit through nusb, or BlueCaster's own driver on Windows) and H4 over TCP (tools/emu)"
+description = "HCI transports for the host stack (bt-hci contract): USB (WinUSB, macOS' IOKit or Linux' usbfs through nusb, or BlueCaster's own driver on Windows) and H4 over TCP (tools/emu)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

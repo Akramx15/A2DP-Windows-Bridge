@@ -12,6 +12,7 @@
 
 #![forbid(unsafe_code)]
 
+mod loader;
 mod media;
 mod run;
 #[cfg(test)]
@@ -25,7 +26,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use bt_hci::capture::HciCapture;
-use bt_hci::{HostSink, TransportSource};
+use bt_hci::{HostSink, TransportSource, UsbNeeds};
 use media_queue::{LinkStats, MediaSink};
 
 pub use bt_engine::a2dp::ConnectFailure;
@@ -34,6 +35,7 @@ pub use bt_engine::hci::{ControllerInfo, Fault};
 pub use bt_engine::{Config, Event, Role};
 pub use bt_proto::BdAddr;
 pub use bt_proto::hci::status;
+pub use loader::{LoadFailure, LoaderSetup};
 
 /// Longer than the engine's own bring-up takes to give up
 const INIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -75,6 +77,10 @@ pub struct Tuning {
 pub struct Setup {
     pub config: Config,
     pub transport: Box<dyn TransportSource>,
+    /// What a USB transport is told
+    pub usb: UsbNeeds,
+    /// Downloads the adapter's firmware first, for one that starts without
+    pub loader: Option<LoaderSetup>,
     pub capture: HciCapture,
     pub keys: Box<dyn KeyStore>,
     pub stats: Arc<LinkStats>,
@@ -94,6 +100,8 @@ pub type ThreadPriority = fn() -> Box<dyn std::any::Any>;
 pub enum StartError {
     /// The transport did not open
     Open(String),
+    /// Its firmware could not be loaded
+    Firmware(LoadFailure),
     /// The controller cannot be used
     Controller(Fault),
     /// The adapter went away meanwhile, or nothing came of it in time
@@ -104,6 +112,7 @@ impl fmt::Display for StartError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             StartError::Open(why) | StartError::Failed(why) => f.write_str(why),
+            StartError::Firmware(why) => why.error.fmt(f),
             StartError::Controller(fault) => fault.fmt(f),
         }
     }
@@ -276,6 +285,7 @@ impl Stack {
         let (sink, queue, streaming) = media_queue::media::queue(setup.stats.clone(), Arc::new(wake));
         let host = Arc::new(Inbox { messages: messages.clone(), running: AtomicBool::new(true) });
         tracing::debug!("starting on {:?}", setup.transport);
+        let loading = if setup.loader.is_some() { loader::LOADER_TIMEOUT } else { Duration::ZERO };
         let thread = std::thread::Builder::new()
             .name("bt-stack".into())
             .spawn(move || {
@@ -293,7 +303,7 @@ impl Stack {
             cancelled: Arc::default(),
         };
         let nothing = |_| StartError::Failed("the adapter was not set up in time".into());
-        stack.controller = ready_out.recv_timeout(INIT_TIMEOUT).map_err(nothing)??;
+        stack.controller = ready_out.recv_timeout(INIT_TIMEOUT + loading).map_err(nothing)??;
         Ok(stack)
     }
 

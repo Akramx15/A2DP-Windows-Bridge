@@ -10,6 +10,10 @@
 //!    and version for this ID), then the name search across the driver store
 //!    and the Windows folders (crate::driver_files, newest first)
 //!
+//! 3. on Linux, the system's own firmware folder ([`SYSTEM_FOLDER`]), where
+//!    distributions put the linux-firmware package: the same names, in the
+//!    same vendor subfolders ([`Source::sub`])
+//!
 //! Each candidate is checked with the loader's own check ([`Source::check`],
 //! the structure its parser reads) and with [`plain_check`] (empty files,
 //! saved web pages). A file that fails is skipped, logged by file name
@@ -97,10 +101,54 @@ pub fn no_extra() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Where Linux distributions keep firmware files
+const SYSTEM_FOLDER: &str = "/lib/firmware";
+/// Distributions may ship the files compressed. Those are not read.
+const COMPRESSED: [&str; 2] = ["zst", "xz"];
+
+/// The system's firmware folder; None: it has none
+fn system_folder() -> Option<&'static Path> {
+    cfg!(target_os = "linux").then_some(Path::new(SYSTEM_FOLDER))
+}
+
+/// Whether the vendors' Windows drivers can be there to take files from.
+/// Without them, a missing file goes in the firmware folder.
+pub fn has_windows_drivers() -> bool {
+    cfg!(windows)
+}
+
+/// The file `name` in the system's firmware folder, checked as every other.
+/// A compressed copy is only told of in the log.
+fn pick_system(folder: &Path, src: &Source, name: &str) -> Picked {
+    let mut rejected = Vec::new();
+    if name.contains(['\\', '/']) {
+        return Picked { data: None, rejected };
+    }
+    for path in [folder.join(src.sub).join(name), folder.join(name)] {
+        let Ok(data) = std::fs::read(&path) else {
+            if let Some(x) = COMPRESSED.iter().find(|x| path.with_file_name(format!("{name}.{x}")).is_file()) {
+                tracing::warn!(
+                    target: LOG_TARGET,
+                    "{} firmware: the system has {name} compressed ({x}); decompress it into the firmware folder",
+                    src.vendor
+                );
+            }
+            continue;
+        };
+        match full_check(src.check, name, &data) {
+            Ok(()) => return Picked { data: Some((data, Origin::System)), rejected },
+            Err(why) => rejected.push(Rejected { file: name.to_owned(), folder: false, why: why.to_owned() }),
+        }
+    }
+    Picked { data: None, rejected }
+}
+
 /// Where a file was taken from
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
     Folder,
+    /// The system's own firmware folder (Linux)
+    System,
     /// The vendor's driver; `own`: its package lists the adapter's USB ID
     Driver {
         path: PathBuf,
@@ -219,7 +267,12 @@ pub fn reader(dir: PathBuf, adapter: Option<(u16, u16)>, src: Source) -> crate::
         // Read before the stack started (core waits for it); never waited
         // for here, on the stack's thread
         let index = crate::driver_package::this_pc_if_ready();
-        let picked = pick(&dir, windows.as_deref(), index.as_deref(), adapter, &src, name);
+        let mut picked = pick(&dir, windows.as_deref(), index.as_deref(), adapter, &src, name);
+        if let Some(folder) = system_folder().filter(|_| picked.data.is_none()) {
+            let system = pick_system(folder, &src, name);
+            picked.data = system.data;
+            picked.rejected.extend(system.rejected);
+        }
         for r in &picked.rejected {
             tracing::warn!(target: LOG_TARGET, "{} firmware: skipped {}", src.vendor, r.line());
             driver_files::note_rejected(r.clone());
@@ -229,6 +282,9 @@ pub fn reader(dir: PathBuf, adapter: Option<(u16, u16)>, src: Source) -> crate::
             Origin::Folder => {
                 tracing::info!(target: LOG_TARGET, "{} firmware: {name} from the firmware folder, {} bytes", src.vendor, data.len());
                 driver_files::note_folder_file_named(name);
+            }
+            Origin::System => {
+                tracing::info!(target: LOG_TARGET, "{} firmware: {name} from the system's firmware folder, {} bytes", src.vendor, data.len());
             }
             Origin::Driver { path, own } => {
                 tracing::info!(target: LOG_TARGET,
@@ -477,7 +533,13 @@ pub fn preflight(
     let family = family(vendor, vid, pid, btstack_table)?;
     let windows = std::env::var_os("SystemRoot").map(PathBuf::from);
     let index = crate::driver_package::this_pc_if_ready();
-    let found = preflight_in(&family, dir, windows.as_deref(), index.as_deref(), (vid, pid));
+    let mut found = preflight_in(&family, dir, windows.as_deref(), index.as_deref(), (vid, pid));
+    if let Some(folder) = system_folder().filter(|_| !found.available) {
+        let system = preflight_in(&family, folder, None, None, (vid, pid));
+        if system.available {
+            found = Preflight { rejected: found.rejected, ..system };
+        }
+    }
     let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
     kept.retain(|(k, _, _)| *k != key);
     kept.push((key, Instant::now(), found.clone()));
@@ -513,6 +575,23 @@ mod tests {
         // Intel HEX text (Broadcom) and binary files pass
         assert_eq!(plain_check(b":020000040000FA\n"), Ok(()));
         assert_eq!(plain_check(&[0x06, 0, 0, 0, 1]), Ok(()));
+    }
+
+    #[test]
+    fn the_systems_folder_has_the_vendors_own_folders() {
+        let root = temp("system");
+        std::fs::create_dir_all(root.join("test")).unwrap();
+        assert_eq!(pick_system(&root, &SRC, "x.fw"), Picked { data: None, rejected: vec![] });
+        // Only told of
+        std::fs::write(root.join("test").join("x.fw.zst"), b"FW").unwrap();
+        assert_eq!(pick_system(&root, &SRC, "x.fw").data, None);
+        std::fs::write(root.join("x.fw"), b"FW 1").unwrap();
+        assert_eq!(pick_system(&root, &SRC, "x.fw").data, Some((b"FW 1".to_vec(), Origin::System)));
+        std::fs::write(root.join("test").join("x.fw"), b"broken").unwrap();
+        let picked = pick_system(&root, &SRC, "x.fw");
+        assert_eq!((picked.data.unwrap().0, picked.rejected.len()), (b"FW 1".to_vec(), 1));
+        assert_eq!(pick_system(&root, &SRC, "../x.fw").data, None);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// A Windows folder with a driver store: `own.inf` lists 1234:ABCD and
