@@ -27,6 +27,12 @@ statuses, and the `check` functions every request passes before the driver
 touches the device. This crate depends on it by path, so both sides always
 build from the same definitions.
 
+Everything the driver decides without calling Windows is in a second crate,
+[`driver-logic`](../../crates/transport/driver-logic/src/lib.rs): status
+mapping, descriptor parsing, pipe lookup, request admission, the layout of
+isochronous transfers, slot bookkeeping and the power state. That crate has
+no `unsafe` code, and its tests run without the WDK.
+
 The crate is its own Cargo workspace. The app's workspace does not include
 it, so building the app never needs the WDK.
 
@@ -88,12 +94,19 @@ elevated shell). With current Cargo, its scripts can also fail to link
 
 ### Tests
 
-`status.rs` and `descriptors.rs` are pure and have unit tests. The tests
-compile (`cargo clippy --all-targets`), but they do not run yet: the test
-program links the kernel libraries too, and those clash with the user-mode
-C runtime (LNK2005). Running them requires moving the two modules into their
-own crate. The contract's own tests run anywhere:
-`cargo test -p driver-proto` from the repository root.
+The driver crate itself has no unit tests: a test program would link the
+kernel libraries, and those clash with the user-mode C runtime (LNK2005).
+The logic that needs no kernel is in `driver-logic`, and the contract is in
+`driver-proto`. Both belong to the app's workspace. Their tests need no WDK
+and also run in CI:
+
+```powershell
+# from the repository root
+cargo test -p driver-logic -p driver-proto
+```
+
+These tests do not cover the calls into WDF and the USB stack. Only a run on
+an adapter does (see "First hardware bring-up").
 
 ## Signing
 
@@ -211,7 +224,7 @@ from the I/O manager, results are clamped to the buffers.
 
 ### Statuses
 
-`status.rs` maps every result to the contract's values: a stall
+`driver_logic::status` maps every result to the contract's values: a stall
 (`USBD_STATUS_STALL_PID` / `ENDPOINT_HALTED`) becomes `UNSUCCESSFUL`
 (`ERROR_GEN_FAILURE`, as WinUSB); cancel becomes `CANCELLED` (or
 `DEVICE_NOT_CONNECTED` once the adapter is gone, or `IO_TIMEOUT` when the
