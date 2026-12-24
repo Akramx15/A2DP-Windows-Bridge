@@ -53,7 +53,7 @@ fn run(command: &mut Command) -> io::Result<()> {
     if status.success() { Ok(()) } else { Err(io::Error::other(format!("{OPENER}: {status}"))) }
 }
 
-const NO_FILE_DIALOG: &str = "Choosing a file is not available on this system yet.";
+const NO_FILE_DIALOG: &str = "Browsing for files is not available on this system yet.";
 
 /// No file dialog here yet
 pub(crate) fn save_file(_owner: isize, _name: &str, _extension: &str) -> Result<Option<PathBuf>, String> {
@@ -72,7 +72,7 @@ pub(crate) fn accent_colors() -> Option<Accent> {
 
 /// Only the set-up of the Windows service asks for this
 pub(crate) fn run_elevated(_program: &Path, _args: &[&str]) -> Outcome {
-    Outcome::NotStarted { detail: "The service is available on Windows only.".into() }
+    Outcome::NotStarted { detail: "The service is only available on Windows.".into() }
 }
 
 /// Updates are installers for Windows

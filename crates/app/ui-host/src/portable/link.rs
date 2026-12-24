@@ -35,7 +35,7 @@ pub(super) async fn connect(host: &Host, socket: &Address) -> Stream {
             // No core, or one that was killed and left its file
             Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) => {
                 if since.elapsed() >= CORE_WAIT {
-                    host.set_status(Status::CoreMissing { detail: "bluecaster-core is not running".into() });
+                    host.set_status(Status::CoreMissing { detail: "Start bluecaster-core from a terminal.".into() });
                 }
             }
             // Such as a path that is too long: the error says what to do
@@ -72,7 +72,7 @@ mod tests {
                 tokio::time::timeout(limit, found).await.unwrap_or_else(|_| panic!("no {wanted:?}"));
             });
         };
-        until(HostEvent::Status(Status::CoreMissing { detail: "bluecaster-core is not running".into() }));
+        until(HostEvent::Status(Status::CoreMissing { detail: "Start bluecaster-core from a terminal.".into() }));
 
         // The core: it answers one request each time it runs, and the second
         // time it says goodbye
