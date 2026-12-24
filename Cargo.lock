@@ -906,6 +906,8 @@ dependencies = [
  "embed-resource",
  "gpui-kit",
  "ipc",
+ "os-api",
+ "os-host",
  "raw-window-handle",
  "serde",
  "serde_json",

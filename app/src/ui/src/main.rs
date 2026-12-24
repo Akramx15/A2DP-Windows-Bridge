@@ -30,6 +30,7 @@ use std::sync::Arc;
 
 use gpui_kit::{App, AppContext as _, AsyncApp, KeyBinding, QuitMode, actions};
 use ipc::ServerMessage;
+use os_api::Names as _;
 use ui_host::HostEvent;
 use ui_host::single_instance::{self, Instance, Launch};
 
@@ -64,6 +65,8 @@ fn main() {
     if primary.is_some() {
         ui_host::webview_data::remove_in_background(&single_instance::identifier());
     }
+    // <computer> in the masked log, copies and reports
+    ui_model::format::know_computers(os_host::HostOs {}.computer_names());
     let launches = primary.as_mut().and_then(|p| p.launches());
 
     gpui_kit::application().with_assets(gpui_kit::assets::Assets).with_quit_mode(QuitMode::Explicit).run(move |cx| {

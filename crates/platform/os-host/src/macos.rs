@@ -30,6 +30,9 @@ use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, ask, not_ye
 #[derive(Debug, Clone, Copy, Default)]
 pub struct MacOs;
 
+/// Tells the names in the system's settings
+const SCUTIL: &str = "/usr/sbin/scutil";
+
 /// How long ago the kernel's time `name` was, by the clock that shows the
 /// date (macOS moves these times along when that clock is set)
 fn since_kernel_time(name: &str) -> Option<Duration> {
@@ -75,7 +78,16 @@ impl os_api::Input for MacOs {
 
 impl os_api::Names for MacOs {
     fn computer_name(&self) -> Option<String> {
-        unix::one_line(&ask("/usr/sbin/scutil", &["--get", "ComputerName"])?)
+        unix::one_line(&ask(SCUTIL, &["--get", "ComputerName"])?)
+    }
+
+    /// Also the name on the local network (Bonjour's, without ".local") and
+    /// the host name, which the network may have given
+    fn computer_names(&self) -> Vec<String> {
+        let local = ask(SCUTIL, &["--get", "LocalHostName"]);
+        let host = ask("/usr/sbin/sysctl", &["-n", "kern.hostname"]);
+        let network = [local, host].into_iter().flatten().filter_map(|t| unix::one_line(&t));
+        self.computer_name().into_iter().chain(network).collect()
     }
 
     /// No installer asks for one
@@ -272,6 +284,8 @@ mod tests {
     #[test]
     fn macos_tools_answer() {
         assert!(MacOs.computer_name().is_some());
+        // The host name is always there, if only as "localhost"
+        assert!(MacOs.computer_names().len() >= 2);
         assert!(MacOs.uptime() > Duration::ZERO);
         assert!(MacOs.running_programs().iter().any(|p| p == "launchd"));
         assert!(MacOs.power_source().ac.is_some());
