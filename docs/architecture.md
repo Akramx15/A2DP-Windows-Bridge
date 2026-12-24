@@ -136,12 +136,24 @@ BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the 
 - **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. It refuses Realtek chips that need BTstack's loader (RTL8761B and others).
 - **Packet order**: Events and ACL data arrive on different USB endpoints, so they can arrive out of order. `bt-engine` holds data for a new link until the event that announces the link arrives.
 
+### BlueCaster's own stack over the kernel's Bluetooth driver (Linux)
+
+With `--hci-socket hci0`, the kernel's Bluetooth driver keeps the adapter and loads its firmware. BlueCaster exchanges HCI packets with the controller over a raw HCI socket in user-channel mode, which gives one program exclusive use of the controller.
+
+- **Helper**: Opening the channel requires `CAP_NET_ADMIN`. Only `bluecaster-hci-open` has this capability. The core starts the helper with one end of a socket pair as its standard input. The helper turns the controller off, opens the channel, drops the capability, passes the socket to the core and exits. `hci-open-proto` defines the helper's arguments and its replies to the core.
+- **Firmware**: `bt-stack` skips the chip loaders, so Realtek chips work too.
+- **Packets**: Each read and write carries one whole packet. The socket refuses ACL packets with more than 1023 bytes of data, so `bt-engine` keeps packets within that limit.
+- **Not supported**: Voice links. The kernel accepts the packets but does not send them to the adapter.
+- **Return**: When the socket closes, even after a crash, the kernel gives the controller back to the system, turned off. On a normal exit, BlueCaster resets the controller first. After a crash, connected headphones stay connected until the controller is turned on again.
+
+`tools/emu/hci_socket_test.py` tests this path with a virtual USB adapter in the kernel.
+
 ## Crate Structure
 
 The code is one Cargo workspace (`Cargo.toml` at the repository root).
 
 - **Libraries**: `crates/<layer>/<crate>`, one folder per layer.
-- **Programs**: `app/src/core`, `app/src/ui` and `app/src/driver`.
+- **Programs**: `app/src/core`, `app/src/ui`, `app/src/driver` and `app/src/hci-open`.
 - The vendored `aptx-adaptive` crate is a path dependency of `codec-aptx-adaptive` and stays out of the workspace.
 - Only the `*-sys` crates and `win-sys` may contain `unsafe` code. All other crates have `#![forbid(unsafe_code)]`.
 
@@ -205,8 +217,10 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
 | `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
 | `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |
-| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb` (WinUSB, IOKit on macOS, usbfs on Linux), and H4 over TCP to a virtual controller (`tools/emu`) |
+| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb` (WinUSB, IOKit on macOS, usbfs on Linux), H4 over TCP to a virtual controller (`tools/emu`), and, on Linux, HCI over the raw socket that `bluecaster-hci-open` opens |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
+| `crates/transport` | `hci-socket-sys` | The Linux system calls that take over a controller from the kernel's Bluetooth driver: open the socket, turn the controller off, bind. Only `bluecaster-hci-open` uses it |
+| `crates/transport` | `hci-open-proto` | The arguments the core passes to `bluecaster-hci-open`, and the helper's replies |
 | `crates/transport` | `driver-proto` | The messages between the app and BlueCaster's own USB driver |
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
@@ -223,6 +237,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: core, tray (`tray-icon` on a `tao` event loop), IPC server, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: the elevated helper |
+| `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | The Linux helper that takes over a controller from the kernel's Bluetooth driver for the core |
 
 ## Audio Path and Threads
 

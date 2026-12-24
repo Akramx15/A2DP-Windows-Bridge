@@ -81,6 +81,10 @@ fn missing_for(config: &StackConfig) -> Option<&'static str> {
     if matches!(config.transport.config, TransportConfig::SharedRadio { .. }) {
         return Some("it does not share an adapter with Windows");
     }
+    // The system's driver loaded its firmware, whatever the chip
+    if matches!(config.transport.config, TransportConfig::SystemController(_)) {
+        return None;
+    }
     // Their loader is BTstack's (the Realtek chips of its table). One the
     // table is not there to name is found out once it runs (StackHost).
     (config.host.realtek_pid != 0 || config.host.realtek_files.is_some())
@@ -111,7 +115,7 @@ fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
 }
 
 /// What the adapter needs before the stack can use it. None for a virtual
-/// controller.
+/// controller, and for one the system's driver set up.
 fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> {
     if !matches!(transport, TransportConfig::Usb(_)) {
         return None;
@@ -301,6 +305,12 @@ mod tests {
         let mut realtek = usb();
         realtek.host.realtek_pid = 0x8771;
         assert!(missing_for(&realtek).unwrap().contains("Realtek"));
+        // The same adapter with the firmware of the system's driver
+        let mut system = config(TransportConfig::SystemController("hci0".into()));
+        system.host.realtek_pid = 0x8771;
+        system.host.intel_loader = true;
+        assert_eq!(missing_for(&system), None);
+        assert!(firmware(&system.host, &system.transport.config).is_none());
         assert_eq!(refused(realtek), Some(InitFailure::NotSupported));
         let shown = crate::service::start_failure_message(InitFailure::NotSupported, None);
         assert_eq!(shown.key, "error.btstack_not_supported");

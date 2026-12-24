@@ -97,7 +97,7 @@ jobs:
           # nusb: vendored 0.2.8 (third-party USB crate, BlueCaster's changes in its SOURCE.txt)
           # gpui-pre-windows: vendored 0.3.14 (GPUI's Windows backend, resize on restore)
           # accesskit-windows: vendored 0.34.0 (UI Automation provider, catches panics)
-          $allowed = 'btstack-sys','ldac-sys','openaptx-sys','fdkaac-sys','lhdcv5-sys','opus-sys','ssc-sys','lc3-sys','sbc-voice-sys','win-sys','nusb','gpui-pre-windows','accesskit-windows'
+          $allowed = 'btstack-sys','ldac-sys','openaptx-sys','fdkaac-sys','lhdcv5-sys','opus-sys','ssc-sys','lc3-sys','sbc-voice-sys','win-sys','hci-socket-sys','nusb','gpui-pre-windows','accesskit-windows'
           # a counting GlobalAlloc (unsafe impl by definition) in four tests
           $allowedFiles = 'crates/processing/pipeline/tests/le_no_alloc.rs','crates/processing/pipeline/tests/a2dp_no_alloc.rs','crates/processing/multi-output/tests/fanout_no_alloc.rs','crates/processing/spatial-matrix/tests/mixer_no_alloc.rs'
           $repo = (Resolve-Path .).Path

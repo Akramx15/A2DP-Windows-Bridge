@@ -14,6 +14,8 @@ members = [
     "crates/codecs/sbc-voice-sys",
     "crates/transport/driver-proto",
     "crates/transport/driver-info",
+    "crates/transport/hci-open-proto",
+    "crates/transport/hci-socket-sys",
     "crates/transport/bt-hci",
     "crates/transport/bt-chips",
     "crates/platform/win-sys",
@@ -70,6 +72,7 @@ members = [
     "crates/platform/session-host",
     "app/src/core",
     "app/src/driver",
+    "app/src/hci-open",
     "app/src/ui",
     "crates/app/ui-model",
     "crates/app/ui-host",
@@ -136,6 +139,8 @@ bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
 os-api = { path = "crates/platform/os-api" }
 os-host = { path = "crates/platform/os-host" }
+hci-open-proto = { path = "crates/transport/hci-open-proto" }
+hci-socket-sys = { path = "crates/transport/hci-socket-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
 driver-info = { path = "crates/transport/driver-info" }
 audio-capture = { path = "crates/audio/audio-capture" }
