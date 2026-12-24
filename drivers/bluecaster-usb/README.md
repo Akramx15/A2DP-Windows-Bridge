@@ -408,7 +408,12 @@ rest need a high-speed adapter, a physical PC or the app.
     `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
     cycle ended with `CANCELLED`, not `DEVICE_NOT_CONNECTED`. A caller has
     to wait for the device to disappear and come back before opening it
-    again.
+    again. The app now does this to recover an adapter that hangs (see
+    "Replug recovery" in the
+    [developer note](../../docs/driver-method-dev.md#replug-recovery)). The
+    app's side has unit tests only and has not run on the driver. In the VM,
+    a Realtek adapter kept its firmware through `CYCLE_PORT`, so the reset
+    may not help an adapter that needs to lose power.
 12. **Unplugging** with transfers pending has not been deliberately
     tested. VMware cannot disconnect a USB device that the VM connected on
     its own, and disabling the device with a handle open only asks for a

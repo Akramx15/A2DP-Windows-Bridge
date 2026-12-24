@@ -45,6 +45,7 @@ pub mod os_hooks;
 pub mod paths;
 pub mod pc_link;
 pub mod pc_link_keys;
+pub mod port_cycle;
 pub mod profiles;
 mod rate_test;
 mod service;
