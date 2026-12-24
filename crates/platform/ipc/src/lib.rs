@@ -111,33 +111,86 @@ pub enum FrameError {
 
 /// Writes one frame: length (u32 LE) and the JSON
 pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), FrameError> {
-    let json = serde_json::to_vec(msg)?;
-    if json.len() > MAX_FRAME {
-        return Err(FrameError::TooLarge(json.len()));
+    // The JSON goes right behind the place of its length: one buffer
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(&[0; HEAD]);
+    serde_json::to_writer(&mut buf, msg)?;
+    let len = buf.len() - HEAD;
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
     }
-    let mut buf = Vec::with_capacity(4 + json.len());
-    buf.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&json);
+    buf[..HEAD].copy_from_slice(&(len as u32).to_le_bytes());
     w.write_all(&buf).await?;
     w.flush().await?;
     Ok(())
 }
 
-/// Reads one frame; Ok(None) at the end of the stream
+/// Reads one frame; Ok(None) at the end of the stream. Dropped before it
+/// is done (a `select!` branch, a timeout), it loses what it read, and the
+/// stream cannot be used any more: read with a [`FrameReader`] there.
 pub async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(r: &mut R) -> Result<Option<T>, FrameError> {
-    let mut len = [0u8; 4];
-    match r.read_exact(&mut len).await {
-        Ok(_) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(e) => return Err(e.into()),
+    FrameReader::new(r).read().await
+}
+
+/// Bytes of a frame's length
+const HEAD: usize = 4;
+
+/// The most a [`FrameReader`] makes room for before that much arrived, and
+/// the largest buffer it keeps between two frames
+const READ_STEP: usize = 64 << 10;
+
+/// Reads one frame after the other into one buffer. A frame that arrived in
+/// part stays in it, so [`FrameReader::read`] may be dropped at any time and
+/// called again: what a `select!` loop does whenever another branch is ready
+/// first.
+#[derive(Debug)]
+pub struct FrameReader<R> {
+    stream: R,
+    /// What arrived of the current frame, its length included
+    buf: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> FrameReader<R> {
+    pub fn new(stream: R) -> FrameReader<R> {
+        FrameReader { stream, buf: Vec::new() }
     }
-    let len = u32::from_le_bytes(len) as usize;
-    if len > MAX_FRAME {
-        return Err(FrameError::TooLarge(len));
+
+    /// The next frame; Ok(None) at the end of the stream
+    pub async fn read<T: DeserializeOwned>(&mut self) -> Result<Option<T>, FrameError> {
+        loop {
+            let end = match self.buf.first_chunk::<HEAD>() {
+                None => HEAD,
+                Some(len) => {
+                    let len = u32::from_le_bytes(*len) as usize;
+                    if len > MAX_FRAME {
+                        return Err(FrameError::TooLarge(len));
+                    }
+                    HEAD + len
+                }
+            };
+            let missing = end - self.buf.len();
+            if missing == 0 {
+                break;
+            }
+            // The other side only claims the length: room as the data comes,
+            // and more only once less than a pipe read (4 KB) is left
+            if self.buf.capacity() - self.buf.len() < missing.min(4096) {
+                self.buf.reserve(missing.min(READ_STEP));
+            }
+            // Never past this frame. One read, so nothing is lost when this
+            // future is dropped while it waits.
+            if (&mut self.stream).take(missing as u64).read_buf(&mut self.buf).await? == 0 {
+                if self.buf.len() < HEAD {
+                    return Ok(None);
+                }
+                return Err(std::io::Error::from(std::io::ErrorKind::UnexpectedEof).into());
+            }
+        }
+        let msg = serde_json::from_slice(&self.buf[HEAD..]);
+        self.buf.clear();
+        self.buf.shrink_to(READ_STEP);
+        Ok(Some(msg?))
     }
-    let mut buf = vec![0u8; len];
-    r.read_exact(&mut buf).await?;
-    Ok(Some(serde_json::from_slice(&buf)?))
 }
 
 #[cfg(test)]
@@ -155,6 +208,79 @@ mod tests {
         let ((), got) = tokio::join!(writer, reader);
         assert_eq!(got, Some(msg));
         assert!(read_frame::<_, ClientMessage>(&mut b).await.unwrap().is_none());
+    }
+
+    /// A read dropped half way (as a `select!` loop does) loses nothing, and
+    /// neither the next frame's bytes nor its own are mixed up
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_dropped_read_goes_on_where_it_was() {
+        let text = |n: usize| serde_json::Value::String("x".repeat(n));
+        let mut bytes = Vec::new();
+        for n in [1, 5000, 0] {
+            write_frame(&mut bytes, &text(n)).await.unwrap();
+        }
+        let (mut a, b) = tokio::io::duplex(1 << 16);
+        let mut frames = FrameReader::new(b);
+        let mut got = Vec::new();
+        for part in bytes.chunks(3) {
+            a.write_all(part).await.unwrap();
+            loop {
+                tokio::select! {
+                    biased;
+                    m = frames.read::<serde_json::Value>() => got.push(m.unwrap().unwrap()),
+                    () = std::future::ready(()) => break,
+                }
+            }
+        }
+        assert_eq!(got, [text(1), text(5000), text(0)]);
+        drop(a);
+        assert!(frames.read::<serde_json::Value>().await.unwrap().is_none());
+    }
+
+    /// The buffer grows with what arrives, not with the length claimed, and
+    /// a large frame's is not kept
+    #[tokio::test(flavor = "current_thread")]
+    async fn the_read_buffer_stays_small() {
+        let mut claimed = (MAX_FRAME as u32).to_le_bytes().to_vec();
+        claimed.push(b'"');
+        let mut frames = FrameReader::new(claimed.as_slice());
+        let e = frames.read::<serde_json::Value>().await.unwrap_err();
+        assert!(matches!(&e, FrameError::Io(io) if io.kind() == std::io::ErrorKind::UnexpectedEof), "{e}");
+        assert!(frames.buf.capacity() <= 2 * READ_STEP, "{}", frames.buf.capacity());
+
+        let mut large = Vec::new();
+        write_frame(&mut large, &"x".repeat(1 << 20)).await.unwrap();
+        let mut frames = FrameReader::new(large.as_slice());
+        assert_eq!(frames.read::<String>().await.unwrap().map(|s| s.len()), Some(1 << 20));
+        assert!(frames.buf.capacity() <= READ_STEP, "{}", frames.buf.capacity());
+
+        let over = (MAX_FRAME as u32 + 1).to_le_bytes();
+        let e = FrameReader::new(over.as_slice()).read::<String>().await.unwrap_err();
+        assert!(matches!(e, FrameError::TooLarge(n) if n == MAX_FRAME + 1));
+    }
+
+    /// The bytes on the wire: the length, then serde_json's text; a
+    /// borrowed event is written as the message it stands for
+    #[tokio::test(flavor = "current_thread")]
+    async fn frames_are_the_length_and_the_json() {
+        let event = Event::Log(LogLine {
+            time_ms: 7,
+            level: LogLevel::Info,
+            target: "t".into(),
+            message: "\"m\"".into(),
+            seq: Some(3),
+            session: None,
+        });
+        for event in [event, Event::Scanning(true), Event::Capture(None), Event::Bye] {
+            let owned = ServerMessage::Event { rev: 9, event: Box::new(event.clone()) };
+            let json = serde_json::to_vec(&owned).unwrap();
+            let wanted = [&(json.len() as u32).to_le_bytes()[..], &json].concat();
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            write_frame(&mut a, &owned).await.unwrap();
+            write_frame(&mut b, &EventMessage::new(9, &event)).await.unwrap();
+            assert_eq!(a, wanted);
+            assert_eq!(b, wanted);
+        }
     }
 
     #[test]
