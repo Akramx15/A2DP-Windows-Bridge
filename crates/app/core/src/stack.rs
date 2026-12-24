@@ -19,7 +19,7 @@ use std::sync::{Arc, OnceLock};
 use bt_api::{FirmwareFailure, Host, InitFailure};
 use bt_chips::probe::ProbeReport;
 use bt_chips::script::Script;
-use bt_chips::{broadcom, chips, realtek_btnic};
+use bt_chips::{broadcom, chips, firmware_pick, realtek_btnic, realtek_common};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
 use bt_hci::UsbNeeds;
@@ -39,7 +39,7 @@ pub struct StackConfig {
 
 /// Whether BlueCaster's own stack runs: the only place that decides it
 #[cfg(windows)]
-fn own_stack() -> bool {
+pub(crate) fn own_stack() -> bool {
     static OWN: OnceLock<bool> = OnceLock::new();
     *OWN.get_or_init(|| match std::env::var(STACK_VARIABLE).as_deref() {
         Ok("rust") => true,
@@ -52,7 +52,7 @@ fn own_stack() -> bool {
 }
 
 #[cfg(not(windows))]
-fn own_stack() -> bool {
+pub(crate) fn own_stack() -> bool {
     true
 }
 
@@ -85,10 +85,31 @@ fn missing_for(config: &StackConfig) -> Option<&'static str> {
     if matches!(config.transport.config, TransportConfig::SystemController(_)) {
         return None;
     }
-    // Their loader is BTstack's (the Realtek chips of its table). One the
-    // table is not there to name is found out once it runs (StackHost).
-    (config.host.realtek_pid != 0 || config.host.realtek_files.is_some())
-        .then_some("it cannot load the firmware of this Realtek adapter")
+    // One its USB ID does not tell is found out by the loader
+    let (vid, pid) = config.host.realtek_adapter?;
+    realtek_common::table::not_served(vid, pid).map(|chip| {
+        tracing::info!("the adapter's chip: {chip}");
+        "it cannot load the firmware of this Realtek adapter"
+    })
+}
+
+/// A Realtek chip that takes its firmware as one image
+/// (bt_chips::realtek_common), and the files the settings or Realtek's
+/// Windows driver give for it. None: no such adapter.
+fn realtek_files(host: &HostConfig) -> Option<realtek_common::Files> {
+    if host.realtek_pid == 0 && host.realtek_files.is_none() && host.realtek_adapter.is_none() {
+        return None;
+    }
+    let mut files = realtek_common::Files::default();
+    match (&host.realtek_firmware_file, &host.realtek_config_file) {
+        (Some(firmware), Some(config)) => files.custom = Some((firmware.clone(), config.clone())),
+        (driver, _) => files.driver = driver.clone(),
+    }
+    // A chip chosen by its files only. The others' names the loader knows.
+    if host.realtek_pid == 0 {
+        files.names = host.realtek_files.as_ref().map(|(fw, cfg)| (format!("{fw}.bin"), format!("{cfg}.bin")));
+    }
+    Some(files)
 }
 
 /// The loader the adapter's chip needs, in the order bt-host asks
@@ -108,7 +129,15 @@ fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
     if let Some((chip, file)) =
         host.realtek_driver_chip.and_then(|(vid, pid)| realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()))
     {
-        return Some(ChipFirmware::RealtekDriver { chip, file });
+        // Without that driver, some of its chips have files elsewhere
+        return Some(if !firmware_pick::has_windows_drivers() && realtek_common::table::serves(chip) {
+            ChipFirmware::Realtek(realtek_common::Files::default())
+        } else {
+            ChipFirmware::RealtekDriver { chip, file }
+        });
+    }
+    if let Some(files) = realtek_files(host) {
+        return Some(ChipFirmware::Realtek(files));
     }
     let patched = host.broadcom_ids.iter().any(|&(vid, pid)| broadcom::patch_files(vid, pid).is_some());
     patched.then(|| ChipFirmware::Broadcom { marks: host.broadcom_marks.clone() })
@@ -124,7 +153,7 @@ fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> 
     Some(Firmware {
         chip: chip_firmware(host)?,
         dir: host.firmware_dir.clone().or_else(beside_the_program).unwrap_or_default(),
-        adapter: host.firmware_adapter,
+        adapter: host.firmware_adapter.or(host.realtek_adapter),
         progress: host.on_loader.clone(),
     })
 }
@@ -139,7 +168,7 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
     // No voice yet. The adapter of a loader opens whatever class it names.
     let usb = UsbNeeds {
         sco: false,
-        known: host.firmware_adapter.into_iter().collect(),
+        known: host.firmware_adapter.into_iter().chain(host.realtek_adapter).collect(),
         mediatek: chips::mediatek_usb_ids().collect(),
     };
     let channels = host.afh.map(|mut source| {
@@ -246,13 +275,14 @@ pub fn set_ctkd(enabled: bool) {
     let _ = enabled;
 }
 
-/// Which firmware each Realtek USB ID takes (VID, PID, firmware name): the
-/// table is BTstack's own. Empty without it: no loader would use it.
+/// Which firmware each Realtek USB ID takes (VID, PID, firmware name), by
+/// the table of the stack that runs: the one its loader goes with
 pub fn realtek_usb_firmware() -> &'static [(u16, u16, &'static str)] {
     #[cfg(windows)]
-    return bt_host::realtek_usb_firmware();
-    #[cfg(not(windows))]
-    &[]
+    if !own_stack() {
+        return bt_host::realtek_usb_firmware();
+    }
+    realtek_common::table::USB_FIRMWARE
 }
 
 /// Developer > Debug's command and register write for MediaTek controllers
@@ -303,7 +333,11 @@ mod tests {
             TransportConfig::SharedRadio { adapter: "8087:0032".into(), peers: vec![], link: Default::default() };
         assert_eq!(refused(config(shared)), Some(InitFailure::NotSupported));
         let mut realtek = usb();
+        realtek.host.realtek_adapter = Some((0x2357, 0x0604));
         realtek.host.realtek_pid = 0x8771;
+        assert_eq!(missing_for(&realtek), None);
+        // RTL8822E
+        realtek.host.realtek_adapter = Some((0x0BDA, 0xE822));
         assert!(missing_for(&realtek).unwrap().contains("Realtek"));
         // The same adapter with the firmware of the system's driver
         let mut system = config(TransportConfig::SystemController("hci0".into()));
@@ -324,6 +358,30 @@ mod tests {
         // A Broadcom adapter Broadcom's driver has no patch for
         host.broadcom_ids = vec![(0x1234, 0x5678)];
         assert!(chip_firmware(&host).is_none());
+        // Realtek: named by a table, by its vendor ID alone, by its files
+        let realtek = |host: &HostConfig| match chip_firmware(host) {
+            Some(ChipFirmware::Realtek(files)) => files,
+            _ => panic!("another loader"),
+        };
+        host.realtek_adapter = Some((0x0BDA, 0x1234));
+        assert!(realtek(&host).names.is_none());
+        assert_eq!(firmware(&host, &usb).unwrap().adapter, Some((0x0BDA, 0x1234)));
+        host.realtek_pid = 0x8771;
+        host.realtek_files = Some(("rtl8761bu_fw".into(), "rtl8761bu_config".into()));
+        host.realtek_firmware_file = Some("driver.dat".into());
+        let files = realtek(&host);
+        assert!(files.names.is_none() && files.custom.is_none() && files.driver.is_some());
+        host.realtek_config_file = Some("custom_config.bin".into());
+        assert!(realtek(&host).custom.is_some());
+        host = HostConfig { realtek_pid: 0, realtek_adapter: None, ..host };
+        assert_eq!(realtek(&host).names.unwrap().1, "rtl8761bu_config.bin");
+        host.realtek_files = None;
+        assert!(chip_firmware(&host).is_none());
+        // One whose firmware Realtek's Windows driver has
+        host.realtek_driver_chip = Some((0x0BDA, 0xB853));
+        assert!(matches!(chip_firmware(&host), Some(ChipFirmware::RealtekDriver { chip: "RTL8852BD", .. })));
+        host.realtek_driver_chip = Some((0x0BDA, 0x8922));
+        assert_eq!(matches!(chip_firmware(&host), Some(ChipFirmware::Realtek(_))), cfg!(not(windows)));
         host.mediatek_loader = true;
         host.firmware_adapter = Some((0x0E8D, 0x7925));
         assert!(matches!(chip_firmware(&host), Some(ChipFirmware::MediaTek)));

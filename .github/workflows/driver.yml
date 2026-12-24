@@ -1,0 +1,161 @@
+# BlueCasterUsb, the kernel driver in drivers/bluecaster-usb: build, lints and
+# INF checks for both architectures. The package it uploads is unsigned, so
+# Windows does not load it (docs/driver-method-dev.md).
+#
+# A workflow of its own, not a job in ci.yml: path filters belong to a whole
+# workflow. In ci.yml, a change to the driver alone would run every check of
+# the app, and every change to the app would build the driver.
+name: driver
+
+on:
+  pull_request:
+    paths: &paths
+      - "drivers/**"
+      # The contract with the app: the driver builds it by path
+      - "crates/transport/driver-proto/**"
+      # What the driver's build takes from the repository
+      - ".cargo/config.toml"
+      - "rust-toolchain.toml"
+      - "rustfmt.toml"
+      - "deny.toml"
+      - ".github/workflows/driver.yml"
+  push:
+    branches: [develop-v3.x, main]
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: driver-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_WDK_VERSION: 0.2.0
+  # The same WDK build as the winget package of setup-host.ps1. The runner
+  # image has the Windows SDK but no WDK. The NuGet packages bring both.
+  WDK_VERSION: 10.0.26100.6584
+  WDK_KIT: 10.0.26100.0
+  # The version windows-drivers-rs names and tests. The image's own LLVM is
+  # newer and changes with the image, and the bindings depend on it.
+  LLVM_VERSION: 17.0.6
+  LLVM_SHA256: 89dc351af8e8fa1cafc6b48411e608aa9457c930a10f984aad5d21ab020165b2
+
+jobs:
+  driver:
+    name: Driver (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            wdk-arch: amd64
+            triple: x86_64-pc-windows-msvc
+          - arch: ARM64
+            wdk-arch: arm64
+            triple: aarch64-pc-windows-msvc
+    # Both on x64: ARM64 is cross-compiled, as in the release
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+        working-directory: drivers/bluecaster-usb
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The Rust in rust-toolchain.toml, with its components and targets
+      - name: Rust
+        run: rustup toolchain install
+      - name: Format
+        # Reports only: the sources were never run through rustfmt. Remove
+        # continue-on-error once they are formatted
+        continue-on-error: true
+        run: cargo fmt --check
+      - name: LLVM (libclang for bindgen)
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'llvm.exe'
+          curl.exe -fsSL --retry 3 -o $exe "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+          if ($LASTEXITCODE -ne 0) { throw "download failed ($LASTEXITCODE)" }
+          $hash = (Get-FileHash -Algorithm SHA256 $exe).Hash
+          if ($hash -ne $env:LLVM_SHA256) { throw "LLVM installer hash $hash does not match" }
+          # Unpacked, not installed: the image's own LLVM stays as it is.
+          # clang.exe tells bindgen where lib\clang's headers are
+          $dir = Join-Path $env:RUNNER_TEMP 'llvm'
+          7z x $exe "-o$dir" 'bin\libclang.dll' 'bin\clang.exe' 'lib\clang' -y | Out-Null
+          if ($LASTEXITCODE -ne 0) { throw "7z failed ($LASTEXITCODE)" }
+          "LIBCLANG_PATH=$dir\bin" >> $env:GITHUB_ENV
+          "$dir\bin" >> $env:GITHUB_PATH
+      - name: WDK
+        # The variables an eWDK prompt sets, which wdk-build and cargo-wdk
+        # read. The tools come from the x64 package, the headers and libraries
+        # from the target's
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'wdk'
+          foreach ($arch in @('x64', '${{ matrix.arch }}') | Select-Object -Unique) {
+            nuget install "Microsoft.Windows.WDK.$arch" -Version $env:WDK_VERSION -OutputDirectory $root -Verbosity quiet -NonInteractive
+            if ($LASTEXITCODE -ne 0) { throw "nuget failed ($LASTEXITCODE)" }
+          }
+          $tools = "$root\Microsoft.Windows.WDK.x64.$env:WDK_VERSION\c"
+          # Not the .x64 and .arm64 packages beside it
+          $sdk = @(Get-ChildItem $root -Directory | Where-Object Name -Match '^Microsoft\.Windows\.SDK\.CPP\.\d')
+          if ($sdk.Count -ne 1) { throw "expected one Windows SDK package, found $($sdk.Count)" }
+          $vars = [ordered]@{
+            Version_Number    = $env:WDK_KIT
+            FullVersionNumber = $env:WDK_VERSION
+            NugetPackagesRoot = $root
+            WindowsSdkBinPath = "$($sdk[0].FullName)\c\bin"
+            WDKContentRoot    = "$root\Microsoft.Windows.WDK.${{ matrix.arch }}.$env:WDK_VERSION\c\"
+            WDKBinRoot        = "$tools\bin\$env:WDK_KIT"
+            WDKToolRoot       = "$tools\tools\$env:WDK_KIT"
+          }
+          foreach ($v in $vars.GetEnumerator()) {
+            if ($v.Value -like '*\*' -and -not (Test-Path $v.Value)) { throw "$($v.Key): no $($v.Value)" }
+            "$($v.Key)=$($v.Value)" >> $env:GITHUB_ENV
+          }
+      # Also keeps cargo-wdk (~/.cargo/bin). The bindings are generated from
+      # the WDK by libclang, so a new version of either starts a new cache
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: drivers/bluecaster-usb
+          key: ${{ matrix.arch }}-wdk-${{ env.WDK_VERSION }}-llvm-${{ env.LLVM_VERSION }}
+      - name: cargo-wdk
+        run: cargo install --locked cargo-wdk --version ${{ env.CARGO_WDK_VERSION }}
+      - name: driver-proto in Cargo.lock
+        # driver-proto has the app's version, and a version bump does not
+        # touch the driver's Cargo.lock. Only this entry may move: everything
+        # else is held by --locked below
+        run: cargo update driver-proto
+      - name: Build and package
+        # Also stampinf, Inf2Cat and InfVerif /u (universal driver)
+        run: cargo wdk build --profile release --sign-mode off --locked --target-arch ${{ matrix.wdk-arch }}
+      - name: Clippy
+        # The release profile: the bindings of the build above are used again
+        run: cargo clippy --release --all-targets --locked --target ${{ matrix.triple }} -- -D warnings
+      - name: InfVerif
+        # /w: Windows Driver rules, stricter than /u. /h: what a signature
+        # from Microsoft requires
+        run: |
+          foreach ($mode in '/w', '/h') {
+            & "$env:WDKToolRoot\x64\infverif.exe" /v $mode 'target\${{ matrix.triple }}\release\bluecasterusb_package\bluecasterusb.inf'
+            if ($LASTEXITCODE -ne 0) { throw "InfVerif $mode failed ($LASTEXITCODE)" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bluecasterusb-${{ matrix.arch }}-unsigned
+          path: drivers/bluecaster-usb/target/${{ matrix.triple }}/release/bluecasterusb_package
+          if-no-files-found: error
+          retention-days: 7
+
+  licenses:
+    # ci.yml's licenses job reads the app's Cargo.lock only. Advisories are
+    # checked nightly there, for both
+    name: Driver licenses
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: drivers/bluecaster-usb/Cargo.toml
+          command: check bans licenses sources

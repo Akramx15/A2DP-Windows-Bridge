@@ -134,6 +134,12 @@ jobs:
         with:
           manifest-path: Cargo.toml
           command: check advisories
+      # The kernel driver's own workspace (driver.yml checks its licences)
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: drivers/bluecaster-usb/Cargo.toml
+          command: check advisories
 
   # The window (app/src/ui, GPUI) and its crates ui-model and ui-host are
   # workspace members: the check job formats, lints and tests them

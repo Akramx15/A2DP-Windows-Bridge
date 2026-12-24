@@ -21,5 +21,8 @@ wasapi = "0.26.0"
 # render.rs tests: the microphone's chain on the render thread
 dsp.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+cpal.workspace = true
+
 [lints]
 workspace = true

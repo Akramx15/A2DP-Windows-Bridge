@@ -70,9 +70,12 @@ pub struct Masker {
     addrs: Vec<String>,
     /// The adapters' own addresses (12 upper-case hex digits)
     adapters: Vec<String>,
+    /// The computer's names, the longest first
+    computers: Vec<String>,
 }
 
-/// The one masker of the window ([`mask_identifiers`], [`know_adapters`])
+/// The one masker of the window ([`mask_identifiers`], [`know_adapters`],
+/// [`know_computers`])
 static MASKER: Mutex<Masker> = Mutex::new(Masker::new());
 
 /// The 12 hex digits of an address in any form, upper case
@@ -93,6 +96,19 @@ where
     }
 }
 
+/// This computer's names, shown as `<computer>` by [`mask_identifiers`]
+/// (os-api's `Names::computer_names`)
+pub fn know_computers<I, S>(names: I)
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut m = MASKER.lock().unwrap_or_else(|e| e.into_inner());
+    for n in names {
+        m.know_computer(n.as_ref());
+    }
+}
+
 /// Masks what identifies the user, the PC and their devices, as the core's
 /// mask_identifiers: device names in typographic quotes (“...”, how the core
 /// logs them) -> "<device-N>", paths -> "<path>" and the part from the app's
@@ -100,7 +116,7 @@ where
 /// ("<path>\bluecaster-core.exe"), Linux and macOS paths too, the Windows user name in a path without a
 /// drive ("\Users\<name>\...") -> x's, the user name in Linux home folders
 /// ("/home/<name>/...") -> the same, Windows account SIDs (the IPC pipe's
-/// name) -> "<sid>", Bluetooth addresses "AC:80:0A:12:34:56"
+/// name) -> "<sid>", the computer's names ([`know_computers`]) -> "<computer>", Bluetooth addresses "AC:80:0A:12:34:56"
 /// (or with '-', or the 12 hex digits alone: Windows' Bluetooth device IDs,
 /// USB serials that are the adapter's address) -> "<addr-N>", the same
 /// address the same N whatever its form, the adapters' own ([`know_adapters`])
@@ -113,7 +129,7 @@ pub fn mask_identifiers(text: &str) -> String {
 
 impl Masker {
     pub const fn new() -> Masker {
-        Masker { names: Vec::new(), addrs: Vec::new(), adapters: Vec::new() }
+        Masker { names: Vec::new(), addrs: Vec::new(), adapters: Vec::new(), computers: Vec::new() }
     }
 
     /// An adapter's own address, shown as `<adapter>` (any form)
@@ -121,6 +137,33 @@ impl Masker {
         let key = address_key(addr);
         if key.len() == 12 && key.bytes().all(|c| c.is_ascii_hexdigit()) && !self.adapters.contains(&key) {
             self.adapters.push(key);
+        }
+    }
+
+    /// A name of the computer, shown as `<computer>` wherever it stands as a
+    /// word (nothing for a name shorter than 3 characters). One with a domain
+    /// ("den-pc.example.org") also stands for the name alone; ".local" says
+    /// nothing and stays in the text.
+    pub fn know_computer(&mut self, name: &str) {
+        let name = name.trim();
+        let name = name.strip_suffix(".local").unwrap_or(name);
+        let host = name.split_once('.').map_or(name, |(host, _)| host);
+        // Every computer's name for itself
+        if host.eq_ignore_ascii_case("localhost") {
+            return;
+        }
+        self.add_computer(name);
+        // Not the first word of "Den 2.0", nor the first number of an IP address
+        if !name.contains(char::is_whitespace) && host.chars().any(char::is_alphabetic) {
+            self.add_computer(host);
+        }
+    }
+
+    fn add_computer(&mut self, name: &str) {
+        if name.chars().count() >= 3 && !self.computers.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            self.computers.push(name.to_owned());
+            // The longest first: a name that contains another
+            self.computers.sort_by_key(|n| std::cmp::Reverse(n.len()));
         }
     }
 
@@ -157,6 +200,8 @@ impl Masker {
         // After the user name: a path that ends in the user's folder keeps that part
         let out = mask_drive_paths(&out);
         let out = mask_sids(&out);
+        // After the paths: a '<' in a path would end it there
+        let out = self.computers.iter().fold(out, |t, name| mask_word(&t, name, "<computer>"));
         // Before the addresses: a serial that is an address is left to them
         let out = mask_usb_serials(&out);
         let out = self.mask_separated(&out, b':');
@@ -244,6 +289,29 @@ impl Masker {
         }
         out
     }
+}
+
+/// `word` (any case) where it stands as a whole word (no letter, digit, '_'
+/// or '-' right before or after) -> `tag`
+fn mask_word(text: &str, word: &str, tag: &str) -> String {
+    // ASCII case only: the byte positions stay those of `text`
+    let lower = text.to_ascii_lowercase();
+    let w = word.to_ascii_lowercase();
+    if w.is_empty() {
+        return text.to_owned();
+    }
+    let joins = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '-');
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while let Some(at) = lower[i..].find(&w).map(|p| p + i) {
+        let end = at + w.len();
+        let whole = !joins(text[..at].chars().next_back()) && !joins(text[end..].chars().next());
+        out.push_str(&text[i..at]);
+        out.push_str(if whole { tag } else { &text[at..end] });
+        i = end;
+    }
+    out.push_str(&text[i..]);
+    out
 }
 
 /// What a file or user name cannot contain, and where a path stops
@@ -397,10 +465,10 @@ const PER_SECOND: &[&str] =
 
 /// A Linux or macOS path at `i`. A '/' is no sign of one by itself
 /// ("audio/x-sbc", "3/4", "https://a.b/c", "/UPDATE"), so:
-/// - `~/name` and `/folder/name` count at the start of a word: at the start
-///   of the text, after white space (Rust's and JSON's `\\n` too), an opening
-///   quote or bracket, `=`, `,`, `;`, `|` or `file://`. The folder has no space
-///   and at least one letter.
+/// - `~/name`, `~user/` ([`home_folder`]) and `/folder/name` count at the
+///   start of a word: at the start of the text, after white space (Rust's and
+///   JSON's `\\n` too), an opening quote or bracket, `=`, `,`, `;`, `|` or
+///   `file://`. The folder has no space and at least one letter.
 /// - below a top folder of the system ([`POSIX_ROOTS`]) `/folder/name` also
 ///   counts after any other character that is no part of a path, a URL or an
 ///   ASCII word (`path:/home/...`, or a Japanese word).
@@ -410,10 +478,12 @@ const PER_SECOND: &[&str] =
 /// folder without its drive, which [`mask_user_paths`] covers.
 fn posix_path_at(text: &str, i: usize) -> bool {
     let b = text.as_bytes();
-    let home = b[i..].starts_with(b"~/");
-    let slash = i + usize::from(home);
+    let home = home_folder(text, i);
+    let slash = i + home.unwrap_or(0);
     let name_at = |k: usize| b.get(k).is_some_and(|&c| !name_ends(c) && c != b' ');
-    if b.get(slash) != Some(&b'/') || !name_at(slash + 1) {
+    // `~user/` tells the user's name with nothing after it too
+    let user = home.is_some_and(|len| len > 1);
+    if b.get(slash) != Some(&b'/') || !(user || name_at(slash + 1)) {
         return false;
     }
     if i >= 2 && path_start_at(b, i - 2) {
@@ -423,7 +493,7 @@ fn posix_path_at(text: &str, i: usize) -> bool {
     let prev = before.chars().next_back();
     let starts_word = prev.is_none_or(|c| c.is_whitespace() || "\"'`\u{201C}\u{2018}\u{AB}([{=,;|".contains(c))
         || ["file://", "\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
-    if home {
+    if home.is_some() {
         return starts_word;
     }
     let mut end = slash + 1;
@@ -444,6 +514,18 @@ fn posix_path_at(text: &str, i: usize) -> bool {
         return starts_word || prev.is_some_and(|c| !joins(c));
     }
     starts_word && folder.chars().any(char::is_alphabetic)
+}
+
+/// The length of the home folder at `i`, up to the '/' after it: `~`, or `~`
+/// and a user's name. A name starts with a letter or '_', as '~' before a
+/// number means "about" ("~3/4"), and "~kbit/s" is a unit.
+fn home_folder(text: &str, i: usize) -> Option<usize> {
+    let after = text.as_bytes()[i..].starts_with(b"~").then(|| &text[i + 1..])?;
+    let (user, _) = after.split_once('/')?;
+    let starts = user.chars().next().is_none_or(|c| c.is_alphabetic() || c == '_');
+    let word = after.split_whitespace().next().unwrap_or_default();
+    (starts && user.chars().all(|c| c.is_alphanumeric() || "._-".contains(c)) && !ratio_or_unit(word))
+        .then_some(1 + user.len())
 }
 
 /// A word with a '/' that is a ratio, a date or a unit ("3/4", "2026/12/23",
@@ -501,7 +583,7 @@ fn mask_posix_path(text: &str, i: usize, out: &mut String) -> usize {
     let b = text.as_bytes();
     // (the '/' before it, the part), as for a drive path
     let mut parts: Vec<(usize, usize, usize)> = Vec::new();
-    let mut j = i + usize::from(b[i] == b'~');
+    let mut j = i + home_folder(text, i).unwrap_or(0);
     loop {
         let seps = j;
         while b.get(j) == Some(&b'/') {
@@ -873,6 +955,33 @@ mod tests {
         // Windows paths keep their own rules
         assert_eq!(mask_identifiers("D:/media/x.wav, D:/home/x/y.wav"), "<path>/x.wav, <path>/y.wav");
         assert_eq!(mask_identifiers(r"C:\Tools\other.exe /x"), "<path>/x");
+    }
+
+    #[test]
+    fn the_windows_masker_learns_the_computers_names() {
+        know_computers(["DESKTOP-7Q2X9ZB"]);
+        assert_eq!(m("Guard for desktop-7q2x9zb"), "Guard for <computer>");
+    }
+
+    /// The cases of computer_names.txt, which the core's masker (diag.rs) reads too
+    #[test]
+    fn masks_the_computers_names() {
+        let mut m = Masker::new();
+        let mut input = "";
+        for line in include_str!("computer_names.txt").lines() {
+            if let Some(name) = line.strip_prefix("@ ") {
+                m.know_computer(name);
+            } else if let Some(text) = line.strip_prefix("= ") {
+                assert_eq!(m.mask(text), text);
+            } else if let Some(text) = line.strip_prefix("< ") {
+                input = text;
+            } else if let Some(want) = line.strip_prefix("> ") {
+                assert_eq!(m.mask(input), want, "{input}");
+                assert_eq!(m.mask(want), want);
+            } else {
+                assert!(line.is_empty() || line.starts_with('#'), "{line}");
+            }
+        }
     }
 
     #[test]

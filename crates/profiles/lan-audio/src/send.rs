@@ -200,8 +200,8 @@ impl Sender {
             session: None,
             shared: shared.clone(),
             ring: consumer,
-            packer: Packer { buf: [0; MAX_DATAGRAM], frames: 0, rate: 0, seq: 0 },
-            out: [0; MAX_DATAGRAM],
+            packer: Packer { buf: Box::new([0; MAX_DATAGRAM]), frames: 0, rate: 0, seq: 0 },
+            out: Box::new([0; MAX_DATAGRAM]),
             name: wire::truncate_name(&config.me.name).to_owned(),
             want_mic: config.want_mic,
             next_hello: None,
@@ -209,7 +209,7 @@ impl Sender {
             mic_format: None,
             mic_seq: SeqTrack::default(),
             mic_last: Instant::now(),
-            pcm: [0; MAX_FRAMES * 2],
+            pcm: Box::new([0; MAX_FRAMES * 2]),
             error_log: None,
         };
         let thread = thread::Builder::new().name("lan-audio-send".into()).spawn(move || send.run())?;
@@ -359,7 +359,7 @@ impl Sink for CaptureSink {
 
 /// The audio packet being filled: its PCM at `buf[HEADER + AUDIO_PREFIX..]`
 struct Packer {
-    buf: [u8; MAX_DATAGRAM],
+    buf: Box<[u8; MAX_DATAGRAM]>,
     frames: usize,
     /// Rate of the frames in `buf` (0: none received yet)
     rate: u32,
@@ -403,7 +403,7 @@ struct SendLoop {
     ring: rtrb::Consumer<Item>,
     packer: Packer,
     /// Hellos, handshakes and the goodbye
-    out: [u8; MAX_DATAGRAM],
+    out: Box<[u8; MAX_DATAGRAM]>,
     name: String,
     want_mic: bool,
     next_hello: Option<Instant>,
@@ -412,12 +412,17 @@ struct SendLoop {
     mic_format: Option<(u32, u16)>,
     mic_seq: SeqTrack,
     mic_last: Instant,
-    pcm: [i16; MAX_FRAMES * 2],
+    pcm: Box<[i16; MAX_FRAMES * 2]>,
     error_log: Option<Instant>,
 }
 
+// Its buffers are on the heap: it moves into its thread by value
+const _: () = assert!(size_of::<SendLoop>() <= 4 * 1024);
+
 impl SendLoop {
     fn run(&mut self) {
+        // As the capture before it: on a busy PC the audio would leave late
+        let _mmcss = audio_capture::register_mmcss();
         while !self.shared.stop.load(Ordering::Acquire) {
             let now = Instant::now();
             self.follow_settings();
@@ -498,7 +503,7 @@ impl SendLoop {
     }
 
     fn send_init(&mut self, nonce: &[u8; NONCE_LEN], cookie: &[u8; COOKIE_LEN]) {
-        let o = &mut self.out;
+        let o = &mut self.out[..];
         let at = HEADER + 2 * ID_LEN;
         wire::write_header(o, kind::SESSION_INIT, 0, 0, 0);
         o[HEADER..HEADER + ID_LEN].copy_from_slice(&self.me);
@@ -685,7 +690,7 @@ impl SendLoop {
             p.buf[HEADER..HEADER + 4].copy_from_slice(&p.seq.to_le_bytes());
             p.buf[HEADER + 4..HEADER + 8].copy_from_slice(&p.rate.to_le_bytes());
             p.seq = p.seq.wrapping_add(1);
-            let Some(len) = s.sealer.seal(&mut p.buf, kind::AUDIO, 0, AUDIO_PREFIX + frames * FRAME_BYTES) else {
+            let Some(len) = s.sealer.seal(&mut p.buf[..], kind::AUDIO, 0, AUDIO_PREFIX + frames * FRAME_BYTES) else {
                 return;
             };
             match socket.send_to(&p.buf[..len], target) {
@@ -733,12 +738,12 @@ impl SendLoop {
             return;
         }
         self.next_hello = Some(now + HELLO_EVERY);
-        let o = &mut self.out;
+        let o = &mut self.out[..];
         o[HEADER..HEADER + 4].copy_from_slice(&self.packer.rate.to_le_bytes());
         o[HEADER + 4] = if self.want_mic { HELLO_WANTS_MIC } else { 0 };
         wire::write_name(&mut o[HEADER + 5..], &self.name);
         let Some(s) = self.session.as_mut() else { return };
-        if let Some(len) = s.sealer.seal(&mut self.out, kind::HELLO, 0, HELLO_PLAIN) {
+        if let Some(len) = s.sealer.seal(&mut self.out[..], kind::HELLO, 0, HELLO_PLAIN) {
             self.send_to(len, false);
         }
     }
@@ -749,7 +754,7 @@ impl SendLoop {
             return;
         }
         let Some(s) = self.session.as_mut() else { return };
-        if let Some(len) = s.sealer.seal(&mut self.out, kind::BYE, 0, 0) {
+        if let Some(len) = s.sealer.seal(&mut self.out[..], kind::BYE, 0, 0) {
             self.send_to(len, false);
         }
     }

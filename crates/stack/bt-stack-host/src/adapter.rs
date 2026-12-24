@@ -42,8 +42,8 @@ impl Adapter for StackHost {
         answered
     }
 
-    /// Nothing is known of it: this stack downloads no firmware, so it is
-    /// not given a controller that needs one
+    /// Never: StackHost does not start on a controller that still runs its
+    /// ROM code
     fn realtek_rom_firmware(&self) -> bool {
         false
     }

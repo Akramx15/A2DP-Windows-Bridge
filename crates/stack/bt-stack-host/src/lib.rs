@@ -173,7 +173,7 @@ impl StackHost {
         let stack = Arc::new(Stack::start(setup).map_err(|e| init_failure(&e, adapter))?);
         let c = stack.controller();
         if bare && quirks::realtek_without_firmware(c.manufacturer, c.lmp_subversion, c.hci_version) {
-            tracing::error!("this Realtek adapter runs without its firmware, which BlueCaster's own stack cannot load");
+            tracing::error!("this Realtek adapter runs without its firmware, and none was loaded");
             return Err(InitFailure::NotSupported);
         }
         shared.update(|s| s.ready = true);

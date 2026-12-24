@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use bt_api::{FirmwareFailure, InitFailure};
-use bt_chips::bringup::{ChipLoader, LoaderHook};
+use bt_chips::bringup::{ChipLoader, LoadError, LoaderHook};
 use bt_chips::{
     atheros, broadcom, driver_facts, driver_files, firmware_pick, intel, mediatek, qualcomm, realtek_btnic,
+    realtek_common,
 };
 use bt_stack::{LoadFailure, LoaderSetup};
 
@@ -22,12 +23,13 @@ pub enum ChipFirmware {
     /// Qualcomm Atheros AR30xx
     Atheros,
     /// A Realtek chip whose firmware is a file of Realtek's Windows driver
-    /// (`realtek_btnic::adapter_chip`). The other Realtek chips have no
-    /// loader here.
+    /// (`realtek_btnic::adapter_chip`)
     RealtekDriver {
         chip: &'static str,
         file: &'static str,
     },
+    /// Every other Realtek chip: the loader asks the chip which it is
+    Realtek(realtek_common::Files),
     /// The patch of Broadcom's Windows driver; `marks` remembers one that
     /// failed
     Broadcom {
@@ -69,6 +71,9 @@ impl Firmware {
             ChipFirmware::RealtekDriver { chip, file } => {
                 Box::new(realtek_btnic::Loader::new(files(realtek_btnic::SOURCE), chip, file))
             }
+            ChipFirmware::Realtek(chosen) => {
+                Box::new(realtek_common::Loader::new(files(realtek_common::SOURCE), chosen))
+            }
             ChipFirmware::Broadcom { marks } => {
                 let loader = broadcom::Loader::new(files(broadcom::SOURCE));
                 Box::new(match marks {
@@ -98,5 +103,32 @@ pub fn failed(f: &LoadFailure, adapter: Option<(u16, u16)>) -> InitFailure {
         *driver_installed = adapter.and_then(|(vid, pid)| driver_facts::vendor_driver_installed(vid, pid));
     }
     *lock(&FAILURE) = why;
+    // A Realtek chip without a loader
+    if f.vendor == "Realtek" && matches!(f.error, LoadError::Unsupported(_)) {
+        return InitFailure::NotSupported;
+    }
     failure
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_a_realtek_loader_failure_is_told_as() {
+        let failure = |error: LoadError, missing: &[&str], step| {
+            let missing = missing.iter().map(|m| (*m).to_owned()).collect();
+            let f = LoadFailure { vendor: "Realtek", error, missing, step };
+            (failed(&f, None), firmware_failure())
+        };
+        let unknown = LoadError::Unsupported("a Realtek chip BlueCaster does not know");
+        assert_eq!(failure(unknown, &[], "version"), (InitFailure::NotSupported, None));
+        let files = ["rtl8822b_fw.bin", "rtl8822b_config.bin"];
+        let (init, why) = failure(LoadError::MissingFile(files[0].into()), &files, "version");
+        assert_eq!(init, InitFailure::FirmwareMissing);
+        assert!(matches!(why, Some(FirmwareFailure::Missing { files: f, .. }) if f == files));
+        let (init, why) = failure(LoadError::Timeout("firmware download"), &[], "download");
+        assert_eq!(init, InitFailure::FirmwareFailed);
+        assert!(matches!(why, Some(FirmwareFailure::Download { step, .. }) if step == "download"));
+    }
 }

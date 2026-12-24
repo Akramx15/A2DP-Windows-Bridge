@@ -1,25 +1,27 @@
-//! The microphone render: mono 16-bit PCM from the voice link to a Windows
-//! render endpoint (a virtual cable, whose capture side applications use as
+//! The microphone render: mono 16-bit PCM from the voice link to an output
+//! device (a virtual cable, whose capture side applications use as
 //! a microphone).
 //!
 //! The PCM arrives through a lock-free queue ([`PcmProducer`], pushed on the
-//! BTstack or decode thread). The render thread ("voice-render", MMCSS
-//! "Audio") owns every COM object of the stream, as audio-capture's loopback
-//! does: WASAPI shared mode, event driven, the stream format i16 at the
+//! BTstack or decode thread). On Windows the render thread ("voice-render",
+//! MMCSS "Audio") owns every COM object of the stream, as audio-capture's
+//! loopback does: WASAPI shared mode, event driven, the stream format i16 at the
 //! voice rate in the device's own channel layout with Windows converting
 //! the rate (AUTOCONVERTPCM); the mono sample goes to the front left and
-//! right ([`upmix`]). It writes silence
+//! right (`upmix`). On macOS that thread owns the Core Audio stream, whose
+//! real-time callback reads the queue. What reads the queue writes silence
 //! until the queue holds the prefill, silence on an underrun (and primes
 //! again), and a slow drift control keeps the queue near the prefill. The
 //! microphone's processing ([`Processing`]) runs there too, on what is
 //! written.
 //!
 //! What opens and feeds the device is the `output` module of each system
-//! (`src/windows/`, `src/portable/`): two thread functions with the same
-//! signature. The queues, the loop's feeding and the counters are here.
+//! (`src/windows/`, `src/macos/`, `src/portable/`): two thread functions with
+//! the same signature. The queues, their feeding and the counters are here.
 
 #[cfg_attr(windows, path = "windows/output.rs")]
-#[cfg_attr(not(windows), path = "portable/output.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/output.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/output.rs")]
 mod output;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -44,6 +46,8 @@ pub enum RenderError {
     Windows { context: &'static str, hresult: u32, message: String },
     #[error("{context} failed: {message}")]
     Wasapi { context: &'static str, message: String },
+    #[error("{context} failed: {message}")]
+    CoreAudio { context: &'static str, message: String },
     #[error("opening the audio output timed out")]
     Timeout,
     #[error("cannot start the render thread: {0}")]
@@ -298,6 +302,7 @@ pub fn pcm_channel(capacity: usize) -> (PcmProducer, PcmConsumer) {
 
 /// The device side of the render loop, so the loop can be tested without
 /// WASAPI
+#[cfg(any(windows, test))]
 pub(crate) trait Endpoint {
     /// Waits for the device (at most about 100 ms) and returns how many
     /// frames it takes now (0 after a timeout)
@@ -306,17 +311,62 @@ pub(crate) trait Endpoint {
     fn write(&mut self, frames: &[i16]) -> Result<(), RenderError>;
 }
 
-/// Feeds an [`Endpoint`] from the queue: silence until the prefill is
-/// queued, silence (and priming again) on an underrun, drift control
+/// Fills all of `out` with the microphone from the queue, processed: silence
+/// until the prefill is queued, silence (and priming again) on an underrun,
+/// drift control. Counts what it did; neither blocks nor allocates.
+pub(crate) fn feed_voice(primed: &mut Primed, queue: &mut PcmConsumer, out: &mut [i16]) {
+    let r = primed.pull(&mut queue.queue, out);
+    queue.finish(out);
+    let s = &queue.shared;
+    s.frames_written.fetch_add(r.got as u64, Ordering::Relaxed);
+    s.silence_frames.fetch_add(r.zeros as u64, Ordering::Relaxed);
+    s.underruns.fetch_add(u64::from(r.underrun || r.reprimed), Ordering::Relaxed);
+    s.dropped.fetch_add(r.dropped as u64, Ordering::Relaxed);
+    s.duplicated.fetch_add(r.duplicated as u64, Ordering::Relaxed);
+    s.queued.store(queue.queue.slots() as u64, Ordering::Relaxed);
+}
+
+/// The debug line about the last [`SUMMARY_INTERVAL`](crate::SUMMARY_INTERVAL)
+/// of the microphone's render
+#[derive(Default)]
+struct Summary {
+    /// The counters at the last line
+    window: RenderStats,
+}
+
+impl Summary {
+    /// Once per interval
+    fn log(&mut self, shared: &Shared) {
+        let now = shared.stats();
+        let w = &self.window;
+        tracing::debug!(target: LOG_TARGET,
+            "voice link: render last {} s: {} frames, {} silence, {} underruns, {} overflow, \
+             {} dropped / {} repeated (drift), queue {} frames",
+            crate::SUMMARY_INTERVAL.as_secs(),
+            now.frames_written - w.frames_written,
+            now.silence_frames - w.silence_frames,
+            now.underruns - w.underruns,
+            now.overflow - w.overflow,
+            now.dropped - w.dropped,
+            now.duplicated - w.duplicated,
+            now.queued
+        );
+        self.window = now;
+    }
+}
+
+/// Feeds an [`Endpoint`] from the queue ([`feed_voice`])
+#[cfg(any(windows, test))]
 pub(crate) struct Feeder {
     rate: u32,
     primed: Primed,
     buf: Vec<i16>,
     /// Frames written since the last summary
     since_summary: u64,
-    window: RenderStats,
+    summary: Summary,
 }
 
+#[cfg(any(windows, test))]
 impl Feeder {
     /// `prefill` and `period` in frames at `rate`
     pub fn new(rate: u32, prefill: usize, period: usize) -> Feeder {
@@ -325,7 +375,7 @@ impl Feeder {
             primed: Primed::new(rate, prefill, period.max(1)),
             buf: vec![0; (rate as usize / 10).max(period * 2)],
             since_summary: 0,
-            window: RenderStats::default(),
+            summary: Summary::default(),
         }
     }
 
@@ -339,40 +389,18 @@ impl Feeder {
             self.buf.resize(space, 0);
         }
         let out = &mut self.buf[..space];
-        let r = self.primed.pull(&mut queue.queue, out);
-        queue.finish(out);
+        feed_voice(&mut self.primed, queue, out);
         endpoint.write(out)?;
-        let s = &queue.shared;
-        s.frames_written.fetch_add(r.got as u64, Ordering::Relaxed);
-        s.silence_frames.fetch_add(r.zeros as u64, Ordering::Relaxed);
-        s.underruns.fetch_add(u64::from(r.underrun || r.reprimed), Ordering::Relaxed);
-        s.dropped.fetch_add(r.dropped as u64, Ordering::Relaxed);
-        s.duplicated.fetch_add(r.duplicated as u64, Ordering::Relaxed);
-        s.queued.store(queue.queue.slots() as u64, Ordering::Relaxed);
         self.since_summary += space as u64;
         if self.since_summary >= u64::from(self.rate) * crate::SUMMARY_INTERVAL.as_secs() {
             self.since_summary = 0;
-            let now = s.stats();
-            let w = &self.window;
-            tracing::debug!(target: LOG_TARGET,
-                "voice link: render last {} s: {} frames, {} silence, {} underruns, {} overflow, \
-                 {} dropped / {} repeated (drift), queue {} frames",
-                crate::SUMMARY_INTERVAL.as_secs(),
-                now.frames_written - w.frames_written,
-                now.silence_frames - w.silence_frames,
-                now.underruns - w.underruns,
-                now.overflow - w.overflow,
-                now.dropped - w.dropped,
-                now.duplicated - w.duplicated,
-                now.queued
-            );
-            self.window = now;
+            self.summary.log(&queue.shared);
         }
         Ok(())
     }
 }
 
-/// PCM going to the Windows render endpoint (the headset microphone)
+/// PCM going to an output device (the headset microphone)
 pub struct Renderer {
     rate: u32,
     shared: Arc<Shared>,
@@ -381,11 +409,11 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// Opens the render endpoint `device_id` (empty: the default output
-    /// device) in WASAPI shared mode, event driven, with Windows converting
-    /// from mono i16 at `rate` Hz; the thread "voice-render" runs at MMCSS
-    /// "Audio". Silence until `prefill_ms` is queued; silence on underrun; a
-    /// slow drift control drops or repeats a sample when the queue drifts
+    /// Opens the output device `device_id` (empty: the default one) for mono
+    /// i16 at `rate` Hz. On Windows: WASAPI shared mode, event driven, with
+    /// Windows converting; the thread "voice-render" runs at MMCSS "Audio".
+    /// On macOS: a Core Audio stream. Silence until `prefill_ms` is queued;
+    /// silence on underrun; a slow drift control drops or repeats a sample when the queue drifts
     /// past the prefill by more than one device period.
     pub fn open(device_id: &str, rate: u32, prefill_ms: u32) -> Result<Renderer, RenderError> {
         assert!(rate > 0);
@@ -408,7 +436,7 @@ impl Renderer {
                 return Err(e);
             }
             Err(mpsc::RecvTimeoutError::Timeout) => {
-                // Stuck inside Windows: the thread sees `stop` if the call
+                // Stuck inside the system: the thread sees `stop` if the call
                 // ever returns
                 shared.stop.store(true, Ordering::Release);
                 tracing::warn!(target: LOG_TARGET, "voice link: opening the microphone output timed out");
@@ -470,12 +498,14 @@ impl std::fmt::Debug for Renderer {
 
 /// The render stream's channel count and the channels that carry the mono
 /// microphone (the others stay silent)
+#[cfg(any(windows, test))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Layout {
     pub channels: usize,
     pub targets: Vec<usize>,
 }
 
+#[cfg(any(windows, test))]
 impl Layout {
     /// For a stream of `channels`: the front left and right. Channels follow
     /// the speaker mask's bits from the lowest, and those two are bits 0
@@ -497,6 +527,7 @@ impl Layout {
 }
 
 /// Little-endian i16 frames of `layout` from the mono samples
+#[cfg(any(windows, test))]
 pub(crate) fn upmix(mono: &[i16], layout: &Layout, out: &mut Vec<u8>) {
     out.clear();
     out.reserve(mono.len() * layout.channels * 2);
@@ -519,6 +550,7 @@ pub type StereoFrame = [i16; 2];
 /// Little-endian i16 frames of `layout` from stereo frames: left and right
 /// on the first two channels (the front pair), the others silent; a mono
 /// device gets their mean
+#[cfg(any(windows, test))]
 pub(crate) fn place_stereo(frames: &[StereoFrame], layout: &Layout, out: &mut Vec<u8>) {
     out.clear();
     out.resize(frames.len() * layout.channels * 2, 0);
@@ -566,10 +598,10 @@ impl std::fmt::Debug for StereoProducer {
     }
 }
 
-/// Stereo PCM to a Windows render endpoint: as [`Renderer`] (WASAPI shared
-/// mode, event driven, Windows converting the rate, prefill, silence on an
-/// underrun, drift control against the device's clock), with stereo frames
-/// on the device's front pair. The thread is "sink-render".
+/// Stereo PCM to an output device: as [`Renderer`] (the same kind of stream,
+/// prefill, silence on an underrun, drift control against the device's
+/// clock), with stereo frames on the device's front pair. The thread is
+/// "sink-render".
 pub struct StereoRenderer {
     rate: u32,
     shared: Arc<Shared>,
@@ -759,6 +791,17 @@ impl StereoPlayout {
         r
     }
 
+    /// [`pull`](Self::pull), counted in `shared`; neither blocks nor allocates
+    fn feed(&mut self, queue: &mut rtrb::Consumer<StereoFrame>, shared: &Shared, out: &mut [StereoFrame]) {
+        let r = self.pull(queue, out);
+        shared.frames_written.fetch_add(r.got as u64, Ordering::Relaxed);
+        shared.silence_frames.fetch_add(r.zeros as u64, Ordering::Relaxed);
+        shared.underruns.fetch_add(u64::from(r.underrun), Ordering::Relaxed);
+        shared.dropped.fetch_add(r.dropped as u64, Ordering::Relaxed);
+        shared.queued.store(queue.slots() as u64, Ordering::Relaxed);
+        shared.ratio_ppm.store(self.ppm().round() as i32, Ordering::Relaxed);
+    }
+
     /// The clock correction in effect
     pub fn ppm(&self) -> f64 {
         self.control.ppm()
@@ -785,17 +828,11 @@ fn paced_wav_thread(
         while !shared.stop.load(Ordering::Acquire) {
             let due = (start.elapsed().as_secs_f64() * f64::from(rate)) as u64;
             while written + PERIOD as u64 <= due {
-                let r = playout.pull(&mut queue, &mut out);
+                playout.feed(&mut queue, &shared, &mut out);
                 bytes.clear();
                 bytes.extend(out.iter().flat_map(|f| f.iter().flat_map(|s| s.to_le_bytes())));
                 file.write_all(&bytes)?;
                 written += PERIOD as u64;
-                shared.frames_written.fetch_add(r.got as u64, Ordering::Relaxed);
-                shared.silence_frames.fetch_add(r.zeros as u64, Ordering::Relaxed);
-                shared.underruns.fetch_add(u64::from(r.underrun), Ordering::Relaxed);
-                shared.dropped.fetch_add(r.dropped as u64, Ordering::Relaxed);
-                shared.queued.store(queue.slots() as u64, Ordering::Relaxed);
-                shared.ratio_ppm.store(playout.ppm().round() as i32, Ordering::Relaxed);
             }
             thread::sleep(Duration::from_millis(5));
         }

@@ -75,6 +75,10 @@ pub struct HostConfig {
     /// Realtek's Windows driver first (bt_chips::realtek_btnic):
     /// its VID:PID
     pub realtek_driver_chip: Option<(u16, u16)>,
+    /// VID:PID of a present Realtek adapter of another chip, whether or not
+    /// a table names the chip (`realtek_pid`): a loader that asks the chip
+    /// itself runs for it (bt_chips::realtek_common)
+    pub realtek_adapter: Option<(u16, u16)>,
     /// VID:PID of present Broadcom adapters (PatchRAM file names)
     pub broadcom_ids: Vec<(u16, u16)>,
     /// Where the Broadcom loader remembers a failed patch per adapter
@@ -219,6 +223,7 @@ impl HostConfig {
             qualcomm_loader: false,
             atheros_loader: false,
             realtek_driver_chip: None,
+            realtek_adapter: None,
             broadcom_ids: Vec::new(),
             broadcom_marks: None,
             media_payload_limit: media_queue::media::MEDIA_PAYLOAD_LIMIT_DEFAULT,

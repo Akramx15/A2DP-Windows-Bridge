@@ -279,16 +279,10 @@ pub(super) fn stereo_thread(
             buf.resize(space, [0, 0]);
         }
         let out = &mut buf[..space];
-        let r = playout.pull(&mut queue, out);
+        playout.feed(&mut queue, &shared, out);
         if let Err(e) = stream.write_stereo(out) {
             break Err(e);
         }
-        shared.frames_written.fetch_add(r.got as u64, Ordering::Relaxed);
-        shared.silence_frames.fetch_add(r.zeros as u64, Ordering::Relaxed);
-        shared.underruns.fetch_add(u64::from(r.underrun), Ordering::Relaxed);
-        shared.dropped.fetch_add(r.dropped as u64, Ordering::Relaxed);
-        shared.queued.store(queue.slots() as u64, Ordering::Relaxed);
-        shared.ratio_ppm.store(playout.ppm().round() as i32, Ordering::Relaxed);
     };
     let _ = stream.client.stop_stream();
     match result {

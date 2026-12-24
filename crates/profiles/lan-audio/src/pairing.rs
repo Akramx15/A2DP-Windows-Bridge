@@ -433,7 +433,7 @@ pub fn pair(
         }
         let wait = next_send.min(deadline).saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
         socket.set_read_timeout(Some(wait)).map_err(io)?;
-        let (len, from) = match socket.recv_from(&mut buf) {
+        let (len, from) = match crate::recv_timed(&socket, &mut buf) {
             Ok(r) => r,
             Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
             // Windows: an ICMP port unreachable of an earlier send

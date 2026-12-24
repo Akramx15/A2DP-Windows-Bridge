@@ -3,4 +3,4 @@
 /**
  * What adapter.repair does (administrator prompt)
  */
-export type RepairAction = "enable" | "restart" | "move_driver" | "remove_packages";
+export type RepairAction = "enable" | "restart" | "move_driver" | "remove_packages" | "update_driver";

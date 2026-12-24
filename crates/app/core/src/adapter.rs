@@ -107,7 +107,8 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
         .filter_map(|mut d| {
             // No driver to assign outside Windows: an adapter the tables know
             // by its ID alone (vendor class) is open to BlueCaster, too
-            if cfg!(not(windows)) && known_adapter_id(d.vid, d.pid) {
+            let realtek_pid = chips::resolve_realtek_pid(d.vid, d.pid, ids);
+            if cfg!(not(windows)) && (realtek_pid.is_some() || known_adapter_id(d.vid, d.pid)) {
                 d.driver_kind = DriverKind::WinUsb;
             }
             // The shared radio's controller for Windows (USB/IP): Windows'
@@ -115,7 +116,6 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
             if (d.vid, d.pid) == hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID {
                 return None;
             }
-            let realtek_pid = chips::resolve_realtek_pid(d.vid, d.pid, ids);
             // A vendor's filter over Windows' Bluetooth driver tells a chip
             // the USB ID does not (#616: Barrot's brbtusb)
             let vendor = bt_chips::driver_facts::vendor_with_filters(
@@ -294,6 +294,17 @@ fn firmware_adapter(config: &HostConfig, detected: &[&Adapter]) -> Option<(u16, 
     } else {
         config.broadcom_ids.first().copied()
     }
+}
+
+/// The first free Realtek adapter whose chip needs firmware that Realtek's
+/// Windows driver is not the only one to have
+fn realtek_adapter(detected: &[&Adapter]) -> Option<(u16, u16)> {
+    let built_in = |id: (u16, u16)| chips::realtek_other_chip(id.0, id.1).is_some_and(|c| c.built_in_firmware);
+    detected
+        .iter()
+        .filter(|a| a.vendor == ChipVendor::Realtek && a.realtek_driver_chip().is_none() && !a.device.in_use())
+        .map(|a| (a.device.vid, a.device.pid))
+        .find(|id| !built_in(*id))
 }
 
 /// A stack can open the adapter: it is on WinUSB, or on BlueCaster's own
@@ -624,7 +635,8 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
                 ""
             }
         );
-        if chip_name.is_none() && settings.bt_chip_fw_stem.is_empty() {
+        // BlueCaster's own stack asks the chip itself
+        if chip_name.is_none() && settings.bt_chip_fw_stem.is_empty() && !crate::stack::own_stack() {
             tracing::warn!(
                 "chip 0x{pid:04X} is not in BlueCaster's chip table: choose its firmware on the Adapter screen (Firmware), else no firmware file is checked or prepared for it"
             );
@@ -710,6 +722,9 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
                 tracing::info!("no firmware for this chip in Realtek's Windows driver on this PC: the folder's {fw}");
             }
         }
+    }
+    if settings.bt_chip_pid != chips::NON_REALTEK_CHIP_PID {
+        config.realtek_adapter = realtek_adapter(&detected);
     }
     if pid == 0 {
         // Other vendors: Intel needs its bootloader
@@ -1519,6 +1534,27 @@ mod tests {
         // Another program has it, or it is not on WinUSB (not in the list)
         assert_eq!(found(r"USB\VID_0B05&PID_190E\1"), None);
         assert_eq!(found(r"USB\VID_1234&PID_5678\1"), None);
+    }
+
+    #[test]
+    fn a_realtek_adapter_is_found_whatever_its_chip() {
+        let adapter = |vid, pid, vendor| Adapter {
+            device: device(vid, pid, None),
+            realtek_pid: None,
+            vendor,
+            display_name: String::new(),
+            from_driver: None,
+        };
+        let intel = adapter(0x8087, 0x0033, ChipVendor::Intel);
+        // Its firmware is Realtek's driver's; it has its own (RTL8761C)
+        let driver = adapter(0x0BDA, 0xB853, ChipVendor::Realtek);
+        let built_in = adapter(0x0B05, 0x1D70, ChipVendor::Realtek);
+        assert_eq!(realtek_adapter(&[&intel, &driver, &built_in]), None);
+        // An ID no table has, and a chip without a loader
+        for pid in [0x1234, 0xE822] {
+            let other = adapter(0x0BDA, pid, ChipVendor::Realtek);
+            assert_eq!(realtek_adapter(&[&intel, &driver, &built_in, &other]), Some((0x0BDA, pid)));
+        }
     }
 
     #[test]

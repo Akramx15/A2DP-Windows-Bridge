@@ -167,21 +167,22 @@ pub fn max_boost_db(bands: &[EqBand], sample_rate: f64) -> f64 {
 
 /// The EQ on the encode thread: filters, preamp and limiter for one stream
 /// format. Construct it before the stream runs (it allocates); after that
-/// nothing on it allocates.
+/// nothing on it allocates. Its filters and buffers are on the heap: a mixer
+/// has six of these, and moving them would take 8 KB of stack each time.
 pub struct EqProcessor {
     handle: EqHandle,
     seen: u64,
     sample_rate: f64,
     channels: usize,
     /// Per channel, the bands that change anything, in order
-    filters: [[Biquad; MAX_EQ_POINTS]; MAX_CHANNELS],
+    filters: Box<[[Biquad; MAX_EQ_POINTS]]>,
     used: usize,
     /// Gain before the filters (linear), and what the last block ended at:
     /// a change ramps over one block
     preamp: f32,
     preamp_now: f32,
-    limiters: [Limiter; MAX_CHANNELS],
-    scratch: [[f32; CHUNK]; MAX_CHANNELS],
+    limiters: Box<[Limiter]>,
+    scratch: Box<[[f32; CHUNK]]>,
     active: bool,
 }
 
@@ -189,18 +190,19 @@ impl EqProcessor {
     /// For interleaved audio of `channels` (1 to 4) at `sample_rate`
     pub fn new(handle: EqHandle, sample_rate: u32, channels: usize) -> EqProcessor {
         let rate = sample_rate.max(1) as f32;
+        let channels = channels.clamp(1, MAX_CHANNELS);
         let mut p = EqProcessor {
             handle,
             // Picks the settings up on the first block
             seen: u64::MAX,
             sample_rate: f64::from(sample_rate.max(1)),
-            channels: channels.clamp(1, MAX_CHANNELS),
-            filters: [[Biquad::default(); MAX_EQ_POINTS]; MAX_CHANNELS],
+            channels,
+            filters: vec![[Biquad::default(); MAX_EQ_POINTS]; channels].into_boxed_slice(),
             used: 0,
             preamp: 1.0,
             preamp_now: 1.0,
-            limiters: std::array::from_fn(|_| Limiter::new(rate)),
-            scratch: [[0.0; CHUNK]; MAX_CHANNELS],
+            limiters: (0..channels).map(|_| Limiter::new(rate)).collect(),
+            scratch: vec![[0.0; CHUNK]; channels].into_boxed_slice(),
             active: false,
         };
         p.refresh();

@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ipc::{ErrorInfo, Msg};
@@ -36,6 +37,31 @@ pub(crate) fn run(config: &Path, args: &[&str]) -> Result<(u32, Value), ErrorInf
     })
 }
 
+/// The runs of the helper under way
+static RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// The helper runs: it may be changing an adapter's driver, which nothing
+/// may open meanwhile
+pub(crate) fn helper_running() -> bool {
+    RUNS.load(Ordering::Acquire) > 0
+}
+
+/// One run, until it is dropped
+struct Run;
+
+impl Run {
+    fn begin() -> Run {
+        RUNS.fetch_add(1, Ordering::AcqRel);
+        Run
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// `run` with the caller's errors for a failed start (UAC cancelled, ...).
 /// The session host runs the helper (in the agent when it does the
 /// session's work: a service shows no UAC prompt) and adds its `--out`.
@@ -55,7 +81,10 @@ pub(crate) fn run_with(
     if crate::logging::verbose_now().is_some() {
         all.push("--verbose".into());
     }
-    let run = session_host::elevation::driver_helper(&all).map_err(start_failed)?;
+    let run = {
+        let _running = Run::begin();
+        session_host::elevation::driver_helper(&all).map_err(start_failed)?
+    };
     let (code, json) = (run.code, run.result);
     // windows-keys and restore give link keys back: not for the log
     let shown = json.as_ref().map(without_keys);
@@ -480,7 +509,10 @@ pub fn repair(
         adapter.health.as_ref().map(|h| h.issue),
         adapter.problem_code
     );
-    state.service.release_adapter();
+    // The update may be refused: it takes the adapter from the stack itself
+    if action != ipc::RepairAction::UpdateDriver {
+        state.service.release_adapter();
+    }
     let config = state.config_dir();
     match action {
         ipc::RepairAction::MoveDriver => {
@@ -528,6 +560,7 @@ pub fn repair(
             }
         }
         ipc::RepairAction::RemovePackages => remove_packages_now(state, &adapter, &packages),
+        ipc::RepairAction::UpdateDriver => update(state, &adapter),
         ipc::RepairAction::Enable | ipc::RepairAction::Restart => {
             let goal = if action == ipc::RepairAction::Enable { "enable" } else { "restart" };
             let (code, result) = run(&config, &["repair", instance_id, "--action", goal])?;
@@ -566,6 +599,74 @@ pub fn repair(
             }
         }
     }
+}
+
+/// Whether adapter.repair may update the own driver of an adapter on
+/// `driver`: what an assignment by it needs, an adapter that is on it, and
+/// a package to update to (`shipped`)
+fn update_allowed(
+    settings: &bluecaster_core::settings::Settings,
+    driver: ipc::DriverKind,
+    shipped: Option<win_sys::driver::DriverVer>,
+) -> Result<win_sys::driver::DriverVer, ErrorInfo> {
+    method_allowed(settings, ipc::BindingMethod::Driver)?;
+    if driver != ipc::DriverKind::OwnDriver {
+        return Err(err("adapter.driver_failed", "error.driver_failed"));
+    }
+    shipped.ok_or_else(|| err("adapter.driver_package_missing", "error.driver_package_missing"))
+}
+
+/// The message for a failed update of the own driver, from the helper's
+/// exit code and result. Not [`assign_error`]'s: those advise on WinUSB
+/// and Zadig.
+fn update_error(code: u32, result: &Value) -> ErrorInfo {
+    let text = |k: &str| result.pointer(&format!("/error/{k}")).and_then(Value::as_str);
+    let policy =
+        result.pointer("/error/win32").and_then(Value::as_u64).is_some_and(|c| INSTALL_NOT_ALLOWED.contains(&c));
+    match code {
+        4 => err("adapter.device_gone", "error.adapter_gone"),
+        5 if result.get("reboot_required").and_then(Value::as_bool) == Some(true) => {
+            err("adapter.repair_failed", "error.adapter_replug")
+        }
+        1 if text("kind") == Some("driver_package_missing") => {
+            err("adapter.driver_package_missing", "error.driver_package_missing")
+        }
+        1 if text("rollback") == Some("failed") => err("adapter.driver_failed", "error.driver_rollback_failed"),
+        1 if policy => err("adapter.driver_failed", "error.driver_policy_blocked"),
+        _ => err("adapter.driver_failed", "error.driver_failed"),
+    }
+}
+
+/// adapter.repair's update_driver: the package this BlueCaster ships onto
+/// an adapter with an older one. The adapter's assignment record stays: it
+/// names the driver to restore.
+fn update(state: &Arc<CoreState>, adapter: &ipc::AdapterInfo) -> Result<Value, ErrorInfo> {
+    let shipped = bluecaster_core::driver_packages::shipped_own_driver();
+    let shipped = update_allowed(&state.service.settings(), adapter.driver, shipped)?;
+    let installed = win_sys::driver::driver_state(&adapter.instance_id)
+        .ok()
+        .and_then(|s| win_sys::driver::DriverVer::of_device(&s.driver));
+    let list = |state: &Arc<CoreState>| serde_json::to_value(state.refresh_adapters()).unwrap_or(Value::Null);
+    if !win_sys::driver::is_update(Some(shipped), installed) {
+        // Updated meanwhile: the list tells the rest
+        return Ok(list(state));
+    }
+    state.service.release_adapter();
+    let (code, result) = run(&state.config_dir(), &["update", &adapter.instance_id])?;
+    if code == 0 {
+        forget_repair(&adapter.instance_id);
+        let adapters = list(state);
+        state.driver_changed();
+        return Ok(adapters);
+    }
+    let e = update_error(code, &result);
+    tracing::warn!("driver: the update failed (exit {code}): {}", e.message.key);
+    if e.message.key == "error.adapter_replug" {
+        set_repair_memo(&adapter.instance_id, Some(RepairMemo::Replug));
+    }
+    state.refresh_adapters();
+    state.driver_changed();
+    Err(with_filters(e, Some(adapter)))
 }
 
 /// adapter.repair's remove_packages: the confirmed generated packages out
@@ -1027,6 +1128,43 @@ mod tests {
             (method_arg(ipc::BindingMethod::Winusb), method_arg(ipc::BindingMethod::Driver)),
             ("winusb", "driver")
         );
+    }
+
+    #[test]
+    fn an_update_needs_what_an_assignment_needs() {
+        crate::os::install();
+        use bluecaster_core::settings::Settings;
+        let shipped = win_sys::driver::DriverVer::parse("12/22/2026,0.2.0.0");
+        let code = |s: &Settings, kind, shipped| update_allowed(s, kind, shipped).err().map(|e| e.code);
+        let own = ipc::DriverKind::OwnDriver;
+        let on = Settings { debug_mode: true, own_driver: true, ..Settings::default() };
+        assert_eq!(code(&on, own, shipped), None);
+        assert_eq!(code(&Settings::default(), own, shipped).as_deref(), Some("developer.off"));
+        let no_developer = Settings { debug_mode: false, ..on.clone() };
+        assert_eq!(code(&no_developer, own, shipped).as_deref(), Some("developer.off"));
+        let switch_off = Settings { own_driver: false, ..on.clone() };
+        assert_eq!(code(&switch_off, own, shipped).as_deref(), Some("adapter.own_driver_off"));
+        assert_eq!(code(&on, own, None).as_deref(), Some("adapter.driver_package_missing"));
+        // Only an adapter on the own driver
+        for kind in [ipc::DriverKind::Winusb, ipc::DriverKind::Bluetooth, ipc::DriverKind::None] {
+            assert_eq!(code(&on, kind, shipped).as_deref(), Some("adapter.driver_failed"));
+        }
+    }
+
+    #[test]
+    fn a_failed_update_names_its_cause() {
+        let key = |code: u32, result: Value| update_error(code, &result).message.key;
+        assert_eq!(key(4, failure("device_not_found", Value::Null)), "error.adapter_gone");
+        assert_eq!(key(5, serde_json::json!({ "reboot_required": true })), "error.adapter_replug");
+        assert_eq!(key(5, serde_json::json!({ "reboot_required": false })), "error.driver_failed");
+        assert_eq!(key(1, failure("driver_package_missing", Value::Null)), "error.driver_package_missing");
+        let win32 =
+            |win32: u64, rollback: &str| failure("win32", serde_json::json!({ "win32": win32, "rollback": rollback }));
+        assert_eq!(key(1, win32(5, "failed")), "error.driver_rollback_failed");
+        assert_eq!(key(1, win32(0xE000_0248, "not_needed")), "error.driver_policy_blocked");
+        // Never Zadig's advice: it is about WinUSB
+        assert_eq!(key(1, win32(5, "restored")), "error.driver_failed");
+        assert_eq!(key(1, failure("not_own_driver", Value::Null)), "error.driver_failed");
     }
 
     #[test]

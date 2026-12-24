@@ -23,10 +23,48 @@ pub trait Adapters: Send + Sync {
     /// The power values Windows keeps for the device that decide whether it
     /// may be suspended or wake the PC, by name; empty if they cannot be read
     fn device_power(&self, instance_id: &str) -> Vec<(&'static str, u32)>;
+    /// Tells `callback` when a USB device arrives or leaves, until the watch
+    /// is dropped. It runs on a thread of the system: only pass the event on
+    /// (send on a channel), and never drop the watch in it, which waits for
+    /// the callbacks that run. Ok(None): this system sends no such
+    /// notifications.
+    fn watch_adapters(&self, callback: AdapterCallback) -> Result<Option<Box<dyn AdapterWatch>>, OsError> {
+        drop(callback);
+        Ok(None)
+    }
     /// The Bluetooth controllers the system's own driver runs and lets a
     /// program have (Linux); none on a system that lets no program have one
     fn system_controllers(&self) -> Vec<SystemController> {
         Vec::new()
+    }
+}
+
+/// What [`Adapters::watch_adapters`] calls
+pub type AdapterCallback = Box<dyn Fn(AdapterEvent) + Send + Sync>;
+
+/// A running [`Adapters::watch_adapters`]; dropping it ends the calls
+pub trait AdapterWatch: Send + Sync {}
+
+/// A USB device arrived or left. One plug can send several events.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AdapterEvent {
+    /// It arrived; false: it left
+    pub arrived: bool,
+    /// Sent for a driver BlueCaster bound an adapter to (WinUSB or its own):
+    /// the device is an adapter. Otherwise it is any USB device.
+    pub bound: bool,
+    /// The device ([`UsbDevice::instance_id`]), of a composite device maybe
+    /// one function; empty if not known. Not for the log: it often ends in
+    /// the adapter's Bluetooth address.
+    pub instance_id: String,
+}
+
+impl std::fmt::Debug for AdapterEvent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdapterEvent")
+            .field("arrived", &self.arrived)
+            .field("bound", &self.bound)
+            .finish_non_exhaustive()
     }
 }
 

@@ -33,10 +33,10 @@ pub struct Denoiser {
     output: Vec<f32>,
     pos: usize,
     /// One frame at 48 kHz: what RNNoise reads (scaled) and writes
-    frame: [f32; FRAME],
-    wet: [f32; FRAME],
+    frame: Vec<f32>,
+    wet: Vec<f32>,
     /// The frame before, the dry signal lined up with RNNoise's output
-    dry: [f32; FRAME],
+    dry: Vec<f32>,
     /// The first frame after a reset is the model's start-up transient
     warm: bool,
     vad: f32,
@@ -61,9 +61,9 @@ impl Denoiser {
             input: vec![0.0; block],
             output: vec![0.0; block],
             pos: 0,
-            frame: [0.0; FRAME],
-            wet: [0.0; FRAME],
-            dry: [0.0; FRAME],
+            frame: vec![0.0; FRAME],
+            wet: vec![0.0; FRAME],
+            dry: vec![0.0; FRAME],
             warm: false,
             vad: 0.0,
         }

@@ -709,6 +709,7 @@ pub fn run(args: &[String]) -> i32 {
             .expect("spawning the service event thread");
     }
     state.watch_idle_listen();
+    state.watch_adapters();
     state.watch_le_returning();
     // The session that ran when the PC shut down (issue #829)
     state.resume_last_session();
@@ -858,6 +859,7 @@ pub fn run(args: &[String]) -> i32 {
                 tracing::info!("exiting");
                 notifier = None;
                 tray = None;
+                state.stop_watching_adapters();
                 // Streaming stops and the adapter is released before exit
                 service.shutdown();
                 // Settings > Restore or Reset all: the files change now that

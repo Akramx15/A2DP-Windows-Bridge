@@ -263,8 +263,7 @@ impl AshaPipeline {
         let control = Control::new();
         let thread = {
             let control = control.clone();
-            std::thread::Builder::new()
-                .name("asha-encode".into())
+            crate::path_thread::builder("asha-encode")
                 .spawn(move || asha_encode_thread(encoder, consumer, &control))
                 .map_err(|e| format!("spawning the ASHA encode thread: {e}"))?
         };

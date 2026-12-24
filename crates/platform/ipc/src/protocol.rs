@@ -377,6 +377,9 @@ pub enum AdapterIssue {
     /// On BlueCaster's own driver while that is turned off (developer
     /// mode): no stack opens it until it is restored or the driver is on
     OwnDriverOff,
+    /// On BlueCaster's own driver, in an older version than this BlueCaster
+    /// ships. The adapter may well work: the driver's handshake decides.
+    OwnDriverOutdated,
 }
 
 /// What adapter.repair does (administrator prompt)
@@ -396,6 +399,10 @@ pub enum RepairAction {
     /// Bluetooth driver. The UI names them and passes the ones the user
     /// confirmed as adapter.repair's `remove_packages`.
     RemovePackages,
+    /// Updates BlueCaster's own driver on the adapter to the version this
+    /// BlueCaster ships. Needs what adapter.assign with the method driver
+    /// needs, with the same errors.
+    UpdateDriver,
 }
 
 /// Firmware from a vendor's Windows driver ([`AdapterInfo::driver_firmware`])

@@ -384,7 +384,7 @@ fn spawn_decode(
         pcm: Vec::new(),
         bytes: Vec::new(),
     };
-    let thread = std::thread::Builder::new().name("sink-decode".into()).spawn(move || decode.run())?;
+    let thread = pipeline::path_thread::builder("sink-decode").spawn(move || decode.run())?;
     Ok(Run { origin, stop, report, output: out, reopen, codecs, shared, thread: Some(thread), claim: None })
 }
 

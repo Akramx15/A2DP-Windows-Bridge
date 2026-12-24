@@ -19,9 +19,24 @@ The "not tested" chips have a loader, but nobody has tried it on a real adapter 
 
 The chips without a loader do not work yet, because nobody has written one. For another MediaTek chip, start from the MT79xx loader in `crates/transport/bt-chips/src/mediatek.rs`.
 
+### Realtek chips on Linux
+
+On Linux, BlueCaster loads Realtek firmware with a different loader. This loader has not been tested on a real adapter yet.
+
+| | Realtek chips |
+|:--|:--|
+| Has a loader | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| No loader yet | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+Most distributions include the firmware files in `/lib/firmware/rtl_bt`. If yours does not, copy the files from the `rtl_bt/` folder of linux-firmware to `~/.config/bluecaster/firmware`. The TP-Link UB500 needs `rtl8761bu_fw.bin` and `rtl8761bu_config.bin`.
+
+If a file ends in `.zst` or `.xz`, decompress it into `~/.config/bluecaster/firmware`.
+
+### Adding a loader
+
 This page explains how to add a loader.
 
-- You need an adapter with that chip. The maintainers do not have one.
+- You need an adapter with the chip you want to support. The maintainers do not have one.
 - You can help even if you do not write code: steps 1 and 2 produce the report a contributor needs.
 
 {: .note }
