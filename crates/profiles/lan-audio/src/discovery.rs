@@ -156,7 +156,7 @@ fn run(targets: &[SocketAddr], timeout: Duration, done: impl Fn(&Found) -> bool)
             if s.set_read_timeout(Some(left.min(slice))).is_err() {
                 continue;
             }
-            let (len, from) = match s.recv_from(&mut buf) {
+            let (len, from) = match crate::recv_timed(s, &mut buf) {
                 Ok(r) => r,
                 Err(e) if matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => continue,
                 // Windows: an ICMP port unreachable of a probe

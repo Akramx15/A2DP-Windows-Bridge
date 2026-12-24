@@ -1003,7 +1003,7 @@ impl ReceiveLoop {
                 fast = wanted;
                 let _ = socket.set_read_timeout(Some(if fast { MIC_RECV_TIMEOUT } else { RECV_TIMEOUT }));
             }
-            match socket.recv_from(&mut buf) {
+            match crate::recv_timed(socket, &mut buf) {
                 Ok((len, from)) => {
                     let now = Instant::now();
                     let mut push = |e: PairingEvent| {
