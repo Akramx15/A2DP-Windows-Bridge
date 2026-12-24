@@ -20,9 +20,24 @@ BlueCaster는 Bluetooth 어댑터를 WinUSB로 직접 다룹니다. 그래서 �
 
 로더가 없는 칩은 아직 작동하지 않습니다. 아직 아무도 로더를 작성하지 않았기 때문입니다. 다른 MediaTek 칩을 지원하려면 `crates/transport/bt-chips/src/mediatek.rs`의 MT79xx 로더에서 시작하세요.
 
+### Linux의 Realtek 칩 {#realtek-chips-on-linux}
+
+Linux에서는 BlueCaster가 다른 로더로 Realtek 펌웨어를 로드합니다. 이 로더는 아직 실제 어댑터에서 테스트하지 않았습니다.
+
+| | Realtek 칩 |
+|:--|:--|
+| 로더 있음 | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| 아직 로더 없음 | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+대부분의 배포판에는 펌웨어 파일이 `/lib/firmware/rtl_bt`에 들어 있습니다. 파일이 없으면 linux-firmware의 `rtl_bt/` 폴더에 있는 파일을 `~/.config/bluecaster/firmware`에 복사하세요. TP-Link UB500에는 `rtl8761bu_fw.bin`과 `rtl8761bu_config.bin`이 필요합니다.
+
+파일 이름이 `.zst`나 `.xz`로 끝나면 `~/.config/bluecaster/firmware`에 압축을 풀어 넣으세요.
+
+### 로더 추가하기
+
 이 페이지에서는 로더를 추가하는 방법을 설명합니다.
 
-- 해당 칩이 들어간 어댑터가 필요합니다. 메인테이너에게는 이런 어댑터가 없습니다.
+- 지원하려는 칩이 들어간 어댑터가 필요합니다. 메인테이너에게는 이런 어댑터가 없습니다.
 - 코드를 쓰지 않더라도 도울 수 있습니다. 1단계와 2단계를 따르면 기여자에게 필요한 보고서가 만들어집니다.
 
 {: .note }

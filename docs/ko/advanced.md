@@ -601,6 +601,7 @@ LE 키를 얻는 방법:
 | 옵션 | 설명 |
 |:-----|:-----|
 | `--hci-tcp <host:port>` | WinUSB 어댑터 대신 TCP를 통한 가상 컨트롤러 |
+| `--hci-socket <hciN>` | Linux: `hci0` 같은 이름의 어댑터를 시스템 드라이버를 통해 사용. [설치](setup#linux-system-driver) 참조 |
 | `--test-tone` | 캡처한 오디오 대신 왼쪽 1 kHz / 오른쪽 1.5 kHz |
 | `--duration <s>` | 지정한 초가 지나면 중지 |
 | `--sessions <n>` | 앱의 연결 끊기 / 연결처럼 n번 연속 스트리밍 |

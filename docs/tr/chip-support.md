@@ -20,9 +20,24 @@ BlueCaster, Bluetooth bağdaştırıcısını doğrudan (WinUSB üzerinden) yön
 
 Yükleyicisi olmayan yongalar henüz çalışmaz, çünkü kimse bu yongalar için yükleyici yazmadı. Başka bir MediaTek yongası için `crates/transport/bt-chips/src/mediatek.rs` dosyasındaki MT79xx yükleyicisinden başlayın.
 
+### Linux'ta Realtek yongaları {#realtek-chips-on-linux}
+
+Linux'ta BlueCaster, Realtek üretici yazılımını farklı bir yükleyiciyle yükler. Bu yükleyici henüz gerçek bir bağdaştırıcıda test edilmedi.
+
+| | Realtek yongaları |
+|:--|:--|
+| Yükleyicisi var | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| Henüz yükleyici yok | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+Çoğu dağıtım, üretici yazılımı dosyalarını `/lib/firmware/rtl_bt` klasöründe bulundurur. Dağıtımınızda bu dosyalar yoksa linux-firmware'in `rtl_bt/` klasöründeki dosyaları `~/.config/bluecaster/firmware` klasörüne kopyalayın. TP-Link UB500 için `rtl8761bu_fw.bin` ve `rtl8761bu_config.bin` gerekir.
+
+Bir dosyanın adı `.zst` veya `.xz` ile bitiyorsa dosyanın sıkıştırmasını `~/.config/bluecaster/firmware` klasörüne açın.
+
+### Yükleyici ekleme
+
 Bu sayfada yükleyicinin nasıl ekleneceği açıklanır.
 
-- Bu yongaya sahip bir bağdaştırıcınız olmalıdır. Proje geliştiricilerinde böyle bir bağdaştırıcı yok.
+- Desteklemek istediğiniz yongaya sahip bir bağdaştırıcınız olmalıdır. Proje geliştiricilerinde böyle bir bağdaştırıcı yok.
 - Kod yazmasanız da yardımcı olabilirsiniz: 1. ve 2. adımlar, katkıda bulunacak kişinin ihtiyaç duyduğu raporu oluşturur.
 
 {: .note }

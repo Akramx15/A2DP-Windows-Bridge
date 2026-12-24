@@ -20,9 +20,24 @@ Les puces « pas encore testées » ont un chargeur, mais personne ne l'a encore
 
 Les puces sans chargeur ne fonctionnent pas encore, car personne n'en a écrit. Pour une autre puce MediaTek, partez du chargeur des MT79xx dans `crates/transport/bt-chips/src/mediatek.rs`.
 
+### Puces Realtek sous Linux {#realtek-chips-on-linux}
+
+Sous Linux, BlueCaster charge le firmware Realtek avec un autre chargeur. Ce chargeur n'a pas encore été testé sur un vrai adaptateur.
+
+| | Puces Realtek |
+|:--|:--|
+| Avec chargeur | RTL8723B, RTL8723D, RTL8761A, RTL8761B, RTL8821A, RTL8821C, RTL8822B, RTL8822C, RTL8851B, RTL8852A, RTL8852B, RTL8852BT, RTL8852C, RTL8922A |
+| Pas encore de chargeur | RTL8723A, RTL8723F, RTL8725A, RTL8821D, RTL8822E, RTL8851A, RTL8922D |
+
+La plupart des distributions fournissent les fichiers de firmware dans `/lib/firmware/rtl_bt`. Si ce n'est pas le cas de la vôtre, copiez les fichiers du dossier `rtl_bt/` de linux-firmware dans `~/.config/bluecaster/firmware`. Le TP-Link UB500 a besoin de `rtl8761bu_fw.bin` et de `rtl8761bu_config.bin`.
+
+Si le nom d'un fichier se termine par `.zst` ou `.xz`, décompressez ce fichier dans `~/.config/bluecaster/firmware`.
+
+### Ajouter un chargeur
+
 Cette page explique comment ajouter un chargeur.
 
-- Il vous faut un adaptateur équipé de cette puce. Les mainteneurs n'en ont pas.
+- Il vous faut un adaptateur équipé de la puce que vous voulez prendre en charge. Les mainteneurs n'en ont pas.
 - Même sans écrire de code, vous pouvez aider : les étapes 1 et 2 produisent le rapport dont un contributeur a besoin.
 
 {: .note }

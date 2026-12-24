@@ -129,12 +129,32 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - HCI 命令設有逾時
 - 關閉介面卡時傳送 HCI Reset（仍在 bootloader 中的控制器除外）
 
+### 在 USB 上執行 BlueCaster 自有的協定堆疊 {#bluecasters-own-stack-on-usb}
+
+BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸層。在 Windows 以外的系統上，這是唯一的協定堆疊。在 Windows 上，開發時可以用環境變數 `BLUECASTER_STACK=rust` 選用這個協定堆疊。
+
+- **Linux**：傳輸層透過 usbfs 從 Linux 核心的藍牙驅動程式接手介面卡，關閉時再把介面卡交還給該驅動程式。這個傳輸層不支援等時傳輸，因此耳機麥克風無法使用。
+- **韌體**：`bt-stack` 會在設定控制器之前執行 `bt-chips` 的晶片載入程式。`realtek_common` 涵蓋大多數 Realtek 晶片（RTL8761B 等）。`bt-stack` 會拒絕沒有載入程式的 Realtek 晶片。
+- **封包順序**：事件與 ACL 資料經由不同的 USB 端點送達，因此送達的順序可能顛倒。`bt-engine` 會先保留新連結的資料，等到宣告該連結的事件送達為止。
+
+### 透過 Linux 核心的藍牙驅動程式執行 BlueCaster 自有的協定堆疊（Linux） {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
+
+使用 `--hci-socket hci0` 時，介面卡仍由 Linux 核心的藍牙驅動程式管理，韌體也由該驅動程式載入。BlueCaster 透過使用者通道模式的原始 HCI socket 與控制器交換 HCI 封包。在這個模式下，控制器由單一程式獨佔使用。
+
+- **輔助程式**：開啟通道需要 `CAP_NET_ADMIN`。只有 `bluecaster-hci-open` 具備這項 capability。BlueCaster 的核心啟動輔助程式時，會把一對 socket 的其中一端當作輔助程式的標準輸入。輔助程式會關閉控制器、開啟通道、放棄 capability、把 socket 交給 BlueCaster 的核心，然後結束。`hci-open-proto` 定義輔助程式的引數，以及輔助程式給 BlueCaster 核心的回覆。
+- **韌體**：`bt-stack` 會略過晶片載入程式，因此 Realtek 晶片也能使用。
+- **封包**：每次讀取與寫入都傳送一個完整的封包。socket 會拒絕資料超過 1023 位元組的 ACL 封包，因此 `bt-engine` 會把封包控制在這個上限以內。
+- **不支援**：語音連結。Linux 核心會接受封包，但不會把封包傳送給介面卡。
+- **交還**：socket 關閉後，Linux 核心會把處於關閉狀態的控制器交還給系統，當機後也一樣。正常結束時，BlueCaster 會先重設控制器。當機後，已連線的耳機會維持連線，直到控制器再次開啟。
+
+`tools/emu/hci_socket_test.py` 會以 Linux 核心中的虛擬 USB 介面卡測試這條路徑。
+
 ## Crate 結構 {#crate-structure}
 
 程式碼是一個 Cargo 工作區（儲存庫根目錄的 `Cargo.toml`）。
 
 - **程式庫**：`crates/<layer>/<crate>`，每一層一個資料夾。
-- **程式**：`app/src/core`、`app/src/ui` 與 `app/src/driver`。
+- **程式**：`app/src/core`、`app/src/ui`、`app/src/driver` 與 `app/src/hci-open`。
 - 內含於專案的 `aptx-adaptive` crate 是 `codec-aptx-adaptive` 的路徑相依項目，不屬於工作區。
 - 只有 `*-sys` crate 與 `win-sys` 可以包含 `unsafe` 程式碼。其他所有 crate 都標有 `#![forbid(unsafe_code)]`。
 
@@ -143,7 +163,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 - transport 中的 crate 不依賴協定堆疊（`btstack-sys`、`bt-host`）。
 - processing 中的 crate 也不依賴協定堆疊。
 - `vendor-control` 也不依賴協定堆疊。它只透過 `link-api` 中的 trait 與已連線的裝置通訊，這些 trait 由 `bt-host` 實作。
-- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。它只在設定和啟動協定堆疊時直接使用 `bt-host`。金鑰檔案由 `bt-store` 處理，HCI 擷取由 `bt-hci` 處理。
+- `bluecaster-core` 同樣只透過 `bt-api` 呼叫執行中的協定堆疊。`bt-config` 保存協定堆疊啟動時使用的設定。只有 `stack.rs` 會指明是哪一個協定堆疊：Windows 上的 `bt-host`，或 BlueCaster 自有的 `bt-stack-host`。金鑰檔案來自 `bt-store`，HCI 擷取來自 `bt-hci`。
 - 協定堆疊不依賴編碼器，也不認識任何編解碼器。`bt-host` 透過 `bt-api` 以原始編解碼器資訊的形式接收自己的串流端點與每次設定，並以同樣的形式向上傳遞裝置的能力。它從 `media-queue` 取得編碼後的封包。
 - 協定堆疊不直接或間接依賴任何呼叫作業系統的 crate。啟動時，核心會以 `bt-hci` 中 `TransportSource` trait 的形式將傳輸交給 `bt-host`。該 trait 由 `hci-transport` 實作。
 
@@ -164,9 +184,9 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 
 | 資料夾 | Crate | 工作內容 |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
+| `crates/audio` | `audio-capture` | WASAPI 擷取（`wasapi` crate）：系統回送、虛擬裝置、單一應用程式（處理程序回送）；在 Linux 上則是 PipeWire 擷取（`pipewire` crate）：預設輸出裝置、BlueCaster 自有的輸出裝置；應用程式清單、測試音、重新開啟已停止的音源（`supervise`） |
 | `crates/audio` | `audio-render` | 輸出到 Windows 的音訊：在輸出裝置上播放耳機麥克風與 A2DP 接收工具的音樂（WASAPI）、WAV 檔案、在第二個輸出上播放測試訊號 |
-| `crates/audio` | `audio-devices` | Windows 的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式） |
+| `crates/audio` | `audio-devices` | 系統的音訊裝置：裝置清單、預設裝置、輸出音量、各應用程式的音量（音量混音程式，僅限 Windows） |
 | `crates/audio` | `pcm-link` | 在兩個處理程序之間傳遞 PCM：共用記憶體中的無鎖環形緩衝區，以及喚醒事件 |
 | `crates/audio` | `test-signal` | 量測用的測試訊號（音調、掃頻、雜訊、喀噠聲）及其 WAV 檔案 |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | 建置 C 編碼器並對外提供；每個程式庫各一個 crate，讓各自的授權維持分離 |
@@ -194,12 +214,16 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `crates/profiles` | `vendor-control` | 耳機廠商自己的控制協定（降噪、等化器、多點連線、電量、編解碼器設定），透過 RFCOMM、傳統 L2CAP 與 GATT 傳輸 |
 | `crates/stack` | `btstack-sys` | 以 `cc`（MSVC）建置 BTstack、手寫的 FFI 宣告與安全包裝函式、`btstack_config.h`。BTstack 只能在其 run loop 執行緒上呼叫，這由 `!Send` 的 `Stack` token 強制保證 |
 | `crates/stack` | `bt-host` | 在專用執行緒上執行 BTstack，由命令與具型別的事件驅動：GAP、A2DP Source、AVRCP、SDP、供轉送使用的 RFCOMM 通道（`rfcomm.*`）、裝置的 SDP 服務、AFH、執行 `bt-chips` 中的晶片載入程式、晶片探測與晶片指令碼、LE Audio（`le/`） |
+| `crates/stack` | `bt-config` | 協定堆疊啟動時使用的設定，不含協定堆疊本身：`HostConfig`、介面卡名稱、AFH 通道原則、媒體排清逾時 |
 | `crates/stack` | `bt-api` | 供協定堆疊之上的程式碼使用、不依賴特定協定堆疊的 API：依角色劃分的呼叫（A2DP 串流、音量和按鍵、語音連結、LE Audio、廣播、助聽器、鍵盤和滑鼠、配對、裝置搜尋、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及其資料型別；還有以原始編解碼器資訊表示的 A2DP 串流端點；`bt-host` 為 `BtHost` 實作這些 trait |
 | `crates/stack` | `bt-store` | 配對檔案：連結金鑰、LE 繫結、從 Windows 取得的 LE 金鑰、協調集、GATT 快取和 HID 描述元。協定堆疊執行時由 `bt-host` 使用，停止時由核心修改 |
 | `crates/transport` | `bt-hci` | 協定堆疊與其 HCI 傳輸之間的約定：封包、USB 控制要求、回到協定堆疊的路徑；HCI 擷取（`.pklg`） |
-| `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」），以及透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`） |
+| `crates/transport` | `hci-transport` | 以 `nusb` 實作 HCI over USB（「H2」；WinUSB、macOS 的 IOKit、Linux 的 usbfs）、透過 TCP 以 H4 連線到虛擬控制器（`tools/emu`），以及在 Linux 上透過 `bluecaster-hci-open` 開啟的原始 socket 傳輸 HCI |
 | `crates/transport` | `bt-chips` | HCI 初始化之前的控制器準備：晶片載入程式（`bringup`）、韌體搜尋、晶片探測與晶片指令碼、晶片偵測 |
+| `crates/transport` | `hci-socket-sys` | 從 Linux 核心的藍牙驅動程式接手控制器的 Linux 系統呼叫：開啟 socket、關閉控制器、繫結。只有 `bluecaster-hci-open` 使用 |
+| `crates/transport` | `hci-open-proto` | BlueCaster 的核心傳給 `bluecaster-hci-open` 的引數，以及輔助程式的回覆 |
 | `crates/transport` | `driver-proto` | 應用程式與 BlueCaster 自有 USB 驅動程式之間傳遞的訊息 |
+| `crates/transport` | `driver-logic` | BlueCaster 自有 USB 驅動程式中不需呼叫 Windows 就能做出的判斷，因此不用驅動程式套件也能測試。只有該驅動程式使用 |
 | `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關 USB 介面卡及其驅動程式的資訊：裝置的 ID 和狀態、驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
 | `crates/platform` | `os-api` | 核心需要 Windows 提供的功能：每種角色一個 trait（加密檔案、USB 介面卡、Windows 內建的藍牙、Wi-Fi、電源、系統資訊、處理程序、輸入、名稱）及其資料類型 |
@@ -215,6 +239,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、系統匣（在 `tao` 事件迴圈上使用 `tray-icon`）、IPC 伺服器、`--cli` |
 | `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗 |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提高權限的輔助程式 |
+| `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | Linux 上的輔助程式，替 BlueCaster 的核心從 Linux 核心的藍牙驅動程式接手控制器 |
 
 ## 音訊路徑與執行緒 {#audio-path-and-threads}
 
@@ -384,7 +409,7 @@ sequenceDiagram
   - AVRCP 絕對音量與耳機按鈕
   - AFH 主機通道分類，以及供連線品質畫面使用的 RSSI / AFH 讀數
 - **韌體載入**
-  - Realtek 與 Broadcom 透過 BTstack 的晶片組驅動程式
+  - Realtek 與 Broadcom 透過 BTstack 的晶片組驅動程式載入。BlueCaster 自有的協定堆疊則改用 `bt-chips` 中的載入程式
   - Intel（傳統與 TLV bootloader）在共用的晶片載入程式介面（`bringup`）上以 Rust 實作
   - 載入程式、晶片探測與晶片指令碼位於 `bt-chips` crate 中，由 `bt-host` 在自己的執行緒上執行
   - 介面卡啟動期間，**介面卡** 畫面會顯示載入進度
@@ -403,11 +428,15 @@ sequenceDiagram
 
 ### 音訊擷取 (`audio-capture`) {#audio-capture-audio-capture}
 
-使用 Windows Audio Session API 即時擷取音訊。
+即時擷取音訊。在 Windows 上，`audio-capture` 使用 Windows Audio Session API：
 
 - **來源**：預設輸出裝置的系統回送、所選（虛擬）裝置的回送，或單一應用程式及其子處理程序的處理程序回送（Windows 10 組建 19041 以上）
 - **格式**：提供裝置共用模式的混音格式（通常為 float32）。管線會將這個格式轉換為編碼器所需的格式。
 - **應用程式模式**：等待應用程式啟動，並在應用程式重新啟動後繼續擷取
+- **在 Linux 上**（`src/linux/`）：透過 PipeWire（`pipewire` crate）擷取，沒有單一應用程式的音源。
+  - 系統回送會錄製預設輸出裝置，預設裝置變更時也會跟著切換。
+  - 虛擬裝置是 BlueCaster 自有的虛擬音訊裝置（僅喇叭）。這個裝置就是擷取串流本身，因此只在擷取期間存在，也不需要驅動程式。用途相同的 [Windows 驅動程式](../virtual-audio-driver-dev) 正在開發中。
+  - PipeWire 會把聲音轉換成要求的取樣率，並在自己的即時執行緒上以 float32 提供。
 - **應用程式音量**（`audio-devices`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
   - 工作階段的音量會套用到回送擷取。
   - 即使核心在系統回送串流期間將該輸出靜音（`bluecaster-core::mute_output`），這一點仍然成立。

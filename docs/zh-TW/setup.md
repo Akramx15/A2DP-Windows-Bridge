@@ -279,3 +279,86 @@ BlueCaster 會使用找到的第一張使用 WinUSB 的介面卡。若要使用�
 - 冷開機後，介面卡需要記錄中列出的 `ibt-*.sfi` 與 `ibt-*.ddc` 檔案。
 - 若已安裝 Intel 的 Windows 驅動程式，BlueCaster 會從中讀取這些檔案。否則，請將 linux-firmware `intel/` 內的檔案放入韌體資料夾。
 - 7260 / 3160 / 7265 / 3165 / 3168 不需要檔案。
+
+---
+
+## Linux（實驗性） {#linux}
+
+目前還沒有 Linux 版的發行檔。您可以 [從原始碼建置](building#linux) BlueCaster 的命令列程式 `bluecaster-core`。BlueCaster 尚未在 Linux 上以實際的 USB 介面卡測試過。
+
+在 Linux 上不需要安裝驅動程式。BlueCaster 可以用兩種方式使用介面卡：
+
+| | 透過系統的驅動程式 | 直接使用 |
+|:--|:--|:--|
+| 介面卡 | Linux 支援的所有藍牙介面卡，包含內建介面卡 | 僅部分 USB 介面卡。許多 Realtek 介面卡（例如 TP-Link UB500）無法使用 |
+| 耳機麥克風 | 不支援 | 尚未支援 |
+| 準備工作 | 安裝一個小型輔助程式 | 安裝一條 udev 規則 |
+| 選項 | `--hci-socket hci0` | 無（預設） |
+
+請先採用透過系統驅動程式的方式。只有在無法安裝輔助程式時，才直接使用介面卡。
+
+兩種方式目前都不支援 LE Audio。
+
+{: .warning }
+BlueCaster 使用介面卡期間，系統本身的藍牙無法使用這張介面卡。透過這張介面卡連線的鍵盤、滑鼠與其他裝置都會中斷連線。
+
+### 透過系統的驅動程式使用 {#linux-system-driver}
+
+1. 建置 BlueCaster 與輔助程式：
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. 安裝輔助程式。指令碼需要 `setcap`（在 Debian 與 Ubuntu 上是 `libcap2-bin` 套件，在 Fedora 上是 `libcap`）。
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. 查看介面卡的名稱。第一張介面卡通常是 `hci0`。
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. 以這個名稱和耳機的藍牙位址啟動 BlueCaster：
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **權限**：輔助程式會替 BlueCaster 開啟介面卡，因此執行 BlueCaster 時不需要 `sudo`。這部電腦的所有使用者都能使用輔助程式。
+- **更新**：更新 BlueCaster 之後，請再執行一次安裝指令碼。
+- **介面卡使用中**：如果 BlueCaster 回報介面卡正在使用中，請在系統設定中關閉藍牙，然後再試一次。
+- **把介面卡交還給系統**：結束 BlueCaster，系統就能再次使用介面卡。如果藍牙仍然關閉，請在系統設定中開啟藍牙。
+
+### 直接使用介面卡 {#linux-direct}
+
+1. 安裝原始碼資料夾中的 udev 規則：
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. 拔下介面卡再重新插入。
+
+- **把介面卡交還給系統**：結束 BlueCaster。如果系統的藍牙仍然無法使用介面卡，請拔下介面卡再重新插入。
+- **韌體**：BlueCaster 會先搜尋自己的韌體資料夾，再搜尋 `/lib/firmware`。BlueCaster 無法讀取壓縮檔（`.zst`、`.xz`）。請把這些檔案解壓縮到 BlueCaster 的韌體資料夾。
+- **Realtek 介面卡**：適用於 TP-Link UB500 這類介面卡的韌體載入程式是新寫的，尚未在實際硬體上測試。請參閱 [Linux 上的 Realtek 晶片](chip-support#realtek-chips-on-linux)。
+
+### 選擇要傳送的聲音 {#linux-sound}
+
+BlueCaster 需要 [PipeWire](https://pipewire.org) 搭配 WirePlumber 工作階段管理員才能擷取聲音。Ubuntu、Fedora 與 Debian（搭配 GNOME）目前的桌面版預設使用 PipeWire。如果系統使用 PulseAudio，請先切換到 PipeWire。
+
+| 選項 | 傳送的聲音 | 喇叭 |
+|:-------|:------|:--------------|
+| 無 | 預設輸出裝置的聲音 | 繼續播放 |
+| `-m virtual` | 應用程式播放到 **BlueCaster** 輸出裝置的所有聲音 | 沒有聲音 |
+| `-m virtual --audio-device <name>` | PipeWire 節點名稱為 `<name>` 的輸出裝置的聲音 | 沒有聲音，除非您選擇的是喇叭本身的裝置 |
+
+- **如果只想從耳機聽到聲音**，請使用 `-m virtual`。BlueCaster 會新增一個名為 **BlueCaster** 的輸出裝置，並在串流期間將這個裝置設為預設裝置。串流結束後，BlueCaster 會還原先前的預設輸出裝置。
+- **不加選項時**，喇叭也會繼續播放。即使將喇叭靜音，耳機仍會繼續播放。
+- 如果在串流期間變更預設輸出裝置，BlueCaster 會切換到新的裝置。
+- 在 Linux 上，BlueCaster 目前還無法只擷取單一應用程式。

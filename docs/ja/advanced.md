@@ -625,6 +625,7 @@ LE のすべてのオプションは `bluecaster-core.exe --cli -h` で表示さ
 | オプション | 説明 |
 |:-----------|:-----|
 | `--hci-tcp <host:port>` | WinUSB アダプターの代わりに、TCP 経由の仮想コントローラーを使う |
+| `--hci-socket <hciN>` | Linux: 指定したアダプター（`hci0` など）を、システムのドライバー経由で使う。[セットアップ](setup#linux-system-driver)を参照 |
 | `--test-tone` | キャプチャした音声の代わりに、左 1 kHz / 右 1.5 kHz を送る |
 | `--duration <秒>` | 指定した秒数で停止 |
 | `--sessions <n>` | アプリでの切断 / 接続のように、n 回続けて配信 |

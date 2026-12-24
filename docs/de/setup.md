@@ -279,3 +279,86 @@ BlueCaster verwendet den ersten Adapter mit WinUSB, den es findet. Um einen ande
 - Nach einem Kaltstart braucht der Adapter die Dateien `ibt-*.sfi` und `ibt-*.ddc`, die das Protokoll nennt.
 - BlueCaster liest sie aus dem Windows-Treiber von Intel, wenn er installiert ist. Andernfalls legen Sie die Dateien aus linux-firmware `intel/` in den Firmware-Ordner.
 - 7260 / 3160 / 7265 / 3165 / 3168 brauchen keine Dateien.
+
+---
+
+## Linux (experimentell) {#linux}
+
+Für Linux gibt es noch kein Release. Sie können `bluecaster-core`, das Befehlszeilenprogramm von BlueCaster, [aus dem Quellcode bauen](building#linux). BlueCaster wurde unter Linux noch nicht mit echten USB-Adaptern getestet.
+
+Unter Linux müssen Sie keinen Treiber installieren. BlueCaster kann einen Adapter auf zwei Arten verwenden:
+
+| | Über den Treiber des Systems | Direkt |
+|:--|:--|:--|
+| Adapter | Jeder Bluetooth-Adapter, den Linux unterstützt, auch eingebaute | Nur einige USB-Adapter. Viele Realtek-Adapter, etwa der TP-Link UB500, funktionieren nicht |
+| Headset-Mikrofon | Nicht unterstützt | Noch nicht unterstützt |
+| Einrichtung | Ein kleines Hilfsprogramm installieren | Eine udev-Regel installieren |
+| Option | `--hci-socket hci0` | Keine (Standard) |
+
+Beginnen Sie mit dem Treiber des Systems. Verwenden Sie den Adapter nur dann direkt, wenn Sie das Hilfsprogramm nicht installieren können.
+
+Keine der beiden Arten unterstützt bisher LE Audio.
+
+{: .warning }
+Solange BlueCaster einen Adapter verwendet, kann das Bluetooth des Systems diesen Adapter nicht nutzen. Tastaturen, Mäuse und andere Geräte, die über diesen Adapter verbunden sind, werden getrennt.
+
+### Den Treiber des Systems verwenden {#linux-system-driver}
+
+1. Bauen Sie BlueCaster und das Hilfsprogramm:
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. Installieren Sie das Hilfsprogramm. Das Skript braucht `setcap` (Paket `libcap2-bin` unter Debian und Ubuntu, `libcap` unter Fedora).
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. Ermitteln Sie den Namen Ihres Adapters. Der erste Adapter heißt meist `hci0`.
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. Starten Sie BlueCaster mit diesem Namen und der Bluetooth-Adresse Ihrer Kopfhörer:
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **Berechtigung:** Das Hilfsprogramm öffnet den Adapter für BlueCaster. Sie können BlueCaster daher ohne `sudo` ausführen. Jeder Benutzer dieses Computers kann das Hilfsprogramm verwenden.
+- **Updates:** Führen Sie das Installationsskript erneut aus, nachdem Sie BlueCaster aktualisiert haben.
+- **Adapter in Verwendung:** Meldet BlueCaster, dass der Adapter verwendet wird, schalten Sie Bluetooth in den Systemeinstellungen aus und versuchen Sie es erneut.
+- **Den Adapter an das System zurückgeben:** Beenden Sie BlueCaster. Danach kann das System den Adapter wieder verwenden. Bleibt Bluetooth ausgeschaltet, schalten Sie Bluetooth in den Systemeinstellungen ein.
+
+### Den Adapter direkt verwenden {#linux-direct}
+
+1. Installieren Sie die udev-Regel aus dem Quellcode-Ordner:
+
+   ```bash
+   sudo cp packaging/linux/60-bluecaster.rules /etc/udev/rules.d/
+   sudo udevadm control --reload
+   ```
+
+2. Ziehen Sie den Adapter ab und stecken Sie ihn wieder ein.
+
+- **Den Adapter an das System zurückgeben:** Beenden Sie BlueCaster. Kann das Bluetooth des Systems den Adapter danach immer noch nicht verwenden, ziehen Sie den Adapter ab und stecken Sie ihn wieder ein.
+- **Firmware:** BlueCaster sucht zuerst im eigenen Firmware-Ordner, dann in `/lib/firmware`. Komprimierte Dateien (`.zst`, `.xz`) kann BlueCaster nicht lesen. Entpacken Sie diese Dateien in den Firmware-Ordner von BlueCaster.
+- **Realtek-Adapter:** Der Firmware-Loader für Adapter wie den TP-Link UB500 ist neu und noch nicht auf echter Hardware getestet. Siehe [Realtek-Chips unter Linux](chip-support#realtek-chips-on-linux).
+
+### Auswählen, was gesendet wird {#linux-sound}
+
+Um Ton aufzunehmen, braucht BlueCaster [PipeWire](https://pipewire.org) mit dem Sitzungsmanager WirePlumber. Die aktuellen Desktop-Ausgaben von Ubuntu, Fedora und Debian (mit GNOME) verwenden PipeWire standardmäßig. Auf einem System mit PulseAudio wechseln Sie zuerst zu PipeWire.
+
+| Option | Sendet | Ihre Lautsprecher |
+|:-------|:-------|:------------------|
+| Keine | Den Ton des Standardausgabegeräts | Spielen weiter |
+| `-m virtual` | Alles, was Apps auf dem Ausgabegerät **BlueCaster** wiedergeben | Stumm |
+| `-m virtual --audio-device <name>` | Den Ton des Ausgabegeräts mit diesem PipeWire-Knotennamen | Stumm, außer Sie wählen das eigene Gerät der Lautsprecher |
+
+- **Um den Ton nur über die Kopfhörer zu hören**, verwenden Sie `-m virtual`. BlueCaster fügt ein Ausgabegerät namens **BlueCaster** hinzu und macht dieses Gerät während des Streamens zum Standard. Endet das Streamen, stellt BlueCaster Ihr vorheriges Standardausgabegerät wieder her.
+- **Ohne Option** spielen auch Ihre Lautsprecher weiter. Wenn Sie die Lautsprecher stummschalten, spielen die Kopfhörer weiter.
+- Wenn Sie während des Streamens das Standardausgabegerät ändern, wechselt BlueCaster zum neuen Gerät.
+- Eine einzelne App kann BlueCaster unter Linux noch nicht aufnehmen.

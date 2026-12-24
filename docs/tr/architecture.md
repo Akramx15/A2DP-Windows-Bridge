@@ -129,12 +129,32 @@ USB aktarımı, gerçek bağdaştırıcıların v1'de ihtiyaç duyduğu kurtarma
 - HCI komutlarına zaman aşımı uygular
 - Bağdaştırıcıyı kapatırken HCI Reset gönderir (hâlâ önyükleyicisinde olan bir denetleyici hariç)
 
+### USB üzerinde BlueCaster'ın kendi yığını
+
+BlueCaster'ın kendi yığını (`bt-stack-host`) aynı USB aktarımını kullanır. Windows dışındaki tek yığın budur. Windows'ta `BLUECASTER_STACK=rust` ortam değişkeni, geliştirme için bu yığını seçer.
+
+- **Linux**: Aktarım, bağdaştırıcıyı usbfs üzerinden Linux çekirdeğinin Bluetooth sürücüsünden devralır ve kapanırken bağdaştırıcıyı bu sürücüye geri verir. Aktarım izokron transferleri desteklemez, bu nedenle kulaklık seti mikrofonu çalışmaz.
+- **Üretici yazılımı**: `bt-stack`, denetleyiciyi kurmadan önce `bt-chips` içindeki yonga yükleyicilerini çalıştırır. `realtek_common` çoğu Realtek yongasını (RTL8761B ve diğerleri) kapsar. `bt-stack`, yükleyicisi olmayan Realtek yongalarını reddeder.
+- **Paket sırası**: Olaylar ve ACL verileri farklı USB uç noktalarından gelir, bu nedenle sırasız gelebilir. `bt-engine`, yeni bir bağlantının verilerini o bağlantıyı bildiren olay gelene kadar bekletir.
+
+### Çekirdeğin Bluetooth sürücüsü üzerinde BlueCaster'ın kendi yığını (Linux)
+
+`--hci-socket hci0` seçeneğiyle bağdaştırıcı Linux çekirdeğinin Bluetooth sürücüsünde kalır ve üretici yazılımını bu sürücü yükler. BlueCaster, denetleyiciyle HCI paketlerini kullanıcı kanalı modundaki ham bir HCI yuvası üzerinden alıp verir. Bu mod, denetleyiciyi tek bir programın özel kullanımına verir.
+
+- **Yardımcı program**: Kanalı açmak için `CAP_NET_ADMIN` yetkisi gerekir. Bu yetki yalnızca `bluecaster-hci-open` programında vardır. BlueCaster çekirdeği, yardımcı programı bir yuva çiftinin bir ucunu standart girişi olarak vererek başlatır. Yardımcı program denetleyiciyi kapatır, kanalı açar, yetkiyi bırakır, yuvayı BlueCaster çekirdeğine aktarır ve çıkar. `hci-open-proto`, yardımcı programın bağımsız değişkenlerini ve BlueCaster çekirdeğine verdiği yanıtları tanımlar.
+- **Üretici yazılımı**: `bt-stack` yonga yükleyicilerini atlar, bu nedenle Realtek yongaları da çalışır.
+- **Paketler**: Her okuma ve her yazma tam bir paket taşır. Yuva, 1023 bayttan fazla veri içeren ACL paketlerini reddeder. Bu nedenle `bt-engine` paketleri bu sınırın içinde tutar.
+- **Desteklenmeyen**: Ses bağlantıları. Linux çekirdeği paketleri kabul eder ama bağdaştırıcıya göndermez.
+- **Geri verme**: Yuva kapandığında, çökmeden sonra bile, Linux çekirdeği denetleyiciyi kapalı durumda sisteme geri verir. Normal çıkışta BlueCaster önce denetleyiciyi sıfırlar. Çökmeden sonra bağlı kulaklıklar, denetleyici yeniden açılana kadar bağlı kalır.
+
+`tools/emu/hci_socket_test.py`, bu yolu Linux çekirdeğindeki sanal bir USB bağdaştırıcısıyla test eder.
+
 ## Crate yapısı
 
 Kod, tek bir Cargo çalışma alanıdır (`Cargo.toml` deponun kökünde).
 
 - **Kitaplıklar**: `crates/<layer>/<crate>`, her katman için bir klasör.
-- **Programlar**: `app/src/core`, `app/src/ui` ve `app/src/driver`.
+- **Programlar**: `app/src/core`, `app/src/ui`, `app/src/driver` ve `app/src/hci-open`.
 - Depoya dahil edilmiş `aptx-adaptive` crate'i, `codec-aptx-adaptive`'in yol bağımlılığıdır ve çalışma alanının dışında kalır.
 - Yalnızca `*-sys` crate'leri ve `win-sys`, `unsafe` kod içerebilir. Diğer tüm crate'lerde `#![forbid(unsafe_code)]` bulunur.
 
@@ -143,7 +163,7 @@ Ses, katmanlardan şu sırayla geçer: audio → codecs → processing → profi
 - transport crate'leri yığına (`btstack-sys`, `bt-host`) bağlı değildir.
 - processing crate'leri de yığına bağlı değildir.
 - `vendor-control` da yığına bağlı değildir. Bağlı bir cihazla yalnızca `link-api` içindeki trait'ler üzerinden iletişim kurar. Bu trait'leri `bt-host` uygular.
-- `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. `bt-host`'u doğrudan yalnızca yığını yapılandırıp başlatmak için kullanır. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
+- `bluecaster-core` da çalışan yığını yalnızca `bt-api` üzerinden çağırır. Bir yığının başlatıldığı yapılandırma `bt-config`'dedir. Belirli bir yığının adı yalnızca `stack.rs` içinde geçer: Windows'ta `bt-host` veya BlueCaster'ın kendi `bt-stack-host` yığını. Anahtar dosyaları `bt-store`'da, HCI yakalama ise `bt-hci`'dedir.
 - Yığın, kodlayıcılara bağlı değildir ve hiçbir codec'i tanımaz. `bt-host`, akış uç noktalarını ve her yapılandırmayı `bt-api` üzerinden ham codec bilgisi olarak alır ve bir cihazın yeteneklerini de aynı biçimde yukarı iletir. `bt-host`, kodlanmış paketleri `media-queue` üzerinden alır.
 - Yığın, işletim sistemini çağıran hiçbir crate'e dolaylı olarak bile bağlı değildir. Başlangıçta çekirdek, aktarımı `bt-hci` içindeki `TransportSource` trait'i olarak `bt-host`'a verir. Bu trait'i `hci-transport` uygular.
 
@@ -164,9 +184,9 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 
 | Klasör | Crate | Ne yapar |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); uygulama listesi, test sesi, duran bir kaynağın yeniden açılması (`supervise`) |
+| `crates/audio` | `audio-capture` | WASAPI yakalama (`wasapi` crate'i): sistem geri döngüsü, sanal cihaz, tek uygulama (işlem geri döngüsü); Linux'ta PipeWire yakalama (`pipewire` crate'i): varsayılan çıkış cihazı, BlueCaster'ın kendi çıkış cihazı; uygulama listesi, test sesi, duran bir kaynağın yeniden açılması (`supervise`) |
 | `crates/audio` | `audio-render` | Windows'a giden ses: kulaklık seti mikrofonu ve A2DP alıcı aracının müziği bir çıkış cihazında (WASAPI), WAV dosyaları, ikinci bir çıkışta test sinyalleri |
-| `crates/audio` | `audio-devices` | Windows'un ses cihazları: cihaz listeleri, varsayılan cihaz, çıkış ses düzeyi, uygulama başına ses düzeyi (Ses karıştırıcısı) |
+| `crates/audio` | `audio-devices` | Sistemin ses cihazları: cihaz listeleri, varsayılan cihaz, çıkış ses düzeyi, uygulama başına ses düzeyi (Ses karıştırıcısı, yalnızca Windows) |
 | `crates/audio` | `pcm-link` | İki işlem arasında PCM: paylaşılan bellekte kilitsiz bir halka arabellek ve bir uyandırma olayı |
 | `crates/audio` | `test-signal` | Ölçümler için test sinyalleri (ton, tarama, gürültü, tıklama) ve bunların WAV dosyaları |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | C kodlayıcılarını derler ve kullanıma sunar. Her kitaplık için ayrı bir crate vardır, böylece her lisans ayrı kalır |
@@ -194,12 +214,16 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/profiles` | `vendor-control` | Kulaklık üreticilerinin kendi denetim protokolleri (gürültü denetimi, ekolayzer, çoklu bağlantı, pil, codec ayarları); RFCOMM, klasik L2CAP ve GATT üzerinden |
 | `crates/stack` | `btstack-sys` | BTstack'i `cc` (MSVC) ile derler; elle yazılmış FFI bildirimleri ve güvenli sarmalayıcılar, `btstack_config.h`. BTstack yalnızca kendi çalışma döngüsü iş parçacığında çağrılabilir; bunu `!Send` olan `Stack` belirteci zorunlu kılar |
 | `crates/stack` | `bt-host` | BTstack'i komutlar ve türü belirli olaylarla yönetilen kendi iş parçacığında çalıştırır: GAP, A2DP Source, AVRCP, SDP, doğrudan geçiş için RFCOMM kanalları (`rfcomm.*`), bir cihazın SDP hizmetleri, AFH, `bt-chips` içindeki yonga yükleyicilerini, yonga yoklamasını ve yonga betiklerini çalıştırma, LE Audio (`le/`) |
+| `crates/stack` | `bt-config` | Yığını başlatmak için gerekenler, yığının kendisi olmadan: `HostConfig`, bağdaştırıcının adı, AFH kanal ilkesi, medya paketlerini atma zaman aşımı |
 | `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: role göre çağrılar (A2DP akışı, ses düzeyi ve düğmeler, ses bağlantısı, LE Audio, yayınlar, işitme cihazları, klavyeler ve fareler, eşleştirme, cihaz arama, RFCOMM, L2CAP, GATT, SDP) trait olarak ve veri türleri, ayrıca ham codec bilgisi olarak A2DP akış uç noktaları; `bt-host` bu trait'leri `BtHost` için uygular |
 | `crates/stack` | `bt-store` | Eşleştirme dosyaları: bağlantı anahtarları, LE bağları, Windows'tan alınan LE anahtarları, eşgüdümlü kümeler, GATT önbelleği ve HID tanımlayıcıları. Yığın çalışırken bunları `bt-host` kullanır, yığın durdurulmuşken çekirdek değiştirir |
 | `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu; HCI yakalama (`.pklg`) |
-| `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2") ve sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 |
+| `crates/transport` | `hci-transport` | `nusb` ile USB üzerinden HCI ("H2"; WinUSB, macOS'ta IOKit, Linux'ta usbfs), sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 ve Linux'ta `bluecaster-hci-open` programının açtığı ham yuva üzerinden HCI |
 | `crates/transport` | `bt-chips` | HCI başlatmasından önce denetleyiciyi hazırlama: yonga yükleyicileri (`bringup`), üretici yazılımı arama, yonga yoklaması ve yonga betikleri, yonga algılama |
+| `crates/transport` | `hci-socket-sys` | Bir denetleyiciyi Linux çekirdeğinin Bluetooth sürücüsünden devralan Linux sistem çağrıları: yuvayı açma, denetleyiciyi kapatma, bağlama (bind). Yalnızca `bluecaster-hci-open` kullanır |
+| `crates/transport` | `hci-open-proto` | BlueCaster çekirdeğinin `bluecaster-hci-open` programına verdiği bağımsız değişkenler ve yardımcı programın yanıtları |
 | `crates/transport` | `driver-proto` | Uygulama ile BlueCaster'ın kendi USB sürücüsü arasındaki iletiler |
+| `crates/transport` | `driver-logic` | BlueCaster'ın kendi USB sürücüsünün Windows'u çağırmadan verdiği kararlar. Böylece bu kararlar sürücü geliştirme seti olmadan test edilebilir. Yalnızca sürücü kullanır |
 | `crates/transport` | `driver-info` | Windows'un bir USB adaptörü ve sürücüsü hakkında bildikleri, düz veri olarak: kimlikleri ve durumuyla aygıt, sürücü paketlerinin INF dosyaları, Zadig gibi araçların oluşturduğu paketler, yüklü sürücü. `win-sys` bu verileri okur, `bt-chips` ve çekirdek kullanır |
 | `crates/platform` | `win-sys` | Rust kitaplığı olmayan Win32 API'leri: MMCSS, varsayılan ses cihazı (IPolicyConfig), WLAN API (AFH), güç bildirimleri, Run anahtarı, medya tuşları, kanalın DACL'si, yetki yükseltme, WinUSB sürücü ataması (SetupAPI) ve Windows'un kendi Bluetooth'u (radyoları, eşleştirilmiş cihazları ve bağlantı anahtarları) |
 | `crates/platform` | `os-api` | Çekirdeğin Windows'tan ihtiyaç duydukları: her rol için bir trait (şifreli dosyalar, USB adaptörleri, Windows'un kendi Bluetooth'u, Wi-Fi, güç, sistem bilgileri, işlem, giriş, adlar) ve veri türleri |
@@ -215,6 +239,7 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: çekirdek, bildirim alanı (`tao` olay döngüsü üzerinde `tray-icon`), IPC sunucusu, `--cli` |
 | `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI (`gpui-kit`) üzerine kurulu ekranlar, denetimler ve tema, ayrıca bildirim alanı açılır paneli |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: yönetici haklarıyla çalışan yardımcı program |
+| `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | BlueCaster çekirdeği için bir denetleyiciyi Linux çekirdeğinin Bluetooth sürücüsünden devralan Linux yardımcı programı |
 
 ## Ses yolu ve iş parçacıkları
 
@@ -384,7 +409,7 @@ sequenceDiagram
   - AVRCP mutlak ses düzeyi ve kulaklığın düğmeleri
   - AFH ana bilgisayar kanal sınıflandırması ve bağlantı kalitesi görünümü için RSSI / AFH ölçümleri
 - **Üretici yazılımı yükleme**
-  - Realtek ve Broadcom: BTstack'in yonga seti sürücüleri üzerinden
+  - Realtek ve Broadcom: BTstack'in yonga seti sürücüleri üzerinden. BlueCaster'ın kendi yığını bunların yerine `bt-chips` içindeki yükleyicileri kullanır
   - Intel (eski ve TLV önyükleyicileri): ortak yonga yükleyici arabirimi (`bringup`) üzerinde Rust ile
   - Yükleyiciler, yonga yoklaması ve yonga betikleri `bt-chips` crate'indedir. `bt-host` bunları kendi iş parçacığında çalıştırır.
   - Bağdaştırıcılar ekranı, bağdaştırıcı başlarken yükleme ilerlemesini gösterir
@@ -403,11 +428,15 @@ sequenceDiagram
 
 ### Ses yakalama (`audio-capture`)
 
-Windows Audio Session API ile sesi gerçek zamanlı olarak yakalar.
+Sesi gerçek zamanlı olarak yakalar. Windows'ta `audio-capture`, Windows Audio Session API'yi kullanır:
 
 - **Kaynaklar**: varsayılan çıkış cihazının sistem geri döngüsü, seçilen (sanal) bir cihazın geri döngüsü veya tek bir uygulama ile alt işlemlerinin işlem geri döngüsü (Windows 10 derleme 19041 veya sonrası)
 - **Biçim**: cihazın paylaşılan moddaki karıştırma biçimini (genellikle float32) verir. Kodlama hattı bu biçimi kodlayıcı için dönüştürür.
 - **Uygulama modu**: uygulamanın başlamasını bekler ve uygulama yeniden başlatıldıktan sonra yakalamaya devam eder
+- **Linux'ta** (`src/linux/`) sesi PipeWire üzerinden yakalar (`pipewire` crate'i). Tek bir uygulama için kaynak yoktur.
+  - Sistem geri döngüsü varsayılan çıkış cihazını kaydeder ve varsayılan cihaz değişince yeni cihaza geçer.
+  - Sanal cihaz, BlueCaster'ın kendi sanal ses cihazıdır (yalnızca hoparlör). Cihaz, yakalama akışının kendisidir. Bu nedenle yalnızca yakalama sırasında vardır ve sürücü gerektirmez. Aynı amaçlı [Windows sürücüsü](../virtual-audio-driver-dev) geliştirme aşamasındadır.
+  - PipeWire sesi istenen örnekleme hızına dönüştürür ve float32 olarak kendi gerçek zamanlı iş parçacığında verir.
 - **Uygulama ses düzeyi** (`audio-devices`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
   - Bir oturumun ses düzeyi geri döngü yakalamasına da uygulanır.
   - Bu kural, çekirdek **Varsayılan cihaz** kaynağıyla akış yaparken o çıkışı sessize aldığında da geçerlidir (`bluecaster-core::mute_output`).

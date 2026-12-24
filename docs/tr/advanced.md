@@ -601,6 +601,7 @@ Bkz. [Derleme](building#emu).
 | Seçenek | Açıklama |
 |:--------|:---------|
 | `--hci-tcp <host:port>` | WinUSB bağdaştırıcısı yerine TCP üzerinden sanal bir denetleyici |
+| `--hci-socket <hciN>` | Linux: `hci0` gibi adı verilen bağdaştırıcıyı sistemin sürücüsü üzerinden kullanır. Bkz. [Kurulum](setup#linux-system-driver) |
 | `--test-tone` | Yakalanan ses yerine solda 1 kHz / sağda 1,5 kHz |
 | `--duration <s>` | Bu kadar saniye sonra durur |
 | `--sessions <n>` | Uygulamadaki Bağlantıyı kes / Bağlan gibi art arda n kez akış yapar |
