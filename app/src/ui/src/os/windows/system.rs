@@ -6,6 +6,11 @@ pub use win_sys::accent::accent_colors;
 pub use win_sys::speech::speak;
 pub use win_sys::window::{is_minimized, lift_max_size, wheel_scroll_lines};
 
+use crate::offers::Offers;
+
+/// What the screens offer here
+pub const OFFERS: Offers = Offers::WINDOWS;
+
 /// The icon resource build.rs embeds app.ico as
 const ICON_RESOURCE: u16 = 101;
 
