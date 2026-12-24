@@ -121,3 +121,29 @@ fn the_developer_tab_holds_the_adapters_developer_settings(cx: &mut TestAppConte
         assert_eq!(cx.read(|cx| a.read(cx).tab), if developer { AdapterTab::Developer } else { AdapterTab::Adapters });
     }
 }
+
+/// No driver to change: the card has its firmware only
+#[gpui_kit::test]
+fn a_system_without_drivers_shows_none(cx: &mut TestAppContext) {
+    use crate::offers::Offers;
+    let mut s = snapshot();
+    s["adapter"]["adapters"] = json!([{
+        "instance_id": "usb-1", "vid": 0x0BDA, "pid": 0x8771, "display_name": "Adapter", "device_name": "",
+        "vendor": "Realtek", "driver": "winusb", "driver_service": "WinUSB", "realtek_chip": null,
+        "firmware_present": null, "firmware_files": [],
+    }]);
+    let mut h = Harness::start(cx, s);
+    let (w, a) = h.open_sized(cx, (1000., 1400.), |window, cx| cx.new(|cx| Adapter::new(window, cx)));
+    for (offers, there) in [(Offers::WINDOWS, true), (Offers::PORTABLE, false)] {
+        cx.update(|cx| {
+            crate::host::set_offers(offers, cx);
+            a.update(cx, |_, cx| cx.notify());
+        });
+        h.settle(cx);
+        let shown = |h: &mut Harness, cx: &mut TestAppContext, part: &str| {
+            h.on(cx, w, |window, _| window.try_find(key_id(part, "usb-1")).is_some())
+        };
+        assert_eq!(shown(&mut h, cx, "restore"), there);
+        assert!(shown(&mut h, cx, "fold"));
+    }
+}

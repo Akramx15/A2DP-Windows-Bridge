@@ -132,7 +132,7 @@ mod tests {
     fn start(cx: &mut TestAppContext) -> (Harness, AnyWindowHandle) {
         let mut h = Harness::start(cx, snapshot());
         cx.update(|cx| {
-            crate::host::set_offers(Offers { tray: false, menu_bar: true }, cx);
+            crate::host::set_offers(Offers { menu_bar: true, ..Offers::PORTABLE }, cx);
             install(cx);
             windows::show_main(None, true, cx);
         });
