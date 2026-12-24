@@ -26,6 +26,7 @@ pub fn unavailable(a: &Args) -> Option<&'static str> {
         (a.session_agent, "--session-agent"),
         (a.ipc, "--ipc"),
         (a.hid.helper_record, "--hid-helper-record"),
+        (a.hci_socket.is_some() && !cfg!(target_os = "linux"), "--hci-socket"),
         // Over --hci-tcp the input is only counted, as on Windows
         (a.hid.inject && a.hci_tcp.is_none(), "--hid-inject"),
     ]
@@ -80,5 +81,7 @@ mod tests {
         assert_eq!(refused(inject), Some("--hid-inject"));
         assert_eq!(refused(&format!("{inject} --hci-tcp 127.0.0.1:9510")), None);
         assert_eq!(refused("--cli -d 00:A2:D0:00:00:02 --test-tone"), None);
+        let linux_only = refused("--cli -d 00:A2:D0:00:00:02 --test-tone --hci-socket hci0");
+        assert_eq!(linux_only, (!cfg!(target_os = "linux")).then_some("--hci-socket"));
     }
 }

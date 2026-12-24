@@ -23,4 +23,21 @@ pub trait Adapters: Send + Sync {
     /// The power values Windows keeps for the device that decide whether it
     /// may be suspended or wake the PC, by name; empty if they cannot be read
     fn device_power(&self, instance_id: &str) -> Vec<(&'static str, u32)>;
+    /// The Bluetooth controllers the system's own driver runs and lets a
+    /// program have (Linux); none on a system that lets no program have one
+    fn system_controllers(&self) -> Vec<SystemController> {
+        Vec::new()
+    }
+}
+
+/// One of [`Adapters::system_controllers`]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemController {
+    /// The system's name for it, "hci0"
+    pub id: String,
+    /// The same adapter's [`UsbDevice::instance_id`] in
+    /// [`Adapters::usb_devices`]; None: not a USB one
+    pub usb_instance_id: Option<String>,
+    /// Turned off by the system's wireless switch (airplane mode)
+    pub blocked: bool,
 }

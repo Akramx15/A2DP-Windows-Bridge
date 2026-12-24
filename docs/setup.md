@@ -283,9 +283,56 @@ BlueCaster uses the first adapter with WinUSB it finds. To use another one, pres
 
 ## Linux (Experimental) {#linux}
 
-There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, from source. USB adapters are not yet tested on real hardware.
+There is no Linux release yet. You can build `bluecaster-core`, BlueCaster's command-line program, from source. BlueCaster has not been tested with real USB adapters on Linux yet.
 
-BlueCaster needs no driver on Linux, but your user account needs access to the adapter:
+You do not need to install a driver on Linux. BlueCaster can use an adapter in two ways:
+
+| | Through the system's driver | Directly |
+|:--|:--|:--|
+| Adapters | Every Bluetooth adapter that Linux supports, including built-in ones | Only some USB adapters. Many Realtek adapters, such as the TP-Link UB500, do not work |
+| Headset microphone | Not supported | Not supported yet |
+| Setup | Install a small helper program | Install a udev rule |
+| Option | `--hci-socket hci0` | None (default) |
+
+Start with the system's driver. Use the adapter directly only if you cannot install the helper program.
+
+Neither option supports LE Audio yet.
+
+{: .warning }
+While BlueCaster is using an adapter, the system's own Bluetooth cannot use that adapter. Keyboards, mice and other devices connected through that adapter are disconnected.
+
+### Using the system's driver {#linux-system-driver}
+
+1. Build BlueCaster and its helper:
+
+   ```bash
+   cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
+   ```
+
+2. Install the helper. The script needs `setcap` (package `libcap2-bin` on Debian and Ubuntu, `libcap` on Fedora).
+
+   ```bash
+   sudo sh packaging/linux/install-helper.sh
+   ```
+
+3. Find the name of your adapter. The first adapter is usually `hci0`.
+
+   ```bash
+   ls /sys/class/bluetooth
+   ```
+
+4. Start BlueCaster with that name and the Bluetooth address of your headphones:
+
+   ```bash
+   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
+   ```
+
+- **Permission:** The helper opens the adapter for BlueCaster, so you can run BlueCaster without `sudo`. Every user of this computer can use the helper.
+- **Updates:** Run the install script again after you update BlueCaster.
+- **Adapter in use:** If BlueCaster reports that the adapter is in use, turn off Bluetooth in your system settings and try again.
+- **Returning the adapter to the system:** Quit BlueCaster. The system can then use the adapter again. If Bluetooth stays off, turn on Bluetooth in your system settings.
+
+### Using the adapter directly {#linux-direct}
 
 1. Install the udev rule from the source folder:
 
@@ -296,9 +343,5 @@ BlueCaster needs no driver on Linux, but your user account needs access to the a
 
 2. Unplug the adapter and plug it back in.
 
-{: .warning }
-While BlueCaster is running, the system's own Bluetooth cannot use the adapter. Devices connected through the adapter, such as a keyboard or mouse, stop working.
-
 - **Returning the adapter to the system:** Quit BlueCaster. If the system's Bluetooth still cannot use the adapter, unplug the adapter and plug it back in.
-- **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. If a file is compressed (`.zst`, `.xz`), decompress it into the firmware folder.
-- **Not supported yet:** The headset microphone, LE Audio, and Realtek adapters that need firmware, such as the TP-Link UB500.
+- **Firmware:** BlueCaster looks in its own firmware folder first, then in `/lib/firmware`. BlueCaster cannot read compressed files (`.zst`, `.xz`). Decompress these files into BlueCaster's firmware folder.

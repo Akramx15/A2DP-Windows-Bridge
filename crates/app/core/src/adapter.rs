@@ -465,7 +465,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
         return;
     }
     if !matches!(*transport, TransportConfig::Usb(_)) {
-        return; // a virtual controller: no chipset, no firmware
+        return; // no chipset to set up: virtual, or the system's driver did it
     }
     let auto = chips::is_auto_chip(settings.bt_chip_pid, &settings.bt_chip_fw_stem);
     // The stack is not running yet (start and restart shut the old one
