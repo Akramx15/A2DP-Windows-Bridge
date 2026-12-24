@@ -698,6 +698,7 @@ Tout est enregistré dans le dossier des paramètres, `%APPDATA%\BlueCaster`, ou
 | `settings.json` | Paramètres de l'application, avec un `schema_version` ; les clés inconnues sont conservées |
 | `ui-state.json` | État de la fenêtre conservé d'un démarrage à l'autre : la mise à jour reportée avec **Plus tard**, le choix **Afficher uniquement les codecs pris en charge** et un avis masqué |
 | `profiles.json` | Profils |
+| `eq_presets.json` | Préréglages enregistrés de l'égaliseur, communs à tous les appareils |
 | `devices\devices.txt` | Appareils connus |
 | `devices\le_audio_devices.txt` | LE Audio : les entrées LE Audio de la liste des appareils |
 | `devices\le_audio_sets.txt` | LE Audio : les ensembles coordonnés des appareils enregistrés (seulement les adresses des membres ; les deux écouteurs d'une paire forment un seul appareil) |

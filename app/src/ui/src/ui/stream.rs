@@ -1669,7 +1669,8 @@ fn winusb_go(a: AdapterInfo, mode: WinusbMode, on_close: OnWinusbClose, cx: &mut
 /// Opens the firmware folder (the shell creates it if it is not there yet)
 pub fn open_firmware_folder(cx: &mut App) {
     let Some(snap) = snap(cx) else { return };
-    host::open_folder(&format!("{}\\firmware", snap.config_dir), cx);
+    let folder = std::path::Path::new(&snap.config_dir).join("firmware");
+    host::open_folder(&folder.display().to_string(), cx);
 }
 
 /// The button that opens the firmware folder. None while the core runs as

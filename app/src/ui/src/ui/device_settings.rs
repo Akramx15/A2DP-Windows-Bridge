@@ -464,6 +464,7 @@ impl Render for DeviceSettings {
                     .children(right.map(|r| r.when(both, |r| r.border_t_1().border_color(p.border))))
             })
         };
+        let names_version = crate::host::offers(cx).windows_tools;
         let output = half(false)
             .child(head)
             .child(control)
@@ -473,7 +474,8 @@ impl Render for DeviceSettings {
             .when_some(format.as_ref().and_then(format_warning), |d, w| d.child(field_warn(w, true, cx)))
             // Whether this Windows can capture one app: only the core knows
             // for sure (it refuses the stream on an older Windows)
-            .when(self.f.capture_mode == "app" && self.app_support == AppCaptureSupport::No, |d| {
+            // The text names the Windows version that can
+            .when(self.f.capture_mode == "app" && self.app_support == AppCaptureSupport::No && names_version, |d| {
                 d.child(super::banner(
                     BannerKind::Warn,
                     None,

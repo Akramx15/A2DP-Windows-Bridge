@@ -697,6 +697,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
 | `settings.json` | App settings, with a `schema_version`; unknown keys are kept |
 | `ui-state.json` | Window state kept between starts: the update put off with **Later**, the **Show only supported codecs** choice and a dismissed notice |
 | `profiles.json` | Profiles |
+| `eq_presets.json` | The equalizer's saved presets, shared by every device |
 | `devices\devices.txt` | Known devices |
 | `devices\le_audio_devices.txt` | LE Audio: the LE Audio entries of the device list |
 | `devices\le_audio_sets.txt` | LE Audio: the coordinated sets of the saved devices (member addresses only; both earbuds of a pair are one device) |

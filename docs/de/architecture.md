@@ -698,6 +698,7 @@ Alles liegt im Einstellungsordner `%APPDATA%\BlueCaster` oder in dem Ordner, den
 | `settings.json` | App-Einstellungen, mit einer `schema_version`; unbekannte Schlüssel bleiben erhalten |
 | `ui-state.json` | Fensterzustand, der zwischen Starts erhalten bleibt: das mit **Später** aufgeschobene Update, die Wahl bei **Nur unterstützte Codecs anzeigen** und ein ausgeblendeter Hinweis |
 | `profiles.json` | Profile |
+| `eq_presets.json` | Gespeicherte Voreinstellungen des Equalizers, gemeinsam für alle Geräte |
 | `devices\devices.txt` | Bekannte Geräte |
 | `devices\le_audio_devices.txt` | LE Audio: die LE-Audio-Einträge der Geräteliste |
 | `devices\le_audio_sets.txt` | LE Audio: die koordinierten Sets der gespeicherten Geräte (nur die Adressen der Mitglieder; beide Ohrhörer eines Paars sind ein Gerät) |

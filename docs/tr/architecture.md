@@ -698,6 +698,7 @@ Her şey ayarlar klasöründe (`%APPDATA%\BlueCaster`) veya `BLUECASTER_CONFIG_D
 | `settings.json` | `schema_version` içeren uygulama ayarları; bilinmeyen anahtarlar korunur |
 | `ui-state.json` | Başlatmalar arasında saklanan pencere durumu: **Daha sonra** ile ertelenen güncelleştirme, **Yalnızca desteklenen codec'leri göster** seçimi ve kapatılan bir bildirim |
 | `profiles.json` | Profiller |
+| `eq_presets.json` | Ekolayzerin kayıtlı ön ayarları, tüm cihazlar için ortak |
 | `devices\devices.txt` | Bilinen cihazlar |
 | `devices\le_audio_devices.txt` | LE Audio: cihaz listesindeki LE Audio girdileri |
 | `devices\le_audio_sets.txt` | LE Audio: kaydedilen cihazların koordineli kümeleri (yalnızca üye adresleri; bir çiftin iki kulaklığı tek bir cihazdır) |

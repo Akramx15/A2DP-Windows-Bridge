@@ -48,6 +48,7 @@ use ui_model::view::developer::{
 use crate::app;
 use crate::core::Core;
 use crate::host;
+use crate::offers::Offers;
 use crate::screens::auracast::Auracast;
 use crate::screens::chip_tools::ChipTools;
 use crate::screens::gaia::Gaia;
@@ -269,6 +270,15 @@ fn num(n: Num, label: &'static str, hint: Option<&'static str>) -> Row {
 }
 
 impl Row {
+    fn offered(&self, offers: &Offers) -> bool {
+        match self {
+            Row::Switch(f, _) => offers.developer_switch(f.id),
+            Row::ProcessPriority => offers.windows_tools,
+            Row::KeysCompare => offers.adapter_drivers,
+            _ => true,
+        }
+    }
+
     /// What the search reads: the label and hint, as shown and in English
     fn texts(&self) -> Vec<String> {
         let keys: Vec<String> = match self {
@@ -546,7 +556,7 @@ impl Developer {
     /// one; None: the switches, chosen or while no tool is offered
     fn shown_tool(&self, cx: &App) -> Option<Tool> {
         let chosen = self.tool?;
-        let offered = self.settings(cx).map(|s| tools(&s)).unwrap_or_default();
+        let offered = self.settings(cx).map(|s| offered_tools(&s, cx)).unwrap_or_default();
         if offered.contains(&chosen) { Some(chosen) } else { offered.first().copied() }
     }
 
@@ -588,8 +598,9 @@ impl Developer {
 
     // ---- Sections, lines and the search ----
 
-    /// Every section of the tabs, in their order
-    fn sections(snap: &Snapshot) -> Vec<Section> {
+    /// Every section of the tabs, in their order, with the lines this system
+    /// has a use for
+    fn sections(snap: &Snapshot, offers: Offers) -> Vec<Section> {
         let mut all = feature_sections();
         all.extend(override_sections(snap));
         all.push(le_section());
@@ -598,12 +609,21 @@ impl Developer {
         all.extend(logging_sections());
         all.extend(debug_sections());
         all.push(tool_section());
+        for sec in &mut all {
+            sec.rows.retain(|r| r.offered(&offers));
+            // Its heading names Windows
+            if sec.id == "keys" && !offers.adapter_drivers {
+                sec.title = None;
+                sec.title_texts.clear();
+            }
+        }
+        all.retain(|sec| !sec.rows.is_empty());
         all
     }
 
     /// The cards of the sections at `place`; `heading`: with their headings
     fn cards(&self, place: Place, heading: bool, snap: &Snapshot, cx: &mut Context<Self>) -> Vec<Div> {
-        Self::sections(snap)
+        Self::sections(snap, host::offers(cx))
             .iter()
             .filter(|sec| sec.place == place)
             .map(|sec| self.card(sec, &sec.rows.iter().collect::<Vec<_>>(), heading, snap, cx))
@@ -658,7 +678,7 @@ impl Developer {
     fn results(&self, words: &[String], snap: &Snapshot, cx: &mut Context<Self>) -> Div {
         let mut panel = tab_panel();
         let mut tab = None;
-        for sec in Self::sections(snap) {
+        for sec in Self::sections(snap, host::offers(cx)) {
             let rows: Vec<&Row> = sec
                 .rows
                 .iter()
@@ -724,7 +744,7 @@ impl Developer {
         };
         // The tools offered, then the switches that offer them
         let mut choices: Vec<Choice<Option<Tool>>> =
-            tools(&snap.settings).into_iter().map(|tool| Choice::new(Some(tool), label(tool))).collect();
+            offered_tools(&snap.settings, cx).into_iter().map(|tool| Choice::new(Some(tool), label(tool))).collect();
         choices.push(Choice::new(None, t("ui.dev.tools_choose")).icon(IconName::Settings));
         let pick = ui::segmented(
             "dev-tool",
@@ -1154,6 +1174,12 @@ impl Developer {
         }
         out
     }
+}
+
+/// The tools turned on that this system has
+fn offered_tools(s: &CoreSettings, cx: &App) -> Vec<Tool> {
+    let peripherals = host::offers(cx).peripherals;
+    tools(s).into_iter().filter(|t| *t != Tool::Hid || peripherals).collect()
 }
 
 /// The tab's content, its sections one below the other

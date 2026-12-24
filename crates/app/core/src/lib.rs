@@ -28,6 +28,7 @@ pub mod devices;
 pub mod driver_facts;
 pub mod driver_packages;
 pub mod environment;
+pub mod eq_presets;
 mod health;
 pub mod hid;
 pub mod le_gatt_check;

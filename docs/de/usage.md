@@ -236,6 +236,8 @@ Warnungen unter **Eingangsquelle**:
 | Tastatur verwenden | Wechseln Sie mit Tab zu einem Punkt. Die Pfeiltasten verschieben ihn (mit Umschalt in größeren Schritten), Bild auf / Bild ab ändern Q, Entf löscht ihn |
 | Punkte in einer Datei speichern | **Exportieren**: im Format von Equalizer APO, das auch AutoEq und viele andere EQ-Apps verwenden |
 | Punkte aus einer Datei laden | **Importieren**: ersetzt die Punkte durch die Filter eines parametrischen EQ aus Equalizer APO oder AutoEq (.txt), höchstens 16. Die Vorverstärkung legt BlueCaster selbst fest |
+| Punkte als Voreinstellung speichern | Geben Sie unter **Name der Voreinstellung** einen Namen ein, und klicken Sie auf **Voreinstellung speichern**. Eine Voreinstellung mit demselben Namen wird ersetzt |
+| Zu einer anderen Voreinstellung wechseln | Wählen Sie sie unter **Voreinstellung** aus. Alle Geräte verwenden dieselbe Liste |
 
 - Änderungen gelten während des Streamings, ohne neue Verbindung.
 - Damit Anhebungen nicht übersteuern, senkt BlueCaster den Pegel um die größte Anhebung der Kurve. Wenn Sie ein Band anheben, wird daher der Rest leiser, nicht dieses Band lauter.

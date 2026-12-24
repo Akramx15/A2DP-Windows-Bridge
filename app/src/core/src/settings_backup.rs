@@ -49,6 +49,7 @@ pub const RESTARTED_ARG: &str = "--restarted";
 pub const TOP_FILES: &[&str] = &[
     "settings.json",
     "profiles.json",
+    "eq_presets.json",
     "auracast_mix.json",
     "auracast_last.json",
     "tws_mix.json",
@@ -485,6 +486,7 @@ mod tests {
         for p in [
             paths::settings_file(c),
             paths::profiles_file(c),
+            paths::eq_presets_file(c),
             paths::auracast_mix_file(c),
             paths::auracast_last_file(c),
             paths::tws_mix_file(c),

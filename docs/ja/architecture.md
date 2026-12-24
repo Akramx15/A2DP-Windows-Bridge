@@ -698,6 +698,7 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
 | `settings.json` | アプリの設定。`schema_version` 付き。不明なキーも削除せずに残す |
 | `ui-state.json` | 起動をまたいで残すウィンドウの状態: **後で** で先送りした更新、**対応しているコーデックのみ表示** の選択、閉じたお知らせ |
 | `profiles.json` | プロファイル |
+| `eq_presets.json` | イコライザーの保存済みプリセット（全デバイス共通） |
 | `devices\devices.txt` | 既知のデバイス |
 | `devices\le_audio_devices.txt` | LE Audio: デバイス一覧の LE Audio の項目 |
 | `devices\le_audio_sets.txt` | LE Audio: 保存済みデバイスのコーディネートセット（メンバーのアドレスのみ。左右のイヤホンは 1 台のデバイスとして扱う） |

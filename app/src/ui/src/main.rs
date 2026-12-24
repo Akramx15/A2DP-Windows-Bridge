@@ -16,6 +16,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod app_menu;
 mod core;
 mod demo;
 #[cfg_attr(windows, path = "os/windows/flyout_window.rs")]
@@ -25,6 +26,7 @@ mod host;
 #[cfg_attr(windows, path = "os/windows/hotkey.rs")]
 #[cfg_attr(not(windows), path = "os/portable/hotkey.rs")]
 mod hotkey;
+mod offers;
 mod screens;
 mod shell;
 #[cfg(feature = "ui-shot")]
@@ -127,6 +129,9 @@ fn main() {
         }
 
         bind_shortcuts(cx);
+        if host::offers(cx).menu_bar {
+            app_menu::install(cx);
+        }
 
         // A picture without a route is one of Home
         if let Some(route) = demo::route().or_else(|| demo::hidden().then(String::new)) {
@@ -143,7 +148,10 @@ fn main() {
         } else {
             on_launch(launch, cx);
         }
-        windows::start_idle_exit(cx);
+        // Where the application stays in the Dock, only the user ends it
+        if !host::offers(cx).menu_bar {
+            windows::start_idle_exit(cx);
+        }
         #[cfg(feature = "ui-shot")]
         shot::start(cx);
     });
@@ -178,7 +186,10 @@ fn on_host_event(event: HostEvent, cx: &mut App) {
         },
         HostEvent::Status(status) => app::core(cx).update(cx, |core, cx| core.on_status(status.into(), cx)),
         HostEvent::UpdatePhase(phase) => host::on_update_phase(phase, cx),
-        HostEvent::Exit => cx.quit(),
+        HostEvent::Exit => {
+            app_menu::core_ends(cx);
+            cx.quit();
+        }
     }
 }
 
