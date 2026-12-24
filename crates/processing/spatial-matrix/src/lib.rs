@@ -217,6 +217,12 @@ impl Outputs {
         matches!(self, Outputs::Rear | Outputs::Surround)
     }
 
+    /// The first so many lanes hold all that is sent: two outputs take
+    /// only the fronts
+    fn lanes_sent(self) -> usize {
+        if self == Outputs::Front { 2 } else { LANES }
+    }
+
     /// Each lane's equalizer (None: the lane is unused)
     pub fn eq_groups(self) -> [Option<EqGroup>; LANES] {
         use EqGroup::*;
@@ -990,7 +996,7 @@ impl Mixer {
             rate: rate.max(1) as f32,
             matrix: MatrixStage::new(channels, mask, outputs),
             map: LaneMap::of(&OutputMap::through(LANES)),
-            delays: Delays::new(rate),
+            delays: Delays::new(rate, outputs),
             crossover: [None; LANES],
             width: Width { w: [[1.0; 2]; 2], gain: [1.0; 2], a: [0.0; 2], low: [0.0; 2], pairs: 1 },
             limiter: Limiter::default(),
