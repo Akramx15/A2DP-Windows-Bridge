@@ -8,7 +8,7 @@ use gpui_kit::{AnyWindowHandle, TestAppContext};
 use serde_json::json;
 
 use super::*;
-use crate::testing::{Harness, snapshot};
+use crate::testing::{Harness, click_at, snapshot};
 
 fn open(cx: &mut TestAppContext) -> (Harness, AnyWindowHandle, Entity<Developer>) {
     let mut s = snapshot();
@@ -282,43 +282,29 @@ fn showing_unsupported_features_is_on_debug(cx: &mut TestAppContext) {
     assert!(!cx.read(|cx| app::core(cx).read(cx).store.assume_supported()));
 }
 
-#[gpui_kit::test]
-fn realtime_priority_can_be_turned_on_and_off_in_debug(cx: &mut TestAppContext) {
-    let (mut h, w, d) = open(cx);
-    tab(&mut h, cx, w, &d, Tab::Debug);
-    assert!(!cx.read(|cx| d.read(cx).settings(cx).unwrap().dev_debug.realtime_priority));
-    assert!(shows(&mut h, cx, w, "dev-realtime-priority"));
-
-    h.on(cx, w, |window, cx| window.click("dev-realtime-priority", cx));
+/// Chooses the core's process priority: the entry `i` of its list
+fn choose_priority(h: &mut Harness, cx: &mut TestAppContext, w: AnyWindowHandle, i: usize) {
+    h.on(cx, w, |window, cx| window.click("dev-core-priority", cx));
+    let entry = h.on(cx, w, |window, _| window.find_all("choice")[i].bounds().center());
+    h.on(cx, w, |window, cx| click_at(window, entry, cx));
     h.settle(cx);
-    assert_eq!(settings(&h)["dev_debug"]["realtime_priority"], true);
-
-    h.on(cx, w, |window, cx| window.click("dev-realtime-priority", cx));
-    h.settle(cx);
-    assert_eq!(settings(&h)["dev_debug"]["realtime_priority"], false);
 }
 
-#[test]
-fn realtime_priority_hint_reflects_the_core_priority() {
-    let mut settings: CoreSettings = serde_json::from_value(snapshot()["settings"].clone()).unwrap();
-    settings.developer_mode = true;
-    let hint = |settings: &CoreSettings| {
-        debug_sections(settings).into_iter().flat_map(|section| section.rows).find_map(|row| match row {
-            Row::Switch(switch, _) if switch.id == "dev-realtime-priority" => switch.hint,
-            _ => None,
-        })
-    };
-    for (priority, expected) in [
-        ("RealTime", "ui.dev.priority_realtime"),
-        ("High", "ui.dev.priority_high"),
-        ("AboveNormal", "ui.dev.priority_above_normal"),
-        ("Normal", "ui.dev.priority_unchanged"),
-    ] {
-        settings.core_priority = priority.into();
-        settings.dev_debug.realtime_priority = true;
-        assert_eq!(hint(&settings), Some(expected));
-        settings.dev_debug.realtime_priority = false;
-        assert_eq!(hint(&settings), Some("ui.dev.realtime_priority_hint"));
+#[gpui_kit::test]
+fn the_core_priority_is_chosen_in_debug_and_realtime_warns(cx: &mut TestAppContext) {
+    let (mut h, w, d) = open(cx);
+    tab(&mut h, cx, w, &d, Tab::Debug);
+    let warns = |h: &mut Harness, cx: &mut TestAppContext| shows(h, cx, w, "dev-core-priority-warn");
+    assert!(shows(&mut h, cx, w, "dev-core-priority") && !warns(&mut h, cx));
+    for (i, saved) in [(1, "high"), (2, "realtime"), (0, "normal")] {
+        choose_priority(&mut h, cx, w, i);
+        assert_eq!(settings(&h)["dev_debug"]["process_priority"], saved);
+        // The core takes it and says what Windows granted: the warning stays
+        h.edit(cx, |s| {
+            s["dev_debug"]["process_priority"] = json!(saved);
+            s["core_priority"] = json!(if saved == "normal" { "Normal" } else { "High" });
+        });
+        assert_eq!(warns(&mut h, cx), saved == "realtime", "{saved}");
     }
 }
 

@@ -738,6 +738,23 @@ Details:
   (`btstack_sys::HighTimerResolution`, like v1's `timeBeginPeriod(1)`).
   Otherwise BTstack's Windows run loop and its clock move in 15.6 ms steps.
 
+### Process priority of the core
+
+**Developer > Debug > Core process priority** can keep other programs from
+delaying the audio threads. **Normal** changes nothing. **High** asks Windows
+for the High class. **Realtime** asks for the Realtime class, which Windows
+grants only to a core that runs elevated; otherwise the core gets High. The
+line under the setting shows the class the core has. The choice is saved and
+applied at every start while developer mode is on. Back at **Normal**, or with
+developer mode off, the core has its original class again.
+
+If the PC stops responding with **Realtime**, restart it in Safe Mode, where
+BlueCaster does not start. In the
+[settings folder](architecture#settings-and-files)
+(`%ProgramData%\BlueCaster` for the service), open `settings.json`, set
+`process_priority` under `dev_debug` to `"normal"`, then restart the PC
+normally.
+
 ### Sending a broadcast (BIG)
 
 - A broadcast (BIG) is still sent in rounds on `HCI_EVENT_BIS_CAN_SEND_NOW`.

@@ -4,7 +4,8 @@
 use std::collections::BTreeMap;
 
 use ipc::{
-    DevDebug, DevFeatures, DevLog, DevOverrides, KeyCounts, Settings, VendorMode, VendorOverride, WindowsValueName,
+    DevDebug, DevFeatures, DevLog, DevOverrides, KeyCounts, ProcessPriority, Settings, VendorMode, VendorOverride,
+    WindowsValueName,
 };
 
 use crate::codecs::{PACKET_MAX, PACKET_MIN};
@@ -339,7 +340,7 @@ pub fn le_debug_changed(d: &DevDebug) -> bool {
         mtk_command_before_reset: none.mtk_command_before_reset,
         mtk_register: none.mtk_register.clone(),
         le_keys_to_windows: none.le_keys_to_windows,
-        realtime_priority: none.realtime_priority,
+        process_priority: none.process_priority,
         usb_priority_completions_off: none.usb_priority_completions_off,
         ..d.clone()
     };
@@ -513,6 +514,34 @@ pub fn vendor_mode_key(m: VendorMode) -> &'static str {
         VendorMode::Auto => "ui.dev.vendor_mode.auto",
         VendorMode::Always => "ui.dev.vendor_mode.always",
         VendorMode::Never => "ui.dev.vendor_mode.never",
+    }
+}
+
+/// The core's process priorities, in the order the select lists them
+pub const PROCESS_PRIORITIES: [ProcessPriority; 3] =
+    [ProcessPriority::Normal, ProcessPriority::High, ProcessPriority::Realtime];
+
+/// The language key of a process priority's name
+pub fn process_priority_key(p: ProcessPriority) -> &'static str {
+    match p {
+        ProcessPriority::Normal => "ui.dev.core_priority.normal",
+        ProcessPriority::High => "ui.dev.core_priority.high",
+        ProcessPriority::Realtime => "ui.dev.core_priority.realtime",
+    }
+}
+
+/// The language key of the priority class the core has
+/// (Settings.core_priority), while another one than Normal is chosen
+pub fn granted_priority_key(s: &Settings) -> Option<&'static str> {
+    if s.dev_debug.process_priority == ProcessPriority::Normal {
+        return None;
+    }
+    match s.core_priority.as_str() {
+        "Realtime" => Some("ui.dev.core_priority.realtime"),
+        "High" => Some("ui.dev.core_priority.high"),
+        "Above normal" => Some("ui.dev.core_priority.above_normal"),
+        "Normal" => Some("ui.dev.core_priority.normal"),
+        _ => None,
     }
 }
 
@@ -850,7 +879,7 @@ mod tests {
         d.usb_priority_completions_off = true;
         assert!(adapter_debug_changed(&d) && !le_debug_changed(&d));
         d = no_debug();
-        d.realtime_priority = true;
+        d.process_priority = ProcessPriority::High;
         assert!(!adapter_debug_changed(&d) && !le_debug_changed(&d));
         let mut s = settings();
         assert!(!overrides_changed(&s.dev_overrides) && !log_changed(&s));
@@ -858,6 +887,25 @@ mod tests {
         assert!(!overrides_changed(&s.dev_overrides) && log_changed(&s));
         s.dev_overrides.rtp_marker = true;
         assert!(overrides_changed(&s.dev_overrides));
+    }
+
+    #[test]
+    fn the_priority_the_core_has_shows_while_one_is_chosen() {
+        let mut s = settings();
+        for (class, key) in [
+            ("Realtime", Some("ui.dev.core_priority.realtime")),
+            ("High", Some("ui.dev.core_priority.high")),
+            ("Above normal", Some("ui.dev.core_priority.above_normal")),
+            ("Normal", Some("ui.dev.core_priority.normal")),
+            // A core that does not say
+            ("", None),
+        ] {
+            s.core_priority = class.into();
+            for p in PROCESS_PRIORITIES {
+                s.dev_debug.process_priority = p;
+                assert_eq!(granted_priority_key(&s), key.filter(|_| p != ProcessPriority::Normal), "{class} {p:?}");
+            }
+        }
     }
 
     #[test]

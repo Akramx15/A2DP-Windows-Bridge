@@ -26,60 +26,87 @@ fn current_class() -> PROCESS_CREATION_FLAGS {
     PROCESS_CREATION_FLAGS(unsafe { GetPriorityClass(GetCurrentProcess()) })
 }
 
-/// The actual Windows class, including any limit imposed by the OS.
+/// The process's priority class by its name in Task Manager, including any
+/// limit imposed by the OS
 pub fn priority_class() -> &'static str {
     match current_class() {
-        REALTIME_PRIORITY_CLASS => "RealTime",
+        REALTIME_PRIORITY_CLASS => "Realtime",
         HIGH_PRIORITY_CLASS => "High",
-        ABOVE_NORMAL_PRIORITY_CLASS => "AboveNormal",
+        ABOVE_NORMAL_PRIORITY_CLASS => "Above normal",
         NORMAL_PRIORITY_CLASS => "Normal",
-        BELOW_NORMAL_PRIORITY_CLASS => "BelowNormal",
-        IDLE_PRIORITY_CLASS => "Idle",
+        BELOW_NORMAL_PRIORITY_CLASS => "Below normal",
+        IDLE_PRIORITY_CLASS => "Low",
         _ => "Unknown",
     }
 }
 
-/// Remember the original class across settings changes. Windows may
-/// accept a request for RealTime but only grant High.
-#[derive(Default)]
-pub struct RealtimePriority(Option<PROCESS_CREATION_FLAGS>);
+/// The classes in their order (their values are not)
+fn rank(class: PROCESS_CREATION_FLAGS) -> u8 {
+    match class {
+        REALTIME_PRIORITY_CLASS => 5,
+        HIGH_PRIORITY_CLASS => 4,
+        ABOVE_NORMAL_PRIORITY_CLASS => 3,
+        BELOW_NORMAL_PRIORITY_CLASS => 1,
+        IDLE_PRIORITY_CLASS => 0,
+        _ => 2,
+    }
+}
 
-impl RealtimePriority {
-    pub fn enabled(&self) -> bool {
-        self.0.is_some()
+/// A priority class to ask Windows for
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Boost {
+    High,
+    /// Windows grants High instead without the privilege
+    Realtime,
+}
+
+/// This process's raised priority. Remembers the original class across
+/// changes, to put it back.
+#[derive(Default)]
+pub struct PriorityBoost(Option<(Boost, PROCESS_CREATION_FLAGS)>);
+
+impl PriorityBoost {
+    pub fn boost(&self) -> Option<Boost> {
+        self.0.map(|(boost, _)| boost)
     }
 
-    pub fn set(&mut self, enabled: bool) -> std::io::Result<()> {
-        if enabled == self.enabled() {
+    /// Raises the priority as far as Windows allows, or puts the original
+    /// class back (None). An original class as high as asked for stays.
+    pub fn set(&mut self, boost: Option<Boost>) -> std::io::Result<()> {
+        if boost == self.boost() {
             return Ok(());
+        }
+        let original = self.0.map_or_else(current_class, |(_, class)| class);
+        if original.0 == 0 {
+            return Err(std::io::Error::last_os_error());
         }
         // SAFETY: this pseudo-handle needs no cleanup.
         let process = unsafe { GetCurrentProcess() };
-        if let Some(previous) = self.0 {
-            // SAFETY: previous was obtained from this process.
-            unsafe { SetPriorityClass(process, previous) }.map_err(std::io::Error::other)?;
-            if current_class() != previous {
-                return Err(std::io::Error::other("could not restore the original priority class"));
-            }
-            self.0 = None;
-        } else {
-            let previous = current_class();
-            if previous.0 == 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            self.0 = Some(previous);
-            for class in [REALTIME_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS] {
-                if class == previous {
-                    break;
-                }
-                // SAFETY: a valid priority class and the current process.
-                let _ = unsafe { SetPriorityClass(process, class) };
-                if matches!(current_class(), REALTIME_PRIORITY_CLASS | HIGH_PRIORITY_CLASS) {
-                    break;
-                }
+        // SAFETY: a valid priority class and the current process.
+        let ask = |class| unsafe { SetPriorityClass(process, class) };
+        let classes: &[_] = match boost {
+            None => &[],
+            Some(Boost::High) => &[HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS],
+            Some(Boost::Realtime) => &[REALTIME_PRIORITY_CLASS, HIGH_PRIORITY_CLASS, ABOVE_NORMAL_PRIORITY_CLASS],
+        };
+        let mut raised = false;
+        for &class in classes.iter().take_while(|&&class| rank(class) > rank(original)) {
+            let _ = ask(class);
+            let now = current_class();
+            // Asked for Realtime, Windows may say yes and grant High
+            if now == class || (class == REALTIME_PRIORITY_CLASS && now == HIGH_PRIORITY_CLASS) {
+                raised = true;
+                break;
             }
         }
-        tracing::info!("core: scheduling boost {enabled}, process priority {}", priority_class());
+        if !raised && current_class() != original {
+            ask(original).map_err(std::io::Error::other)?;
+            if current_class() != original {
+                return Err(std::io::Error::other("could not restore the original priority class"));
+            }
+        }
+        self.0 = boost.map(|boost| (boost, original));
+        tracing::info!("core: priority boost {boost:?}, process priority {}", priority_class());
         Ok(())
     }
 }
