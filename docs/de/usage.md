@@ -23,7 +23,7 @@ Starten Sie **BlueCaster** über das Startmenü oder mit `bluecaster.exe`.
 Der Entwicklermodus fügt weitere Seiten hinzu (siehe [Erweiterte Funktionen und Entwicklermodus](advanced)).
 
 {: .note }
-Wenn Sie das Fenster schließen, endet das Streaming nicht. Das Fenster ist nur eine Ansicht von `bluecaster-core.exe`, das im Hintergrund weiterläuft (siehe [Infobereich und Flyout](#tray)).
+Schließen Sie das Fenster, läuft BlueCaster in der Standardeinstellung im Infobereich weiter und streamt weiter (siehe [Minimieren und Schließen](#tray-minimize)). Das Fenster ist nur eine Ansicht von `bluecaster-core.exe`.
 
 ### Start {#home}
 
@@ -144,7 +144,8 @@ Beim Entfernen eines Geräts werden auch seine Einstellungen und seine Kopplung 
 
 #### Ausgabequelle {#output-source}
 
-- Wählen Sie **Windows-Standard** (der Standard für ein neues Gerät), ein Ausgabegerät unter **Soundgeräte**, ein virtuelles Gerät oder eine Anwendung (siehe [Aufnahmemodi](#capture-modes)).
+- Wählen Sie **Windows-Standard**, ein Ausgabegerät unter **Soundgeräte**, ein virtuelles Gerät oder eine Anwendung (siehe [Aufnahmemodi](#capture-modes)).
+- Womit ein neues Gerät startet, hängt von den installierten Kabeln ab (siehe [Kabel für das Mikrofon](#microphone-cables)).
 - Neben der Liste steht das Format, in dem Windows das aufgenommene Gerät mischt. Das Format wird bernsteinfarben, wenn die Kopfhörer ein anderes Format streamen. Das Streaming funktioniert trotzdem, mit Umrechnung.
 
 #### Eingangsquelle {#input-source}
@@ -188,13 +189,16 @@ Der **Mikrofon**-Test unter **Diagnose** nimmt das Mikrofon so auf, wie Apps es 
 
 #### Kabel für das Mikrofon {#microphone-cables}
 
-Ist ein Kabel installiert, spielt das Mikrofon eines neuen Geräts hinein: zuerst VB-CABLE, sonst das Hi-Fi Cable, außer das Hi-Fi Cable ist die **Ausgabequelle** des Geräts. Ein klassisches Gerät startet auf **Auto**. Ein LE-Audio-Gerät startet auf **Aus**, weil **Auto** bei LE Audio das Mikrofon offen hält.
+Ist ein Kabel installiert, spielt das Mikrofon eines neuen Geräts hinein: zuerst VB-CABLE, sonst das Hi-Fi Cable, außer das Hi-Fi Cable ist die **Ausgabequelle** des Geräts. Das Mikrofon startet auf **Auto**.
 
 | Installierte Kabel | Ton kommt von | Mikrofon spielt in |
 |:-------------------|:--------------|:-------------------|
 | Beide | Dem Hi-Fi Cable | VB-CABLE |
 | Eines | Dem Ton eines Monitors oder Fernsehers, falls vorhanden, sonst der Windows-Standardausgabe | Dieses Kabel |
 | Keines, mit dem Ton eines Monitors oder Fernsehers und einer Soundkarte | Dem Monitor oder Fernseher | Die Soundkarte, auf **Aus** gestellt |
+| Keines, in allen anderen Fällen | Der Windows-Standardausgabe | – |
+
+Ein Gerät, das nur LE Audio unterstützt, startet immer mit **Windows-Standard**.
 
 *CABLE Input* und *CABLE Output* sind die beiden Enden eines Kabels. Für eine virtuelle Ausgabequelle und das Mikrofon brauchen Sie also zwei Kabel (siehe [Virtuelle Kabel](#virtual-cables)):
 
@@ -310,7 +314,7 @@ BlueCaster zeichnet außerdem ständig einige Daten auf, damit sich auch ein Pro
 
 #### Adapter, die BlueCaster nicht verwenden kann {#unsupported-adapters}
 
-Ein Adapter, den BlueCaster nicht verwenden kann (einige Modelle von MediaTek und Qualcomm), behält seinen Treiber. Seine Schaltflächen für WinUSB und Firmware sind deaktiviert. Ist **Chip-Tools und nicht unterstützte Adapter** unter **Tools > Tools auswählen** eingeschaltet, können Sie ihm trotzdem WinUSB zuweisen und die Angaben des Chips für einen Bericht auslesen (siehe [Chip](advanced#developer-chip)).
+Ein Adapter, den BlueCaster nicht verwenden kann (einige Modelle von MediaTek, Qualcomm und Realtek), behält seinen Treiber. Seine Schaltflächen für WinUSB und Firmware sind deaktiviert. Ist **Chip-Tools und nicht unterstützte Adapter** unter **Tools > Tools auswählen** eingeschaltet, können Sie ihm trotzdem WinUSB zuweisen und die Angaben des Chips für einen Bericht auslesen (siehe [Chip](advanced#developer-chip)).
 
 #### Bluetooth und WLAN {#adapter-bluetooth-wifi}
 
@@ -342,10 +346,6 @@ Ein Adapter, den BlueCaster nicht verwenden kann (einige Modelle von MediaTek un
 
 Der **Einrichtungsassistent** öffnet sich beim ersten Start, bis Sie ihn einmal abschließen oder überspringen. **Einstellungen > Erweitert > Einrichtung ausführen** öffnet ihn erneut. Siehe [Einrichtung](setup#first-run).
 
-1. Wählen Sie Adapter, Treiber und Firmware. Geräte, die Windows über den Adapter gekoppelt hat, werden zuerst genannt, da sie danach mit Windows nicht mehr funktionieren.
-2. Suchen Sie Ihre Audiogeräte. **Verbinden** speichert ein Gerät mit den besten Einstellungen dafür und verbindet es. **Kopplungen aus Windows übernehmen** übernimmt Geräte, die Windows gekoppelt hat (siehe [Kopplungen aus Windows übernehmen](#import-pairings)). **Weiter** funktioniert auch ohne Gerät.
-3. Legen Sie die **Allgemeinen Einstellungen** fest: Design, **Mit Windows starten** und **Im Infobereich starten** (bei einer ersten Einrichtung beide an), Benachrichtigungen und **Beim Start nach Updates suchen**.
-
 ## Infobereich und Flyout {#tray}
 
 - **Linksklick** auf das Symbol im Infobereich öffnet das Flyout.
@@ -370,7 +370,7 @@ Der **Einrichtungsassistent** öffnet sich beim ersten Start, bis Sie ihn einmal
 
 ## Mit Windows starten {#autostart}
 
-Ist **Einstellungen > Allgemein > Mit Windows starten** eingeschaltet, öffnet sich bei der Anmeldung das Hauptfenster. Schalten Sie **Im Infobereich starten** (standardmäßig aus) ein, damit nur das Symbol im Infobereich erscheint.
+Ist **Einstellungen > Allgemein > Mit Windows starten** eingeschaltet, startet BlueCaster bei der Anmeldung und öffnet das Hauptfenster. Ist zusätzlich **Im Infobereich starten** eingeschaltet, erscheint nur das Symbol im Infobereich. Beide Optionen sind aus, bis die [erste Einrichtung](setup#first-run) sie einschaltet.
 
 ## Einstellungsordner {#settings-folder}
 
@@ -644,15 +644,12 @@ Damit Bluetooth-Kopfhörer als Ausgabegerät in Windows erscheinen, wäre ein Au
 
 BlueCaster kodiert drei aptX-Codecs mit [libopenaptx](https://github.com/pali/libopenaptx). Für aptX Adaptive verwendet BlueCaster den Encoder von [AKS-Logic/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux) (siehe [aptX-Adaptive-Encoder](advanced#aptx-adaptive-encoder)).
 
-{: .warning }
-**aptX HD und aptX Low Latency** bestehen Round-Trip-Tests (Kodieren/Dekodieren), wurden aber noch nicht mit echten Kopfhörern geprüft.
-
 {: .note }
 **Nur klassisches aptX nötig?** Windows 10 unterstützt klassisches aptX bereits in seinem integrierten Bluetooth-Stack. Dafür brauchen Sie BlueCaster also nicht.
 
 | Codec | Vendor ID / Codec ID | RTP-Header | Status |
 |:------|:---------------------|:-----------|:-------|
-| aptX Adaptive | 0x000000D7 / 0x00AD | Ja | Unterstützt (265-427 kbps, 48 / 96 kHz, 24 Bit) |
+| aptX Adaptive | 0x000000D7 / 0x00AD | Ja | Unterstützt (265-646 kbps, 48 / 96 kHz, 24 Bit) |
 | aptX HD | 0x000000D7 / 0x0024 | Ja | Unterstützt (576 kbps, 24-Bit-Eingang) |
 | aptX | 0x0000004F / 0x0001 | Nein | Unterstützt (352/384 kbps bei 44,1/48 kHz) |
 | aptX Low Latency | 0x0000000A oder 0x000000D7 / 0x0002 | Nein | Unterstützt (352 kbps) |
@@ -669,7 +666,7 @@ aptX Adaptive ist mit echten Kopfhörern bei 48 kHz und 96 kHz bestätigt ([#86]
 
 | Qualität (**...** / `-q`) | R1-Senken | R2-Senken | Pakete |
 |:-------------------------|:----------|:----------|:-------|
-| Hoch (`hq`) | 427 kbps | 427 kbps | 12 ms, 656 Byte |
+| Hoch (`hq`) | 427 kbps | 427 kbps (96 kHz: 646 kbps) | 12 ms (96 kHz: 8 ms), 656 Byte |
 | Niedrige Latenz (`ll`) | 265 kbps | 270 kbps | 10 ms, 348 Byte |
 
 **ABR** senkt die Bitrate um eine Stufe (Standard, dann Mobil: R1 364 / 318 kbps, R2 270 / 204 kbps), solange 3 oder mehr Pakete auf das Senden warten, und erhöht sie wieder nach ~3 s ohne Rückstau. Niedrige Latenz hat kein ABR.
@@ -813,7 +810,7 @@ Die Kopplungsschlüssel und die Dienste eines Geräts finden Sie unter seiner Ma
 BlueCaster kann auch an LE-Audio-Kopfhörer und -Ohrhörer streamen (LC3), mit Headset-Lautstärke, Medientasten, beiden Ohrhörern eines Paars und einem Modus mit niedriger Latenz für Gaming-Headsets.
 
 {: .warning }
-LE Audio ist **experimentell**. Getestet wurde es an einem Adapter (MediaTek MT7925), mit bekannten Problemen, und mit einem Bluetooth-Emulator. Verwenden Sie zum normalen Hören klassisches Bluetooth-Audio.
+LE Audio ist **experimentell**. Auf einigen Adaptern funktioniert es, etwa mit Realtek RTL8761C, Realtek RTL8922A oder MediaTek MT7922. Auf dem MediaTek MT7925 ist es noch nicht zuverlässig (siehe [Geprüfte Hardware](hardware#bluetooth-adapters)). Verwenden Sie zum normalen Hören klassisches Bluetooth-Audio.
 
 Voraussetzungen:
 
@@ -826,7 +823,7 @@ So verwenden Sie es:
 1. Suchen Sie unter **Audiogeräte** nach Geräten. LE-Audio-Geräte tragen die Markierung **LE Audio**, ein Ohrhörerpaar die Markierung **LE-Audio-Set**: Wählen Sie einen der beiden Ohrhörer. Kopfhörer, die auch klassisches Audio unterstützen, erscheinen nur einmal.
 2. Wählen Sie unter **Codecs** **LC3** (Standard) oder **LC3 LL**: kürzere Frames, für Gaming-Headsets. Aufnehmen lassen sich nur Soundgeräte und virtuelle Geräte.
 3. **Eingangsquelle** schickt auch das Mikrofon der Ohrhörer an den PC.
-4. Unter **Audiogeräte** vertauscht **Links und rechts tauschen** die Kanäle. Bei Ohrhörern legt **Ein Ohrhörer in Gebrauch** fest, was ein einzelner Ohrhörer spielt, solange der andere im Etui ist: beide Kanäle gemischt (Standard), den linken oder rechten Kanal oder seine eigene Seite.
+4. Unter **Audiogeräte** vertauscht **L/R tauschen** die Kanäle. Bei Ohrhörern legt **Einzelner Ohrhörer** fest, was ein einzelner Ohrhörer spielt, solange der andere im Etui ist: beide Kanäle gemischt (Standard), den linken oder rechten Kanal oder seine eigene Seite.
 
 Bei Kopfhörern, die auch klassisches Audio unterstützen, legt die Kopfzeile des Geräts unter **Codecs** fest, wie sie sich verbinden:
 

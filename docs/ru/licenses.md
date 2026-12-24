@@ -18,7 +18,7 @@ BlueCaster распространяется по двойной лицензии
 {: .warning }
 Распространяемый `bluecaster-core.exe` содержит [BTstack](https://github.com/bluekitchen/btstack), лицензия которого разрешает использование и распространение только в **личных некоммерческих целях**. BlueCaster распространяется только целиком, как единый набор программ, поэтому это ограничение действует для всего выпуска. Коммерческие лицензии можно получить у BlueKitchen GmbH.
 
-## Сторонние компоненты
+## Сторонние компоненты {#third-party-components}
 
 Все сторонние компоненты перечислены в файле **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)**.
 

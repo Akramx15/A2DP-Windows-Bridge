@@ -70,7 +70,7 @@ BlueCaster 能以 **LDAC@96 kHz**、**LHDC V5@192 kHz** 與 **aptX Adaptive** �
 {: .note }
 **只需要傳統 aptX？** Windows 已支援傳統 aptX，因此不需要 BlueCaster。
 
-### 編解碼器說明
+### 編解碼器說明 {#codec-notes}
 
 | 編解碼器 | 說明 |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["耳機"]
 ```
 
-BlueCaster 不經過 Windows 藍牙堆疊：[BTstack](https://github.com/bluekitchen/btstack) 透過 WinUSB 直接控制 USB 介面卡。關閉視窗不會停止音訊（[架構](architecture)）。
+BlueCaster 不經過 Windows 藍牙堆疊：[BTstack](https://github.com/bluekitchen/btstack) 透過 WinUSB 直接控制 USB 介面卡。預設情況下，關閉視窗不會停止音訊（[架構](architecture)）。
 
 ## 更多資訊
 

@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Fones de ouvido"]
 ```
 
-O BlueCaster não usa a pilha Bluetooth do Windows: o [BTstack](https://github.com/bluekitchen/btstack) controla o adaptador USB diretamente pelo WinUSB. Fechar a janela não interrompe o áudio ([Arquitetura](architecture)).
+O BlueCaster não usa a pilha Bluetooth do Windows: o [BTstack](https://github.com/bluekitchen/btstack) controla o adaptador USB diretamente pelo WinUSB. Por padrão, o áudio continua quando você fecha a janela ([Arquitetura](architecture)).
 
 ## Mais informações
 

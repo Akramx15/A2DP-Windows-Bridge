@@ -22,9 +22,9 @@ Start **BlueCaster** from the Start menu, or run `bluecaster.exe`.
 Developer mode adds more screens (see [Advanced and Developer Mode](advanced)).
 
 {: .note }
-Closing the window does not stop streaming. The window is only a view of `bluecaster-core.exe`, which continues in the background (see [Tray and Flyout](#tray)).
+By default, BlueCaster stays in the tray when you close the window, and streaming continues (see [Minimizing and closing](#tray-minimize)). The window is only a view of `bluecaster-core.exe`.
 
-### Home
+### Home {#home}
 
 Home shows a card for each saved audio device, with its state and battery.
 
@@ -143,7 +143,8 @@ Removing a device also deletes its settings and pairing. The device must be pair
 
 #### Output Source {#output-source}
 
-- Choose **Windows default** (the default for a new device), one output device under **Sound Devices**, a virtual device, or an application (see [Capture Modes](#capture-modes)).
+- Choose **Windows default**, one output device under **Sound Devices**, a virtual device, or an application (see [Capture Modes](#capture-modes)).
+- A new device's source depends on the cables you have installed (see [Cables for the microphone](#microphone-cables)).
 - Beside the list is the format in which Windows mixes the captured device. The format turns amber when the headphones stream a different format. Streaming still works, with conversion.
 
 #### Input Source {#input-source}
@@ -187,13 +188,16 @@ The **Microphone** test on **Diagnostics** records the microphone as apps hear i
 
 #### Cables for the microphone {#microphone-cables}
 
-If a cable is installed, a new device's microphone plays into it: VB-CABLE first, otherwise the Hi-Fi Cable, unless the Hi-Fi Cable is the device's **Output Source**. A classic device starts on **Auto**. An LE Audio device starts on **Off**, because on LE Audio **Auto** keeps the microphone open.
+If a cable is installed, a new device's microphone plays into it: VB-CABLE first, otherwise the Hi-Fi Cable, unless the Hi-Fi Cable is the device's **Output Source**. The microphone starts on **Auto**.
 
 | Cables installed | Sound comes from | Microphone plays into |
 |:-----------------|:-----------------|:----------------------|
 | Both | The Hi-Fi Cable | VB-CABLE |
 | One | A monitor's or TV's audio if there is one, otherwise the Windows default output | That cable |
 | None, with a monitor's or TV's audio and a sound card | The monitor or TV | The sound card, set to **Off** |
+| None, in all other cases | The Windows default output | – |
+
+A device that supports only LE Audio always starts with **Windows default**.
 
 *CABLE Input* and *CABLE Output* are the two ends of one cable. A virtual Output Source plus the microphone therefore needs two cables (see [Virtual cables](#virtual-cables)):
 
@@ -309,7 +313,7 @@ BlueCaster also records some data all the time, so that a problem that happened 
 
 #### Adapters BlueCaster cannot use {#unsupported-adapters}
 
-An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its driver. Its WinUSB and firmware buttons are disabled. With **Chip tools and unsupported adapters** on under **Tools > Choose tools**, you can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
+An adapter BlueCaster cannot use (some MediaTek, Qualcomm and Realtek models) keeps its driver. Its WinUSB and firmware buttons are disabled. With **Chip tools and unsupported adapters** on under **Tools > Choose tools**, you can assign WinUSB anyway and read the chip's details for a report (see [Chip](advanced#developer-chip)).
 
 #### Bluetooth and Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -341,10 +345,6 @@ An adapter BlueCaster cannot use (some MediaTek and Qualcomm models) keeps its d
 
 The **Setup Wizard** opens on the first start, until you finish or skip it once. **Settings > Advanced > Run setup** opens it again. See [Setup](setup#first-run).
 
-1. Choose the adapter, driver and firmware. Devices Windows paired through the adapter are listed first, since they stop working with Windows.
-2. Find your audio devices. **Connect** saves a device with the best settings for it and connects it. **Import pairings from Windows** takes over devices Windows paired (see [Import Pairings from Windows](#import-pairings)). **Next** works without a device.
-3. Set the **General Settings**: theme, **Start with Windows** and **Start in the tray** (both on in a first setup), notifications and **Check for Updates on Startup**.
-
 ## Tray and Flyout {#tray}
 
 - **Left-click** the tray icon to open the flyout.
@@ -369,7 +369,7 @@ The **Setup Wizard** opens on the first start, until you finish or skip it once.
 
 ## Start with Windows {#autostart}
 
-With **Settings > General > Start with Windows** on, the main window opens when you sign in. Turn on **Start in the tray** (off by default) to show only the tray icon.
+With **Settings > General > Start with Windows** on, BlueCaster starts when you sign in and opens the main window. If **Start in the tray** is also on, only the tray icon appears. Both options are off until the [first setup](setup#first-run) turns them on.
 
 ## Settings Folder {#settings-folder}
 
@@ -643,15 +643,12 @@ Listing Bluetooth headphones as a Windows output device would need a kernel-mode
 
 BlueCaster encodes three aptX codecs with [libopenaptx](https://github.com/pali/libopenaptx). For aptX Adaptive, BlueCaster uses the encoder of [AKS-Logic/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux) (see [aptX Adaptive Encoder](advanced#aptx-adaptive-encoder)).
 
-{: .warning }
-**aptX HD and aptX Low Latency** pass encode/decode round-trip tests, but have not yet been verified with real headphones.
-
 {: .note }
 **Only need classic aptX?** Windows 10 already supports classic aptX in its built-in Bluetooth stack, so BlueCaster is not required for it.
 
 | Codec | Vendor ID / Codec ID | RTP header | Status |
 |:------|:---------------------|:-----------|:-------|
-| aptX Adaptive | 0x000000D7 / 0x00AD | Yes | Supported (265-427 kbps, 48 / 96 kHz, 24-bit) |
+| aptX Adaptive | 0x000000D7 / 0x00AD | Yes | Supported (265-646 kbps, 48 / 96 kHz, 24-bit) |
 | aptX HD | 0x000000D7 / 0x0024 | Yes | Supported (576 kbps, 24-bit input) |
 | aptX | 0x0000004F / 0x0001 | No | Supported (352/384 kbps at 44.1/48 kHz) |
 | aptX Low Latency | 0x0000000A or 0x000000D7 / 0x0002 | No | Supported (352 kbps) |
@@ -668,7 +665,7 @@ aptX Adaptive is confirmed with real headphones at 48 kHz and 96 kHz ([#86](http
 
 | Quality (**...** / `-q`) | R1 sinks | R2 sinks | Packets |
 |:-------------------------|:---------|:---------|:--------|
-| High (`hq`) | 427 kbps | 427 kbps | 12 ms, 656 bytes |
+| High (`hq`) | 427 kbps | 427 kbps (96 kHz: 646 kbps) | 12 ms (96 kHz: 8 ms), 656 bytes |
 | Low Latency (`ll`) | 265 kbps | 270 kbps | 10 ms, 348 bytes |
 
 **ABR** steps down one level (Standard, then Mobile: R1 364 / 318 kbps, R2 270 / 204 kbps) while 3 or more packets wait to be sent, and back up after ~3 s without a backlog. Low Latency has no ABR.
@@ -812,7 +809,7 @@ The pairing keys and the services a device offers are under its **Services** tag
 BlueCaster can also stream to LE Audio headphones and earbuds (LC3), with headset volume, media buttons, both earbuds of a pair and a low-latency mode for gaming headsets.
 
 {: .warning }
-LE Audio is **experimental**. It has been tested on one adapter (MediaTek MT7925), with known problems, and against a Bluetooth emulator. Use classic Bluetooth audio for everyday listening.
+LE Audio is **experimental**. It works on some adapters, such as those with a Realtek RTL8761C, Realtek RTL8922A or MediaTek MT7922 chip, but is not reliable on the MediaTek MT7925 yet (see [Verified Hardware](hardware#bluetooth-adapters)). Use classic Bluetooth audio for everyday listening.
 
 What it needs:
 
@@ -825,7 +822,7 @@ How to use it:
 1. Scan for devices on **Audio Devices**. LE Audio devices have an **LE Audio** tag, and a pair of earbuds is an **LE Audio set**: pick either earbud. Headphones that also support classic audio are listed once.
 2. On **Codecs**, choose **LC3** (the default) or **LC3 LL**: shorter frames, for gaming headsets. Only sound devices and virtual devices can be captured.
 3. **Input Source** also sends the earbuds' microphone to the PC.
-4. On **Audio Devices**, **Swap left and right** swaps the channels. For earbuds, **One earbud in use** sets what one earbud plays while the other is in its case: both channels mixed (the default), the left or right channel, or its own side.
+4. On **Audio Devices**, **Swap L/R** swaps the channels. For earbuds, **One earbud** sets what one earbud plays while the other is in its case: both channels mixed (the default), the left or right channel, or its own side.
 
 For headphones that also support classic audio, the device's header on **Codecs** sets how they connect:
 

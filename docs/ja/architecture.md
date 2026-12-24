@@ -24,7 +24,7 @@ BlueCaster は、カーネルドライバーを使わずに、Windows で高音�
 - **Windows 標準の Bluetooth スタック**: A2DP で対応するのは、SBC、クラシック aptX、AAC（Windows 11 のみ）だけです。BlueCaster がそれ以外のコーデックを追加します。
 - **トランスポート**: **BTstack + WinUSB**。すべてユーザーモードで動作するので、ドライバー署名は不要です。
   - BlueCaster 独自のアダプター用ドライバーを、開発者モードの実験的なオプションとして開発中です。詳しくは[開発者向けノート](../driver-method-dev)をご覧ください。
-- **言語**: BlueCaster 2.0 は Rust で書かれています。
+- **言語**: BlueCaster は、バージョン 2.0 から Rust で書かれています。
   - 置き換えられない C ライブラリ（BTstack と各コーデックのエンコーダー）はソースからビルドし、小さな FFI クレートを通して呼び出します。
   - それ以外は、SBC エンコーダーも含めてすべて Rust です。
 
@@ -44,6 +44,9 @@ config:
   flowchart:
     wrappingWidth: 480
     rankSpacing: 30
+    subGraphTitleMargin:
+      top: 4
+      bottom: 16
 ---
 flowchart TB
     ui["bluecaster.exe:<br>ウィンドウと<br>トレイのフライアウト<br>（GPUI）"]
@@ -65,6 +68,7 @@ flowchart TB
 - **コアは Windows サービスではありません。**
   - コアは、サインインしたユーザーの通常のプロセスとして動きます。WASAPI ループバックで取り込むのが、そのユーザーのセッションの音声だからです。
   - セッションごとの mutex でインスタンスを 1 つに制限しています。コアをもう一度起動すると、ウィンドウが開きます。
+  - 例外は [BlueCaster サービス](integration#the-service-pipe)です。このサービスは、サインイン画面で Bluetooth のキーボードとマウスを使えるようにする、開発者モードの試作機能です。サービスがコアを動かし、ユーザーのセッションで動くセッションエージェントが音声の取り込みと再生を行います。
 - **トレイはコアが管理します。**
   - トレイアイコンの右クリックメニュー（開く、最初の 10 台のデバイス、切断、終了）は、ウィンドウを起動せずにすぐ開きます。
   - 左クリックでは、設定に応じてフライアウトかメインウィンドウが開きます。
@@ -72,6 +76,10 @@ flowchart TB
   - ウィンドウは、コアの状態のスナップショットを受け取り、その後は変化だけを受け取ります。
   - ウィンドウを閉じても、ウィンドウがクラッシュしても、音は止まりません。
   - 閉じたウィンドウは非表示になるだけなので、トレイからすぐに開き直せます。
+- **Linux と macOS には、まだウィンドウもトレイアイコンもありません。**
+  - `bluecaster-core` を `--cli` なしで起動すると、コアは動き続けます。ほかのプログラムは、ソケットを通してコアを操作します。
+  - ソケットを使えるコアは 1 つだけです。2 つ目のコアを起動すると、BlueCaster がすでに実行中であることが表示されます。
+  - `bluecaster-core --quit`、Ctrl+C、`SIGTERM` のいずれかで、コアはストリームを停止し、アダプターを解放して、ソケットを削除します。
 - **コマンドラインも同じコアを使います。** `bluecaster-core.exe --cli` は、トレイと IPC なしでコアを動かします。エミュレーターテストもこのモードを使います。
 
 ## トランスポート: BTstack + WinUSB {#transport-btstack--winusb}
@@ -135,7 +143,7 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 
 ### カーネルの Bluetooth ドライバーを通す BlueCaster 独自のスタック（Linux） {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
 
-`--hci-socket hci0` を指定すると、カーネルの Bluetooth ドライバーがアダプターを保持し、そのファームウェアも読み込ませます。BlueCaster は、ユーザーチャネルモードの生の HCI ソケットで、コントローラーと HCI パケットをやり取りします。このモードでは、1 つのプログラムがコントローラーを占有します。
+この経路では、カーネルの Bluetooth ドライバーがアダプターを保持し、ファームウェアも読み込ませます。BlueCaster は、ユーザーチャネルモードの生の HCI ソケットで、コントローラーと HCI パケットをやり取りします。このモードでは、1 つのプログラムがコントローラーを占有します。
 
 - **ヘルパー**: チャネルを開くには `CAP_NET_ADMIN` が必要です。このケーパビリティを持つのは `bluecaster-hci-open` だけです。コアは、ソケットペアの片方を標準入力として渡してヘルパーを起動します。ヘルパーはコントローラーをオフにし、チャネルを開き、ケーパビリティを手放し、ソケットをコアに渡して終了します。ヘルパーの引数とコアへの応答は、`hci-open-proto` が定義します。
 - **ファームウェア**: `bt-stack` はチップローダーを実行しないため、Realtek チップも使えます。
@@ -144,6 +152,16 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 - **返却**: ソケットが閉じると、クラッシュの後でも、カーネルがコントローラーをオフの状態でシステムに返します。通常の終了では、BlueCaster が先にコントローラーをリセットします。クラッシュの後は、コントローラーが再びオンになるまで、接続中のヘッドホンは接続されたままです。
 
 `tools/emu/hci_socket_test.py` は、カーネル内の仮想 USB アダプターでこの経路をテストします。
+
+### 2 つの経路の選択（Linux） {#choosing-between-the-two-paths-linux}
+
+`bluecaster-core` の `adapter_way` は、物理的なアダプターを 1 台につき 1 回だけ一覧に載せ、アダプターを開く方法を決めます。カーネルのコントローラーと USB デバイスは、インスタンス ID で対応付けます。USB 接続でない内蔵コントローラーでは、カーネルのドライバーしか使えません。
+
+- **自動**: BlueCaster が USB デバイスにアクセスでき、そのチップを起動できる場合は、アダプターを直接開きます。それ以外の場合は、カーネルのドライバーを使います。
+- **固定**: 設定 `adapter_way`（`direct` または `system`）またはオプション `--adapter-way` で、どちらかの経路に固定できます。`--hci-socket hci0` を指定すると、この選択を行わず、カーネルのドライバーを通して指定のコントローラーを開きます。
+- **どちらの経路も使えない場合**: アダプターの一覧に理由が表示されます。ストリームの開始も、同じメッセージで失敗します。
+- **挿し直し**: BlueCaster は、スタックが起動するたびに経路を選び直します。カーネルがコントローラーに別の番号を割り当てることがあるため、アダプターはインスタンス ID で記憶します。
+- **ファームウェアのダウンロードの失敗**: BlueCaster は、経路を選ぶ前にファームウェアのファイルがあるかどうかを確認します。その後のダウンロードに失敗しても、もう一方の経路には切り替えません。
 
 ## クレート構成 {#crate-structure}
 
@@ -158,20 +176,27 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 
 - transport のクレートは、スタック（`btstack-sys`、`bt-host`）に依存しません。
 - processing のクレートも、スタックに依存しません。
-- `vendor-control` も、スタックに依存しません。接続中のデバイスとは `link-api` のトレイトを通してだけ通信し、`bt-host` がそのトレイトを実装します。
+- `vendor-control` も、スタックに依存しません。接続中のデバイスとは `link-api` のトレイトを通してだけ通信します。このトレイトは、両方のスタックが実装しています。
 - `bluecaster-core` も、動作中のスタックを `bt-api` を通してだけ呼び出します。スタックの起動時の構成は `bt-config` にあります。スタックを名指しするのは `stack.rs` だけで、Windows の `bt-host` か、BlueCaster 独自の `bt-stack-host` を選びます。キーファイルは `bt-store`、HCI キャプチャは `bt-hci` にあります。
-- スタックはエンコーダーに依存せず、コーデックも知りません。`bt-host` は自分のストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。
-- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとして `bt-host` に渡します。
+- スタックはエンコーダーに依存せず、コーデックも知りません。スタックは、ストリームエンドポイントと各構成を、生のコーデック情報として `bt-api` 経由で受け取り、デバイスの能力も同じ形で上へ渡します。
+- スタックは、OS を呼び出すクレートに直接にも間接にも依存しません。トランスポートは、起動時にコアが `bt-hci` の `TransportSource` トレイトとしてスタックに渡します。
+
+実線の矢印は、クレートから、そのクレートが使うクレートへ向いています。
 
 ```mermaid
-flowchart TB
-    core["bluecaster-core"] -->|"使用"| api["bt-api / link-api<br>(トレイト)"]
-    vendor["vendor-control"] -->|"使用"| api
-    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"実装"| api
-    host -->|"使用"| hci["bt-hci<br>(TransportSource)"]
+flowchart LR
+    core["bluecaster-core"] --> api["bt-api / link-api<br>（トレイト）"]
+    vendor["vendor-control"] --> api
+    host["bt-host<br>（BTstack）"] -.->|"実装"| api
+    own["bt-stack-host<br>（独自のスタック）"] -.->|"実装"| api
+    own --> run["bt-stack"]
+    run --> eng["bt-engine"] --> proto["bt-proto"]
+    host --> mq["media-queue"]
+    run --> mq
+    pipe["pipeline"] --> mq
+    host --> hci["bt-hci<br>（TransportSource）"]
+    run --> hci
     usb["hci-transport"] -.->|"実装"| hci
-    host -->|"使用"| mq["media-queue"]
-    pipe["pipeline"] -->|"使用"| mq
 ```
 
 ほかの依存関係は、まだこの順序に沿っていません。たとえば `auracast` は、`stack` の `bt-api` を使います。
@@ -196,13 +221,14 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/audio` | `audio-devices` | システムのオーディオデバイス: デバイスの一覧、既定のデバイス、出力の音量、アプリごとの音量（音量ミキサー、Windows のみ） |
 | `crates/audio` | `audio-driver-proto` | アプリと BlueCaster 独自の仮想オーディオドライバーの間のメッセージ |
 | `crates/audio` | `pcm-link` | 2 つのプロセス間での PCM の受け渡し: 共有メモリ上のロックフリーのリングと、起床用のイベント |
+| `crates/audio` | `resample` | オーディオ API がサンプルレートを変換しないシステムで、ストリーミング中の音声のサンプルレートを変換する。帯域制限付きで、オーディオコールバックの中でも安全に実行できる |
 | `crates/audio` | `test-signal` | 測定用のテスト信号（トーン、スイープ、ノイズ、クリック）とその WAV ファイル |
 | `crates/codecs` | `ldac-sys`、`openaptx-sys`、`fdkaac-sys`、`lhdcv5-sys`、`opus-sys`、`ssc-sys`、`lc3-sys` | C のエンコーダーをビルドして提供する。ライブラリごとに 1 クレートにして、それぞれのライセンスを分けておく |
 | `crates/codecs` | `sbc-voice-sys` | BTstack に含まれるコーデックを、スタックとは別にビルドする: SBC デコーダー、mSBC のエンコーダーとデコーダー、CVSD のパケット損失補償 |
-| `crates/codecs` | `a2dp-caps` | A2DP のコーデックとネゴシエーションの型（エンコーダーは含まない）: コーデック表（`CodecKind`）、SBC と AAC の Codec Information の形式、`Negotiate` トレイトとそれが読む `Offer`、構成、開発者モードの設定 |
-| `crates/codecs` | `codec-api` | エンコーダーの共通インターフェース: `Encoder` トレイトとその設定・エラーの型（特定のコーデック固有のものは含まない） |
+| `crates/codecs` | `a2dp-caps` | A2DP のコーデックとネゴシエーションの型（エンコーダーは含まない）: コーデック表（`CodecKind`）、SBC と AAC の Codec Information の形式、`Negotiate` トレイトとそれが読む `Offer`、構成の型、開発者向けの上書き設定 |
+| `crates/codecs` | `codec-api` | エンコーダーの共通インターフェース: `Encoder` トレイトとその設定・エラーの型、記述子の `Codec` トレイト。特定のコーデック固有のものは含まない |
 | `crates/codecs` | `codec-sbc`, `codec-aac`, `codec-aptx`, `codec-aptx-adaptive`, `codec-ldac`, `codec-lhdcv5`, `codec-opus`, `codec-ssc`, `codec-lc3`, `codec-g722` | コーデックファミリーごとのクレート: そのエンコーダー。A2DP のファミリーでは、自分の Codec Information を読むコード（常に含まれる）とコーデックの記述子（`Codec`）も持つ。SBC エンコーダーは Bluedroid 版の Rust 移植（SBC XQ と FastStream にも使用）、G.722 は Rust、その他のエンコーダーは安全なラッパー |
-| `crates/codecs` | `codec` | レジストリ: 各コーデックのネゴシエーションとエンコーダーを提供し、デバイスが提示する内容（`RemoteCaps`）を保持してコーデックを選択。コーデックファミリーごとの feature でエンコーダーを組み込む。オフにしても、そのコーデックはデバイスの提示内容で認識されるが、使われることはない |
+| `crates/codecs` | `codec` | レジストリ: 各コーデックのネゴシエーションと記述子を提供し（`codec::negotiation`、`codec::descriptor`）、エンコーダーを作成する。デバイスが提示する内容（`codec::caps::RemoteCaps`）を保持し、コーデックを選択する。コーデックファミリーごとの feature でエンコーダーを組み込む。オフにしても、そのコーデックはデバイスの提示内容で認識されるが、使われることはない |
 | `crates/codecs` | `aptx-adaptive` | Rust の aptX Adaptive エンコーダー（AKS-Logic/aptx-adaptive-linux から取り込み、MIT） |
 | `crates/codecs` | `le-game-codec` | ゲームモード: LE Audio ゲーミングドングルのゲーム用コーデック。エンコーダーとデコーダー |
 | `crates/codecs` | `a2dp-sink` | A2DP シンクツールの受信側: ソースから届いたデータのパケットを解き、デコードする |
@@ -216,17 +242,21 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/profiles` | `le-audio` | LE Audio: BTstack にも Windows にも依存しないロジック（Assigned Numbers、LTV、PACS / ASCS の PDU、プリセット、CSIP / VCP / MCP / CCP のモデル） |
 | `crates/profiles` | `auracast` | Auracast のブロードキャスト: 構成と音量、2 台のアダプターを使った 5.1 の送信、受信機にブロードキャストの再生を指示するアシスタント |
 | `crates/profiles` | `voice-link` | ヘッドセットマイクの音声（開発者モード）: 上り方向のためのキャプチャのモノラル化、SCO ペイロード上の音声コーデック CVSD / mSBC / LC3-SWB。マイクの再生は `audio-render` が担当 |
-| `crates/profiles` | `lan-audio` | PC 間の音声リンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
+| `crates/profiles` | `lan-audio` | PC オーディオリンク: ローカルネットワーク経由で PC から別の PC へ PCM を送る。ペアリングと暗号化あり |
 | `crates/profiles` | `hid-types`、`hid-input`、`input-helper` | キーボードとマウス: HID レポートをキーとマウスのイベントにデコードする。ユーザーのセッションで動くヘルパープロセスが、それを Windows に渡す。`hid-types` は `bt-api` が使う入力の型 |
 | `crates/profiles` | `link-api` | スタックの上のコードが、接続中のデバイスと通信するための API。RFCOMM、L2CAP、GATT、SDP それぞれのトレイトと、そのデータ型。`bt-api` にもすべて含まれる |
 | `crates/profiles` | `vendor-control` | ヘッドホンメーカー独自の制御プロトコル（ノイズコントロール、イコライザー、マルチポイント、バッテリー、コーデックの設定）。RFCOMM、クラシック L2CAP、GATT を使う |
 | `crates/stack` | `btstack-sys` | BTstack を `cc`（MSVC）でビルドし、手書きの FFI 宣言と安全なラッパー、`btstack_config.h` を持つ。BTstack を呼べるのはランループのスレッドだけで、`!Send` の `Stack` トークンでこれを強制する |
 | `crates/stack` | `bt-host` | BTstack を専用スレッドで動かし、コマンドと型付きイベントで操作する: GAP、A2DP Source、AVRCP、SDP、パススルー用の RFCOMM チャネル（`rfcomm.*`）、デバイスの SDP サービス、AFH、`bt-chips` のチップのローダー、チップのプローブ、チップスクリプトの実行、LE Audio（`le/`） |
 | `crates/stack` | `bt-config` | スタックの起動時に渡す設定（スタック本体は含まない）: `HostConfig`、アダプターの名前、AFH のチャネルポリシー、メディアのフラッシュタイムアウト |
-| `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。`bt-host` が `BtHost` に実装する |
-| `crates/stack` | `bt-store` | ペアリングのファイル: リンクキー、LE のボンド、Windows から取り込んだ LE のキー、協調セット、GATT キャッシュ、HID ディスクリプター。スタックの動作中は `bt-host` が使い、停止中はコアが変更する |
+| `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。トレイトは `bt-host`（`BtHost`）と `bt-stack-host`（`StackHost`）が実装する |
+| `crates/stack` | `bt-store` | ペアリングのファイル: リンクキー、LE のボンディング情報、Windows から引き継いだ LE のキー、コーディネートセット、GATT キャッシュ、HID ディスクリプター。動作中はスタックが使い、スタックの停止中はコアが変更する |
+| `crates/stack` | `bt-stack-host` | `bt-api` を実装する、BlueCaster 独自のスタックの窓口: 接続ポリシー、リンクキー、イベント、ログの行。補聴器、Auracast、LE Audio、キーボードとマウスは未実装（`src/missing`） |
+| `crates/stack` | `bt-stack` | `bt-engine` を専用スレッドで動かし、トランスポート、HCI キャプチャ、タイマー、メディアキューをつなぐ。最初に `bt-chips` のチップローダーを実行する |
+| `crates/stack` | `bt-engine` | BlueCaster 独自のスタックの状態機械。I/O、スレッド、時計は持たない: HCI、ACL リンク、L2CAP、SDP、AVDTP ソース、AVRCP、RFCOMM、HFP、LE（GATT クライアントとペアリングを含む） |
+| `crates/stack` | `bt-proto` | `bt-engine` のために Bluetooth のパケットを組み立て、解析する: HCI、L2CAP、SDP、AVDTP、AVRCP、RFCOMM、HFP、ATT、SMP、RTP。状態は持たない |
 | `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路。HCI キャプチャ（`.pklg`） |
-| `crates/transport` | `hci-transport` | `nusb` による HCI over USB（"H2"。WinUSB、macOS では IOKit、Linux では usbfs）、仮想コントローラー（`tools/emu`）への H4 over TCP、Linux では `bluecaster-hci-open` が開く生のソケット上の HCI |
+| `crates/transport` | `hci-transport` | HCI over USB（"H2"。`nusb` を使用: WinUSB、macOS では IOKit、Linux では usbfs。または BlueCaster 独自の Windows ドライバーを使用）、仮想コントローラー（`tools/emu`）への H4 over TCP、Linux では `bluecaster-hci-open` が開く生のソケット上の HCI |
 | `crates/transport` | `bt-chips` | HCI の初期化前のコントローラーの準備: チップのローダー（`bringup`）、ファームウェアの検索、チップのプローブとチップスクリプト、チップの検出 |
 | `crates/transport` | `hci-socket-sys` | カーネルの Bluetooth ドライバーからコントローラーを引き継ぐ Linux のシステムコール: ソケットを開く、コントローラーをオフにする、バインドする。`bluecaster-hci-open` だけが使う |
 | `crates/transport` | `hci-open-proto` | コアが `bluecaster-hci-open` に渡す引数と、ヘルパーの応答 |
@@ -234,18 +264,19 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/transport` | `driver-logic` | BlueCaster 独自の USB ドライバーが Windows を呼び出さずに行う判断。ドライバーキットなしでテストできる。ドライバーだけが使う |
 | `crates/transport` | `driver-info` | USB アダプターとそのドライバーについて Windows が持つ情報を表すデータ: デバイスの ID と状態、ドライバーパッケージの INF、Zadig などのツールが生成したパッケージ、インストール済みのドライバー。`win-sys` が読み取り、`bt-chips` とコアが使う |
 | `crates/platform` | `win-sys` | Rust のライブラリがない Win32 API: MMCSS、既定のオーディオデバイス（IPolicyConfig）、WLAN API（AFH）、電源通知、Run キー、メディアキー、パイプの DACL、昇格、WinUSB ドライバーの割り当て（SetupAPI）、Windows 自身の Bluetooth（その無線、ペアリング済みのデバイス、リンクキー） |
-| `crates/platform` | `os-api` | コアが Windows から必要とする機能。役割ごとのトレイト（暗号化ファイル、USB アダプター、Windows 自身の Bluetooth、Wi-Fi、電源、システム情報、プロセス、入力、名前）とデータ型 |
-| `crates/platform` | `os-host` | `os-api` のトレイトを `win-sys` で実装する |
-| `crates/platform` | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）とパイプのフレーム |
+| `crates/platform` | `mac-sys` | 安全な Rust のライブラリがない macOS の API: オーディオスレッドのスケジューリング、オーディオデバイスの接続方法と音量、既定のデバイス、デバイスの変更通知、共有クロック、スリープと復帰、電源、macOS のバージョン、プロセスの CPU 時間とスレッド。ほかのシステムでは空 |
+| `crates/platform` | `os-api` | コアが OS から必要とする機能。役割ごとのトレイト（暗号化ファイル、USB アダプター、Windows 自身の Bluetooth、Wi-Fi、電源、システム情報、プロセス、入力、名前）とデータ型 |
+| `crates/platform` | `os-host` | `os-api` のトレイトを実装する。Windows では `win-sys`、macOS では `mac-sys`、Linux ではカーネルと D-Bus を使う |
+| `crates/platform` | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）、メッセージのフレーム、Linux と macOS 用の Unix ドメインソケット |
 | `crates/platform` | `service-trust` | BlueCaster サービスの状態を Windows に問い合わせ、パイプが本当にサービスのものかを確認する |
 | `crates/platform` | `session-host` | セッションに結び付いた処理（デバイスの一覧、キャプチャ、再生）を、1 つの窓口 `SessionHost` の裏で動かす。コアのプロセス内か、名前付きパイプでつないだセッションエージェント（`--session-agent`）で動く |
 | `crates/platform` | `extern-version` | `extern/` の各ライブラリが `extern/versions.txt` のコミットにあるかを、ビルド時に確認する |
 | `crates/app` | `bluecaster-core`（ディレクトリ `core`） | 状態機械、再接続、スリープと復帰、プロファイル、設定と v1 からの移行、音量の連動、出力のミュート、更新チェック、Realtek のファームウェアのダウンロード、受信機テストのクライアント、統計 |
 | `crates/app` | `ui-model` | ウィンドウ本体から切り離した、ウィンドウのロジック: ウィンドウから見たコアの状態、翻訳、表示の書式、各画面のルール。すべて通常の `cargo test` でテストできる |
-| `crates/app` | `ui-host` | ウィンドウのプロセスの、UI 以外の処理: コアとの接続、アプリ内の更新（署名は `minisign-verify` で確認）、サービスのアドオン、多重起動の防止、ログ |
+| `crates/app` | `ui-host` | ウィンドウのプロセスの、UI 以外の処理: コアとの接続、アプリ内の更新（署名は `minisign-verify` で確認）、サービスのアドオン、多重起動の防止、ログ。Windows 以外では、コアとの接続、多重起動の防止、ログだけが動く |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | BlueCaster が変更を加えたサードパーティのクレート。crates.io 版の代わりに使う |
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`: コア、トレイ（`tao` のイベントループ上の `tray-icon`）、IPC サーバー、`--cli` |
-| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ。ウィンドウは macOS でもビルドできるが、フライアウトは含まれない。システムごとに異なるコードは `os/windows` と `os/portable` にある |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`: 昇格ヘルパー |
 | `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | コアのために、カーネルの Bluetooth ドライバーからコントローラーを引き継ぐ Linux 用ヘルパー |
 
@@ -283,6 +314,8 @@ flowchart TD
 
 ウィンドウとコアは、ユーザーごとの名前付きパイプ `\\.\pipe\bluecaster-<user SID>` で通信します。パイプの DACL はそのユーザーだけを許可します。メッセージは、長さを先頭に付けた JSON フレームです。
 
+Linux と macOS では、コアは同じメッセージを Unix ドメインソケットでやり取りします。このソケットを開けるのは、そのユーザーだけです。パスは[連携（IPC）](integration#socket)を参照してください。
+
 ### 接続の流れ {#connection-sequence}
 
 ウィンドウは、ほかのクライアントと同じ方法で接続します。ハンドシェイク、イベント、リクエストについては、[連携（IPC）](integration#handshake)を参照してください。
@@ -292,7 +325,7 @@ flowchart TD
 
 ### エラー、購読、ほかのクライアント {#errors-subscriptions-and-other-clients}
 
-- **ほかのプログラム**も同じパイプを使います。[連携（IPC）](integration)を参照してください。
+- **ほかのプログラム**も、同じパイプまたはソケットを使います。[連携（IPC）](integration)を参照してください。
 - **エラー**は文章ではなく、パラメーター付きのコード（例: `adapter.driver_missing`）で返します。ウィンドウがそれを翻訳し、メッセージの横に対処方法を表示します。
 - **高頻度のデータ**（通信品質、ログ）は、画面が購読している間だけ送ります。
 
@@ -316,8 +349,11 @@ stateDiagram-v2
 | 状況 | 試行回数 |
 |:----------|:---------|
 | 接続の失敗 | 最大 3 回 |
-| リンクの切断 | 最大 3 回 |
+| リンクの切断: ヘッドホンが圏外に出た | すぐに 3 回、その後は約 9 分間に 10 回。後半の試行は開発者モードの設定で変更できる |
+| リンクの切断: ヘッドホンの電源が切られ、再び接続された | 最大 3 回 |
 | スタックの再起動後のリンクの切断（スリープのあと、またはアダプターが動かなくなったあと） | 最大 10 回 |
+
+ヘッドホンの電源が切られたときや、別のデバイスに切り替えられたときは、BlueCaster から接続しようとはしません。スマートフォンなどとの接続を奪ってしまうおそれがあるためです。代わりに、ヘッドホンが再接続してくるのを待ちます。
 
 PC がスリープに入るときは、コアは切れたリンクを失敗と数えずに BTstack を停止します。PC の復帰後に、コアが再接続します。
 
@@ -332,7 +368,7 @@ Windows 8 以降には、Microsoft 署名済みの WinUSB ドライバー（`win
    - これに対して Zadig / libwdi は、生成した INF を自己署名の証明書で署名します。
 4. **復元**: デバイスを削除（`DiUninstallDevice`）して再列挙します。
    - Windows が、最も順位の高いドライバー（通常は `BthUSB` かメーカーのドライバー）を選び直します。
-   - 割り当て前のドライバーは設定フォルダー（`driver\`）に記録しておき、復元後の結果と照合します。
+   - 割り当て前のドライバーは設定フォルダー（`adapters\driver\`）に記録しておき、復元後の結果と照合します。
    - `restore --records <folder>` は、記録のあるアダプターを 1 回の昇格でまとめて復元します。アンインストーラーは、ユーザーに確認したうえでこれを使います。
 
 **昇格**:
@@ -413,7 +449,7 @@ flowchart TD
 
 - **スタック**
   - USB（または TCP）の HCI トランスポートで、BTstack を専用スレッドで動かす
-  - ストリームエンドポイントの登録: ベンダーコーデック（LDAC、aptX HD、aptX、aptX LL、LHDC V5、FastStream、Opus、Opus 05、aptX Adaptive、SSC）と SBC（SBC XQ も使う）、AAC。合わせて 12 個（BTstack の `MAX_NR_AVDTP_STREAM_ENDPOINTS`）
+  - ストリームエンドポイントの登録: ベンダーコーデック（LDAC、aptX HD、aptX、aptX LL、LHDC V5、FastStream、Opus、Opus 05、aptX Adaptive、SSC）と SBC（SBC XQ も使う）、AAC。合わせて 12 個。BTstack の上限（`MAX_NR_AVDTP_STREAM_ENDPOINTS`）は、A2DP シンクツールと複数のヘッドホンの同時使用のために、これより大きくしてある
   - SDP レコードの登録: A2DP Source、AVRCP Controller、AVRCP Target。その設定がオンの間は、バッテリー残量のためだけに HFP Audio Gateway も
 - **接続**
   - SSP ペアリングの管理（Just Works、General Bonding。リンクキーを永続化）
@@ -425,10 +461,9 @@ flowchart TD
   - AVRCP の絶対音量とヘッドホンのボタン
   - AFH のホストチャネル分類と、通信品質の表示のための RSSI / AFH の読み取り
 - **ファームウェアの読み込み**
-  - Realtek と Broadcom は BTstack のチップセットドライバーで行う。BlueCaster 独自のスタックは、代わりに `bt-chips` のローダーを使う
-  - Intel（レガシーと TLV のブートローダー）は、共通のチップローダーのインターフェイス（`bringup`）上の Rust のコードで行う
-  - ローダー、チップのプローブ、チップスクリプトは `bt-chips` クレートにある。`bt-host` が自分のスレッドでそれらを動かす
-  - 読み込みの進捗は、アダプターの起動中にアダプター画面に表示する
+  - ほとんどの Realtek チップと、ファームウェアフォルダーにある Broadcom の `.hcd` ファイルは、BTstack のチップセットドライバーが読み込ませる
+  - `bt-chips` のローダーは、Intel、MediaTek、Qualcomm（AR30xx を含む）、Broadcom の Windows ドライバーに含まれるパッチ、ファームウェアが Realtek の Windows ドライバーにしかない Realtek チップ（`realtek_btnic`）に対応する。`bt-host` が自分のスレッドでこれらを動かす
+  - アダプターの起動中は、アダプター画面に読み込みの進捗が表示される
 - **開発者モード**
   - チップのプローブ: アダプターが標準の読み取りコマンドに何を答えるか。`logs\probe\` に JSON のレポートを保存する
   - チップスクリプト: テキストで書いた要求を、WinUSB のアダプターで実行する
@@ -457,16 +492,61 @@ Windows では、`audio-capture` は Windows Audio Session API（WASAPI）を使
   - セッションの音量は、ループバックのキャプチャに反映されます。
   - システムループバックでの配信中に、コアがその出力をミュートしている間（`bluecaster-core::mute_output`）も同様です。
 
-### ベンダーのプロトコル（`bluecaster-core::vendor`） {#vendor-protocols-bluecaster-corevendor}
+### ベンダーのプロトコル（`vendor-control`） {#vendor-protocols-bluecaster-corevendor}
 
-イヤホンによっては、純正アプリがイヤホン独自の RFCOMM サービスでモードを切り替えるまで、特定のコーデックやビットレートを提示しません。ベンダーごとのモジュールが、BlueCaster のリンクを使って同じ切り替えを行います。対象のイヤホンは、Device ID レコードにあるメーカーの ID で判別します。Device ID レコードがないイヤホンは、そのメーカーのイヤホンだけが持つサービスで判別します。デバイス名はユーザーが変更できるため、判別には使いません。
+イヤホンによっては、メーカーのアプリがイヤホン独自の RFCOMM サービスでモードを切り替えるまで、特定のコーデックやビットレートを提示しません。ベンダーごとのモジュールが、BlueCaster のリンクを使って同じ切り替えを行います。
+
+モジュールは `vendor-control` クレートにあり、`bluecaster-core` が `vendor` として再エクスポートしています。このクレートには、コーデックを切り替えないモジュールもあります。それらは、AirPods、Samsung、Bose、Sennheiser、Pixel Buds、realme、Xiaomi、1MORE、TOZO、Jabra、Jieli、Baseus、Haylou、Shokz、JBL、Bowers & Wilkins のノイズコントロール、イコライザー、マルチポイント、バッテリー残量のいずれかを扱います。
+
+モジュールは、対象のイヤホンを次のように判別します。
+
+- **Device ID レコード**: レコードにあるメーカーの ID で判別します。
+- **レコードがない場合**: そのメーカーのイヤホンだけが提供するサービスがあれば、そのメーカーのものとみなします。
+- **レコードの ID がチップメーカーのものである場合**: vivo、Sony、Nothing、Soundcore、Edifier、Sennheiser、realme、Xiaomi では、Device ID がどのメーカーを示していても、メーカー独自のサービスがあればそのメーカーのものとみなします（`Vendor::service_over_device_id`、`Vendor::claim`）。OPPO では、Device ID があれば必ず Device ID で判別します。
+- **既知の ID がない場合**: SoundPEATS、QCY、Moondrop のコーデックの切り替えは、**開発者 > ストリーム > ベンダー** で **常に** を選んだときだけ有効になります。その場合も、モジュールは何かを書き込む前に、デバイス自身の応答を確認します。
+- **プローブ**: Device ID でもサービスでもメーカーがわからない場合、ノイズコントロールでは、一部のメーカーのモジュールが順に問い合わせます（`probe.rs`）。各モジュールは、何も変更しない読み取りを 1 回だけ送り、応答がそのメーカーの形式だった場合だけ処理を続けます。
+- **デバイス名は使わない**: ユーザーが変更できるため、判別には使いません。
+
+コアは、接続のたびに Device ID をログに記録します（`vendor::device_id_text`。チップメーカーの ID にはその旨を付記します）。デバイスが公開しているメーカー独自のサービスから、該当するメーカーも記録します（`vendor::makers_by_service`）。開発者モードでは、**無線** タブのデバイスのカードに Device ID が表示されます（`RemoteChip.device_id`）。ユーザーは、まだ知られていない ID をここで確認して報告できます。
+
+表の Sony 以降のモジュールは、すべて次のとおりです。
+
+- 開発者モードでのみ動作し、実際のヘッドホンではまだ試していない
+- 表の下で説明する、共通のコーデック切り替えの仕組みを使う
+
+これらのモジュールと Huawei のモジュールは、プロファイルでコーデックを選んだときだけ動作します。自動のときは動作しません。
 
 | ベンダー | 動作するとき | モジュールが行うこと |
 |:-------|:----------|:---------------------|
-| **Huawei / Honor** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき。自動のときは行わない | イヤホンの「音質優先」モードをオンにして、接続し直す。それでも LDAC が出てこなければ、もともとこのモードがオフだったイヤホンではオフに戻す |
-| **OPPO** | LHDC V5 で配信するとき（選んだときも自動のときも） | イヤホンに 1 回だけ Hi-Res を要求し、その後に通知される内容を読むために 1 回だけ接続し直す。結果はデバイスのコーデックの情報（`device_codecs.json`）と一緒に記録され、`device.forget_codecs` で消すまで残る |
+| **Huawei / Honor** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき | イヤホンの「音質優先」モードをオンにして、接続し直す。それでも LDAC が現れなければ、もともとこのモードがオフだったイヤホンではオフに戻す |
+| **OPPO** | LHDC V5 で配信するとき（選んだときも自動のときも） | イヤホンに 1 回だけ Hi-Res を要求し、その後に通知される内容を読むために 1 回だけ接続し直す。結果はデバイスのコーデックの情報（`device_codecs.json`）と一緒に記録され、`device.forget_codecs` で消すまで残る。Hi-Res を要求しても何も増えなければ、もともと Hi-Res がオフだったイヤホンではオフに戻す |
+| **vivo / iQOO** | アダプターが LE Audio で配信できる場合に、[LE Audio の確認](#le-audio-check)の前。Device ID が別のメーカーを示していても、vivo 独自のサービスがあれば対象になる（TWS 5 Pro の Device ID は、チップメーカーの Bestechnic を示す） | ゲームモードをオンにする。イヤホンが LE Audio を提供するのは、ゲームモードのときだけであるため。確認で LE Audio が見つからなければ、もともとゲームモードがオフだったイヤホンではオフに戻す。BlueCaster でイヤホンを LE Audio で使う場合は、ゲームモードをオンのままにする |
+| **Sony** | プロファイルが LDAC を要求していて、ヘッドホンが LDAC を通知しないとき | 接続モードを音質優先にして、接続し直す。変更時にヘッドホンが再起動することがあるため、再接続は最長 15 秒間試みる。それでも LDAC が現れなければ、元のモードに戻す |
+| **Nothing / CMF** | プロファイルが LDAC または LHDC V5 を要求していて、イヤホンがそのコーデックを通知しないとき | ハイレゾコーデックの設定をそのコーデックにして、接続し直す。変更時にイヤホンが再起動することがあるため、再接続は最長 15 秒間試みる。そのコーデックがないとわかっている機種では何もしない。それでもコーデックが現れなければ、元の値に戻す |
+| **Soundcore** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき | イヤホンの LDAC の設定をオンにして、Sony のモジュールと同じように接続し直す。それでも LDAC が現れなければ、設定をオフに戻す。サービスの UUID は末尾の桁が機種ごとに異なるため、UUID の先頭部分だけで照合し、イヤホンの SDP レコードにある UUID を開く |
+| **EarFun** | プロファイルが LDAC、aptX、aptX HD、aptX Adaptive のいずれかを要求していて、イヤホンがそのコーデックを通知しないとき | シリアルポートサービスでイヤホンのコーデックの設定を読み取り、そのコーデックを提示させる値（LDAC または aptX 系）を書き込む。変更時にイヤホンは再起動する。Sony と同じように接続し直し、それでもコーデックが現れなければ元の値に戻す。シリアルポートサービスを持つデバイスは多いため、読み取りに EarFun の形式で応答しないデバイスには何も書き込まない |
+| **Technics** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき | イヤホンが返す機種名を読み取り、既知の Technics の機種の場合だけ処理を続ける。制御用のサービスはチップメーカーのもので、ほかのメーカーのイヤホンは同じコマンドを別の用途に使っているため。続いて、接続モードを LDAC が使えるモードにする。マルチポイントの設定は読み取るだけで、3 台のデバイスが許可されている場合は何も書き込まない |
+| **Edifier** | プロファイルが LDAC を要求していて、ヘッドホンが LDAC を通知しないとき | Edifier 独自のサービス（またはシリアルポートサービス）で、Edifier の 2 種類のパケット形式のどちらかを使い、LDAC の設定をオンにする。オンにするとヘッドホンが LDAC しか受け付けなくなることがあるため、LDAC が現れなければ設定をオフに戻す |
+| **Audio-Technica** | プロファイルが LDAC を要求していて、ヘッドホンが LDAC を通知しないとき | Realtek のチップを搭載した機種で、優先コーデックを LDAC にする。それでも LDAC が現れなければ、元の優先コーデックに戻す。ほかのチップの機種では、読み取りだけを行う |
+| **UGREEN** | プロファイルが LDAC を要求していて、ヘッドホンが LDAC を通知しないとき | シリアルポートサービスで Hi-Res の設定をオンにする。ただし、状態を読み取ってチェックサムが正しかった場合に限る。設定を元に戻すとき、ヘッドホンがデュアル接続とゲームモードをオフにしていれば、それらもオンに戻す |
+| **Cambridge Audio** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき | Cambridge Audio 独自の GAIA ベンダー ID を使い、イヤホンの有効なコーデックの一覧を読み取ってから、LDAC を追加する。元からあるコーデックは削除しない。このイヤホンでは、LDAC をオンにするとマルチポイントがオフになる。モジュールはマルチポイントの設定を書き込まない。LDAC が現れなければ、追加した LDAC だけを削除する |
+| **FiiO** | プロファイルが LDAC、aptX、aptX HD、AAC のいずれかを要求していて、レシーバーがそのコーデックを通知しないとき | FiiO Control は、チェックを付けていないコーデックをすべてオフにする。そのため、モジュールはレシーバーのコーデックの一覧にそのコーデックを追加する。元からあるコーデックは削除しない。それでもコーデックが現れなければ、元の一覧に戻す。変更するのは、モジュールがデバイスの種類を知っているレシーバーだけで、ほかのレシーバーでは読み取りだけを行う |
+| **SoundPEATS** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき。既知の ID がないため、**常に** のときだけ | シリアルポートサービスで LDAC の設定をオンにする。ただし、イヤホンが返すファームウェアの文字列が SoundPEATS の形式だった場合に限る。マルチポイントがオンのときは何も書き込まない |
+| **QCY** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき。既知の ID がないため、**常に** のときだけ。アダプターの LE 側が必要（LE Audio または補聴器がオン） | クラシックのアドレスが含まれる LE アドバタイズでイヤホンを見つけ、GATT で LDAC の設定をオンにする |
+| **Moondrop** | プロファイルが LDAC を要求していて、イヤホンが LDAC を通知しないとき。既知の ID がないため、**常に** のときだけ | Moondrop のアプリと同じコーデックの設定で LDAC をオンにする。ただし、イヤホンの機能の一覧に Moondrop のコーデック機能がある場合に限る |
 
 **開発者 > ストリーム > ベンダー** では、各モジュールを使う条件（自動、常に、使わない）を変更でき、ベンダーごとのオプションも設定できます。
+
+新しいモジュールは、ストリームに独自のコードを追加せず、共通の処理に組み込みます。追加するのは、`CodecSwitch`（その設定で使えるようになるコーデック、`ask`、`set_back`）を持つ `Vendor` のエントリーです。ストリームは、プロファイルで選んだコーデックに対応する切り替えを持つ、最初のメーカーのモジュールに要求します。設定を変えても現れなかったコーデックや、すでに設定済みだったコーデックは記録します（`device_codecs.json` の `switch_asked`）。そのため、接続のたびにヘッドホンへ要求することはありません。`untested` の印が付いたモジュールは、開発者モードでのみ動作します。
+
+#### クラシックデバイスの LE Audio の確認（`le_gatt_check`） {#le-audio-check}
+
+LE Audio に対応していても、それをアドバタイズしないイヤホンがあります。クラシックデバイスのペアリングで LE のキーも得られた場合、BlueCaster は最初のストリームを開始する前に、LE Audio に対応しているかどうかを確認します。
+
+- BlueCaster は LE で接続し、GATT サービスを読み取ります。PACS と ASCS を持つデバイスには LE Audio 側の情報を追加し、クラシック側と合わせて 1 台のデバイスとして保存します。
+- 結果は `device_codecs.json` に記録するので、確認はペアリングごとに 1 回だけです。確認に失敗した場合は、以降の接続でやり直します（合計で最大 3 回）。
+
+選んだコーデックが使えずに別のコーデックで配信しているとき、メーカーのアプリの設定が原因でそのコーデックが隠れていることがあります。Device ID またはメーカー独自のサービスから該当するメーカー（`vendor::APP_HINTS`）だとわかれば、その配信中、ホームに確認すべきアプリが表示されます。ほかの画面では、コーデックの警告マークにアプリの名前が表示されます。この案内はベンダーのプロトコルを使わないため、すべてのユーザーに表示されます。
 
 ### ペアリング（`link_keys`、`win-sys::bt_keys`） {#pairings-link_keys-win-sysbt_keys}
 
@@ -482,7 +562,7 @@ Windows では、`audio-capture` は Windows Audio Session API（WASAPI）を使
 - `pairing\` の鍵のファイル（リンクキー、LE のボンディング情報、コーディネートセット、Windows から引き継いだ LE のキー、置き換えた Windows のキー）は、DPAPI で Windows のユーザーごとに暗号化します（`win-sys::dpapi`）。
 - ほかのユーザーは読み取れません。ファイルを別の PC にコピーしても、その PC では読み取れません。
 - 以前のバージョンの平文のファイルは、読み込んだあと暗号化して書き直します。
-- 復号できないファイルは `<名前>.undecryptable` として残し、そのデバイスはペアリングし直します。
+- 復号できないファイルは `<name>.undecryptable` として残し、そのデバイスはペアリングし直します。
 - BTstack の LE の TLV は、BlueCaster 自身が保持します（`bt-store` の `TlvFile`。内容は `btstack_tlv_windows` が書いていたものと同じ）。
 - 復元のときに管理者権限のヘルパーが読む `keys_for_windows.json` は、平文のままです。ヘルパーが別の管理者アカウントで動くことがあるためです。このファイルはヘルパーの終了時に削除します。
 
@@ -621,7 +701,7 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
 | `devices\devices.txt` | 既知のデバイス |
 | `devices\le_audio_devices.txt` | LE Audio: デバイス一覧の LE Audio の項目 |
 | `devices\le_audio_sets.txt` | LE Audio: 保存済みデバイスのコーディネートセット（メンバーのアドレスのみ。左右のイヤホンは 1 台のデバイスとして扱う） |
-| `devices\device_codecs.json` | クラシックの各デバイスが前回の接続で提示した内容（と、OPPO のイヤホンに Hi-Res を求めたかどうか） |
+| `devices\device_codecs.json` | クラシックの各デバイスが前回の接続で提示した内容（OPPO のイヤホンに Hi-Res を要求したか、LE Audio の確認を済ませたか、メーカーの設定を変えても現れなかったコーデックも記録する） |
 | `pairing\link_keys.txt` | リンクキー。v1 や 2.0.x でペアリングしたヘッドホンは、ペアリングし直さずに再接続する |
 | `pairing\le_audio_bonds.tlv`、`pairing\le_audio_csip.txt` | LE Audio: LE のボンディング情報（GATT サーバーが保持する CCC の値を含む）とコーディネートセット |
 | `pairing\windows_le_keys.txt`、`pairing\replaced_windows_keys.json` | Windows から引き継いだ LE のキー（スタックが取り込むまで）と、**元のドライバーに戻す** で置き換えた Windows のキー |
@@ -655,7 +735,7 @@ AAC と SBC は、A2DP の仕様で定義された標準のコーデック ID �
   - CMake でビルドするのは、開発者向けツールの `tools/a2dp_decode` だけです。
 - **TypeScript の型**（サードパーティのツール向け）: `cargo test -p ipc export_bindings` が Rust の型から IPC プロトコルの TypeScript の型を生成し、`crates/platform/ipc/bindings` に出力します。
 - **言語ファイル**（`app/lang/*.json`）: ウィンドウとコアのトレイメニューの両方で使います。
-- **リリース**: `installer/build-release.ps1` が、インストーラー（Inno Setup、`installer/BlueCaster.iss`）、ポータブル zip、更新用のマニフェストを作成します。[ビルド](building)を参照してください。
+- **リリース**: `installer/build-release.ps1` が、インストーラー（Inno Setup、`installer/BlueCaster.iss`）、ポータブル zip、シンボルの zip、更新用のマニフェストを作成します。[ビルド](building)を参照してください。
 
 ## 重要な注意事項 {#important-considerations}
 

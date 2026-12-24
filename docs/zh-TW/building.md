@@ -35,7 +35,7 @@ cd BlueCaster
 pwsh ./build.ps1
 ```
 
-也可以在檔案總管中按兩下 `build.bat`。`build.bat` 會執行 `build.ps1`，並在結束時等待按鍵。`build.bat -Test` 會把參數一併傳入。
+也可以在檔案總管中按兩下 `build.bat`。`build.bat` 會執行 `build.ps1`，並把參數一併傳入（`build.bat -Test`）。沒有加上參數時，主控台視窗會保持開啟，直到您按下任意鍵。
 
 `build.ps1` 會把三個程式建置到 `target/release/`：
 
@@ -53,7 +53,7 @@ pwsh ./build.ps1
 | 參數 | 效果 |
 |:-------|:-------|
 | `-Debug` | dev 設定檔，輸出到 `target/debug/` |
-| `-Test` | 同時執行 [測試](#tests) 中的檢查 |
+| `-Test` | 同時執行 [測試](#tests) 中的檢查，但不包括 `check_layers.py` |
 | `-Decoder` | 同時建置解碼工具 |
 | `-Emu` | 同時執行 [模擬器測試](#emu)；`-Emu -Codecs sbc,ldac` 只測試這些編解碼器 |
 | `-Release -Arch x64` 或 `-Release -Arch arm64` | 只執行發行指令碼，請參閱 [發行套件](#release-packages) |
@@ -66,11 +66,11 @@ cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-
 
 ## 在 Linux 上建置 {#linux}
 
-在 Linux 上只能建置命令列程式 `bluecaster-core`。在 Ubuntu 24.04 或 Debian 上，請先安裝所需的套件，再進行建置：
+在 Linux 上可以建置命令列程式 `bluecaster-core` 及其輔助程式 `bluecaster-hci-open`。Linux 版沒有視窗。在 Ubuntu 24.04 或 Debian 上，請先安裝所需的套件，再進行建置：
 
 ```bash
 sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
-cargo build --release -p bluecaster-core-exe
+cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
 ```
 
 擷取聲音的測試還需要 `pipewire`、`pipewire-bin` 與 `wireplumber` 套件。這些測試會在自己的 PipeWire 工作階段中執行，與桌面的工作階段分開：
@@ -114,7 +114,11 @@ BlueCaster/
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
+├── drivers/                BlueCaster's own Windows drivers, in development, each a separate workspace
+│   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
+│   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
+├── packaging/              Linux: udev rule and scripts for adapter access
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
@@ -128,7 +132,12 @@ BlueCaster/
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: checks / decodes the media stream in an HCI capture (.pklg)
     ├── emu/                End-to-end test against a virtual Bluetooth sink (Python)
-    └── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── nrf5340-hci/        Firmware that turns an nRF5340 DK into an adapter for Auracast
+    ├── sign-update/        Signs the installer for in-app updates
+    ├── ui-shot/            Takes screenshots of the window's screens
+    ├── check_lang.py       Checks the language files
+    └── check_layers.py     Checks the dependencies between the crate layers
 ```
 
 ## 測試 {#tests}
@@ -174,7 +183,7 @@ pwsh installer/build-release.ps1 -Arch x64
 
 `tools/emu` 會在同一台電腦上，把每種編解碼器從 BlueCaster 串流到虛擬藍牙接收端，不需要介面卡或耳機。
 
-- 只能在 Windows 上執行。
+- 可在 Windows、Linux 與 macOS 上執行。以下命令適用於 Windows。在 Linux 與 macOS 上，CI 只執行 SBC 案例。
 - 需要建置解碼工具用的 **CMake**（隨附於 Visual Studio）。
 
 ```bash
@@ -225,8 +234,16 @@ flowchart LR
 | `--codecs sbc aac ...` | 只測試這些編解碼器（`sbc sbcxq aac aptx aptxhd aptxll ldac lhdcv5 faststream opus opus05`）或協商案例（取樣率、低 bitpool、SBC 訊框設定、aptX Adaptive、SSC、...；`-h` 會列出全部）；預設：全部 |
 | `--le-audio [case ...]` | 改為執行 LE Audio 案例（預設：全部） |
 | `--auracast [case ...]` | 改為執行 Auracast 案例（預設：全部） |
-| `--scan [case ...]` | 改為執行裝置掃描案例（`eir`、`name-request`） |
-| `--link [case ...]` | 改為執行連結案例（`disconnect`、`device-link`、`device-a2dp`、`device-stream`、`restart-on-link`） |
+| `--scan [case ...]` | 改為執行裝置掃描案例（`eir`、`name-request`、`le-audio`） |
+| `--sink [case ...]` | 改為執行 A2DP 接收工具案例：模擬手機將每種編解碼器的串流重播給 BlueCaster，另外也測試音量、同時串流到耳機，以及 BlueCaster 到 BlueCaster |
+| `--link [case ...]` | 改為執行連結案例（中斷連線、重新連線、由裝置發起的連線；`-h` 會列出全部） |
+| `--voice [case ...]` | 改為執行耳機麥克風案例（HFP） |
+| `--le-pairing [case ...]` | 改為執行以 LE 與傳統藍牙兩種方式配對同一裝置的案例 |
+| `--multi [case ...]` | 改為執行使用多副耳機的案例 |
+| `--asha [case ...]` | 改為執行助聽器案例 |
+| `--hid [case ...]` | 改為執行鍵盤和滑鼠案例 |
+| `--peer [case ...]` | 改為執行 [偵錯對端](../debug-peer) 案例 |
+| `--jobs <n>` | 同時執行的案例數（預設 1） |
 | `--duration <s>` | 每種編解碼器的串流秒數（預設 5） |
 | `--max-packet <bytes>` | 直接傳給 BlueCaster（媒體封包大小上限，請參閱 [使用方式](usage)） |
 | `--bluecaster <exe>` | 要測試的核心（預設 `target/release/bluecaster-core.exe`） |

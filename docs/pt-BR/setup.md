@@ -75,7 +75,7 @@ Dispositivos que o Windows pareou por meio deste adaptador, como um teclado ou m
 
 #### Cabos virtuais {#virtual-cables}
 
-Dispositivos novos usam o **Hi-Fi Cable** como origem se ele estiver instalado. Caso contrário, usam o VB-CABLE.
+O BlueCaster escolhe a fonte de saída e o cabo do microfone de um dispositivo novo de acordo com os cabos instalados ([detalhes](usage#microphone-cables)).
 
 | Cabo | Recomendado para | No assistente |
 |:--|:--|:--|
@@ -83,7 +83,7 @@ Dispositivos novos usam o **Hi-Fi Cable** como origem se ele estiver instalado. 
 | VB-CABLE | O microfone dos fones de ouvido | **Instalar** baixa e instala o pacote da VB-Audio (1,3 MB) |
 
 - Se a solicitação de administrador do VB-CABLE não aparecer, reinicie o Windows.
-- Quando o BlueCaster encontra um cabo novo, os dispositivos configurados com **Dispositivo padrão** passam a usar esse cabo.
+- Quando você instala um cabo depois, o BlueCaster reconfigura os dispositivos que ele configurou automaticamente.
 
 {: .note }
 Os dois cabos são donationware da VB-Audio ([vb-cable.com](https://vb-cable.com/)). O BlueCaster não inclui o VB-CABLE, e as doações vão para a VB-Audio. Empresas e outras organizações precisam de uma licença por instalação ([licenciamento](https://vb-audio.com/Services/licensing.htm)).
@@ -246,7 +246,8 @@ Adaptadores USB Bluetooth 5.0+ funcionam melhor com taxas de bits altas, como as
 | Chipset | Produtos de exemplo | Firmware | Observações |
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | Do driver da Realtek, ou [baixe-o](#firmware) | O mais testado |
-| Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | Do driver da Realtek para Windows, ou o arquivo indicado no registro | Ainda não testado em hardware real |
+| Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT | Do driver da Realtek para Windows, ou o arquivo indicado no registro | Ainda não testado em hardware real |
+| Realtek | RTL8922A (`0BDA:D922`) | Do driver da Realtek para Windows, ou o arquivo indicado no registro | Funciona, inclusive com LE Audio |
 | Realtek | Adaptadores RTL8761C (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | Não é necessário | Funcionam sem configuração extra |
 | Realtek | RTL8922D | – | Incompatível ([ajude a adicionar suporte](chip-support)) |
 | CSR | Adaptadores CSR8510 | Não é necessário | Funcionam sem configuração extra |
@@ -255,10 +256,11 @@ Adaptadores USB Bluetooth 5.0+ funcionam melhor com taxas de bits altas, como as
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | Do driver Wi-Fi: mantenha o Wi-Fi ligado | Ainda não testado em hardware real |
 | Actions | Adaptadores ATS2851 (`10D7:B012`) | Não é necessário | Ainda não testado em hardware real |
 | Broadcom | ASUS BT400 (BCM20702), outros BCM20702 / BCM20703 / BCM43142 | Patch opcional ([detalhes](#broadcom-details)) | Funciona sem o patch |
-| Intel | 7260 / 3160 / 7265 / 3165 / 3168 / 8260 / 8265 / 9260 / AX200 / AX201 / AX210 / AX211 | `ibt-*.sfi` + `ibt-*.ddc` ([detalhes](#intel-details)) | A leitura dos arquivos do driver da Intel ainda não foi testada em hardware real |
-| MediaTek | MT7925, MT7927, MT7922, MT7921, MT7902 (AMD RZ717, RZ738, RZ616, RZ608) | `BT_RAM_CODE_MT*_hdr.bin` do driver da MediaTek, ou `mediatek/` do linux-firmware | O MT7927 ainda não foi testado em hardware real |
+| Intel | 7260 / 3160 / 7265 / 3165 / 3168 / 8260 / 8265 / 9260 / 9560 / AX200 / AX201 / AX210 / AX211 | `ibt-*.sfi` + `ibt-*.ddc` ([detalhes](#intel-details)) | A leitura dos arquivos do driver da Intel ainda não foi testada em hardware real |
+| MediaTek | MT7925, MT7927, MT7922, MT7921, MT7920, MT7902 (AMD RZ717, RZ738, RZ616, RZ608) | `BT_RAM_CODE_MT*_hdr.bin` do driver da MediaTek, ou `mediatek/` do linux-firmware | Os MT7927, MT7920 e MT7902 ainda não foram testados em hardware real |
 | MediaTek | MT7663 | Arquivo de patch do driver da MediaTek, ou o arquivo indicado no registro | Ainda não testado em hardware real |
-| Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | Do driver da Qualcomm, ou `qca/` do linux-firmware | Ainda não testado em hardware real |
+| Qualcomm | WCN785x (FastConnect 7800) | Do driver da Qualcomm, ou `qca/` do linux-firmware | Funciona, inclusive o microfone. Um relato de usuário até agora |
+| Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900) | Do driver da Qualcomm, ou `qca/` do linux-firmware | Ainda não testado em hardware real |
 | Qualcomm Atheros | AR3012 e outros AR30xx (notebooks mais antigos) | Do driver da Qualcomm Atheros, ou os arquivos indicados no registro | Ainda não testado em hardware real |
 | MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Incompatíveis ([ajude a adicionar suporte](chip-support)) |
 
@@ -286,16 +288,16 @@ O BlueCaster usa o primeiro adaptador com WinUSB que encontra. Para usar outro, 
 
 Ainda não há uma versão para Linux. Você pode compilar o `bluecaster-core`, o programa de linha de comando do BlueCaster, [a partir do código-fonte](building#linux). O BlueCaster ainda não foi testado no Linux com adaptadores USB reais.
 
-No Linux, você não precisa instalar nenhum driver. O BlueCaster pode usar um adaptador de duas maneiras:
+No Linux, você não precisa instalar nenhum driver. O BlueCaster pode usar um adaptador de duas maneiras e escolhe uma delas automaticamente:
 
 | | Pelo driver do sistema | Diretamente |
 |:--|:--|:--|
-| Adaptadores | Todos os adaptadores Bluetooth compatíveis com o Linux, inclusive os integrados | Apenas alguns adaptadores USB. Muitos adaptadores Realtek, como o TP-Link UB500, não funcionam |
+| Adaptadores | Todos os adaptadores Bluetooth compatíveis com o Linux, inclusive os integrados | Apenas alguns adaptadores USB |
 | Microfone dos fones de ouvido | Sem suporte | Ainda sem suporte |
 | Preparação | Instalar um pequeno programa auxiliar | Instalar uma regra do udev |
-| Opção | `--hci-socket hci0` | Nenhuma (padrão) |
+| Opção para sempre usar esta maneira | `--adapter-way system` | `--adapter-way direct` |
 
-Comece pelo driver do sistema. Use o adaptador diretamente apenas se você não puder instalar o programa auxiliar.
+Comece pelo driver do sistema, que funciona com a maioria dos adaptadores. Se você preparar as duas maneiras, o BlueCaster usa o adaptador diretamente quando possível. Caso contrário, ele usa o driver do sistema.
 
 Nenhuma das duas maneiras oferece suporte ao LE Audio por enquanto.
 
@@ -316,17 +318,13 @@ Enquanto o BlueCaster usa um adaptador, o Bluetooth do próprio sistema não pod
    sudo sh packaging/linux/install-helper.sh
    ```
 
-3. Descubra o nome do seu adaptador. O primeiro adaptador geralmente é `hci0`.
+3. Inicie o BlueCaster com o endereço Bluetooth dos seus fones de ouvido:
 
    ```bash
-   ls /sys/class/bluetooth
+   target/release/bluecaster-core --cli -d XX:XX:XX:XX:XX:XX
    ```
 
-4. Inicie o BlueCaster com esse nome e o endereço Bluetooth dos seus fones de ouvido:
-
-   ```bash
-   target/release/bluecaster-core --cli --hci-socket hci0 -d XX:XX:XX:XX:XX:XX
-   ```
+   Se você também instalou a regra do udev, adicione `--adapter-way system`.
 
 - **Permissão:** O programa auxiliar abre o adaptador para o BlueCaster, então você pode executar o BlueCaster sem `sudo`. Todos os usuários deste computador podem usar o programa auxiliar.
 - **Atualizações:** Execute o script de instalação novamente depois de atualizar o BlueCaster.
@@ -347,6 +345,20 @@ Enquanto o BlueCaster usa um adaptador, o Bluetooth do próprio sistema não pod
 - **Devolver o adaptador ao sistema:** Feche o BlueCaster. Se o Bluetooth do sistema ainda não conseguir usar o adaptador, desconecte o adaptador e conecte-o novamente.
 - **Firmware:** O BlueCaster procura primeiro na própria pasta de firmware e depois em `/lib/firmware`. O BlueCaster não consegue ler arquivos compactados (`.zst`, `.xz`). Descompacte esses arquivos na pasta de firmware do BlueCaster.
 - **Adaptadores Realtek:** O carregador de firmware para adaptadores como o TP-Link UB500 é novo e ainda não foi testado em hardware real. Consulte [Chips Realtek no Linux](chip-support#realtek-chips-on-linux).
+
+### Escolher o adaptador {#linux-choose-adapter}
+
+Se o seu computador tiver vários adaptadores, escolha um com `-u`. Para escolher como o BlueCaster usa o adaptador, adicione `--adapter-way`. As duas opções funcionam com `--cli` e quando o BlueCaster [é executado em segundo plano](integration#socket).
+
+| Opção | Efeito |
+|:--|:--|
+| `-u 0bda:8771` | Usa o adaptador USB com este ID de fornecedor e de produto |
+| `-u hci0` | Usa o adaptador que o sistema chama de `hci0`. `ls /sys/class/bluetooth` lista os nomes |
+| `--adapter-way auto` | Escolhe automaticamente como usar o adaptador (padrão) |
+| `--adapter-way direct` | Sempre usa o adaptador diretamente |
+| `--adapter-way system` | Sempre usa o driver do sistema |
+
+Se você desconectar o adaptador, conecte-o novamente à mesma porta USB. O BlueCaster encontra o adaptador de novo, mesmo que o nome `hci` dele tenha mudado.
 
 ### Escolher o que enviar {#linux-sound}
 

@@ -35,7 +35,7 @@ cd BlueCaster
 pwsh ./build.ps1
 ```
 
-エクスプローラーで `build.bat` をダブルクリックしても同じです。`build.bat` は `build.ps1` を実行し、最後にキー入力を待ちます。`build.bat -Test` のようにスイッチも渡せます。
+エクスプローラーで `build.bat` をダブルクリックしても同じです。`build.bat` は `build.ps1` を実行し、指定したスイッチをそのまま渡します（`build.bat -Test`）。スイッチを付けない場合、コンソールウィンドウは何かキーを押すまで開いたままです。
 
 `build.ps1` は、3 つのプログラムを `target/release/` に作成します。
 
@@ -53,7 +53,7 @@ pwsh ./build.ps1
 | スイッチ | 動作 |
 |:-------|:-------|
 | `-Debug` | 開発プロファイル、`target/debug/` |
-| `-Test` | [テスト](#tests)のチェックも実行 |
+| `-Test` | [テスト](#tests)のチェックも実行（`check_layers.py` を除く） |
 | `-Decoder` | デコーダーツールもビルド |
 | `-Emu` | [エミュレーターテスト](#emu)も実行。`-Emu -Codecs sbc,ldac` で指定したコーデックだけをテスト |
 | `-Release -Arch x64` または `-Release -Arch arm64` | リリーススクリプトだけを実行。[リリースパッケージ](#release-packages)を参照 |
@@ -66,11 +66,11 @@ cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-
 
 ## Linux でのビルド {#linux}
 
-Linux でビルドできるのは、コマンドラインプログラムの `bluecaster-core` だけです。Ubuntu 24.04 または Debian では、必要なパッケージをインストールしてからビルドします。
+Linux では、コマンドラインプログラムの `bluecaster-core` と、そのヘルパーの `bluecaster-hci-open` をビルドできます。ウィンドウはありません。Ubuntu 24.04 または Debian では、必要なパッケージをインストールしてからビルドします。
 
 ```bash
 sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
-cargo build --release -p bluecaster-core-exe
+cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
 ```
 
 音声を取り込むテストには、`pipewire`、`pipewire-bin`、`wireplumber` パッケージも必要です。テストは、デスクトップのセッションとは別の、専用の PipeWire セッションで実行されます。
@@ -114,7 +114,11 @@ BlueCaster/
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
+├── drivers/                BlueCaster's own Windows drivers, in development, each a separate workspace
+│   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
+│   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
+├── packaging/              Linux: udev rule and scripts for adapter access
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
@@ -128,7 +132,12 @@ BlueCaster/
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: checks / decodes the media stream in an HCI capture (.pklg)
     ├── emu/                End-to-end test against a virtual Bluetooth sink (Python)
-    └── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── nrf5340-hci/        Firmware that turns an nRF5340 DK into an adapter for Auracast
+    ├── sign-update/        Signs the installer for in-app updates
+    ├── ui-shot/            Takes screenshots of the window's screens
+    ├── check_lang.py       Checks the language files
+    └── check_layers.py     Checks the dependencies between the crate layers
 ```
 
 ## テスト {#tests}
@@ -174,7 +183,7 @@ pwsh installer/build-release.ps1 -Arch x64
 
 `tools/emu` は、BlueCaster からすべてのコーデックを同じ PC 上の仮想 Bluetooth シンクに配信します。アダプターもヘッドホンも不要です。
 
-- Windows 専用です。
+- Windows、Linux、macOS で動作します。以下のコマンドは Windows 用です。Linux と macOS では、CI が実行するのは SBC のケースだけです。
 - デコーダーツール用に **CMake**（Visual Studio に同梱）が必要です。
 
 ```bash
@@ -225,8 +234,16 @@ flowchart LR
 | `--codecs sbc aac ...` | これらのコーデック（`sbc sbcxq aac aptx aptxhd aptxll ldac lhdcv5 faststream opus opus05`）またはネゴシエーションのケース（サンプルレート、低い bitpool、SBC のフレーム設定、aptX Adaptive、SSC、...。`-h` で一覧を表示）だけをテスト。既定: すべて |
 | `--le-audio [case ...]` | 代わりに LE Audio のケースを実行（既定: すべて） |
 | `--auracast [case ...]` | 代わりに Auracast のケースを実行（既定: すべて） |
-| `--scan [case ...]` | 代わりにデバイス検索のケースを実行（`eir`、`name-request`） |
-| `--link [case ...]` | 代わりにリンクのケースを実行（`disconnect`、`device-link`、`device-a2dp`、`device-stream`、`restart-on-link`） |
+| `--scan [case ...]` | 代わりにデバイス検索のケースを実行（`eir`、`name-request`、`le-audio`） |
+| `--sink [case ...]` | 代わりに A2DP シンクツールのケースを実行。模擬のスマートフォンが、各コーデックのストリームを BlueCaster に送信する。音量、ヘッドホンへの同時配信、BlueCaster どうしの接続もテストする |
+| `--link [case ...]` | 代わりにリンクのケースを実行（切断、再接続、デバイス側から開く接続。`-h` で一覧を表示） |
+| `--voice [case ...]` | 代わりにヘッドセットマイク（HFP）のケースを実行 |
+| `--le-pairing [case ...]` | 代わりに、1 台のデバイスを LE と Classic の両方でペアリングするケースを実行 |
+| `--multi [case ...]` | 代わりに、複数のヘッドホンを使うケースを実行 |
+| `--asha [case ...]` | 代わりに補聴器のケースを実行 |
+| `--hid [case ...]` | 代わりにキーボードとマウスのケースを実行 |
+| `--peer [case ...]` | 代わりに[デバッグピア](../debug-peer)のケースを実行 |
+| `--jobs <n>` | 同時に実行するケースの数（既定 1） |
 | `--duration <s>` | コーデックごとの配信時間（秒。既定 5） |
 | `--max-packet <bytes>` | BlueCaster に渡す値（最大メディアパケットサイズ。[使い方](usage)を参照） |
 | `--bluecaster <exe>` | テストするコア（既定 `target/release/bluecaster-core.exe`） |

@@ -70,7 +70,7 @@ Les latences sont des valeurs typiques, non mesurées avec BlueCaster.
 {: .note }
 **Seul l'aptX classique vous intéresse ?** Windows prend déjà en charge l'aptX classique : BlueCaster n'est donc pas nécessaire dans ce cas.
 
-### Remarques sur les codecs
+### Remarques sur les codecs {#codec-notes}
 
 | Codec | Remarques |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Casque"]
 ```
 
-BlueCaster contourne la pile Bluetooth de Windows : [BTstack](https://github.com/bluekitchen/btstack) pilote directement l'adaptateur USB via WinUSB. Fermer la fenêtre n'interrompt pas l'audio ([Architecture](architecture)).
+BlueCaster contourne la pile Bluetooth de Windows : [BTstack](https://github.com/bluekitchen/btstack) pilote directement l'adaptateur USB via WinUSB. Par défaut, l'audio continue quand vous fermez la fenêtre ([Architecture](architecture)).
 
 ## En savoir plus
 

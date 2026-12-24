@@ -68,7 +68,7 @@ Latency values are typical figures, not measured with BlueCaster.
 {: .note }
 **Only need classic aptX?** Windows already supports classic aptX, so you don't need BlueCaster for it.
 
-### Codec notes
+### Codec notes {#codec-notes}
 
 | Codec | Notes |
 |:--|:--|
@@ -123,7 +123,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Headphones"]
 ```
 
-BlueCaster bypasses the Windows Bluetooth stack: [BTstack](https://github.com/bluekitchen/btstack) controls the USB adapter directly through WinUSB. Closing the window does not stop the audio ([Architecture](architecture)).
+BlueCaster bypasses the Windows Bluetooth stack: [BTstack](https://github.com/bluekitchen/btstack) controls the USB adapter directly through WinUSB. By default, the audio continues when you close the window ([Architecture](architecture)).
 
 ## More
 

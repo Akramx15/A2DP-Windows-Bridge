@@ -69,8 +69,8 @@ A seam is a trait that one layer calls and another layer implements. BlueCaster 
 |:--|:--|:--|:--|
 | The encoder and the codec negotiation | `codec-api`, `a2dp-caps` | `codec`, `pipeline`, the core | The `codec-*` crates |
 | A connected device (RFCOMM, L2CAP, GATT, SDP) | `link-api` | `vendor-control` and other profile code | `bt-host` |
-| The Bluetooth stack, by role | `bt-api` | The core | `bt-host` |
-| The transport to the adapter | `bt-hci` (`TransportSource`) | `bt-host` | `hci-transport` |
+| The Bluetooth stack, by role | `bt-api` | The core | `bt-host` (BTstack, Windows), `bt-stack-host` (BlueCaster's own stack, Linux and macOS) |
+| The transport to the adapter | `bt-hci` (`TransportSource`) | `bt-host`, `bt-stack` | `hci-transport` |
 | The operating system, by role | `os-api` | The core | `os-host` |
 
 Rules for a seam:

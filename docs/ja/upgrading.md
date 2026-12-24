@@ -87,7 +87,7 @@ v2 は v1 が保存したリンクキーを読み込むので、v1 でペアリ�
 - **Grado GW100x**: 1.0.9 には aptX Adaptive のエンコーダーがなかったため、クラシック aptX を送っていました。
 - **LHDC V5**: v1.1.1-beta.1 で、1000 kbps / 192 kHz の動作が初めて確認されました（[#50](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/50)）。v2 も同じエンコーダーを使います。
 - **aptX Adaptive**: 2.0.2-beta.6 で、EarFun Air Pro 4+ での 48 kHz の動作が初めて確認されました（[#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86)）。
-- **OPPO Enco Free4**: 2.0.2-beta.18 の 1 回だけの Hi-Res の要求は、このイヤホンではまだ確認していません。
+- **OPPO Enco Free4**: Hi-Res の要求は、2.0.2-beta.17 で初めて動作を確認しました（LHDC V5、1000 kbps / 192 kHz）。2.0.2-beta.18 からは、接続のたびではなく 1 回だけ要求します。
 - **Huawei FreeBuds Pro 4**: 1.0.16 では SBC と AAC しか提示しませんでした。それ以降のバージョンでは、LDAC を選ぶとイヤホンを「音質優先」モードに切り替えます。
 - **Huawei FreeBuds Neo**: 2.0.1 では SBC と AAC しか提示しませんでした。2.0.2-beta.13 から LDAC が動作します。
 - **EDIFIER W820NB**: 1.0.16 で LDAC が失敗しました。1.0.17 で修正しましたが、まだ確認されていません。

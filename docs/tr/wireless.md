@@ -39,13 +39,13 @@ flowchart TD
     radio & rate --> rep["Hâlâ kesiliyor mu?<br>Güncelleyin (6. adım), sonra bildirin"]
 ```
 
-### 1. Bu bilgisayardaki diğer Bluetooth bağdaştırıcılarını kapatın
+### 1. Bu bilgisayardaki diğer Bluetooth bağdaştırıcılarını kapatın {#1-turn-off-the-other-bluetooth-adapters-in-this-pc}
 
 Bilgisayarın yerleşik Bluetooth'u, BlueCaster'ın bağdaştırıcısının yanında sinyal göndermeye devam eder. Ayrıca bilgisayardaki kulaklık uygulaması yerleşik bağdaştırıcı üzerinden bağlanabilir ve kulaklığa ikinci bir bağlantı açabilir.
 
 **Yapılacaklar**: Yerleşik bağdaştırıcıyı en azından test süresince Aygıt Yöneticisi'nde devre dışı bırakın. BlueCaster etkin başka bir bağdaştırıcı algıladığında Giriş ekranında bir uyarı gösterir.
 
-### 2. Kulaklığa yalnızca tek bir bağlantı bırakın
+### 2. Kulaklığa yalnızca tek bir bağlantı bırakın {#2-give-the-headphones-one-connection-only}
 
 Her bağlantı, radyo kanalında süre kaplar. Çoklu nokta (çift bağlantı) açıkken bazı kulaklıklar daha az codec veya daha düşük bir bit hızı da sunar. Sony kulaklıklar LDAC'ı kapatır. Kulaklığın yardımcı uygulamasını yalnızca pil veya ekolayzer için kullansanız bile bu uygulama da bir bağlantı sayılır.
 
@@ -56,13 +56,13 @@ Her bağlantı, radyo kanalında süre kaplar. Çoklu nokta (çift bağlantı) a
 3. Telefondaki ve bilgisayardaki yardımcı uygulamayı kapatın.
 4. BlueCaster'dan yeniden bağlanın.
 
-### 3. Bağdaştırıcının yerini değiştirin
+### 3. Bağdaştırıcının yerini değiştirin {#3-move-the-adapter}
 
 - Bir **USB 2.0 bağlantı noktası** veya kısa bir USB uzatma kablosu kullanın. USB 3 bağlantı noktaları 2,4 GHz bandında parazit yayar.
 - Bağdaştırıcıyı fare, klavye ve kulaklık seti alıcıları gibi **diğer kablosuz alıcılardan uzak tutun**.
 - Bağdaştırıcının **kulaklığı doğrudan görmesini** sağlayın. Bağdaştırıcıyı masanın üzerine taşıyan bir uzatma kablosu en çok işe yarar.
 
-### 4. 2,4 GHz Wi-Fi'yi bağlantıdan uzak tutun
+### 4. 2,4 GHz Wi-Fi'yi bağlantıdan uzak tutun {#4-keep-24-ghz-wi-fi-away-from-the-link}
 
 Bu bilgisayarı 5 veya 6 GHz Wi-Fi'ye bağlayın. Mümkünse telefonu ve yakındaki cihazları da 5 veya 6 GHz'e geçirin.
 
@@ -74,7 +74,7 @@ AFH Otomatik olarak ayarlıyken BlueCaster, bağdaştırıcıya bu bilgisayarın
 
 Bir bildirimde bu ayar, LDAC 990 kbps kayıplarını 5 dakikada yaklaşık 1.700 paketten 15 dakikada 33 pakete düşürdü. Bkz. [Bağlantı kalitesi ve AFH](usage#link-quality).
 
-### 5. Bağlantıya pay bırakın
+### 5. Bağlantıya pay bırakın {#5-give-the-link-headroom}
 
 Bir Bluetooth bağlantısı en iyi durumda 1 Mbps'nin biraz üzerinde veri taşır. LDAC 990 kbps, LHDC V5 900 veya 1000 kbps ve yüksek bitpool ile SBC XQ, yeniden iletimler için neredeyse hiç yer bırakmaz. Tamamen kablosuz kulak içi kulaklıklar ayrıca sesi iki kulaklık arasında aktarır.
 
@@ -84,7 +84,7 @@ Bir Bluetooth bağlantısı en iyi durumda 1 Mbps'nin biraz üzerinde veri taş�
 - Ses kesintileri **SBC veya AAC** ile de sürüyorsa neden bit hızı değildir.
 - Kulaklığı bir telefonla eşleştirin ve aynı yerde aynı codec'i ve bit hızını deneyin. Ses orada da kesiliyorsa sınır kulaklık tarafındadır.
 
-### 6. BlueCaster'ı güncelleştirin
+### 6. BlueCaster'ı güncelleştirin {#6-update-bluecaster}
 
 Radyo sorunu gibi görünen birkaç takılma aslında uygulama hatasıydı ve geçerli sürümde düzeltildi ([Güncelleştirmeler](usage#updates)).
 
@@ -108,7 +108,7 @@ Kulaklık, hangi codec'leri ve bit hızlarını kabul ettiğini BlueCaster'a bil
 
 - **Huawei FreeBuds** LDAC'ı yalnızca "ses kalitesine öncelik ver" modunda ve çoklu bağlantı kapalıyken sunar. Otomatik seçim kapalıyken LDAC'ı seçtiğinizde BlueCaster bu modu ister.
 - **LHDC V5 kulaklıklar** en yüksek bit hızını çoğunlukla uygulamalarındaki mod üzerinden belirler (örneğin 96 kHz modunda 400 kbps, 192 kHz modunda 1000 kbps).
-- **OPPO kulak içi kulaklıklar**: ABR kapalıyken LHDC V5 akışı başladığında BlueCaster Hi-Res ister ve bir kez yeniden bağlanır. Bu davranış henüz gerçek kulaklıklarda doğrulanmadı.
+- **OPPO kulak içi kulaklıklar**: ABR kapalıyken LHDC V5 akışı başladığında BlueCaster Hi-Res ister ve bir kez yeniden bağlanır. Enco Free4 bu sayede 1000 kbps'ye ulaştı ([Doğrulanmış donanım](hardware#headphones)).
 - **ABR**, Android'de olduğu gibi LHDC V5'i 400 kbps veya altında tutar.
 - Kulaklığın **başka bir cihaz için ayırdığı** codec, o cihaz bağlı olduğu sürece görünmez ([ayrıntılar](usage#sep-in-use)).
 

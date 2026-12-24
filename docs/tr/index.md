@@ -70,7 +70,7 @@ Gecikme değerleri tipik değerlerdir, BlueCaster ile ölçülmemiştir.
 {: .note }
 **Yalnızca klasik aptX mi gerekiyor?** Windows klasik aptX'i zaten destekler. Bunun için BlueCaster'a ihtiyacınız yoktur.
 
-### Codec notları
+### Codec notları {#codec-notes}
 
 | Codec | Notlar |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Kulaklık"]
 ```
 
-BlueCaster, Windows Bluetooth yığınını kullanmaz: [BTstack](https://github.com/bluekitchen/btstack), USB bağdaştırıcısını WinUSB üzerinden doğrudan denetler. Pencereyi kapatmak sesi durdurmaz ([Mimari](architecture)).
+BlueCaster, Windows Bluetooth yığınını kullanmaz: [BTstack](https://github.com/bluekitchen/btstack), USB bağdaştırıcısını WinUSB üzerinden doğrudan denetler. Varsayılan olarak pencereyi kapatmak sesi durdurmaz ([Mimari](architecture)).
 
 ## Daha fazla bilgi
 

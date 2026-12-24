@@ -70,7 +70,7 @@ BlueCaster передаёт на наушники звук в Hi-Fi-кодека
 {: .note }
 **Нужен только классический aptX?** Windows уже поддерживает классический aptX, поэтому BlueCaster для него не нужен.
 
-### Примечания о кодеках
+### Примечания о кодеках {#codec-notes}
 
 | Кодек | Примечания |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Наушники"]
 ```
 
-BlueCaster обходит стек Bluetooth Windows: [BTstack](https://github.com/bluekitchen/btstack) управляет USB-адаптером напрямую через WinUSB. Закрытие окна не останавливает звук ([Архитектура](architecture)).
+BlueCaster обходит стек Bluetooth Windows: [BTstack](https://github.com/bluekitchen/btstack) управляет USB-адаптером напрямую через WinUSB. По умолчанию закрытие окна не останавливает звук ([Архитектура](architecture)).
 
 ## Подробнее
 

@@ -23,7 +23,7 @@ nav_order: 2
 Geliştirici modu başka ekranlar da ekler (bkz. [Gelişmiş özellikler ve geliştirici modu](advanced)).
 
 {: .note }
-Pencereyi kapatmak akışı durdurmaz. Pencere yalnızca `bluecaster-core.exe` uygulamasının durumunu gösterir ve `bluecaster-core.exe` arka planda çalışmaya devam eder (bkz. [Bildirim alanı ve pencere](#tray)).
+Varsayılan olarak pencereyi kapattığınızda BlueCaster bildirim alanında kalır ve akış devam eder (bkz. [Küçültme ve kapatma](#tray-minimize)). Pencere yalnızca `bluecaster-core.exe` uygulamasının durumunu gösterir.
 
 ### Giriş {#home}
 
@@ -144,7 +144,8 @@ Bir cihazı kaldırmak cihazın ayarlarını ve eşleştirmesini de siler. Cihaz
 
 #### Çıkış kaynağı {#output-source}
 
-- **Windows varsayılanı**'nı (yeni cihazlar için varsayılan), **Ses cihazları** altındaki bir çıkış cihazını, bir sanal cihazı veya bir uygulamayı seçin (bkz. [Yakalama modları](#capture-modes)).
+- **Windows varsayılanı**'nı, **Ses cihazları** altındaki bir çıkış cihazını, bir sanal cihazı veya bir uygulamayı seçin (bkz. [Yakalama modları](#capture-modes)).
+- Yeni bir cihazın başlangıç kaynağı, yüklü kablolara bağlıdır (bkz. [Mikrofon için kablolar](#microphone-cables)).
 - Listenin yanında, Windows'un yakalanan cihazı karıştırdığı biçim gösterilir. Kulaklık farklı bir biçimde akış yaptığında biçim kehribar rengine döner. Akış dönüştürmeyle yine de çalışır.
 
 #### Giriş kaynağı {#input-source}
@@ -188,13 +189,16 @@ Alttaki **Mikrofon ayarlamaları**, mikrofon sesini uygulamalara ulaşmadan önc
 
 #### Mikrofon için kablolar {#microphone-cables}
 
-Bir kablo yüklüyse yeni bir cihazın mikrofonu bu kabloya verilir: öncelikle VB-CABLE'a, yoksa Hi-Fi Cable'a. Hi-Fi Cable cihazın **Çıkış kaynağı** ise mikrofon bu kabloya verilmez. Klasik bir cihaz **Otomatik** modda başlar. LE Audio cihazı **Kapalı** modda başlar, çünkü LE Audio'da **Otomatik** mikrofonu açık tutar.
+Bir kablo yüklüyse yeni bir cihazın mikrofonu bu kabloya verilir: öncelikle VB-CABLE'a, yoksa Hi-Fi Cable'a. Hi-Fi Cable cihazın **Çıkış kaynağı** ise mikrofon bu kabloya verilmez. Mikrofon **Otomatik** modda başlar.
 
 | Yüklü kablolar | Sesin kaynağı | Mikrofonun verildiği yer |
 |:---------------|:--------------|:-------------------------|
 | İkisi de | Hi-Fi Cable | VB-CABLE |
 | Biri | Varsa bir monitörün veya televizyonun sesi, yoksa Windows'un varsayılan çıkışı | O kablo |
 | Hiçbiri; monitör veya televizyon sesi ve bir ses kartı var | Monitör veya televizyon | Ses kartı, **Kapalı** olarak ayarlı |
+| Hiçbiri; diğer durumlar | Windows'un varsayılan çıkışı | – |
+
+Yalnızca LE Audio destekleyen bir cihaz her zaman **Windows varsayılanı** ile başlar.
 
 *CABLE Input* ve *CABLE Output* aynı kablonun iki ucudur. Bu nedenle sanal bir çıkış kaynağı ile mikrofon için iki kablo gerekir (bkz. [Sanal kablolar](#virtual-cables)):
 
@@ -310,7 +314,7 @@ BlueCaster, yalnızca bir kez yaşanan bir sorunun da incelenebilmesi için baz�
 
 #### BlueCaster'ın kullanamadığı bağdaştırıcılar {#unsupported-adapters}
 
-BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcomm modelleri) kendi sürücüsünü korur. Bu bağdaştırıcının WinUSB ve üretici yazılımı düğmeleri devre dışıdır. **Araçlar > Araçları seçin** altında **Yonga araçları ve desteklenmeyen bağdaştırıcılar** açıkken yine de WinUSB atayabilir ve rapor için yonganın ayrıntılarını okuyabilirsiniz (bkz. [Yonga](advanced#developer-chip)).
+BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek, Qualcomm ve Realtek modelleri) kendi sürücüsünü korur. Bu bağdaştırıcının WinUSB ve üretici yazılımı düğmeleri devre dışıdır. **Araçlar > Araçları seçin** altında **Yonga araçları ve desteklenmeyen bağdaştırıcılar** açıkken yine de WinUSB atayabilir ve rapor için yonganın ayrıntılarını okuyabilirsiniz (bkz. [Yonga](advanced#developer-chip)).
 
 #### Bluetooth ve Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -342,10 +346,6 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 
 **Kurulum sihirbazı**, siz bir kez tamamlayana veya atlayana kadar ilk başlatmada açılır. **Ayarlar > Gelişmiş > Kurulumu başlat** sihirbazı yeniden açar. Bkz. [Kurulum](setup#first-run).
 
-1. Bağdaştırıcıyı, sürücüyü ve üretici yazılımını seçin. Windows'un bu bağdaştırıcı üzerinden eşleştirdiği cihazlar en başta listelenir, çünkü bu cihazlar Windows ile çalışmayı bırakır.
-2. Ses cihazlarınızı bulun. **Bağlan**, cihazı kendisi için en iyi ayarlarla kaydeder ve bağlar. **Eşleştirmeleri Windows'tan içe aktar**, Windows'un eşleştirdiği cihazları devralır (bkz. [Windows'tan eşleştirmeleri içe aktarma](#import-pairings)). **İleri** cihaz olmadan da çalışır.
-3. **Genel ayarlar**'ı yapın: tema, **Windows ile başlat** ve **Bildirim alanında başlat** (ilk kurulumda ikisi de açık), bildirimler ve **Başlangıçta güncelleştirmeleri denetle**.
-
 ## Bildirim alanı ve pencere {#tray}
 
 - Bildirim alanı penceresini açmak için bildirim alanı simgesine **sol tıklayın**.
@@ -370,7 +370,7 @@ BlueCaster'ın kullanamadığı bir bağdaştırıcı (bazı MediaTek ve Qualcom
 
 ## Windows ile başlatma {#autostart}
 
-**Ayarlar > Genel > Windows ile başlat** açıkken oturum açtığınızda ana pencere açılır. Yalnızca bildirim alanı simgesinin görünmesi için **Bildirim alanında başlat** seçeneğini (varsayılan olarak kapalı) açın.
+**Ayarlar > Genel > Windows ile başlat** açıkken oturum açtığınızda BlueCaster başlar ve ana pencere açılır. **Bildirim alanında başlat** da açıksa yalnızca bildirim alanı simgesi görünür. Her iki seçenek de [ilk kurulum](setup#first-run) onları açana kadar kapalıdır.
 
 ## Ayarlar klasörü {#settings-folder}
 
@@ -644,15 +644,12 @@ Bluetooth kulaklığı Windows'ta bir çıkış cihazı olarak listelemek için 
 
 BlueCaster üç aptX codec'ini [libopenaptx](https://github.com/pali/libopenaptx) ile kodlar. aptX Adaptive için BlueCaster, [AKS-Logic/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux) kodlayıcısını kullanır (bkz. [aptX Adaptive kodlayıcısı](advanced#aptx-adaptive-encoder)).
 
-{: .warning }
-**aptX HD ve aptX Low Latency**, kodlama/kod çözme gidiş-dönüş testlerini geçer, ancak henüz gerçek kulaklıklarla doğrulanmamıştır.
-
 {: .note }
 **Yalnızca klasik aptX mi gerekiyor?** Windows 10, yerleşik Bluetooth yığınında klasik aptX'i zaten destekler. Bu nedenle klasik aptX için BlueCaster gerekmez.
 
 | Codec | Vendor ID / Codec ID | RTP üst bilgisi | Durum |
 |:------|:---------------------|:----------------|:------|
-| aptX Adaptive | 0x000000D7 / 0x00AD | Evet | Destekleniyor (265-427 kbps, 48 / 96 kHz, 24 bit) |
+| aptX Adaptive | 0x000000D7 / 0x00AD | Evet | Destekleniyor (265-646 kbps, 48 / 96 kHz, 24 bit) |
 | aptX HD | 0x000000D7 / 0x0024 | Evet | Destekleniyor (576 kbps, 24 bit giriş) |
 | aptX | 0x0000004F / 0x0001 | Hayır | Destekleniyor (44,1/48 kHz'de 352/384 kbps) |
 | aptX Low Latency | 0x0000000A veya 0x000000D7 / 0x0002 | Hayır | Destekleniyor (352 kbps) |
@@ -669,7 +666,7 @@ aptX Adaptive, gerçek kulaklıklarla 48 kHz ve 96 kHz'de doğrulanmıştır ([#
 
 | Kalite (**...** / `-q`) | R1 alıcıları | R2 alıcıları | Paketler |
 |:------------------------|:-------------|:-------------|:---------|
-| Yüksek (`hq`) | 427 kbps | 427 kbps | 12 ms, 656 bayt |
+| Yüksek (`hq`) | 427 kbps | 427 kbps (96 kHz: 646 kbps) | 12 ms (96 kHz: 8 ms), 656 bayt |
 | Düşük gecikme (`ll`) | 265 kbps | 270 kbps | 10 ms, 348 bayt |
 
 **ABR**, gönderilmeyi bekleyen 3 veya daha fazla paket olduğu sürece bir düzey aşağı iner (Standard, ardından Mobile: R1 364 / 318 kbps, R2 270 / 204 kbps) ve birikme olmadan ~3 s geçtikten sonra yeniden yükselir. Düşük gecikme modunda ABR yoktur.
@@ -813,7 +810,7 @@ Eşleştirme anahtarları ve cihazın sunduğu hizmetler, cihazın **Hizmetler**
 BlueCaster, LE Audio kulaklıklara ve kulak içi kulaklıklara da (LC3) akış yapabilir: kulaklık seti ses düzeyi, medya düğmeleri, bir çiftin iki kulaklığı ve oyun kulaklık setleri için düşük gecikme modu desteklenir.
 
 {: .warning }
-LE Audio **deneyseldir**. Bir bağdaştırıcıda (MediaTek MT7925) bilinen sorunlarla ve bir Bluetooth öykünücüsünde test edilmiştir. Günlük dinleme için klasik Bluetooth sesini kullanın.
+LE Audio **deneyseldir**. Realtek RTL8761C, Realtek RTL8922A veya MediaTek MT7922 yongalı olanlar gibi bazı bağdaştırıcılarda çalışır, ancak MediaTek MT7925'te henüz güvenilir değildir (bkz. [Doğrulanmış donanım](hardware#bluetooth-adapters)). Günlük dinleme için klasik Bluetooth sesini kullanın.
 
 Gerekenler:
 
@@ -826,7 +823,7 @@ Kullanımı:
 1. **Ses cihazları** ekranında cihazları tarayın. LE Audio cihazlarında **LE Audio** etiketi bulunur ve bir çift kulak içi kulaklık **LE Audio seti** olarak gösterilir: Kulaklıklardan birini seçin. Klasik sesi de destekleyen kulaklıklar bir kez listelenir.
 2. **Codec'ler** ekranında **LC3** (varsayılan) veya oyun kulaklık setleri için daha kısa çerçeveler kullanan **LC3 LL** seçeneğini belirleyin. Yalnızca ses cihazları ve sanal cihazlar yakalanabilir.
 3. **Giriş kaynağı**, kulaklıkların mikrofonunu da bilgisayara gönderir.
-4. **Ses cihazları** ekranında **Sol ve sağı değiştir** kanalların yerini değiştirir. Kulak içi kulaklıklarda **Tek kulaklık kullanımda**, diğer kulaklık kutusundayken tek kulaklığın ne çalacağını belirler: iki kanalın karışımı (varsayılan), sol veya sağ kanal ya da kendi tarafının kanalı.
+4. **Ses cihazları** ekranında **Sol/sağ değiştir** kanalların yerini değiştirir. Kulak içi kulaklıklarda **Tek kulaklık**, diğer kulaklık kutusundayken tek kulaklığın ne çalacağını belirler: iki kanalın karışımı (varsayılan), sol veya sağ kanal ya da kendi tarafının kanalı.
 
 **Codec'ler** ekranındaki cihaz başlığı, klasik sesi de destekleyen kulaklıkların nasıl bağlanacağını belirler:
 

@@ -39,13 +39,13 @@ flowchart TD
     radio & rate --> rep["仍然断续？<br>先更新（第 6 项），再报告"]
 ```
 
-### 1. 关闭这台 PC 上的其他蓝牙适配器
+### 1. 关闭这台 PC 上的其他蓝牙适配器 {#1-turn-off-the-other-bluetooth-adapters-in-this-pc}
 
 PC 的内置蓝牙会在 BlueCaster 的适配器旁边持续发射。耳机在 PC 上的应用也可能通过内置适配器连接，让耳机多出第二条链路。
 
 **解决方法**：在设备管理器中禁用内置适配器，至少在测试期间这样做。BlueCaster 检测到其他正在使用的适配器时，会在主页上显示提示。
 
-### 2. 只给耳机一条连接
+### 2. 只给耳机一条连接 {#2-give-the-headphones-one-connection-only}
 
 每条连接都会占用无线时间。开启多点（双设备）连接时，有些耳机还会减少提供的编解码器或降低比特率。Sony 耳机会关闭 LDAC。耳机的配套应用也算在内，即使你只用它查看电量或调节均衡器。
 
@@ -56,13 +56,13 @@ PC 的内置蓝牙会在 BlueCaster 的适配器旁边持续发射。耳机在 P
 3. 退出手机和 PC 上的配套应用。
 4. 从 BlueCaster 重新连接。
 
-### 3. 移动适配器的位置
+### 3. 移动适配器的位置 {#3-move-the-adapter}
 
 - 使用 **USB 2.0 端口**或一条短的 USB 延长线。USB 3 端口会在 2.4 GHz 频段产生噪声。
 - 让适配器**远离其他无线接收器**，例如鼠标、键盘和耳麦的接收器。
 - **让适配器与耳机之间没有遮挡**。用延长线把适配器引到桌面上，效果最明显。
 
-### 4. 让 2.4 GHz Wi-Fi 远离链路
+### 4. 让 2.4 GHz Wi-Fi 远离链路 {#4-keep-24-ghz-wi-fi-away-from-the-link}
 
 把这台 PC 切换到 5 或 6 GHz Wi-Fi。如果可以，手机和附近的设备也一并切换。
 
@@ -74,7 +74,7 @@ AFH 设为“自动”时，BlueCaster 会让适配器避开这台 PC 的 2.4 GH
 
 在一份报告中，这样做之后，LDAC 990 kbps 的丢包从 5 分钟约 1,700 个降到了 15 分钟 33 个。请参阅[链路质量与 AFH](usage#link-quality)。
 
-### 5. 给链路留出余量
+### 5. 给链路留出余量 {#5-give-the-link-headroom}
 
 蓝牙链路在最好的情况下也只能承载略高于 1 Mbps 的数据。LDAC 990 kbps、LHDC V5 900 或 1000 kbps，以及高 bitpool 的 SBC XQ 几乎不给重传留下余地。真无线耳塞还要在左右两只之间转发音频。
 
@@ -84,7 +84,7 @@ AFH 设为“自动”时，BlueCaster 会让适配器避开这台 PC 的 2.4 GH
 - 如果换用 **SBC 或 AAC** 后仍然断音，原因就不在比特率。
 - 把耳机与手机配对，在同一位置试用相同的编解码器和比特率。如果手机上也断音，限制就在耳机一侧。
 
-### 6. 更新 BlueCaster
+### 6. 更新 BlueCaster {#6-update-bluecaster}
 
 有几例听起来像无线问题的卡顿，其实是应用的错误，已在当前版本中修复（[更新](usage#updates)）。
 
@@ -108,7 +108,7 @@ PC 无法看到耳机实际收到的内容。[对端接收器测试](advanced#re
 
 - **Huawei FreeBuds** 只有在“优先音质”模式下并关闭多设备连接时才提供 LDAC。关闭自动选择并选择 LDAC 时，BlueCaster 会请求该模式。
 - **LHDC V5 耳机**会设定一个最大比特率，通常由其应用中的模式决定（例如 96 kHz 模式下为 400 kbps，192 kHz 模式下为 1000 kbps）。
-- **OPPO 耳塞**：在关闭 ABR 的情况下串流 LHDC V5 时，BlueCaster 会请求 Hi-Res，并重新连接一次。尚未在真实耳塞上确认。
+- **OPPO 耳塞**：在关闭 ABR 的情况下串流 LHDC V5 时，BlueCaster 会请求 Hi-Res，并重新连接一次。Enco Free4 由此达到了 1000 kbps（[已验证的硬件](hardware#headphones)）。
 - **ABR** 会把 LHDC V5 保持在 400 kbps 或以下，与 Android 一样。
 - 耳机**为另一台设备保留**的编解码器，在那台设备连接期间不会出现（[详情](usage#sep-in-use)）。
 

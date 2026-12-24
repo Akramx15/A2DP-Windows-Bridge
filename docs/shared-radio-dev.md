@@ -62,7 +62,9 @@ broker matches peripherals by address.
 
 - **Adapter**: an Intel adapter, or a MediaTek chip that BlueCaster loads firmware
   into. The shared transport runs only these two firmware loaders before it opens
-  the adapter. MediaTek support is not yet tested on hardware (#983).
+  the adapter. On an MT7922 with 3.2.0-beta.1 (2026-12-20 and 2026-12-23, #983),
+  sharing reached **Ready** and LDAC 990 kbps kept playing, but Windows did not
+  accept the radio, so no peripheral could be paired.
 - **Driver**: WinUSB, or BlueCaster's own driver while **Developer > Adapters >
   BlueCaster driver** is on (see [the driver method note](driver-method-dev.md)).
 - **usbip-win2**: the signed virtual host controller and its client, in the default
@@ -127,7 +129,7 @@ chart of the 99th percentile.
 ## Known limits
 
 - The headset microphone does not work while sharing: the shared transport carries no voice (SCO) audio.
-- The USB/IP port accepts connections from any program on this PC. In service mode, a program run by another user could attach the virtual controller instead of Windows.
+- Any program on this PC can connect to the USB/IP port and see that a virtual controller is there. Only the usbip-win2 driver can attach the controller. BlueCaster refuses all other programs.
 - The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
 - Outside the tested configuration: classic Bluetooth peripherals, rotating peripheral addresses, LE Audio sharing, and multiple physical adapters with identical USB IDs.
 

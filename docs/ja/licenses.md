@@ -18,7 +18,7 @@ BlueCaster は **Apache License 2.0** と **MIT License** のデュアルライ�
 {: .warning }
 配布している `bluecaster-core.exe` には [BTstack](https://github.com/bluekitchen/btstack) が含まれています。BTstack のライセンスは、**個人的かつ非商用の目的** に限って使用と再配布を認めています。BlueCaster はプログラム一式としてのみ配布しているため、この制限はリリース全体に適用されます。商用ライセンスは BlueKitchen GmbH から入手できます。
 
-## サードパーティのコンポーネント
+## サードパーティのコンポーネント {#third-party-components}
 
 サードパーティのコンポーネントは、すべて **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** にまとめてあります。
 

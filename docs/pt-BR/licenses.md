@@ -18,7 +18,7 @@ Textos das licenças:
 {: .warning }
 O `bluecaster-core.exe` distribuído inclui o [BTstack](https://github.com/bluekitchen/btstack), cuja licença só permite o uso e a redistribuição para **fins pessoais e não comerciais**. Como o BlueCaster só é distribuído como um conjunto completo de programas, essa restrição se aplica à versão lançada como um todo. A BlueKitchen GmbH oferece licenças comerciais.
 
-## Componentes de terceiros
+## Componentes de terceiros {#third-party-components}
 
 O **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** lista todos os componentes de terceiros.
 

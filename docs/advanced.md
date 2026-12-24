@@ -98,7 +98,7 @@ All of these are off by default and take effect when the next stream starts.
 On the **Stream** tab, **Vendors** sets whether BlueCaster uses earbuds' own protocols: Huawei for LDAC and low latency, OPPO for Hi-Res, vivo for LE Audio, AirPods and many other earbuds for battery, noise control, equalizer and multipoint (see [Codecs](usage#codecs)).
 
 - Each vendor has **Vendor protocol**:
-  - **Auto** (the default): earbuds that report that vendor as their maker, whatever their name
+  - **Auto** (the default): earbuds that BlueCaster recognizes as that vendor's, by the maker they report or by the vendor's own Bluetooth service. The name doesn't matter
   - **Always**: any device
   - **Never**
 - OPPO also has **Ask for Hi-Res on every connection (reconnects each time)**.
@@ -517,7 +517,7 @@ You do not need to quit anything first: the window uses the running BlueCaster.
 - Bluetooth retransmits lost radio packets inside the controllers. The adapter drops audio it could not deliver within 100 ms (see [Stale Audio and Stream Restarts](#stale-audio)).
 - A poor radio link therefore shows up as gaps, jitter and dropouts at the receiver, and as packets dropped on the sending side.
 - Neither side sees how often the controllers retransmit.
-- The adapter's failed contacts count only packets it gave up on. They normally stay at 0, since BlueCaster does not give up on packets.
+- The adapter's failed contacts include only packets that the adapter gave up on. Audio dropped after 100 ms can be included too. On a good link, the number stays at 0.
 
 Notes:
 
@@ -599,13 +599,18 @@ Windows audio plays on up to 3 more headphones at once, alongside the stream's o
   - You can choose any codec the headphones support, and BlueCaster uses it unchanged.
 - If headphones on Auto keep dropping audio (at least 2% of packets for 15 seconds), BlueCaster reconnects them once at a lower bit rate: AAC at 128 kbps or SBC at bitpool 29. They keep that bit rate until the stream ends or you choose another codec.
 - Added headphones use the stream's sample rate if their codec supports it, up to 48 kHz on Auto. Otherwise, BlueCaster resamples the audio.
-- Added headphones each have their own send queue, ABR and stale-audio drops (see [Stale Audio](#stale-audio)). The stream's own settings (EQ, crossfeed, Swap L/R, volume sync) apply only to the stream's headphones. Headphones you add keep their own volume.
-- **Alignment.** Headphones play each packet a short time after it arrives, and many report this delay (**Device delay** on Diagnostics). BlueCaster sends audio later to headphones with a shorter delay, so all of them play together if their reports are accurate. The tool shows this extra delay as **Sync delay**. If some headphones report the wrong delay, use **Offset** to make them play earlier or later.
+- Added headphones each have their own send queue, ABR and stale-audio drops (see [Stale Audio](#stale-audio)). Except in a TWS pair, the stream's own settings (EQ, crossfeed, Swap L/R, volume sync) apply only to the stream's headphones. Headphones you add keep their own volume.
+- **Alignment.** Headphones play each packet a short time after it arrives, and many report this delay (**Device delay (reported)** on Diagnostics). BlueCaster sends audio later to headphones with a shorter delay, so all of them play together if their reports are accurate. The tool shows this extra delay as **Sync delay**. If some headphones report the wrong delay, use **Offset** to make them play earlier or later.
 - If added headphones have a longer delay than the stream's own headphones, BlueCaster delays the stream's headphones to match, so their audio pauses once.
 - **Airtime.** One adapter carries every stream. Classic Bluetooth carries about 1 to 1.4 Mbit/s of audio on a good link, and less with interference.
   - Three or four streams of 200 to 380 kbps should fit. High-bit-rate codecs (LDAC, LHDC V5, aptX HD) on two or more headphones may not.
   - A stream that can't keep up drops old audio. If its codec supports ABR, ABR lowers the bit rate. Added headphones always have ABR on.
   - Adding headphones doesn't change the stream's own codec. If that codec uses a high bit rate, choose a lower bit rate on the stream's codec card.
+- **Channels** sets what each of the headphones plays: **Stereo**, **Left**, **Right** or **Mono**. Two speakers can each play one side, for example.
+- **Add TWS** joins the stream's headphones and the ones you add into one stereo pair (**TWS pair**). The stream's headphones play the left side, and the added ones play the right side. Only one pair is possible at a time.
+  - The stream's EQ, crossfeed and Swap L/R apply to both sides. The added side uses the stream's codec if the headphones support it.
+  - **Pair shift** corrects a delay between the two sides. With **Volume together** on, both volumes change together.
+  - Headset mode doesn't start while a pair is added.
 - Headphones with different codecs may still play slightly apart, even with accurate delay reports. Using the same codec on all of them usually keeps them in closest sync.
 - The A2DP sink tool can run at the same time: a phone that connects to the PC goes to the sink tool, and headphones that BlueCaster connects go to the streams.
 - Doesn't work with LE Audio streams. Headset mode (the voice link) pauses the added headphones along with the stream.
@@ -672,7 +677,7 @@ All PCs use port 51210 unless you change **Port**. Use the same port on every PC
 Finds the highest bit rate that your adapter and headphones carry without drops. Start streaming first. Then open **Tools > Choose tools**, turn on **Bit rate test**, and choose **Start** in **Tools > Bit rate test**.
 
 - **Steps**: the bit rates to try, in kbps. Leave the field empty to use the suggested steps. For frame-based codecs, they sit on both sides of each point where the number of frames per packet changes for the stream's packet size.
-- **Time per step**: how long each step plays. The first 5 seconds after each change count as **Startup**, apart from the steady playback after them.
+- **Time per step**: how long each step plays. Drops in the first 5 seconds after each change count as **Startup drops**, and later ones as **Steady drops**.
 - **Long run of the best two**: the two steps with the fewest drops play again for this long.
 
 What each codec steps:
@@ -740,7 +745,7 @@ Anyone with these keys can impersonate the device. Do not share them.
 
 ## Codec implementation notes {#codec-implementation}
 
-- **aptX HD and aptX Low Latency** follow the Android / PipeWire implementations and pass encode/decode round-trip tests.
+- **aptX HD and aptX Low Latency** follow the Android / PipeWire implementations. Both work on a real device (see [Verified Hardware](hardware)).
 - **LHDC V5**: BlueCaster uses a C port of the LHDC V5 encoder that Google added to Android 17 (AOSP, Apache-2.0). The port's output is bit-exact with the AOSP Rust encoder, and the A2DP signaling follows Android's `a2dp_vendor_lhdcv5`. LHDC V2/V3 and the lossless "LHDC-RAW" mode have no open-source encoder.
 - **aptX Adaptive**: see [aptX Adaptive Encoder](#aptx-adaptive-encoder). Low Latency uses 270 kbps on R2 sinks. 96 kHz needs an R2 sink that lists 96 kHz. Low Latency never uses 96 kHz, and Auto streams 48 kHz. Choose aptX Adaptive with `-c aptxad` on the command line.
 - **Opus**: Android's A2DP Opus vendor codec (Android 13+, vendor ID 0x000000E0 Google), 20 ms frames, libopus 1.6.1. 256 kbps stereo, as Android requests it (Standard 192, Mobile 128 kbps). Passes the end-to-end test against a virtual sink.
@@ -751,8 +756,9 @@ Anyone with these keys can impersonate the device. Do not share them.
 
 | Component | Windows 10 (x64 / ARM64) | Windows 11 (x64 / ARM64) | Linux (Ubuntu) |
 |:----------|:----------------:|:----------------:|:--------------:|
-| **BlueCaster** (window, tray, CLI) | ✅ (not yet tried on real hardware) | ✅ | ❌ |
-| [Building from source](building) (Rust, Visual Studio 2022+) | ✅ | ✅ | ❌ |
+| **BlueCaster** (window, tray) | ✅ (not yet tried on real hardware) | ✅ | ❌ |
+| `bluecaster-core --cli` (command line) | ✅ (not yet tried on real hardware) | ✅ | Experimental, no release yet (see [Linux](setup#linux)) |
+| [Building from source](building) | ✅ (Rust, Visual Studio 2022+) | ✅ (Rust, Visual Studio 2022+) | Command line only (see [Building on Linux](building#linux)) |
 | `bluecaster_decode` (stream checker) | ✅ | ✅ | ❌ |
 | End-to-end test `tools/emu/run_test.py` | ✅ | ✅ | ❌ |
 | Virtual adapter `tools/emu/emu_vhci.py` | ❌ | ❌ | ✅ |
@@ -780,7 +786,7 @@ Anyone with these keys can impersonate the device. Do not share them.
 
 ## All Options {#all-options}
 
-All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode)):
+The main options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode)). `-h` lists every option.
 
 | Option | Description |
 |:-------|:------------|
@@ -793,7 +799,7 @@ All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode
 | `-q <mode>` | Quality: `hq` (High, default); LDAC and LHDC V5 also `sq` (Medium) and `mq` (Low), LHDC V5 also `mhq` (Medium-High); aptX Adaptive also `ll` (Low Latency). Other codecs run any level as `hq` |
 | `-a` | ABR (LDAC, LHDC V5 and aptX Adaptive; SBC / SBC XQ: adaptive bitpool) |
 | `--fallback` | If the headphones do not offer the `-c` codec, fall back to the best one they offer, as the app does, instead of stopping with an error |
-| `-m <mode>` | Capture mode: `loopback` (default), `virtual`, `app` |
+| `-m <mode>` | Capture mode: `loopback` (default), `virtual`, `app`, `bluetooth` (with `--a2dp-sink`), `pc_link` (see [PC Audio Link](#pc-audio-link)) |
 | `--audio-device <id>` | Render device for `-m virtual` |
 | `--app <exe>` | Executable for `-m app` (e.g. `spotify.exe`) |
 | `--headset-mic` | Headset microphone (see [Input Source](usage#input-source)): plays the headphones' microphone into `--mic-output`; a classic device plays at call quality meanwhile. With `--le-audio`, uses the LE Audio setup that also carries the microphone |
@@ -812,7 +818,7 @@ All options of `bluecaster-core.exe --cli` (basic use: [CLI Mode](usage#cli-mode
 | `--scan [seconds]` | List nearby devices and exit (default 10 seconds) |
 | `--probe` | Save the adapter's answers to read commands to `logs\probe\` and exit, for adapters BlueCaster cannot use yet (see [Adding Chip Support](chip-support)) |
 | `--script <file>`, `--allow-writes` | Run a chip script on the adapter, save its report and exit; `--allow-writes` allows lines that may change the chip to run (see [Adding Chip Support](chip-support#chip-scripts)) |
-| `-h` | Show the help. It also lists the LE Audio options |
+| `-h` | Show the help |
 | `--services` | List the services the device advertises in SDP once streaming |
 
 ### LE Audio options {#le-audio-cli}

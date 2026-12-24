@@ -35,7 +35,7 @@ cd BlueCaster
 pwsh ./build.ps1
 ```
 
-Або двічі клацніть `build.bat` у Провіднику. `build.bat` запускає `build.ps1` і наприкінці чекає натискання клавіші. `build.bat -Test` передає ключі далі.
+Або двічі клацніть `build.bat` у Провіднику. `build.bat` запускає `build.ps1` і передає йому свої ключі (`build.bat -Test`). Без ключів вікно консолі залишається відкритим, доки ви не натиснете будь-яку клавішу.
 
 `build.ps1` збирає три програми в `target/release/`:
 
@@ -53,7 +53,7 @@ pwsh ./build.ps1
 | Ключ | Дія |
 |:-----|:----|
 | `-Debug` | Профіль dev, `target/debug/` |
-| `-Test` | Додатково запускає перевірки з розділу [Тести](#tests) |
+| `-Test` | Додатково запускає перевірки з розділу [Тести](#tests), крім `check_layers.py` |
 | `-Decoder` | Додатково збирає інструмент декодування |
 | `-Emu` | Додатково запускає [тест з емулятором](#emu); `-Emu -Codecs sbc,ldac` перевіряє лише ці кодеки |
 | `-Release -Arch x64` або `-Release -Arch arm64` | Запускає лише скрипт випуску, див. [Пакети випуску](#release-packages) |
@@ -66,11 +66,11 @@ cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-
 
 ## Збирання в Linux {#linux}
 
-У Linux можна зібрати лише програму командного рядка, `bluecaster-core`. В Ubuntu 24.04 або Debian установіть потрібні пакети, потім запустіть збирання:
+У Linux можна зібрати програму командного рядка `bluecaster-core` та її допоміжну програму `bluecaster-hci-open`. Версії з вікном для Linux немає. В Ubuntu 24.04 або Debian установіть потрібні пакети, потім запустіть збирання:
 
 ```bash
 sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
-cargo build --release -p bluecaster-core-exe
+cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
 ```
 
 Тестам, які захоплюють звук, потрібні також пакети `pipewire`, `pipewire-bin` і `wireplumber`. Тести працюють у власному сеансі PipeWire, окремому від сеансу робочого столу:
@@ -81,7 +81,7 @@ python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewir
 
 Програма запускається командою `target/release/bluecaster-core --cli`. Як налаштувати доступ до адаптера й вибрати звук для передавання, пояснено в [посібнику з налаштування](setup#linux).
 
-## Якщо ви вже клонували без `--recursive`
+## Якщо ви вже клонували без `--recursive` {#if-you-already-cloned-without---recursive}
 
 ```bash
 git submodule update --init --recursive
@@ -114,7 +114,11 @@ BlueCaster/
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
+├── drivers/                BlueCaster's own Windows drivers, in development, each a separate workspace
+│   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
+│   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
+├── packaging/              Linux: udev rule and scripts for adapter access
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
@@ -128,7 +132,12 @@ BlueCaster/
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: checks / decodes the media stream in an HCI capture (.pklg)
     ├── emu/                End-to-end test against a virtual Bluetooth sink (Python)
-    └── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── nrf5340-hci/        Firmware that turns an nRF5340 DK into an adapter for Auracast
+    ├── sign-update/        Signs the installer for in-app updates
+    ├── ui-shot/            Takes screenshots of the window's screens
+    ├── check_lang.py       Checks the language files
+    └── check_layers.py     Checks the dependencies between the crate layers
 ```
 
 ## Тести {#tests}
@@ -174,7 +183,7 @@ pwsh installer/build-release.ps1 -Arch x64
 
 `tools/emu` передає кожен кодек із BlueCaster на віртуальний Bluetooth-приймач на тому самому ПК — без адаптера й навушників.
 
-- Працює лише у Windows.
+- Працює у Windows, Linux і macOS. Наведені нижче команди призначено для Windows. У Linux і macOS CI запускає лише випадки SBC.
 - Для інструмента декодування потрібен **CMake** (входить до Visual Studio).
 
 ```bash
@@ -225,8 +234,16 @@ flowchart LR
 | `--codecs sbc aac ...` | Перевірити лише ці кодеки (`sbc sbcxq aac aptx aptxhd aptxll ldac lhdcv5 faststream opus opus05`) або випадки узгодження (частоти дискретизації, низькі bitpool, конфігурації кадрів SBC, aptX Adaptive, SSC, ...; `-h` виводить їх список); за замовчуванням: усі |
 | `--le-audio [case ...]` | Натомість виконати випадки LE Audio (за замовчуванням: усі) |
 | `--auracast [case ...]` | Натомість виконати випадки Auracast (за замовчуванням: усі) |
-| `--scan [case ...]` | Натомість виконати випадки пошуку пристроїв (`eir`, `name-request`) |
-| `--link [case ...]` | Натомість виконати випадки з'єднання (`disconnect`, `device-link`, `device-a2dp`, `device-stream`, `restart-on-link`) |
+| `--scan [case ...]` | Натомість виконати випадки пошуку пристроїв (`eir`, `name-request`, `le-audio`) |
+| `--sink [case ...]` | Натомість виконати випадки інструмента приймача A2DP: імітований телефон відтворює для BlueCaster потік кожного кодека; також перевіряються гучність, одночасний потік на навушники й передавання з BlueCaster на BlueCaster |
+| `--link [case ...]` | Натомість виконати випадки з'єднання (відключення, повторні підключення, підключення з ініціативи пристрою; `-h` виводить їх список) |
+| `--voice [case ...]` | Натомість виконати випадки мікрофона гарнітури (HFP) |
+| `--le-pairing [case ...]` | Натомість виконати випадки, у яких один пристрій сполучається і через LE, і через Classic |
+| `--multi [case ...]` | Натомість виконати випадки з кількома навушниками |
+| `--asha [case ...]` | Натомість виконати випадки слухових апаратів |
+| `--hid [case ...]` | Натомість виконати випадки клавіатур і мишей |
+| `--peer [case ...]` | Натомість виконати випадки [налагоджувального пристрою (debug peer)](../debug-peer) |
+| `--jobs <n>` | Скільки випадків виконувати одночасно (за замовчуванням 1) |
 | `--duration <s>` | Тривалість передавання для кожного кодека, с (за замовчуванням 5) |
 | `--max-packet <bytes>` | Передається BlueCaster (максимальний розмір медіапакета, див. [Використання](usage)) |
 | `--bluecaster <exe>` | Ядро для перевірки (за замовчуванням `target/release/bluecaster-core.exe`) |
@@ -245,7 +262,7 @@ flowchart LR
 
 Пакети Bumble — лише засоби тестування й не входять до BlueCaster (див. THIRD_PARTY_LICENSES.md).
 
-### Приймач у Linux (emu_vhci.py)
+### Приймач у Linux (emu_vhci.py) {#linux-receiver-emu_vhcipy}
 
 `emu_vhci.py` робить те саме для стеку Bluetooth Linux.
 

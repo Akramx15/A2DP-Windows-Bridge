@@ -108,7 +108,7 @@ Los auriculares indican a BlueCaster qué códecs y tasas de bits aceptan, y Blu
 
 - Los **Huawei FreeBuds** solo ofrecen LDAC en el modo «priorizar la calidad de sonido» y con la multiconexión desactivada. BlueCaster pide ese modo cuando elige LDAC con la selección automática desactivada.
 - Los **auriculares LHDC V5** fijan una tasa de bits máxima, a menudo según el modo de su app (por ejemplo, 400 kbps en el modo de 96 kHz y 1000 kbps en el de 192 kHz).
-- **Auriculares OPPO**: BlueCaster pide Hi-Res cuando LHDC V5 transmite con ABR desactivado, y se reconecta una vez. Aún no se ha confirmado con auriculares reales.
+- **Auriculares OPPO**: BlueCaster pide Hi-Res cuando LHDC V5 transmite con ABR desactivado, y se reconecta una vez. Así, los Enco Free4 alcanzaron 1000 kbps ([Hardware verificado](hardware#headphones)).
 - **ABR** mantiene LHDC V5 en 400 kbps o menos, como en Android.
 - Un códec que los auriculares **reservan para otro dispositivo** no aparece mientras ese dispositivo está conectado ([detalles](usage#sep-in-use)).
 

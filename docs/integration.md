@@ -108,7 +108,7 @@ Frames over 4 MiB are refused.
    `client` is any name and version you choose. The name appears in the core's log.
 2. The core answers with `welcome`, or with `reject` and closes the pipe (wrong protocol version, or no hello):
    ```json
-   {"type": "welcome", "protocol": 1, "server": "bluecaster-core/2.0.2-beta.12", "features": ["rfcomm"]}
+   {"type": "welcome", "protocol": 1, "server": "bluecaster-core/3.1.9", "features": ["rfcomm", "media_button", "tool_controls", ...]}
    {"type": "reject", "reason": "protocol 2 not supported (core speaks 1)"}
    ```
 3. The core sends a `snapshot` with its whole state, then `event`s.
@@ -153,7 +153,8 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 | `settings` | `settings` |
 | `update` | `update` |
 | `capture` | `capture` |
-| `v1_running`, `verbose`, `crashes` | the field of that name |
+| `hid_check` | `hid_checks` and `hid_rolled_back` |
+| `v1_running`, `verbose`, `crashes`, `hotkeys_failed`, `audio_endpoints`, `outputs`, `outputs_channel`, `sink`, `pc_link`, `gaia`, `rate_test`, `hid_devices`, `hid_candidates`, `hid_passkey`, `hid_health` | the field of that name |
 
 - `stream.state` is one of `idle`, `connecting`, `streaming`, `reconnecting`, `error`.
 - `stream.message` says why, as a [message key](#errors-and-messages).
@@ -191,9 +192,11 @@ A client needs no state of its own. The client keeps the last snapshot and appli
 - Every state event carries the next revision (`rev` + 1).
 - A gap means an event was lost: send `state.snapshot` for a new one.
 - If a client reads too slowly, the core also sends the client a new `snapshot` unprompted.
-- Non-state events (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `gatt_notification`, `gatt_closed`, `media_button`) carry the current revision and do not advance it.
+- Non-state events (`link`, `log`, `receiver`, `rfcomm_data`, `rfcomm_closed`, `gatt_notification`, `gatt_closed`, `media_button`, `ui_close`) carry the current revision and do not advance it.
 
 When the core shuts down, it sends the event `bye` and closes the pipe.
+
+`ui_close` asks the BlueCaster window to close while the core keeps running as a service. Tools can ignore this event.
 
 ## Requests
 
@@ -254,19 +257,18 @@ The BlueCaster window uses these methods. A tool should use them only with care:
 - `settings.set`: replaces **all** settings. Send the latest `settings` with your change, never a partial object.
 - `device.forget` / `device.rename`
 - `adapter.*`:
-  - `adapter.assign_winusb` and `adapter.restore_driver` show a UAC prompt.
+  - `adapter.assign_winusb`, `adapter.assign`, `adapter.restore_driver` and `adapter.repair` show a UAC prompt.
   - `adapter.probe` and `adapter.run_script`, developer mode's chip tools, stop the Bluetooth stack.
 - `app.quit`
 
 #### Window-only methods
 
-These methods serve the window's own screens and may change without notice:
+Every method not listed above serves the window's own screens and may change without notice. Examples:
 
-- `stream.start_custom`
+- the other `stream.*` and `settings.*` methods
 - the other `device.*` methods (`device.import_windows_pairings` shows a UAC prompt)
-- `audio.apps`, `audio.input_devices`, `audio.mixer` / `audio.mixer_set`
-- `diag.*` beyond the two above
-- `receiver.*` and `app.*`
+- the other `audio.*`, `diag.*` and `app.*` methods
+- `auracast.*`, `outputs.*`, `measure.*`, `hid.*` and `receiver.*`
 
 The full list with parameters and results is the `Method` enum in `protocol.rs`.
 
@@ -400,8 +402,7 @@ Available when `welcome.features` contains `"media_button"`. Every client receiv
 
 Available when `welcome.features` contains `"tool_controls"`. Each method changes one setting, so a tool never has to send a whole profile.
 
-{: .warning }
-**Experimental until BlueCaster 3.1.** The method names and parameters may still change based on feedback. An incompatible change replaces `"tool_controls"` with a new feature name, so a tool can tell which version the core supports.
+An incompatible change to these methods replaces `"tool_controls"` with a new feature name, so a tool can tell which version the core supports.
 
 ### For every quick control
 

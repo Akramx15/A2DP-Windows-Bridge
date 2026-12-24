@@ -87,7 +87,7 @@ A v2 lê as chaves de link que a v1 salvou, então fones pareados com a v1 se re
 - **Grado GW100x**: a 1.0.9 não tinha codificador aptX Adaptive e enviava aptX clássico.
 - **LHDC V5**: confirmado pela primeira vez a 1000 kbps / 192 kHz na v1.1.1-beta.1 ([#50](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/50)). A v2 usa o mesmo codificador.
 - **aptX Adaptive**: confirmado pela primeira vez em fones EarFun Air Pro 4+ a 48 kHz na 2.0.2-beta.6 ([#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86)).
-- **OPPO Enco Free4**: a solicitação única de Hi-Res da 2.0.2-beta.18 ainda não foi confirmada nesses fones.
+- **OPPO Enco Free4**: a solicitação de Hi-Res foi confirmada pela primeira vez na 2.0.2-beta.17 (LHDC V5 a 1000 kbps / 192 kHz). Desde a 2.0.2-beta.18, o BlueCaster a envia uma única vez, e não a cada conexão.
 - **Huawei FreeBuds Pro 4**: ofereciam apenas SBC e AAC na 1.0.16. As versões posteriores colocam esses fones no modo "prioridade à qualidade de som" quando o LDAC é escolhido.
 - **Huawei FreeBuds Neo**: ofereciam apenas SBC e AAC na 2.0.1. O LDAC funciona desde a 2.0.2-beta.13.
 - **EDIFIER W820NB**: o LDAC falhava na 1.0.16. Uma correção saiu na 1.0.17, mas ainda não foi confirmada.

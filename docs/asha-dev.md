@@ -237,7 +237,7 @@ keep up, BlueCaster drops the oldest SDU, so the sound never falls behind.
 python tools/emu/run_test.py --asha
 ```
 
-This runs six cases against emulated hearing aids
+This runs seven cases against emulated hearing aids
 (`tools/emu/emu_asha.py`):
 
 - a pair
@@ -247,6 +247,7 @@ This runs six cases against emulated hearing aids
 - the same with a new private address after the drop
 - a hearing aid that takes a new private address after the scan that found
   it
+- a second run without `--asha-volume`, which starts at the volume of the first
 
 Each case checks:
 

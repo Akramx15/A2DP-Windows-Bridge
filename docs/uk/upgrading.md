@@ -87,7 +87,7 @@ v2 читає ключі зв'язку, збережені v1, тож навуш
 - **Grado GW100x**: версія 1.0.9 ще не мала кодувальника aptX Adaptive і передавала класичний aptX.
 - **LHDC V5**: уперше підтверджено на 1000 kbps / 192 kHz у v1.1.1-beta.1 ([#50](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/50)). v2 використовує той самий кодувальник.
 - **aptX Adaptive**: уперше підтверджено на EarFun Air Pro 4+ на 48 kHz у 2.0.2-beta.6 ([#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86)).
-- **OPPO Enco Free4**: одноразовий запит Hi-Res із 2.0.2-beta.18 на цих навушниках ще не підтверджено.
+- **OPPO Enco Free4**: запит Hi-Res уперше підтверджено у 2.0.2-beta.17 (LHDC V5, 1000 kbps / 192 kHz). Починаючи з 2.0.2-beta.18 BlueCaster надсилає його один раз, а не під час кожного підключення.
 - **Huawei FreeBuds Pro 4**: у 1.0.16 пропонували лише SBC і AAC. Новіші версії перемикають їх у режим «спершу якість звуку», якщо вибрано LDAC.
 - **Huawei FreeBuds Neo**: у 2.0.1 пропонували лише SBC і AAC. LDAC працює з 2.0.2-beta.13.
 - **EDIFIER W820NB**: у 1.0.16 LDAC не працював. Виправлення вийшло в 1.0.17, але ще не підтверджене.

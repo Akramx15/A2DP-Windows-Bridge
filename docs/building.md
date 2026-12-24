@@ -34,7 +34,7 @@ cd BlueCaster
 pwsh ./build.ps1
 ```
 
-Or double-click `build.bat` in Explorer. `build.bat` runs `build.ps1` and waits for a key press at the end. `build.bat -Test` passes switches through.
+Or double-click `build.bat` in Explorer. `build.bat` runs `build.ps1` and passes its switches on (`build.bat -Test`). Without switches, the console window stays open until you press a key.
 
 `build.ps1` builds the three programs into `target/release/`:
 
@@ -52,7 +52,7 @@ Keep all three programs in the same folder.
 | Switch | Effect |
 |:-------|:-------|
 | `-Debug` | Dev profile, `target/debug/` |
-| `-Test` | Also runs the checks under [Tests](#tests) |
+| `-Test` | Also runs the checks under [Tests](#tests), except `check_layers.py` |
 | `-Decoder` | Also builds the decoder tool |
 | `-Emu` | Also runs the [emulator test](#emu); `-Emu -Codecs sbc,ldac` tests only these codecs |
 | `-Release -Arch x64` or `-Release -Arch arm64` | Runs only the release script, see [Release Packages](#release-packages) |
@@ -65,11 +65,11 @@ cargo build --release -p bluecaster-core-exe -p bluecaster-driver -p bluecaster-
 
 ## Building on Linux {#linux}
 
-On Linux, you can build only the command-line program, `bluecaster-core`. On Ubuntu 24.04 or Debian, install the required packages, then build:
+On Linux, you can build the command-line program, `bluecaster-core`, and its helper `bluecaster-hci-open`. There is no window. On Ubuntu 24.04 or Debian, install the required packages, then build:
 
 ```bash
 sudo apt install build-essential cmake pkg-config libpipewire-0.3-dev libclang-dev
-cargo build --release -p bluecaster-core-exe
+cargo build --release -p bluecaster-core-exe -p bluecaster-hci-open
 ```
 
 The tests that capture sound also need the `pipewire`, `pipewire-bin` and `wireplumber` packages. The tests run in their own PipeWire session, separate from your desktop's:
@@ -113,7 +113,11 @@ BlueCaster/
 │   ├── app/                core (bluecaster-core), ui-model and ui-host (the window's logic)
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
+├── drivers/                BlueCaster's own Windows drivers, in development, each a separate workspace
+│   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
+│   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
+├── packaging/              Linux: udev rule and scripts for adapter access
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
@@ -127,7 +131,12 @@ BlueCaster/
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: checks / decodes the media stream in an HCI capture (.pklg)
     ├── emu/                End-to-end test against a virtual Bluetooth sink (Python)
-    └── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
+    ├── nrf5340-hci/        Firmware that turns an nRF5340 DK into an adapter for Auracast
+    ├── sign-update/        Signs the installer for in-app updates
+    ├── ui-shot/            Takes screenshots of the window's screens
+    ├── check_lang.py       Checks the language files
+    └── check_layers.py     Checks the dependencies between the crate layers
 ```
 
 ## Tests
@@ -173,7 +182,7 @@ The script writes these files to `target/dist`:
 
 `tools/emu` streams every codec from BlueCaster to a virtual Bluetooth sink on the same PC, with no adapter or headphones.
 
-- Runs on Windows only.
+- Runs on Windows, Linux and macOS. The commands below are for Windows. On Linux and macOS, CI runs only SBC cases.
 - Needs **CMake** (bundled with Visual Studio) for the decoder tool.
 
 ```bash
@@ -224,9 +233,16 @@ A codec passes when all of these hold:
 | `--codecs sbc aac ...` | Test only these codecs (`sbc sbcxq aac aptx aptxhd aptxll ldac lhdcv5 faststream opus opus05`) or negotiation cases (sample rates, low bitpools, SBC frame setups, aptX Adaptive, SSC, ...; `-h` lists them); default: all |
 | `--le-audio [case ...]` | Run the LE Audio cases instead (default: all of them) |
 | `--auracast [case ...]` | Run the Auracast cases instead (default: all of them) |
-| `--scan [case ...]` | Run the device scan cases instead (`eir`, `name-request`) |
+| `--scan [case ...]` | Run the device scan cases instead (`eir`, `name-request`, `le-audio`) |
 | `--sink [case ...]` | Run the A2DP sink tool cases instead: a simulated phone replays each codec's stream to BlueCaster, plus volume, a stream to headphones at the same time, and BlueCaster to BlueCaster |
-| `--link [case ...]` | Run the link cases instead (`disconnect`, `device-link`, `device-a2dp`, `device-stream`, `restart-on-link`) |
+| `--link [case ...]` | Run the link cases instead (disconnects, reconnects, connections that the device opens; `-h` lists them) |
+| `--voice [case ...]` | Run the headset microphone cases instead (HFP) |
+| `--le-pairing [case ...]` | Run the cases that pair one device over both LE and Classic instead |
+| `--multi [case ...]` | Run the cases with more than one pair of headphones instead |
+| `--asha [case ...]` | Run the hearing aid cases instead |
+| `--hid [case ...]` | Run the keyboard and mouse cases instead |
+| `--peer [case ...]` | Run the [debug peer](debug-peer) cases instead |
+| `--jobs <n>` | Cases to run at a time (default 1) |
 | `--duration <s>` | Seconds of streaming per codec (default 5) |
 | `--max-packet <bytes>` | Passed to BlueCaster (max media packet size, see [Usage](usage)) |
 | `--bluecaster <exe>` | The core to test (default `target/release/bluecaster-core.exe`) |

@@ -87,7 +87,7 @@ La v2 lit les clés de liaison enregistrées par la v1 : les casques associés a
 - **Grado GW100x** : la 1.0.9 n'avait pas d'encodeur aptX Adaptive et envoyait de l'aptX classique.
 - **LHDC V5** : confirmé pour la première fois à 1000 kbps / 192 kHz sur la v1.1.1-beta.1 ([#50](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/50)). La v2 utilise le même encodeur.
 - **aptX Adaptive** : confirmé pour la première fois avec des EarFun Air Pro 4+ en 48 kHz sur la 2.0.2-beta.6 ([#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86)).
-- **OPPO Enco Free4** : la demande unique de Hi-Res de la 2.0.2-beta.18 n'est pas encore confirmée sur ces écouteurs.
+- **OPPO Enco Free4** : la demande de Hi-Res a été confirmée pour la première fois avec la 2.0.2-beta.17 (LHDC V5 à 1000 kbps / 192 kHz). Depuis la 2.0.2-beta.18, BlueCaster ne la fait plus qu'une fois, et non à chaque connexion.
 - **Huawei FreeBuds Pro 4** : ne proposaient que SBC et AAC sur la 1.0.16. Les versions suivantes les passent en mode « priorité à la qualité sonore » quand LDAC est choisi.
 - **Huawei FreeBuds Neo** : ne proposaient que SBC et AAC sur la 2.0.1. LDAC fonctionne depuis la 2.0.2-beta.13.
 - **EDIFIER W820NB** : LDAC échouait sur la 1.0.16. Une correction est arrivée dans la 1.0.17, mais n'est pas encore confirmée.

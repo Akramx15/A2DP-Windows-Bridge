@@ -18,7 +18,7 @@ BlueCaster 採用 **Apache License 2.0** 或 **MIT License** 雙重授權，可�
 {: .warning }
 發佈的 `bluecaster-core.exe` 包含 [BTstack](https://github.com/bluekitchen/btstack)，BTstack 的授權只允許為 **個人、非商業目的** 使用與再散布。BlueCaster 只以整套程式的形式散布，因此這項限制適用於整個發行版本。如需商業授權，請洽 BlueKitchen GmbH。
 
-## 第三方元件
+## 第三方元件 {#third-party-components}
 
 **[THIRD_PARTY_LICENSES.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/main/THIRD_PARTY_LICENSES.md)** 列出了所有第三方元件。
 

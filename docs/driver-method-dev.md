@@ -18,28 +18,30 @@ BlueCaster can talk to a USB Bluetooth adapter in two ways:
 
 Status:
 
-- **The driver builds and passed its first bring-up in a test VM** on a
-  full-speed adapter, with Driver Verifier. In the same VM, the BlueCaster
-  service brought the adapter up through the driver. No headphones have
-  been connected yet. See "The app on the driver" in
+- **The driver works in a test VM** with a real full-speed adapter, with and
+  without Driver Verifier. On 2026-12-20 and 2026-12-21 the BlueCaster service
+  streamed LDAC 990 kbps to Sony headphones and ran mSBC voice links through
+  the driver. See "The app on the driver" in
   [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
+- **Not tested yet**: a physical PC and a high-speed adapter. The driver's
+  code changed on 2026-12-24 (the `driver-logic` crate and protocol 1.2), and
+  that version has not been loaded in the VM yet.
 - **Only the service opens the device.** Only SYSTEM and Administrators can
   open the driver's device, so a core that runs as an ordinary user process
   cannot use the driver method.
 - **No release ships the driver package.** Until a signed package exists,
   BlueCaster refuses to bind an adapter to the driver
   (`error.driver_package_missing`). WinUSB behaves exactly as before.
-- **Verified**: the app side against an in-memory driver (unit tests) and
-  on the emulator (WinUSB path). On a real adapter with the driver, only
-  starting and stopping the adapter have been tested so far. See
-  [What is verified](#what-is-verified).
+- **The app side** also has unit tests against an in-memory driver. The
+  emulator covers the WinUSB path. [What is verified](#what-is-verified) lists
+  the state of each part.
 
 ## Three layers
 
 | Layer | What it holds | Where |
 |---|---|---|
 | Common | Everything from the HCI-over-USB logic up: endpoint discovery, the event, ACL and SCO loops, SCO alternate settings, MediaTek interface 2 ISO data, the Intel bootloader path, HCI Reset on close, statistics, BTstack and everything above it | `hci-transport` `UsbTransport<L>`, `iso_intr`, bt-host, core |
-| Per method | The USB link (how requests reach the adapter) and the binding step (what the helper installs on the adapter) | `hci-transport/src/usb_link/{winusb,driver}.rs`; `win-sys/src/binding.rs`, `win-sys/src/driver.rs`, `bluecaster-driver.exe` |
+| Per method | The USB link (how requests reach the adapter) and the binding step (what the helper installs on the adapter) | `hci-transport/src/usb_link/{winusb,driver}.rs`; `driver-info/src/binding.rs`, `win-sys/src/driver.rs`, `bluecaster-driver.exe` |
 | The driver | A KMDF pass-through that checks every request and forwards it to the adapter's pipes | `drivers/bluecaster-usb/` (its own Cargo workspace), contract in `driver-proto`, decisions that need no kernel in `driver-logic` |
 
 ```mermaid
@@ -171,8 +173,11 @@ the driver method covers it:
 | Shared radio (Windows BLE sharing) and its firmware loader | Shared: `SharedRadio` and the loader open the adapter through `usb_backend` with the link the core picked. Its adapter list includes adapters on BlueCaster driver while the switch is on |
 | `CYCLE_PORT` from the app (no administrator rights) | Driver link. WinUSB has no such path |
 
-On a real adapter with the driver, only open, close and HCI Reset on close
-have run so far, in the test VM (see [What is verified](#what-is-verified)).
+These rows have run on a real adapter with the driver, all in the test VM: open,
+close, HCI Reset on close, the Realtek firmware download, streaming, SCO voice,
+and binding and restoring through the service. The Intel and MediaTek paths,
+replug recovery and the shared radio have not run yet (see
+[What is verified](#what-is-verified)).
 
 ## Adapter arrival
 
@@ -421,10 +426,10 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Link choice, health rules, messages | Unit tests (`adapter.rs`, `adapter_health.rs`) |
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
 | WinUSB path unchanged | Unit tests and the full emulator run |
-| `win-sys` port (real IOCTLs) | Compiles only |
+| `win-sys` port (real IOCTLs) | In the VM: the bring-up example and the service use it |
 | Driver versions: parsing, comparison, the update offer, who may update | Unit tests. Reading the date and version of installed drivers also ran against real devices, read-only |
 | Updating the driver (`bluecaster-driver.exe update`), removing replaced packages | Compiles only. Not run on any PC or VM |
-| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier. Protocol 1.2 (`GET_STATS`): builds, has not run on an adapter yet |
+| The driver (`drivers/bluecaster-usb`) | Builds; bring-up steps 1 to 5 passed in a VM (the `driver_bringup` example in win-sys). Protocol 1.1 (`PIPE_READ_TIME`): 89 of 89 checks in the VM on 2026-12-22, with and without Driver Verifier. Protocol 1.2 (`GET_STATS`) and the move of the decisions to `driver-logic`, both 2026-12-24, build but have not been loaded in the VM yet |
 | Driver link timing on the driver | In the VM: the `driver_link_timing` example of hci-transport (see [Timing](#timing)) |
 | The service on a real adapter on the driver | In the VM: open, chip setup, `HCI ready`, close and reopen (service stop and restart, `adapter.restart`), with and without Driver Verifier |
 | A core that is not the service | In the VM: refused with `error.own_driver_needs_service` |
@@ -466,7 +471,7 @@ and not kept: it gave no gain, and its maximum under load was worse.
    test-signed package.
 5. **App.** Once the package ships, `error.driver_package_missing` stops
    appearing and the switch can bind adapters. Keep the switch in developer
-   mode until real adapters have run on the driver.
+   mode until the driver has run on physical PCs and on more adapters.
 
 ## Direction
 
@@ -477,7 +482,7 @@ proven itself. This is a direction, not a plan with dates.
 1. **WinUSB to BlueCaster's own USB driver** (this note).
 2. **The bundled virtual audio cables to BlueCaster's own virtual audio
    device.** A second driver on the same install and signing base, once
-   signing exists. A first skeleton builds. The design and the stages are in
+   signing exists. The cable works in the test VM. The design and the stages are in
    the [virtual audio device note](virtual-audio-driver-dev.md).
 3. **BTstack to BlueCaster's own Rust stack.** The first steps are done.
    `HciBackend` and `ControlRequest` are in the stack-neutral `bt-hci`

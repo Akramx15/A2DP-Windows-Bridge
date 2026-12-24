@@ -23,7 +23,7 @@ BlueCaster brings high-quality Bluetooth codecs to Windows without a kernel driv
 - **Windows' own Bluetooth stack**: supports only SBC, classic aptX and AAC (Windows 11 only) for A2DP. BlueCaster adds the others.
 - **Transport**: **BTstack + WinUSB**. Everything runs in user mode, so no driver signing is needed.
   - BlueCaster's own adapter driver is in development as an experimental developer-mode option. See the [developer note](driver-method-dev).
-- **Language**: BlueCaster 2.0 is written in Rust.
+- **Language**: BlueCaster has been written in Rust since version 2.0.
   - The C libraries that cannot be replaced (BTstack and the codec encoders) are compiled from source and called through small FFI crates.
   - Everything else is Rust, the SBC encoder included.
 
@@ -43,6 +43,9 @@ config:
   flowchart:
     wrappingWidth: 480
     rankSpacing: 30
+    subGraphTitleMargin:
+      top: 4
+      bottom: 16
 ---
 flowchart TB
     ui["bluecaster.exe:<br>window and tray flyout<br>(GPUI)"]
@@ -64,6 +67,7 @@ flowchart TB
 - **The core is not a Windows service.**
   - The core runs as an ordinary process of the signed-in user, because WASAPI loopback captures that user's session audio.
   - A per-session mutex allows only one instance. Starting the core again opens the window.
+  - The exception is the [BlueCaster service](integration#the-service-pipe), a developer-mode prototype for Bluetooth keyboards and mice on the sign-in screen. The service runs the core, and a session agent in the user's session captures and plays the audio.
 - **The tray belongs to the core.**
   - The tray icon's right-click menu (open, the first 10 devices, disconnect, exit) opens instantly, without starting the window.
   - A left click opens the flyout or the main window, depending on Settings.
@@ -96,7 +100,7 @@ BlueCaster bypasses the Windows Bluetooth stack entirely and talks directly to a
 - The USB adapter finds devices with a scan (GAP inquiry), or the user enters a device's address manually
 
 **How it works**:
-1. The user assigns WinUSB to a USB Bluetooth adapter, in the app (**Adapter > Replace with WinUSB driver**, see [Driver Assignment](#driver-assignment)) or with Zadig
+1. The user assigns WinUSB to a USB Bluetooth adapter, in the app (**Adapters > Replace with WinUSB driver**, see [Driver Assignment](#driver-assignment)) or with Zadig
 2. The `hci-transport` crate opens the adapter through WinUSB with `nusb` and connects it to BTstack as its HCI transport
 
 ```mermaid
@@ -153,7 +157,7 @@ On this path, the kernel's Bluetooth driver keeps the adapter and loads its firm
 `adapter_way` in `bluecaster-core` lists each physical adapter once and decides how to open it. It matches a kernel controller to its USB device by instance ID. A built-in controller that is not on USB can only use the kernel's driver.
 
 - **Automatic**: BlueCaster opens the adapter directly if it has access to the USB device and can bring up the chip. Otherwise, it uses the kernel's driver.
-- **Forced**: The setting `adapter_way` (`auto`, `direct` or `system`) or the option `--adapter-way` selects one path. `--hci-socket hci0` skips this choice and opens that controller through the kernel's driver.
+- **Forced**: The setting `adapter_way` (`direct` or `system`) or the option `--adapter-way` selects one path. `--hci-socket hci0` skips this choice and opens that controller through the kernel's driver.
 - **Neither path works**: The adapter list shows the reason, and starting a stream fails with the same message.
 - **Replug**: BlueCaster chooses again whenever the stack starts. It remembers the adapter by instance ID, because the kernel may give the controller a different number.
 - **Failed firmware download**: BlueCaster checks for the firmware files before it chooses a path. If the download then fails, BlueCaster does not switch to the other path.
@@ -171,20 +175,27 @@ Audio passes through the layers in this order: audio → codecs → processing �
 
 - The transport crates do not depend on the stack (`btstack-sys`, `bt-host`).
 - The processing crates do not depend on the stack either.
-- `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which `bt-host` implements.
+- `vendor-control` does not depend on the stack either. It talks to a connected device only through the traits in `link-api`, which both stacks implement.
 - `bluecaster-core` also calls the running stack only through `bt-api`. `bt-config` holds the configuration that a stack starts with. Only `stack.rs` names a stack: `bt-host` on Windows, or BlueCaster's own `bt-stack-host`. The key files come from `bt-store` and the HCI capture from `bt-hci`.
-- The stack does not depend on the encoders and knows no codec. `bt-host` gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way.
-- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives `bt-host` its transport at start, as the `TransportSource` trait from `bt-hci`.
+- The stack does not depend on the encoders and knows no codec. A stack gets its stream endpoints and each configuration through `bt-api` as raw codec information, and passes a device's capabilities up the same way.
+- The stack does not depend on any crate that calls the operating system, not even indirectly. The core gives the stack its transport at start, as the `TransportSource` trait from `bt-hci`.
+
+Solid arrows point from a crate to the crates it uses.
 
 ```mermaid
-flowchart TB
-    core["bluecaster-core"] -->|"uses"| api["bt-api / link-api<br>(traits)"]
-    vendor["vendor-control"] -->|"uses"| api
-    host["bt-host (BTstack)<br>bt-stack-host"] -.->|"implements"| api
-    host -->|"uses"| hci["bt-hci<br>(TransportSource)"]
+flowchart LR
+    core["bluecaster-core"] --> api["bt-api / link-api<br>(traits)"]
+    vendor["vendor-control"] --> api
+    host["bt-host<br>(BTstack)"] -.->|"implements"| api
+    own["bt-stack-host<br>(own stack)"] -.->|"implements"| api
+    own --> run["bt-stack"]
+    run --> eng["bt-engine"] --> proto["bt-proto"]
+    host --> mq["media-queue"]
+    run --> mq
+    pipe["pipeline"] --> mq
+    host --> hci["bt-hci<br>(TransportSource)"]
+    run --> hci
     usb["hci-transport"] -.->|"implements"| hci
-    host -->|"uses"| mq["media-queue"]
-    pipe["pipeline"] -->|"uses"| mq
 ```
 
 Other dependencies do not follow this order yet. For example, `auracast` uses `bt-api` from `stack`.
@@ -237,10 +248,14 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/stack` | `btstack-sys` | Builds BTstack with `cc` (MSVC), hand-written FFI declarations and safe wrappers, `btstack_config.h`. BTstack may only be called on its run loop thread, which the `!Send` `Stack` token enforces |
 | `crates/stack` | `bt-host` | Runs BTstack on its own thread, driven by commands and typed events: GAP, A2DP Source, AVRCP, SDP, RFCOMM channels for the passthrough (`rfcomm.*`), a device's SDP services, AFH, running the chip loaders, the chip probe and chip scripts of `bt-chips`, LE Audio (`le/`) |
 | `crates/stack` | `bt-config` | What a stack is started with, without the stack: `HostConfig`, the adapter's name, the AFH channel policy, the media flush timeout |
-| `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` implements the traits for `BtHost` |
-| `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. `bt-host` uses them while the stack runs, and the core changes them while the stack is stopped |
+| `crates/stack` | `bt-api` | The stack-neutral API for code above the stack: one trait per role (the A2DP stream, volume and buttons, the voice link, LE Audio, broadcasts, hearing aids, keyboards and mice, pairing, device discovery, RFCOMM, L2CAP, GATT, SDP), their data types, and the A2DP stream endpoints as raw codec information. `bt-host` (`BtHost`) and `bt-stack-host` (`StackHost`) implement the traits |
+| `crates/stack` | `bt-store` | The pairing files: link keys, LE bonds, LE keys taken from Windows, coordinated sets, the GATT cache and HID descriptors. The stack uses them while it runs, and the core changes them while the stack is stopped |
+| `crates/stack` | `bt-stack-host` | BlueCaster's own stack behind `bt-api`: the connection policy, link keys, events and log lines. Hearing aids, Auracast, LE Audio, and keyboards and mice are not implemented yet (`src/missing`) |
+| `crates/stack` | `bt-stack` | Runs `bt-engine` on its own thread, with the transport, the HCI capture, the timers and the media queue. Runs the chip loaders of `bt-chips` first |
+| `crates/stack` | `bt-engine` | The state machines of BlueCaster's own stack, without I/O, threads or a clock: HCI, ACL links, L2CAP, SDP, AVDTP source, AVRCP, RFCOMM, HFP, and LE with a GATT client and pairing |
+| `crates/stack` | `bt-proto` | Encodes and parses the Bluetooth packets for `bt-engine`: HCI, L2CAP, SDP, AVDTP, AVRCP, RFCOMM, HFP, ATT, SMP, RTP. Holds no state |
 | `crates/transport` | `bt-hci` | The contract between the stack and its HCI transports: packets, USB control requests, the way back into the stack; the HCI capture (`.pklg`) |
-| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb` (WinUSB, IOKit on macOS, usbfs on Linux), H4 over TCP to a virtual controller (`tools/emu`), and, on Linux, HCI over the raw socket that `bluecaster-hci-open` opens |
+| `crates/transport` | `hci-transport` | HCI over USB ("H2") with `nusb` (WinUSB, IOKit on macOS, usbfs on Linux) or through BlueCaster's own Windows driver, H4 over TCP to a virtual controller (`tools/emu`), and, on Linux, HCI over the raw socket that `bluecaster-hci-open` opens |
 | `crates/transport` | `bt-chips` | Controller bring-up before HCI init: the chip loaders (`bringup`), firmware lookup, the chip probe and chip scripts, chip detection |
 | `crates/transport` | `hci-socket-sys` | The Linux system calls that take over a controller from the kernel's Bluetooth driver: open the socket, turn the controller off, bind. Only `bluecaster-hci-open` uses it |
 | `crates/transport` | `hci-open-proto` | The arguments the core passes to `bluecaster-hci-open`, and the helper's replies |
@@ -249,8 +264,8 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
 | `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, notifications when the devices change, the shared clock, sleep and wake, the power source, the macOS version, and the CPU time and threads of the process. Empty on other systems |
-| `crates/platform` | `os-api` | What the core needs from Windows, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
-| `crates/platform` | `os-host` | Implements the `os-api` traits with `win-sys` |
+| `crates/platform` | `os-api` | What the core needs from the operating system, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
+| `crates/platform` | `os-host` | Implements the `os-api` traits: with `win-sys` on Windows, `mac-sys` on macOS, and the kernel and D-Bus on Linux |
 | `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`), the message framing, and the Unix domain socket for Linux and macOS |
 | `crates/platform` | `service-trust` | Asks Windows about the BlueCaster service and checks that a pipe really belongs to the service |
 | `crates/platform` | `session-host` | Runs the session-bound work (device lists, capture, playback) behind one facade, `SessionHost`, either in the core's process or in the session agent (`--session-agent`) over a named pipe |
@@ -333,8 +348,11 @@ stateDiagram-v2
 | Situation | Attempts |
 |:----------|:---------|
 | Failed connection | Up to 3 |
-| Lost link | Up to 3 |
+| Lost link: headphones out of range | 3 right away, then 10 more over about 9 minutes. A developer-mode setting changes the later attempts |
+| Lost link: headphones that were turned off and connected again | Up to 3 |
 | Lost link after a stack restart (after sleep, or after an adapter stopped working) | Up to 10 |
+
+BlueCaster does not try to reach headphones that were turned off or switched to another device, because that could take the headphones away from a phone. Instead, BlueCaster waits for the headphones to reconnect.
 
 When the PC goes to sleep, the core stops BTstack without counting the lost link as a failure. The core reconnects after the PC resumes.
 
@@ -349,7 +367,7 @@ Windows 8 and later include the Microsoft-signed WinUSB driver (`winusb.inf`). `
    - Zadig / libwdi, by contrast, sign a generated INF with a self-signed certificate.
 4. **Restore**: remove the device (`DiUninstallDevice`) and re-enumerate it.
    - Windows then picks the best-ranked driver again (normally `BthUSB` or the vendor's driver).
-   - The adapter's previous driver is recorded in the settings folder (`driver\`) and checked against the result after the restore.
+   - The adapter's previous driver is recorded in the settings folder (`adapters\driver\`) and checked against the result after the restore.
    - `restore --records <folder>` restores every recorded adapter in one elevated run. The uninstaller uses it after asking the user.
 
 **Elevation**:
@@ -430,7 +448,7 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
 
 - **Stack**
   - Run BTstack with the USB (or TCP) HCI transport on its own thread
-  - Register stream endpoints: vendor codecs (LDAC, aptX HD, aptX, aptX LL, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive, SSC) plus SBC (also used by SBC XQ) and AAC: 12 in all (BTstack's `MAX_NR_AVDTP_STREAM_ENDPOINTS`)
+  - Register stream endpoints: vendor codecs (LDAC, aptX HD, aptX, aptX LL, LHDC V5, FastStream, Opus, Opus 05, aptX Adaptive, SSC) plus SBC (also used by SBC XQ) and AAC: 12 in all. BTstack's limit (`MAX_NR_AVDTP_STREAM_ENDPOINTS`) is higher, for the A2DP sink tool and more headphones at the same time
   - Register SDP records: A2DP Source, AVRCP Controller, AVRCP Target, and HFP Audio Gateway (for the battery level only, while that setting is on)
 - **Connections**
   - Manage SSP pairing (Just Works, General Bonding; link keys persisted)
@@ -442,9 +460,8 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
   - AVRCP absolute volume and the headphones' buttons
   - AFH host channel classification and RSSI / AFH readings for the link quality view
 - **Firmware loading**
-  - Realtek and Broadcom through BTstack's chipset drivers. BlueCaster's own stack uses the loaders in `bt-chips` instead
-  - Intel (legacy and TLV bootloaders) in Rust on the common chip loader interface (`bringup`)
-  - The loaders, the chip probe and chip scripts are in the `bt-chips` crate. `bt-host` runs them on its own thread.
+  - BTstack's chipset drivers load most Realtek chips, and a Broadcom `.hcd` file from the firmware folder
+  - The loaders in `bt-chips` cover Intel, MediaTek, Qualcomm (AR30xx included), the patch from Broadcom's Windows driver, and Realtek chips whose firmware only Realtek's Windows driver has (`realtek_btnic`). `bt-host` runs them on its own thread
   - The Adapters screen shows the loading progress while the adapter starts
 - **Developer mode**
   - The chip probe: what an adapter answers to standard read commands, as a JSON report in `logs\probe\`
@@ -474,16 +491,19 @@ On Windows, `audio-capture` uses the Windows Audio Session API:
   - A session's volume applies to loopback capture.
   - This holds even while the core mutes that output during a System Loopback stream (`bluecaster-core::mute_output`).
 
-### Vendor protocols (`bluecaster-core::vendor`)
+### Vendor protocols (`vendor-control`) {#vendor-protocols-bluecaster-corevendor}
 
 Some earbuds offer a codec or bit rate only after the vendor's app switches on a mode through the earbuds' own RFCOMM service. Each vendor module does the same over BlueCaster's link.
+
+The modules are in the crate `vendor-control`, which `bluecaster-core` re-exports as `vendor`. The crate also has modules that switch no codec. These modules cover noise control, EQ, multipoint or battery level for AirPods, Samsung, Bose, Sennheiser, Pixel Buds, realme, Xiaomi, 1MORE, TOZO, Jabra, Jieli, Baseus, Haylou, Shokz, JBL and Bowers & Wilkins.
 
 How a module recognizes its earbuds:
 
 - **Device ID record**: the maker's ID in the record decides.
 - **No record**: earbuds count as the vendor's when they list a service that only that vendor's earbuds offer.
-- **Chip maker's ID in the record**: for vivo, Sony, Nothing, Soundcore and Edifier, the vendor's own service counts whatever maker the Device ID names (`Vendor::service_over_device_id`, `Vendor::claim`). OPPO goes by the Device ID whenever there is one.
-- **No known ID**: only **Always** on Developer > Stream > Vendors claims a device for FiiO, SoundPEATS, QCY and Moondrop. Their modules then check the device's own answers before any write.
+- **Chip maker's ID in the record**: for vivo, Sony, Nothing, Soundcore, Edifier, Sennheiser, realme and Xiaomi, the vendor's own service counts whatever maker the Device ID names (`Vendor::service_over_device_id`, `Vendor::claim`). OPPO goes by the Device ID whenever there is one.
+- **No known ID**: only **Always** on Developer > Stream > Vendors turns on the codec switch for SoundPEATS, QCY and Moondrop. Their modules then check the device's own answers before any write.
+- **Probe**: when neither the Device ID nor a service names a maker, noise control asks some makers' modules in turn (`probe.rs`). Each module sends one read that changes nothing, and continues only if the answer is in its maker's format.
 - **Never the device name**, because the user can change it.
 
 The core logs the Device ID on every connection (`vendor::device_id_text`, which marks a chip maker's ID), along with the makers whose own services the device lists (`vendor::makers_by_service`). Developer mode shows the Device ID on the Radio tab's device card (`RemoteChip.device_id`), so that users can report IDs that are not known yet.
@@ -498,8 +518,8 @@ These modules and Huawei's run only for a codec chosen in the profile, never for
 | Vendor | Runs when | What the module does |
 |:-------|:----------|:---------------------|
 | **Huawei / Honor** | A profile asks for LDAC and the earbuds do not list it | Turns on the earbuds' "sound quality first" mode and connects again. If LDAC still does not appear, the module turns the mode off again on earbuds that had it off |
-| **OPPO** | LHDC V5 streams (chosen or by Auto) | Asks the earbuds for Hi-Res once and reconnects once to read what they then list. The result is recorded with the device's codecs (`device_codecs.json`) until `device.forget_codecs` clears it |
-| **vivo / iQOO** | Once per device, on a classic connection, when the adapter can stream LE Audio. vivo's own service counts even when the Device ID names another maker (the TWS 5 Pro's names its chip maker, Bestechnic) | Turns on game mode, then checks whether the earbuds advertise LE Audio or list PACS / ASCS / CAS in their GATT services. If not, the module turns game mode off again on earbuds that had it off. A device that turns out not to be vivo's is not checked again. Both results (checked, not a vivo device) are recorded in `device_codecs.json` |
+| **OPPO** | LHDC V5 streams (chosen or by Auto) | Asks the earbuds for Hi-Res once and reconnects once to read what they then list. The result is recorded with the device's codecs (`device_codecs.json`) until `device.forget_codecs` clears it. If Hi-Res brings nothing, the module turns it off again on earbuds that had it off |
+| **vivo / iQOO** | Before the [LE Audio check](#le-audio-check), when the adapter can stream LE Audio. vivo's own service counts even when the Device ID names another maker (the TWS 5 Pro's names its chip maker, Bestechnic) | Turns on game mode, because the earbuds offer LE Audio only with it. If the check finds no LE Audio, the module turns game mode off again on earbuds that had it off. If the earbuds use LE Audio in BlueCaster, the module keeps game mode on |
 | **Sony** | A profile asks for LDAC and the headphones do not list it | Sets the connection mode to sound quality priority and connects again, for up to 15 s, as headphones may restart for the change. If LDAC still does not appear, the module sets the earlier mode back |
 | **Nothing / CMF** | A profile asks for LDAC or LHDC V5 and the earbuds do not list it | Sets the hi-res codec setting to that codec and connects again, for up to 15 s, as the earbuds may restart for the change. Models known to lack the codec are left alone. If the codec still does not appear, the module sets the earlier value back |
 | **Soundcore** | A profile asks for LDAC and the earbuds do not list it | Turns on the earbuds' LDAC setting and reconnects, like the Sony module. If LDAC still does not appear, the module turns the setting off again. The last digits of the service UUID differ per model, so the module matches only the UUID prefix and opens the UUID listed in the earbuds' SDP records |
@@ -518,7 +538,14 @@ Developer > Stream > Vendors sets when each module runs (Auto, Always, Never) an
 
 Newer modules plug into one generic step instead of code of their own in the stream: a `Vendor` entry with a `CodecSwitch` (the codecs its setting brings, `ask`, `set_back`). The stream asks the first maker whose switch covers the codec the profile chose, and records a codec that the setting did not bring, or that it had already (`switch_asked` in `device_codecs.json`), so that the headphones are not asked on every connection. A module marked `untested` runs only in developer mode.
 
-When the chosen codec falls back and the Device ID names a maker whose app may hide that codec (`vendor::APP_HINTS`), Home shows which app to check while that stream plays. On other pages, the codec's warning mark names the app. The hint needs no vendor protocol and works for every user.
+#### LE Audio check for classic devices (`le_gatt_check`) {#le-audio-check}
+
+Some earbuds support LE Audio but do not advertise it. If a classic device's pairing also gave BlueCaster LE keys, BlueCaster looks for LE Audio before the first stream starts:
+
+- BlueCaster connects over LE and reads the GATT services. A device that lists PACS and ASCS gets an LE Audio side, saved with the classic one as one device.
+- The result is recorded in `device_codecs.json`, so the check runs only once per pairing. A failed check is repeated on later connections, up to 3 times in all.
+
+When the chosen codec falls back and the Device ID or the maker's own service names a maker whose app may hide that codec (`vendor::APP_HINTS`), Home shows which app to check while that stream plays. On other pages, the codec's warning mark names the app. The hint needs no vendor protocol and works for every user.
 
 ### Pairings (`link_keys`, `win-sys::bt_keys`)
 
@@ -673,7 +700,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
 | `devices\devices.txt` | Known devices |
 | `devices\le_audio_devices.txt` | LE Audio: the LE Audio entries of the device list |
 | `devices\le_audio_sets.txt` | LE Audio: the coordinated sets of the saved devices (member addresses only; both earbuds of a pair are one device) |
-| `devices\device_codecs.json` | What each classic device offered when it last connected (and whether OPPO earbuds were asked for Hi-Res, vivo earbuds checked for LE Audio, and which codecs a maker's setting did not bring) |
+| `devices\device_codecs.json` | What each classic device offered when it last connected (and whether OPPO earbuds were asked for Hi-Res, whether the device was checked for LE Audio, and which codecs a maker's setting did not bring) |
 | `pairing\link_keys.txt` | Link keys: headphones paired with v1 or 2.0.x reconnect without pairing again |
 | `pairing\le_audio_bonds.tlv`, `pairing\le_audio_csip.txt` | LE Audio: LE bonds (with the GATT server's persistent CCC values) and coordinated sets |
 | `pairing\windows_le_keys.txt`, `pairing\replaced_windows_keys.json` | LE keys taken from Windows until a stack adds them; Windows' keys that **Restore original driver** replaced |
@@ -707,7 +734,7 @@ Everything is stored in the settings folder, `%APPDATA%\BlueCaster`, or the fold
   - Only the developer tool `tools/a2dp_decode` is built with CMake.
 - **TypeScript types** for third-party tools: `cargo test -p ipc export_bindings` generates TypeScript types of the IPC protocol from the Rust types into `crates/platform/ipc/bindings`.
 - **Language files** (`app/lang/*.json`): the window and the core's tray menu both use them.
-- **Release**: `installer/build-release.ps1` makes the installer (Inno Setup, `installer/BlueCaster.iss`), the portable zip and the updater manifest. See [Building](building).
+- **Release**: `installer/build-release.ps1` makes the installer (Inno Setup, `installer/BlueCaster.iss`), the portable zip, the symbols zip and the updater manifest. See [Building](building).
 
 ## Important Considerations
 

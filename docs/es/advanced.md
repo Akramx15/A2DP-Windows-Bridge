@@ -28,6 +28,7 @@ Herramientas para probar dispositivos, ajustar el enlace y comprobar lo que env�
 - las pantallas [Desarrollador](#developer) y **Herramientas**
 - la **Estructura de las tramas** de SBC en los ajustes del códec (consulte [Opciones de códec](#developer-codec-options))
 - más detalles en el registro
+- el ajuste **Micrófono** para auriculares LE Audio (consulte [Micrófono de los auriculares](#mic-earbud))
 
 Estos elementos necesitan además su propio interruptor:
 
@@ -72,6 +73,11 @@ En la pestaña **Transmisión**, en **Ajustes de códec**:
   - Por encima de 400 kbps, LHDC V5 baja de nivel en nivel cuando la conexión tiene problemas.
   - LDAC sube la calidad un nivel por segundo en lugar de cada 2 a 6 segundos.
   - Con una conexión débil, habrá más cortes.
+- **Pausar A2DP tras un período de silencio** (segundos; vacío o 0 = desactivado): cuando Windows indica silencio durante ese tiempo, BlueCaster deja de enviar a los auriculares, pero sigue capturando. El envío se reanuda en cuanto vuelve a sonar audio.
+  - Solo funciona con una fuente de bucle invertido de Windows, y no mientras haya auriculares añadidos en **Más auriculares**.
+  - Una llamada reinicia la cuenta.
+  - Si los auriculares se niegan a reanudar, por ejemplo porque un teléfono está reproduciendo audio en ellos, BlueCaster lo intenta dos veces más. Después, la transmisión sigue en pausa y, si hay audio, BlueCaster vuelve a intentarlo a los 5 segundos.
+  - Si la reanudación tarda, puede perderse audio, porque el búfer de captura es limitado.
 - **Límite de la cola de envío** (consulte [Límite de la cola de envío](#send-queue-limit)).
 - **Codificar al enviar**: mientras el enlace está atascado, el audio espera sin codificar en lugar de como paquetes ya codificados.
   - Con ABR activado (SBC, SBC XQ, LDAC, LHDC V5 y aptX Adaptive), ese audio se envía después a la tasa de bits a la que ABR haya bajado entretanto, no a la que estaba en uso cuando empezó el atasco.
@@ -93,7 +99,7 @@ Todos estos ajustes están desactivados de forma predeterminada y se aplican al 
 En la pestaña **Transmisión**, **Fabricantes** define si BlueCaster usa los protocolos propios de los auriculares: Huawei para LDAC y baja latencia, OPPO para Hi-Res, vivo para LE Audio, y AirPods y muchos otros auriculares para la batería, el control de ruido, el ecualizador y la conexión multipunto (consulte [Códecs](usage#codecs)).
 
 - Cada fabricante tiene **Protocolo del fabricante**:
-  - **Automático** (el valor predeterminado): auriculares que indican ese fabricante, sea cual sea su nombre
+  - **Automático** (el valor predeterminado): auriculares que BlueCaster reconoce como de ese fabricante, por el fabricante que indican o por el servicio Bluetooth propio de la marca. El nombre no importa
   - **Siempre**: cualquier dispositivo
   - **Nunca**
 - OPPO tiene además **Pedir Hi-Res en cada conexión (se reconecta cada vez)**.
@@ -107,11 +113,11 @@ Al elegir uno de estos códecs, BlueCaster cambia también el ajuste del propio 
 | Nothing, CMF | LDAC o LHDC V5 | Selecciona ese códec en el ajuste de alta resolución |
 | Soundcore, Technics, Edifier, UGREEN, Cambridge Audio, Audio-Technica (solo algunos modelos) | LDAC | Activa el ajuste LDAC |
 | EarFun | LDAC o un códec aptX | Adapta el ajuste de códec |
-| Receptores FiiO (serie BTR) | LDAC, aptX, aptX HD o AAC | Activa el códec si el receptor no lo ofrece |
+| Receptores FiiO (serie BTR) | LDAC, aptX, aptX HD o AAC | Añade el códec a la lista de códecs del receptor si el receptor no lo ofrece |
 | SoundPEATS, QCY, Moondrop | LDAC | Activa el ajuste LDAC, solo con **Siempre** |
 
 - EarFun: si los auriculares no indican EarFun como fabricante, elija **Siempre**.
-- Receptores FiiO (serie BTR): FiiO Control desactiva todos los códecs que no estén marcados. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce.
+- FiiO: FiiO Control desactiva todos los códecs que no estén marcados en la app. BlueCaster nunca desactiva un códec. Si el códec sigue sin aparecer, BlueCaster restaura la lista de códecs anterior. Solo se modifican los modelos que BlueCaster conoce.
 - SoundPEATS, QCY y Moondrop: BlueCaster no puede reconocer estos auriculares por su fabricante, así que **Automático** nunca lo aplica. En su lugar, elija **Siempre** para ese fabricante. Así, BlueCaster solo modifica los auriculares que responden como los de ese fabricante y no toca los demás dispositivos. En los auriculares SoundPEATS no se cambia nada mientras la conexión multipunto está activada. Para QCY, LE Audio o los audífonos deben estar activados, porque BlueCaster encuentra los auriculares QCY mediante Bluetooth LE.
 - SoundPEATS, EarFun, UGREEN, 1MORE, Moondrop, Technics, Shokz, Baseus y Haylou: con **Automático**, BlueCaster puede reconocer estos auriculares por su forma de responder para el control de ruido. Si el control de ruido no aparece, elija **Siempre** para el fabricante y vuelva a conectar los auriculares.
 - Si elige **Siempre** para varios fabricantes, BlueCaster los prueba uno tras otro para el control de ruido, empezando por el fabricante que indican los propios auriculares.
@@ -142,6 +148,37 @@ Al desactivar el modo de desarrollador se restablecen los valores predeterminado
 ### Prueba con receptor par {#developer-receiver}
 
 La herramienta transmite al receptor de medición de otro PC y compara lo que se envió con lo que llegó (consulte [Prueba con receptor par](#receiver)).
+
+### Receptor A2DP {#developer-sink}
+
+Reproduce en este PC el audio de un teléfono o de otro PC, como un altavoz Bluetooth (consulte [Receptor A2DP](#a2dp-sink)).
+
+### Más auriculares {#developer-more-headphones}
+
+Reproduce la transmisión en más auriculares al mismo tiempo (consulte [Más auriculares](#more-headphones)).
+
+### Enlace de audio entre PC {#developer-pc-link}
+
+Reproduce el audio de otros PC en los auriculares de este PC a través de la red doméstica. Los PC se emparejan una sola vez con un código (consulte [Enlace de audio entre PC](#pc-audio-link)).
+
+### Prueba de velocidad de bits {#developer-rate-test}
+
+Prueba la transmisión con varias tasas de bits y cuenta los paquetes perdidos en cada una (consulte [Prueba de velocidad de bits](#rate-test)).
+
+### TWS {#developer-tws}
+
+La herramienta contiene el **Mezclador matricial TWS** y **Desfase entre auriculares**.
+
+**Desfase entre auriculares** vuelve a centrar el sonido en auriculares true wireless cuyos lados izquierdo y derecho suenan desacompasados con LE Audio.
+
+- Funciona durante la reproducción LE Audio (no con Auracast).
+- Arrastre el control hacia el lado al que quiera mover el sonido. Los botones cambian el desfase en 0,1 ms o en una trama del códec. El desfase de los auriculares suele ser un número entero de tramas.
+- Active **Mono** para oír lo mismo en ambos lados. Así es más fácil encontrar el centro.
+- La corrección solo se aplica a la transmisión actual y vuelve a 0 cuando la transmisión se configura de nuevo, porque el desfase suele cambiar. **Mono** sigue activado hasta la próxima conexión.
+- Al cambiar la corrección puede oírse un clic.
+- Al desactivar **TWS** o el modo de desarrollador, la corrección vuelve a 0 y se desactiva **Mono**.
+
+Si una corrección centra el sonido, comuníquelo en GitHub e indique los auriculares, el adaptador, el códec y el número de tramas. Esos informes nos ayudan a crear una corrección automática.
 
 ### Chip {#developer-chip}
 
@@ -248,6 +285,14 @@ Con **Desarrollador > Funciones > Crossfeed** activado, cada dispositivo de **Di
 - **Muy fuerte** (1000 Hz, 2 dB) y **Fuerte** (700 Hz, 3 dB) mezclan más del otro canal que cualquier ajuste preestablecido de bs2b.
 - El panel desplegable tiene un interruptor **Crossfeed** para el dispositivo en uso. Al desactivarlo, se conserva el ajuste preestablecido.
 - Crossfeed solo funciona en transmisiones estéreo. Los cambios se aplican al instante, incluso durante la reproducción.
+
+### Micrófono de los auriculares {#mic-earbud}
+
+En el modo de desarrollador, los auriculares LE Audio tienen un ajuste **Micrófono** en **Dispositivos de audio**, dentro de **Ajustes del micrófono**: **Auto**, **Izquierdo** o **Derecho**.
+
+- **Izquierdo** o **Derecho** usa el micrófono de ese auricular. Si ese auricular no tiene micrófono o no está conectado, BlueCaster usa el otro.
+- Al cambiar este ajuste, la transmisión se configura de nuevo.
+- Aún no se ha probado con auriculares reales. Fuera del modo de desarrollador, BlueCaster siempre usa **Auto**.
 
 ### Dispositivos predeterminados de Windows {#developer-default-devices}
 
@@ -473,13 +518,183 @@ No hace falta cerrar nada antes: la ventana usa el BlueCaster que ya está en ej
 - Bluetooth retransmite dentro de los controladores los paquetes de radio perdidos. El adaptador descarta el audio que no pudo entregar en 100 ms (consulte [Audio obsoleto y reinicios del flujo](#stale-audio)).
 - Por eso, un enlace de radio deficiente se manifiesta como huecos, jitter y cortes en el receptor, y como paquetes descartados en el lado emisor.
 - Ninguno de los dos lados ve con qué frecuencia retransmiten los controladores.
-- Los contactos fallidos del adaptador solo cuentan los paquetes que abandonó. Normalmente se quedan en 0, porque BlueCaster no abandona paquetes.
+- Las transmisiones abandonadas solo incluyen los paquetes que el adaptador renunció a enviar. También pueden incluir el audio descartado a los 100 ms. Con buena conexión, el valor se queda en 0.
 
 Notas:
 
 - Mientras la herramienta se ejecuta, la pila Bluetooth de ese PC no puede usar el adaptador del receptor.
 - La búsqueda usa una difusión UDP en el puerto 51201, así que ambos PC deben estar en el mismo segmento de red. Si no, escriba la dirección.
 - Consulte `tools/linux_sink/README.md` para ver todas las opciones y el protocolo de estadísticas.
+
+## Receptor A2DP {#a2dp-sink}
+
+Un teléfono u otro PC transmite a BlueCaster, y el audio suena en una salida de Windows.
+
+- Abra **Herramientas > Elegir herramientas** y active **Receptor A2DP**. Después, active **Recibir audio** en **Herramientas > Receptor A2DP**.
+- Durante 3 minutos, otros dispositivos encuentran el PC como receptor de audio. Empareje y conecte desde el teléfono. Un dispositivo ya emparejado puede conectarse más tarde, mientras la herramienta esté activada.
+- Elija la salida en la herramienta. Si no elige ninguna, se usa la predeterminada.
+- El volumen del teléfono determina el volumen de reproducción (volumen absoluto de AVRCP).
+- Los códecs admitidos son SBC (también SBC XQ), AAC, aptX, aptX HD, aptX LL, FastStream, Opus, Opus 05 y SSC. BlueCaster no tiene decodificador para LDAC, LHDC V5 ni aptX Adaptive, así que no los ofrece.
+- En **Códecs permitidos** se define qué códecs puede elegir el teléfono. Solo se pueden cambiar mientras **Recibir audio** está desactivado. SBC siempre está permitido. El Opus de Google está desactivado de forma predeterminada: un Pixel alternaba entre Opus y aptX HD cada vez que empezaba la reproducción, y no sonaba nada.
+- La transmisión a los auriculares continúa mientras la herramienta recibe. Ambas comparten el tiempo de radio de un adaptador: con códecs de alta tasa de bits en las dos, cualquiera puede entrecortarse. Ayuda bajar la calidad de los auriculares o usar un [segundo adaptador](#a2dp-sink-second-adapter).
+- Al desactivar la herramienta, el dispositivo se desconecta y el PC deja de ser visible. La herramienta también se desactiva al reiniciar BlueCaster o Bluetooth.
+- El reloj del teléfono nunca coincide exactamente con el del PC. BlueCaster reproduce un poco más rápido o más despacio para mantener estable el búfer, sin descartar ni repetir muestras. **Corrección de reloj** muestra la diferencia en ppm.
+- Mientras la herramienta está activada, **Diagnóstico > Recepción** muestra gráficos del último minuto, para ver los chasquidos y la deriva en el momento en que ocurren. La página también muestra la conexión con el teléfono: señal (RSSI), salto de canales (AFH) y el tiempo de radio que usa la transmisión recibida. El tiempo de radio se calcula a partir de los paquetes que llegan, por lo que no incluye los reenviados.
+- **Diagnóstico > Radio** también muestra la conexión con el teléfono, en su propia tarjeta **Recepción**. Cuando la herramienta usa el adaptador de los auriculares, **Total con recepción** suma el tiempo de radio de ambas transmisiones. Por encima del 80 % aproximadamente, cualquiera de las dos puede entrecortarse.
+
+Desde la línea de comandos: `bluecaster-core.exe --cli --a2dp-sink`, con `--sink-output <archivo>.wav` si lo desea, o junto a una transmisión (`-d <dirección>`). `--sink-codecs sbc,aac,aptxhd,opus` define los códecs permitidos.
+
+{: .warning }
+Mientras la herramienta está activada, cualquier dispositivo cercano puede emparejarse con el PC sin confirmación. Desactívela cuando termine.
+
+### Reenviar el audio recibido {#a2dp-sink-relay}
+
+El audio recibido puede ser el origen de una transmisión a unos auriculares o de una emisión Auracast. También funciona con un teléfono sin LE Audio.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart LR
+    phone["Teléfono u<br>otro PC"] -->|"Bluetooth"| bc["BlueCaster:<br>decodifica, almacena unos 80 ms<br>y vuelve a codificar"]
+    bc -->|"Bluetooth"| hp["Auriculares"]
+    bc -->|"Auracast"| au["Oyentes de<br>la emisión"]
+```
+
+- En **Dispositivos de audio**, elija **Recibido por Bluetooth** como origen del dispositivo. Para una emisión, elíjalo como origen en la pestaña **Auracast**.
+- El audio va directamente a la transmisión, sin pasar por un dispositivo de Windows. Mientras una transmisión lo usa, no suena en la salida del PC.
+- Si no se recibe nada, la transmisión envía silencio y continúa.
+- Si la frecuencia de muestreo del teléfono es distinta de la de la transmisión, BlueCaster la convierte. BlueCaster también sigue el reloj del teléfono, de modo que el búfer se mantiene en unos 80 ms.
+- Los retardos se suman: la conexión con el teléfono, el búfer y el retardo propio de los auriculares o de la emisión.
+- Fuera del modo de desarrollador, un dispositivo con este origen recibe lo que reproduce Windows.
+- También funciona con la herramienta en un [segundo adaptador](#a2dp-sink-second-adapter). En ese caso, la recepción y el envío tienen cada uno su propia radio.
+
+Desde la línea de comandos: añada `-m bluetooth` a `--a2dp-sink -d <dirección>` o a `--a2dp-sink --auracast <nombre>`.
+
+### Recibir con un segundo adaptador {#a2dp-sink-second-adapter}
+
+Con un segundo adaptador USB para recibir, la recepción y la transmisión a los auriculares tienen cada una su propia radio. El segundo adaptador debe usar WinUSB.
+
+- Elija el adaptador en **Adaptador de recepción**. El valor predeterminado es **El mismo que usan los auriculares**. La lista no se puede cambiar mientras solo haya un adaptador con WinUSB.
+- El segundo adaptador funciona en un proceso propio mientras la herramienta está activada. El Bluetooth principal de BlueCaster no usa ese adaptador hasta que se desactiva la herramienta.
+- El teléfono se empareja con el segundo adaptador por separado. Estos emparejamientos se guardan en `sink-adapter\pairing\`, aparte de los de sus auriculares.
+- Ese proceso termina al desactivar la herramienta o salir de BlueCaster. Si se detiene de forma inesperada, la herramienta se desactiva y los auriculares siguen sonando.
+- **Diagnóstico > Recepción** muestra la conexión y el tiempo de radio del segundo adaptador. Ese tiempo no cuenta para el adaptador de los auriculares.
+- Dos adaptadores juntos siguen compartiendo la banda de 2,4 GHz. Un cable alargador USB ayuda a separarlos.
+- Aún no se ha probado con dos adaptadores reales.
+
+Desde la línea de comandos: añada `--sink-adapter <ID de instancia>` a `--a2dp-sink`. Es el mismo ID de instancia que usa `-u`.
+
+## Más auriculares {#more-headphones}
+
+El audio de Windows suena en hasta 3 auriculares más a la vez, además de los auriculares de la transmisión (solo A2DP).
+
+- Abra **Herramientas > Elegir herramientas** y active **Más auriculares**. Después, en **Herramientas > Más auriculares**, elija **Añadir** junto a los auriculares guardados que quiera.
+- Los auriculares añadidos se conectan siempre que hay una transmisión en curso. Si se apagan o quedan fuera de alcance, se reconectan automáticamente. **Quitar** los desconecta.
+- **Códec.** Cada uno de los auriculares añadidos usa su propio códec. Al cambiar el códec, esos auriculares se reconectan.
+  - En **Automático**, BlueCaster elige un códec de tasa de bits moderada para que todas las transmisiones quepan en un adaptador. Usa el códec de la transmisión si es AAC, aptX Adaptive, aptX o SBC y los auriculares lo admiten. Si no, usa el primero de esa lista que admitan.
+  - En modo automático, AAC funciona a 192 kbps y SBC con bitpool 35. aptX Adaptive empieza en su tasa intermedia, con ABR. Los códecs aptX HD, LDAC, LHDC V5, SBC XQ y Opus nunca se eligen automáticamente para los auriculares añadidos.
+  - Puede elegir cualquier códec que admitan los auriculares, y BlueCaster lo usa sin cambios.
+- Si unos auriculares en modo automático siguen perdiendo audio (al menos el 2 % de los paquetes durante 15 segundos), BlueCaster los reconecta una vez con una tasa de bits menor: AAC a 128 kbps o SBC con bitpool 29. La mantienen hasta que termina la transmisión o se elige otro códec.
+- Los auriculares añadidos usan la frecuencia de muestreo de la transmisión si su códec la admite, hasta 48 kHz en modo automático. Si no, BlueCaster remuestrea el audio.
+- Cada uno de los auriculares añadidos tiene su propia cola de envío, su ABR y su descarte de audio obsoleto (consulte [Audio obsoleto](#stale-audio)). Salvo en una pareja TWS, los ajustes de la transmisión (ecualizador, crossfeed, intercambio I/D, sincronización de volumen) solo se aplican a los auriculares de la transmisión. Los auriculares añadidos conservan su propio volumen.
+- **Sincronización.** Los auriculares reproducen cada paquete un poco después de recibirlo, y muchos informan de ese retardo (**Retardo del dispositivo (informado)** en Diagnóstico). BlueCaster envía el audio más tarde a los auriculares con menos retardo, de modo que todos suenan a la vez si sus datos son correctos. La herramienta muestra este retardo añadido como **Retraso de sincronización**. Si unos auriculares informan de un retardo incorrecto, use **Desfase** para que suenen antes o después.
+- Si los auriculares añadidos tienen más retardo que los de la transmisión, BlueCaster retrasa estos últimos para igualarlos, y su audio se interrumpe una vez.
+- **Tiempo de radio.** Un solo adaptador lleva todas las transmisiones. El Bluetooth clásico transporta aproximadamente entre 1 y 1,4 Mbit/s de audio con buena conexión, y menos si hay interferencias.
+  - Deberían caber tres o cuatro transmisiones de 200 a 380 kbps. Los códecs de alta tasa de bits (LDAC, LHDC V5, aptX HD) en dos o más auriculares pueden no caber.
+  - Una transmisión que no da abasto descarta el audio antiguo. Si su códec admite ABR, este baja la tasa de bits. En los auriculares añadidos, ABR siempre está activado.
+  - Añadir auriculares no cambia el códec de la transmisión. Si ese códec usa una tasa de bits alta, elija una menor en su tarjeta.
+- En **Canales** se define qué reproduce cada uno de los auriculares: **Estéreo**, **Izquierdo**, **Derecho** o **Mono**. Por ejemplo, dos altavoces pueden reproducir un lado cada uno.
+- **Añadir TWS** une los auriculares de la transmisión y los añadidos en una sola pareja estéreo (**Pareja TWS**). Los de la transmisión reproducen el lado izquierdo y los añadidos, el derecho. Solo puede haber una pareja a la vez.
+  - El ecualizador, el crossfeed y el intercambio I/D de la transmisión se aplican a ambos lados. El lado añadido usa el códec de la transmisión si los auriculares lo admiten.
+  - **Desfase de la pareja** corrige un retardo entre los dos lados. Con **Volumen conjunto** activado, ambos volúmenes cambian a la vez.
+  - El modo de auriculares con micrófono no se inicia mientras haya una pareja añadida.
+- Los auriculares con códecs distintos pueden sonar ligeramente desacompasados aunque informen bien de su retardo. Usar el mismo códec en todos suele dar la mejor sincronización.
+- La herramienta Receptor A2DP puede funcionar al mismo tiempo: un teléfono que se conecta al PC va a esa herramienta, y los auriculares que conecta BlueCaster van a las transmisiones.
+- No funciona con transmisiones LE Audio. El modo de auriculares con micrófono (el enlace de voz) pone en pausa los auriculares añadidos junto con la transmisión.
+
+Desde la línea de comandos: `bluecaster-core.exe --cli -d <dirección> --also <dirección>[,<dirección>]`, con `--also-at`, `--also-for`, `--also-offset`, `--also-codec` y `--also-codec-at` (consulte `--help`).
+
+## Enlace de audio entre PC {#pc-audio-link}
+
+Escuche otros PC en los auriculares conectados a este PC. Las apps de esos PC también pueden usar el micrófono de los auriculares.
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 480
+    rankSpacing: 30
+---
+flowchart LR
+    send["PC emisores<br>(hasta 4)"] -->|"Audio por la<br>red doméstica"| recv["PC receptor"]
+    recv -->|"Bluetooth"| hp["Auriculares"]
+    hp -.->|"Micrófono"| recv
+    recv -.->|"Micrófono"| send
+```
+
+Empareje los PC una sola vez con un código, como un dispositivo Bluetooth:
+
+1. En cada PC, active **Configuración > Avanzado > Modo de desarrollador**. Después, abra **Herramientas > Elegir herramientas** y active **Enlace de audio entre PC**.
+2. En el PC con los auriculares, elija **Reproducir el audio de otros PC** en **Herramientas > Enlace de audio entre PC**. Cuando Windows lo pregunte, permita BlueCaster en el Firewall de Windows.
+3. En ese PC, seleccione **Permitir un PC nuevo** en **PC emparejados**. Aparece un código de 6 dígitos, válido durante 2 minutos.
+4. En el PC emisor, elija **Enviar el audio de este PC** y seleccione **Buscar** en **PC receptores en la red**.
+5. Seleccione **Emparejar** junto al PC receptor, escriba el código y vuelva a seleccionar **Emparejar**. La herramienta muestra **Conectado al PC receptor** cuando empieza a llegar el audio.
+
+Más sobre el emparejamiento:
+
+- El emparejamiento se cierra tras 3 códigos incorrectos o 2 minutos. Seleccione **Permitir un PC nuevo** de nuevo para obtener otro código.
+- El código solo aparece en la ventana donde seleccionó **Permitir un PC nuevo**. Si cerró esa ventana, seleccione **Obtener un código nuevo**. El código anterior deja de funcionar.
+- Ambos PC recuerdan el emparejamiento. **Quitar**, en **PC emparejados**, solo lo borra en el PC donde lo seleccione. Para desemparejar del todo dos PC, seleccione **Quitar** en ambos.
+- Un PC emparejado con varios PC receptores envía al que se elija en **Enviar a**.
+- El audio entre PC emparejados está cifrado. Un PC sin emparejar no puede enviar audio ni oír el micrófono.
+- Mientras un PC tenga elegido **Reproducir el audio de otros PC**, los demás PC de la red local ven su nombre al buscar.
+
+Algunas redes bloquean la búsqueda entre PC. Si el PC receptor no aparece en la lista, escriba su dirección IP o su nombre en **Dirección del PC receptor** y seleccione **Buscar** de nuevo. A partir de entonces, el PC emisor siempre se conecta a esa dirección.
+
+Todos los PC usan el puerto 51210 si no cambia **Puerto**. Use el mismo puerto en todos.
+
+**Reproducción.**
+
+- En el PC receptor, el audio de los demás PC suena en la salida predeterminada de Windows y se mezcla con el de ese PC. Con el origen de salida habitual, los auriculares reproducen ambos.
+- Para enviar el audio de un PC directamente a los auriculares, elija **Recibido de otro PC** como origen de salida del dispositivo en **Dispositivos de audio**. Entonces solo suena el primer PC que envíe audio.
+- El PC emisor sigue sonando por sus propios altavoces, salvo que su salida predeterminada esté silenciada o sea un dispositivo virtual.
+- El audio llega aproximadamente entre 50 y 100 ms más tarde que el sonido propio del PC emisor.
+- El sonido envolvente se mezcla a estéreo en el PC emisor.
+
+**Micrófono.** Las apps del PC emisor pueden usar el micrófono de los auriculares, por ejemplo para una llamada:
+
+- En el PC emisor, active **Usar el micrófono de los auriculares en este PC**.
+- En **Micrófono para las apps**, elija un cable virtual. La lista usa los mismos nombres de cable que sus apps. En la app, elija el mismo cable como micrófono.
+- Con un cable virtual, el PC emisor usa el micrófono solo mientras una app de ese PC graba desde el cable. Con **Salida predeterminada**, lo usa mientras **Usar el micrófono de los auriculares en este PC** esté activado.
+- Si el micrófono de los auriculares está en **Auto** en **Dispositivos de audio** del PC receptor, los auriculares pasan a calidad de llamada mientras un PC emisor usa el micrófono. Entretanto, la música suena peor.
+- Los ajustes del micrófono del PC receptor (ganancia, supresión de ruido) no se aplican al audio enviado a otros PC.
+
+## Prueba de velocidad de bits {#rate-test}
+
+Encuentra la tasa de bits más alta que su adaptador y sus auriculares transmiten sin pérdidas. Inicie primero una transmisión. Después, abra **Herramientas > Elegir herramientas**, active **Prueba de velocidad de bits** y elija **Iniciar** en **Herramientas > Prueba de velocidad de bits**.
+
+- **Pasos**: las tasas de bits que se prueban, en kbps. Deje el campo vacío para usar los pasos sugeridos. En los códecs basados en tramas, estos quedan a ambos lados de cada punto en que cambia el número de tramas por paquete, según el tamaño de paquete de la transmisión.
+- **Tiempo por paso**: cuánto dura cada paso. Las pérdidas de los primeros 5 segundos tras cada cambio cuentan como **Pérdidas al inicio**, y las siguientes como **Pérdidas después del inicio**.
+- **Prueba larga de los dos mejores**: los dos pasos con menos pérdidas se repiten durante este tiempo.
+
+Qué cambia en cada códec:
+
+| Códec | Pasos |
+|---|---|
+| LHDC V5, AAC, Opus, Opus 05 | La tasa de bits del codificador, igual que en el campo correspondiente de los ajustes de desarrollador del códec |
+| LDAC | Sus modos de calidad: 330, 660 y 990 kbps |
+| SBC, SBC XQ | El bitpool, dentro del rango que aceptaron los auriculares |
+| aptX, aptX HD, aptX LL, aptX Adaptive, FastStream, SSC | Nada: su tasa de bits no se puede ajustar |
+
+Cada paso solo cambia el codificador. La conexión se mantiene y el sonido continúa, con un breve corte en cada cambio. ABR está desactivado durante la prueba. Cuando la prueba termina o se detiene, o cuando acaba la transmisión, vuelven los ajustes de la transmisión. La prueba no guarda nada.
+
+Las pérdidas son los contadores del propio BlueCaster: paquetes descartados de la cola de envío, paquetes que el adaptador descartó sin entregar y errores de envío. No miden lo que llegó a sus oídos. **Copiar resultados** copia la tabla como texto para un informe de problemas. El registro contiene la misma tabla.
+
+Desde la línea de comandos, `--rate-test <paso>[:<larga>[:<pasos>]]` inicia la prueba a los 2 segundos de transmisión, por ejemplo `--rate-test 20:180:400,530,540`.
 
 ## Servicios y claves de emparejamiento {#shared-pairing}
 
@@ -531,7 +746,7 @@ Cualquiera que tenga estas claves puede hacerse pasar por el dispositivo. No las
 
 ## Notas sobre la implementación de los códecs {#codec-implementation}
 
-- **aptX HD y aptX Low Latency** siguen las implementaciones de Android / PipeWire y superan las pruebas de ida y vuelta de codificación/decodificación.
+- **aptX HD y aptX Low Latency** siguen las implementaciones de Android / PipeWire. Ambos funcionan en un dispositivo real (consulte [Hardware verificado](hardware)).
 - **LHDC V5**: BlueCaster usa un port en C del codificador LHDC V5 que Google añadió a Android 17 (AOSP, Apache-2.0). El port produce exactamente los mismos bits que el codificador en Rust de AOSP, y la señalización A2DP sigue `a2dp_vendor_lhdcv5` de Android. LHDC V2/V3 y el modo sin pérdida «LHDC-RAW» no tienen codificador de código abierto.
 - **aptX Adaptive**: consulte [Codificador aptX Adaptive](#aptx-adaptive-encoder). Baja latencia usa 270 kbps con receptores R2. 96 kHz necesita un receptor R2 que anuncie 96 kHz. Baja latencia nunca usa 96 kHz, y Automático transmite a 48 kHz. En la línea de comandos, elija aptX Adaptive con `-c aptxad`.
 - **Opus**: el códec de fabricante Opus A2DP de Android (Android 13+, ID de fabricante 0x000000E0 Google), tramas de 20 ms, libopus 1.6.1. 256 kbps estéreo, tal como lo solicita Android (Estándar 192, Móvil 128 kbps). Supera la prueba de extremo a extremo con un receptor virtual.
@@ -542,8 +757,9 @@ Cualquiera que tenga estas claves puede hacerse pasar por el dispositivo. No las
 
 | Componente | Windows 10 (x64 / ARM64) | Windows 11 (x64 / ARM64) | Linux (Ubuntu) |
 |:----------|:----------------:|:----------------:|:--------------:|
-| **BlueCaster** (ventana, bandeja, CLI) | ✅ (aún no probado en hardware real) | ✅ | ❌ |
-| [Compilación desde el código fuente](building) (Rust, Visual Studio 2022+) | ✅ | ✅ | ❌ |
+| **BlueCaster** (ventana, bandeja) | ✅ (aún no probado en hardware real) | ✅ | ❌ |
+| `bluecaster-core --cli` (línea de comandos) | ✅ (aún no probado en hardware real) | ✅ | Experimental, aún sin versión publicada (consulte [Linux](setup#linux)) |
+| [Compilación desde el código fuente](building) | ✅ (Rust, Visual Studio 2022+) | ✅ (Rust, Visual Studio 2022+) | Solo la línea de comandos (consulte [Compilar en Linux](building#linux)) |
 | `bluecaster_decode` (comprobador del flujo) | ✅ | ✅ | ❌ |
 | Prueba de extremo a extremo `tools/emu/run_test.py` | ✅ | ✅ | ❌ |
 | Adaptador virtual `tools/emu/emu_vhci.py` | ❌ | ❌ | ✅ |
@@ -571,7 +787,7 @@ Cualquiera que tenga estas claves puede hacerse pasar por el dispositivo. No las
 
 ## Todas las opciones {#all-options}
 
-Todas las opciones de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage#cli-mode)):
+Las opciones principales de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage#cli-mode)). `-h` muestra todas las opciones.
 
 | Opción | Descripción |
 |:-------|:------------|
@@ -579,12 +795,12 @@ Todas las opciones de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage
 | `--device-name <name>` | El nombre del dispositivo, con `-d`, como en un dispositivo guardado |
 | `--noise-control <mode>` | Auriculares con control de ruido: cambia a este modo de control de ruido (`off`, `anc`, `transparency`, `adaptive`) en cuanto los auriculares lo admitan |
 | `-l` | Mostrar los dispositivos Bluetooth emparejados con Windows y salir |
-| `-u <adapter>` | El adaptador USB que se usa cuando varios tienen WinUSB: ID de instancia, ruta de dispositivo o `VID:PID` (p. ej. `0bda:8771`) |
+| `-u <adapter>` | El adaptador USB que se usa cuando varios tienen WinUSB: ID de instancia, ruta de dispositivo o `VID:PID` (p. ej. `0bda:8771`). En Linux también puede usar el nombre del adaptador en el sistema, como `hci0` |
 | `-c <codec>` | `ldac`, `aptxhd`, `aptxll`, `aptx`, `aptxad`, `aac`, `sbcxq`, `sbc`, `lhdcv5`, `opus`, `opus05`, `ssc`, `faststream`, `auto` (predeterminado: `auto`) |
 | `-q <mode>` | Calidad: `hq` (Alta, predeterminado); LDAC y LHDC V5 también `sq` (Media) y `mq` (Baja); LHDC V5 también `mhq` (Media-alta); aptX Adaptive también `ll` (Baja latencia). Los demás códecs funcionan como `hq` con cualquier nivel |
 | `-a` | ABR (LDAC, LHDC V5 y aptX Adaptive; SBC / SBC XQ: bitpool adaptativo) |
 | `--fallback` | Si los auriculares no ofrecen el códec de `-c`, pasar al mejor que ofrezcan, como hace la aplicación, en lugar de detenerse con un error |
-| `-m <mode>` | Modo de captura: `loopback` (predeterminado), `virtual`, `app` |
+| `-m <mode>` | Modo de captura: `loopback` (predeterminado), `virtual`, `app`, `bluetooth` (con `--a2dp-sink`), `pc_link` (consulte [Enlace de audio entre PC](#pc-audio-link)) |
 | `--audio-device <id>` | Dispositivo de reproducción para `-m virtual` |
 | `--app <exe>` | Ejecutable para `-m app` (p. ej. `spotify.exe`) |
 | `--headset-mic` | Micrófono de los auriculares (consulte [Origen de entrada](usage#input-source)): reproduce el micrófono de los auriculares en `--mic-output`; mientras tanto, un dispositivo clásico suena con calidad de llamada. Con `--le-audio`, usa la configuración de LE Audio que también transporta el micrófono |
@@ -603,7 +819,7 @@ Todas las opciones de `bluecaster-core.exe --cli` (uso básico: [Modo CLI](usage
 | `--scan [seconds]` | Mostrar los dispositivos cercanos y salir (predeterminado: 10 segundos) |
 | `--probe` | Guardar en `logs\probe\` las respuestas del adaptador a comandos de lectura y salir, para adaptadores que BlueCaster aún no puede usar (consulte [Añadir compatibilidad con chips](chip-support)) |
 | `--script <file>`, `--allow-writes` | Ejecutar un script de chip en el adaptador, guardar su informe y salir; `--allow-writes` permite ejecutar las líneas que pueden cambiar el chip (consulte [Añadir compatibilidad con chips](chip-support#chip-scripts)) |
-| `-h` | Mostrar la ayuda. También muestra las opciones de LE Audio |
+| `-h` | Mostrar la ayuda |
 | `--services` | Mostrar los servicios que el dispositivo anuncia por SDP una vez iniciada la transmisión |
 
 ### Opciones de LE Audio {#le-audio-cli}
@@ -624,7 +840,8 @@ Consulte [Compilación](building#emu).
 | Opción | Descripción |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | Un controlador virtual por TCP en lugar del adaptador WinUSB |
-| `--hci-socket <hciN>` | Linux: usar este adaptador, por ejemplo `hci0`, mediante el controlador del sistema. Consulte [Instalación](setup#linux-system-driver) |
+| `--adapter-way <way>` | Linux: cómo usar el adaptador: `auto` (predeterminado), `direct` o `system`. Consulte [Instalación](setup#linux-choose-adapter) |
+| `--hci-socket <hciN>` | Linux: usar este adaptador, por ejemplo `hci0`, mediante el controlador del sistema, sean cuales sean las demás opciones |
 | `--test-tone` | 1 kHz a la izquierda / 1,5 kHz a la derecha en lugar del audio capturado |
 | `--duration <s>` | Detenerse tras ese número de segundos |
 | `--sessions <n>` | Transmitir n veces seguidas, como Desconectar / Conectar en la aplicación |

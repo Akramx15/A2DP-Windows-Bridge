@@ -20,7 +20,8 @@ Output (`target/dist`):
 
 Attach all of them to the GitHub release `v<ver>` (`gh release create v<ver> ... --prerelease` for a
 pre-release). The version comes from `version` in `Cargo.toml` (`[workspace.package]`), and
-the tag must be `v` + that version.
+the tag must be `v` + that version. After changing the version, run
+`cargo update --workspace --offline`, because the release script and CI build with `--locked`.
 
 Prerequisites:
 
@@ -195,7 +196,7 @@ $env:BLUECASTER_SIGN_TIMESTAMP_URL = '<RFC 3161 time-stamp server of the certifi
 The script signs the three programs with `signtool` (Windows SDK, or `$env:SIGNTOOL`) before it
 builds the zip and the installer. It then checks that each program is valid, signed by that
 certificate and time-stamped. Without `BLUECASTER_SIGN_THUMBPRINT` it warns and builds unsigned
-programs, as releases up to 3.0.3 were. The installer itself and its uninstaller stay unsigned.
+programs, as all releases up to 3.2.0-beta.1.alpha.1 were. The installer itself and its uninstaller stay unsigned.
 
 ### Release check for the add-on
 
@@ -205,8 +206,8 @@ keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../do
 
 - [ ] **Signatures**: in the zip, the three programs show the same signer under **Properties >
       Digital Signatures**, with a time stamp.
-- [ ] **Add**: install the previous release, add the service (developer mode, **Developer >
-      Bluetooth keyboards and mice > Add**). One UAC prompt; `sc qc BlueCaster` names
+- [ ] **Add**: install the previous release, add the service (developer mode, **Tools >
+      Peripherals > Bluetooth keyboards and mice > Add**). One UAC prompt; `sc qc BlueCaster` names
       `Program Files\BlueCaster Service\bluecaster-core.exe`.
 - [ ] **Update from the previous version**: run the new setup. It asks for no administrator
       rights, the service keeps running, and the window says that the service needs an update.
@@ -275,7 +276,7 @@ sequenceDiagram
 ```
 
 - The resident core checks GitHub once a day (`crates/app/core/src/update.rs`): the latest release,
-  or with "include pre-releases" the highest version of the last 20 releases. It reports the
+  or with "include pre-releases" the highest version of the last 100 releases. It reports the
   release with its manifest URL, `https://github.com/SeiyaFunaokaJP/BlueCaster/releases/download/<tag>/latest.json`.
 - Every release carries its own `latest.json`, so a pre-release's manifest is separate from the
   stable one's and only reaches the pre-release channel. `x64` and `ARM64` are two platforms of the
@@ -436,11 +437,14 @@ folder as the installed copy. The portable copy's update check only opens the re
 
 ## First release with the GPUI window: update test
 
+The GPUI window first shipped in 3.0.5-beta.1 (2026-11-26). No result of this test is recorded.
+Copies of 3.0.4 and earlier can still update to a current release, so the procedure stays here.
+
 3.0.4 and earlier have the Tauri window. They check a new installer with tauri-plugin-updater
 2.14, which runs the same signature check as the new window (`verify_signature` in
 `crates/app/ui-host/src/update.rs` follows the plugin's). The tests of `tools/sign-update`
-check its signatures against that code. Before the first GPUI release, test the step from 3.0.4
-once anyway, as in step 6 of the 3.0.0 runbook below:
+check its signatures against that code. To test the update from 3.0.4 on a
+real installation, follow these steps (as in step 6 of the 3.0.0 runbook below):
 
 1. Create a release under a tag that is not a version, for example `upgrade-test-<ver>`, with
    `--prerelease --latest=false`. Upload the setups, the `.sig` files and a copy of `latest.json`
@@ -467,6 +471,10 @@ target\release\bluecaster-core.exe --quit
 ```
 
 ## 3.0.0, the rename release: runbook
+
+Done, and kept as a record: 3.0.0-beta.1 came out on 2026-11-07, and the stable release followed as
+3.0.1 on 2026-11-17. There is no stable 3.0.0. The paths and versions below date from
+that time.
 
 What the old app does with a v3 release (read from 2.0.x's `update.rs` and the Tauri updater):
 

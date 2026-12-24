@@ -108,7 +108,7 @@ Os fones informam ao BlueCaster quais codecs e taxas de bits aceitam, e o BlueCa
 
 - Os **Huawei FreeBuds** só oferecem LDAC no modo "priorizar a qualidade do som" e com a conexão múltipla desativada. O BlueCaster solicita esse modo quando você escolhe LDAC com a seleção automática desativada.
 - **Fones LHDC V5** definem uma taxa de bits máxima, muitas vezes pelo modo escolhido no app deles (por exemplo, 400 kbps no modo de 96 kHz e 1000 kbps no modo de 192 kHz).
-- **Fones OPPO**: o BlueCaster solicita Hi-Res quando o LHDC V5 transmite com a ABR desativada e reconecta os fones uma vez. Esse comportamento ainda não foi confirmado em fones reais.
+- **Fones OPPO**: o BlueCaster solicita Hi-Res quando o LHDC V5 transmite com a ABR desativada e reconecta os fones uma vez. Assim, os Enco Free4 chegaram a 1000 kbps ([Hardware verificado](hardware#headphones)).
 - A **ABR** mantém o LHDC V5 em 400 kbps ou menos, como no Android.
 - Um codec que os fones **reservam para outro dispositivo** não aparece enquanto esse dispositivo estiver conectado ([detalhes](usage#sep-in-use)).
 

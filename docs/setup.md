@@ -15,14 +15,14 @@ nav_order: 2
 
 ---
 
-## Prerequisites
+## Prerequisites {#prerequisites}
 
 - **Windows 10 / 11** (x64 or ARM64)
 - **A USB Bluetooth adapter for BlueCaster.** A separate dongle is best. A built-in USB adapter also works, but then Windows has no Bluetooth of its own (see [Step 2](#winusb)).
 
 BlueCaster assigns the WinUSB driver itself, so you don't need [Zadig](#zadig).
 
-## Installing BlueCaster
+## Installing BlueCaster {#installing-bluecaster}
 
 Each [release](https://github.com/SeiyaFunaokaJP/BlueCaster/releases) comes in two forms with the same files.
 
@@ -50,19 +50,19 @@ Plug in the USB Bluetooth adapter and start BlueCaster. The **Setup Wizard** get
 - The wizard opens when there is no audio device yet, or no adapter with WinUSB.
 - **Set up later** skips the rest. **Settings > Advanced > Run setup** opens the wizard again.
 
-### 1. Choose the adapter
+### 1. Choose the adapter {#1-choose-the-adapter}
 
 - If your adapter is missing, plug it in and press **Refresh**.
 - Adapters marked **Unsupported** cannot be selected.
 
-### 2. Driver and firmware
+### 2. Driver and firmware {#2-driver-and-firmware}
 
 **Set up this adapter** replaces the adapter's driver with WinUSB ([Step 2](#winusb)) and downloads any Realtek firmware it needs ([Firmware](#firmware)). Windows asks for administrator permission.
 
 {: .warning }
 Devices that Windows paired through this adapter, such as a keyboard or mouse, stop working in Windows while BlueCaster uses the adapter. **Set up this adapter** lists them first, and **Cancel** keeps them working. Devices with their own USB receiver are not affected.
 
-### 3. Find your audio devices
+### 3. Find your audio devices {#3-find-your-audio-devices}
 
 1. Put the audio device into pairing mode. The scan starts automatically.
 2. Press **Connect** next to the device, or type its address and press **Use**.
@@ -72,9 +72,9 @@ Devices that Windows paired through this adapter, such as a keyboard or mouse, s
 - **Import pairings from Windows** brings over devices that Windows paired through this adapter ([Step 3](#headphones)).
 - **Next** also works without a device. You can add devices later on **Audio Devices**.
 
-#### Virtual cables
+#### Virtual cables {#virtual-cables}
 
-New devices use the **Hi-Fi Cable** as their source if it is installed, otherwise VB-CABLE.
+BlueCaster chooses a new device's Output Source and microphone cable based on the cables you have installed ([details](usage#microphone-cables)).
 
 | Cable | Recommended for | In the wizard |
 |:--|:--|:--|
@@ -82,12 +82,12 @@ New devices use the **Hi-Fi Cable** as their source if it is installed, otherwis
 | VB-CABLE | The headphones' microphone | **Install** downloads and installs VB-Audio's package (1.3 MB) |
 
 - If the administrator prompt for VB-CABLE does not appear, restart Windows.
-- When BlueCaster finds a new cable, devices set to **Default device** switch to that cable.
+- When you install a cable later, BlueCaster reconfigures the devices it set up automatically.
 
 {: .note }
 Both cables are donationware by VB-Audio ([vb-cable.com](https://vb-cable.com/)). BlueCaster does not include VB-CABLE, and donations go to VB-Audio. Companies and other organisations need a licence per installation ([licensing](https://vb-audio.com/Services/licensing.htm)).
 
-### 4. General Settings
+### 4. General Settings {#4-general-settings}
 
 The same options are in Settings. The first setup turns on **Start with Windows** and **Start in the tray**.
 
@@ -114,7 +114,7 @@ If the driver line shows **Replug or restart Windows**, unplug the adapter and p
 {: .warning }
 While the adapter has WinUSB, Windows' own Bluetooth cannot use it. If you give BlueCaster a built-in adapter, **the PC has no Windows Bluetooth at all** (no mice, keyboards or other audio devices) until you restore its driver.
 
-### Giving the adapter back to Windows
+### Giving the adapter back to Windows {#giving-the-adapter-back-to-windows}
 
 **Restore original driver** on the **Adapters** screen returns the adapter to Windows Bluetooth.
 
@@ -122,7 +122,7 @@ While the adapter has WinUSB, Windows' own Bluetooth cannot use it. If you give 
 - Headphones that Windows had paired through this adapter connect in Windows without pairing again. BlueCaster passes the new key to Windows.
 - LE devices (LE Audio) must be paired again in Windows. Developer mode can try to pass LE keys too ([Advanced](advanced#developer-debug)).
 
-### When you uninstall
+### When you uninstall {#when-you-uninstall}
 
 | Option | What it does | Default |
 |:--|:--|:--|
@@ -163,13 +163,13 @@ Use Device Manager (right-click **Start**) if the adapter is missing from BlueCa
 
 Put the headphones into pairing mode, then press **Scan Devices** on **Audio Devices**. The scan runs for 30 seconds. In the wizard, the scan continues until a device connects.
 
-### Entering the address by hand
+### Entering the address by hand {#entering-the-address-by-hand}
 
 If the scan does not find the headphones, enter their Bluetooth address under **Manual:** and click **Use**. Any common format works, such as `AA:BB:CC:DD:EE:FF` or `AABBCCDDEEFF`.
 
 To find the address of headphones paired with Windows, open **Settings > Bluetooth & devices**, click the device, then **Properties**.
 
-### Importing pairings from Windows
+### Importing pairings from Windows {#importing-pairings-from-windows}
 
 Headphones that Windows paired through this adapter can keep that pairing.
 
@@ -187,13 +187,13 @@ Realtek-based adapters (such as the TP-Link UB500) need Realtek's firmware. CSR 
 {: .note }
 Without the firmware, a Realtek adapter still opens and looks fine, but connecting or streaming fails. An adapter keeps loaded firmware until it loses power, so removing the files has no effect until a restart or replug.
 
-### In the App (Guided Download)
+### In the App (Guided Download) {#in-the-app-guided-download}
 
 The **Adapters** screen and the wizard show the firmware status. **Firmware not found** also lists the missing files. **No Realtek files needed** means that the chip is set to **Not Realtek**.
 
 **Download Firmware** downloads the files from linux-firmware (kernel.org), checks them and saves them in the firmware folder. The files are not part of BlueCaster and are downloaded only when you ask.
 
-### Manual Download
+### Manual Download {#manual-download}
 
 1. **Open Download Page** opens [linux-firmware/rtl_bt](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/rtl_bt). Download the firmware and config `.bin` files for your chip (such as `rtl8761bu_fw.bin` and `rtl8761bu_config.bin`).
 2. **Open Firmware Folder** opens `%APPDATA%\BlueCaster\firmware`. Put both files there.
@@ -201,13 +201,13 @@ The **Adapters** screen and the wizard show the firmware status. **Firmware not 
 {: .note }
 These proprietary Realtek files come from the linux-firmware project. See [WHENCE](https://git.kernel.org/pub/scm/linux/kernel/git/firmware/linux-firmware.git/tree/WHENCE) for redistribution terms.
 
-### RTL8761B with Realtek's Windows driver
+### RTL8761B with Realtek's Windows driver {#rtl8761b-with-realteks-windows-driver}
 
 If Realtek's Windows driver is installed, an RTL8761B adapter (such as the TP-Link UB500) needs no download. BlueCaster uses the driver's firmware.
 
 To load the files in the firmware folder instead, select **Use custom firmware** in the adapter's firmware box. **Use the driver's firmware** switches back.
 
-### Other vendors
+### Other vendors {#other-vendors}
 
 For other vendors, a tag shows where the firmware comes from:
 
@@ -222,7 +222,7 @@ For other vendors, a tag shows where the firmware comes from:
 
 After loading, the tag reads **Loaded** or **Not loaded**.
 
-### Bluetooth Chip setting
+### Bluetooth Chip setting {#bluetooth-chip-setting}
 
 The **Bluetooth Chip** list on **Adapters** decides whether BlueCaster uploads Realtek firmware:
 
@@ -245,7 +245,8 @@ USB Bluetooth 5.0+ adapters work best for high bit rates like LDAC. [Verified Ha
 | Chipset | Example Products | Firmware | Notes |
 |:--------|:-----------------|:---------|:------|
 | Realtek | TP-Link UB500, RTL8761BU | From Realtek's driver, or [download it](#firmware) | Best tested |
-| Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT, RTL8922A | From Realtek's Windows driver, or the file named in the log | Not yet tested on real hardware |
+| Realtek | RTL8852BD (`0BDA:B853`), RTL8852BT | From Realtek's Windows driver, or the file named in the log | Not yet tested on real hardware |
+| Realtek | RTL8922A (`0BDA:D922`) | From Realtek's Windows driver, or the file named in the log | Works, including LE Audio |
 | Realtek | RTL8761C dongles (ASUS USB-BT540, USB-BT600, Edimax `7392:F611`) | None needed | Works out of the box |
 | Realtek | RTL8922D | – | Not supported ([help add one](chip-support)) |
 | CSR | CSR8510 dongles | None needed | Works out of the box |
@@ -254,16 +255,17 @@ USB Bluetooth 5.0+ adapters work best for high bit rates like LDAC. [Verified Ha
 | Marvell | Microsoft Surface Pro / Surface Book (88W8897) | From the Wi-Fi driver: keep Wi-Fi on | Not yet tested on real hardware |
 | Actions | ATS2851 dongles (`10D7:B012`) | None needed | Not yet tested on real hardware |
 | Broadcom | ASUS BT400 (BCM20702), other BCM20702 / BCM20703 / BCM43142 | Optional patch ([details](#broadcom-details)) | Works without the patch |
-| Intel | 7260 / 3160 / 7265 / 3165 / 3168 / 8260 / 8265 / 9260 / AX200 / AX201 / AX210 / AX211 | `ibt-*.sfi` + `ibt-*.ddc` ([details](#intel-details)) | Reading the files from Intel's driver is not yet tested on real hardware |
-| MediaTek | MT7925, MT7927, MT7922, MT7921, MT7902 (AMD RZ717, RZ738, RZ616, RZ608) | `BT_RAM_CODE_MT*_hdr.bin` from MediaTek's driver, or linux-firmware `mediatek/` | MT7927 not yet tested on real hardware |
+| Intel | 7260 / 3160 / 7265 / 3165 / 3168 / 8260 / 8265 / 9260 / 9560 / AX200 / AX201 / AX210 / AX211 | `ibt-*.sfi` + `ibt-*.ddc` ([details](#intel-details)) | Reading the files from Intel's driver is not yet tested on real hardware |
+| MediaTek | MT7925, MT7927, MT7922, MT7921, MT7920, MT7902 (AMD RZ717, RZ738, RZ616, RZ608) | `BT_RAM_CODE_MT*_hdr.bin` from MediaTek's driver, or linux-firmware `mediatek/` | MT7927, MT7920 and MT7902 not yet tested on real hardware |
 | MediaTek | MT7663 | Patch file from MediaTek's driver, or the file named in the log | Not yet tested on real hardware |
-| Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900), WCN785x (FastConnect 7800) | From Qualcomm's driver, or linux-firmware `qca/` | Not yet tested on real hardware |
+| Qualcomm | WCN785x (FastConnect 7800) | From Qualcomm's driver, or linux-firmware `qca/` | Works, including the microphone. One user report so far |
+| Qualcomm | QCA61x4, QCA9377, WCN6855 (FastConnect 6900) | From Qualcomm's driver, or linux-firmware `qca/` | Not yet tested on real hardware |
 | Qualcomm Atheros | AR3012 and other AR30xx (older laptops) | From Qualcomm Atheros' driver, or the files named in the log | Not yet tested on real hardware |
 | MediaTek, Qualcomm | MT7935, MT7630, MT7650, QCA6290 | – | Not supported ([help add one](chip-support)) |
 
 Put files from linux-firmware, or files the log names, in the firmware folder.
 
-### Choosing between several adapters
+### Choosing between several adapters {#choosing-between-several-adapters}
 
 BlueCaster uses the first adapter with WinUSB it finds. To use another one, press **Use this adapter** on its card on **Adapters**.
 

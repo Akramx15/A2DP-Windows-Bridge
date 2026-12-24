@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Auriculares"]
 ```
 
-BlueCaster prescinde de la pila Bluetooth de Windows: [BTstack](https://github.com/bluekitchen/btstack) controla el adaptador USB directamente a través de WinUSB. Cerrar la ventana no detiene el audio ([Arquitectura](architecture)).
+BlueCaster prescinde de la pila Bluetooth de Windows: [BTstack](https://github.com/bluekitchen/btstack) controla el adaptador USB directamente a través de WinUSB. De forma predeterminada, el audio continúa al cerrar la ventana ([Arquitectura](architecture)).
 
 ## Más información
 

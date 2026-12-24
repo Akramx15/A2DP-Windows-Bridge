@@ -23,7 +23,7 @@ Inicie o **BlueCaster** pelo menu Iniciar ou execute `bluecaster.exe`.
 O modo de desenvolvedor adiciona mais telas (consulte [Opções avançadas e modo de desenvolvedor](advanced)).
 
 {: .note }
-Fechar a janela não interrompe a transmissão. A janela é apenas uma interface do `bluecaster-core.exe`, que continua em execução em segundo plano (consulte [Ícone e janela da área de notificação](#tray)).
+Por padrão, ao fechar a janela, o BlueCaster continua na área de notificação e a transmissão não para (consulte [Minimizar e fechar](#tray-minimize)). A janela é apenas uma interface do `bluecaster-core.exe`.
 
 ### Início {#home}
 
@@ -144,7 +144,8 @@ Remover um dispositivo também exclui as configurações e o pareamento dele. O 
 
 #### Fonte de saída {#output-source}
 
-- Escolha **Padrão do Windows** (o padrão para um dispositivo novo), um dispositivo de saída em **Dispositivos de som**, um dispositivo virtual ou um aplicativo (consulte [Modos de captura](#capture-modes)).
+- Escolha **Padrão do Windows**, um dispositivo de saída em **Dispositivos de som**, um dispositivo virtual ou um aplicativo (consulte [Modos de captura](#capture-modes)).
+- A fonte inicial de um dispositivo novo depende dos cabos instalados (consulte [Cabos para o microfone](#microphone-cables)).
 - Ao lado da lista aparece o formato em que o Windows mixa o dispositivo capturado. O formato fica âmbar quando os fones transmitem em outro formato. A transmissão continua funcionando, com conversão.
 
 #### Fonte de entrada {#input-source}
@@ -188,13 +189,16 @@ O teste de **Microfone** em **Diagnóstico** grava o microfone do jeito que os a
 
 #### Cabos para o microfone {#microphone-cables}
 
-Se houver um cabo instalado, o microfone de um dispositivo novo é reproduzido nele: primeiro o VB-CABLE e, se ele não existir, o Hi-Fi Cable, a menos que o Hi-Fi Cable seja a **Fonte de saída** do dispositivo. Um dispositivo clássico começa em **Automático**. Um dispositivo LE Audio começa em **Desativado**, porque no LE Audio o modo **Automático** mantém o microfone aberto.
+Se houver um cabo instalado, o microfone de um dispositivo novo é reproduzido nele: primeiro o VB-CABLE e, se ele não existir, o Hi-Fi Cable, a menos que o Hi-Fi Cable seja a **Fonte de saída** do dispositivo. O microfone começa em **Automático**.
 
 | Cabos instalados | O som vem de | O microfone é reproduzido em |
 |:-----------------|:-------------|:-----------------------------|
 | Os dois | Hi-Fi Cable | VB-CABLE |
 | Um | O áudio de um monitor ou TV, se houver; caso contrário, a saída padrão do Windows | Esse cabo |
 | Nenhum, com áudio de monitor ou TV e uma placa de som | O monitor ou a TV | A placa de som, em **Desativado** |
+| Nenhum, nos demais casos | A saída padrão do Windows | – |
+
+Um dispositivo que só tem LE Audio sempre começa com **Padrão do Windows**.
 
 *CABLE Input* e *CABLE Output* são as duas pontas de um mesmo cabo. Por isso, usar uma fonte de saída virtual junto com o microfone exige dois cabos (consulte [Cabos virtuais](#virtual-cables)):
 
@@ -310,7 +314,7 @@ O BlueCaster também grava alguns dados o tempo todo, para que um problema que a
 
 #### Adaptadores que o BlueCaster não pode usar {#unsupported-adapters}
 
-Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek e Qualcomm) mantém o driver atual. Os botões de WinUSB e de firmware desse adaptador ficam desativados. Com **Ferramentas do chip e adaptadores incompatíveis** ativado em **Ferramentas > Escolher ferramentas**, você pode atribuir o WinUSB mesmo assim e ler os dados do chip para um relatório (consulte [Chip](advanced#developer-chip)).
+Um adaptador que o BlueCaster não pode usar (alguns modelos MediaTek, Qualcomm e Realtek) mantém o driver atual. Os botões de WinUSB e de firmware desse adaptador ficam desativados. Com **Ferramentas do chip e adaptadores incompatíveis** ativado em **Ferramentas > Escolher ferramentas**, você pode atribuir o WinUSB mesmo assim e ler os dados do chip para um relatório (consulte [Chip](advanced#developer-chip)).
 
 #### Bluetooth e Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -342,10 +346,6 @@ A tela **Sobre** mostra a versão, as licenças e a caixa de diálogo dos cabos 
 
 O **Assistente de configuração** abre na primeira inicialização, até você concluí-lo ou ignorá-lo uma vez. **Configurações > Avançado > Executar configuração** abre o assistente de novo. Consulte [Instalação](setup#first-run).
 
-1. Escolha o adaptador, o driver e o firmware. Os dispositivos que o Windows pareou por esse adaptador aparecem primeiro, porque esses dispositivos deixam de funcionar no Windows.
-2. Encontre seus dispositivos de áudio. **Conectar** salva um dispositivo com as melhores configurações para ele e o conecta. **Importar pareamentos do Windows** assume os dispositivos que o Windows pareou (consulte [Importar pareamentos do Windows](#import-pairings)). **Avançar** funciona mesmo sem um dispositivo.
-3. Defina as **Configurações gerais**: tema, **Iniciar com o Windows** e **Iniciar na área de notificação** (as duas vêm ativadas na primeira configuração), notificações e **Verificar atualizações na inicialização**.
-
 ## Ícone e janela da área de notificação {#tray}
 
 - **Clique com o botão esquerdo** no ícone da área de notificação para abrir a janela da área de notificação.
@@ -370,7 +370,7 @@ O **Assistente de configuração** abre na primeira inicialização, até você 
 
 ## Iniciar com o Windows {#autostart}
 
-Com **Configurações > Geral > Iniciar com o Windows** ativado, a janela principal é aberta quando você entra no Windows. Ative **Iniciar na área de notificação** (desativado por padrão) para mostrar só o ícone da área de notificação.
+Com **Configurações > Geral > Iniciar com o Windows** ativado, o BlueCaster inicia quando você entra no Windows e abre a janela principal. Se **Iniciar na área de notificação** também estiver ativado, só o ícone da área de notificação aparece. As duas opções ficam desativadas até que a [primeira configuração](setup#first-run) as ative.
 
 ## Pasta de configurações {#settings-folder}
 
@@ -644,15 +644,12 @@ Para listar fones Bluetooth como dispositivo de saída do Windows, seria necess�
 
 O BlueCaster codifica três codecs aptX com a [libopenaptx](https://github.com/pali/libopenaptx). Para o aptX Adaptive, o BlueCaster usa o codificador do [AKS-Logic/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux) (consulte [Codificador aptX Adaptive](advanced#aptx-adaptive-encoder)).
 
-{: .warning }
-**aptX HD e aptX Low Latency** passam nos testes de ida e volta de codificação/decodificação, mas ainda não foram verificados com fones reais.
-
 {: .note }
 **Só precisa do aptX clássico?** O Windows 10 já suporta o aptX clássico na pilha Bluetooth integrada, então o BlueCaster não é necessário para isso.
 
 | Codec | Vendor ID / Codec ID | Cabeçalho RTP | Status |
 |:------|:---------------------|:--------------|:-------|
-| aptX Adaptive | 0x000000D7 / 0x00AD | Sim | Compatível (265-427 kbps, 48 / 96 kHz, 24 bits) |
+| aptX Adaptive | 0x000000D7 / 0x00AD | Sim | Compatível (265-646 kbps, 48 / 96 kHz, 24 bits) |
 | aptX HD | 0x000000D7 / 0x0024 | Sim | Compatível (576 kbps, entrada de 24 bits) |
 | aptX | 0x0000004F / 0x0001 | Não | Compatível (352/384 kbps em 44,1/48 kHz) |
 | aptX Low Latency | 0x0000000A ou 0x000000D7 / 0x0002 | Não | Compatível (352 kbps) |
@@ -669,7 +666,7 @@ O aptX Adaptive foi confirmado com fones reais em 48 kHz e 96 kHz ([#86](https:/
 
 | Qualidade (**...** / `-q`) | Receptores R1 | Receptores R2 | Pacotes |
 |:---------------------------|:--------------|:--------------|:--------|
-| Alta (`hq`) | 427 kbps | 427 kbps | 12 ms, 656 bytes |
+| Alta (`hq`) | 427 kbps | 427 kbps (96 kHz: 646 kbps) | 12 ms (96 kHz: 8 ms), 656 bytes |
 | Baixa latência (`ll`) | 265 kbps | 270 kbps | 10 ms, 348 bytes |
 
 O **ABR** desce um nível (para Standard e depois para Mobile: R1 364 / 318 kbps, R2 270 / 204 kbps) enquanto 3 ou mais pacotes aguardam envio e volta a subir após ~3 s sem acúmulo. O modo Baixa latência não tem ABR.
@@ -813,7 +810,7 @@ As chaves de pareamento e os serviços que um dispositivo oferece ficam na etiqu
 O BlueCaster também pode transmitir para fones de ouvido LE Audio (LC3), com volume no headset, botões de mídia, os dois fones de um par e um modo de baixa latência para headsets de jogos.
 
 {: .warning }
-O LE Audio é **experimental**. Ele foi testado em um adaptador (MediaTek MT7925), com problemas conhecidos, e em um emulador Bluetooth. Use o áudio Bluetooth clássico para ouvir no dia a dia.
+O LE Audio é **experimental**. Ele funciona com alguns adaptadores, como os que usam o chip Realtek RTL8761C, Realtek RTL8922A ou MediaTek MT7922, mas ainda não é confiável com o MediaTek MT7925 (consulte [Hardware verificado](hardware#bluetooth-adapters)). Use o áudio Bluetooth clássico para ouvir no dia a dia.
 
 O que é necessário:
 
@@ -826,7 +823,7 @@ Como usar:
 1. Busque dispositivos em **Dispositivos de áudio**. Dispositivos LE Audio têm a etiqueta **LE Audio**, e um par de fones aparece como **Conjunto LE Audio**: escolha qualquer um dos dois fones. Fones que também suportam o áudio clássico aparecem uma única vez.
 2. Em **Codecs**, escolha **LC3** (o padrão) ou **LC3 LL**: quadros mais curtos, para headsets de jogos. Só é possível capturar dispositivos de som e dispositivos virtuais.
 3. A **Fonte de entrada** também envia o microfone dos fones ao PC.
-4. Em **Dispositivos de áudio**, **Trocar esquerdo e direito** inverte os canais. Para fones intra-auriculares, **Um fone em uso** define o que um fone reproduz enquanto o outro está no estojo: os dois canais mixados (o padrão), o canal esquerdo ou direito, ou o próprio lado.
+4. Em **Dispositivos de áudio**, **Trocar E/D** inverte os canais. Para fones intra-auriculares, **Apenas um fone** define o que um fone reproduz enquanto o outro está no estojo: os dois canais mixados (o padrão), o canal esquerdo ou direito, ou o próprio lado.
 
 Para fones que também suportam o áudio clássico, o cabeçalho do dispositivo na tela **Codecs** define como eles se conectam:
 

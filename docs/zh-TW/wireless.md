@@ -39,13 +39,13 @@ flowchart TD
     radio & rate --> rep["仍然中斷？<br>先更新（第 6 項），再回報"]
 ```
 
-### 1. 關閉這台電腦上的其他藍牙介面卡
+### 1. 關閉這台電腦上的其他藍牙介面卡 {#1-turn-off-the-other-bluetooth-adapters-in-this-pc}
 
 電腦的內建藍牙會在 BlueCaster 的介面卡旁持續發射訊號。電腦上的耳機 App 也可能透過內建介面卡連線，讓耳機多出第二條連線。
 
 **處理方式**：請在裝置管理員中停用內建介面卡，至少在測試時停用。BlueCaster 偵測到其他使用中的介面卡時，會在首頁顯示提示。
 
-### 2. 只讓耳機保留一條連線
+### 2. 只讓耳機保留一條連線 {#2-give-the-headphones-one-connection-only}
 
 每條連線都會佔用無線電時間。開啟多點連線（雙重連線）時，有些耳機還會提供較少的編解碼器或較低的位元率，Sony 耳機則會關閉 LDAC。耳機的專用 App 也算在內，即使您只用 App 查看電量或調整 EQ 也一樣。
 
@@ -56,13 +56,13 @@ flowchart TD
 3. 結束手機與電腦上的專用 App。
 4. 從 BlueCaster 重新連線。
 
-### 3. 移動介面卡
+### 3. 移動介面卡 {#3-move-the-adapter}
 
 - 使用 **USB 2.0 連接埠**，或一條短的 USB 延長線。USB 3 連接埠會在 2.4 GHz 頻段產生雜訊。
 - 讓介面卡 **遠離其他無線接收器**，例如滑鼠、鍵盤與無線耳機的接收器。
 - 讓介面卡與耳機之間 **沒有遮蔽**。用延長線把介面卡拉到桌面上，效果最好。
 
-### 4. 讓 2.4 GHz Wi-Fi 遠離藍牙連結
+### 4. 讓 2.4 GHz Wi-Fi 遠離藍牙連結 {#4-keep-24-ghz-wi-fi-away-from-the-link}
 
 請讓這台電腦改用 5 或 6 GHz Wi-Fi。可以的話，手機與附近其他裝置也一起改用。
 
@@ -74,7 +74,7 @@ AFH 設為「自動」時，BlueCaster 會告知介面卡避開這台電腦 2.4 
 
 在一份回報中，這樣做讓 LDAC 990 kbps 的遺失從 5 分鐘約 1,700 個封包，降到 15 分鐘只有 33 個。請參閱 [連線品質與 AFH](usage#link-quality)。
 
-### 5. 為連結保留餘裕
+### 5. 為連結保留餘裕 {#5-give-the-link-headroom}
 
 藍牙連結在最理想的情況下也只能承載略高於 1 Mbps。LDAC 990 kbps、LHDC V5 的 900 或 1000 kbps，以及高 bitpool 的 SBC XQ，幾乎沒有留下重新傳送的空間。真無線耳塞式耳機還會在左右兩耳之間轉送音訊。
 
@@ -84,7 +84,7 @@ AFH 設為「自動」時，BlueCaster 會告知介面卡避開這台電腦 2.4 
 - 如果改用 **SBC 或 AAC** 仍會斷音，原因就不是位元率。
 - 把耳機與手機配對，在同一個位置試試相同的編解碼器與位元率。如果在手機上也會斷音，限制就在耳機這一側。
 
-### 6. 更新 BlueCaster
+### 6. 更新 BlueCaster {#6-update-bluecaster}
 
 有幾種聽起來像無線電問題的卡頓，其實是應用程式的錯誤，已在目前的版本中修正（[更新](usage#updates)）。
 
@@ -108,7 +108,7 @@ AFH 設為「自動」時，BlueCaster 會告知介面卡避開這台電腦 2.4 
 
 - **Huawei FreeBuds** 只有在「音質優先」模式且關閉多裝置連線時才提供 LDAC。關閉自動選擇並選擇 LDAC 時，BlueCaster 會要求這個模式。
 - **LHDC V5 耳機** 會設定最高位元率，通常由 App 的模式決定（例如 96 kHz 模式為 400 kbps，192 kHz 模式為 1000 kbps）。
-- **OPPO 耳機**：LHDC V5 在 ABR 關閉的狀態下串流時，BlueCaster 會要求 Hi-Res，並重新連線一次。尚未在實際耳機上確認。
+- **OPPO 耳機**：LHDC V5 在 ABR 關閉的狀態下串流時，BlueCaster 會要求 Hi-Res，並重新連線一次。Enco Free4 因此達到 1000 kbps（[已驗證的硬體](hardware#headphones)）。
 - **ABR** 會把 LHDC V5 限制在 400 kbps 以下，與 Android 相同。
 - 耳機 **為另一個裝置保留** 的編解碼器，在該裝置連線期間不會出現（[詳細資訊](usage#sep-in-use)）。
 

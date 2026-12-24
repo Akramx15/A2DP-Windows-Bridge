@@ -70,7 +70,7 @@ BlueCaster는 **LDAC@96 kHz**, **LHDC V5@192 kHz**, **aptX Adaptive** 같은 Hi-
 {: .note }
 **기본 aptX만 필요하신가요?** Windows가 이미 기본 aptX를 지원하므로 BlueCaster가 없어도 됩니다.
 
-### 코덱별 참고 사항
+### 코덱별 참고 사항 {#codec-notes}
 
 | 코덱 | 참고 사항 |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["헤드폰"]
 ```
 
-BlueCaster는 Windows Bluetooth 스택을 거치지 않습니다. [BTstack](https://github.com/bluekitchen/btstack)이 WinUSB로 USB 어댑터를 직접 제어합니다. 창을 닫아도 오디오는 멈추지 않습니다([아키텍처](architecture)).
+BlueCaster는 Windows Bluetooth 스택을 거치지 않습니다. [BTstack](https://github.com/bluekitchen/btstack)이 WinUSB로 USB 어댑터를 직접 제어합니다. 기본 설정에서는 창을 닫아도 오디오가 멈추지 않습니다([아키텍처](architecture)).
 
 ## 더 보기
 

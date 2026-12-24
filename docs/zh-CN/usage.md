@@ -23,7 +23,7 @@ nav_order: 2
 开发者模式下还有更多页面（请参阅[高级功能与开发者模式](advanced)）。
 
 {: .note }
-关闭窗口不会停止串流。窗口只是 `bluecaster-core.exe` 的显示界面，该程序会在后台继续运行（请参阅[托盘与浮出窗口](#tray)）。
+默认情况下，关闭窗口后 BlueCaster 仍留在托盘中，串流会继续（请参阅[最小化和关闭](#tray-minimize)）。窗口只是 `bluecaster-core.exe` 的显示界面。
 
 ### 主页 {#home}
 
@@ -144,7 +144,8 @@ LE Audio 设备的麦克风打开期间，会出现一张**麦克风**卡片（L
 
 #### 输出源 {#output-source}
 
-- 可选择 **Windows 默认**（新设备的默认值）、**声音设备**下的某一个输出设备、虚拟设备，或应用程序（请参阅[捕获模式](#capture-modes)）。
+- 可选择 **Windows 默认**、**声音设备**下的某一个输出设备、虚拟设备，或应用程序（请参阅[捕获模式](#capture-modes)）。
+- 新设备最初使用的输出源取决于已安装的线缆（请参阅[麦克风所用的线缆](#microphone-cables)）。
 - 列表旁显示 Windows 混合所捕获设备时使用的格式。耳机以其他格式串流时，该格式显示为琥珀色。串流仍可进行，会经过转换。
 
 #### 输入源 {#input-source}
@@ -188,13 +189,16 @@ LE Audio 设备的麦克风打开期间，会出现一张**麦克风**卡片（L
 
 #### 麦克风所用的线缆 {#microphone-cables}
 
-如果已安装线缆，新设备的麦克风会播放到线缆中：优先使用 VB-CABLE，否则使用 Hi-Fi Cable，除非 Hi-Fi Cable 就是设备的**输出源**。经典设备设为**自动**。LE Audio 设备设为**关**，因为在 LE Audio 设备上，**自动**会让麦克风一直打开。
+如果已安装线缆，新设备的麦克风会播放到线缆中：优先使用 VB-CABLE，否则使用 Hi-Fi Cable，除非 Hi-Fi Cable 就是设备的**输出源**。麦克风初始设为**自动**。
 
 | 已安装的线缆 | 声音来自 | 麦克风播放到 |
 |:-----------------|:-----------------|:----------------------|
 | 两条都有 | Hi-Fi Cable | VB-CABLE |
 | 一条 | 有显示器或电视的音频时用它，否则用 Windows 默认输出 | 该线缆 |
 | 没有，但有显示器或电视的音频和声卡 | 显示器或电视 | 声卡，设为**关** |
+| 没有（其他情况） | Windows 默认输出 | – |
+
+仅支持 LE Audio 的设备，输出源最初始终为 **Windows 默认**。
 
 *CABLE Input* 和 *CABLE Output* 是同一条线缆的两端，因此同时使用虚拟输出源和麦克风需要两条线缆（请参阅[虚拟线缆](#virtual-cables)）：
 
@@ -310,7 +314,7 @@ BlueCaster 还会持续记录一些数据，这样即使问题只发生过一次
 
 #### BlueCaster 无法使用的适配器 {#unsupported-adapters}
 
-BlueCaster 无法使用的适配器（部分 MediaTek 和 Qualcomm 型号）会保留其驱动程序，其 WinUSB 和固件按钮处于禁用状态。在**工具 > 选择工具**中开启**芯片工具和不支持的适配器**后，仍可以为其分配 WinUSB，并读取芯片信息用于报告（请参阅[芯片](advanced#developer-chip)）。
+BlueCaster 无法使用的适配器（部分 MediaTek、Qualcomm 和 Realtek 型号）会保留其驱动程序，其 WinUSB 和固件按钮处于禁用状态。在**工具 > 选择工具**中开启**芯片工具和不支持的适配器**后，仍可以为其分配 WinUSB，并读取芯片信息用于报告（请参阅[芯片](advanced#developer-chip)）。
 
 #### 蓝牙与 Wi-Fi {#adapter-bluetooth-wifi}
 
@@ -342,10 +346,6 @@ BlueCaster 无法使用的适配器（部分 MediaTek 和 Qualcomm 型号）会�
 
 首次启动时会打开**设置向导**，直到你完成或跳过一次。**设置 > 高级 > 运行设置向导**可再次打开它。请参阅[安装与设置](setup#first-run)。
 
-1. 选择适配器、驱动程序和固件。Windows 通过该适配器配对过的设备会列在最前面，因为它们将无法再在 Windows 中使用。
-2. 查找你的音频设备。**连接**会以最适合该设备的设置保存并连接设备。**导入 Windows 的配对**会接管 Windows 配对过的设备（请参阅[导入 Windows 的配对](#import-pairings)）。没有设备也可以单击**下一步**。
-3. 完成**常规设置**：主题、**随 Windows 启动**和**在托盘中启动**（首次设置会同时开启这两项）、通知以及**启动时检查更新**。
-
 ## 托盘与浮出窗口 {#tray}
 
 - **左键单击**托盘图标会打开浮出窗口。
@@ -370,7 +370,7 @@ BlueCaster 无法使用的适配器（部分 MediaTek 和 Qualcomm 型号）会�
 
 ## 随 Windows 启动 {#autostart}
 
-开启**设置 > 常规 > 随 Windows 启动**后，登录时会打开主窗口。如果只想显示托盘图标，请开启**在托盘中启动**（默认关闭）。
+开启**设置 > 常规 > 随 Windows 启动**后，BlueCaster 会在登录时启动并打开主窗口。如果同时开启**在托盘中启动**，则只显示托盘图标。这两项默认关闭，[首次设置](setup#first-run)时会开启。
 
 ## 设置文件夹 {#settings-folder}
 
@@ -644,15 +644,12 @@ flowchart TD
 
 BlueCaster 使用 [libopenaptx](https://github.com/pali/libopenaptx) 编码三种 aptX 编解码器。aptX Adaptive 则使用 [AKS-Logic/aptx-adaptive-linux](https://github.com/AKS-Logic/aptx-adaptive-linux) 的编码器（请参阅 [aptX Adaptive 编码器](advanced#aptx-adaptive-encoder)）。
 
-{: .warning }
-**aptX HD 和 aptX Low Latency** 通过了编码/解码往返测试，但尚未在真实耳机上验证。
-
 {: .note }
 **只需要经典 aptX？** Windows 10 的内置蓝牙协议栈已经支持经典 aptX，因此无需 BlueCaster。
 
 | 编解码器 | Vendor ID / Codec ID | RTP 标头 | 状态 |
 |:------|:---------------------|:-----------|:-------|
-| aptX Adaptive | 0x000000D7 / 0x00AD | 有 | 支持（265-427 kbps，48 / 96 kHz，24-bit） |
+| aptX Adaptive | 0x000000D7 / 0x00AD | 有 | 支持（265-646 kbps，48 / 96 kHz，24-bit） |
 | aptX HD | 0x000000D7 / 0x0024 | 有 | 支持（576 kbps，24-bit 输入） |
 | aptX | 0x0000004F / 0x0001 | 无 | 支持（44.1/48 kHz 下 352/384 kbps） |
 | aptX Low Latency | 0x0000000A 或 0x000000D7 / 0x0002 | 无 | 支持（352 kbps） |
@@ -669,7 +666,7 @@ aptX Adaptive 已在 48 kHz 和 96 kHz 下用真实耳机确认（[#86](https://
 
 | 音质（**...** / `-q`） | R1 接收端 | R2 接收端 | 数据包 |
 |:-------------------------|:---------|:---------|:--------|
-| 高（`hq`） | 427 kbps | 427 kbps | 12 ms，656 字节 |
+| 高（`hq`） | 427 kbps | 427 kbps（96 kHz: 646 kbps） | 12 ms（96 kHz: 8 ms），656 字节 |
 | 低延迟（`ll`） | 265 kbps | 270 kbps | 10 ms，348 字节 |
 
 **ABR** 会在发送队列中有 3 个或更多数据包等待发送时降低一级（先降到标准，再降到移动：R1 364 / 318 kbps，R2 270 / 204 kbps），没有积压约 3 秒后提高一级。低延迟没有 ABR。
@@ -813,7 +810,7 @@ capability discovery complete (LDAC=false aptX HD=false aptX LL=false aptX=true 
 BlueCaster 还可以向 LE Audio 耳机和耳塞串流（LC3），支持耳机音量、媒体按键、一对耳塞的左右两只，以及游戏耳机的低延迟模式。
 
 {: .warning }
-LE Audio 是**实验性功能**。它只在一个适配器（MediaTek MT7925，存在已知问题）和蓝牙模拟器上测试过。日常收听请使用经典蓝牙音频。
+LE Audio 是**实验性功能**。它可以在部分适配器上工作，例如采用 Realtek RTL8761C、Realtek RTL8922A 或 MediaTek MT7922 的适配器，但在 MediaTek MT7925 上尚不稳定（请参阅[已验证的硬件](hardware#bluetooth-adapters)）。日常收听请使用经典蓝牙音频。
 
 需要：
 
@@ -826,7 +823,7 @@ LE Audio 是**实验性功能**。它只在一个适配器（MediaTek MT7925，�
 1. 在**音频设备**页面扫描设备。LE Audio 设备带有 **LE Audio** 标记，一对耳塞显示为 **LE Audio 组**：任选其中一只即可。同时支持经典音频的耳机只列出一次。
 2. 在**编解码器**页面，选择 **LC3**（默认）或 **LC3 LL**（帧更短，适用于游戏耳机）。只能捕获声音设备和虚拟设备。
 3. **输入源**还会把耳塞的麦克风传送到电脑。
-4. 在**音频设备**页面上，**交换左右声道**会交换两个声道。对于一对耳塞，**仅使用一只耳机时**决定当另一只在充电盒中时，单只耳塞播放什么：两个声道混合（默认）、左声道或右声道，或本侧声道。
+4. 在**音频设备**页面上，**交换左右声道**会交换两个声道。对于一对耳塞，**单只耳机**决定当另一只在充电盒中时，单只耳塞播放什么：两个声道混合（默认）、左声道或右声道，或本侧声道。
 
 对于同时支持经典音频的耳机，可以在**编解码器**页面的设备标题栏中设置连接方式：
 

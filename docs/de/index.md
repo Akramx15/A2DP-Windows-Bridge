@@ -70,7 +70,7 @@ Die Latenzwerte sind typische Werte und wurden nicht mit BlueCaster gemessen.
 {: .note }
 **Brauchen Sie nur klassisches aptX?** Windows unterstützt klassisches aptX bereits. Dafür brauchen Sie BlueCaster also nicht.
 
-### Hinweise zu den Codecs
+### Hinweise zu den Codecs {#codec-notes}
 
 | Codec | Hinweise |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["Kopfhörer"]
 ```
 
-BlueCaster umgeht den Bluetooth-Stack von Windows: [BTstack](https://github.com/bluekitchen/btstack) steuert den USB-Adapter über WinUSB direkt an. Wenn Sie das Fenster schließen, läuft der Ton weiter ([Architektur](architecture)).
+BlueCaster umgeht den Bluetooth-Stack von Windows: [BTstack](https://github.com/bluekitchen/btstack) steuert den USB-Adapter über WinUSB direkt an. Schließen Sie das Fenster, läuft der Ton in der Standardeinstellung weiter ([Architektur](architecture)).
 
 ## Mehr
 

@@ -87,7 +87,7 @@ v2 会读取 v1 保存的链接密钥，因此与 v1 配对过的耳机无需重
 - **Grado GW100x**：1.0.9 没有 aptX Adaptive 编码器，发送的是经典 aptX。
 - **LHDC V5**：首次在 v1.1.1-beta.1 上确认 1000 kbps / 192 kHz（[#50](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/50)）。v2 使用相同的编码器。
 - **aptX Adaptive**：首次在 2.0.2-beta.6 上用 EarFun Air Pro 4+ 确认 48 kHz 可用（[#86](https://github.com/SeiyaFunaokaJP/BlueCaster/issues/86)）。
-- **OPPO Enco Free4**：2.0.2-beta.18 中的一次性 Hi-Res 请求尚未在这款耳机上确认。
+- **OPPO Enco Free4**：Hi-Res 请求最早在 2.0.2-beta.17 中得到确认（LHDC V5，1000 kbps / 192 kHz）。从 2.0.2-beta.18 起，BlueCaster 只请求一次，不再每次连接都请求。
 - **Huawei FreeBuds Pro 4**：在 1.0.16 上只提供 SBC 和 AAC。之后的版本在选择 LDAC 时会把耳机切换到“音质优先”模式。
 - **Huawei FreeBuds Neo**：在 2.0.1 上只提供 SBC 和 AAC。自 2.0.2-beta.13 起 LDAC 可用。
 - **EDIFIER W820NB**：LDAC 在 1.0.16 上无法使用。1.0.17 中加入了修复，但尚未确认。

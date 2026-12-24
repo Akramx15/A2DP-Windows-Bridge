@@ -8,7 +8,7 @@ has_toc: false
 
 # BlueCaster
 
-Windows 向け Bluetooth A2DP オーディオストリーミングツール（全コーデック対応）
+すべてのコーデックに対応した、Windows 向けの高機能 Bluetooth オーディオ送信アプリ
 {: .fs-6 .fw-300 }
 
 BlueCaster は、**LDAC@96 kHz**、**LHDC V5@192 kHz**、**aptX Adaptive** などの Hi-Fi コーデックで、ヘッドホンやイヤホンに音声を送信します。これらのコーデックは Windows 単体では使えません。
@@ -70,7 +70,7 @@ BlueCaster は、**LDAC@96 kHz**、**LHDC V5@192 kHz**、**aptX Adaptive** な�
 {: .note }
 **クラシック aptX だけが必要なら**、Windows がすでに対応しているので、BlueCaster は不要です。
 
-### コーデックについての補足
+### コーデックについての補足 {#codec-notes}
 
 | コーデック | 補足 |
 |:--|:--|
@@ -125,7 +125,7 @@ flowchart TD
     ad -. Bluetooth .-> hp["ヘッドホン"]
 ```
 
-BlueCaster は Windows の Bluetooth スタックを使いません。[BTstack](https://github.com/bluekitchen/btstack) が WinUSB を通して USB アダプターを直接制御します。ウィンドウを閉じても音は止まりません（[アーキテクチャ](architecture)）。
+BlueCaster は Windows の Bluetooth スタックを使いません。[BTstack](https://github.com/bluekitchen/btstack) が WinUSB を通して USB アダプターを直接制御します。既定では、ウィンドウを閉じても音は止まりません（[アーキテクチャ](architecture)）。
 
 ## その他のページ
 
