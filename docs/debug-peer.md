@@ -113,8 +113,8 @@ driver, usbip-win2, the adapter's firmware and radio timing.
 
 ### What does not work, and why
 
-`share-gaps` checks the first three limitations. The test passes while all three
-exist and fails once one of them is fixed.
+`share-gaps` checks the first two limitations. The test passes while both exist
+and fails once one of them is fixed.
 
 1. **Classic keyboards, mice and file transfer.** The broker shares only LE.
    - The broker refuses Windows' Create Connection (0x0405) with status 0x0C.
@@ -131,17 +131,23 @@ exist and fails once one of them is fixed.
    by address, so it drops advertisements from these devices. To recognize them,
    the broker needs the identity key from their pairing. Only Windows has that
    key.
-3. **Commands without an answer.** The virtual controller never answers some
-   commands. A host that sends one waits until the command times out. An
-   unanswered Inquiry caused #983.
-   - Listed as supported, but not answered: 0x041F, 0x0420, 0x0C2D, 0x2014,
-     0x2017, 0x201D, 0x201E, 0x201F, 0x2028, 0x202B, 0x202C, 0x2033 and 0x2034.
-   - Not listed, but implied by the feature "interlaced inquiry scan": 0x0C43.
-
-   We don't know whether Windows sends any of them. If it does, BlueCaster's log
-   says `left unanswered`.
-4. **New devices.** Windows sees only the devices on BlueCaster's list, so it
+3. **New devices.** Windows sees only the devices on BlueCaster's list, so it
    cannot find a new one.
+
+### Commands the virtual controller does not support
+
+A host that gets no answer waits until the command times out. An unanswered
+Inquiry caused #983. The virtual controller therefore answers every command, and
+`share-gaps` checks some of these answers. The one exception is Host Number Of
+Completed Packets (0x0C35), which the Bluetooth specification leaves unanswered.
+
+- Commands the controller does not support get the error Unknown HCI Command
+  (0x01). BlueCaster's log then says `is not supported`.
+- The list of supported commands no longer includes 0x041F, 0x0420, 0x2014,
+  0x201D, 0x201E, 0x201F, 0x2033 and 0x2034. They used to be listed, but were
+  never answered.
+
+We don't know whether Windows sends any unsupported commands.
 
 ## Testing BlueCaster's own keyboard and mouse support
 
@@ -384,7 +390,7 @@ python tools/emu/run_test.py --peer
 | `share-typing` | A keyboard and mouse reach the stand-in for Windows, report by report | a debug build |
 | `share-reconnect` | A device is switched off and reconnects | a debug build |
 | `share-audio` | `share-typing` while BlueCaster streams to a headset | a debug build |
-| `share-gaps` | What Share with Windows does not support yet | a debug build |
+| `share-gaps` | The known gaps in Share with Windows, and whether commands get an answer | a debug build |
 | `peer-dry-run` | With `--hci-tcp`, the settings cannot send input to Windows | BlueCaster |
 
 For the exact comparison, `--hid-helper-record-file` writes the input to a file
