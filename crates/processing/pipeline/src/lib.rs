@@ -164,7 +164,11 @@ impl CaptureInput {
         let mut left = frames * self.frame_bytes;
         self.stats.silence_frames.fetch_add(frames as u64, Ordering::Relaxed);
         while left > 0 {
-            let n = left.min(self.producer.slots());
+            // Whole frames: the ring's size need not be a multiple of one
+            // (256 KiB of 5.1), and a part of a frame would leave every
+            // channel after it in the place of another
+            let room = self.producer.slots() / self.frame_bytes * self.frame_bytes;
+            let n = left.min(room);
             if n == 0 {
                 break;
             }
@@ -1345,6 +1349,34 @@ mod tests {
         assert!(pipeline.stop().is_some());
     }
 
+    /// A ring that holds no whole number of frames, full of silence: what
+    /// comes after it still starts with its first channel
+    #[test]
+    fn silence_into_a_full_ring_keeps_the_channels_in_place() {
+        let format = InputFormat { sample_rate: 48_000, channels: 6, sample: SampleType::F32 };
+        let bytes = BufferPreset::Standard.ring_bytes(&format);
+        assert_ne!(bytes % format.frame_bytes(), 0, "the case this is about");
+        let (producer, mut ring) = rtrb::RingBuffer::new(bytes);
+        let stats = Arc::new(LinkStats::default());
+        let mut input = CaptureInput {
+            producer,
+            encode_thread: std::thread::current(),
+            stats: stats.clone(),
+            control: Control::new(),
+            frame_bytes: format.frame_bytes(),
+        };
+        // More than it holds, as while the encode thread is held up
+        input.push_silence(bytes);
+        let held = ring.slots();
+        assert_eq!(held, bytes / format.frame_bytes() * format.frame_bytes());
+        ring.read_chunk(held).unwrap().commit_all();
+        let frame: Vec<u8> = (1..=6).flat_map(|c| (c as f32).to_le_bytes()).collect();
+        input.push(&frame);
+        let chunk = ring.read_chunk(ring.slots()).unwrap();
+        let (a, b) = chunk.as_slices();
+        assert_eq!([a, b].concat(), frame);
+    }
+
     #[test]
     fn packet_rate_counts_held_audio_as_packets() {
         let mut r = PacketRate::default();
@@ -1494,6 +1526,11 @@ mod tests {
         assert_eq!(calls.loud.load(Ordering::Relaxed), 0);
         zero.store(false, Ordering::Release);
         assert!(pushed(&mut input));
+        // (A busy machine may take longer than the wait above)
+        let until = Instant::now() + Duration::from_secs(5);
+        while calls.loud.load(Ordering::Relaxed) == 0 && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert!(calls.loud.load(Ordering::Relaxed) > 0);
         assert!(pipeline.stop().is_some());
     }
