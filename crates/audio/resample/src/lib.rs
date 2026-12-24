@@ -1,9 +1,16 @@
-//! Rate conversion for a backend whose system does not convert the captured
-//! audio: a polyphase windowed-sinc resampler for interleaved float frames.
+//! Rate conversion for an audio backend whose system does not convert: a
+//! polyphase windowed-sinc resampler for interleaved float frames, used by
+//! audio-capture and audio-render.
+//!
 //! The low-pass sits below the lower of the two Nyquist frequencies, so a
-//! lower rate does not alias. [`Resampler::process`] runs in an audio
-//! callback: it does not allocate as long as a packet fits the size given to
-//! [`Resampler::new`].
+//! lower rate does not alias and a higher one gets no images. The level is
+//! flat up to about 85 % of that Nyquist frequency.
+//!
+//! [`Resampler::process`] runs in an audio callback: it takes no lock, its
+//! work grows with the packet only, and it does not allocate as long as a
+//! packet fits the size given to [`Resampler::new`].
+
+#![forbid(unsafe_code)]
 
 use std::f64::consts::PI;
 
@@ -33,7 +40,8 @@ fn bessel_i0(x: f64) -> f64 {
 }
 
 #[derive(Debug)]
-pub(crate) struct Resampler {
+/// A streaming converter between two fixed rates
+pub struct Resampler {
     channels: usize,
     /// One output frame moves the input by `step + step_rem / den` frames
     step: usize,
@@ -93,6 +101,12 @@ impl Resampler {
         };
         r.reset();
         r
+    }
+
+    /// The delay in input frames: how far past an output's position the
+    /// filter reaches, and so how much input it keeps back
+    pub fn latency(&self) -> usize {
+        self.half
     }
 
     /// Forgets the audio so far: what follows does not continue it
@@ -185,12 +199,86 @@ mod tests {
         assert!(peak < 1e-3, "{peak}");
     }
 
+    /// Level of the `hz` part of the left channel in dB, 0 dB being full
+    /// scale: one bin of a DFT with a Hann window
+    fn level_db(stereo: &[f32], rate: u32, hz: f64) -> f64 {
+        let frames = stereo.len() / 2;
+        let (mut re, mut im, mut weight) = (0.0, 0.0, 0.0);
+        for (n, frame) in stereo.as_chunks::<2>().0.iter().enumerate() {
+            let w = 0.5 - 0.5 * (2.0 * PI * n as f64 / frames as f64).cos();
+            let a = 2.0 * PI * hz * n as f64 / f64::from(rate);
+            re += w * f64::from(frame[0]) * a.cos();
+            im += w * f64::from(frame[0]) * a.sin();
+            weight += w;
+        }
+        20.0 * (2.0 * re.hypot(im) / weight).max(1e-12).log10()
+    }
+
+    #[test]
+    fn a_tone_leaves_no_images_or_aliases() {
+        // (from, to, tone, where a converter without a low-pass puts copies)
+        let cases: [(u32, u32, f64, &[f64]); 5] = [
+            (16_000, 48_000, 1000.0, &[15_000.0, 17_000.0]),
+            (16_000, 48_000, 6500.0, &[9500.0, 22_500.0]),
+            (48_000, 44_100, 1000.0, &[2900.0, 4900.0]),
+            (48_000, 44_100, 18_000.0, &[14_100.0, 21_900.0]),
+            (44_100, 48_000, 18_000.0, &[21_900.0]),
+        ];
+        for (from, to, hz, copies) in cases {
+            let out = convert(from, to, &tone(from, hz, from as usize / 2), 480);
+            // Past the filter's run-in
+            let out = &out[to as usize / 10..];
+            let level = level_db(out, to, hz);
+            assert!(level.abs() < 0.1, "{from} -> {to}: {hz} Hz at {level:.2} dB");
+            for &copy in copies {
+                let level = level_db(out, to, copy);
+                println!("{from} -> {to}: {hz} Hz leaves {level:.1} dB at {copy} Hz");
+                assert!(level < -80.0, "{from} -> {to}: {hz} Hz leaves {level:.1} dB at {copy} Hz");
+            }
+        }
+        // 23 kHz does not fit 44.1 kHz and would fold to 21.1 kHz
+        let out = convert(48_000, 44_100, &tone(48_000, 23_000.0, 24_000), 480);
+        let level = level_db(&out[4410..], 44_100, 21_100.0);
+        println!("48000 -> 44100: 23 kHz folds to 21.1 kHz at {level:.1} dB");
+        assert!(level < -80.0, "{level:.1} dB");
+    }
+
+    #[test]
+    fn the_length_does_not_drift() {
+        for (from, to) in [(16_000u32, 48_000u32), (48_000, 44_100), (44_100, 48_000)] {
+            let mut r = Resampler::new(from, to, 1, 441);
+            let (mut read, mut made) = (0u64, 0u64);
+            let mut out = Vec::new();
+            while read < u64::from(from) * 60 {
+                out.clear();
+                r.process(&[0.0; 441], &mut out);
+                read += 441;
+                made += out.len() as u64;
+                // The input that is not converted yet stays the filter's
+                // reach, give or take an output's step
+                let converted = made as f64 * f64::from(from) / f64::from(to);
+                let kept = read as f64 - converted;
+                let reach = r.latency() as f64;
+                assert!((reach - 2.0..=reach + 2.0).contains(&kept), "{from} -> {to}: {kept} after {read}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_delay_is_short() {
+        let ms = |from: u32, to: u32| Resampler::new(from, to, 1, 1).latency() as f64 * 1000.0 / f64::from(from);
+        assert!(ms(16_000, 48_000) < 2.2, "{}", ms(16_000, 48_000));
+        assert!(ms(48_000, 44_100) < 0.8, "{}", ms(48_000, 44_100));
+    }
+
     #[test]
     fn packet_sizes_do_not_matter() {
-        let input = tone(48_000, 440.0, 1200);
-        let whole = convert(48_000, 44_100, &input, 1200);
-        for packet in [1, 7, 128, 512] {
-            assert_eq!(convert(48_000, 44_100, &input, packet), whole, "packets of {packet}");
+        for (from, to) in [(48_000, 44_100), (16_000, 48_000)] {
+            let input = tone(from, 440.0, 1200);
+            let whole = convert(from, to, &input, 1200);
+            for packet in [1, 7, 128, 512] {
+                assert_eq!(convert(from, to, &input, packet), whole, "{from} -> {to}, packets of {packet}");
+            }
         }
     }
 

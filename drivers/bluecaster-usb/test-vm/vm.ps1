@@ -17,7 +17,7 @@ Nothing here loads a driver on the host. Every driver step runs in the guest ove
   sign                Sign the driver package with the test certificate (into out\pkg)
   deploy              sign + copy to the guest + pnputil /add-driver (+ AppFiles)
   install             deploy + create the driver's device (audio only: it has no hardware)
-  remove              Remove that device and the driver package (audio only)
+  remove              Remove the driver's devices and package (audio only)
   run <command>       Run a PowerShell command in the guest
   verifier on|off|query   Driver Verifier on the driver (on/off restart the guest)
   dump                Fetch the guest's crash dumps into out\dumps and analyze them with kd
@@ -439,6 +439,10 @@ $there = -not (& $devcon find '{HWID}' | Select-String -SimpleMatch 'No matching
         Invoke-Guest (@'
 $ids = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.HardwareID -contains '{HWID}' } | ForEach-Object InstanceId)
 foreach ($id in $ids) { pnputil /remove-device $id }
+# Windows keeps its records of the devices' children (the private devices),
+# which have the module's name as their enumerator
+$left = @(Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object InstanceId -like '{MODULE}\*' | ForEach-Object InstanceId)
+foreach ($id in $left) { pnputil /remove-device $id }
 $infs = @(Get-WindowsDriver -Online | Where-Object { (Split-Path $_.OriginalFileName -Leaf) -eq '{MODULE}.inf' } | ForEach-Object Driver)
 foreach ($inf in $infs) { pnputil /delete-driver $inf }
 '@ -replace '{HWID}', $Drv.HardwareId -replace '{MODULE}', $Drv.Module) | Out-Null

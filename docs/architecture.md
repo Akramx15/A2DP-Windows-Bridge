@@ -70,6 +70,10 @@ flowchart TB
   - The window receives a snapshot of the core's state, then each change.
   - Closing the window, or a window crash, does not stop the audio.
   - Closing only hides the window, so reopening it from the tray is instant.
+- **Linux and macOS have no window or tray icon yet.**
+  - `bluecaster-core` without `--cli` keeps running, and other programs control the core over its socket.
+  - Only one core can own the socket. Starting a second core reports that BlueCaster is already running.
+  - `bluecaster-core --quit`, Ctrl+C and `SIGTERM` stop the stream, release the adapter and remove the socket.
 - **The command line uses the same core.** `bluecaster-core.exe --cli` runs the core without the tray or IPC. The emulator test uses this mode.
 
 ## Transport: BTstack + WinUSB
@@ -188,6 +192,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/audio` | `audio-devices` | The system's audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer, Windows only) |
 | `crates/audio` | `audio-driver-proto` | The messages between the app and BlueCaster's own virtual audio driver |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
+| `crates/audio` | `resample` | Converts the sample rate of streaming audio on systems whose audio API does not. Band-limited, and safe to run in an audio callback |
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
 | `crates/codecs` | `ldac-sys`, `openaptx-sys`, `fdkaac-sys`, `lhdcv5-sys`, `opus-sys`, `ssc-sys`, `lc3-sys` | Build the C encoders and expose them; one crate per library, so each license stays separate |
 | `crates/codecs` | `sbc-voice-sys` | Builds BTstack's codecs separately from the stack: the SBC decoder, the mSBC encoder and decoder, CVSD packet loss concealment |
@@ -226,10 +231,10 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/transport` | `driver-logic` | What BlueCaster's own USB driver decides without calling Windows, so it can be tested without the driver kit. Only the driver uses it |
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
-| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, the shared clock, sleep and wake, the power source, and the CPU time and threads of the process. Empty on other systems |
+| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, the shared clock, sleep and wake, the power source, the macOS version, and the CPU time and threads of the process. Empty on other systems |
 | `crates/platform` | `os-api` | What the core needs from Windows, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
 | `crates/platform` | `os-host` | Implements the `os-api` traits with `win-sys` |
-| `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`) and the pipe framing |
+| `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`), the message framing, and the Unix domain socket for Linux and macOS |
 | `crates/platform` | `service-trust` | Asks Windows about the BlueCaster service and checks that a pipe really belongs to the service |
 | `crates/platform` | `session-host` | Runs the session-bound work (device lists, capture, playback) behind one facade, `SessionHost`, either in the core's process or in the session agent (`--session-agent`) over a named pipe |
 | `crates/platform` | `extern-version` | Checks at build time that each library in `extern/` is at the commit listed in `extern/versions.txt` |
@@ -276,6 +281,8 @@ flowchart TD
 
 The window talks to the core over the user's named pipe `\\.\pipe\bluecaster-<user SID>`. The pipe's DACL admits only that user. Messages are length-prefixed JSON frames.
 
+On Linux and macOS, the core serves the same messages over a Unix domain socket that only the user can open. See [Integration (IPC)](integration#socket) for the path.
+
 ### Connection sequence
 
 1. The window sends `hello { protocol, client }`.
@@ -287,7 +294,7 @@ The window talks to the core over the user's named pipe `\\.\pipe\bluecaster-<us
 
 ### Errors, subscriptions and other clients
 
-- **Other programs** use the same pipe; see [Integration (IPC)](integration).
+- **Other programs** use the same pipe or socket; see [Integration (IPC)](integration).
 - **Old pipe name**: versions before 3.0.0 named the pipe `\\.\pipe\a2dpwb-<user SID>`. The core also serves that name for at least 6 months after 3.0.0.
 - **Errors** are codes with parameters (for example `adapter.driver_missing`), not text. The window translates them and shows the fix next to the message.
 - **High-rate data** (link quality, the log) is sent only while a screen subscribes to it.

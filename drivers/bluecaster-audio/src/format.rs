@@ -1,7 +1,8 @@
-//! The audio formats the speaker offers, and the kernel streaming GUIDs.
+//! The audio formats both ends of a cable offer, and the kernel streaming GUIDs.
 
 use core::mem::size_of;
 
+use audio_driver_proto::cable::RATES;
 use wdk_sys::GUID;
 
 use crate::acx::{
@@ -22,6 +23,8 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> GUID {
 pub static KSCATEGORY_AUDIO: GUID = guid(0x6994_AD04, 0x93EF, 0x11D0, KS_NODE);
 pub static KSNODETYPE_SPEAKER: GUID =
     guid(0xDFF2_1CE1, 0xF70F, 0x11D0, [0xB9, 0x17, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96]);
+pub static KSNODETYPE_MICROPHONE: GUID =
+    guid(0xDFF2_1BE1, 0xF70F, 0x11D0, [0xB9, 0x17, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96]);
 const KSDATAFORMAT_TYPE_AUDIO: GUID = guid(0x7364_7561, 0x0000, 0x0010, MEDIA_SUBTYPE);
 const KSDATAFORMAT_SUBTYPE_PCM: GUID = guid(0x0000_0001, 0x0000, 0x0010, MEDIA_SUBTYPE);
 const KSDATAFORMAT_SPECIFIER_WAVEFORMATEX: GUID =
@@ -41,14 +44,12 @@ struct Pcm {
     container_bits: u16,
 }
 
-/// The rates Bluetooth codecs use; 48 kHz first, as the default
-const RATES: [u32; 4] = [48_000, 44_100, 88_200, 96_000];
 /// Valid and container bits; the default first. 24 bits in 32-bit samples, so
 /// that a 24-bit source keeps all of its bits.
 const SAMPLES: [(u16, u16); 3] = [(24, 32), (16, 16), (32, 32)];
 
-/// What the speaker offers. The first one is the default.
-pub static SPEAKER: [KSDATAFORMAT_WAVEFORMATEXTENSIBLE; RATES.len() * SAMPLES.len()] = {
+/// What a cable offers. The first format of a rate is the default.
+static FORMATS: [KSDATAFORMAT_WAVEFORMATEXTENSIBLE; RATES.len() * SAMPLES.len()] = {
     let mut formats =
         [Pcm { rate: RATES[0], valid_bits: 24, container_bits: 32 }.ks_format(); RATES.len() * SAMPLES.len()];
     let mut i = 0;
@@ -61,6 +62,18 @@ pub static SPEAKER: [KSDATAFORMAT_WAVEFORMATEXTENSIBLE; RATES.len() * SAMPLES.le
 };
 
 const CHANNELS: u16 = 2;
+
+/// The formats of a cable that is limited to `rate`, or all of them. A rate
+/// the driver does not know is no limit, so that a wrong value in the
+/// registry does not leave a cable without formats.
+pub fn offered(rate: Option<u32>) -> impl Iterator<Item = &'static KSDATAFORMAT_WAVEFORMATEXTENSIBLE> {
+    let rate = rate.filter(|&rate| audio_driver_proto::cable::offers(rate));
+    FORMATS.iter().filter(move |f| {
+        // Copied out: the structure is packed
+        let offered = f.WaveFormatExt.Format.nSamplesPerSec;
+        rate.is_none_or(|rate| rate == offered)
+    })
+}
 
 impl Pcm {
     const fn ks_format(self) -> KSDATAFORMAT_WAVEFORMATEXTENSIBLE {

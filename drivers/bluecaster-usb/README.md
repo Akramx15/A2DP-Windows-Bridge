@@ -122,8 +122,8 @@ attached to the run for 7 days.
 The runner image has no WDK, so the workflow takes WDK 10.0.26100 from
 Microsoft's NuGet packages. LLVM is 17.0.6, as in `setup-host.ps1`. Change the
 versions in both places. ARM64 is compiled on x64 and has never run on a
-device. `cargo fmt --check` only reports for now, because the sources have
-not been formatted yet.
+device. The workflow also fails if `cargo fmt --all --check` finds a
+difference.
 
 ### Tests
 
@@ -408,7 +408,12 @@ rest need a high-speed adapter, a physical PC or the app.
     `DEVICE_NOT_CONNECTED` 20 to 240 ms later. Transfers pending at the
     cycle ended with `CANCELLED`, not `DEVICE_NOT_CONNECTED`. A caller has
     to wait for the device to disappear and come back before opening it
-    again.
+    again. The app now does this to recover an adapter that hangs (see
+    "Replug recovery" in the
+    [developer note](../../docs/driver-method-dev.md#replug-recovery)). The
+    app's side has unit tests only and has not run on the driver. In the VM,
+    a Realtek adapter kept its firmware through `CYCLE_PORT`, so the reset
+    may not help an adapter that needs to lose power.
 12. **Unplugging** with transfers pending has not been deliberately
     tested. VMware cannot disconnect a USB device that the VM connected on
     its own, and disabling the device with a handle open only asks for a

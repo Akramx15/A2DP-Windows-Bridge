@@ -1,12 +1,11 @@
 //! bluecaster-core: BlueCaster's core as a program. On Windows
 //! (windows/start.rs) it is the resident process (core service, tray, IPC
 //! for the UI), and `--cli` runs the command line instead (same core, no
-//! tray, and the IPC only with `--ipc`). Other systems have the command line
-//! only so far (portable/start.rs).
+//! tray, and the IPC only with `--ipc`). On other systems
+//! (portable/start.rs) the resident process has no tray.
 //!
-//! A module declared for Windows alone below is one the resident process
-//! needs. Some use nothing of Windows themselves: they wait for the tray and
-//! the window's start of the other systems. What the other modules need of
+//! A module declared for Windows alone below belongs to the tray, the
+//! session agent or the Windows service. What the other modules need of
 //! Windows is in `system`, or in a module with a twin in portable/.
 
 #![forbid(unsafe_code)]
@@ -15,6 +14,7 @@
 mod bundle;
 mod classic;
 mod cli;
+mod client;
 mod crashes;
 mod diagnostics;
 #[cfg_attr(not(windows), path = "portable/driver.rs")]
@@ -27,23 +27,23 @@ mod headless;
 #[cfg_attr(not(windows), path = "portable/hotkeys.rs")]
 mod hotkeys;
 mod idle_listen;
-// The parts for the window's log view wait for the resident process
-#[cfg_attr(not(windows), allow(dead_code))]
 mod logging;
 mod os;
 mod pairing;
+mod quit;
+mod resync;
 mod rfcomm;
 #[cfg_attr(not(windows), path = "portable/rules.rs")]
 mod rules;
+mod running;
 mod sampler;
 mod server;
-// The parts for the tray and the start wait for the resident process
-#[cfg_attr(not(windows), allow(dead_code))]
 mod settings_backup;
 #[cfg_attr(windows, path = "windows/start.rs")]
 #[cfg_attr(not(windows), path = "portable/start.rs")]
 mod start;
-// The parts for the tray and the start wait for the resident process
+// The parts for the tray, the start with the system and the service are
+// Windows' own
 #[cfg_attr(not(windows), allow(dead_code))]
 mod state;
 mod stream_requests;
@@ -59,13 +59,9 @@ mod agent;
 #[cfg(windows)]
 mod agent_shell;
 #[cfg(windows)]
-mod quit;
-#[cfg(windows)]
 mod request;
 #[cfg(windows)]
 mod resident;
-#[cfg(windows)]
-mod resync;
 #[cfg(windows)]
 mod service_host;
 #[cfg(windows)]

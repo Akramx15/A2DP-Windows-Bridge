@@ -1,27 +1,30 @@
-//! The private device the app reads the speaker's audio from
+//! A cable's private device, from which a program reads the speaker's audio
 //! (audio-driver-proto has the contract).
 //!
 //! A child device of its own, because the audio device's requests belong to
 //! ACX and its security must let the Windows audio service in. The child is
-//! raw (it needs no driver of its own), opens once at a time, and only for
-//! SYSTEM and Administrators.
+//! raw (it needs no driver of its own) and opens only for SYSTEM and
+//! Administrators. Any number of handles can ask for the cable's status;
+//! only one of them can read ([`Reader::claim`]).
 //!
 //! The streams complete the reads ([`Reader::take`]). The queue of pending
 //! reads belongs to the child, which Windows removes before the audio
 //! device: [`Reader`] holds the queue only while the child is started.
 
 use core::cell::UnsafeCell;
+use core::ffi::c_void;
 use core::mem::size_of;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
 
 use audio_driver_proto::check::{self, Invalid};
 use audio_driver_proto::{INTERFACE_GUID, PacketHeader, VersionInfo, ioctl};
 use wdk_sys::{
-    _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, GUID, NTSTATUS, PVOID, PWDFDEVICE_INIT, STATUS_BUFFER_TOO_SMALL,
-    STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER, STATUS_SUCCESS, ULONG,
-    UNICODE_STRING, WDF_DEVICE_PNP_CAPABILITIES, WDF_IO_QUEUE_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDFCMRESLIST,
-    WDFDEVICE, WDFQUEUE, WDFREQUEST, WDFSPINLOCK, call_unsafe_wdf_function_binding,
+    _WDF_FILEOBJECT_CLASS, _WDF_IO_QUEUE_DISPATCH_TYPE, _WDF_TRI_STATE, GUID, NTSTATUS, PVOID, PWDFDEVICE_INIT,
+    STATUS_BUFFER_TOO_SMALL, STATUS_INSUFFICIENT_RESOURCES, STATUS_INVALID_DEVICE_REQUEST, STATUS_INVALID_PARAMETER,
+    STATUS_SHARING_VIOLATION, STATUS_SUCCESS, ULONG, UNICODE_STRING, WDF_DEVICE_PNP_CAPABILITIES,
+    WDF_FILEOBJECT_CONFIG, WDF_IO_QUEUE_CONFIG, WDF_PNPPOWER_EVENT_CALLBACKS, WDFCMRESLIST, WDFDEVICE, WDFFILEOBJECT,
+    WDFQUEUE, WDFREQUEST, WDFSPINLOCK, call_unsafe_wdf_function_binding,
 };
 
 use crate::device;
@@ -63,6 +66,9 @@ pub struct Reader {
     /// The pending reads; null while the child device is not started
     queue: UnsafeCell<WDFQUEUE>,
     last_stream: AtomicU32,
+    /// The handle whose reads the driver takes; null if there is none. Only
+    /// compared, never used.
+    owner: AtomicPtr<c_void>,
 }
 
 impl Reader {
@@ -73,7 +79,12 @@ impl Reader {
         let mut lock: WDFSPINLOCK = null_mut();
         // SAFETY: all pointers are valid for the call.
         check(unsafe { call_unsafe_wdf_function_binding!(WdfSpinLockCreate, &mut attributes, &mut lock) })?;
-        Ok(Self { lock, queue: UnsafeCell::new(null_mut()), last_stream: AtomicU32::new(0) })
+        Ok(Self {
+            lock,
+            queue: UnsafeCell::new(null_mut()),
+            last_stream: AtomicU32::new(0),
+            owner: AtomicPtr::new(null_mut()),
+        })
     }
 
     /// The number of a new stream, never 0
@@ -82,6 +93,25 @@ impl Reader {
             0 => self.next_stream(),
             number => number,
         }
+    }
+
+    /// Whether `file` is the reader, which it becomes if there is none
+    fn claim(&self, file: WDFFILEOBJECT) -> bool {
+        let file = file.cast();
+        match self.owner.compare_exchange(null_mut(), file, Ordering::AcqRel, Ordering::Acquire) {
+            Ok(_) => true,
+            Err(owner) => owner == file,
+        }
+    }
+
+    /// `file` was closed
+    fn release(&self, file: WDFFILEOBJECT) {
+        // Fails if another handle is the reader
+        let _ = self.owner.compare_exchange(file.cast(), null_mut(), Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    fn has_owner(&self) -> bool {
+        !self.owner.load(Ordering::Acquire).is_null()
     }
 
     fn set_queue(&self, queue: WDFQUEUE) {
@@ -210,6 +240,13 @@ unsafe fn create_child(init: &mut PWDFDEVICE_INIT) -> Result<WDFDEVICE, NTSTATUS
         EvtDeviceReleaseHardware: Some(evt_release_hardware),
         ..Default::default()
     };
+    let mut files = WDF_FILEOBJECT_CONFIG {
+        Size: size_of::<WDF_FILEOBJECT_CONFIG>() as ULONG,
+        EvtFileCleanup: Some(evt_file_cleanup),
+        AutoForwardCleanupClose: _WDF_TRI_STATE::WdfUseDefault,
+        FileObjectClass: _WDF_FILEOBJECT_CLASS::WdfFileObjectWdfCannotUseFsContexts,
+        ..Default::default()
+    };
     let mut attributes = attributes_with(&CHILD_CONTEXT_INFO);
     let mut child: WDFDEVICE = null_mut();
     // SAFETY: init is valid until WdfDeviceCreate takes it over; WDF copies
@@ -220,7 +257,7 @@ unsafe fn create_child(init: &mut PWDFDEVICE_INIT) -> Result<WDFDEVICE, NTSTATUS
         check(call_unsafe_wdf_function_binding!(WdfPdoInitAssignRawDevice, *init, &CLASS_SYSTEM))?;
         check(call_unsafe_wdf_function_binding!(WdfDeviceInitAssignSDDLString, *init, &security))?;
         call_unsafe_wdf_function_binding!(WdfDeviceInitSetCharacteristics, *init, FILE_DEVICE_SECURE_OPEN, 1);
-        call_unsafe_wdf_function_binding!(WdfDeviceInitSetExclusive, *init, 1);
+        call_unsafe_wdf_function_binding!(WdfDeviceInitSetFileObjectConfig, *init, &mut files, null_mut());
         call_unsafe_wdf_function_binding!(WdfDeviceInitSetPnpPowerEventCallbacks, *init, &mut callbacks);
         check(call_unsafe_wdf_function_binding!(WdfDeviceCreate, init, &mut attributes, &mut child))?;
     }
@@ -310,6 +347,12 @@ unsafe extern "C" fn evt_release_hardware(child: WDFDEVICE, _translated: WDFCMRE
     STATUS_SUCCESS
 }
 
+/// The last handle of a file closed. WDF cancels the reads it left behind.
+unsafe extern "C" fn evt_file_cleanup(file: WDFFILEOBJECT) {
+    // SAFETY: the file belongs to the child, which is live.
+    unsafe { reader_of(call_unsafe_wdf_function_binding!(WdfFileObjectGetDevice, file)).release(file) };
+}
+
 unsafe extern "C" fn evt_ioctl(queue: WDFQUEUE, request: WDFREQUEST, output: usize, input: usize, code: ULONG) {
     let refused = match check::request(code, input, output) {
         Ok(()) if code == ioctl::READ => {
@@ -317,11 +360,25 @@ unsafe extern "C" fn evt_ioctl(queue: WDFQUEUE, request: WDFREQUEST, output: usi
             // cancelable while it waits in the other queue.
             status(unsafe {
                 let child = call_unsafe_wdf_function_binding!(WdfIoQueueGetDevice, queue);
-                let pending = (*child_context(child.cast())).pending;
-                check(call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, request, pending))
+                if reader_of(child).claim(call_unsafe_wdf_function_binding!(WdfRequestGetFileObject, request)) {
+                    let pending = (*child_context(child.cast())).pending;
+                    check(call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, request, pending))
+                } else {
+                    Err(STATUS_SHARING_VIOLATION)
+                }
             })
         }
-        Ok(()) => return get_version(request),
+        Ok(()) if code == ioctl::GET_STATUS => {
+            // SAFETY: the queue's device is the child, whose parent has its
+            // context filled in and outlives it.
+            let answer = unsafe {
+                let child = call_unsafe_wdf_function_binding!(WdfIoQueueGetDevice, queue);
+                let reader = reader_of(child).has_owner();
+                device::cable(call_unsafe_wdf_function_binding!(WdfPdoGetParent, child)).status(reader)
+            };
+            return reply(request, &answer.to_bytes());
+        }
+        Ok(()) => return reply(request, &VersionInfo::current(DRIVER_VERSION).to_bytes()),
         Err(Invalid::Code) => STATUS_INVALID_DEVICE_REQUEST,
         Err(Invalid::Parameter) => STATUS_INVALID_PARAMETER,
         Err(Invalid::BufferTooSmall) => STATUS_BUFFER_TOO_SMALL,
@@ -331,8 +388,8 @@ unsafe extern "C" fn evt_ioctl(queue: WDFQUEUE, request: WDFREQUEST, output: usi
     }
 }
 
-fn get_version(request: WDFREQUEST) {
-    let answer = VersionInfo::current(DRIVER_VERSION).to_bytes();
+/// Completes a buffered request with its answer
+fn reply(request: WDFREQUEST, answer: &[u8]) {
     let mut buffer: PVOID = null_mut();
     // SAFETY: the request is the driver's; WDF checks the buffer's length.
     let found = unsafe {

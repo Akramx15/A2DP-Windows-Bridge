@@ -1,4 +1,5 @@
-//! The speaker through WASAPI: finding it, its formats, one render stream.
+//! A cable through WASAPI: finding its ends, their formats, one playing and
+//! one recording stream.
 
 use std::time::Duration;
 
@@ -6,10 +7,11 @@ use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::Endpoints::{IAudioEndpointVolume, IAudioMeterInformation};
 use windows::Win32::Media::Audio::{
-    AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_SHAREMODE, AUDCLNT_SHAREMODE_EXCLUSIVE,
-    AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, IAudioClient, IAudioClient3,
-    IAudioClock, IAudioRenderClient, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
-    WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eRender,
+    AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
+    AUDCLNT_SHAREMODE, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
+    DEVICE_STATE_ACTIVE, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioClock, IAudioRenderClient,
+    IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
+    WAVEFORMATEXTENSIBLE_0, eCapture, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE,
@@ -124,12 +126,12 @@ pub fn to_hns(counter: u64) -> u64 {
     (u128::from(counter) * 10_000_000 / u128::from(frequency.cast_unsigned())) as u64
 }
 
-/// Every active render endpoint with its name
-pub fn endpoints() -> Result<Vec<(String, IMMDevice)>> {
+/// Every active endpoint of one kind with its name
+pub fn endpoints(flow: EDataFlow) -> Result<Vec<(String, IMMDevice)>> {
     // SAFETY: plain COM calls on live interfaces.
     unsafe {
         let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let list = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+        let list = all.EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE)?;
         (0..list.GetCount()?)
             .map(|i| {
                 let device = list.Item(i)?;
@@ -143,8 +145,17 @@ pub fn endpoints() -> Result<Vec<(String, IMMDevice)>> {
 /// BlueCaster's speaker, or the endpoint whose name contains
 /// AUDIO_CHECK_DEVICE, to compare with another driver
 pub fn speaker() -> std::result::Result<IMMDevice, String> {
+    endpoint(eRender)
+}
+
+/// The other end of the cable, found in the same way
+pub fn microphone() -> std::result::Result<IMMDevice, String> {
+    endpoint(eCapture)
+}
+
+fn endpoint(flow: EDataFlow) -> std::result::Result<IMMDevice, String> {
     let wanted = std::env::var("AUDIO_CHECK_DEVICE").unwrap_or_else(|_| "BlueCaster".into());
-    let all = endpoints().map_err(|e| format!("enumerating endpoints: {e}"))?;
+    let all = endpoints(flow).map_err(|e| format!("enumerating endpoints: {e}"))?;
     all.into_iter()
         .find(|(name, _)| name.contains(&wanted))
         .map(|(_, device)| device)
@@ -214,13 +225,85 @@ pub fn engine_periods(device: &IMMDevice) -> Result<[u32; 4]> {
     Ok(p)
 }
 
+/// An event that closes itself
+struct Event(HANDLE);
+
+impl Drop for Event {
+    fn drop(&mut self) {
+        // SAFETY: created by try_initialize(), closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
+}
+
+/// Waits until a stream has something to do; false after a second without
+/// an event
+fn wait(event: Option<&Event>) -> bool {
+    match event {
+        // SAFETY: the event is open.
+        Some(event) => unsafe { WaitForSingleObject(event.0, 1000) == WAIT_OBJECT_0 },
+        None => {
+            std::thread::sleep(Duration::from_millis(5));
+            true
+        }
+    }
+}
+
+/// A client that is ready to start, with the event it signals
+fn initialize(device: &IMMDevice, options: &Options) -> Result<(IAudioClient, Option<Event>)> {
+    match try_initialize(device, options, options.period) {
+        // The device wants a whole number of its alignment units: ask again
+        // with the length it proposes, as the documentation says
+        Err((e, Some(frames))) if e.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED => {
+            let period = (10_000_000.0 * f64::from(frames) / f64::from(options.format.rate)).round() as i64;
+            try_initialize(device, options, period)
+        }
+        other => other,
+    }
+    .map_err(|(e, _)| e)
+}
+
+fn try_initialize(
+    device: &IMMDevice,
+    options: &Options,
+    period: i64,
+) -> std::result::Result<(IAudioClient, Option<Event>), (windows::core::Error, Option<u32>)> {
+    let plain = |e| (e, None);
+    let client = client(device).map_err(plain)?;
+    let period = match (period, options.exclusive) {
+        (0, true) => periods(&client).map_err(plain)?.0,
+        (p, _) => p,
+    };
+    let mode: AUDCLNT_SHAREMODE =
+        if options.exclusive { AUDCLNT_SHAREMODE_EXCLUSIVE } else { AUDCLNT_SHAREMODE_SHARED };
+    let flags = if options.event { AUDCLNT_STREAMFLAGS_EVENTCALLBACK } else { 0 };
+    // A timer client asks for room for several of its rounds
+    let buffer = if options.event { period } else { 1_000_000 };
+    let client_period = if options.exclusive { period } else { 0 };
+    let wave = options.format.wave();
+    // SAFETY: the format is valid for the call; the interfaces are live.
+    unsafe {
+        if let Err(e) = client.Initialize(mode, flags, buffer, client_period, (&raw const wave).cast(), None) {
+            let frames = client.GetBufferSize().ok();
+            return Err((e, frames));
+        }
+        let event = if options.event {
+            let event = Event(CreateEventW(None, false, false, None).map_err(plain)?);
+            client.SetEventHandle(event.0).map_err(plain)?;
+            Some(event)
+        } else {
+            None
+        };
+        Ok((client, event))
+    }
+}
+
 /// A stream that plays what a closure writes
 pub struct Render {
     client: IAudioClient,
     render: IAudioRenderClient,
     clock: IAudioClock,
     clock_frequency: u64,
-    event: Option<HANDLE>,
+    event: Option<Event>,
     exclusive: bool,
     pub format: Format,
     /// The buffer's length in frames
@@ -239,58 +322,18 @@ pub struct Options {
 
 impl Render {
     pub fn open(device: &IMMDevice, options: &Options) -> Result<Self> {
-        match Self::try_open(device, options, options.period) {
-            // The device wants a whole number of its alignment units: ask
-            // again with the length it proposes, as the documentation says
-            Err((e, Some(frames))) if e.code() == AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED => {
-                let period = (10_000_000.0 * f64::from(frames) / f64::from(options.format.rate)).round() as i64;
-                Self::try_open(device, options, period)
-            }
-            other => other,
-        }
-        .map_err(|(e, _)| e)
-    }
-
-    fn try_open(
-        device: &IMMDevice,
-        options: &Options,
-        period: i64,
-    ) -> std::result::Result<Self, (windows::core::Error, Option<u32>)> {
-        let plain = |e| (e, None);
-        let client = client(device).map_err(plain)?;
-        let period = match (period, options.exclusive) {
-            (0, true) => periods(&client).map_err(plain)?.0,
-            (p, _) => p,
-        };
-        let mode: AUDCLNT_SHAREMODE =
-            if options.exclusive { AUDCLNT_SHAREMODE_EXCLUSIVE } else { AUDCLNT_SHAREMODE_SHARED };
-        let flags = if options.event { AUDCLNT_STREAMFLAGS_EVENTCALLBACK } else { 0 };
-        // A timer client asks for room for several of its rounds
-        let buffer = if options.event { period } else { 1_000_000 };
-        let wave = options.format.wave();
-        // SAFETY: the format is valid for the call; the interfaces are live.
+        let (client, event) = initialize(device, options)?;
+        // SAFETY: the client is initialised.
         unsafe {
-            let client_period = if options.exclusive { period } else { 0 };
-            if let Err(e) = client.Initialize(mode, flags, buffer, client_period, (&raw const wave).cast(), None) {
-                let frames = client.GetBufferSize().ok();
-                return Err((e, frames));
-            }
-            let event = if options.event {
-                let event = CreateEventW(None, false, false, None).map_err(plain)?;
-                client.SetEventHandle(event).map_err(plain)?;
-                Some(event)
-            } else {
-                None
-            };
-            let clock: IAudioClock = client.GetService().map_err(plain)?;
+            let clock: IAudioClock = client.GetService()?;
             Ok(Self {
-                render: client.GetService().map_err(plain)?,
-                clock_frequency: clock.GetFrequency().map_err(plain)?,
+                render: client.GetService()?,
+                clock_frequency: clock.GetFrequency()?,
                 clock,
                 event,
                 exclusive: options.exclusive,
                 format: options.format,
-                buffer: client.GetBufferSize().map_err(plain)?,
+                buffer: client.GetBufferSize()?,
                 client,
             })
         }
@@ -357,14 +400,7 @@ impl Render {
     /// Waits until there is something to write; false after a second
     /// without an event
     pub fn wait(&self) -> bool {
-        match self.event {
-            // SAFETY: the event lives as long as self.
-            Some(event) => unsafe { WaitForSingleObject(event, 1000) == WAIT_OBJECT_0 },
-            None => {
-                std::thread::sleep(Duration::from_millis(5));
-                true
-            }
-        }
+        wait(self.event.as_ref())
     }
 
     /// The stream's position in seconds and the time it was read (100 ns units)
@@ -385,9 +421,62 @@ impl Render {
 impl Drop for Render {
     fn drop(&mut self) {
         let _ = self.stop();
-        if let Some(event) = self.event {
-            // SAFETY: created by open(), closed once.
-            let _ = unsafe { CloseHandle(event) };
+    }
+}
+
+/// A stream that records
+pub struct Capture {
+    client: IAudioClient,
+    capture: IAudioCaptureClient,
+    event: Option<Event>,
+    pub format: Format,
+}
+
+impl Capture {
+    pub fn open(device: &IMMDevice, options: &Options) -> Result<Self> {
+        let (client, event) = initialize(device, options)?;
+        // SAFETY: the client is initialised.
+        let capture = unsafe { client.GetService()? };
+        Ok(Self { client, capture, event, format: options.format })
+    }
+
+    pub fn start(&self) -> Result<()> {
+        // SAFETY: the client is live.
+        unsafe { self.client.Start() }
+    }
+
+    pub fn wait(&self) -> bool {
+        wait(self.event.as_ref())
+    }
+
+    /// Hands everything that is recorded to `take`, with whether audio got
+    /// lost before it
+    pub fn read(&self, mut take: impl FnMut(&[u8], bool)) -> Result<()> {
+        // SAFETY: GetBuffer returns `frames` frames, valid until
+        // ReleaseBuffer. With the silent flag they may hold anything.
+        unsafe {
+            loop {
+                let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
+                self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                if frames == 0 {
+                    return Ok(());
+                }
+                let length = frames as usize * self.format.block();
+                let lost = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
+                if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
+                    take(&vec![0; length], lost);
+                } else {
+                    take(std::slice::from_raw_parts(data, length), lost);
+                }
+                self.capture.ReleaseBuffer(frames)?;
+            }
         }
+    }
+}
+
+impl Drop for Capture {
+    fn drop(&mut self) {
+        // SAFETY: the client is live.
+        let _ = unsafe { self.client.Stop() };
     }
 }

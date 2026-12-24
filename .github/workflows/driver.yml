@@ -75,9 +75,6 @@ jobs:
       - name: Rust
         run: rustup toolchain install
       - name: Format
-        # The USB driver only reports: its sources were never run through
-        # rustfmt. Remove continue-on-error once they are formatted
-        continue-on-error: ${{ matrix.driver == 'usb' }}
         run: cargo fmt --all --check
       - name: LLVM (libclang for bindgen)
         run: |
@@ -141,11 +138,11 @@ jobs:
         # The release profile: the bindings of the build above are used again
         run: cargo clippy --release --workspace --all-targets --locked --target ${{ matrix.triple }} -- -D warnings
       - name: Unit tests
-        # The clock and packet arithmetic and the test tool's sample
-        # conversion. The tests of the crates under crates/ run in ci.yml
+        # The clock and packet arithmetic, the inside of a cable, the rules
+        # for managing cables and the test tool's sample conversion. The tests of the crates under crates/ run in ci.yml
         # (driver-logic, driver-proto, audio-driver-proto)
         if: matrix.driver == 'audio' && matrix.arch == 'x64'
-        run: cargo test --locked -p packet-clock -p audio-check
+        run: cargo test --locked -p packet-clock -p audio-cables -p audio-check
       - name: InfVerif
         # /w: Windows Driver rules, stricter than /u. /h: what a signature
         # from Microsoft requires

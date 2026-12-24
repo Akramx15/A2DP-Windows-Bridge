@@ -129,9 +129,8 @@ fn default_dispatch(
         _ if request::queue_of(code) == Some(Queue::Passive) => {
             // SAFETY: request ours; the passive queue belongs to the same
             // device. WDF keeps it cancelable while it waits there.
-            let st = unsafe {
-                call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, request, ctx.passive_queue)
-            };
+            let st =
+                unsafe { call_unsafe_wdf_function_binding!(WdfRequestForwardToIoQueue, request, ctx.passive_queue) };
             if status::succeeded(st) { Outcome::Owned } else { Outcome::Done(st, 0) }
         }
         _ => Outcome::Done(status::INVALID_DEVICE_REQUEST, 0),
@@ -200,7 +199,12 @@ fn get_stats(ctx: &DeviceContext, request: WDFREQUEST, input_len: usize, output_
     wdf::write_output(request, output_len, &ctx.stats.answer())
 }
 
-fn get_device_info(ctx: &DeviceContext, request: WDFREQUEST, input_len: usize, output_len: usize) -> Result<usize, NtStatus> {
+fn get_device_info(
+    ctx: &DeviceContext,
+    request: WDFREQUEST,
+    input_len: usize,
+    output_len: usize,
+) -> Result<usize, NtStatus> {
     request::no_input(input_len)?;
     let info = ctx.info().ok_or(status::DEVICE_NOT_CONNECTED)?;
     let answer = DeviceInfo {
@@ -268,8 +272,9 @@ fn query_pipes(
     claimed_index(ctx, fctx, req.interface)?;
     let info = ctx.info().ok_or(status::DEVICE_NOT_CONNECTED)?;
     let mut entries = [PipeEntry::default(); MAX_PIPES];
-    let n = descriptors::pipes_of(info.active_config(), req.interface, req.alt, Speed::from_u8(info.speed), &mut entries)
-        .ok_or(status::INVALID_PARAMETER)?;
+    let n =
+        descriptors::pipes_of(info.active_config(), req.interface, req.alt, Speed::from_u8(info.speed), &mut entries)
+            .ok_or(status::INVALID_PARAMETER)?;
     let len = n * PipeEntry::SIZE;
     let out = wdf::output_bytes(request, output_len, len)?;
     for (i, e) in entries[..n].iter().enumerate() {
@@ -280,7 +285,12 @@ fn query_pipes(
 
 // ---- Interfaces ----
 
-fn claim_interface(ctx: &DeviceContext, fctx: &FileContext, request: WDFREQUEST, input_len: usize) -> Result<usize, NtStatus> {
+fn claim_interface(
+    ctx: &DeviceContext,
+    fctx: &FileContext,
+    request: WDFREQUEST,
+    input_len: usize,
+) -> Result<usize, NtStatus> {
     let req = read_interface_request(request, input_len)?;
     let mut g = ctx.lock();
     let (state, fstate) = g.with_file(fctx);
@@ -288,7 +298,12 @@ fn claim_interface(ctx: &DeviceContext, fctx: &FileContext, request: WDFREQUEST,
     if fstate.claimed.add(index) { Ok(0) } else { Err(status::INVALID_PARAMETER) }
 }
 
-fn release_interface(ctx: &DeviceContext, fctx: &FileContext, request: WDFREQUEST, input_len: usize) -> Result<usize, NtStatus> {
+fn release_interface(
+    ctx: &DeviceContext,
+    fctx: &FileContext,
+    request: WDFREQUEST,
+    input_len: usize,
+) -> Result<usize, NtStatus> {
     let req = read_interface_request(request, input_len)?;
     let index = claimed_index(ctx, fctx, req.interface)?;
     isoch::end_file_streams(ctx, fctx, Some(index));
@@ -321,7 +336,12 @@ pub fn reset_interface(ctx: &DeviceContext, index: usize) {
 /// holds now: Microsoft's docs do not say whether a failed
 /// WdfUsbInterfaceSelectSetting keeps the old pipe objects, so the cached
 /// handles are never trusted after one.
-fn select_and_store(ctx: &DeviceContext, index: usize, handle: wdk_sys::WDFUSBINTERFACE, alt: u8) -> Result<(), NtStatus> {
+fn select_and_store(
+    ctx: &DeviceContext,
+    index: usize,
+    handle: wdk_sys::WDFUSBINTERFACE,
+    alt: u8,
+) -> Result<(), NtStatus> {
     let (result, fresh) = match device::select_setting(ctx, handle, alt) {
         Ok(fresh) => (Ok(()), Some(fresh)),
         Err(e) => (Err(e), ctx.info().map(|info| device::read_interface(handle, info))),
@@ -333,7 +353,12 @@ fn select_and_store(ctx: &DeviceContext, index: usize, handle: wdk_sys::WDFUSBIN
     result
 }
 
-fn set_alt_setting(ctx: &DeviceContext, fctx: &FileContext, request: WDFREQUEST, input_len: usize) -> Result<usize, NtStatus> {
+fn set_alt_setting(
+    ctx: &DeviceContext,
+    fctx: &FileContext,
+    request: WDFREQUEST,
+    input_len: usize,
+) -> Result<usize, NtStatus> {
     let req = read_interface_request(request, input_len)?;
     let index = claimed_index(ctx, fctx, req.interface)?;
     let info = ctx.info().ok_or(status::DEVICE_NOT_CONNECTED)?;
