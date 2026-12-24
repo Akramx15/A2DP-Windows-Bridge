@@ -1330,6 +1330,11 @@ impl Inner {
         }
     }
 
+    /// The adapter is a virtual one (--hci-tcp, tools/emu)
+    pub(crate) fn emulated(&self) -> bool {
+        self.opts.hci_tcp.is_some()
+    }
+
     /// The adapter the broadcast's next stack opens first is there (always,
     /// when none is chosen and none was opened yet, or with a virtual
     /// controller)
