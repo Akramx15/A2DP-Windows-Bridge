@@ -1666,8 +1666,8 @@ hold the LE keys of classic devices (issue #86).
 - For a pair of CIS, a controller that advertises LE Read ISO TX Sync can
   also report the sequence number and CIG reference point of a transmitted
   SDU on each side (Core Vol 4 Part E, 7.8.96). The sender reads a pair
-  after settling, while confirming a lag and for up to six windows after
-  a correction. Audio sends take priority. A refused command
+  after settling, while confirming a lag and after a correction until the
+  CIS are in line again. Audio sends take priority. A refused command
   suspends reads for this stream. An unanswered one suspends them until
   its reply arrives, and that late reply is dropped.
 - The sender subtracts the difference in sequence numbers times the frame

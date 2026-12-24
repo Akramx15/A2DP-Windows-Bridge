@@ -915,7 +915,6 @@ pub struct IsoSender {
     align_late_base: u64,
     feedback: AlignmentFeedback,
     tx_sync: tx_sync::Reader,
-    tx_windows_left: u8,
     /// Successive grouped TX reads that returned the same audio interval
     /// while completions put one side a frame behind.
     tx_group_matches: u8,
@@ -1132,7 +1131,6 @@ impl IsoSender {
         self.align_late_base = 0;
         self.feedback = AlignmentFeedback::default();
         self.tx_sync = tx_sync::Reader::default();
-        self.tx_windows_left = 0;
         self.tx_group_matches = 0;
         self.align_previous = None;
         self.align_settle = 0;
@@ -1174,7 +1172,6 @@ impl IsoSender {
         }
         self.feedback = AlignmentFeedback::default();
         self.tx_sync.take();
-        self.tx_windows_left = 0;
         self.tx_group_matches = 0;
     }
 
@@ -2016,11 +2013,12 @@ impl IsoSender {
             self.last_align_ms = now;
             let settling = self.align_settle > 0;
             self.check_alignment();
+            // Until the CIS are in line again after a correction: a restart
+            // that has to wait is asked for as long as the lag is confirmed
             if !bt_api::tuning::realign_off()
-                && ((settling && self.align_settle == 0) || self.align_suspect.is_some() || self.tx_windows_left > 0)
+                && ((settling && self.align_settle == 0) || self.align_suspect.is_some() || !self.align_armed)
             {
                 self.tx_sync.begin(now, self.produced as u16);
-                self.tx_windows_left = self.tx_windows_left.saturating_sub(1);
             }
         }
         if now.wrapping_sub(self.last_trim_ms) >= TRIM_WINDOW_MS {
@@ -2085,7 +2083,6 @@ impl IsoSender {
                             self.realigns
                         );
                     }
-                    self.tx_windows_left = 0;
                     self.align_late_base = self.cis.iter().map(|c| c.late).sum();
                     self.align_armed = true;
                     self.align_previous = None;
@@ -2217,7 +2214,6 @@ impl IsoSender {
         }
         self.align_suspect = None;
         self.align_armed = false;
-        self.tx_windows_left = RESYNC_CLEAN_WINDOWS;
         let frames = self.align_min_frames.min(u32::from(ALIGN_FRAMES_MAX)) as u8;
         self.align_previous = (!reverse).then_some((handle, self.align_min_frames));
         if reverse {
@@ -3582,20 +3578,18 @@ mod tests {
         assert_eq!(s.align_settle, 1);
         let initial_produced = s.produced;
 
-        for window in 1..=7 {
+        // The request stays while the restart has to wait (its cooldown)
+        for window in 1..=30 {
             let now = window * FAST_ALIGN_WINDOW_MS;
             out.now.set(now);
             s.produced = initial_produced + u64::from(window) * 50;
             fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
             s.check_windows(now, true);
-            assert_eq!(s.stats().cis_resync_needed, window == 7, "window {window}");
+            assert_eq!(s.stats().cis_resync_needed, window >= 7, "window {window}");
             assert_eq!(s.realigns, if window >= 4 { 1 } else { 0 });
             if window == 4 {
                 assert_eq!(s.cis[1].skip, 1);
                 s.cis[1].skip = 0;
-            }
-            if window == 7 {
-                break;
             }
 
             assert!(s.tx_sync.active(), "window {window}");
@@ -3611,6 +3605,20 @@ mod tests {
             assert_eq!(out.take(), ["tx sync 60", "tx sync 61"]);
         }
         assert!(s.cis.iter().all(|cis| cis.skip == 0 && cis.late == 0));
+
+        // A trim meanwhile starts the confirmation again, not the lag's end
+        s.reset_feedback();
+        assert!(!s.stats().cis_resync_needed && !s.align_armed);
+        fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+        s.check_windows(31 * FAST_ALIGN_WINDOW_MS, true);
+        assert!(s.tx_sync.active());
+
+        // In line again: no more reads
+        for window in 32..32 + u32::from(ALIGN_CONFIRM) {
+            fill_align_samples(&mut s, [10, 10], FAST_ALIGN_MIN_SAMPLES);
+            s.check_windows(window * FAST_ALIGN_WINDOW_MS, true);
+        }
+        assert!(s.align_armed && !s.tx_sync.active());
         s.stop(&out);
     }
 
