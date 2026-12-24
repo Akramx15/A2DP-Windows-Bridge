@@ -617,6 +617,23 @@ fn flush(host: &dyn VendorHost, id: u32, out: &mut Out) -> bool {
     std::mem::take(&mut out.frames).into_iter().all(|frame| super::channel::send(host, id, frame))
 }
 
+/// Tells the service of a status other than the one `sent` last; it is
+/// copied only then, not for every packet of the earbuds
+fn publish(
+    status: Option<&BudsStatus>,
+    sent: &mut Option<BudsStatus>,
+    shared: &Mutex<Option<BudsStatus>>,
+    report: &(dyn Fn(Option<BudsStatus>) + Send),
+) {
+    // Nothing learnt yet: nothing shown
+    let status = status.filter(|s| **s != BudsStatus::default());
+    if sent.as_ref() != status {
+        *shared.lock().unwrap_or_else(|e| e.into_inner()) = status.cloned();
+        report(status.cloned());
+        *sent = status.cloned();
+    }
+}
+
 fn run(
     makers: &Makers,
     host: &Arc<dyn VendorHost>,
@@ -636,15 +653,7 @@ fn run(
     let mut name = makers.name();
     let mut places: Vec<Place> = Vec::new();
     let mut sent: Option<BudsStatus> = None;
-    let publish = |status: Option<BudsStatus>, sent: &mut Option<BudsStatus>| {
-        // Nothing learnt yet: nothing shown
-        let status = status.filter(|s| *s != BudsStatus::default());
-        if *sent != status {
-            *shared.lock().unwrap_or_else(|e| e.into_inner()) = status.clone();
-            report(status.clone());
-            *sent = status;
-        }
-    };
+    let publish = |status: Option<&BudsStatus>, sent: &mut Option<BudsStatus>| publish(status, sent, shared, report);
 
     let reason = loop {
         let now = Instant::now();
@@ -756,7 +765,7 @@ fn run(
         {
             p.timer(Instant::now(), &mut out);
             if flush(&**host, id, &mut out) {
-                publish(Some(out.status.clone()), &mut sent);
+                publish(Some(&out.status), &mut sent);
             } else {
                 tracing::info!(target: LOG_TARGET, "{name}: send failed, closing the control channel");
                 publish(None, &mut sent);
@@ -836,7 +845,7 @@ fn run(
                 if !flush(&**host, id, &mut out) {
                     tracing::info!(target: LOG_TARGET, "{name}: a setting not sent");
                 }
-                publish(Some(out.status.clone()), &mut sent);
+                publish(Some(&out.status), &mut sent);
             }
             Msg::Channel(id, RfcommEvent::Data(data)) if channel == Some(id) => {
                 if let Some(p) = protocol.as_mut() {
@@ -844,7 +853,7 @@ fn run(
                     if !flush(&**host, id, &mut out) {
                         tracing::info!(target: LOG_TARGET, "{name}: send failed");
                     }
-                    publish(Some(out.status.clone()), &mut sent);
+                    publish(Some(&out.status), &mut sent);
                 }
             }
             Msg::Channel(id, RfcommEvent::Closed(reason)) if channel == Some(id) => {
@@ -908,6 +917,28 @@ mod tests {
         assert_eq!(toggled_noise_mode(&modes, Some(Off), Adaptive), None);
         // No Off offered: the key keeps its mode
         assert_eq!(toggled_noise_mode(&[Anc, Transparency], Some(Anc), Anc), Some(Anc));
+    }
+
+    #[test]
+    fn a_status_is_told_once_and_an_empty_one_as_none() {
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let shared = Arc::new(Mutex::new(None));
+        let (t, s) = (told.clone(), shared.clone());
+        // The shared status is the new one already when the service is told
+        let report = move |status: Option<BudsStatus>| {
+            assert_eq!(*s.lock().unwrap(), status);
+            t.lock().unwrap().push(status.map(|s| s.noise));
+        };
+        let mut sent = None;
+        let empty = BudsStatus::default();
+        let off = BudsStatus { noise: Some(NoiseMode::Off), ..Default::default() };
+        let anc = BudsStatus { noise: Some(NoiseMode::NoiseCancellation), ..Default::default() };
+        for status in [Some(&empty), None, Some(&off), Some(&off), Some(&anc), Some(&empty), None, Some(&anc), None] {
+            publish(status, &mut sent, &shared, &report);
+            assert_eq!(sent.as_ref(), status.filter(|s| **s != empty));
+        }
+        let (off, anc) = (Some(off.noise), Some(anc.noise));
+        assert_eq!(*told.lock().unwrap(), [off, anc, None, anc, None]);
     }
 
     struct Silent;
