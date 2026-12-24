@@ -1198,6 +1198,7 @@ mod tests {
 
     #[test]
     fn only_a_restart_on_the_own_driver_resets_the_port_without_the_helper() {
+        crate::os::install();
         use bluecaster_core::settings::Settings;
         use ipc::RepairAction;
         let on = Settings { debug_mode: true, own_driver: true, ..Settings::default() };
