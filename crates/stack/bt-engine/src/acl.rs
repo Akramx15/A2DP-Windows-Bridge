@@ -97,6 +97,11 @@ impl AclTx {
                 .any(|l| l.handle == handle && l.media.is_empty() && l.control.is_empty() && l.current.is_none())
     }
 
+    /// Frames other than audio that wait in front of the controller
+    pub fn control_waiting(&self, handle: u16) -> usize {
+        self.links.iter().find(|l| l.handle == handle).map_or(0, |l| l.control.len())
+    }
+
     /// No audio waits in front of the controller
     pub fn media_sent(&self, handle: u16) -> bool {
         self.links

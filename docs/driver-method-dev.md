@@ -353,12 +353,19 @@ and not kept: it gave no gain, and its maximum under load was worse.
 3. **Hardware bring-up** on a separate test PC with Driver Verifier and a
    kernel debugger: follow "First hardware bring-up" in
    [drivers/bluecaster-usb/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-usb/README.md).
-4. **Release pipeline.** Add a step that builds the driver, submits it for
-   signing, and puts the signed package (`bluecasterusb.inf`, `.sys`,
-   `.cat`) into a `driver` folder beside `bluecaster-driver.exe` in both
-   architectures' installers. Service setup also copies that folder into
-   the service folder (`SERVICE_DIRS`), because in service mode the
-   agent runs the helper from the service folder.
+4. **Release pipeline.** The packaging is ready and waits for a signed
+   package. `build-release.ps1 -DriverPackageDir <folder>` takes the package
+   that the Hardware Dev Center returned for that architecture, checks it
+   offline, and puts it into a `driver` folder beside `bluecaster-driver.exe`
+   in the installer and the portable zip. See
+   [installer/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/installer/README.md#bluecaster-driver-signed-package).
+   Without the parameter, a release has no `driver` folder.
+   Service setup copies the `driver` folder into the service folder
+   (`SERVICE_DIRS`), because in service mode the agent runs the helper from
+   the service folder. Uninstalling removes both copies. Submitting the
+   package for signing is still a manual step. For the test VM,
+   `package-dev.ps1` in `drivers/bluecaster-usb` makes the same folder with a
+   test-signed package.
 5. **App.** Once the package ships, `error.driver_package_missing` stops
    appearing and the switch can bind adapters. Keep the switch in developer
    mode until real adapters have run on the driver.

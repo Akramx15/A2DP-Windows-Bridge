@@ -16,7 +16,7 @@ impl StackHost {
         self.shared.update(|s| s.target.filter(|_| s.connected))
     }
 
-    fn stream_config(&self, addr: Addr, config: &SetConfiguration) -> Option<StreamConfig> {
+    pub(crate) fn stream_config(&self, addr: Addr, config: &SetConfiguration) -> Option<StreamConfig> {
         // The stack numbers the local endpoints in the order of the setup
         let index = self.a2dp.source.iter().position(|e| e.tag == config.tag)?;
         let delay_reporting = self.shared.update(|s| {
@@ -61,6 +61,23 @@ impl A2dpSource for StackHost {
             tracing::warn!("set configuration failed (no local endpoint for {})", config.label);
             return Err(ConfigureError::Refused);
         };
+        // Headphones that connect by themselves often set up what they
+        // played last: the stack takes that stream over if it is this one
+        if let Some(theirs) = self.shared.update(|s| s.link(addr).and_then(|l| l.device_stream.clone())) {
+            let same = |a: &StreamConfig, b: &StreamConfig| {
+                (a.local_seid, a.remote_seid, &a.info) == (b.local_seid, b.remote_seid, &b.info)
+            };
+            if same(&theirs, &stream) {
+                tracing::info!("the device opened the stream itself, starting {} on it", config.label);
+            } else {
+                tracing::info!(
+                    "the device configured the stream itself (local SEID {}, {:02X?}), not as {} would be: replacing it",
+                    theirs.local_seid,
+                    theirs.info,
+                    config.label
+                );
+            }
+        }
         match self.stack.configure(BdAddr(addr), stream) {
             Ok(payload) => {
                 let limit = self.shared.payload_limit.load(Ordering::Acquire);
@@ -126,8 +143,8 @@ impl A2dpSource for StackHost {
         self.shared.update(|s| s.streaming = false);
     }
 
-    /// The link goes too: the engine takes a connection down in order
-    /// (stream, signaling, link)
+    /// The link stays for a stream that starts again at once
+    /// ([`bt_api::Links::drop_acl_link`] ends it)
     fn disconnect(&self) {
         let Some(addr) = self.shared.update(|s| {
             s.leaving = true;
@@ -137,7 +154,7 @@ impl A2dpSource for StackHost {
         };
         self.stop_stream();
         tracing::info!("disconnecting A2DP");
-        if let Err(e) = self.stack.disconnect(BdAddr(addr)) {
+        if let Err(e) = self.stack.release(BdAddr(addr)) {
             tracing::debug!("disconnecting: {e}");
         }
         self.shared.update(|s| {

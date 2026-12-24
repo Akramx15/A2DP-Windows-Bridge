@@ -123,6 +123,15 @@ the default. Add `-Driver audio` to a command to work on the
 feature). Set `Kd` in the config if it is not in the Windows Kits folder or on
 `PATH`.
 
+### The package beside a local app build
+
+`..\package-dev.ps1` builds the driver, signs it with `vm.ps1 sign` and puts the
+package into a `driver` folder beside `bluecaster-driver.exe` in
+`target\release`. A release that ships the driver has the same layout, so you
+can test the service set-up with the package in the VM. Copy the programs and
+the `driver` folder to the guest. `..\package-dev.ps1 -Remove` deletes the folder
+again. The package is only for the test VM. A release build refuses it.
+
 ## Encrypted VM
 
 VMware encrypts a VM that has a TPM. `vmrun` then refuses snapshots and

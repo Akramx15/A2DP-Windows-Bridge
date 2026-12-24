@@ -13,7 +13,7 @@ pub mod status;
 
 pub use acl::{AclHeader, Boundary};
 pub use command::{Command, opcode};
-pub use event::{Event, LinkType};
+pub use event::{Event, Inquired, LinkType};
 
 /// A connection handle takes 12 bits
 pub const HANDLE_MASK: u16 = 0x0FFF;

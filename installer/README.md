@@ -173,6 +173,7 @@ The set-up tool copies these files from the per-user folder:
 | `bluecaster-core.exe` | The service, the session agent, the input helper and the elevated helper |
 | `bluecaster-driver.exe` | The driver helper (WinUSB assignment, VB-CABLE setup) |
 | `licenses\` | The licence files; data, so compared but not signed |
+| `driver\` | BlueCaster driver's package, if the release has one; compared here, and Windows checks its signature when it installs the driver |
 
 `bluecaster.exe` (the window) stays in the per-user folder only. The list is
 `SERVICE_PROGRAMS` and `SERVICE_DIRS` in `app/src/core/src/service_setup.rs`; a new program the
@@ -210,6 +211,43 @@ keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../do
 - [ ] **Uninstall with the service**: add the service again, then uninstall. **No** in the UAC prompt
       stops the uninstall with nothing removed; **Yes** removes the service, its folder and the
       app.
+
+## BlueCaster driver (signed package)
+
+No release ships BlueCaster's own USB driver yet. Windows loads a kernel driver only when Microsoft
+signed the package (see [docs/driver-method-dev.md](../docs/driver-method-dev.md), "Once driver
+signing is available"). Once a signed package exists, pass its folder to the build. Each
+architecture needs its own package:
+
+```powershell
+pwsh installer/build-release.ps1 -Arch x64 -DriverPackageDir <folder with bluecasterusb.inf, .sys and .cat>
+```
+
+The script checks the package before it builds anything (`installer/driver-package.ps1`) and stops if
+a check fails:
+
+- The `.inf`, `.sys` and `.cat` are all there, and the `.sys` is built for `-Arch`.
+- The INF names this catalog, has a `DriverVer` and lists models for the architecture.
+- The catalog has a valid signature with a time stamp from **Microsoft Windows Hardware Compatibility
+  Publisher**. The script refuses a test certificate and the certificate used for the submission.
+- `signtool verify /kp` (Windows' kernel-mode policy) accepts the `.sys` and the `.inf` against the
+  catalog, so neither file changed after signing. `signtool` comes with the Windows SDK.
+
+The three files then go into the `driver` folder beside `bluecaster-driver.exe`, in the installer and
+the portable zip. `licenses\third-party\driver-rust-crates.txt` lists the driver's Rust crates.
+Without `-DriverPackageDir`, the release has no `driver` folder, and the app reports that the driver
+package is missing.
+
+- `-DriverPackageDir` belongs to the Package step, so it works with `-Step All` and `-Step Package`.
+  The `release` workflow does not pass it yet. Build a release with the driver on the release machine.
+- After one release has shipped the driver, ship it in every later release too. Setup and the service
+  update do not delete the folder of an earlier version.
+- Use the same signed package for every release until the driver changes. Adapters on the BlueCaster driver
+  are offered an update when `DriverVer` is newer, and a rebuild alone can change it (see "Building" in
+  [drivers/bluecaster-usb/README.md](../drivers/bluecaster-usb/README.md#building)).
+- The checks do not look for a revoked certificate and do not load the driver.
+- `pwsh installer/test-driver-package.ps1` tests the checks. It uses a driver from the PC's driver
+  store that carries the same Microsoft signature.
 
 ## How updates find a release
 

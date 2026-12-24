@@ -926,6 +926,9 @@ pub(crate) struct Inner {
     /// The emulator's second virtual controller for the tool's own process
     /// (--sink-hci-tcp)
     sink_tcp: Mutex<Option<String>>,
+    /// The emulator's shared radio: its port and trace ([`Service::set_shared_radio_emu`])
+    #[cfg(debug_assertions)]
+    shared_radio_emu: Mutex<Option<(u16, Option<std::path::PathBuf>)>>,
 }
 
 /// The PC audio link's pairings in the service's settings
@@ -1370,6 +1373,11 @@ impl Inner {
         }
     }
 
+    /// The adapter is a virtual one (--hci-tcp, tools/emu)
+    pub(crate) fn emulated(&self) -> bool {
+        self.opts.emulated()
+    }
+
     /// The adapter the broadcast's next stack opens first is there (always,
     /// when none is chosen and none was opened yet, or with a virtual
     /// controller)
@@ -1456,6 +1464,10 @@ impl Inner {
         }
         let le_in_use = le_on || asha_on || s.hid_host();
         let sharing = s.shared_radio().filter(|_| shared_radio && !le_in_use);
+        // On the emulator's controller (--shared-radio-emu), what the
+        // settings share goes to the stand-in for Windows
+        #[cfg(debug_assertions)]
+        let emulated = self.emulated_share(sharing.as_ref());
         // The shared radio reaches its adapter through the link it is bound
         // to; one on BlueCaster's own driver while that is off runs without
         // sharing
@@ -1483,6 +1495,10 @@ impl Inner {
                 TransportConfig::Usb(usb)
             }
         };
+        #[cfg(debug_assertions)]
+        if let Some(share) = emulated {
+            transport = TransportConfig::EmulatedShare(share);
+        }
         let mut c = HostConfig::new(crate::a2dp_stack::setup());
         c.link_key_file = Some(crate::paths::link_keys_file(&self.opts.config_dir));
         c.firmware_dir = Some(crate::paths::firmware_dir(&self.opts.config_dir));
@@ -1516,7 +1532,7 @@ impl Inner {
         }));
         // The Adapters screen shows the shared radio's state
         let mut on_shared_radio: Option<hci_transport::shared::SharedRadioHook> = None;
-        if matches!(transport, TransportConfig::SharedRadio { .. }) {
+        if transport.is_shared_radio() {
             let events = Mutex::new(self.events.lock().unwrap_or_else(|e| e.into_inner()).clone());
             on_shared_radio = Some(Arc::new(move |s| {
                 let _ = events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::SharedRadio(s.clone()));
@@ -1538,6 +1554,16 @@ impl Inner {
             cli
         );
         StackConfig { host: c, transport: Transport { config: transport, on_shared_radio } }
+    }
+
+    /// The shared radio on the emulator's controller, when the command line
+    /// asked for it and `sharing` (adapter, peripherals) applies
+    #[cfg(debug_assertions)]
+    fn emulated_share(&self, sharing: Option<&(String, Vec<String>)>) -> Option<hci_transport::EmulatedShare> {
+        let Some(NamedController::Tcp(controller)) = self.opts.hci_tcp.clone() else { return None };
+        let (port, trace) = self.shared_radio_emu.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let (adapter, peers) = sharing?.clone();
+        Some(hci_transport::EmulatedShare { controller, adapter, peers, port, trace })
     }
 
     fn start_host(self: &Arc<Self>) -> Result<Arc<dyn Host>, Msg> {
@@ -2899,6 +2925,8 @@ impl Service {
             multi_out: Default::default(),
             pc_link: Default::default(),
             sink_tcp: Mutex::new(None),
+            #[cfg(debug_assertions)]
+            shared_radio_emu: Mutex::new(None),
             le_support: Mutex::new(None),
             streamed: AtomicBool::new(false),
             waiting: AtomicBool::new(false),
@@ -3400,6 +3428,15 @@ impl Service {
     /// (the command line's --sink-hci-tcp): any adapter asked for is it
     pub fn set_sink_tcp(&self, addr: Option<String>) {
         *self.inner.sink_tcp.lock().unwrap_or_else(|e| e.into_inner()) = addr;
+    }
+
+    /// The emulator tests' shared radio (debug builds, --shared-radio-emu,
+    /// only with hci_tcp): the virtual controller is served on this loopback
+    /// port for a stand-in for Windows, never to Windows; and the file for
+    /// the broker's trace
+    #[cfg(debug_assertions)]
+    pub fn set_shared_radio_emu(&self, emu: Option<(u16, Option<std::path::PathBuf>)>) {
+        *self.inner.shared_radio_emu.lock().unwrap_or_else(|e| e.into_inner()) = emu;
     }
 
     /// The process id of the tool's own process, while it runs

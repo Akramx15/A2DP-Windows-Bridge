@@ -1,6 +1,7 @@
-# BlueCasterUsb, the kernel driver in drivers/bluecaster-usb: build, lints and
-# INF checks for both architectures. The package it uploads is unsigned, so
-# Windows does not load it (docs/driver-method-dev.md).
+# The kernel drivers, each a workspace of its own: BlueCasterUsb
+# (drivers/bluecaster-usb) and BlueCasterAudio (drivers/bluecaster-audio).
+# Build, lints and INF checks for both architectures. The packages it uploads
+# are unsigned, so Windows does not load them (docs/driver-method-dev.md).
 #
 # A workflow of its own, not a job in ci.yml: path filters belong to a whole
 # workflow. In ci.yml, a change to the driver alone would run every check of
@@ -45,10 +46,12 @@ env:
 
 jobs:
   driver:
-    name: Driver (${{ matrix.arch }})
+    name: Driver (${{ matrix.driver }}, ${{ matrix.arch }})
     strategy:
       fail-fast: false
       matrix:
+        driver: [usb, audio]
+        arch: [x64, ARM64]
         include:
           - arch: x64
             wdk-arch: amd64
@@ -62,17 +65,17 @@ jobs:
     defaults:
       run:
         shell: pwsh
-        working-directory: drivers/bluecaster-usb
+        working-directory: drivers/bluecaster-${{ matrix.driver }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # The Rust in rust-toolchain.toml, with its components and targets
       - name: Rust
         run: rustup toolchain install
       - name: Format
-        # Reports only: the sources were never run through rustfmt. Remove
-        # continue-on-error once they are formatted
-        continue-on-error: true
-        run: cargo fmt --check
+        # The USB driver only reports: its sources were never run through
+        # rustfmt. Remove continue-on-error once they are formatted
+        continue-on-error: ${{ matrix.driver == 'usb' }}
+        run: cargo fmt --all --check
       - name: LLVM (libclang for bindgen)
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'llvm.exe'
@@ -118,39 +121,45 @@ jobs:
       # the WDK by libclang, so a new version of either starts a new cache
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: drivers/bluecaster-usb
-          key: ${{ matrix.arch }}-wdk-${{ env.WDK_VERSION }}-llvm-${{ env.LLVM_VERSION }}
+          workspaces: drivers/bluecaster-${{ matrix.driver }}
+          key: ${{ matrix.driver }}-${{ matrix.arch }}-wdk-${{ env.WDK_VERSION }}-llvm-${{ env.LLVM_VERSION }}
       - name: cargo-wdk
         run: cargo install --locked cargo-wdk --version ${{ env.CARGO_WDK_VERSION }}
-      - name: driver-proto in Cargo.lock
-        # driver-proto has the app's version, and a version bump does not
-        # touch the driver's Cargo.lock. Only this entry may move: everything
-        # else is held by --locked below
-        run: cargo update driver-proto
+      - name: The app's crates in Cargo.lock
+        # These crates have the app's version, and a version bump does not
+        # touch the driver's Cargo.lock. Only their entries may move:
+        # everything else is held by --locked below
+        if: matrix.driver == 'usb'
+        run: cargo update driver-proto driver-logic
       - name: Build and package
         # Also stampinf, Inf2Cat and InfVerif /u (universal driver)
         run: cargo wdk build --profile release --sign-mode off --locked --target-arch ${{ matrix.wdk-arch }}
       - name: Clippy
         # The release profile: the bindings of the build above are used again
-        run: cargo clippy --release --all-targets --locked --target ${{ matrix.triple }} -- -D warnings
+        run: cargo clippy --release --workspace --all-targets --locked --target ${{ matrix.triple }} -- -D warnings
+      - name: Unit tests
+        # The clock and packet arithmetic, which needs no WDK. The tests of
+        # the USB driver's logic run in ci.yml (driver-logic, driver-proto)
+        if: matrix.driver == 'audio' && matrix.arch == 'x64'
+        run: cargo test --locked -p packet-clock
       - name: InfVerif
         # /w: Windows Driver rules, stricter than /u. /h: what a signature
         # from Microsoft requires
         run: |
           foreach ($mode in '/w', '/h') {
-            & "$env:WDKToolRoot\x64\infverif.exe" /v $mode 'target\${{ matrix.triple }}\release\bluecasterusb_package\bluecasterusb.inf'
+            & "$env:WDKToolRoot\x64\infverif.exe" /v $mode 'target\${{ matrix.triple }}\release\bluecaster${{ matrix.driver }}_package\bluecaster${{ matrix.driver }}.inf'
             if ($LASTEXITCODE -ne 0) { throw "InfVerif $mode failed ($LASTEXITCODE)" }
           }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: bluecasterusb-${{ matrix.arch }}-unsigned
-          path: drivers/bluecaster-usb/target/${{ matrix.triple }}/release/bluecasterusb_package
+          name: bluecaster${{ matrix.driver }}-${{ matrix.arch }}-unsigned
+          path: drivers/bluecaster-${{ matrix.driver }}/target/${{ matrix.triple }}/release/bluecaster${{ matrix.driver }}_package
           if-no-files-found: error
           retention-days: 7
 
   licenses:
     # ci.yml's licenses job reads the app's Cargo.lock only. Advisories are
-    # checked nightly there, for both
+    # checked nightly there, for the drivers too
     name: Driver licenses
     runs-on: ubuntu-latest
     steps:
@@ -158,4 +167,9 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:
           manifest-path: drivers/bluecaster-usb/Cargo.toml
+          command: check bans licenses sources
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        if: ${{ !cancelled() }}
+        with:
+          manifest-path: drivers/bluecaster-audio/Cargo.toml
           command: check bans licenses sources
