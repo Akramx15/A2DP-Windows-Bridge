@@ -167,7 +167,7 @@ impl Reader {
             && lag == Some(0)
             && first.seq == sample.seq
             && (first.stamp.wrapping_sub(sample.stamp) as i32).unsigned_abs() < frame_us / 2;
-        tracing::info!(
+        tracing::debug!(
             "LE Audio: ISO TX Sync: CIS 0x{:04X} seq {} at {} us, 0x{:04X} seq {} at {} us, event {} us, \
              signed minimum lag {lag:?} us, same sequence in grouped event {same_group}",
             first.handle,

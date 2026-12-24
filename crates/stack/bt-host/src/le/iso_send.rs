@@ -919,6 +919,8 @@ pub struct IsoSender {
     align_late_base: u64,
     feedback: AlignmentFeedback,
     tx_sync: tx_sync::Reader,
+    /// Logged that TX Sync contradicts the completions (once per stream)
+    tx_veto_logged: bool,
     /// Successive grouped TX reads that returned the same audio interval
     /// while completions put one side a frame behind.
     tx_group_matches: u8,
@@ -1135,6 +1137,7 @@ impl IsoSender {
         self.align_late_base = 0;
         self.feedback = AlignmentFeedback::default();
         self.tx_sync = tx_sync::Reader::default();
+        self.tx_veto_logged = false;
         self.tx_group_matches = 0;
         self.align_previous = None;
         self.align_settle = 0;
@@ -2098,7 +2101,13 @@ impl IsoSender {
         // TX Sync is signed from the first CIS. An unambiguous equal
         // schedule or a lag on the opposite side breaks confirmation.
         let tx_lag = tx.map(|us| if late == 0 { i64::from(us) } else { -i64::from(us) });
-        if tx_lag.is_some_and(|us| us == 0 || us <= -threshold_us) {
+        if let Some(us) = tx_lag.filter(|&us| us == 0 || us <= -threshold_us) {
+            if !std::mem::replace(&mut self.tx_veto_logged, true) {
+                tracing::info!(
+                    "LE Audio: ISO TX Sync ({us} us) contradicts the completion delays ({skew_us} us): no correction \
+                     while it does"
+                );
+            }
             self.align_suspect = None;
             return;
         }
@@ -2148,7 +2157,7 @@ impl IsoSender {
                     if self.feedback.restart && !requested {
                         tracing::warn!(
                             "LE Audio: CIS 0x{handle:04X} still lags after correction #{} ({common} us, \
-                             TX Sync {tx_lag:?} us, {losses} late SDUs), requesting stream recovery",
+                             TX Sync {tx_lag:?} us, {losses} late SDUs), only a joint restart can bring it in line",
                             self.realigns
                         );
                     }
@@ -2197,7 +2206,8 @@ impl IsoSender {
             }
             if self.feedback.restart && !feedback.restart {
                 tracing::warn!(
-                    "LE Audio: persistent CIS completion skew with matching TX sequences, requesting recovery"
+                    "LE Audio: CIS 0x{handle:04X} still completes a frame late with matching TX sequences, a joint \
+                     restart can bring it in line"
                 );
             }
             return;
@@ -3295,6 +3305,7 @@ mod tests {
                     fill_align_samples(&mut s, [10, 20], samples);
                     s.check_alignment();
                     assert_eq!((s.realigns, s.cis[1].skip), (0, 0), "fast {fast}, TX lag {disagree}");
+                    assert!(s.tx_veto_logged);
                 }
                 for _ in 0..ALIGN_CONFIRM {
                     report_tx_sync(&mut s, &out, -10_000);
