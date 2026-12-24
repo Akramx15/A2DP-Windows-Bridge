@@ -10,11 +10,13 @@ use std::time::{Duration, Instant};
 use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
 use bt_hci::{HciBackend, Upstream, UpstreamTap};
 
-use super::driver::{DriverLink, DriverStats, ReadTiming, take_driver_stats, take_read_timing};
+use super::driver::{
+    DriverFacts, DriverLink, DriverStats, ReadTiming, driver_facts, take_driver_stats, take_read_timing,
+};
 use super::fake::{FakeLink, FakeSpec, FakeState};
 use super::fake_driver::FakeDriverPort;
 use super::{LinkMethod, Unavailable, UsbLink};
-use crate::usb::{OpenFailure, UsbSelector, UsbTransport, last_open_failure};
+use crate::usb::{OpenFailure, UsbSelector, UsbTransport, last_open_failure, last_opened_instance};
 
 /// The open-failure and last-opened records are process-wide
 static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
@@ -606,6 +608,45 @@ fn the_drivers_counters_come_in_while_open_and_at_the_close() {
     assert_eq!(driver_counters_of_a_session::<Driver11>(), (None, None));
     assert_eq!(driver_counters_of_a_session::<Driver10>(), (None, None));
     assert_eq!(driver_counters_of_a_session::<Fake>(), (None, None));
+}
+
+/// The facts of an adapter opened through `H`, after an ACL packet in:
+/// before the counters were taken, after that, and after the close
+fn facts_of_a_session<H: Harness>() -> [Option<DriverFacts>; 3] {
+    let (mut usb, state, received) = opened::<H>(adapter::<H>(0x0A12, 0x0001, false), false);
+    let facts = || driver_facts(&last_opened_instance().expect("opened"));
+    let acl = vec![0x01, 0x20, 0x04, 0x00, 1, 2, 3, 4];
+    state.push_in(0x82, &acl);
+    assert!(received.wait_for((HCI_ACL_DATA_PACKET, acl)));
+    let before = facts();
+    let _ = (take_read_timing(), take_driver_stats());
+    let after = facts();
+    usb.close();
+    drop(usb);
+    [before, after, facts()]
+}
+
+#[test]
+fn the_facts_of_the_driver_last_from_the_open_to_the_close() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = take_driver_stats();
+    let [before, after, closed] = facts_of_a_session::<Driver>();
+    let (before, after) = (before.expect("open"), after.expect("open"));
+    assert_eq!(before.version.protocol_minor, driver_proto::PROTOCOL_MINOR);
+    assert_eq!(before.stats, None, "nothing asked for the counters yet");
+    assert_eq!(before.acl.expect("timed").reads, 1);
+    // Taking the counters for the log leaves them here
+    assert_eq!(after.acl, before.acl);
+    assert_eq!(after.stats.expect("a 1.2 driver counts").pipe_in.completed, 1);
+    assert_eq!(closed, None);
+    // The next open counts from 0; older drivers have less to tell
+    let [_, after, _] = facts_of_a_session::<Driver11>();
+    let after = after.expect("open");
+    assert_eq!((after.acl.expect("timed").reads, after.stats), (1, None));
+    let [_, after, _] = facts_of_a_session::<Driver10>();
+    let after = after.expect("open");
+    assert_eq!((after.version.protocol_minor, after.events, after.acl, after.stats), (0, None, None, None));
+    assert_eq!(facts_of_a_session::<Fake>(), [None; 3]);
 }
 
 /// WinUSB does not document what a read that lost every packet ends with:
