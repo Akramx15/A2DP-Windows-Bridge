@@ -291,6 +291,7 @@ fn link_sample(
             concealed: stats.voice_rx_concealed.load(Ordering::Relaxed),
         }),
         sink: None,
+        driver: None,
     };
     (sample, SampleCounters { at: now, totals: total, acl_packets, encode: encode_totals, le_sent })
 }
@@ -427,6 +428,7 @@ pub(crate) async fn sampler(state: Arc<CoreState>) {
         let (mut sample, counters) = link_sample(time_ms, &stats, last_link, now, source_rate, le, voice);
         last_link = Some(counters);
         sample.sink = sink;
+        sample.driver = bluecaster_core::driver_facts::current().map(Box::new);
         if rear {
             let mut r = state.recent_link.lock().unwrap_or_else(|e| e.into_inner());
             r.push_back(sample.clone());

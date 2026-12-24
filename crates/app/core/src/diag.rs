@@ -1611,14 +1611,16 @@ pub fn driver_name(kind: driver_info::DriverKind, service: &str) -> String {
 /// bundle): [`adapter_line`] with its driver facts, packages and filters,
 /// then, indented, what Windows tells of it (`radio`: its state, whether
 /// BlueCaster uses it, Windows' radio on it) with what keeps it from
-/// working (`info`: AdapterInfo::health), and its firmware
-/// ([`firmware_status`]). Each fact once: the [Environment] section only
+/// working (`info`: AdapterInfo::health), what BlueCaster driver tells while
+/// the adapter is open (`driver`: [`crate::driver_facts::of`]), and its
+/// firmware ([`firmware_status`]). Each fact once: the [Environment] section only
 /// counts the adapters.
 pub fn adapter_block(
     a: &crate::adapter::Adapter,
     packages: Option<&bt_chips::driver_package::Index>,
     info: Option<&ipc::AdapterInfo>,
     radio: Option<&crate::environment::RadioIn>,
+    driver: Option<&ipc::DriverFacts>,
 ) -> String {
     let mut s = adapter_line(a, packages);
     let mut state: Vec<String> = Vec::new();
@@ -1637,6 +1639,9 @@ pub fn adapter_block(
         let shipped = crate::driver_packages::shipped_own_driver();
         let shipped = shipped.map_or("none".to_string(), |v| v.to_string());
         let _ = write!(s, "\n    Driver in this version of BlueCaster: {shipped}");
+    }
+    for line in driver.map(crate::driver_facts::text_lines).unwrap_or_default() {
+        let _ = write!(s, "\n    {line}");
     }
     if let Some(i) = info {
         let _ = write!(s, "\n    Firmware: {}", firmware_status(i));
@@ -2212,6 +2217,12 @@ mod tests {
             adapter_line(&a, None),
             "0x1234:0x0001 [1234:0001], BlueCaster's driver; driver oem42.inf 0.1.0.0 (2026-12-22)"
         );
+        // With the adapter open, what the running driver tells
+        let facts = ipc::DriverFacts { version: "0.1.0.0".into(), protocol_major: 1, ..Default::default() };
+        let closed = adapter_block(&a, None, None, None, None);
+        assert!(!closed.contains("protocol"));
+        let open = adapter_block(&a, None, None, None, Some(&facts));
+        assert_eq!(open, format!("{closed}\n    Driver in use: 0.1.0.0, protocol 1.0, capabilities 0x0"));
     }
 
     /// The adapter lines of this PC's adapters, with its driver packages.

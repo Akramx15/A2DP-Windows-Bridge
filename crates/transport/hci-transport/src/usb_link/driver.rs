@@ -42,12 +42,12 @@ use std::task::{Context, Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub use driver_proto::DriverStats;
 use driver_proto::status::win32;
 use driver_proto::{
     ConfigRequest, ControlRequest, DeviceInfo, InterfaceRequest, IsochRegister, IsochStream, IsochTransfer, PipeEntry,
     PipeRequest, VersionInfo, Wire, ioctl,
 };
+pub use driver_proto::{DriverStats, TransferStats};
 use nusb::Speed;
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDescriptor, TransferType};
 use nusb::transfer::{Buffer, Completion, ControlIn, ControlOut, TransferError};

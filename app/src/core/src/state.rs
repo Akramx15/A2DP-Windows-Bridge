@@ -9349,7 +9349,10 @@ mod tests {
             let id = a.device.instance_id.as_str();
             let info = list.iter().find(|i| i.instance_id.eq_ignore_ascii_case(id));
             let radio = env.radios.usb.iter().find(|r| r.instance_id.eq_ignore_ascii_case(id));
-            out.push_str(&format!("  {}\n", bluecaster_core::diag::adapter_block(a, packages.as_deref(), info, radio)));
+            out.push_str(&format!(
+                "  {}\n",
+                bluecaster_core::diag::adapter_block(a, packages.as_deref(), info, radio, None)
+            ));
         }
         out.push_str(&env.section());
         let mut m = bluecaster_core::diag::Masker::new();
