@@ -7,6 +7,9 @@
 //! between the two never drifts: it is set once, when a recorder meets a
 //! playing stream, and stays.
 //!
+//! All times here are the cable's own ([`Cable::hold`]): it stands still
+//! while the cable waits for a late program.
+//!
 //! The samples are never resampled. A recorder with another sample rate than
 //! the player gets silence. One with other sample sizes gets the same values
 //! in its own containers; only a recorder with fewer bits loses the lowest.
@@ -14,6 +17,7 @@
 use audio_driver_proto::Format;
 
 use crate::PacketClock;
+use crate::hold::Hold;
 
 /// How far a recorder stays behind the player, in frames: the two clocks
 /// round to whole frames at different moments, so one can be a frame ahead
@@ -151,6 +155,8 @@ impl Player {
 /// What connects the two ends of one cable. Every cable has its own.
 #[derive(Debug, Default)]
 pub struct Cable {
+    /// The time both ends count
+    pub hold: Hold,
     ring: Ring,
     player: Option<Player>,
     /// Recording streams that run
@@ -180,8 +186,10 @@ impl Cable {
 
     /// A stream plays from now on. Windows runs one at a time; if two run
     /// all the same, the recorders hear the newer one.
-    pub fn start(&mut self, player: Player) {
+    pub fn start(&mut self, player: Player, now: u64) {
         self.ring.begin(player.format, player.ahead());
+        let looked = matches!(player.buffer, Buffer::Looped { .. }).then_some(now);
+        self.hold.player_starts(player.clock, looked);
         self.player = Some(player);
     }
 
@@ -192,6 +200,9 @@ impl Cable {
             player.written = player.written.max(written);
             player.ended = ended;
             player.protected = protected;
+            if player.buffer == Buffer::Announced {
+                self.hold.wrote(player.written, ended);
+            }
         }
     }
 
@@ -208,6 +219,7 @@ impl Cable {
             return None;
         }
         self.advance(now, memory, source);
+        self.hold.player_stops();
         self.player.take().map(|p| p.copied)
     }
 
@@ -216,6 +228,7 @@ impl Cable {
     /// it reports a packet complete, as Windows then writes over the packet.
     pub fn advance(&mut self, now: u64, memory: &mut [u8], mut source: impl FnMut(usize, usize, &mut [u8])) {
         let Some(player) = &mut self.player else { return };
+        self.hold.looked(now);
         let block = player.format.block() as u64;
         let packet = u64::from(player.clock.packet_bytes);
         let lead = match player.buffer {
@@ -331,6 +344,12 @@ impl Recorder {
             self.clock.run(now);
             self.run = None;
             cable.recorder_starts(self.format);
+            if self.packets == 2 && cable.recorders == 1 {
+                cable.hold.recorder_starts(self.clock, self.completed);
+            } else {
+                // The cable cannot follow what several programs have read
+                cable.hold.recorder_stops();
+            }
         }
     }
 
@@ -338,6 +357,7 @@ impl Recorder {
         if self.clock.running() {
             self.clock.pause(now);
             cable.recorder_stops();
+            cable.hold.recorder_stops();
         }
     }
 

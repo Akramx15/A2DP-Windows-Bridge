@@ -30,7 +30,7 @@ const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b
 
 /// COM, and a priority that keeps other programs from delaying the audio
 pub fn init() -> Result<()> {
-    // SAFETY: once, on the thread that makes every COM call.
+    // SAFETY: once on every thread that plays or records.
     unsafe {
         CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)
@@ -479,24 +479,24 @@ impl Capture {
         wait(self.event.as_ref())
     }
 
-    /// Hands everything that is recorded to `take`, with whether audio got
-    /// lost before it
-    pub fn read(&self, mut take: impl FnMut(&[u8], bool)) -> Result<()> {
+    /// Hands everything that is recorded to `take`, with whether Windows says
+    /// that audio got lost before it, and its place in frames
+    pub fn read(&self, mut take: impl FnMut(&[u8], bool, u64)) -> Result<()> {
         // SAFETY: GetBuffer returns `frames` frames, valid until
         // ReleaseBuffer. With the silent flag they may hold anything.
         unsafe {
             loop {
-                let (mut data, mut frames, mut flags) = (std::ptr::null_mut(), 0, 0);
-                self.capture.GetBuffer(&mut data, &mut frames, &mut flags, None, None)?;
+                let (mut data, mut frames, mut flags, mut place) = (std::ptr::null_mut(), 0, 0, 0);
+                self.capture.GetBuffer(&mut data, &mut frames, &mut flags, Some(&mut place), None)?;
                 if frames == 0 {
                     return Ok(());
                 }
                 let length = frames as usize * self.format.block();
                 let lost = flags & AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY.0 as u32 != 0;
                 if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 {
-                    take(&vec![0; length], lost);
+                    take(&vec![0; length], lost, place);
                 } else {
-                    take(std::slice::from_raw_parts(data, length), lost);
+                    take(std::slice::from_raw_parts(data, length), lost, place);
                 }
                 self.capture.ReleaseBuffer(frames)?;
             }

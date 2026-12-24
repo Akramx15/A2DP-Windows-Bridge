@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 pub mod cable;
+pub mod hold;
 
 /// 100 ns units per second (Windows' relative timer unit)
 const HNS_PER_SEC: u128 = 10_000_000;

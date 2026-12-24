@@ -6,7 +6,7 @@ const SPEAKER_RUNS: u32 = 1 << 0;
 const MICROPHONE_RUNS: u32 = 1 << 1;
 const HAS_READER: u32 = 1 << 2;
 
-/// One cable's state. Both counters start at 0 when the device starts.
+/// One cable's state. The counters start at 0 when the device starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Status {
     /// The format of what is played to the cable now; None while nothing is
@@ -20,6 +20,10 @@ pub struct Status {
     pub missed: u64,
     /// Frames that were gone before a recording got them
     pub lost: u64,
+    /// How long the cable stood still, in ms, to wait for a program that came
+    /// too late. No audio got lost in this time. 0 from a driver before
+    /// protocol 1.2.
+    pub held_ms: u32,
 }
 
 impl Status {
@@ -40,7 +44,7 @@ impl Status {
         ];
         let flags = flags.iter().filter(|(on, _)| *on).fold(0, |all, (_, bit)| all | bit);
         put(&mut b, 0, &flags.to_le_bytes());
-        // 4: reserved, 0
+        put(&mut b, 4, &self.held_ms.to_le_bytes());
         for (at, format) in [(8, self.speaker), (20, self.microphone)] {
             if let Some(f) = format {
                 put(&mut b, at, &f.sample_rate.to_le_bytes());
@@ -75,6 +79,7 @@ impl Status {
             reader: flags & HAS_READER != 0,
             missed: u64_at(b, 32),
             lost: u64_at(b, 40),
+            held_ms: u32_at(b, 4),
         })
     }
 }
@@ -93,6 +98,7 @@ mod tests {
             reader: true,
             missed: 0x0102_0304_0506_0708,
             lost: 9,
+            held_ms: 0x0A0B_0C0D,
         };
         for s in [Status::default(), all, Status { speaker: None, ..all }, Status { microphone: None, ..all }] {
             assert_eq!(Status::decode(&s.to_bytes()), Some(s));
@@ -103,8 +109,9 @@ mod tests {
     /// As numbers: a change here breaks every installed driver
     #[test]
     fn the_layout_is_fixed() {
-        let b = Status { speaker: Some(F), reader: true, missed: 1, lost: 2, ..Status::default() }.to_bytes();
-        assert_eq!(b[..20], [5, 0, 0, 0, 0, 0, 0, 0, 0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0]);
+        let b =
+            Status { speaker: Some(F), reader: true, missed: 1, lost: 2, held_ms: 3, ..Status::default() }.to_bytes();
+        assert_eq!(b[..20], [5, 0, 0, 0, 3, 0, 0, 0, 0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0]);
         assert_eq!((b[32], b[40]), (1, 2));
     }
 

@@ -26,6 +26,9 @@ pub const MAX_PACKET_BYTES: ULONG = 16 * 1024 * 1024;
 /// How often a stream whose client brings its own timer is looked at, in
 /// 100 ns units
 pub const FOLLOW_EVERY: u64 = 30_000;
+/// How often the streams look while the cable waits for a late program, in
+/// 100 ns units
+pub const WAITING_EVERY: u64 = 10_000;
 
 /// The performance counter
 pub fn now() -> u64 {
