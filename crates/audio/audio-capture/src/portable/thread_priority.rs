@@ -1,6 +1,5 @@
-//! The priority of the threads that carry audio. MMCSS is
-//! Windows' own, so this does nothing. On macOS a device's audio comes on
-//! Core Audio's thread, which is a real-time thread already.
+//! The priority of the threads that carry audio, where BlueCaster has no code
+//! for it.
 
 /// Nothing to hold; the audio threads keep their normal priority
 pub fn register_mmcss() -> Option<()> {

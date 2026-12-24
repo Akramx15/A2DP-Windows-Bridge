@@ -6,8 +6,9 @@
 //! - `windows`: `WindowsOs`, on win-sys. win-sys stays a thin crate of safe
 //!   calls that knows no trait, and this crate only passes calls on: the
 //!   arguments, the results and the errors as os-api has them.
-//! - `macos`: `MacOs`, on std and the tools macOS comes with. What needs a
-//!   system framework is not there yet, and says so, except for the Keychain.
+//! - `macos`: `MacOs`, on std, the tools macOS comes with and mac-sys. What
+//!   needs a system framework is not there yet, and says so, except for the
+//!   Keychain.
 //! - `macos_text`: reads what those tools print. Its tests run on every
 //!   system.
 //! - `macos_keystore`: the key of the secret files in the Keychain.
@@ -29,7 +30,7 @@
 //!
 //! Never add here: a decision (that is the core's), a log line (except
 //! what `secret_store` says of its files, as win-sys does on Windows), a
-//! system call of its own (win-sys'), or unsafe code.
+//! system call of its own (win-sys' and mac-sys'), or unsafe code.
 
 #![forbid(unsafe_code)]
 
