@@ -1,6 +1,6 @@
 //! The Opus and Opus 05 encoders, built with the feature `encoder`
 
-use opus_sys::{OpusEnc, ffi};
+use opus_sys::{OpusEnc, Setting, ffi};
 
 use codec_api::{CodecKind, Encoded, Encoder, EncoderConfig, EncoderError, PacketRules, Pcm, PcmFormat, Quality};
 
@@ -119,9 +119,9 @@ impl OpusEncoder {
         let mut enc = OpusEnc::new(SAMPLE_RATE, channels, ffi::OPUS_APPLICATION_RESTRICTED_LOWDELAY)
             .map_err(|e| init_err("create", e))?;
         enc.set_bitrate(bitrate as i32).map_err(|e| init_err("OPUS_SET_BITRATE", e))?;
-        enc.set(ffi::OPUS_SET_VBR_REQUEST, 1).map_err(|e| init_err("OPUS_SET_VBR", e))?;
-        enc.set(ffi::OPUS_SET_VBR_CONSTRAINT_REQUEST, 1).map_err(|e| init_err("OPUS_SET_VBR_CONSTRAINT", e))?;
-        enc.set(ffi::OPUS_SET_COMPLEXITY_REQUEST, COMPLEXITY).map_err(|e| init_err("OPUS_SET_COMPLEXITY", e))?;
+        enc.set(Setting::Vbr, 1).map_err(|e| init_err("OPUS_SET_VBR", e))?;
+        enc.set(Setting::VbrConstraint, 1).map_err(|e| init_err("OPUS_SET_VBR_CONSTRAINT", e))?;
+        enc.set(Setting::Complexity, COMPLEXITY).map_err(|e| init_err("OPUS_SET_COMPLEXITY", e))?;
 
         tracing::info!(
             "{kind}: initialized ({}, rate={SAMPLE_RATE}, ch={channels}{}, {frame_ms} ms frames, {} kbps CVBR, \
