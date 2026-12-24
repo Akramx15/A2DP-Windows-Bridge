@@ -11,6 +11,7 @@
 use driver_info::DriverKind;
 use driver_info::node::{DevNodeStatus, problem};
 use driver_info::usb::UsbDevice;
+use hci_transport::hci_socket::{OpenFailure as HciSocketFailure, Refusal};
 use hci_transport::usb::{OpenFailure, OpenRefusal};
 use hci_transport::usb_link::Unavailable;
 use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
@@ -234,9 +235,41 @@ fn with_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Ms
     }
 }
 
+/// Why the controller `name` of the system's driver did not open: the
+/// message in place of [`START_FAILED`], None when there is no more to tell
+pub fn system_controller_failure(name: &str) -> Option<crate::messages::Msg> {
+    let failure = hci_transport::hci_socket::last_open_failure()?;
+    let blocked = crate::os_hooks::os().system_controllers().iter().any(|c| c.id == name && c.blocked);
+    let key = system_controller_key(failure, blocked);
+    tracing::info!("adapter: {name} did not open: {failure} -> {}", key.unwrap_or("no more to tell"));
+    key.map(crate::messages::Msg::new)
+}
+
+/// `blocked`: the system's wireless switch is off, which a controller that
+/// is off may be refused for by another name
+fn system_controller_key(failure: HciSocketFailure, blocked: bool) -> Option<&'static str> {
+    Some(match failure {
+        HciSocketFailure::Refused(Refusal::Permission) => "error.adapter_permission",
+        HciSocketFailure::Refused(Refusal::Blocked) => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy | Refusal::Other(_)) if blocked => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy) => "error.adapter_system_busy",
+        HciSocketFailure::Refused(Refusal::Missing | Refusal::BadName) => "error.adapter_none",
+        HciSocketFailure::HelperMissing | HciSocketFailure::HelperFailed => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Protocol) => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Unsupported) | HciSocketFailure::NotSupported => {
+            "error.btstack_not_supported"
+        }
+        HciSocketFailure::Refused(Refusal::Other(_)) => return None,
+    })
+}
+
 /// Every message these rules give
-pub const KEYS: [&str; 19] = [
+pub const KEYS: [&str; 23] = [
     NO_ACCESS,
+    "error.adapter_permission",
+    "error.adapter_system_busy",
+    "error.adapter_blocked",
+    "error.adapter_helper_missing",
     "error.adapter_wrong_node",
     "error.adapter_generated_package",
     "error.adapter_disabled",
@@ -412,6 +445,26 @@ mod tests {
 
     fn diagnosed(failure: OpenFailure, adapters: &[Listed]) -> Option<String> {
         with_drivers(Some(&failure), adapters).map(|m| m.key)
+    }
+
+    #[test]
+    fn a_controller_of_the_systems_driver_tells_what_to_do() {
+        let told = |r| system_controller_key(HciSocketFailure::Refused(r), false);
+        assert_eq!(told(Refusal::Permission), Some("error.adapter_permission"));
+        assert_eq!(told(Refusal::Busy), Some("error.adapter_system_busy"));
+        assert_eq!(told(Refusal::Missing), Some("error.adapter_none"));
+        assert_eq!(told(Refusal::Blocked), Some("error.adapter_blocked"));
+        assert_eq!(told(Refusal::Unsupported), Some("error.btstack_not_supported"));
+        assert_eq!(told(Refusal::Protocol), Some("error.adapter_helper_missing"));
+        assert_eq!(told(Refusal::Other(22)), None);
+        assert_eq!(system_controller_key(HciSocketFailure::HelperMissing, true), Some("error.adapter_helper_missing"));
+        let off = |r| system_controller_key(HciSocketFailure::Refused(r), true);
+        assert_eq!(off(Refusal::Busy), Some("error.adapter_blocked"));
+        assert_eq!(off(Refusal::Permission), Some("error.adapter_permission"));
+        // The Connect page takes each of them for the adapter's
+        for r in [Refusal::Permission, Refusal::Busy, Refusal::Blocked, Refusal::Protocol] {
+            assert!(crate::service::is_start_error(told(r).unwrap()));
+        }
     }
 
     #[test]

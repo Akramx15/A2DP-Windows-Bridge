@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 
 use driver_info::usb::{UsbDevice, UsbNode};
 use os_api::OsError;
+use os_api::adapters::SystemController;
 use os_api::power::{PlanUsb, PowerSource, SleepCallback, SleepSetup, SleepWatch};
 use os_api::process::ProAudio;
 use os_api::radios::WindowsRadio;
@@ -21,6 +22,7 @@ use os_api::secrets::Scope;
 use os_api::system::{Hive, RegValue, SecurityProduct, WindowsVersion};
 use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
+use crate::linux_hci;
 use crate::linux_keystore::SecretService;
 use crate::linux_text;
 use crate::linux_usb;
@@ -56,6 +58,10 @@ impl os_api::Adapters for LinuxOs {
     /// These are values of Windows' registry
     fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
         Vec::new()
+    }
+
+    fn system_controllers(&self) -> Vec<SystemController> {
+        linux_hci::controllers(Path::new(linux_hci::CONTROLLERS), Path::new(linux_hci::SWITCHES))
     }
 }
 

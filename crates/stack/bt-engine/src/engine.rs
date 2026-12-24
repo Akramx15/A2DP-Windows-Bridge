@@ -124,6 +124,8 @@ pub enum Event {
 pub struct Engine {
     config: Config,
     hci: Hci,
+    /// [`Engine::set_max_acl_payload`]
+    max_acl_payload: Option<u16>,
     core: Core,
     rx: Vec<(u16, AclRx)>,
     early: VecDeque<(Time, Vec<u8>)>,
@@ -150,6 +152,7 @@ impl Engine {
                 class_of_device: config.class_of_device,
                 page_timeout: config.page_timeout,
             }),
+            max_acl_payload: None,
             core: Core {
                 links: Links::new(config.page_timeout, config.pair_incoming),
                 l2cap,
@@ -175,6 +178,13 @@ impl Engine {
     /// Read Local Supported Commands), told before [`Engine::start`]
     pub fn set_broken_commands(&mut self, broken: &'static [(usize, u8)]) {
         self.hci.set_broken_commands(broken);
+    }
+
+    /// The most data the transport carries in one ACL packet, told before
+    /// [`Engine::start`]: packets stay below it, whatever the controller
+    /// takes
+    pub fn set_max_acl_payload(&mut self, max: Option<u16>) {
+        self.max_acl_payload = max;
     }
 
     /// Sets the controller up; [`Event::Ready`] or [`Event::Failed`] follows
@@ -433,7 +443,8 @@ impl Engine {
     fn on_hci(&mut self, now: Time, output: hci::Output) {
         match output {
             hci::Output::Ready => {
-                let info = self.hci.info().clone();
+                let mut info = self.hci.info().clone();
+                info.acl_len = info.acl_len.min(self.max_acl_payload.unwrap_or(u16::MAX));
                 self.core.links.set_key_sizes(info.commands.read_encryption_key_size());
                 self.core.tx.set_buffers(info.acl_len, info.acl_packets, info.non_flushable_packets());
                 self.events.push_back(Event::Ready(info));

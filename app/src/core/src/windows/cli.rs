@@ -18,8 +18,8 @@ pub const USB_DRIVER: &str = "WinUSB";
 pub const USAGE_NOTE: &str = "";
 
 /// The option of `a` this system cannot do
-pub fn unavailable(_a: &Args) -> Option<&'static str> {
-    None
+pub fn unavailable(a: &Args) -> Option<&'static str> {
+    a.hci_socket.is_some().then_some("--hci-socket")
 }
 
 /// -l; the exit code

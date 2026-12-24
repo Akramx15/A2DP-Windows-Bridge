@@ -899,6 +899,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "bluecaster-hci-open"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "hci-open-proto",
+ "hci-socket-sys",
+ "rustix",
+]
+
+[[package]]
 name = "bluecaster-ui"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -4196,12 +4205,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hci-open-proto"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "hci-socket-sys"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "hci-transport"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-hci",
  "driver-proto",
+ "hci-open-proto",
  "nusb",
+ "rustix",
  "tracing",
  "win-sys",
 ]

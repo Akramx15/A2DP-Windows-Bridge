@@ -207,6 +207,7 @@ impl Runner {
             }
             self.engine.set_broken_commands(broken);
         }
+        self.engine.set_max_acl_payload(self.backend.max_acl_payload());
         self.engine.start();
     }
 

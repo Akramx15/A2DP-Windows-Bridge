@@ -19,7 +19,7 @@ pub(crate) const DEVICES: &str = "/sys/bus/usb/devices";
 /// The driver an interface has while a program holds it
 const CLAIMED: &str = "usbfs";
 
-fn text(dir: &Path, name: &str) -> Option<String> {
+pub(crate) fn text(dir: &Path, name: &str) -> Option<String> {
     let t = fs::read_to_string(dir.join(name)).ok()?;
     let t = t.trim();
     (!t.is_empty()).then(|| t.to_owned())
@@ -41,7 +41,7 @@ fn driver(dir: &Path) -> Option<String> {
 }
 
 /// The names of the folders in `dir`, in a steady order
-fn folders(dir: &Path) -> Vec<String> {
+pub(crate) fn folders(dir: &Path) -> Vec<String> {
     let names = fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned());
     let mut names: Vec<String> = names.collect();
     names.sort();
@@ -79,13 +79,13 @@ fn interface(dir: &Path) -> Option<Interface> {
 }
 
 /// VID:PID of a device's folder, hubs included
-fn ids(dir: &Path) -> Option<(u16, u16)> {
+pub(crate) fn ids(dir: &Path) -> Option<(u16, u16)> {
     Some((hex(dir, "idVendor")?, hex(dir, "idProduct")?))
 }
 
 /// The device's identity, as hci-transport's Linux link writes it. The port
 /// (the folder's name) and no serial number: the log shows it.
-fn instance_id((vid, pid): (u16, u16), port: &str) -> String {
+pub(crate) fn instance_id((vid, pid): (u16, u16), port: &str) -> String {
     format!(r"USB\VID_{vid:04X}&PID_{pid:04X}\{port}")
 }
 

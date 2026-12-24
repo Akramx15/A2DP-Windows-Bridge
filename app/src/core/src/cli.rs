@@ -44,7 +44,8 @@ macro_rules! out {
 }
 
 use bluecaster_core::{
-    HeadsetMic, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState, VolumeSync,
+    HeadsetMic, NamedController, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState,
+    VolumeSync,
 };
 use bt_hci::capture::HciCapture;
 use codec::{CodecKind, Quality};
@@ -302,6 +303,8 @@ More headphones (developer tool):
 
 Development / testing:
   --hci-tcp <host:port> H4 over TCP to a virtual controller (tools/emu)
+  --hci-socket <hciN>   Use a Bluetooth adapter through the system's driver
+                        (Linux; e.g. hci0). No headset microphone
   --hci-capture <path>  HCI capture (.pklg) of the whole run: no audio, addresses,
                         device names, pairing keys or keyboard and mouse input
   --hci-capture-keep <what>
@@ -431,6 +434,8 @@ struct Args {
     script: Option<PathBuf>,
     allow_writes: bool,
     hci_tcp: Option<String>,
+    /// --hci-socket: a controller of the system's driver (Linux)
+    hci_socket: Option<String>,
     hci_capture: Option<PathBuf>,
     hci_capture_keep: bt_hci::capture::Keep,
     test_tone: bool,
@@ -667,6 +672,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         script: None,
         allow_writes: false,
         hci_tcp: None,
+        hci_socket: None,
         hci_capture: None,
         hci_capture_keep: bt_hci::capture::Keep::default(),
         test_tone: false,
@@ -890,6 +896,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 );
             }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
+            "--hci-socket" => {
+                let v = value(&mut it, "--hci-socket")?;
+                if !hci_transport::hci_socket::is_controller_name(&v) {
+                    return Err(format!("--hci-socket takes a name such as hci0, not {v}"));
+                }
+                a.hci_socket = Some(v);
+            }
             "--pc-link-send" => a.pc_link_send = Some(value(&mut it, "--pc-link-send")?),
             "--pc-link-key" => {
                 let v = value(&mut it, "--pc-link-key")?;
@@ -1122,6 +1135,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if a.pc_link_pairing && a.mode != "pc_link" {
         return Err("--pc-link-pairing needs -m pc_link".into());
     }
+    if a.hci_tcp.is_some() && a.hci_socket.is_some() {
+        return Err("--hci-tcp and --hci-socket cannot be used together".into());
+    }
     if a.pc_link_key.is_some() && (a.pc_link_pair.is_some() || a.pc_link_pairing) {
         return Err("--pc-link-key is a test pairing: not with --pc-link-pair or --pc-link-pairing".into());
     }
@@ -1204,8 +1220,15 @@ pub fn run(args: &[String]) -> i32 {
         return pc_link_send(&a, host, &running);
     }
 
-    match (&a.hci_tcp, &a.usb) {
-        (Some(addr), usb) => {
+    let named = named_controller(&a);
+    match (&named, &a.usb) {
+        (Some(NamedController::System(name)), usb) => {
+            outln!("Transport: {name}, through the system's driver");
+            if let Some((u, _)) = usb {
+                outln!("-u {u} is not used with --hci-socket");
+            }
+        }
+        (Some(NamedController::Tcp(addr)), usb) => {
             outln!("Transport: H4 over TCP to {addr} (development / testing)");
             if let Some((u, _)) = usb {
                 outln!("-u {u} is not used with --hci-tcp");
@@ -1231,7 +1254,7 @@ pub fn run(args: &[String]) -> i32 {
     let service = Arc::new(Service::new(
         ServiceOptions {
             config_dir: bluecaster_core::paths::config_dir(),
-            hci_tcp: a.hci_tcp.clone(),
+            hci_tcp: named,
             capture: capture.clone(),
             afh: a.afh.clone(),
             usb: a.usb.as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
@@ -3031,6 +3054,12 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
     code
 }
 
+/// --hci-tcp or --hci-socket: the controller in place of a USB adapter
+fn named_controller(a: &Args) -> Option<NamedController> {
+    let system = a.hci_socket.clone().map(NamedController::System);
+    a.hci_tcp.clone().map(NamedController::Tcp).or(system)
+}
+
 /// The LE Audio flow (v1 le_audio_cli_run); the process exit code
 fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     let le = &a.le;
@@ -3580,6 +3609,18 @@ mod tests {
         // Above 53 with the settings not held to the device's list (issue #839)
         assert!(parse(&args("--cli --sbc-bitpool 250")).is_err());
         assert_eq!(parse(&args("--cli --unlisted-options --sbc-bitpool 250")).unwrap().sbc_bitpool, 250);
+    }
+
+    #[test]
+    fn a_controller_of_the_systems_driver_is_named() {
+        let a = parse(&args("--cli --hci-socket hci0 --test-tone")).unwrap();
+        assert_eq!(named_controller(&a), Some(NamedController::System("hci0".into())));
+        let a = parse(&args("--cli --hci-tcp 127.0.0.1:1")).unwrap();
+        assert_eq!(named_controller(&a), Some(NamedController::Tcp("127.0.0.1:1".into())));
+        assert_eq!(named_controller(&parse(&args("--cli --test-tone")).unwrap()), None);
+        for bad in ["--hci-socket", "--hci-socket 0", "--hci-socket eth0", "--hci-socket hci0 --hci-tcp 127.0.0.1:1"] {
+            assert!(parse(&args(&format!("--cli {bad}"))).is_err(), "{bad}");
+        }
     }
 
     #[test]

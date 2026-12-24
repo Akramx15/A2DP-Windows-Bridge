@@ -601,16 +601,42 @@ pub struct VoiceChange {
     pub voice_codec: Option<voice_link::VoiceCodec>,
 }
 
+/// A controller the command line names in place of a USB adapter
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedController {
+    /// `--hci-tcp`: a virtual one, H4 over TCP to "host:port" (tools/emu)
+    Tcp(String),
+    /// `--hci-socket`: a real one of the system's own driver, "hci0" (Linux)
+    System(String),
+}
+
+impl NamedController {
+    fn transport(&self) -> TransportConfig {
+        match self {
+            NamedController::Tcp(addr) => TransportConfig::Tcp(addr.clone()),
+            NamedController::System(name) => TransportConfig::SystemController(name.clone()),
+        }
+    }
+}
+
 pub struct ServiceOptions {
     pub config_dir: PathBuf,
-    /// H4 over TCP to a virtual controller instead of USB (tools/emu)
-    pub hci_tcp: Option<String>,
+    /// The controller to run on instead of a USB adapter (named after the
+    /// first kind there was)
+    pub hci_tcp: Option<NamedController>,
     pub capture: HciCapture,
     /// AFH policy instead of the settings' (command line)
     pub afh: Option<String>,
     /// The USB adapter to open (the command line's -u); default: the
     /// first one that works. Not used with hci_tcp.
     pub usb: UsbSelector,
+}
+
+impl ServiceOptions {
+    /// The controller is the emulator's: nothing it sends may act on this PC
+    fn emulated(&self) -> bool {
+        matches!(self.hci_tcp, Some(NamedController::Tcp(_)))
+    }
 }
 
 /// A host's button as the IPC names it
@@ -638,7 +664,7 @@ fn le_config(le_on: bool, cli: Option<&LeCliOptions>, opts: &ServiceOptions) -> 
     }
     // --mcp-dry-run, implied by --hci-tcp (the emulator): the simulated
     // player answers, nothing in Windows is read or controlled
-    let dry_run = cli.is_some_and(|c| c.mcp_dry_run) || opts.hci_tcp.is_some();
+    let dry_run = cli.is_some_and(|c| c.mcp_dry_run) || opts.emulated();
     Some(LeConfig {
         bonds_file: Some(crate::paths::le_bonds_file(&opts.config_dir)),
         imported_bonds_file: Some(crate::paths::windows_le_keys_file(&opts.config_dir)),
@@ -1430,7 +1456,7 @@ impl Inner {
             tracing::info!("shared radio: skipped while LE Audio, hearing aids or keyboards and mice are on");
         }
         let mut transport = match (&self.opts.hci_tcp, sharing) {
-            (Some(addr), _) => TransportConfig::Tcp(addr.clone()),
+            (Some(named), _) => named.transport(),
             (None, Some((adapter, peers, link))) => TransportConfig::SharedRadio { adapter, peers, link },
             // bt-host adds the adapters it knows to `known`; never the A2DP
             // sink tool's own adapter (developer mode)
@@ -1552,8 +1578,11 @@ impl Inner {
                 }
             }
         }
-        let usb = self.opts.hci_tcp.is_none();
-        Err(start_error(last, crate::stack::firmware_failure(), || usb.then(|| self.start_diagnosis()).flatten()))
+        Err(start_error(last, crate::stack::firmware_failure(), || match &self.opts.hci_tcp {
+            None => self.start_diagnosis(),
+            Some(NamedController::Tcp(_)) => None,
+            Some(NamedController::System(name)) => crate::adapter_health::system_controller_failure(name),
+        }))
     }
 
     /// Why the USB adapter did not open (crate::adapter_health)
@@ -1658,7 +1687,7 @@ impl Inner {
         let Some(rx) = host.take_events() else { return };
         let weak: Weak<Inner> = Arc::downgrade(self);
         // The emulator's buttons press no key on this PC
-        let keys_dry_run = self.opts.hci_tcp.is_some();
+        let keys_dry_run = self.opts.emulated();
         let _ = std::thread::Builder::new().name("host-events".into()).spawn(move || {
             while let Ok(e) = rx.recv() {
                 match e {
@@ -2801,7 +2830,7 @@ impl Service {
         let os = crate::os_hooks::os();
         // A folder v1 used is backed up and brought to v2's schema first
         tracing::debug!(
-            "service: config dir {}, hci tcp {:?}, usb {:?}, afh override {:?}",
+            "service: config dir {}, named controller {:?}, usb {:?}, afh override {:?}",
             opts.config_dir.display(),
             opts.hci_tcp,
             opts.usb,
@@ -5742,9 +5771,12 @@ mod tests {
         assert_eq!(c.ccp_sim.as_deref(), Some("1:incoming x"));
         assert!(c.ccp_console);
         // The emulator transport implies the MCP dry run
-        let tcp = ServiceOptions { hci_tcp: Some("127.0.0.1:9510".into()), ..opts };
+        let tcp = ServiceOptions { hci_tcp: Some(NamedController::Tcp("127.0.0.1:9510".into())), ..opts };
         let c = le_config(true, Some(&LeCliOptions::default()), &tcp).unwrap();
         assert!(c.media.is_none() && c.ccp_sim.is_none() && !c.ccp_console);
+        // A real controller of the system's driver is no emulator
+        let system = ServiceOptions { hci_tcp: Some(NamedController::System("hci0".into())), ..tcp };
+        assert!(!system.emulated());
     }
 
     #[test]

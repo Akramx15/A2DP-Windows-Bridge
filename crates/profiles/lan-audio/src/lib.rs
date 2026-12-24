@@ -46,7 +46,8 @@ pub use receive::{
 };
 pub use send::{CaptureSink, Sender, SenderConfig, SenderStats};
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -80,6 +81,26 @@ pub(crate) fn local_ip(v6: bool) -> IpAddr {
         (true, false) => Ipv6Addr::UNSPECIFIED.into(),
         (true, true) => Ipv6Addr::LOCALHOST.into(),
     }
+}
+
+/// The next datagram of a socket with a read timeout. Every timed receive of
+/// the link goes through here.
+///
+/// On Windows a `recv_from` that times out may take a datagram with it: one
+/// that arrives after the time is up, but before the waiting thread runs
+/// again, is taken off the socket and still reported as a timeout. A busy PC
+/// loses datagrams that way, most of all with a short timeout. A peek takes
+/// nothing off the socket, so the wait is a peek and the receive after it
+/// finds the datagram there.
+pub(crate) fn recv_timed(socket: &UdpSocket, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+    if cfg!(windows)
+        && let Err(e) = socket.peek_from(buf)
+        && matches!(e.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut)
+    {
+        return Err(e);
+    }
+    // Any other error of the peek is the receive's to report
+    socket.recv_from(buf)
 }
 
 /// An install id: 16 random bytes, made once per installation and kept
@@ -174,5 +195,41 @@ mod tests {
         let p = Pairing { peer_id: [1; 16], name: "Desk".into(), key: [0xAB; 32] };
         let text = format!("{p:?}");
         assert!(!text.contains("171") && !text.to_lowercase().contains("ab, ab"), "{text}");
+    }
+
+    /// Datagrams that arrive just as the wait for them times out, again and
+    /// again: each is received
+    #[cfg(windows)]
+    #[test]
+    fn a_timeout_takes_no_datagram_with_it() {
+        use std::{sync::Arc, thread, time::Duration};
+        const SENT: usize = 1_500;
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        socket.set_read_timeout(Some(Duration::from_millis(1))).unwrap();
+        let to = socket.local_addr().unwrap();
+        let sent = Arc::new(AtomicBool::new(false));
+        let done = sent.clone();
+        let receiver = thread::spawn(move || {
+            let (mut got, mut timeouts) = (0, 0);
+            let mut buf = [0u8; 64];
+            loop {
+                // Read before the receive: a timeout after the last send
+                // means nothing is left
+                let last = done.load(Ordering::Acquire);
+                match recv_timed(&socket, &mut buf) {
+                    Ok(_) => got += 1,
+                    Err(_) if last => return (got, timeouts),
+                    Err(_) => timeouts += 1,
+                }
+            }
+        });
+        let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        for _ in 0..SENT {
+            from.send_to(&[1; 16], to).unwrap();
+            thread::sleep(Duration::from_millis(1));
+        }
+        sent.store(true, Ordering::Release);
+        let (got, timeouts) = receiver.join().unwrap();
+        assert_eq!(got, SENT, "{timeouts} timeouts");
     }
 }
