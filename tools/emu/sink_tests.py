@@ -90,7 +90,7 @@ import threading
 import time
 
 import emu_phone
-from emu_platform import A2DP_SINK, WINDOWS, ipc_config_dir, remove_config_link
+from emu_platform import WINDOWS, ipc_config_dir, remove_config_link
 
 # Sink case -> the codec case of run_test.py whose stream the phone replays,
 # and the start of the codec description BlueCaster reports
@@ -1265,7 +1265,7 @@ def main(rt, args):
         rt.print_result(failures, detail)
         return case, failures
 
-    rt.finish(rt.run_cases(args, wanted, rt.skip_windows_only(one, lambda c: [A2DP_SINK] if c in IPC_CASES else []),
+    rt.finish(rt.run_cases(args, wanted, one,
                            out_dir=lambda c: os.path.join(args.out, 'sink-' + c)),
               'A2DP sink cases', args)
 

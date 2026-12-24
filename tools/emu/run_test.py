@@ -282,8 +282,8 @@ import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
 import pipewire_session
-from emu_platform import (LE_GATT, WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link,
-                          socket_path, venv_python)
+from emu_platform import (WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link, socket_path,
+                          venv_python)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -2517,12 +2517,10 @@ LINK_CASES = {
     # EarFun earbuds with Qualcomm's Device ID (no maker named), developer
     # mode on, every maker on Auto: probed, SoundPEATS first, whose firmware
     # read alone gets EarFun's model code and hands over; EarFun takes it
-    # and its noise control works. Nothing of SoundPEATS' but that read. QCY
-    # is reached over GATT, so only on Windows (LE_GATT).
+    # and its noise control works. Nothing of SoundPEATS' but that read.
     'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
                      ['--duration', '20', '--ipc'], [
-        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus'
-                           + (', QCY' if WINDOWS else '') + r' \(4 by a probe\)', True),
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus, QCY \(4 by a probe\)', True),
         ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
                            r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
         ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),
@@ -2570,8 +2568,6 @@ LINK_CASES = {
         ('bluecaster.log', r'TOZO: control channel open', False),
     ]),
 }
-# Link cases whose earbuds are controlled over GATT
-LINK_LE_GATT = {'tozo-le'}
 # Link cases whose sink has another address than SINK_ADDRESS
 LINK_ADDRESSES = {'tozo-le': TOZO_ADDRESS}
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
@@ -3653,7 +3649,7 @@ def main_link(args):
         print_result(failures, detail)
         return case, failures
 
-    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: LINK_CASES[c][1] + [LE_GATT] * (c in LINK_LE_GATT)),
+    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: LINK_CASES[c][1]),
                      out_dir=lambda c: os.path.join(args.out, 'link-' + c)), 'link cases', args)
 
 
