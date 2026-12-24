@@ -84,6 +84,10 @@ sha2 = "0.10"
 tray-icon = "0.26"
 tao = "0.37"
 
+# os.rs: off Windows the tests run on the stand-in
+[target.'cfg(not(windows))'.dev-dependencies]
+os-api = { workspace = true, features = ["fake"] }
+
 # build.rs: the program's resources
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

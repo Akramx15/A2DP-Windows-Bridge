@@ -100,11 +100,11 @@ pub(crate) mod bt_radios {
     pub(crate) use os_api::radios::WindowsRadio;
 
     pub(crate) fn radios() -> Vec<WindowsRadio> {
-        os_host::HostOs {}.radios()
+        crate::os::host().radios()
     }
 
     pub(crate) fn switched_on() -> Option<bool> {
-        os_host::HostOs {}.radios_switched_on()
+        crate::os::host().radios_switched_on()
     }
 
     /// What Windows keeps on a radio's device node
@@ -124,7 +124,7 @@ pub(crate) mod dpapi {
     pub(crate) use os_api::secrets::is_encrypted;
 
     pub(crate) fn read_secret(path: &Path) -> io::Result<Vec<u8>> {
-        os_host::HostOs {}.read_secret(path)
+        crate::os::host().read_secret(path)
     }
 }
 
@@ -137,7 +137,7 @@ pub(crate) mod usb_adapters {
     use os_api::Adapters as _;
 
     pub(crate) fn enumerate(probe_winusb: bool) -> Result<Vec<UsbDevice>, os_api::OsError> {
-        os_host::HostOs {}.usb_devices(probe_winusb)
+        crate::os::host().usb_devices(probe_winusb)
     }
 }
 
@@ -148,6 +148,6 @@ pub(crate) mod wlan {
     pub(crate) use os_api::wifi::{AccessPoint, ScanError};
 
     pub(crate) fn scan(wait: Duration) -> Result<Vec<AccessPoint>, ScanError> {
-        os_host::HostOs {}.wifi_scan_24ghz(wait)
+        crate::os::host().wifi_scan_24ghz(wait)
     }
 }
