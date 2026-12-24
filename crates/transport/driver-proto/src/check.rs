@@ -10,9 +10,9 @@
 //! direction the IOCTL is for; a stream number and slot are this handle's.
 
 use crate::{
-    CONTROL_RAW, ControlRequest, ISOCH_CONTINUE, IsochRegister, MAX_CONFIG_DESCRIPTOR, MAX_CONTROL_DATA,
+    CONTROL_RAW, ControlRequest, DriverStats, ISOCH_CONTINUE, IsochRegister, MAX_CONFIG_DESCRIPTOR, MAX_CONTROL_DATA,
     MAX_CONTROL_TIMEOUT_MS, MAX_ISOCH_PACKET_LEN, MAX_ISOCH_PACKETS, MAX_ISOCH_PACKETS_FULL_SPEED,
-    MAX_ISOCH_SLOT_BYTES, MAX_ISOCH_SLOTS, MAX_PIPE_TRANSFER, PIPE_READ_TIME, READ_TIME_LEN, status,
+    MAX_ISOCH_SLOT_BYTES, MAX_ISOCH_SLOTS, MAX_PIPE_TRANSFER, PIPE_READ_TIME, READ_TIME_LEN, Wire, status,
 };
 
 /// Why a request is refused
@@ -115,6 +115,17 @@ pub fn config_buffer(len: usize) -> Result<usize, Invalid> {
         return Err(Invalid::BufferTooSmall);
     }
     Ok(len.min(MAX_CONFIG_DESCRIPTOR))
+}
+
+/// GET_STATS: no input, and room for the whole answer (more is fine)
+pub fn stats(input_len: usize, output_len: usize) -> Result<(), Invalid> {
+    if input_len != 0 {
+        return Err(Invalid::Parameter);
+    }
+    if output_len < DriverStats::SIZE {
+        return Err(Invalid::BufferTooSmall);
+    }
+    Ok(())
 }
 
 /// Isochronous packets per 1 ms frame of a pipe: 1 on full speed, 8 /
@@ -287,6 +298,15 @@ mod tests {
 
     const FULL_IN: IsochPipe = IsochPipe { is_in: true, bytes_per_interval: 17, high_speed: false, interval: 1 };
     const FULL_OUT: IsochPipe = IsochPipe { is_in: false, ..FULL_IN };
+
+    #[test]
+    fn stats_need_room_for_the_whole_answer() {
+        assert_eq!(stats(0, DriverStats::SIZE), Ok(()));
+        assert_eq!(stats(0, DriverStats::SIZE + 100), Ok(()));
+        assert_eq!(stats(0, DriverStats::SIZE - 1), Err(Invalid::BufferTooSmall));
+        assert_eq!(stats(0, 0), Err(Invalid::BufferTooSmall));
+        assert_eq!(stats(4, DriverStats::SIZE), Err(Invalid::Parameter));
+    }
 
     #[test]
     fn isoch_streams_as_the_sco_path_registers_them() {

@@ -90,6 +90,7 @@ pub unsafe extern "C" fn evt_file_create(device: WDFDEVICE, request: WDFREQUEST,
             last_stream: 0,
         };
     }
+    ctx.stats.opened();
     wdf::complete(request, status::SUCCESS, 0);
 }
 

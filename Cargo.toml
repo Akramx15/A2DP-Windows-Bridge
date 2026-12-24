@@ -143,6 +143,7 @@ os-host = { path = "crates/platform/os-host" }
 hci-open-proto = { path = "crates/transport/hci-open-proto" }
 hci-socket-sys = { path = "crates/transport/hci-socket-sys" }
 driver-proto = { path = "crates/transport/driver-proto" }
+driver-logic = { path = "crates/transport/driver-logic" }
 driver-info = { path = "crates/transport/driver-info" }
 audio-capture = { path = "crates/audio/audio-capture" }
 audio-render = { path = "crates/audio/audio-render" }

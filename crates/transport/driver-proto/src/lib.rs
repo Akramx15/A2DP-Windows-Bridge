@@ -75,6 +75,7 @@
 //! | `IsochOutStream::complete`, `abort` | (overlapped completion), [`ioctl::ABORT_PIPE`] | |
 //! | `wait_handle` (both streams) | (the overlapped I/O's event) | |
 //! | (none yet) | [`ioctl::CYCLE_PORT`] | re-enumerate, as a replug |
+//! | (the link itself) | [`ioctl::GET_STATS`] | the driver's counters, for the log ([`CAP_STATS`]) |
 //!
 //! # Status codes
 //!
@@ -138,8 +139,9 @@ impl core::fmt::Display for Guid {
 pub const MAGIC: u32 = u32::from_le_bytes(*b"BCUD");
 /// Changes when a layout or a meaning changes: app and driver must agree
 pub const PROTOCOL_MAJOR: u16 = 1;
-/// Grows when IOCTLs or capability bits are added (1: [`CAP_READ_TIME`])
-pub const PROTOCOL_MINOR: u16 = 1;
+/// Grows when IOCTLs or capability bits are added (1: [`CAP_READ_TIME`],
+/// 2: [`CAP_STATS`])
+pub const PROTOCOL_MINOR: u16 = 2;
 /// The oldest minor version of [`PROTOCOL_MAJOR`] this app works with
 pub const MIN_DRIVER_MINOR: u16 = 0;
 
@@ -153,10 +155,12 @@ pub const CAP_CYCLE_PORT: u64 = 1 << 2;
 /// [`PIPE_READ_TIME`] on [`ioctl::READ_PIPE`] (protocol 1.1). Optional: the
 /// app only measures how late reads are picked up with it
 pub const CAP_READ_TIME: u64 = 1 << 3;
+/// [`ioctl::GET_STATS`] (protocol 1.2). Optional: the app only logs them
+pub const CAP_STATS: u64 = 1 << 4;
 /// What this app needs: everything the WinUSB link does
 pub const REQUIRED_CAPABILITIES: u64 = CAP_ISOCH | CAP_CONTROL_RAW;
 /// Everything a driver of this protocol version offers
-pub const ALL_CAPABILITIES: u64 = CAP_ISOCH | CAP_CONTROL_RAW | CAP_CYCLE_PORT | CAP_READ_TIME;
+pub const ALL_CAPABILITIES: u64 = CAP_ISOCH | CAP_CONTROL_RAW | CAP_CYCLE_PORT | CAP_READ_TIME | CAP_STATS;
 
 /// Why the app refuses a driver
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -263,16 +267,20 @@ pub mod ioctl {
     /// in [`IsochStream`] (only `stream` read): cancels and frees it
     pub const ISOCH_UNREGISTER: u32 = rw(0x80F, METHOD_BUFFERED);
     /// in [`IsochTransfer`], data: [`IsochPacket`] per packet, then the
-    /// packets' bytes ([`isoch_read_len`])
+    /// packets' bytes ([`isoch_read_len`]). Succeeds as long as the
+    /// transfer ran, also when every packet failed: each result has its
+    /// packet's status.
     pub const ISOCH_READ: u32 = rw(0x810, METHOD_OUT_DIRECT);
     /// in [`IsochTransfer`], data to send (up to the stream's slot length)
     pub const ISOCH_WRITE: u32 = rw(0x811, METHOD_IN_DIRECT);
     /// no input: re-enumerates the adapter (as a replug); the handle is gone
     /// afterwards
     pub const CYCLE_PORT: u32 = rw(0x812, METHOD_BUFFERED);
+    /// no input, out [`DriverStats`] ([`CAP_STATS`])
+    pub const GET_STATS: u32 = rw(0x813, METHOD_BUFFERED);
 
     /// Every code, for uniqueness checks and the driver's dispatch table
-    pub const ALL: [u32; 19] = [
+    pub const ALL: [u32; 20] = [
         GET_VERSION,
         GET_DEVICE_INFO,
         GET_CONFIG_DESCRIPTOR,
@@ -292,6 +300,7 @@ pub mod ioctl {
         ISOCH_READ,
         ISOCH_WRITE,
         CYCLE_PORT,
+        GET_STATS,
     ];
 }
 
@@ -854,6 +863,179 @@ pub fn isoch_read_packets(buffer: &[u8], packets: u32) -> impl Iterator<Item = R
     })
 }
 
+/// The transfers of one kind the driver sent to the USB stack, by how they
+/// ended. Requests it refused or could not send are not counted.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TransferStats {
+    pub completed: u64,
+    /// Every other error, a removed adapter included
+    pub failed: u64,
+    pub cancelled: u64,
+    pub timed_out: u64,
+    /// Bytes of data of the completed ones. Isochronous reads count their
+    /// good packets, isochronous writes all they sent
+    pub bytes: u64,
+}
+
+impl TransferStats {
+    fn zip(self, o: TransferStats, f: impl Fn(u64, u64) -> u64) -> TransferStats {
+        TransferStats {
+            completed: f(self.completed, o.completed),
+            failed: f(self.failed, o.failed),
+            cancelled: f(self.cancelled, o.cancelled),
+            timed_out: f(self.timed_out, o.timed_out),
+            bytes: f(self.bytes, o.bytes),
+        }
+    }
+}
+
+impl Wire for TransferStats {
+    const SIZE: usize = 40;
+    fn encode_into(&self, b: &mut [u8]) {
+        put(b, 0, &self.completed.to_le_bytes());
+        put(b, 8, &self.failed.to_le_bytes());
+        put(b, 16, &self.cancelled.to_le_bytes());
+        put(b, 24, &self.timed_out.to_le_bytes());
+        put(b, 32, &self.bytes.to_le_bytes());
+    }
+    fn decode(b: &[u8]) -> Option<Self> {
+        (b.len() == Self::SIZE).then(|| TransferStats {
+            completed: u64_at(b, 0),
+            failed: u64_at(b, 8),
+            cancelled: u64_at(b, 16),
+            timed_out: u64_at(b, 24),
+            bytes: u64_at(b, 32),
+        })
+    }
+}
+to_bytes!(TransferStats);
+
+/// [`ioctl::GET_STATS`]: what the driver counted since it took the adapter
+/// (its device object was made), over every open. Each counter is read on
+/// its own, so with transfers running they are not of one instant. A later
+/// minor version may give a reserved field a meaning; until then it is 0.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct DriverStats {
+    /// Times the device was opened
+    pub opens: u64,
+    /// Power-ups (the start is the first) and power-downs of the adapter
+    pub d0_entries: u64,
+    pub d0_exits: u64,
+    /// Packets with an error, in transfers that were not cancelled
+    pub isoch_in_packets_failed: u64,
+    pub isoch_out_packets_failed: u64,
+    /// Reads that succeeded without one good packet
+    pub isoch_reads_lost: u64,
+    /// Isochronous transfers that did not start in the frame right after
+    /// the stream's previous one
+    pub isoch_gaps: u64,
+    /// The longest the driver took over a completed transfer, from the USB
+    /// stack's call to completing the request (100 ns units). Only since
+    /// the previous GET_STATS, which sets it back to 0.
+    pub completion_max: u64,
+    pub reserved: [u64; 8],
+    /// Both directions
+    pub control: TransferStats,
+    /// Bulk and interrupt pipes
+    pub pipe_in: TransferStats,
+    pub pipe_out: TransferStats,
+    pub isoch_in: TransferStats,
+    pub isoch_out: TransferStats,
+    pub reserved2: [u64; 7],
+}
+
+impl DriverStats {
+    fn zip(self, o: DriverStats, f: impl Fn(u64, u64) -> u64 + Copy) -> DriverStats {
+        DriverStats {
+            opens: f(self.opens, o.opens),
+            d0_entries: f(self.d0_entries, o.d0_entries),
+            d0_exits: f(self.d0_exits, o.d0_exits),
+            isoch_in_packets_failed: f(self.isoch_in_packets_failed, o.isoch_in_packets_failed),
+            isoch_out_packets_failed: f(self.isoch_out_packets_failed, o.isoch_out_packets_failed),
+            isoch_reads_lost: f(self.isoch_reads_lost, o.isoch_reads_lost),
+            isoch_gaps: f(self.isoch_gaps, o.isoch_gaps),
+            completion_max: self.completion_max,
+            reserved: [0; 8],
+            control: self.control.zip(o.control, f),
+            pipe_in: self.pipe_in.zip(o.pipe_in, f),
+            pipe_out: self.pipe_out.zip(o.pipe_out, f),
+            isoch_in: self.isoch_in.zip(o.isoch_in, f),
+            isoch_out: self.isoch_out.zip(o.isoch_out, f),
+            reserved2: [0; 7],
+        }
+    }
+
+    /// What was counted from `earlier` to this answer. The longest
+    /// completion is this answer's.
+    pub fn since(self, earlier: &DriverStats) -> DriverStats {
+        self.zip(*earlier, u64::saturating_sub)
+    }
+
+    /// Two spans together
+    pub fn plus(self, other: &DriverStats) -> DriverStats {
+        let completion_max = self.completion_max.max(other.completion_max);
+        DriverStats { completion_max, ..self.zip(*other, u64::saturating_add) }
+    }
+}
+
+/// Where [`DriverStats::control`] and the kinds after it start
+const STATS_KINDS_AT: usize = 128;
+
+impl Wire for DriverStats {
+    const SIZE: usize = 384;
+    fn encode_into(&self, b: &mut [u8]) {
+        let head = [
+            self.opens,
+            self.d0_entries,
+            self.d0_exits,
+            self.isoch_in_packets_failed,
+            self.isoch_out_packets_failed,
+            self.isoch_reads_lost,
+            self.isoch_gaps,
+            self.completion_max,
+        ];
+        for (i, v) in head.iter().chain(&self.reserved).enumerate() {
+            put(b, i * 8, &v.to_le_bytes());
+        }
+        let kinds = [self.control, self.pipe_in, self.pipe_out, self.isoch_in, self.isoch_out];
+        for (i, k) in kinds.iter().enumerate() {
+            k.encode_into(&mut b[STATS_KINDS_AT + i * TransferStats::SIZE..]);
+        }
+        for (i, v) in self.reserved2.iter().enumerate() {
+            put(b, STATS_KINDS_AT + kinds.len() * TransferStats::SIZE + i * 8, &v.to_le_bytes());
+        }
+    }
+    fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() != Self::SIZE {
+            return None;
+        }
+        let kind = |i: usize| {
+            let at = STATS_KINDS_AT + i * TransferStats::SIZE;
+            TransferStats::decode(&b[at..at + TransferStats::SIZE])
+        };
+        Some(DriverStats {
+            opens: u64_at(b, 0),
+            d0_entries: u64_at(b, 8),
+            d0_exits: u64_at(b, 16),
+            isoch_in_packets_failed: u64_at(b, 24),
+            isoch_out_packets_failed: u64_at(b, 32),
+            isoch_reads_lost: u64_at(b, 40),
+            isoch_gaps: u64_at(b, 48),
+            completion_max: u64_at(b, 56),
+            reserved: core::array::from_fn(|i| u64_at(b, 64 + i * 8)),
+            control: kind(0)?,
+            pipe_in: kind(1)?,
+            pipe_out: kind(2)?,
+            isoch_in: kind(3)?,
+            isoch_out: kind(4)?,
+            reserved2: core::array::from_fn(|i| u64_at(b, 328 + i * 8)),
+        })
+    }
+}
+to_bytes!(DriverStats);
+
 /// The NTSTATUS values the driver completes requests with, and the Win32
 /// code each becomes in the app (RtlNtStatusToDosError, checked on
 /// Windows 11)
@@ -878,7 +1060,8 @@ pub mod status {
     /// an alternate setting change racing a transfer, a second stream on
     /// one pipe): 170, ERROR_BUSY
     pub const DEVICE_BUSY: u32 = 0x8000_0011;
-    /// Another USB error (CRC, babble, ...): 57, ERROR_ADAP_HDW_ERR
+    /// Another USB error (CRC, babble, an isochronous write without one
+    /// packet sent, ...): 57, ERROR_ADAP_HDW_ERR
     pub const ADAPTER_HARDWARE_ERROR: u32 = 0xC000_00C2;
     /// No memory for the request, or [`crate::MAX_ISOCH_STREAMS`] streams
     /// registered already: 1450
@@ -929,6 +1112,8 @@ mod tests {
         assert_eq!(size_of::<IsochStream>(), IsochStream::SIZE);
         assert_eq!(size_of::<IsochTransfer>(), IsochTransfer::SIZE);
         assert_eq!(size_of::<IsochPacket>(), IsochPacket::SIZE);
+        assert_eq!(size_of::<TransferStats>(), TransferStats::SIZE);
+        assert_eq!(size_of::<DriverStats>(), DriverStats::SIZE);
         assert_eq!(size_of::<Guid>(), 16);
         // No structure needs more than 8-byte alignment (system buffers
         // are aligned for any of them)
@@ -958,6 +1143,45 @@ mod tests {
         assert_eq!(offset_of!(IsochTransfer, flags), 8);
         assert_eq!(offset_of!(IsochPacket, length), 4);
         assert_eq!(offset_of!(IsochPacket, status), 8);
+        assert_eq!(offset_of!(TransferStats, bytes), 32);
+        assert_eq!(offset_of!(DriverStats, completion_max), 56);
+        assert_eq!(offset_of!(DriverStats, reserved), 64);
+        assert_eq!(offset_of!(DriverStats, control), STATS_KINDS_AT);
+        assert_eq!(offset_of!(DriverStats, isoch_out), 288);
+        assert_eq!(offset_of!(DriverStats, reserved2), 328);
+    }
+
+    /// Every counter another value: field `n` of the encoding is `n * step`
+    fn stats(step: u64) -> DriverStats {
+        let mut b = [0u8; DriverStats::SIZE];
+        for (n, field) in b.as_chunks_mut::<8>().0.iter_mut().enumerate() {
+            *field = (n as u64 * step).to_le_bytes();
+        }
+        DriverStats::decode(&b).unwrap()
+    }
+
+    #[test]
+    fn stats_fields_are_where_the_layout_says() {
+        let s = stats(1);
+        assert_eq!((s.opens, s.d0_exits, s.isoch_gaps, s.completion_max), (0, 2, 6, 7));
+        assert_eq!((s.reserved[0], s.control.completed, s.pipe_in.completed), (8, 16, 21));
+        assert_eq!((s.isoch_out.bytes, s.reserved2[0], s.reserved2[6]), (40, 41, 47));
+        round_trip(s);
+        round_trip(s.control);
+    }
+
+    #[test]
+    fn stats_of_a_span() {
+        let (a, b) = (stats(10), stats(25));
+        let d = b.since(&a);
+        assert_eq!((d.d0_entries, d.isoch_gaps, d.pipe_in.completed, d.isoch_out.bytes), (15, 90, 315, 600));
+        // The driver sets it back at each answer: not a difference
+        assert_eq!(d.completion_max, b.completion_max);
+        assert_eq!((d.reserved, d.reserved2), ([0; 8], [0; 7]));
+        // Counters that went back (another driver instance) give 0
+        assert_eq!(a.since(&b).pipe_in, TransferStats::default());
+        let sum = d.plus(&a.since(&DriverStats::default()));
+        assert_eq!((sum.pipe_in, sum.d0_entries, sum.completion_max), (b.pipe_in, b.d0_entries, b.completion_max));
     }
 
     fn round_trip<T: Wire + PartialEq + core::fmt::Debug>(v: T) {
@@ -1048,6 +1272,10 @@ mod tests {
         assert_eq!(v1_0.compatible(), Ok(()));
         assert_eq!(REQUIRED_CAPABILITIES & CAP_READ_TIME, 0);
         assert_ne!(ALL_CAPABILITIES & CAP_READ_TIME, 0);
+        // And a 1.1 driver (before CAP_STATS)
+        let v1_1 = VersionInfo { protocol_minor: 1, capabilities: ALL_CAPABILITIES & !CAP_STATS, ..ok };
+        assert_eq!(v1_1.compatible(), Ok(()));
+        assert_eq!(REQUIRED_CAPABILITIES & CAP_STATS, 0);
     }
 
     #[test]

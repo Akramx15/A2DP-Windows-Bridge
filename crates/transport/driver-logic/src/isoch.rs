@@ -4,7 +4,7 @@
 use driver_proto::check::{self, IsochPipe};
 use driver_proto::{IsochPacket, IsochRegister, IsochTransfer};
 
-use crate::status::{self, NtStatus};
+use crate::status::{self, NtStatus, Outcome, usbd};
 
 /// What is fixed for every transfer of a stream. Valid when zeroed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,9 +93,48 @@ pub fn urb_len(head: usize, descriptor: usize, packets: u32) -> Option<u16> {
     u16::try_from(head.checked_add(descriptors)?).ok()
 }
 
+/// How a finished read completes
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadEnd {
+    pub status: NtStatus,
+    /// Not one packet got through: the status of the packets that have no
+    /// error of their own
+    pub failed: Option<i32>,
+}
+
+/// How a read completes whose URB ended with `usbd_status` and contract
+/// status `status` ([`status::transfer`]). `packets`: each packet's status.
+///
+/// A read that lost every packet is a read like one that lost some: it
+/// succeeds, and each packet says what happened to it. The USB stack fails
+/// the whole URB in that case (USBD_STATUS_ISOCH_REQUEST_FAILED), but the
+/// stream goes on with the next read. A cancel, a removed adapter and a
+/// request the stack did not take stay errors.
+pub fn read_end(status: NtStatus, usbd_status: i32, packets: impl Iterator<Item = i32> + Clone) -> ReadEnd {
+    let as_is = ReadEnd { status, failed: None };
+    if status != status::ADAPTER_HARDWARE_ERROR || packets.clone().next().is_none() {
+        return as_is;
+    }
+    if packets.clone().all(|p| p == usbd::CANCELED) {
+        return ReadEnd { status: status::CANCELLED, failed: None };
+    }
+    // Each packet's own error says it as well, whatever the URB's status
+    if status::outcome(usbd_status) != Outcome::NoPacket && !packets.clone().all(|p| p < 0) {
+        return as_is;
+    }
+    let failed = if usbd_status < 0 { usbd_status } else { usbd::ISOCH_REQUEST_FAILED };
+    ReadEnd { status: status::SUCCESS, failed: Some(failed) }
+}
+
 /// The result of packet `i` of a read, from its URB descriptor. `length` is
-/// never more than the packet's room, whatever the USB stack says.
-pub fn packet_result(i: u32, packet_len: u32, length: u32, usbd_status: i32) -> IsochPacket {
+/// never more than the packet's room, whatever the USB stack says. `failed`:
+/// [`ReadEnd::failed`]; a packet without an error of its own then takes that
+/// status and has no data.
+pub fn packet_result(i: u32, packet_len: u32, length: u32, usbd_status: i32, failed: Option<i32>) -> IsochPacket {
+    let (length, usbd_status) = match failed {
+        Some(failed) if usbd_status >= 0 => (0, failed),
+        _ => (length, usbd_status),
+    };
     IsochPacket {
         offset: i.saturating_mul(packet_len),
         length: length.min(packet_len),
@@ -225,13 +264,57 @@ mod tests {
 
     #[test]
     fn packet_results_stay_in_their_room() {
-        let p = packet_result(2, 17, 17, 0);
+        let p = packet_result(2, 17, 17, 0, None);
         assert_eq!((p.offset, p.length, p.status, p.reserved), (34, 17, 0, 0));
-        assert_eq!(packet_result(0, 17, u32::MAX, -5).length, 17);
-        assert_eq!(packet_result(0, 17, 0, -5).status, -5);
+        assert_eq!(packet_result(0, 17, u32::MAX, -5, None).length, 17);
+        assert_eq!(packet_result(0, 17, 0, -5, None).status, -5);
         // The last packet of the largest slot
-        let last = packet_result(255, 1024, 1024, 0);
+        let last = packet_result(255, 1024, 1024, 0, None);
         assert_eq!(last.offset + last.length, MAX_ISOCH_SLOT_BYTES);
+    }
+
+    /// How a read of these packets ends when the USB stack fails its URB
+    fn end(usbd_status: i32, packets: &[i32]) -> ReadEnd {
+        let st = status::transfer(status::UNSUCCESSFUL, usbd_status, false);
+        read_end(st, usbd_status, packets.iter().copied())
+    }
+
+    #[test]
+    fn a_read_that_lost_every_packet_succeeds_with_each_marked() {
+        let late = usbd::ISO_NOT_ACCESSED_BY_HW;
+        let e = end(usbd::ISOCH_REQUEST_FAILED, &[late; 3]);
+        assert_eq!(e, ReadEnd { status: status::SUCCESS, failed: Some(usbd::ISOCH_REQUEST_FAILED) });
+        assert_eq!(packet_result(1, 17, 0, late, e.failed).status, late);
+        // A packet the stack left without a status is never taken for data
+        let p = packet_result(1, 17, 17, 0, e.failed);
+        assert_eq!((p.offset, p.length, p.status), (17, 0, usbd::ISOCH_REQUEST_FAILED));
+        for whole in [usbd::ISO_NOT_ACCESSED_LATE, usbd::BAD_START_FRAME] {
+            assert_eq!(end(whole, &[0; 3]), ReadEnd { status: status::SUCCESS, failed: Some(whole) });
+        }
+        // The packets alone tell it too, whatever the URB says
+        assert_eq!(end(usbd::XACT_ERROR, &[usbd::XACT_ERROR, late]).status, status::SUCCESS);
+        assert_eq!(end(0, &[late]), ReadEnd { status: status::SUCCESS, failed: Some(usbd::ISOCH_REQUEST_FAILED) });
+    }
+
+    #[test]
+    fn a_read_that_failed_as_a_whole_stays_an_error() {
+        let late = usbd::ISO_NOT_ACCESSED_BY_HW;
+        // Not taken by the stack: its packets were never touched
+        let refused = ReadEnd { status: status::ADAPTER_HARDWARE_ERROR, failed: None };
+        assert_eq!(end(usbd::INVALID_PARAMETER, &[0; 3]), refused);
+        assert_eq!(end(usbd::INTERNAL_HC_ERROR, &[late, 0, late]), refused);
+        assert_eq!(end(usbd::ISOCH_REQUEST_FAILED, &[]), refused);
+        // An abort: its packets were not accessed either
+        assert_eq!(end(usbd::CANCELED, &[late; 3]).status, status::CANCELLED);
+        assert_eq!(end(usbd::ISOCH_REQUEST_FAILED, &[usbd::CANCELED; 3]).status, status::CANCELLED);
+        // The adapter is gone
+        assert_eq!(end(usbd::DEVICE_GONE, &[late; 3]).status, status::DEVICE_NOT_CONNECTED);
+        let gone = status::transfer(status::UNSUCCESSFUL, usbd::ISOCH_REQUEST_FAILED, true);
+        let e = read_end(gone, usbd::ISOCH_REQUEST_FAILED, [late; 3].into_iter());
+        assert_eq!(e, ReadEnd { status: status::DEVICE_NOT_CONNECTED, failed: None });
+        // And a success with some lost packets is what it was
+        let e = read_end(status::SUCCESS, 0, [0, late, 0].into_iter());
+        assert_eq!(e, ReadEnd { status: status::SUCCESS, failed: None });
     }
 
     #[test]

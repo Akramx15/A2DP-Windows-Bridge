@@ -21,9 +21,10 @@ use std::mem::ManuallyDrop;
 use std::time::{Duration, Instant};
 
 use driver_proto::{
-    CAP_READ_TIME, ConfigRequest, ControlRequest, DeviceInfo, INTERFACE_GUID, ISOCH_CONTINUE, InterfaceRequest,
-    IsochRegister, IsochStream, IsochTransfer, PIPE_BULK, PIPE_INTERRUPT, PIPE_ISOCHRONOUS, PIPE_READ_TIME, PipeEntry,
-    PipeRequest, READ_TIME_LEN, Speed, VersionInfo, Wire, ioctl, isoch_read_len, isoch_read_packets, status,
+    CAP_READ_TIME, CAP_STATS, ConfigRequest, ControlRequest, DeviceInfo, DriverStats, INTERFACE_GUID, ISOCH_CONTINUE,
+    InterfaceRequest, IsochRegister, IsochStream, IsochTransfer, PIPE_BULK, PIPE_INTERRUPT, PIPE_ISOCHRONOUS,
+    PIPE_READ_TIME, PipeEntry, PipeRequest, READ_TIME_LEN, Speed, VersionInfo, Wire, ioctl, isoch_read_len,
+    isoch_read_packets, status,
 };
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_IO_PENDING, GENERIC_READ, GENERIC_WRITE, HANDLE, LUID, NTSTATUS, RtlNtStatusToDosError,
@@ -550,6 +551,106 @@ fn read_time(r: &mut Report, dev: &Device, l: &Layout) {
 
 // ---- Steps ----
 
+/// Protocol 1.2: the driver's counters (GET_STATS); None when the driver
+/// has none
+fn stats(r: &mut Report, dev: &Device) -> Option<DriverStats> {
+    let caps = dev.call(ioctl::GET_VERSION, &[], vec![0; VersionInfo::SIZE]).ok().and_then(|b| VersionInfo::decode(&b));
+    if !caps.is_some_and(|v| v.capabilities & CAP_STATS != 0) {
+        r.note("driver without CAP_STATS (before protocol 1.2): counter checks skipped");
+        return None;
+    }
+    match dev.call(ioctl::GET_STATS, &[], vec![0; DriverStats::SIZE]) {
+        Ok(b) => {
+            let s = DriverStats::decode(&b);
+            r.check("GET_STATS", s.is_some(), format_args!("{} bytes", b.len()));
+            s
+        }
+        Err(e) => {
+            r.check("GET_STATS", false, e);
+            None
+        }
+    }
+}
+
+/// The checks of GET_STATS itself, on a device just opened
+fn stats_request(r: &mut Report, dev: &Device) {
+    let Some(s) = stats(r, dev) else { return };
+    r.check(
+        "counters after an open",
+        s.opens > 0 && s.d0_entries == s.d0_exits + 1 && s.reserved == [0; 8] && s.reserved2 == [0; 7],
+        format_args!("opens {}, power up {} down {}", s.opens, s.d0_entries, s.d0_exits),
+    );
+    r.expect(
+        "GET_STATS with input",
+        dev.status_of(ioctl::GET_STATS, &[0; 4], vec![0; DriverStats::SIZE]),
+        status::INVALID_PARAMETER,
+    );
+    r.expect(
+        "GET_STATS, short output",
+        dev.status_of(ioctl::GET_STATS, &[], vec![0; DriverStats::SIZE - 1]),
+        status::BUFFER_TOO_SMALL,
+    );
+}
+
+/// One transfer of each end on interface 0 (claimed, nothing pending), and
+/// what the driver counted for them
+fn stats_of_transfers(r: &mut Report, dev: &Device, l: &Layout) {
+    let Some(before) = stats(r, dev) else { return };
+    r.expect("HCI Reset (counted)", hci_command(dev, 0x0C03, &[]), status::SUCCESS);
+    let event = command_complete(dev, l.event_in, 0x0C03, None);
+    r.check("its Command Complete", event.is_ok(), format_args!("{event:02X?}"));
+    r.expect(
+        "bulk IN that times out (counted)",
+        dev.status_of(ioctl::READ_PIPE, &pipe_req(l.acl_in, 200), vec![0; 1024]),
+        status::IO_TIMEOUT,
+    );
+    let mut io = dev.start(ioctl::READ_PIPE, &pipe_req(l.acl_in, 0), vec![0; 1024]);
+    let _ = io.wait(LINGER);
+    io.cancel();
+    r.expect("bulk IN cancelled (counted)", io.wait(WAIT).unwrap_or(NO_ANSWER), status::CANCELLED);
+    let acl = vec![0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00];
+    r.expect("bulk OUT (counted)", dev.status_of(ioctl::WRITE_PIPE, &pipe_req(l.acl_out, 1000), acl), status::SUCCESS);
+    // Refused before it is sent: not a transfer
+    let _ = dev.status_of(ioctl::WRITE_PIPE, &pipe_req(l.acl_in, 1000), vec![0; 4]);
+    let Some(now) = stats(r, dev) else { return };
+    let d = now.since(&before);
+    let ends = |t: &driver_proto::TransferStats| (t.completed, t.failed, t.timed_out, t.cancelled, t.bytes);
+    r.check("control transfers counted", ends(&d.control) == (1, 0, 0, 0, 3), format_args!("{:?}", d.control));
+    r.check("bulk OUT counted", ends(&d.pipe_out) == (1, 0, 0, 0, 8), format_args!("{:?}", d.pipe_out));
+    let i = &d.pipe_in;
+    r.check(
+        "interrupt and bulk IN counted",
+        i.completed >= 1 && i.bytes >= 6 && (i.failed, i.timed_out, i.cancelled) == (0, 1, 1),
+        format_args!("{i:?}"),
+    );
+    r.check(
+        "longest completion measured",
+        d.completion_max < 10_000_000,
+        format_args!("{:.1} us", d.completion_max as f64 / 10.0),
+    );
+}
+
+/// What was counted since `before` on the isochronous pipes
+fn stats_of_streams(r: &mut Report, dev: &Device, before: Option<DriverStats>, what: &str) -> Option<DriverStats> {
+    let before = before?;
+    let now = stats(r, dev)?;
+    let d = now.since(&before);
+    r.check(
+        &format!("isochronous transfers counted ({what})"),
+        d.isoch_in.completed > 0 && d.isoch_out.completed > 0 && d.isoch_out.bytes > 0,
+        format_args!("in {:?}, out {:?}", d.isoch_in, d.isoch_out),
+    );
+    r.note(format_args!(
+        "{what}: packets failed in {} out {}, reads without one good packet {}, gaps {}, completions <= {:.1} us",
+        d.isoch_in_packets_failed,
+        d.isoch_out_packets_failed,
+        d.isoch_reads_lost,
+        d.isoch_gaps,
+        d.completion_max as f64 / 10.0
+    ));
+    Some(now)
+}
+
 fn basic(r: &mut Report, path: &str) -> Option<(Layout, DeviceInfo)> {
     println!("== 1. open, GET_VERSION, GET_DEVICE_INFO, GET_CONFIG_DESCRIPTOR");
     let dev = open_checked(r, path)?;
@@ -565,6 +666,7 @@ fn basic(r: &mut Report, path: &str) -> Option<(Layout, DeviceInfo)> {
         status::INVALID_PARAMETER,
     );
     r.expect("GET_VERSION, short output", dev.status_of(ioctl::GET_VERSION, &[], vec![0; 8]), status::BUFFER_TOO_SMALL);
+    stats_request(r, &dev);
     let second = Device::open(path);
     r.check(
         "second open refused",
@@ -651,6 +753,7 @@ fn hci(r: &mut Report, path: &str, l: &Layout) {
         Err(e) => r.check("Command Complete (Read Local Version)", false, e),
     };
     read_time(r, &dev, l);
+    stats_of_transfers(r, &dev, l);
 
     // ACL: no remote device, so bulk IN stays pending; test its ends
     r.expect(
@@ -857,6 +960,45 @@ fn stream(r: &mut Report, dev: &Device, s: &Streams, rounds: u32, label: &str) {
     );
 }
 
+/// Reads that come too late: after a pause the USB stack still continues
+/// from the frame behind the last transfer, so some or all of a read's
+/// packets lie in the past (Microsoft's docs on isochronous transfers).
+/// Such a read succeeds with its packets marked (driver README, open point
+/// 10).
+fn late_reads(r: &mut Report, dev: &Device, s: &Streams) {
+    let (_, read_len) = isoch_read_len(s.packets, s.in_len).unwrap_or((0, 0));
+    let (mut reads, mut lost, mut errors) = (0u32, 0u32, Vec::new());
+    let mut packet_errors = std::collections::BTreeMap::<u32, u32>::new();
+    // Below 1024 frames, after which the stack starts the stream anew
+    for pause_ms in [5, 20, 50, 100, 300] {
+        std::thread::sleep(Duration::from_millis(pause_ms));
+        for _ in 0..3 {
+            let mut io = dev.start(ioctl::ISOCH_READ, &isoch_req(s.sin, 0, ISOCH_CONTINUE), vec![0; read_len]);
+            let st = io.finish(WAIT);
+            reads += 1;
+            if !st.ok() {
+                errors.push(st.to_string());
+            }
+            // Also after an error: the driver fills in the packet results
+            let (_, whole) = io.take_whole();
+            let failed: Vec<u32> =
+                isoch_read_packets(&whole, s.packets).filter_map(|p| p.err()).map(|e| e as u32).collect();
+            lost += u32::from(failed.len() == s.packets as usize);
+            failed.iter().for_each(|e| *packet_errors.entry(*e).or_default() += 1);
+        }
+    }
+    r.check(
+        "ISOCH_READ after a pause succeeds, also without one good packet",
+        errors.is_empty(),
+        format_args!(
+            "{reads} reads, {lost} without one good packet, packet statuses {packet_errors:08X?}, errors {errors:?}"
+        ),
+    );
+    if lost == 0 {
+        r.note("no read lost every packet: this run says nothing about open point 10");
+    }
+}
+
 fn sco(r: &mut Report, path: &str, l: &Layout) {
     println!("== 4. interface 1: SCO streams");
     if l.sco_alts < 2 {
@@ -941,7 +1083,17 @@ fn sco(r: &mut Report, path: &str, l: &Layout) {
         status::INVALID_PARAMETER,
     );
     let Some(s2) = register(r, &dev, 2) else { return };
+    let counted = stats(r, &dev);
     stream(r, &dev, &s2, 10, "alt 2, 10 rounds");
+    let counted = stats_of_streams(r, &dev, counted, "alt 2, 10 rounds");
+    late_reads(r, &dev, &s2);
+    if let (Some(before), Some(now)) = (counted, stats(r, &dev)) {
+        let d = now.since(&before);
+        r.note(format_args!(
+            "late reads: {} completed, packets failed {}, reads without one good packet {}, gaps {}",
+            d.isoch_in.completed, d.isoch_in_packets_failed, d.isoch_reads_lost, d.isoch_gaps
+        ));
+    }
 
     // Unregister with a read pending
     let (_, read_len2) = isoch_read_len(s2.packets, s2.in_len).unwrap_or((0, 0));
@@ -1065,6 +1217,13 @@ fn reopen_after(r: &mut Report, l: &Layout, what: &str) {
     r.check(&format!("device back after the {what}"), dev.is_some(), format_args!("{} ms", t.elapsed().as_millis()));
     drop(dev);
     let Some(dev) = open_checked(r, &path) else { return };
+    if let Some(s) = stats(r, &dev) {
+        r.check(
+            &format!("power changes counted after the {what}"),
+            s.d0_entries == s.d0_exits + 1,
+            format_args!("up {} down {}, opens {}", s.d0_entries, s.d0_exits, s.opens),
+        );
+    }
     r.expect("CLAIM_INTERFACE 0", dev.status_of(ioctl::CLAIM_INTERFACE, &interface_req(0, 0), vec![]), status::SUCCESS);
     r.expect(&format!("HCI Reset after the {what}"), hci_command(&dev, 0x0C03, &[]), status::SUCCESS);
     match command_complete(&dev, l.event_in, 0x0C03, None) {
