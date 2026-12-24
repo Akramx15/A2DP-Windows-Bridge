@@ -237,11 +237,18 @@ void bluecaster_cvsd_plc_free(void *plc) {
 #include "oi_codec_sbc.h"
 #include "oi_status.h"
 
+/* The longest frame: dual channel, 16 blocks, 8 subbands, bitpool 128 */
+#define SBC_FRAME_CAP (SBC_HEADER_LEN + (2 * 4 * 8 + 2 * 16 * 128) / 8)
+/* The decoder's bit reader is up to 3 bytes ahead of the bits it returns */
+#define SBC_READ_AHEAD 4
+
 /* The Bluedroid decoder for plain SBC frames (A2DP, SBC XQ, FastStream),
  * up to stereo, each frame decoded on its own */
 typedef struct {
     OI_CODEC_SBC_DECODER_CONTEXT context;
     OI_UINT32 data[CODEC_DATA_WORDS(SBC_MAX_CHANNELS, SBC_CODEC_FAST_FILTER_BUFFERS)];
+    /* The end of the input, with zeros to read ahead into */
+    uint8_t tail[SBC_FRAME_CAP + SBC_READ_AHEAD];
 } bluecaster_sbc_decoder_t;
 
 /* `channels`: the configured channels (1: mono, its PCM unstrided) */
@@ -284,6 +291,13 @@ int bluecaster_sbc_decode_frame(void *decoder, const uint8_t *data, uint32_t len
     if (left >= SBC_HEADER_LEN && p[2] > sbc_max_bitpool(p)) {
         *status = OI_STATUS_INVALID_PARAMETERS;
         return 0;
+    }
+    /* The frame may be the last thing in the input: near its end, decode a
+     * copy that has room for the read-ahead */
+    if (left < sizeof(d->tail)) {
+        memcpy(d->tail, p, left);
+        memset(d->tail + left, 0, sizeof(d->tail) - left);
+        p = d->tail;
     }
     OI_STATUS st = OI_CODEC_SBC_DecodeFrame(&d->context, &p, &left, (OI_INT16 *)pcm, &bytes);
     *status = (int)st;

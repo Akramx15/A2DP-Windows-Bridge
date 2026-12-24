@@ -148,4 +148,24 @@ mod tests {
         let f = frame(JOINT, 8, 255, |i| (i * 37) as u8);
         assert_eq!(SbcDecoder::new(2).decode(&f, &mut PCM.clone()).unwrap().bytes, f.len());
     }
+
+    /// The decoder's bit reader loads bytes ahead of the bits it needs. A
+    /// frame at the end of the input decodes from those bytes alone, and to
+    /// the same samples whatever follows it
+    #[test]
+    fn a_frame_at_the_end_of_the_input_decodes_alone() {
+        for (mode, subbands) in [(MONO, 4), (MONO, 8), (DUAL, 8), (STEREO, 8), (JOINT, 4), (JOINT, 8)] {
+            for bitpool in [2, 19, 35, 53, 64] {
+                let f = frame(mode, subbands, bitpool, |i| (i * 29 + 7) as u8).into_boxed_slice();
+                let mut alone = PCM;
+                let got = SbcDecoder::new(2).decode(&f, &mut alone).unwrap();
+                assert_eq!(got.bytes, f.len());
+                let mut more = f.to_vec();
+                more.resize(f.len() + 2000, 0xFF);
+                let mut followed = PCM;
+                assert_eq!(SbcDecoder::new(2).decode(&more, &mut followed), Ok(got));
+                assert_eq!(alone, followed);
+            }
+        }
+    }
 }
