@@ -3322,7 +3322,7 @@ impl Service {
     /// the A2DP sink tool's. None: they run on the broadcast's adapter (a
     /// reason is logged).
     pub fn assist_child_spec(&self) -> Option<crate::assist_child::ChildSpec> {
-        use crate::sink_child::ChildTransport;
+        use crate::stack_child::ChildTransport;
         let s = self.settings();
         let id = s.auracast_assist_adapter_id.trim().to_string();
         if !s.debug_mode || id.is_empty() {
@@ -3360,10 +3360,12 @@ impl Service {
     /// virtual controller ([`Service::set_sink_tcp`]), else the USB adapter
     /// unless this core's stack uses it
     fn sink_child_spec(&self, id: &str) -> Result<crate::sink_child::ChildSpec, Msg> {
-        use crate::sink_child::{ChildSpec, ChildTransport};
+        use crate::sink_child::ChildSpec;
+        use crate::stack_child::{self, ChildTransport};
         let config_dir = self.inner.opts.config_dir.clone();
         if let Some(addr) = self.inner.sink_tcp.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Ok(ChildSpec { transport: ChildTransport::Tcp(addr), config_dir, codecs: Vec::new() });
+            let child = stack_child::ChildSpec { transport: ChildTransport::Tcp(addr), config_dir };
+            return Ok(ChildSpec { child, codecs: Vec::new() });
         }
         // A virtual controller of the emulator: no USB adapter beside it
         if self.inner.opts.hci_tcp.is_some() {
@@ -3374,7 +3376,8 @@ impl Service {
         if headphones.trim().eq_ignore_ascii_case(id) || running.is_some_and(|r| r.eq_ignore_ascii_case(id)) {
             return Err(Msg::new("error.sink_adapter_in_use"));
         }
-        Ok(ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir, codecs: Vec::new() })
+        let child = stack_child::ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir };
+        Ok(ChildSpec { child, codecs: Vec::new() })
     }
 
     /// The emulator's second virtual controller for the tool's own process

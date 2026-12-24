@@ -58,6 +58,7 @@ pub use pipeline::le_channels;
 /// The headphone makers' own control protocols, a crate of their own
 pub use vendor_control as vendor;
 mod stack;
+mod stack_child;
 mod voice;
 
 pub use hid::{HidCounts, HidDevice};

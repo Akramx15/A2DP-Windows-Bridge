@@ -1,0 +1,95 @@
+# BlueCaster on macOS: started by hand (Actions, "macos", Run workflow, or
+# `gh workflow run macos --ref <branch>`), not by pull requests or pushes.
+# GitHub often has no Apple silicon runner free, and the job is then cancelled
+# without having run; the Intel runners are slow enough to make the real-time
+# audio tests waver. Run it for a change to the macOS code, and before a
+# release that includes macOS. What macOS shares with Linux is checked on
+# every pull request by the Linux job of ci.yml.
+name: macos
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Everything but the Windows-only packages and BTstack (not ported: the
+  # stack off Windows is the Rust one), then the core program itself: one
+  # stream from its command line to the emulated headphones. A new crate is
+  # included unless it is added to the list
+  macos:
+    name: Check (macOS ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      NOT_ON_MACOS: >-
+        --exclude win-sys --exclude btstack-sys --exclude bt-host
+        --exclude bluecaster-driver --exclude bluecaster-ui
+        --exclude ui-host --exclude sign-update
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Tags of extern/opus
+        run: git -C extern/opus fetch --depth 1 --tags origin
+      - name: Clippy
+        # bt-store without its tests: they encrypt with Windows' own API
+        run: |
+          cargo clippy --workspace $NOT_ON_MACOS --exclude bt-store --all-targets --locked -- -D warnings
+          cargo clippy -p bt-store --locked -- -D warnings
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-nextest
+      - name: Unit tests
+        timeout-minutes: 20
+        run: cargo nextest run --workspace $NOT_ON_MACOS --exclude bt-store --locked --profile ci
+      # The steps below run after a failed test too: each shows something
+      # the unit tests do not
+      - name: The Keychain test, with its output
+        if: ${{ !cancelled() }}
+        # It passes without a keychain it can use, and says so: nextest shows
+        # no output of a passing test, so it runs once more here
+        run: cargo test -p os-host --locked a_real_keychain -- --nocapture
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: ${{ !cancelled() }}
+        with:
+          python-version: "3.12"
+      - name: Bumble environment
+        if: ${{ !cancelled() }}
+        run: python tools/emu/setup_env.py
+      - name: bluecaster_decode (decoder tool)
+        if: ${{ !cancelled() }}
+        run: |
+          cmake -S tools/a2dp_decode -B build/a2dp_decode -DCMAKE_BUILD_TYPE=Release
+          cmake --build build/a2dp_decode --parallel
+      - name: bluecaster-core
+        if: ${{ !cancelled() }}
+        run: cargo build --release --locked -p bluecaster-core-exe
+      - name: run_test.py --codecs sbc
+        if: ${{ !cancelled() }}
+        run: >
+          tools/emu/.venv/bin/python tools/emu/run_test.py --codecs sbc
+          --bluecaster target/release/bluecaster-core
+          --out emu-out
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: emu-out-macos-${{ matrix.arch }}
+          path: emu-out
