@@ -20,6 +20,7 @@ use crate::Time;
 use crate::a2dp::Core;
 use crate::acl::Class;
 use crate::l2cap::{ChannelConfig, ChannelEvent, Client};
+use crate::sink::SinkEvent;
 
 /// A volume command without an answer: the next one goes out
 const VOLUME_TIMEOUT: Duration = Duration::from_millis(1000);
@@ -71,6 +72,9 @@ enum Registration {
 #[derive(Debug)]
 struct Peer {
     addr: BdAddr,
+    /// It streams to this PC and sets this side's volume; nothing is asked
+    /// of it ([`crate::sink`])
+    source: bool,
     handle: u16,
     cid: u16,
     /// The device's channel while ours opens too: the first one open stays
@@ -89,6 +93,14 @@ struct Peer {
     watches_playback: Option<u8>,
 }
 
+/// What the devices are told
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    playback: PlaybackStatus,
+    /// This side's volume, for the source of a stream to it
+    volume: Option<u8>,
+}
+
 #[derive(Debug, Default)]
 pub struct Avrcp {
     peers: Vec<Peer>,
@@ -98,6 +110,8 @@ pub struct Avrcp {
     beside: Vec<(BdAddr, bool)>,
     playback: PlaybackStatus,
     out: VecDeque<(BdAddr, AvrcpEvent)>,
+    /// What the source does
+    of_source: VecDeque<SinkEvent>,
 }
 
 impl Avrcp {
@@ -105,9 +119,13 @@ impl Avrcp {
         self.out.pop_front()
     }
 
+    pub fn next_source_event(&mut self) -> Option<SinkEvent> {
+        self.of_source.pop_front()
+    }
+
     /// Nothing waits for its owner
     pub fn is_idle(&self) -> bool {
-        self.out.is_empty()
+        self.out.is_empty() && self.of_source.is_empty()
     }
 
     /// The volume set as soon as a device connects; None: it keeps its own.
@@ -121,6 +139,10 @@ impl Avrcp {
     pub fn set_beside(&mut self, addr: BdAddr, control: Option<bool>) {
         self.beside.retain(|b| b.0 != addr);
         self.beside.extend(control.map(|c| (addr, c)));
+    }
+
+    pub fn is_beside(&self, addr: BdAddr) -> bool {
+        self.beside(addr).is_some()
     }
 
     fn beside(&self, addr: BdAddr) -> Option<bool> {
@@ -159,9 +181,11 @@ impl Avrcp {
         }
     }
 
-    pub fn on_channel(&mut self, now: Time, core: &mut Core, event: ChannelEvent) {
+    /// `source`: a device that opens a channel is one that streams to this
+    /// PC
+    pub fn on_channel(&mut self, now: Time, core: &mut Core, event: ChannelEvent, source: bool) {
         match event {
-            ChannelEvent::Incoming { cid, handle, .. } => self.on_incoming(now, core, cid, handle),
+            ChannelEvent::Incoming { cid, handle, .. } => self.on_incoming(now, core, cid, handle, source),
             ChannelEvent::Open { cid, handle, .. } => self.on_open(now, core, cid, handle),
             ChannelEvent::Data { cid, data } => {
                 let Some(i) = self.peers.iter().position(|p| p.cid == cid && p.open) else { return };
@@ -174,13 +198,13 @@ impl Avrcp {
         }
     }
 
-    fn on_incoming(&mut self, now: Time, core: &mut Core, cid: u16, handle: u16) {
+    fn on_incoming(&mut self, now: Time, core: &mut Core, cid: u16, handle: u16, source: bool) {
         let Some(addr) = core.links.addr(handle) else { return };
         if self.beside(addr) == Some(false) {
             return core.l2cap.refuse(cid, connection_result::NO_RESOURCES);
         }
         match self.peers.iter_mut().find(|p| p.handle == handle) {
-            None => self.peers.push(Peer::new(addr, handle, cid)),
+            None => self.peers.push(Peer { source, ..Peer::new(addr, handle, cid) }),
             Some(p) if !p.open && p.second.is_none() => p.second = Some(cid),
             Some(_) => return core.l2cap.refuse(cid, connection_result::NO_RESOURCES),
         }
@@ -195,6 +219,10 @@ impl Avrcp {
         p.open = true;
         if let Some(other) = other {
             core.l2cap.close(now, other);
+        }
+        if p.source {
+            self.of_source.push_back(SinkEvent::ControlOpen { cid });
+            return;
         }
         self.out.push_back((p.addr, AvrcpEvent::Connected { cid }));
         // Before the registration, whose first answer then has it already
@@ -215,7 +243,9 @@ impl Avrcp {
                 return;
             }
             let p = self.peers.remove(i);
-            if p.open {
+            if p.open && p.source {
+                self.of_source.push_back(SinkEvent::ControlClosed);
+            } else if p.open {
                 if self.restore.is_some() && p.volume.is_some() && self.beside(p.addr).is_none() {
                     self.restore = p.volume;
                 }
@@ -242,16 +272,25 @@ impl Avrcp {
             return;
         }
         let Ok(frame) = Frame::parse(&m.payload) else { return };
-        let playback = self.playback;
+        let told = Told { playback: self.playback, volume: p.source.then(|| p.volume.unwrap_or(MAX_VOLUME)) };
         let answer = match frame.body {
             Body::PassThrough { operation, pressed, .. } => {
-                self.out.push_back((p.addr, AvrcpEvent::Button { operation, pressed }));
+                if !p.source {
+                    self.out.push_back((p.addr, AvrcpEvent::Button { operation, pressed }));
+                }
                 Frame { ctype: ctype::ACCEPTED, ..frame }
             }
             Body::UnitInfo | Body::SubunitInfo => Frame { ctype: ctype::STABLE, ..frame },
-            Body::Vendor { pdu, params } => match command(pdu, &params, playback) {
+            Body::Vendor { pdu: pdu::SET_ABSOLUTE_VOLUME, params } if p.source && !params.is_empty() => {
+                let volume = params[0] & MAX_VOLUME;
+                p.volume = Some(volume);
+                self.of_source.push_back(SinkEvent::Volume(volume));
+                Frame::vendor(ctype::ACCEPTED, pdu::SET_ABSOLUTE_VOLUME, &[volume])
+            }
+            Body::Vendor { pdu, params } => match command(pdu, &params, told) {
                 Ok((ctype, answer)) => {
-                    if ctype == ctype::INTERIM {
+                    // The volume changes only as the source sets it
+                    if ctype == ctype::INTERIM && answer[0] == event::PLAYBACK_STATUS_CHANGED {
                         p.watches_playback = Some(m.label);
                     }
                     Frame::vendor(ctype, pdu, &answer)
@@ -288,23 +327,28 @@ impl Avrcp {
 
 /// The answer to a command of a device: its first field and parameters, or
 /// why it is rejected
-fn command(pdu: u8, params: &[u8], playback: PlaybackStatus) -> Result<(u8, Vec<u8>), u8> {
+fn command(pdu: u8, params: &[u8], told: Told) -> Result<(u8, Vec<u8>), u8> {
     Ok(match (pdu, params) {
         (pdu::GET_CAPABILITIES, [capability::COMPANY_ID, ..]) => (ctype::STABLE, company_capability()),
         (pdu::GET_CAPABILITIES, [capability::EVENTS_SUPPORTED, ..]) => {
-            (ctype::STABLE, vec![capability::EVENTS_SUPPORTED, 1, event::PLAYBACK_STATUS_CHANGED])
+            let mut events = vec![event::PLAYBACK_STATUS_CHANGED];
+            events.extend(told.volume.map(|_| event::VOLUME_CHANGED));
+            (ctype::STABLE, [&[capability::EVENTS_SUPPORTED, events.len() as u8][..], &events].concat())
         }
         (pdu::GET_PLAY_STATUS, _) => {
             // Neither the track's length nor the place in it is known
             let mut p = vec![0xFF; 8];
-            p.push(playback.to_wire());
+            p.push(told.playback.to_wire());
             (ctype::STABLE, p)
         }
         (pdu::GET_ELEMENT_ATTRIBUTES, _) => {
             (ctype::STABLE, no_element_attributes(params).map_err(|_| error::INVALID_PARAMETER)?)
         }
         (pdu::REGISTER_NOTIFICATION, [event::PLAYBACK_STATUS_CHANGED, ..]) => {
-            (ctype::INTERIM, vec![event::PLAYBACK_STATUS_CHANGED, playback.to_wire()])
+            (ctype::INTERIM, vec![event::PLAYBACK_STATUS_CHANGED, told.playback.to_wire()])
+        }
+        (pdu::REGISTER_NOTIFICATION, [event::VOLUME_CHANGED, ..]) if told.volume.is_some() => {
+            (ctype::INTERIM, vec![event::VOLUME_CHANGED, told.volume.unwrap_or(MAX_VOLUME)])
         }
         (pdu::INFORM_DISPLAYABLE_CHARACTER_SET | pdu::INFORM_BATTERY_STATUS, _) => (ctype::ACCEPTED, Vec::new()),
         (pdu::GET_CAPABILITIES | pdu::REGISTER_NOTIFICATION, _) => return Err(error::INVALID_PARAMETER),
@@ -316,6 +360,7 @@ impl Peer {
     fn new(addr: BdAddr, handle: u16, cid: u16) -> Peer {
         Peer {
             addr,
+            source: false,
             handle,
             cid,
             second: None,
@@ -434,8 +479,8 @@ const AVRCP_VERSION: u16 = 0x0105;
 const AVCTP_VERSION: u16 = 0x0104;
 
 /// This side's records (AVRCP 1.6, 8): the player buttons control, and the
-/// controller of a volume
-pub fn records(first_handle: u32) -> [Record; 2] {
+/// controller of a volume. `speaker`: devices set this side's volume too.
+pub fn records(first_handle: u32, speaker: bool) -> [Record; 2] {
     let record = |handle: u32, classes: Vec<Element>, features: u16| {
         let versioned = |u, v| Element::Sequence(vec![Element::Uuid(u), Element::U16(v)]);
         Record(vec![
@@ -456,5 +501,6 @@ pub fn records(first_handle: u32) -> [Record; 2] {
     let target = vec![Element::Uuid(uuid::AV_REMOTE_CONTROL_TARGET)];
     let controller = vec![Element::Uuid(uuid::AV_REMOTE_CONTROL), Element::Uuid(uuid::AV_REMOTE_CONTROL_CONTROLLER)];
     // Category 1: player; category 2: monitor or amplifier
-    [record(first_handle, target, 0x0001), record(first_handle + 1, controller, 0x0002)]
+    let features = if speaker { 0x0003 } else { 0x0001 };
+    [record(first_handle, target, features), record(first_handle + 1, controller, 0x0002)]
 }

@@ -148,7 +148,7 @@ impl Shared {
             SessionEvent::Delay(delay) => {
                 tracing::info!("more headphones: output {n} device delay report: {:.1} ms", f64::from(*delay) / 10.0);
             }
-            SessionEvent::Discovered(_) | SessionEvent::Stray { .. } => {}
+            SessionEvent::Discovered(_) | SessionEvent::Configured(_) | SessionEvent::Stray { .. } => {}
         }
     }
 

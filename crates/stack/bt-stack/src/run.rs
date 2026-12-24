@@ -11,18 +11,21 @@ use bt_chips::quirks;
 use bt_engine::avdtp::{Failure, SessionEvent, Step};
 use bt_engine::avrcp::AvrcpEvent;
 use bt_engine::hci::{ControllerInfo, Fault};
+use bt_engine::hfp::HfpEvent;
 use bt_engine::{Engine, Event, Time};
 use bt_hci::capture::{HciCapture, LOG_MESSAGE_PACKET};
-use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET};
+use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_SCO_DATA_PACKET};
 use bt_hci::{ControlRequest, HciBackend, Upstream};
 use bt_proto::BdAddr;
 use media_queue::LinkStats;
 use media_queue::media::RTP_HEADER_SIZE;
 
 use crate::channels::Channels;
+use crate::le::Le;
 use crate::loader::{LoadFailure, LoaderSetup, Loading, Need, Next};
 use crate::media::Media;
 use crate::playback::Playback;
+use crate::voice::Voice;
 use crate::{Answer, Error, Inbox, KeyStore, Message, Observer, Reply, Request, Setup, StartError, Tuning};
 
 /// Beyond every limit of the engine's own for the same: only so that no
@@ -132,6 +135,8 @@ pub struct Runner {
     stats: Arc<LinkStats>,
     playback: Playback,
     channels: Channels,
+    le: Le,
+    voice: Voice,
     /// Buttons reach the player
     media_keys: bool,
     send_failures: u32,
@@ -165,6 +170,8 @@ impl Runner {
             stats: setup.stats,
             playback: Playback::default(),
             channels: Channels::default(),
+            le: Le::default(),
+            voice: Voice::default(),
             media_keys: true,
             send_failures: 0,
             unclaimed: 0,
@@ -218,6 +225,8 @@ impl Runner {
         host.running.store(false, Ordering::Release);
         self.all_media().for_each(Media::end);
         self.channels.stop();
+        self.le.stop();
+        self.voice.end();
         self.backend.close();
         let end = self.ended.take().unwrap_or(End::Asked);
         let why = end.to_string();
@@ -251,6 +260,8 @@ impl Runner {
             self.engine.set_broken_commands(broken);
         }
         self.engine.set_max_acl_payload(self.backend.max_acl_payload());
+        // Over USB it takes the isochronous pipes, which are not used here
+        self.engine.set_sco_path(!self.backend.is_h2() && !self.backend.is_async());
         self.engine.start();
     }
 
@@ -262,6 +273,7 @@ impl Runner {
             }
             let now = self.now();
             let closed = self.links.is_empty() && !self.connecting(|_| true);
+            let closed = closed && self.engine.le_links().is_empty() && !self.le.is_connecting();
             if self.stopping.is_some_and(|t| closed || t <= now) {
                 return;
             }
@@ -319,6 +331,7 @@ impl Runner {
                         self.look_at_controller();
                     }
                     HCI_ACL_DATA_PACKET => self.engine.handle_acl(now, &packet),
+                    HCI_SCO_DATA_PACKET => self.voice.on_received(&mut self.engine, &packet),
                     _ => {}
                 }
             }
@@ -352,8 +365,22 @@ impl Runner {
             Message::AskName(addr, hint, within) => self.engine.ask_name(now, addr, hint, within),
             Message::CancelName => self.engine.cancel_name(now),
             Message::Channel(request) => self.channels.on_request(now, &mut self.engine, request),
-            Message::Volume(addr, volume) => self.engine.set_volume(now, addr, volume),
-            Message::RestoreVolume(volume) => self.engine.set_restore_volume(volume),
+            Message::Le(request) => self.le.on_request(now, &mut self.engine, request),
+            Message::Sink(Some((endpoints, class, visible))) => self.engine.sink_on(now, endpoints, class, visible),
+            Message::Sink(None) => self.engine.sink_off(now),
+            Message::Voice(request) => self.voice.on_request(now, &mut self.engine, request),
+            Message::Volume(addr, volume) => {
+                if !self.is_output(addr) {
+                    self.voice.on_volume(now, &mut self.engine, volume);
+                }
+                self.engine.set_volume(now, addr, volume);
+            }
+            Message::RestoreVolume(volume) => {
+                if let Some(volume) = volume {
+                    self.voice.on_volume(now, &mut self.engine, volume);
+                }
+                self.engine.set_restore_volume(volume);
+            }
             Message::MediaKeys(on) => self.media_keys = on,
             Message::Stop { lost: true } => self.ended = Some(End::Asked),
             Message::Stop { lost: false } => {
@@ -362,6 +389,11 @@ impl Runner {
                 for a in self.links.iter().copied().chain(connecting).collect::<BTreeSet<_>>() {
                     self.flush_media(now, BdAddr(a));
                     self.engine.disconnect(now, BdAddr(a));
+                }
+                self.engine.le_stop_scan(now);
+                self.engine.le_cancel_connect(now);
+                for handle in self.engine.le_links() {
+                    self.engine.le_disconnect(now, handle);
                 }
             }
         }
@@ -402,6 +434,7 @@ impl Runner {
         for addr in connects {
             self.engine.disconnect(now, addr);
         }
+        self.engine.le_cancel_connect(now);
         self.waiters.retain(|w| {
             let ends = matches!(w.request, Request::Configure(_) | Request::Start);
             if ends {
@@ -447,6 +480,9 @@ impl Runner {
             AvrcpEvent::Connected { .. } | AvrcpEvent::Disconnected { .. } if self.is_output(addr) => {}
             AvrcpEvent::Connected { .. } => self.playback.start(now, frames),
             AvrcpEvent::Disconnected { .. } => self.playback.stop(),
+            AvrcpEvent::Volume(volume) | AvrcpEvent::VolumeConfirmed(volume) if !self.is_output(addr) => {
+                self.voice.on_volume(now, &mut self.engine, volume);
+            }
             AvrcpEvent::Button { operation, pressed: true } if self.media_keys => {
                 if let Some(status) = self.playback.on_button(now, operation, frames) {
                     self.engine.set_playback_status(now, status);
@@ -622,6 +658,13 @@ impl Runner {
             self.send(HCI_COMMAND_DATA_PACKET, &p);
             return true;
         }
+        // Only for a transport that takes every packet at once
+        if let Some(p) = self.voice.packet(&mut self.engine) {
+            let failures = self.send_failures;
+            self.send(HCI_SCO_DATA_PACKET, &p);
+            self.voice.on_sent(self.send_failures <= failures);
+            return true;
+        }
         let waits = self.engine.has_acl() || self.every_media().any(Media::waits);
         if self.room(HCI_ACL_DATA_PACKET, waits)
             && let Some(p) = self.engine.next_acl()
@@ -713,6 +756,11 @@ impl Runner {
             // Their owners' alone
             Event::Channel(event) => return self.channels.on_event(now, &mut self.engine, event),
             Event::Records { id, result } => return self.channels.on_records(*id, result),
+            Event::Hfp { addr, event: HfpEvent::SpeakerGain(gain) } => {
+                let Some(volume) = self.voice.on_gain(*gain) else { return };
+                self.engine.set_volume(now, *addr, volume);
+            }
+            Event::Hfp { event, .. } => self.voice.on_event(now, &mut self.engine, event),
             _ => {}
         }
         // A stream one device starts while another one's plays is not fed
@@ -754,6 +802,12 @@ impl Runner {
                 let ends = |r: &Request| !matches!(r, Request::Connect | Request::Disconnect);
                 self.answer(*addr, ends, || Err(Error::Disconnected));
             }
+            Event::Le(e) => self.le.on_event(e),
+            Event::Encrypted { addr, aes_ccm: true, .. } => {
+                if self.observer.asks_le_keys(*addr) {
+                    self.engine.ask_cross_keys(now, *addr);
+                }
+            }
             Event::Stream { addr, event } if !ignored => self.on_stream(*addr, event),
             Event::Avrcp { addr, event } => self.on_avrcp(*addr, *event),
             _ => {}
@@ -763,7 +817,7 @@ impl Runner {
     fn on_stream(&mut self, addr: BdAddr, event: &SessionEvent) {
         let done = || Ok(Answer::default());
         match event {
-            SessionEvent::Discovered(_) | SessionEvent::Stray { .. } => {}
+            SessionEvent::Discovered(_) | SessionEvent::Configured(_) | SessionEvent::Stray { .. } => {}
             SessionEvent::Opened { mtu, .. } => {
                 let payload = usize::from(*mtu).saturating_sub(RTP_HEADER_SIZE);
                 let answer = || Ok(Answer { endpoints: Vec::new(), payload });

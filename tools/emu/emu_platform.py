@@ -7,14 +7,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = os.name == 'nt'
 
-# What cases stand for that run on Windows only so far -> why. Cases that use one
-# are skipped elsewhere. The names are bluecaster-core options, and
-# LE_GATT and A2DP_SINK.
-LE_GATT = 'LE GATT'
-A2DP_SINK = 'A2DP sink'
+# bluecaster-core options whose cases run on Windows only so far -> why. Cases that
+# use one are skipped elsewhere.
 WINDOWS_ONLY_OPTIONS = {
-    LE_GATT: 'the Bluetooth stack of the other systems does not read or write GATT services yet',
-    A2DP_SINK: 'the Bluetooth stack of the other systems has no A2DP receiver yet',
     '--session-agent': 'the session agent talks to the core over a named pipe',
     '--capture-agent': 'the session agent talks to the core over a named pipe',
     '--hid-helper-record': 'the input helper is a Windows process with a named pipe',
@@ -76,7 +71,7 @@ def remove_config_link(config):
 
 
 def needs_windows(bluecaster_args):
-    """Why a case with these bluecaster-core arguments (or LE_GATT, A2DP_SINK) cannot run on this
+    """Why a case with these bluecaster-core arguments cannot run on this
     system, or None"""
     if WINDOWS:
         return None

@@ -1,5 +1,6 @@
 //! One AVDTP signaling connection to a device (AVDTP 1.3), and the stream on
-//! it, with this side as the source.
+//! it, with this side as the source; or as the sink, which only answers
+//! ([`Session::sink`]).
 //!
 //! The session reads and writes the packets of the signaling channel; its
 //! owner opens and closes the L2CAP channels it asks for. One command of
@@ -87,6 +88,8 @@ pub enum Step {
 #[derive(Debug, PartialEq, Eq)]
 pub enum SessionEvent {
     Discovered(Vec<RemoteEndpoint>),
+    /// The device set an endpoint up; told by a sink only
+    Configured(StreamConfig),
     /// The media channel is up; packets may have this many bytes
     Opened {
         config: StreamConfig,
@@ -161,6 +164,8 @@ struct Discovery {
 #[derive(Debug)]
 pub struct Session {
     local: Vec<LocalEndpoint>,
+    /// This side plays, the device is the source
+    sink: bool,
     /// Payload the signaling channel takes
     mtu: usize,
     assembler: Assembler,
@@ -188,6 +193,7 @@ impl Session {
     pub fn new(local: Vec<LocalEndpoint>, mtu: u16) -> Session {
         Session {
             local,
+            sink: false,
             mtu: mtu.into(),
             assembler: Assembler::default(),
             label: 0,
@@ -204,6 +210,11 @@ impl Session {
             sequence: 0,
             out: VecDeque::new(),
         }
+    }
+
+    /// One whose endpoints take a stream
+    pub fn sink(local: Vec<LocalEndpoint>, mtu: u16) -> Session {
+        Session { sink: true, ..Session::new(local, mtu) }
     }
 
     pub fn next_output(&mut self) -> Option<Output> {
@@ -591,13 +602,17 @@ impl Session {
             signal::GET_CAPABILITIES | signal::GET_ALL_CAPABILITIES => match endpoint {
                 _ if data.len() != 1 => Err(error::BAD_LENGTH),
                 Some(e) => {
-                    let all = signal == signal::GET_ALL_CAPABILITIES;
+                    // A sink's delay is not told
+                    let all = signal == signal::GET_ALL_CAPABILITIES && !self.sink;
                     Ok(Capability::encode_all(&capabilities(e.codec_type, &e.info, all)))
                 }
                 None => Err(error::BAD_ACP_SEID),
             },
             signal::SET_CONFIGURATION => match self.device_configures(data) {
                 Ok(config) => {
+                    if self.sink {
+                        self.event(SessionEvent::Configured(config.clone()));
+                    }
                     self.stream = Some(config);
                     self.by_device = true;
                     self.state = State::Configured;
@@ -687,7 +702,7 @@ impl Session {
         let used = self.stream.as_ref().map(|s| s.local_seid);
         (1..=MAX_SEID)
             .take(self.local.len())
-            .map(|seid| SepInfo { seid, in_use: used == Some(seid), media_type: MEDIA_AUDIO, sink: false })
+            .map(|seid| SepInfo { seid, in_use: used == Some(seid), media_type: MEDIA_AUDIO, sink: self.sink })
             .collect()
     }
 
@@ -707,7 +722,7 @@ impl Session {
         for s in &services {
             match s.category {
                 category::MEDIA_TRANSPORT => {}
-                category::DELAY_REPORTING => delay_reporting = true,
+                category::DELAY_REPORTING if !self.sink => delay_reporting = true,
                 category::MEDIA_CODEC => codec = s.as_audio_codec(),
                 // Not offered
                 c => return Err((c, error::UNSUPPORTED_CONFIGURATION)),

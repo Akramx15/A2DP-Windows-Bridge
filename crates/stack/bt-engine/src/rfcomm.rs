@@ -1,6 +1,6 @@
 //! RFCOMM (1.2): one multiplexer session per link, over one L2CAP channel,
-//! and in it a DLC for each service. This side is the client only: a DLC the
-//! device wants to open is refused.
+//! and in it a DLC for each service. This side has one service at most
+//! ([`Rfcomm::serve`]): any other DLC the device wants to open is refused.
 //!
 //! Whoever opens the session is its initiator. That can be the device; the
 //! application's DLCs then go through its session.
@@ -33,11 +33,16 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(1);
 const CREDITS: u32 = 32;
 const LOW_CREDITS: u32 = 16;
 const PRIORITY: u8 = 7;
+/// The information of a frame without parameters agreed on (5.5.3)
+const DEFAULT_MAX_FRAME: u16 = 127;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DlcState {
     /// For the session
     Waiting,
+    /// The device agreed on parameters for one of this side's service, and
+    /// opens it next
+    Awaited,
     /// Its parameters are proposed
     Negotiating,
     /// SABM sent
@@ -56,6 +61,8 @@ enum DlcState {
 struct Dlc {
     id: u32,
     channel: u8,
+    /// Of this side's service
+    served: bool,
     state: DlcState,
     deadline: Option<Time>,
     max_frame: u16,
@@ -98,8 +105,17 @@ struct Session {
     dlcs: Vec<Dlc>,
 }
 
+/// This side's service
+#[derive(Debug, Clone, Copy)]
+struct Service {
+    channel: u8,
+    first_id: u32,
+    next_id: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct Rfcomm {
+    service: Option<Service>,
     sessions: Vec<Session>,
     out: VecDeque<AppEvent>,
 }
@@ -112,6 +128,12 @@ impl Rfcomm {
     /// Nothing waits for its owner
     pub fn is_idle(&self) -> bool {
         self.out.is_empty()
+    }
+
+    /// Lets devices open a server channel, one at a time:
+    /// [`AppEvent::Accepted`]. Its DLCs are named from `first_id` on.
+    pub fn serve(&mut self, channel: u8, first_id: u32) {
+        self.service = Some(Service { channel, first_id, next_id: first_id });
     }
 
     /// Opens a DLC to a server channel: [`AppEvent::Open`] or
@@ -132,10 +154,10 @@ impl Rfcomm {
         };
         let s = &mut self.sessions[i];
         // One that closes is out of the way before the next SABM
-        if s.dlcs.iter().any(|d| d.channel == channel && d.state != DlcState::Closing) {
+        if s.dlcs.iter().any(|d| d.channel == channel && !d.served && d.state != DlcState::Closing) {
             return self.out.push_back(AppEvent::Closed { id, end: End::AlreadyOpen });
         }
-        s.dlcs.push(Dlc::new(id, channel));
+        s.dlcs.push(Dlc::new(id, channel, false));
         s.go_on(now, l2cap);
     }
 
@@ -204,7 +226,7 @@ impl Rfcomm {
                 let Some(s) = self.sessions.iter_mut().find(|s| s.cid == cid) else { return };
                 // What cannot be read is dropped: the timeouts go on
                 if let Ok(frame) = Frame::parse(&data, s.credits) {
-                    s.on_frame(now, l2cap, &mut self.out, frame);
+                    s.on_frame(now, l2cap, &mut self.out, &mut self.service, frame);
                 }
             }
             ChannelEvent::Closed { cid, reason, .. } => self.on_closed(now, l2cap, cid, reason),
@@ -239,10 +261,11 @@ impl Rfcomm {
 }
 
 impl Dlc {
-    fn new(id: u32, channel: u8) -> Dlc {
+    fn new(id: u32, channel: u8, served: bool) -> Dlc {
         Dlc {
             id,
             channel,
+            served,
             state: DlcState::Waiting,
             deadline: None,
             max_frame: 0,
@@ -277,8 +300,8 @@ impl Session {
 
     /// The device's server channels have the direction bit of the side that
     /// did not open the session (5.4)
-    fn dlci(&self, channel: u8) -> u8 {
-        channel << 1 | u8::from(!self.initiator)
+    fn dlci(&self, d: &Dlc) -> u8 {
+        d.channel << 1 | u8::from(self.initiator == d.served)
     }
 
     fn send(&self, l2cap: &mut L2cap, kind: Kind, dlci: u8) {
@@ -298,11 +321,11 @@ impl Session {
         }
         for i in 0..self.dlcs.len() {
             let channel = self.dlcs[i].channel;
-            let closing = self.dlcs.iter().any(|d| d.channel == channel && d.state == DlcState::Closing);
+            let closing = self.dlcs.iter().any(|d| d.channel == channel && !d.served && d.state == DlcState::Closing);
             if self.dlcs[i].state != DlcState::Waiting || closing {
                 continue;
             }
-            let (dlci, max_frame) = (self.dlci(channel), self.max_frame);
+            let (dlci, max_frame) = (self.dlci(&self.dlcs[i]), self.max_frame);
             let credits = MAX_INITIAL_CREDITS;
             let p = Parameters { dlci, flow: FLOW_ASKED, priority: PRIORITY, max_frame, credits };
             self.message(l2cap, true, &Message::Parameters(p));
@@ -314,11 +337,11 @@ impl Session {
     }
 
     fn find(&self, dlci: u8) -> Option<usize> {
-        self.dlcs.iter().position(|d| d.state != DlcState::Waiting && self.dlci(d.channel) == dlci)
+        self.dlcs.iter().position(|d| d.state != DlcState::Waiting && self.dlci(d) == dlci)
     }
 
     fn disconnect(&mut self, now: Time, l2cap: &mut L2cap, i: usize) {
-        self.send(l2cap, Kind::Disc, self.dlci(self.dlcs[i].channel));
+        self.send(l2cap, Kind::Disc, self.dlci(&self.dlcs[i]));
         let d = &mut self.dlcs[i];
         d.state = DlcState::Closing;
         d.deadline = Some(now + CLOSE_TIMEOUT);
@@ -334,7 +357,7 @@ impl Session {
 
     /// Sends what the device takes now
     fn pump(&mut self, l2cap: &mut L2cap, i: usize) {
-        let dlci = self.dlci(self.dlcs[i].channel);
+        let dlci = self.dlci(&self.dlcs[i]);
         let held = !self.credits && (self.held || self.dlcs[i].held);
         while !held && (!self.credits || self.dlcs[i].tx_credits > 0) {
             let d = &mut self.dlcs[i];
@@ -361,7 +384,7 @@ impl Session {
 
     /// Lets the device send [`CREDITS`] frames
     fn give_credits(&mut self, l2cap: &mut L2cap, i: usize) {
-        let dlci = self.dlci(self.dlcs[i].channel);
+        let dlci = self.dlci(&self.dlcs[i]);
         let d = &mut self.dlcs[i];
         if self.credits && d.rx_credits <= LOW_CREDITS {
             let mut f = Frame::new(self.initiator, Kind::Uih, dlci);
@@ -371,12 +394,39 @@ impl Session {
         }
     }
 
-    fn on_frame(&mut self, now: Time, l2cap: &mut L2cap, out: &mut VecDeque<AppEvent>, f: Frame) {
+    /// A DLC of this side's service the device opens, if there is none yet
+    fn accept(&mut self, now: Time, service: &mut Option<Service>, dlci: u8) -> Option<usize> {
+        let s = service.as_mut()?;
+        let mut d = Dlc::new(s.next_id, s.channel, true);
+        if self.state != State::Up || self.dlci(&d) != dlci || self.dlcs.iter().any(|d| d.served) {
+            return None;
+        }
+        s.next_id = s.next_id.checked_add(1).unwrap_or(s.first_id);
+        d.state = DlcState::Awaited;
+        d.deadline = Some(now + STEP_TIMEOUT);
+        d.max_frame = self.max_frame.min(DEFAULT_MAX_FRAME);
+        self.dlcs.push(d);
+        self.deadline = None;
+        Some(self.dlcs.len() - 1)
+    }
+
+    fn on_frame(
+        &mut self,
+        now: Time,
+        l2cap: &mut L2cap,
+        out: &mut VecDeque<AppEvent>,
+        service: &mut Option<Service>,
+        f: Frame,
+    ) {
         if f.dlci == 0 {
-            return self.on_session_frame(now, l2cap, out, &f);
+            return self.on_session_frame(now, l2cap, out, service, &f);
+        }
+        if f.kind == Kind::Sabm && self.find(f.dlci).is_none() {
+            // Without parameters: the usual ones
+            self.accept(now, service, f.dlci);
         }
         let Some(i) = self.find(f.dlci) else {
-            // This side has no services of its own
+            // No service of this side's
             if matches!(f.kind, Kind::Sabm | Kind::Disc) {
                 self.send(l2cap, Kind::Dm, f.dlci);
             }
@@ -384,12 +434,7 @@ impl Session {
         };
         match f.kind {
             Kind::Ua => match self.dlcs[i].state {
-                DlcState::Opening => {
-                    let d = &mut self.dlcs[i];
-                    d.state = DlcState::Signals { told: false, taken: false };
-                    d.deadline = Some(now + SIGNALS_TIMEOUT);
-                    self.message(l2cap, true, &Message::ModemStatus { dlci: f.dlci, signals: SIGNALS_READY });
-                }
+                DlcState::Opening => self.signals(now, l2cap, i),
                 DlcState::Closing => {
                     self.dlcs.remove(i);
                 }
@@ -402,6 +447,11 @@ impl Session {
             Kind::Disc => {
                 self.send(l2cap, Kind::Ua, f.dlci);
                 self.end(i, out, End::Remote);
+            }
+            Kind::Sabm if self.dlcs[i].state == DlcState::Awaited => {
+                self.send(l2cap, Kind::Ua, f.dlci);
+                out.push_back(AppEvent::Accepted { id: self.dlcs[i].id, handle: self.handle });
+                self.signals(now, l2cap, i);
             }
             Kind::Sabm => self.send(l2cap, Kind::Dm, f.dlci),
             Kind::Uih => return self.on_data(now, l2cap, out, i, f),
@@ -429,6 +479,15 @@ impl Session {
         self.pump_all(now, l2cap);
     }
 
+    /// The DLC is open, the signals are told next
+    fn signals(&mut self, now: Time, l2cap: &mut L2cap, i: usize) {
+        let dlci = self.dlci(&self.dlcs[i]);
+        let d = &mut self.dlcs[i];
+        d.state = DlcState::Signals { told: false, taken: false };
+        d.deadline = Some(now + SIGNALS_TIMEOUT);
+        self.message(l2cap, true, &Message::ModemStatus { dlci, signals: SIGNALS_READY });
+    }
+
     fn opened(&mut self, l2cap: &mut L2cap, out: &mut VecDeque<AppEvent>, i: usize) {
         let d = &mut self.dlcs[i];
         d.state = DlcState::Open;
@@ -437,7 +496,14 @@ impl Session {
         self.give_credits(l2cap, i);
     }
 
-    fn on_session_frame(&mut self, now: Time, l2cap: &mut L2cap, out: &mut VecDeque<AppEvent>, f: &Frame) {
+    fn on_session_frame(
+        &mut self,
+        now: Time,
+        l2cap: &mut L2cap,
+        out: &mut VecDeque<AppEvent>,
+        service: &mut Option<Service>,
+        f: &Frame,
+    ) {
         match (f.kind, self.state) {
             (Kind::Sabm, _) => {
                 self.send(l2cap, Kind::Ua, 0);
@@ -460,7 +526,7 @@ impl Session {
                 return;
             }
             (Kind::Uih, _) => match Message::parse(&f.data) {
-                Ok(Parsed::Message { command, message }) => self.on_message(now, l2cap, out, command, message),
+                Ok(Parsed::Message { command, message }) => self.on_message(now, l2cap, out, service, command, message),
                 Ok(Parsed::Unknown(kind)) => self.message(l2cap, false, &Message::NotSupported(kind)),
                 Err(_) => {}
             },
@@ -474,11 +540,25 @@ impl Session {
         now: Time,
         l2cap: &mut L2cap,
         out: &mut VecDeque<AppEvent>,
+        service: &mut Option<Service>,
         command: bool,
         message: Message,
     ) {
         match message {
             Message::Parameters(p) => {
+                if command
+                    && self.find(p.dlci).is_none()
+                    && let Some(i) = self.accept(now, service, p.dlci)
+                {
+                    let max_frame = p.max_frame.clamp(1, self.max_frame);
+                    self.credits = p.flow == FLOW_ASKED;
+                    let d = &mut self.dlcs[i];
+                    d.max_frame = max_frame;
+                    let (flow, credits) = if self.credits { (FLOW_AGREED, MAX_INITIAL_CREDITS) } else { (0, 0) };
+                    (d.tx_credits, d.rx_credits) = (p.credits.into(), credits.into());
+                    let agreed = Parameters { flow, max_frame, credits, ..p };
+                    return self.message(l2cap, false, &Message::Parameters(agreed));
+                }
                 let Some(i) = self.find(p.dlci) else {
                     if command {
                         self.send(l2cap, Kind::Dm, p.dlci);
@@ -543,7 +623,7 @@ impl Session {
                 }
                 state => {
                     if state == DlcState::Opening {
-                        self.send(l2cap, Kind::Disc, self.dlci(self.dlcs[i].channel));
+                        self.send(l2cap, Kind::Disc, self.dlci(&self.dlcs[i]));
                     }
                     self.end(i, out, End::NoAnswer);
                 }

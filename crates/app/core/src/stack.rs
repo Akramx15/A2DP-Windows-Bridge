@@ -14,6 +14,7 @@
 //! the answer that fits a stack without the feature.
 
 use std::any::Any;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bt_api::{FirmwareFailure, Host, InitFailure};
@@ -23,7 +24,7 @@ use bt_chips::{broadcom, chips, firmware_pick, realtek_btnic, realtek_common};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
 use bt_hci::UsbNeeds;
-use bt_stack_host::{ChannelChoice, ChannelChooser, ChipFirmware, Firmware, StackHost};
+use bt_stack_host::{BondFiles, ChannelChoice, ChannelChooser, ChipFirmware, Firmware, LeSetup, StackHost};
 use hci_transport::{Transport, TransportConfig};
 use media_queue::LinkStats;
 
@@ -158,6 +159,16 @@ fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> 
     })
 }
 
+/// LE Audio's devices, or only the LE keys of classic devices
+fn le_setup(host: &HostConfig) -> Option<LeSetup> {
+    let files = match (&host.le_audio, &host.le_keys) {
+        (Some(le), _) => BondFiles { bonds: le.bonds_file.clone(), imported: le.imported_bonds_file.clone() },
+        (None, Some(k)) => BondFiles { bonds: Some(k.bonds_file.clone()), imported: k.imported_bonds_file.clone() },
+        (None, None) => return None,
+    };
+    Some(LeSetup { files, devices: host.le_audio.is_some(), cross_keys: CTKD.load(Ordering::Relaxed) })
+}
+
 fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>, InitFailure> {
     if let Some(why) = missing_for(&config) {
         tracing::error!("this Bluetooth adapter is not supported by BlueCaster's own stack yet: {why}");
@@ -165,7 +176,8 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
     }
     let StackConfig { host, transport } = config;
     let firmware = firmware(&host, &transport.config);
-    // No voice yet. The adapter of a loader opens whatever class it names.
+    let le = le_setup(&host);
+    // No voice over USB yet. The adapter of a loader opens whatever class it names.
     let usb = UsbNeeds {
         sco: false,
         known: host.firmware_adapter.into_iter().chain(host.realtek_adapter).collect(),
@@ -189,6 +201,9 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         channels,
         thread_priority: Some(|| raise_priority("Bluetooth stack thread")),
         firmware,
+        le,
+        battery: host.battery,
+        voice: host.voice,
         usb,
     };
     Ok(Arc::new(StackHost::start(config, Box::new(transport), stats)?))
@@ -266,13 +281,14 @@ pub fn expect_transport_loss(expected: bool) {
     let _ = expected;
 }
 
-/// Asks classic devices for their LE keys. Nothing to set for BlueCaster's
-/// own stack: it has no LE.
+/// For BlueCaster's own stack, read when it starts
+static CTKD: AtomicBool = AtomicBool::new(false);
+
+/// Asks classic devices for their LE keys
 pub fn set_ctkd(enabled: bool) {
+    CTKD.store(enabled, Ordering::Relaxed);
     #[cfg(windows)]
     bt_host::set_ctkd(enabled);
-    #[cfg(not(windows))]
-    let _ = enabled;
 }
 
 /// Which firmware each Realtek USB ID takes (VID, PID, firmware name), by

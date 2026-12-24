@@ -10,28 +10,39 @@ use std::time::Instant;
 use bt_api::{CapsObserver, ConnectFailure, HostEvent, addr_str};
 use bt_config::media_flush;
 use bt_stack::{
-    ConnectFailure as Failed, ControllerInfo, Event, Failure, Note, RemoteEndpoint, SessionEvent, Step, status,
+    ConnectFailure as Failed, ControllerInfo, Event, Failure, LeEvent, Note, RemoteEndpoint, SessionEvent, Step, status,
 };
 use media_queue::media::RTP_HEADER_SIZE;
 use media_queue::stats::{LinkDetails, LinkMode};
 
+use crate::bonds::Bonds;
 use crate::keys::Keys;
+use crate::le::Devices;
 use crate::state::{Addr, Link, Shared, remote_seps};
 
 pub struct Watcher {
     shared: Arc<Shared>,
     keys: Keys,
+    bonds: Bonds,
+    devices: Arc<Devices>,
     caps: Arc<dyn CapsObserver>,
 }
 
 impl Watcher {
-    pub fn new(shared: Arc<Shared>, keys: Keys, caps: Arc<dyn CapsObserver>) -> Watcher {
-        Watcher { shared, keys, caps }
+    pub fn new(
+        shared: Arc<Shared>,
+        keys: Keys,
+        bonds: Bonds,
+        devices: Arc<Devices>,
+        caps: Arc<dyn CapsObserver>,
+    ) -> Watcher {
+        Watcher { shared, keys, bonds, devices, caps }
     }
 
     fn on_ready(&self, info: &ControllerInfo) {
         if let Some(local) = info.addr {
             self.keys.open_for_adapter(local.0);
+            self.bonds.open_for_adapter(&local.0);
         }
         tracing::info!(
             "controller: company 0x{:04X} ({}), HCI version {}, LMP subversion 0x{:04X}",
@@ -189,7 +200,8 @@ impl Watcher {
             });
         };
         match event {
-            SessionEvent::Discovered(_) => {}
+            // The second is a sink's only
+            SessionEvent::Discovered(_) | SessionEvent::Configured(_) => {}
             SessionEvent::Opened { config, mtu, by_device } => {
                 let (local, remote) = (config.local_seid, config.remote_seid);
                 let discovering = self.shared.update(|s| {
@@ -331,6 +343,15 @@ fn log_failure(failure: Failed, config_stalled: bool) {
 
 impl bt_stack::Observer for Watcher {
     fn event(&mut self, event: &Event) {
+        // Whatever the link is for
+        match event {
+            Event::Le(LeEvent::CrossKeys { addr, result, .. }) => self.bonds.on_cross_keys(addr.0, result),
+            Event::Le(event) => self.devices.on_event(event, &self.bonds),
+            Event::Encrypted { addr, aes_ccm: false, .. } => {
+                self.bonds.on_encrypted(addr.0, false, false);
+            }
+            _ => {}
+        }
         if self.shared.on_output(event) {
             return;
         }
@@ -346,7 +367,7 @@ impl bt_stack::Observer for Watcher {
             Event::LinkDown { addr, handle, reason, completed } => {
                 self.on_link_down(addr.0, *handle, *reason, *completed);
             }
-            Event::Encrypted { addr, key_size } => {
+            Event::Encrypted { addr, key_size, .. } => {
                 tracing::debug!("link encrypted, key of {key_size:?} bytes");
                 self.shared.update(|s| {
                     if let Some(l) = s.link(addr.0) {
@@ -377,17 +398,29 @@ impl bt_stack::Observer for Watcher {
             Event::Note { addr, note } => self.on_note(addr.0, *note),
             Event::Stream { addr, event } => self.on_stream(addr.0, event),
             Event::Avrcp { addr, event } => self.shared.on_avrcp(addr.0, *event),
+            Event::Hfp { event, .. } => self.shared.on_hfp(event),
             Event::DroppingLink { .. } => tracing::info!("dropping the ACL link"),
             Event::Inquiry(event) => self.shared.on_inquiry(event),
-            Event::Detail { addr, detail } => self.shared.on_detail(addr.0, detail),
+            Event::Sink(event) => self.shared.on_sink(event),
+            Event::Detail { addr, detail } => {
+                if !self.shared.sink.on_detail(addr.0, detail) {
+                    self.shared.on_detail(addr.0, detail);
+                }
+            }
             Event::CommandMissing { opcode, status } => self.shared.on_command_missing(*opcode, *status),
             // The link's end was told, the others are not told here
             Event::Disconnected { .. }
             | Event::KeyNeeded { .. }
             | Event::KeyCreated { .. }
             | Event::Channel(_)
+            | Event::Le(_)
             | Event::Records { .. } => {}
         }
+    }
+
+    fn asks_le_keys(&mut self, addr: bt_stack::BdAddr) -> bool {
+        let central = self.shared.update(|s| s.link(addr.0).is_some_and(|l| l.central));
+        self.bonds.on_encrypted(addr.0, true, central)
     }
 
     fn ended(&mut self, why: &str, asked: bool) {
@@ -398,6 +431,7 @@ impl bt_stack::Observer for Watcher {
             s.ready && !asked
         });
         self.shared.outputs.end();
+        self.devices.end();
         self.shared.scanned.notify_all();
         if failed {
             tracing::error!("Bluetooth stack stalled: {why}");

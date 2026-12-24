@@ -15,6 +15,8 @@ use bt_proto::hci::{AclHeader, Boundary, status};
 use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_signals};
 use bt_proto::sdp::{Element, Pdu};
 
+use super::earbud::{self, Earbud};
+
 pub const HEADPHONES: [u8; 6] = [0, 0xA2, 0xD0, 0, 0, 2];
 pub const ADAPTER: [u8; 6] = [0xE0, 0, 0, 0, 0, 1];
 const HANDLE: u16 = 0x0B;
@@ -62,6 +64,10 @@ pub struct Behaviour {
     pub holds_credits: bool,
     /// The headphones answer when asked how loud they are
     pub tells_volume: bool,
+    /// The controller has LE
+    pub le: bool,
+    /// ... and takes SCO packets
+    pub sco: bool,
     /// Inquiries go on until they are cancelled
     pub endless_inquiry: bool,
 }
@@ -76,6 +82,7 @@ struct Channel {
 #[derive(Default)]
 pub struct World {
     pub how: Behaviour,
+    pub earbud: Earbud,
     up: Option<Upstream>,
     link: bool,
     channels: Vec<Channel>,
@@ -257,7 +264,7 @@ impl World {
 
     // ---- the controller ----
 
-    fn event(&mut self, code: u8, params: &[u8]) {
+    pub(super) fn event(&mut self, code: u8, params: &[u8]) {
         let packet = [&[code, params.len() as u8][..], params].concat();
         match &self.late {
             Some(late) => drop(late.send(packet)),
@@ -265,12 +272,12 @@ impl World {
         }
     }
 
-    fn complete(&mut self, opcode: u16, answer: &[u8]) {
+    pub(super) fn complete(&mut self, opcode: u16, answer: &[u8]) {
         let [a, b] = opcode.to_le_bytes();
         self.event(0x0E, &[&[1, a, b][..], answer].concat());
     }
 
-    fn status(&mut self, opcode: u16) {
+    pub(super) fn status(&mut self, opcode: u16) {
         let [a, b] = opcode.to_le_bytes();
         self.event(0x0F, &[0, 1, a, b]);
     }
@@ -311,6 +318,8 @@ impl World {
                 self.status(opcode);
                 self.link_up();
             }
+            op if op >> 10 == 8 => self.on_le_command(op, params),
+            0x0406 if params[0] == earbud::HANDLE as u8 => self.on_earbud_link(opcode, params[2]),
             // Disconnect
             0x0406 => {
                 self.status(opcode);
@@ -381,12 +390,18 @@ impl World {
                 commands[41] = 1 << 5;
                 self.complete(opcode, &[&[0][..], &commands].concat());
             }
-            0x1003 => self.complete(opcode, &[0, 0, 0, 0, 0, 0, 0, 0x48, 0]),
+            0x1003 => {
+                let le = if self.how.le { 0x40 } else { 0 };
+                self.complete(opcode, &[0, 0, 0, 0, 0, le, 0, 0x48, 0]);
+            }
             0x1009 => {
                 let own: Vec<u8> = ADAPTER.iter().rev().copied().collect();
                 self.complete(opcode, &[&[0][..], &own].concat());
             }
-            0x1005 => self.complete(opcode, &[0, 0xFD, 0x03, 0, 8, 0, 0, 0]),
+            0x1005 => {
+                let (len, packets) = if self.how.sco { (60, 8) } else { (0, 0) };
+                self.complete(opcode, &[0, 0xFD, 0x03, len, 8, 0, packets, 0]);
+            }
             _ => self.complete(opcode, &[0]),
         }
     }
@@ -395,6 +410,10 @@ impl World {
 
     fn on_acl(&mut self, packet: &[u8]) {
         let (header, data) = AclHeader::parse(packet).unwrap();
+        if header.handle == earbud::HANDLE {
+            let (cid, payload) = parse_frame(data).unwrap();
+            return self.on_earbud_frame(cid, payload);
+        }
         if !self.link || header.handle != HANDLE {
             return;
         }
@@ -436,8 +455,12 @@ impl World {
     }
 
     fn send(&mut self, cid: u16, payload: &[u8]) {
+        self.send_to(HANDLE, cid, payload);
+    }
+
+    pub(super) fn send_to(&mut self, handle: u16, cid: u16, payload: &[u8]) {
         let f = frame(cid, payload);
-        let header = AclHeader { handle: HANDLE, boundary: Boundary::FirstFlushable }.to_bytes(f.len() as u16);
+        let header = AclHeader { handle, boundary: Boundary::FirstFlushable }.to_bytes(f.len() as u16);
         self.up.as_ref().expect("not open").deliver(2, &[&header[..], &f].concat());
     }
 

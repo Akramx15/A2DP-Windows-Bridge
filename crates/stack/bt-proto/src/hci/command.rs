@@ -1,6 +1,6 @@
 //! HCI commands (Core Vol 4 Part E, 7)
 
-use super::Role;
+use super::{LeCommand, Role, SyncParams};
 use crate::BdAddr;
 use crate::wire::Put;
 
@@ -17,6 +17,9 @@ pub mod opcode {
     pub const PIN_CODE_REQUEST_NEGATIVE_REPLY: u16 = 0x040E;
     pub const AUTHENTICATION_REQUESTED: u16 = 0x0411;
     pub const SET_CONNECTION_ENCRYPTION: u16 = 0x0413;
+    pub const SETUP_SYNCHRONOUS_CONNECTION: u16 = 0x0428;
+    pub const ACCEPT_SYNCHRONOUS_CONNECTION: u16 = 0x0429;
+    pub const REJECT_SYNCHRONOUS_CONNECTION: u16 = 0x042A;
     pub const IO_CAPABILITY_REQUEST_REPLY: u16 = 0x042B;
     pub const USER_CONFIRMATION_REQUEST_REPLY: u16 = 0x042C;
     pub const USER_CONFIRMATION_REQUEST_NEGATIVE_REPLY: u16 = 0x042D;
@@ -32,8 +35,11 @@ pub mod opcode {
     pub const WRITE_SCAN_ENABLE: u16 = 0x0C1A;
     pub const WRITE_CLASS_OF_DEVICE: u16 = 0x0C24;
     pub const WRITE_AUTOMATIC_FLUSH_TIMEOUT: u16 = 0x0C28;
+    pub const WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE: u16 = 0x0C2F;
     pub const SET_AFH_HOST_CHANNEL_CLASSIFICATION: u16 = 0x0C3F;
     pub const WRITE_SIMPLE_PAIRING_MODE: u16 = 0x0C56;
+    pub const WRITE_LE_HOST_SUPPORT: u16 = 0x0C6D;
+    pub const WRITE_SECURE_CONNECTIONS_HOST_SUPPORT: u16 = 0x0C7A;
     pub const READ_LOCAL_VERSION: u16 = 0x1001;
     pub const READ_LOCAL_SUPPORTED_COMMANDS: u16 = 0x1002;
     pub const READ_LOCAL_SUPPORTED_FEATURES: u16 = 0x1003;
@@ -84,6 +90,23 @@ pub enum Command {
     RejectConnectionRequest {
         addr: BdAddr,
         reason: u8,
+    },
+    /// A voice link on the ACL link `handle`
+    SetupSynchronousConnection {
+        handle: u16,
+        params: SyncParams,
+    },
+    AcceptSynchronousConnection {
+        addr: BdAddr,
+        params: SyncParams,
+    },
+    RejectSynchronousConnection {
+        addr: BdAddr,
+        reason: u8,
+    },
+    /// Number Of Completed Packets counts SCO data as well
+    WriteSynchronousFlowControlEnable {
+        on: bool,
     },
     LinkKeyRequestReply {
         addr: BdAddr,
@@ -167,6 +190,11 @@ pub enum Command {
     WriteSimplePairingMode {
         on: bool,
     },
+    /// This side has Bluetooth LE as well
+    WriteLeHostSupport,
+    /// Links are authenticated and encrypted with P-256 and AES-CCM where
+    /// both ends can
+    WriteSecureConnectionsHostSupport,
     ReadLocalVersion,
     ReadLocalSupportedCommands,
     ReadLocalSupportedFeatures,
@@ -193,6 +221,7 @@ pub enum Command {
     WriteInquiryMode {
         mode: u8,
     },
+    Le(LeCommand),
     /// Any other command
     Raw {
         opcode: u16,
@@ -215,6 +244,10 @@ impl Command {
             Command::Disconnect { .. } => opcode::DISCONNECT,
             Command::AcceptConnectionRequest { .. } => opcode::ACCEPT_CONNECTION_REQUEST,
             Command::RejectConnectionRequest { .. } => opcode::REJECT_CONNECTION_REQUEST,
+            Command::SetupSynchronousConnection { .. } => opcode::SETUP_SYNCHRONOUS_CONNECTION,
+            Command::AcceptSynchronousConnection { .. } => opcode::ACCEPT_SYNCHRONOUS_CONNECTION,
+            Command::RejectSynchronousConnection { .. } => opcode::REJECT_SYNCHRONOUS_CONNECTION,
+            Command::WriteSynchronousFlowControlEnable { .. } => opcode::WRITE_SYNCHRONOUS_FLOW_CONTROL_ENABLE,
             Command::LinkKeyRequestReply { .. } => opcode::LINK_KEY_REQUEST_REPLY,
             Command::LinkKeyRequestNegativeReply { .. } => opcode::LINK_KEY_REQUEST_NEGATIVE_REPLY,
             Command::PinCodeRequestReply { .. } => opcode::PIN_CODE_REQUEST_REPLY,
@@ -238,6 +271,8 @@ impl Command {
             Command::WriteAutomaticFlushTimeout { .. } => opcode::WRITE_AUTOMATIC_FLUSH_TIMEOUT,
             Command::SetAfhHostChannelClassification { .. } => opcode::SET_AFH_HOST_CHANNEL_CLASSIFICATION,
             Command::WriteSimplePairingMode { .. } => opcode::WRITE_SIMPLE_PAIRING_MODE,
+            Command::WriteLeHostSupport => opcode::WRITE_LE_HOST_SUPPORT,
+            Command::WriteSecureConnectionsHostSupport => opcode::WRITE_SECURE_CONNECTIONS_HOST_SUPPORT,
             Command::ReadLocalVersion => opcode::READ_LOCAL_VERSION,
             Command::ReadLocalSupportedCommands => opcode::READ_LOCAL_SUPPORTED_COMMANDS,
             Command::ReadLocalSupportedFeatures => opcode::READ_LOCAL_SUPPORTED_FEATURES,
@@ -249,6 +284,7 @@ impl Command {
             Command::RemoteNameRequest { .. } => opcode::REMOTE_NAME_REQUEST,
             Command::RemoteNameRequestCancel { .. } => opcode::REMOTE_NAME_REQUEST_CANCEL,
             Command::WriteInquiryMode { .. } => opcode::WRITE_INQUIRY_MODE,
+            Command::Le(c) => c.opcode(),
             Command::Raw { opcode, .. } => *opcode,
         }
     }
@@ -283,7 +319,16 @@ impl Command {
                 p.put_addr(*addr);
                 p.put_u8(role.to_wire());
             }
+            Command::SetupSynchronousConnection { handle, params } => {
+                p.put_u16_le(*handle);
+                params.put(p);
+            }
+            Command::AcceptSynchronousConnection { addr, params } => {
+                p.put_addr(*addr);
+                params.put(p);
+            }
             Command::RejectConnectionRequest { addr, reason }
+            | Command::RejectSynchronousConnection { addr, reason }
             | Command::IoCapabilityRequestNegativeReply { addr, reason } => {
                 p.put_addr(*addr);
                 p.put_u8(*reason);
@@ -349,7 +394,13 @@ impl Command {
                 p.put_u16_le(*handle);
                 p.put_u16_le(*slots);
             }
-            Command::WriteSimplePairingMode { on } => p.put_u8(u8::from(*on)),
+            Command::WriteSimplePairingMode { on } | Command::WriteSynchronousFlowControlEnable { on } => {
+                p.put_u8(u8::from(*on));
+            }
+            // LE, and not both kinds of link to one device at once
+            Command::WriteLeHostSupport => p.extend_from_slice(&[1, 0]),
+            Command::WriteSecureConnectionsHostSupport => p.put_u8(1),
+            Command::Le(c) => c.params(p),
             Command::Reset
             | Command::InquiryCancel
             | Command::ReadLocalVersion
@@ -368,7 +419,9 @@ impl Command {
             | Command::AuthenticationRequested { handle }
             | Command::ReadEncryptionKeySize { handle }
             | Command::SetConnectionEncryption { handle, .. }
+            | Command::SetupSynchronousConnection { handle, .. }
             | Command::WriteAutomaticFlushTimeout { handle, .. } => Some(*handle),
+            Command::Le(c) => c.handle(),
             _ => None,
         }
     }
@@ -405,6 +458,19 @@ mod tests {
     fn create_connection() {
         let c = Command::CreateConnection { addr: ADDR, packet_types: 0xCC18, allow_role_switch: true };
         assert_eq!(c.encode(), [0x05, 0x04, 13, 0x02, 0, 0, 0xD0, 0xA2, 0, 0x18, 0xCC, 1, 0, 0, 0, 1]);
+    }
+
+    #[test]
+    fn voice_links() {
+        let params = SyncParams { max_latency: 13, voice_setting: 0x0063, retransmission: 2, packet_types: 0x0388 };
+        let setup = Command::SetupSynchronousConnection { handle: 0x0123, params }.encode();
+        let sent = [0x40, 0x1F, 0, 0, 0x40, 0x1F, 0, 0, 13, 0, 0x63, 0, 2, 0x88, 0x03];
+        assert_eq!((&setup[..5], &setup[5..]), (&[0x28, 0x04, 17, 0x23, 0x01][..], &sent[..]));
+        let accept = Command::AcceptSynchronousConnection { addr: ADDR, params }.encode();
+        assert_eq!((&accept[..3], &accept[9..]), (&[0x29, 0x04, 21][..], &sent[..]));
+        let reject = Command::RejectSynchronousConnection { addr: ADDR, reason: 0x0D };
+        assert_eq!(reject.encode(), [0x2A, 0x04, 7, 0x02, 0, 0, 0xD0, 0xA2, 0, 0x0D]);
+        assert_eq!(Command::WriteSynchronousFlowControlEnable { on: true }.encode(), [0x2F, 0x0C, 1, 1]);
     }
 
     #[test]

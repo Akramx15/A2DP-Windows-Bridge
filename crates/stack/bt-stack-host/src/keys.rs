@@ -4,10 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bt_api::addr_str;
 use bt_api::store::LinkKeyStore;
 use bt_stack::BdAddr;
 use bt_store::link_keys::{self, FileLinkKeyStore};
 
+use crate::bonds::Bonds;
 use crate::state::{Addr, lock};
 
 /// Of this run only
@@ -72,12 +74,20 @@ impl Keys {
     }
 }
 
-impl bt_stack::KeyStore for Keys {
+/// The link keys as the stack has them: a new one means new LE keys too
+pub struct StackKeys {
+    pub keys: Keys,
+    pub bonds: Bonds,
+}
+
+impl bt_stack::KeyStore for StackKeys {
     fn link_key(&mut self, addr: BdAddr) -> Option<[u8; 16]> {
-        self.with(|k| k.get(&addr.0)).map(|k| k.0)
+        self.keys.with(|k| k.get(&addr.0)).map(|k| k.0)
     }
 
     fn store(&mut self, addr: BdAddr, key: [u8; 16], key_type: u8) {
-        self.with(|k| k.put(&addr.0, &key, key_type.into()));
+        tracing::info!("new link key from pairing with {} (type {key_type})", addr_str(&addr.0));
+        self.keys.with(|k| k.put(&addr.0, &key, key_type.into()));
+        self.bonds.on_paired(addr.0);
     }
 }

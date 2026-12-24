@@ -9,6 +9,8 @@ use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_s
 use bt_proto::rtp;
 use bt_proto::sdp::{Element, Pdu, uuid};
 
+mod le;
+
 use super::*;
 use crate::avdtp::{Failure, Step};
 use crate::hci::tests::answer;
@@ -85,6 +87,10 @@ impl Sim {
                 pair_incoming: false,
                 media_flush: Some(100 * MS),
                 endpoints: vec![LocalEndpoint { codec_type: 0, info: vec![0xFF, 0xFF, 2, 53] }],
+                le: true,
+                battery: false,
+                voice: false,
+                random: |b| b.fill(0x5A),
             }),
             now: Time::ZERO,
             t: Traits { seps: t.seps.max(1), ..t },
@@ -504,7 +510,7 @@ fn the_link_is_told_of_step_by_step() {
     let mut s = Sim::connected(Traits::default());
     let up = Event::LinkUp { addr: A, handle: H, by_device: false };
     let first = Event::Note { addr: A, note: Note::SecuresFirst };
-    let encrypted = Event::Encrypted { addr: A, key_size: Some(16) };
+    let encrypted = Event::Encrypted { addr: A, key_size: Some(16), aes_ccm: false };
     assert_eq!(s.links[..3], [up, first, encrypted]);
     assert!(matches!(s.links[3], Event::Signaling { handle: H, .. }));
     let completed = s.e.controller_packets(A);

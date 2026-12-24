@@ -282,8 +282,8 @@ import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
 import pipewire_session
-from emu_platform import (LE_GATT, WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link,
-                          socket_path, venv_python)
+from emu_platform import (WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link, socket_path,
+                          venv_python)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -2196,10 +2196,15 @@ LINK_CASES = {
     # and the link goes down only after the sink answered the close of
     # RFCOMM's L2CAP channel, which BTstack sends after the last DLC (#602).
     # The sink answers at once: the order is checked, not the wait.
+    # BlueCaster's own stack says "dropping the ACL link" once every channel
+    # is closed, and has no lines about RFCOMM's.
     'disconnect-hfp': (['--hfp'], ['--duration', '12', '--sessions', '2'], [
         ('bluecaster.log', r'Disconnecting \(session 1.*disconnect: suspend answered.*disconnecting A2DP'
                            r'.*HFP: service level connection released.*shut-down multiplexer'
-                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again', True),
+                           r'.*rfcomm\.c\.\d+: channel closed cid.*dropping the ACL link.*Connecting again'
+                           r"|Bluetooth stack: BlueCaster's own.*Disconnecting \(session 1.*stream suspended"
+                           r'.*disconnecting A2DP.*HFP: service level connection released'
+                           r'.*dropping the ACL link.*Connecting again', True),
         ('bluecaster.log', r'not confirmed|suspend not answered', False),
     ]),
     # The hands-free unit sends AT+BRSF in the frame with its first credits,
@@ -2207,10 +2212,13 @@ LINK_CASES = {
     # channel counts as open (a vivo TWS 5 Pro, #899): the command reaches
     # its HFP connection and is answered once the channel is open. It is
     # neither a failed check nor a channel closed for having no connection.
+    # BlueCaster's own stack gives 7 credits as it asks for the channel, the
+    # others once it counts as open.
     'hfp-early-at': (['--hfp', '--hfp-early-at'], ['--duration', '6'], [
-        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, 0 credits from the AG', True),
+        ('sink.log', r'HFP: AT\+BRSF=\d+ sent with \d+ credits, [07] credits from the AG', True),
         ('bluecaster.log', r"HFP_AG_RX: 'AT\+BRSF=.*RFCOMM_EVENT_CHANNEL_OPENED status 0x0 "
-                           r'.*HFP: service level connection established', True),
+                           r'.*HFP: service level connection established'
+                           r"|Bluetooth stack: BlueCaster's own.*HFP: service level connection established", True),
         ('sink.log', r'HFP: battery sent with AT\+XAPL: OK OK', True),
         ('bluecaster.log', r'check failed|without an HFP connection|service level connection failed', False),
         ('sink.log', r'HFP-HF protocol failed', False),
@@ -2509,12 +2517,10 @@ LINK_CASES = {
     # EarFun earbuds with Qualcomm's Device ID (no maker named), developer
     # mode on, every maker on Auto: probed, SoundPEATS first, whose firmware
     # read alone gets EarFun's model code and hands over; EarFun takes it
-    # and its noise control works. Nothing of SoundPEATS' but that read. QCY
-    # is reached over GATT, so only on Windows (LE_GATT).
+    # and its noise control works. Nothing of SoundPEATS' but that read.
     'earfun-probe': (EARFUN_SINK + ['--earfun', 'aptx', '--earfun-nc', '--device-id', '1:000A:FFFF'],
                      ['--duration', '20', '--ipc'], [
-        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus'
-                           + (', QCY' if WINDOWS else '') + r' \(4 by a probe\)', True),
+        ('bluecaster.log', r'earbuds control: makers tried in turn: SoundPEATS, EarFun, Moondrop, Baseus, QCY \(4 by a probe\)', True),
         ('bluecaster.log', r'SoundPEATS: model code TW600-3091 is EarFun.s, nothing written.*'
                            r'SoundPEATS: no answer of theirs to the probe, trying EarFun instead', True),
         ('bluecaster.log', r'EarFun: the earbuds answered its probe as theirs', True),
@@ -2562,8 +2568,6 @@ LINK_CASES = {
         ('bluecaster.log', r'TOZO: control channel open', False),
     ]),
 }
-# Link cases whose earbuds are controlled over GATT
-LINK_LE_GATT = {'tozo-le'}
 # Link cases whose sink has another address than SINK_ADDRESS
 LINK_ADDRESSES = {'tozo-le': TOZO_ADDRESS}
 # Dual-mode pairing cases (issue #86): sink options, BlueCaster runs ('le' or
@@ -3645,7 +3649,7 @@ def main_link(args):
         print_result(failures, detail)
         return case, failures
 
-    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: LINK_CASES[c][1] + [LE_GATT] * (c in LINK_LE_GATT)),
+    finish(run_cases(args, wanted, skip_windows_only(one, lambda c: LINK_CASES[c][1]),
                      out_dir=lambda c: os.path.join(args.out, 'link-' + c)), 'link cases', args)
 
 
