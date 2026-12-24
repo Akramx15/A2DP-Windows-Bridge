@@ -43,6 +43,7 @@ macro_rules! out {
     }};
 }
 
+use bluecaster_core::adapter_way::{self, WaySetting};
 use bluecaster_core::{
     HeadsetMic, NamedController, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState,
     VolumeSync,
@@ -94,7 +95,10 @@ Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
   -l                  list the Bluetooth devices paired with Windows and exit
   -u <adapter>          USB Bluetooth adapter to use when several have WinUSB:
                         instance ID (USB\\VID_0BDA&PID_8771\\...), device path
-                        (\\\\?\\usb#vid_0bda&pid_8771#...) or VID:PID (0bda:8771)
+                        (\\\\?\\usb#vid_0bda&pid_8771#...) or VID:PID (0bda:8771).
+                        On Linux, also the adapter's system name (hci0)
+  --adapter-way <way>   Linux: how to use the adapter: auto (default; direct if
+                        possible), direct, or system (the system's driver)
   -c <codec>           ldac, aptxhd, aptxll, aptx, aptxad, sbcxq, sbc, aac, lhdcv5, opus, opus05, ssc, faststream, auto (default)
   -q <quality>          hq (default); sq, mq for LDAC and LHDC V5; mhq for LHDC V5; ll (low latency)
                         for aptX Adaptive (other codecs: hq, their highest bit rate)
@@ -331,8 +335,8 @@ More headphones (developer tool):
 
 Development / testing:
   --hci-tcp <host:port> H4 over TCP to a virtual controller (tools/emu)
-  --hci-socket <hciN>   Use a Bluetooth adapter through the system's driver
-                        (Linux; e.g. hci0). No headset microphone
+  --hci-socket <hciN>   Use this adapter through the system's driver (Linux;
+                        e.g. hci0), regardless of the settings
   --hci-capture <path>  HCI capture (.pklg) of the whole run: no audio, addresses,
                         device names, pairing keys or keyboard and mouse input
   --hci-capture-keep <what>
@@ -411,6 +415,8 @@ struct Args {
     list: bool,
     /// -u: the adapter, as given and as parsed
     usb: Option<(String, UsbSelector)>,
+    /// --adapter-way: in place of the setting
+    adapter_way: Option<WaySetting>,
     codec: Option<CodecKind>,
     quality: Quality,
     abr: bool,
@@ -676,6 +682,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         device_name: String::new(),
         list: false,
         usb: None,
+        adapter_way: None,
         codec: None,
         quality: Quality::High,
         abr: false,
@@ -755,9 +762,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "-l" => a.list = true,
             "-u" => {
                 let u = value(&mut it, "-u")?;
-                let selector = UsbSelector::from_arg(&u)?;
-                a.usb = Some((u.trim().to_string(), selector));
+                a.usb = Some((u.trim().to_string(), adapter_arg(&u)?));
             }
+            "--adapter-way" => a.adapter_way = Some(way_arg(&value(&mut it, "--adapter-way")?)?),
             "-c" => {
                 let c = value(&mut it, "-c")?;
                 a.codec = if c.eq_ignore_ascii_case("auto") {
@@ -1304,6 +1311,9 @@ fn run_command(args: &[String]) -> i32 {
         }
         (None, Some((u, _))) => outln!("Transport: {}, adapter {u}", system::USB_TRANSPORT),
         (None, None) => outln!("Transport: {}", system::USB_TRANSPORT),
+    }
+    if let Some(way) = a.adapter_way {
+        bluecaster_core::adapter_way::force(way);
     }
     let capture = HciCapture::new();
     capture.set_keep(a.hci_capture_keep);
@@ -3137,6 +3147,24 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
     code
 }
 
+/// The adapter after `-u`. On Linux also the name its controller has now:
+/// the core puts the adapter in its place.
+pub(crate) fn adapter_arg(arg: &str) -> Result<UsbSelector, String> {
+    let name = arg.trim();
+    if adapter_way::CHOICE && hci_transport::hci_socket::is_controller_name(name) {
+        return Ok(UsbSelector { instance_id: Some(name.to_owned()), ..Default::default() });
+    }
+    UsbSelector::from_arg(arg)
+}
+
+/// The way after `--adapter-way`
+pub(crate) fn way_arg(arg: &str) -> Result<WaySetting, String> {
+    if !adapter_way::CHOICE {
+        return Err("--adapter-way is only for Linux".into());
+    }
+    WaySetting::from_key(arg).ok_or_else(|| format!("--adapter-way takes auto, direct or system, not {arg}"))
+}
+
 /// --hci-tcp or --hci-socket: the controller in place of a USB adapter
 fn named_controller(a: &Args) -> Option<NamedController> {
     let system = a.hci_socket.clone().map(NamedController::System);
@@ -3692,6 +3720,21 @@ mod tests {
         // Above 53 with the settings not held to the device's list (issue #839)
         assert!(parse(&args("--cli --sbc-bitpool 250")).is_err());
         assert_eq!(parse(&args("--cli --unlisted-options --sbc-bitpool 250")).unwrap().sbc_bitpool, 250);
+    }
+
+    #[test]
+    fn an_adapter_and_the_way_to_it_are_named() {
+        let named = |line: &str| parse(&args(line)).map(|a| (a.usb.map(|(_, s)| s.instance_id), a.adapter_way));
+        let hci1 = named("--cli -u hci1 --adapter-way system");
+        if adapter_way::CHOICE {
+            assert_eq!(hci1, Ok((Some(Some("hci1".into())), Some(WaySetting::System))));
+            assert!(named("--cli --adapter-way usb").is_err());
+        } else {
+            assert!(hci1.is_err());
+            assert!(named("--cli --adapter-way auto").is_err());
+        }
+        assert!(named("--cli -u hcix").is_err());
+        assert_eq!(named("--cli -u 0bda:8771"), Ok((Some(None), None)));
     }
 
     #[test]

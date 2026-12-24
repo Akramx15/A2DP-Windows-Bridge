@@ -16,8 +16,9 @@ driver-proto.workspace = true
 hci-open-proto.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# hci_socket::linux: the socket passed to this process, poll and eventfd
-rustix = { version = "1", features = ["event", "net"] }
+# hci_socket::linux: the socket passed to this process, poll and eventfd, and
+# whether the helper program has its privilege
+rustix = { version = "1", features = ["event", "fs", "net", "process"] }
 
 [target.'cfg(windows)'.dependencies]
 # SCO over WinUSB isochronous pipes (usb.rs), the FFI side

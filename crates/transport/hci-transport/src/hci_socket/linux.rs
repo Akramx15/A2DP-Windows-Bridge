@@ -5,6 +5,7 @@
 use std::io::{self, IoSliceMut};
 use std::mem::MaybeUninit;
 use std::os::fd::{AsFd, OwnedFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -12,11 +13,12 @@ use std::time::{Duration, Instant};
 
 use hci_open_proto::{Answer, MAX_ANSWER, PROGRAM, Refusal};
 use rustix::event::{EventfdFlags, PollFd, PollFlags, eventfd, poll};
+use rustix::fs::{Access, access, getxattr};
 use rustix::io::Errno;
 use rustix::net::sockopt::{Timeout, set_socket_timeout};
 use rustix::net::{RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, recv, recvmsg};
 
-use super::{HciSocket, OpenFailure, Opener, SEND_TIMEOUT};
+use super::{HciSocket, Helper, OpenFailure, Opener, SEND_TIMEOUT};
 
 /// Where packages and the install script put the helper
 const INSTALLED: [&str; 2] = ["/usr/libexec/bluecaster", "/usr/local/libexec/bluecaster"];
@@ -36,9 +38,37 @@ impl Opener for SystemOpener {
         if hci_open_proto::controller_index(controller).is_none() {
             return Err(OpenFailure::Refused(Refusal::BadName));
         }
-        let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
-        open_with(&helpers(beside), controller)
+        open_with(&helpers(beside()), controller)
     }
+}
+
+/// The folder of this program
+fn beside() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.parent()?.to_path_buf())
+}
+
+/// The best of the helpers an open would ask
+pub fn helper() -> Helper {
+    state_of(&helpers(beside()), rustix::process::geteuid().is_root())
+}
+
+fn state_of(helpers: &[PathBuf], root: bool) -> Helper {
+    let mut there = helpers.iter().filter(|h| h.is_file()).peekable();
+    if there.peek().is_none() {
+        Helper::Missing
+    } else if there.any(|h| access(h, Access::EXEC_OK).is_ok() && (root || privileged(h))) {
+        Helper::Ready
+    } else {
+        Helper::NotAllowed
+    }
+}
+
+/// Whether the file gives its privilege to whoever starts it: a capability,
+/// or root's own. One that cannot be told is taken to: the open says why it
+/// fails.
+fn privileged(helper: &Path) -> bool {
+    let set_uid = std::fs::metadata(helper).is_ok_and(|m| m.uid() == 0 && m.mode() & 0o4000 != 0);
+    set_uid || !matches!(getxattr(helper, "security.capability", &mut [0u8; 64]), Err(Errno::NODATA))
 }
 
 /// Where the helper may be, in the order asked. Never PATH or the current
@@ -226,6 +256,17 @@ mod tests {
         assert!(found.iter().all(|p| p.is_absolute()));
         assert_eq!(opened(&["/nonexistent/x".into()]), Some(OpenFailure::HelperMissing));
         assert_eq!(SystemOpener.open("eth0").err(), Some(OpenFailure::Refused(Refusal::BadName)));
+    }
+
+    #[test]
+    fn a_helper_without_its_privilege_is_told_before_it_is_started() {
+        let s = Script::new("state", "exit 3");
+        let missing = PathBuf::from("/nonexistent/x");
+        assert_eq!(state_of(std::slice::from_ref(&missing), true), Helper::Missing);
+        assert_eq!(state_of(&[missing.clone(), s.file()], false), Helper::NotAllowed);
+        assert_eq!(state_of(&[missing, s.file()], true), Helper::Ready);
+        std::fs::set_permissions(s.file(), std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(state_of(&[s.file()], true), Helper::NotAllowed);
     }
 
     #[test]

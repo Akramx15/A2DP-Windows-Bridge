@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use audio_capture::{
     Capture, CaptureError, CaptureOptions, EndReason, Format, Running, Sink, Source, default_render_device, mix_format,
-    render_devices, set_default_render_device,
+    render_devices, set_default_render_device, watch_devices,
 };
 use pipewire::context::ContextRc;
 use pipewire::loop_::Timeout;
@@ -213,6 +213,17 @@ fn default_is(id: &str) {
         assert!(Instant::now() < end, "{id} is not the default device: {list:?}, chosen: {}", configured());
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Ends PipeWire. The session starts it again, with a new silent device.
+fn restart_pipewire() {
+    let pid = std::fs::read_to_string(format!("{}/pipewire.pid", std::env::var("XDG_RUNTIME_DIR").unwrap())).unwrap();
+    pw("kill", &[&pid]);
+    wait("PipeWire's end", || !pw("pw-cli", &["ls", "Metadata"]).contains("\"default\""));
+    wait("PipeWire", || render_devices().is_ok());
+    wait("session manager", || pw("pw-cli", &["ls", "Metadata"]).contains("\"default\""));
+    add_sink(SPEAKERS);
+    default_is(SPEAKERS);
 }
 
 fn configured() -> String {
@@ -475,6 +486,44 @@ fn the_delay_is_short() {
         }
         assert!(delays[10] < Duration::from_millis(60), "{delays:?}");
     }
+}
+
+#[test]
+fn changes_of_the_devices_are_told() {
+    let Some(_one) = session() else { return };
+    const HEADSET: &str = "test-told";
+    wait("the devices", || render_devices().is_ok_and(|d| !d.is_empty()));
+    let (tx, told) = mpsc::channel();
+    let tell = move || {
+        let _ = tx.send(());
+    };
+    let watch = watch_devices(Box::new(tell)).unwrap();
+    // What an earlier test left to settle
+    while told.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    let listed = || render_devices().unwrap().iter().any(|d| d.id == HEADSET);
+
+    add_sink(HEADSET);
+    told.recv_timeout(WAIT).expect("a device came");
+    wait("the new device", listed);
+    while told.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    set_default_render_device(HEADSET).unwrap();
+    told.recv_timeout(WAIT).expect("the default device changed");
+    default_is(HEADSET);
+    set_default_render_device(SPEAKERS).unwrap();
+    default_is(SPEAKERS);
+    while told.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    remove_sink(HEADSET);
+    told.recv_timeout(WAIT).expect("a device went");
+    wait("the device's end", || !listed());
+
+    // The watch goes on after a restart of PipeWire
+    restart_pipewire();
+    while told.recv_timeout(Duration::from_secs(1)).is_ok() {}
+    add_sink(HEADSET);
+    told.recv_timeout(WAIT).expect("a device came in the new session");
+    wait("the new session's device", listed);
+    remove_sink(HEADSET);
+    drop(watch);
 }
 
 #[test]

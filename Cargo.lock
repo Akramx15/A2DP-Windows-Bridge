@@ -6853,6 +6853,7 @@ dependencies = [
  "nusb",
  "oo7",
  "os-api",
+ "rustix",
  "security-framework",
  "tracing",
  "tracing-subscriber",

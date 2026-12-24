@@ -8,6 +8,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use bluecaster_core::adapter_watch::{AdapterChange, AdapterWatcher};
+use bluecaster_core::adapter_way::{Way, WaySetting};
 use bluecaster_core::default_input::{DefaultInput, Want as InputWant};
 use bluecaster_core::diag::AudioRates;
 use bluecaster_core::matrix_mix::{self, Target};
@@ -995,6 +996,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         bt_chip_fw_stem: s.bt_chip_fw_stem.clone(),
         realtek_custom_firmware: s.realtek_custom_firmware,
         adapter_id: s.adapter_id.clone(),
+        adapter_way: s.adapter_way.clone(),
         auracast_adapter_id: s.auracast_adapter_id.clone(),
         auracast_assist_adapter_id: s.auracast_assist_adapter_id.clone(),
         adapter_filter: s.adapter_filter,
@@ -1314,6 +1316,7 @@ fn merge_settings(base: &CoreSettings, s: &Settings) -> CoreSettings {
     c.bt_chip_fw_stem = s.bt_chip_fw_stem.clone();
     c.realtek_custom_firmware = s.realtek_custom_firmware;
     c.adapter_id = s.adapter_id.trim().to_string();
+    c.adapter_way = WaySetting::from_key(&s.adapter_way).unwrap_or_default().key().to_owned();
     c.auracast_adapter_id = s.auracast_adapter_id.trim().to_string();
     c.auracast_assist_adapter_id = s.auracast_assist_adapter_id.trim().to_string();
     c.adapter_filter = s.adapter_filter;
@@ -1605,6 +1608,12 @@ fn adapter_health(
     health
 }
 
+/// Why no way of this system reaches the adapter (Linux)
+fn refused(a: &bluecaster_core::adapter::Adapter) -> Option<ipc::AdapterHealth> {
+    let Some(Way::Refused(key)) = a.way else { return None };
+    Some(ipc::AdapterHealth { issue: ipc::AdapterIssue::Problem, message: Msg::new(key), fix: None })
+}
+
 /// [`adapter_health`]'s rule for what a repair left: the health to show and
 /// whether the memo is over. An assignment that needs Windows restarted (or
 /// the adapter replugged) says so, whatever Device Manager shows
@@ -1645,7 +1654,9 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     let health: Vec<Option<ipc::AdapterHealth>> = adapters
         .iter()
         .zip(&packages)
-        .map(|(a, p)| adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver(), shipped))
+        .map(|(a, p)| {
+            adapter_health(&a.device, &radios, p.as_ref(), settings.own_driver(), shipped).or_else(|| refused(a))
+        })
         .collect();
     // An adapter nothing has open tells its address itself (issue #786)
     if let Some(busy) = busy {
@@ -1719,9 +1730,12 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 crate::system::driver::DriverKind::Other => DriverKind::Other,
                 crate::system::driver::DriverKind::None => DriverKind::None,
             };
+            // The system's driver loads the firmware itself: none is missing
+            let own_firmware = !matches!(a.way, Some(Way::System(_)));
             let (chip_pid, fw_stem) = adapter_chip(vendor, a.realtek_pid, settings);
-            let files = chips::firmware_files(chip_pid, fw_stem);
-            let mut check = chips::firmware_check(&paths::firmware_dir(config_dir), chip_pid, fw_stem);
+            let files = chips::firmware_files(chip_pid, fw_stem).filter(|_| own_firmware);
+            let mut check =
+                chips::firmware_check(&paths::firmware_dir(config_dir), chip_pid, fw_stem).filter(|_| own_firmware);
             let mut file_names = files.clone().map(|(f, c)| vec![f, c]).unwrap_or_default();
             // Realtek's Windows driver's firmware comes first, with no config
             // file (issue #86): no download is asked for then. Custom
@@ -1751,6 +1765,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 &paths::firmware_dir(config_dir),
                 realtek_usb_firmware(),
             )
+            .filter(|_| own_firmware)
             .map(|p| firmware_source(&p, vendor, driver_installed));
             // The driver's firmware and its version (issue #86): Realtek's
             // and the other vendors' as found now, else as their loader
@@ -1792,7 +1807,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 firmware_from_driver: from_driver,
                 firmware_driver: driver_fw.is_some(),
                 firmware_invalid: check.and_then(|c| c.invalid_file),
-                vendor_note: vendor_note(vendor, vid, pid),
+                vendor_note: vendor_note(vendor, vid, pid).filter(|_| own_firmware),
                 restart_needed: a.device.status.restart_pending()
                     || health.as_ref().is_some_and(|h| h.issue == ipc::AdapterIssue::RestartPending),
                 le_audio: remembered.le_audio,
@@ -1819,6 +1834,11 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 health,
                 driver_packages,
                 firmware_source,
+                way: match a.way {
+                    Some(Way::Direct) => Some(ipc::AdapterWay::Direct),
+                    Some(Way::System(_)) => Some(ipc::AdapterWay::System),
+                    Some(Way::Refused(_)) | None => None,
+                },
             }
         })
         .collect();
@@ -2544,6 +2564,7 @@ fn chip_changed(before: &CoreSettings, after: &CoreSettings) -> bool {
         || before.bt_chip_fw_stem != after.bt_chip_fw_stem
         || before.realtek_custom_firmware != after.realtek_custom_firmware
         || !before.adapter_id.eq_ignore_ascii_case(&after.adapter_id)
+        || before.adapter_way != after.adapter_way
 }
 
 /// The codec and what it runs with: "LDAC 990 kbps | 96 kHz | 24-bit | ABR"
@@ -9138,6 +9159,7 @@ mod tests {
             problem_code: None,
             health: None,
             driver_packages: None,
+            way: None,
             firmware_source: None,
         }
     }
@@ -11044,6 +11066,7 @@ mod tests {
         assert!(chip_changed(&a, &CoreSettings { bt_chip_fw_stem: "rtl8761bu".into(), ..a.clone() }));
         assert!(chip_changed(&a, &CoreSettings { realtek_custom_firmware: true, ..a.clone() }));
         assert!(chip_changed(&a, &CoreSettings { adapter_id: "USB\\VID_8087&PID_0033\\1".into(), ..a.clone() }));
+        assert!(chip_changed(&a, &CoreSettings { adapter_way: "system".into(), ..a.clone() }));
     }
 
     #[test]

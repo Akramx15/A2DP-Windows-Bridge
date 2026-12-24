@@ -2,7 +2,12 @@
 
 use std::io;
 
-use super::{HciSocket, OpenFailure, Opener};
+use super::{HciSocket, Helper, OpenFailure, Opener};
+
+/// None is needed: nothing opens
+pub fn helper() -> Helper {
+    Helper::Missing
+}
 
 pub struct SystemOpener;
 

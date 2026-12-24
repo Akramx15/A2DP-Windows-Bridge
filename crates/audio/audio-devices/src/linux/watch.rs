@@ -29,6 +29,7 @@ use pipewire::spa::utils::dict::DictRef;
 use pipewire::types::ObjectType;
 
 use crate::CaptureError;
+use crate::notify::Told;
 
 /// The target of audio-capture's device log lines, which log filters match on
 const LOG_TARGET: &str = "audio_capture::devices";
@@ -146,6 +147,19 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Who is told that a device or a default device may have changed
+static TELL: Mutex<Option<mpsc::Sender<Told>>> = Mutex::new(None);
+
+pub(crate) fn tell(to: Option<mpsc::Sender<Told>>) {
+    *lock(&TELL) = to;
+}
+
+fn may_have_changed() {
+    if let Some(to) = &*lock(&TELL) {
+        let _ = to.send(Told::MayHaveChanged);
+    }
+}
+
 /// The running watch, started if there is none
 fn watch(slot: &mut Slot) -> Result<&Watch, CaptureError> {
     if !slot.watch.as_ref().is_some_and(|w| w.alive.load(Ordering::Acquire)) {
@@ -203,6 +217,7 @@ fn start() -> Result<Watch, CaptureError> {
             impl Drop for Ended {
                 fn drop(&mut self) {
                     self.0.store(false, Ordering::Release);
+                    may_have_changed();
                 }
             }
             let ended = Ended(thread_alive);
@@ -308,8 +323,10 @@ fn run(
                 Some(Bound::Node { .. }) => devices.list.retain(|e| e.global != id),
                 Some(Bound::Defaults { .. }) => devices.defaults.clear(),
                 Some(Bound::Settings { .. }) => devices.settings.clear(),
-                None => {}
+                None => return,
             }
+            drop(devices);
+            may_have_changed();
         })
         .register();
 
@@ -347,6 +364,7 @@ fn bind_node(
 ) -> Option<Bound> {
     let new = entry(object.id, object.props?)?;
     lock(devices).list.push(new);
+    may_have_changed();
     let node: Node = registry.bind(object).ok()?;
     let (id, devices) = (object.id, devices.clone());
     // The channels are only in the node's own properties
@@ -354,8 +372,9 @@ fn bind_node(
         .add_listener_local()
         .info(move |info| {
             let Some(new) = info.props().and_then(|p| entry(id, p)) else { return };
-            if let Some(e) = lock(&devices).list.iter_mut().find(|e| e.global == id) {
+            if let Some(e) = lock(&devices).list.iter_mut().find(|e| e.global == id && **e != new) {
                 *e = new;
+                may_have_changed();
             }
         })
         .register();
@@ -387,6 +406,10 @@ fn bind_metadata(
                 // Every key is gone
                 (true, None) => devices.defaults.clear(),
                 (false, None) => devices.settings.clear(),
+            }
+            drop(devices);
+            if defaults {
+                may_have_changed();
             }
             0
         })

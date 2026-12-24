@@ -110,6 +110,7 @@
   "error.connect_link_lost": "Bağlantı hemen koptu. Yeniden deneyin veya bağdaştırıcıyı cihaza yaklaştırın.",
   "error.connect_refused": "Cihaz bağlantıyı sonlandırdı. Cihaz kapanıyor, şarj oluyor veya başka bir cihaza bağlı olabilir. Cihazı denetleyip yeniden deneyin.",
   "error.connect_auth_failed": "Kimlik doğrulama başarısız oldu. Cihazı eşleştirme moduna alın veya cihazın bu bilgisayarla eşleştirmesini kaldırın, sonra yeniden deneyin.",
+  "error.pairings_locked": "BlueCaster kayıtlı eşleştirmelere erişemiyor. BlueCaster'ı yeniden başlatın ve sorulduğunda erişime izin verin.",
   "error.pairing_hint": "Bağlanılamadı. Cihazın eşleştirme modunda olduğundan emin olun.",
   "error.le_audio_disabled": "Bu ses cihazı yalnızca LE Audio üzerinden eşleştirilmiş, ancak Windows ile paylaşım ayarlıyken LE Audio kapalıdır. Araçlar > Çevre birimleri bölümünden paylaşımı kapatın. Cihazı LE Audio olmadan bağlamak için cihazı kaldırıp yeniden ekleyin.",
   "error.le_audio_unavailable": "LE Audio başlatılamadı. Bu Bluetooth bağdaştırıcısı LE Audio'yu desteklemiyor olabilir.",
