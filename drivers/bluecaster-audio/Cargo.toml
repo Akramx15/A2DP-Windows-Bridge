@@ -5,7 +5,7 @@
 # build without the WDK, so this crate is not one of its members.
 
 [workspace]
-members = ["audio-check", "packet-clock"]
+members = ["audio-check", "cables", "packet-clock"]
 
 [package]
 # cargo-wdk names every file after the package (bluecasteraudio.inx,
