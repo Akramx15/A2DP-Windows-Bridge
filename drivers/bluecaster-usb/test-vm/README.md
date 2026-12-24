@@ -113,7 +113,7 @@ the default. Add `-Driver audio` to a command to work on the
 | `snapshot [name]`, `revert [name]` | Shuts the VM down and takes a snapshot; restores one and starts the VM |
 | `sign` | Signs the package's `.sys` and `.cat` with the test certificate, into `out\pkg` |
 | `deploy` | `sign`, copies the package (and `AppFiles`) to `C:\bc-test\app`, runs `pnputil /add-driver` |
-| `install`, `remove` | Audio driver only: `deploy`, then create the device; remove all devices of the driver, their records and the package |
+| `install`, `remove` | Audio driver only: `deploy`, then add the first cable, or update the existing ones; remove all cables, their records and the package |
 | `run <command>` | Runs a PowerShell command in the guest and returns its exit code |
 | `verifier on\|off\|query` | Driver Verifier (standard checks, I/O verification included) on the driver |
 | `dump` | Fetches `MEMORY.DMP` and minidumps into `out\dumps\<time>`, runs `!analyze -v` with kd |

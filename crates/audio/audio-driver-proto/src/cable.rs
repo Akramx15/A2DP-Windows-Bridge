@@ -17,6 +17,15 @@ pub const INSTANCE_PREFIX: &str = r"ROOT\BLUECASTERAUDIO\";
 /// device starts.
 pub const SAMPLE_RATE_VALUE: &str = "SampleRate";
 
+/// The value in the same key with the cable's name (REG_SZ). Windows clears a
+/// device's own name whenever it installs or updates the driver, so the
+/// driver names the device again when it starts.
+pub const NAME_VALUE: &str = "CableName";
+
+/// Longest name of a cable, in UTF-16 units: device names in Windows' own
+/// lists are cut not far beyond that
+pub const MAX_NAME: usize = 64;
+
 /// The rates a cable offers, in Hz; the default first
 pub const RATES: [u32; 4] = [48_000, 44_100, 88_200, 96_000];
 

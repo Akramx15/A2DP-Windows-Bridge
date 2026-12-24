@@ -17,13 +17,15 @@ bundled virtual audio cables, and will read the audio directly from the driver.
 
 Status:
 
-- **The speaker ran in a test VM on Windows 11.** A test program received the
-  samples unchanged. The
+- **The cable works in a test VM on Windows 11**, also with 64 cables. In
+  exclusive mode, the samples arrive unchanged in all 12 formats. The
   [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
   lists the test results.
-- **The microphone and several cables have never run in Windows.** They build
-  for x64 and ARM64, and unit tests simulate them. The
-  [VM checklist](#vm-checklist) lists what to test.
+- **Long event-driven runs often lose audio in the VM.** The VM stands still for
+  10 ms or more several times a minute, also without the driver. A long run on a
+  real PC has to show that nothing else loses audio.
+- **The samples in shared mode are not compared yet.** That needs someone signed
+  in to the VM.
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
   run-time behaviour come from Microsoft's documentation and samples, unless
   they say that we measured them.
@@ -134,6 +136,12 @@ record. The two ends must have the same rate there. To rule out a mismatch,
 limit a cable to one rate: `audio-cable rate 1 48000`. Then both ends offer
 only this rate.
 
+**A new rate needs new endpoints.** Windows asks an endpoint for its formats only
+when it is new, and keeps the answer. After a mere restart with another rate,
+shared mode failed to open. The library therefore installs the driver on the
+cable again, and Windows creates new endpoints. After `rate <number> all`, both
+ends keep the last rate until someone changes it in the sound settings.
+
 **Copy-protected audio** is recorded as silence, as on the private device.
 
 **The microphone and the private device work at the same time.** A program can read the private device while
@@ -142,15 +150,19 @@ an app writes it, the microphone when it plays.
 
 ### Delay through the cable
 
-These numbers are arithmetic, not measurements. `P` is the period.
+This is the arithmetic. `P` is the period.
 
 | Player | From the app's write to the recorded packet |
 |---|---|
 | Event-driven | `P` until the audio plays, then up to `P` until the recording's packet is full: 10 to 20 ms with 10 ms, 3 to 6 ms with 3 ms |
 | Timer-driven | Most of the app's own buffer, then up to one period of the recording |
 
-In shared mode, the audio engine adds its own buffers on both sides.
-`audio-check loop` measures the whole way.
+In the VM we measured medians of 10 to 21 ms for event-driven streams with
+10 ms, and 2.6 to 6 ms with 3 ms. Timer-driven streams took 103 to 118 ms, because
+the test program fills a large buffer.
+
+In shared mode, the audio engine adds its own buffers on both sides. We have not
+measured that yet.
 
 ### A microphone that BlueCaster feeds (design only)
 
@@ -185,23 +197,26 @@ entry in Device Manager.
 `ROOT\BLUECASTERAUDIO\0003`. It stays until the cable is removed. The tool takes
 the lowest free number, so a number can be used again later.
 
-**The practical ceiling** is Windows, not the driver. We do not know how many
-audio devices Windows handles well, and have to test that.
+**The practical ceiling** is Windows, not the driver. In the VM, 64 cables worked,
+and adding one still took under a second. We have not seen how Windows' sound
+settings cope with so many devices.
 
-**Endpoint IDs.** Microsoft says that an ID survives restarts, but may change
-when the driver is upgraded. Windows 11 24H2 adds a stable ID, which Windows
-tries to keep. An update may therefore reset an app's choice of device.
+**Endpoint IDs.** They survived every restart of the VM and every rename.
+**Every driver update changed them**, and so does a new sample rate. Apps that
+remember a device by its ID lose their choice then. Windows 11 24H2 adds a stable
+ID, which Windows tries to keep. We have not looked at it yet.
 
 **The private device** of a cable is the child of its device. A program finds
 the cable's number through the parent's instance ID and does not have to open
 anything (`audio-cables`, module `private_device`).
 
-We have not verified in Windows yet:
+**The circuits' component IDs** are the same in every cable. Microsoft's
+documentation does not say whether that is allowed. It works in the VM.
 
-- that several devices may share the circuits' component IDs, as Microsoft's
-  documentation does not say
-- that the endpoints show the cable's name, and that a rename changes the
-  names of existing endpoints
+**The name** is in the device's hardware key, in the value `CableName`. Windows
+clears a device's own name whenever a driver is installed or updated, so the
+driver sets the name again at every start. The endpoints show this name, and a
+rename changes existing endpoints too.
 
 ## Managing cables
 
@@ -213,7 +228,8 @@ would call the same functions.
 |---|---|---|
 | `list` | No | None |
 | `add`, `remove` | Yes | This cable only |
-| `rename`, `set_rate` | Yes | Restarts this cable |
+| `rename` | Yes | Restarts this cable |
+| `set_rate` | Yes | Restarts this cable and gives it new endpoints |
 | `status` | Yes, as it opens the private device | None |
 
 `status` returns the format that plays, the format that records, whether a
@@ -270,8 +286,9 @@ its own.
   therefore works with a newer driver.
 - A higher major number breaks older programs, so both products must support it
   before either ships it.
-- An update restarts every cable. If one is in use, Windows may ask for a
-  restart.
+- An update restarts every cable and gives it new endpoints. If one is in use,
+  Windows may ask for a restart. Updates should therefore be rare, and the
+  installer should say that apps may need the cable chosen again.
 
 **The private device without BlueCaster** is still there, but only SYSTEM and
 administrators can open it, and nobody needs it for the cable to work. If we
@@ -364,7 +381,8 @@ account of how other open-source drivers got their signature.
   scale. The driver cannot turn this off. How a single app at full volume
   comes through has to be measured.
 
-In the VM, exclusive mode was bit-perfect in all 12 formats. We could not
+In the VM, exclusive mode was bit-perfect in all 12 formats, both to the
+microphone and to the private device. We could not
 measure shared mode, because Windows plays silence until someone signs in.
 
 What the driver does for unchanged samples:
@@ -514,9 +532,9 @@ stays in developer mode until the release.
    private interface, pending reads and silence for protected audio. A test
    tool compares the received samples with the played ones. Shared mode and
    protected audio are still open.
-4. **The cable** (written, not run). Adds the microphone, any number of cables,
-   the library and the command-line tool. The [VM checklist](#vm-checklist)
-   comes next.
+4. **The cable** (done in the VM for exclusive mode). Adds the microphone, any
+   number of cables, the library and the command-line tool. The
+   [VM checklist](#vm-checklist) lists what is open.
 5. **BlueCaster as a reader.** Adds a developer-mode audio source beside loopback
    and the bundled cables, and measures the delay of all three.
 6. **Two installers.** The standalone one, and the optional part of BlueCaster,
@@ -540,32 +558,27 @@ stays in developer mode until the release.
 Run with Driver Verifier on, as in the
 [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#testing-in-the-vm).
 
-One cable:
+**Still open:**
 
-1. The speaker and the microphone appear, and both list their formats.
-2. The earlier tests of the speaker still pass: `play`, `compare`, `pause`,
-   `cycle`, `misuse` and `abandon`.
-3. `loop exclusive event 60` is bit-perfect. Repeat for all 12 formats, with
-   `timer`, and with a 3 ms period. Note the delay.
-4. `loop shared event 60` with someone signed in.
-5. `compare` and `loop` at the same time.
-6. Record for an hour without playing, then play. The silence keeps its pace.
-7. Record at 44.1 kHz while 48 kHz plays: an error. Start the recording first:
-   silence, and `status` shows both rates.
-8. Let the guest sleep and wake up while audio plays and records.
+1. `loop shared event 60` with someone signed in.
+2. The default device after a restart, and Windows' sound settings with 32 cables
+   and more. Both need someone signed in.
+3. `loop exclusive event 3600` on a real PC. The VM loses audio in long
+   event-driven runs.
+4. Let the PC sleep and wake up while audio plays and records.
+5. Record for several hours without playing, then play. The silence keeps its
+   pace.
+6. A protected stream: both the microphone and the private device get silence.
 
-Several cables:
+**Repeat after every change to the driver:**
 
-1. `add` a second cable while the first one runs `loop`. The first one stays
-   bit-perfect, also during `rename`, `rate` and `remove` of the second.
-2. Two `loop` runs at the same time, one per cable.
-3. The endpoints show the cables' names. Check again after `rename`.
-4. Restart the guest: same numbers, names, endpoint IDs and default device.
-5. Update the driver: note whether the endpoint IDs change.
-6. Add 32 cables, then more. Note the memory, the start-up time and when
-   Windows' sound settings become slow.
-7. `remove-all`, then look for leftover devices, also under `BLUECASTERAUDIO`.
-   Repeat with `vm.ps1 remove`.
+1. `formats`, `cycle`, `misuse`, `abandon` and `pause`.
+2. `compare` and `loop` in all 12 formats, with `event` and `timer`.
+3. `loop` on two cables at the same time, while a third one is added, renamed,
+   limited to one rate and removed.
+4. After `rate`, `play shared` works at the new rate.
+5. After a restart: same numbers, names, rates and endpoint IDs.
+6. `vm.ps1 remove` leaves no device behind, also under `BLUECASTERAUDIO`.
 
 ## Open questions for the owner
 

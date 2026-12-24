@@ -13,10 +13,12 @@ use crate::acx::{ACX_DEVICE_CONFIG, ACXCIRCUIT, acx_call, device_init_config};
 use crate::cable::Cable;
 use crate::endpoint::{self, End};
 use crate::reader::{self, Reader};
-use crate::wdf::{attributes_with, check, context, hardware_key_value, status, utf16};
+use crate::wdf::{assign_name, attributes_with, check, context, hardware_key_number, status, utf16};
 
 /// audio_driver_proto::cable::SAMPLE_RATE_VALUE
 static SAMPLE_RATE: [u16; 10] = utf16(b"SampleRate");
+/// audio_driver_proto::cable::NAME_VALUE
+static CABLE_NAME: [u16; 9] = utf16(b"CableName");
 
 struct DeviceContext {
     reader: Reader,
@@ -78,7 +80,10 @@ unsafe fn add_device(mut init: PWDFDEVICE_INIT) -> Result<(), NTSTATUS> {
     // SAFETY: the device exists and has a DeviceContext; no other callback
     // of it runs before this function returns.
     unsafe {
-        let rate = hardware_key_value(device, &SAMPLE_RATE);
+        // Before the circuits are there, as Windows names the endpoints after
+        // the device
+        assign_name(device, &CABLE_NAME);
+        let rate = hardware_key_number(device, &SAMPLE_RATE);
         let context = DeviceContext {
             reader: Reader::new(device)?,
             cable: Cable::new(device)?,

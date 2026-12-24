@@ -10,8 +10,8 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED,
     AUDCLNT_SHAREMODE, AUDCLNT_SHAREMODE_EXCLUSIVE, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
     DEVICE_STATE_ACTIVE, EDataFlow, IAudioCaptureClient, IAudioClient, IAudioClient3, IAudioClock, IAudioRenderClient,
-    IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVEFORMATEX, WAVEFORMATEXTENSIBLE,
-    WAVEFORMATEXTENSIBLE_0, eCapture, eRender,
+    IDeviceTopology, IMMDevice, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator, WAVEFORMATEX,
+    WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eCapture, eRender,
 };
 use windows::Win32::Media::KernelStreaming::{
     KSDATAFORMAT_SUBTYPE_PCM, SPEAKER_FRONT_LEFT, SPEAKER_FRONT_RIGHT, WAVE_FORMAT_EXTENSIBLE,
@@ -142,8 +142,9 @@ pub fn endpoints(flow: EDataFlow) -> Result<Vec<(String, IMMDevice)>> {
     }
 }
 
-/// BlueCaster's speaker, or the endpoint whose name contains
-/// AUDIO_CHECK_DEVICE, to compare with another driver
+/// The speaker of cable AUDIO_CHECK_CABLE, or of the one with the lowest
+/// number; with AUDIO_CHECK_DEVICE, the endpoint whose name contains that, to
+/// compare with another driver
 pub fn speaker() -> std::result::Result<IMMDevice, String> {
     endpoint(eRender)
 }
@@ -154,12 +155,41 @@ pub fn microphone() -> std::result::Result<IMMDevice, String> {
 }
 
 fn endpoint(flow: EDataFlow) -> std::result::Result<IMMDevice, String> {
-    let wanted = std::env::var("AUDIO_CHECK_DEVICE").unwrap_or_else(|_| "BlueCaster".into());
     let all = endpoints(flow).map_err(|e| format!("enumerating endpoints: {e}"))?;
+    if let Ok(wanted) = std::env::var("AUDIO_CHECK_DEVICE") {
+        let found = all.into_iter().find(|(name, _)| name.contains(&wanted));
+        return found.map(|(_, device)| device).ok_or_else(|| format!("no active {wanted} endpoint"));
+    }
+    let wanted = crate::reader::wanted_cable()?;
     all.into_iter()
-        .find(|(name, _)| name.contains(&wanted))
+        .filter_map(|(_, device)| cable_of(&device).map(|n| (n, device)))
+        .filter(|(n, _)| wanted.is_none_or(|w| w == *n))
+        .min_by_key(|(n, _)| *n)
         .map(|(_, device)| device)
-        .ok_or_else(|| format!("no active {wanted} endpoint"))
+        .ok_or_else(|| "the cable has no active endpoint".into())
+}
+
+/// The number of the cable an endpoint belongs to. Its names can be equal,
+/// the path of the device behind it cannot.
+pub fn cable_of(device: &IMMDevice) -> Option<u32> {
+    // SAFETY: plain COM calls on live interfaces; the text is freed after its
+    // use.
+    let path = unsafe {
+        let topology: IDeviceTopology = device.Activate(CLSCTX_ALL, None).ok()?;
+        let path = topology.GetConnector(0).ok()?.GetDeviceIdConnectedTo().ok()?;
+        let text = path.to_string();
+        CoTaskMemFree(Some(path.0.cast()));
+        text.ok()?
+    };
+    cable_in(&path)
+}
+
+/// The cable's number in a path like
+/// `{2}.\\?\root#bluecasteraudio#0001#{6994ad04-...}\speaker0`
+fn cable_in(path: &str) -> Option<u32> {
+    let mut parts = path.split('#').map(|part| part.rsplit('\\').next().unwrap_or(part));
+    let id = [parts.next()?, parts.next()?, parts.next()?].join("\\");
+    audio_driver_proto::cable::number(&id)
 }
 
 pub fn client(device: &IMMDevice) -> Result<IAudioClient> {
@@ -478,5 +508,24 @@ impl Drop for Capture {
     fn drop(&mut self) {
         // SAFETY: the client is live.
         let _ = unsafe { self.client.Stop() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_endpoints_path_names_its_cable() {
+        let tail = r"#{6994ad04-93ef-11d0-a3cc-00a0c9223196}\speaker0";
+        for (id, number) in [
+            (r"root#bluecasteraudio#0001", Some(1)),
+            (r"ROOT#BLUECASTERAUDIO#0012", Some(12)),
+            (r"root#media#0001", None),
+            (r"hdaudio#func_01&ven_15ad#5&217be3d6&0&0001", None),
+        ] {
+            assert_eq!(cable_in(&format!(r"{{2}}.\\?\{id}{tail}")), number, "{id}");
+        }
+        assert_eq!(cable_in("nothing"), None);
     }
 }
