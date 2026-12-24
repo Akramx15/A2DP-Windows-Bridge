@@ -1,10 +1,23 @@
 //! The device volume on macOS: the one the system's slider and the volume
 //! keys set.
+//!
+//! Core Audio changes both after the call that sets them has returned. What
+//! this process set reads as set from the start ([`OwnChanges`]), for every
+//! [`EndpointVolume`] of the device: the session that mutes it and the thread
+//! that watches for the mute key each have their own.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, PoisonError};
+use std::time::Instant;
 
 use mac_sys::audio::OutputVolume;
 
 use crate::CaptureError;
 use crate::devices::{core_audio, default_render_device, find};
+use crate::own_change::OwnChanges;
+
+/// By device ID
+static OWN_CHANGES: Mutex<BTreeMap<String, OwnChanges>> = Mutex::new(BTreeMap::new());
 
 /// Master volume and mute of an output device
 #[derive(Debug)]
@@ -33,22 +46,47 @@ impl EndpointVolume {
 
     /// Master volume scalar, 0.0..=1.0
     pub fn volume(&self) -> Result<f32, CaptureError> {
-        self.volume.volume().map_err(|e| core_audio("reading the device volume", &e))
+        self.with_own_changes(|own| {
+            let read = self.volume.volume().map_err(|e| core_audio("reading the device volume", &e))?;
+            Ok(own.volume(read, Instant::now()))
+        })
     }
 
     /// Set the master volume scalar (clamped to 0.0..=1.0)
     pub fn set_volume(&self, level: f32) -> Result<(), CaptureError> {
-        self.volume.set_volume(level.clamp(0.0, 1.0)).map_err(|e| core_audio("setting the device volume", &e))
+        let level = level.clamp(0.0, 1.0);
+        self.with_own_changes(|own| {
+            let before = self.volume.volume().ok();
+            self.volume.set_volume(level).map_err(|e| core_audio("setting the device volume", &e))?;
+            own.volume_set(before, level, Instant::now());
+            Ok(())
+        })
     }
 
     /// [`CaptureError::Unsupported`] for a device without a mute
     pub fn muted(&self) -> Result<bool, CaptureError> {
-        self.with_mute()?.muted().map_err(|e| core_audio("reading the device mute", &e))
+        let volume = self.with_mute()?;
+        self.with_own_changes(|own| {
+            let read = volume.muted().map_err(|e| core_audio("reading the device mute", &e))?;
+            Ok(own.muted(read, Instant::now()))
+        })
     }
 
     /// As [`Self::muted`]
     pub fn set_muted(&self, muted: bool) -> Result<(), CaptureError> {
-        self.with_mute()?.set_muted(muted).map_err(|e| core_audio("setting the device mute", &e))
+        let volume = self.with_mute()?;
+        self.with_own_changes(|own| {
+            volume.set_muted(muted).map_err(|e| core_audio("setting the device mute", &e))?;
+            own.mute_set(muted, Instant::now());
+            Ok(())
+        })
+    }
+
+    /// Runs `f` with the device's own changes. They stay locked meanwhile, so
+    /// that no other thread reads the device between a write and its record.
+    fn with_own_changes<T>(&self, f: impl FnOnce(&mut OwnChanges) -> T) -> T {
+        let mut all = OWN_CHANGES.lock().unwrap_or_else(PoisonError::into_inner);
+        f(all.entry(self.id.clone()).or_default())
     }
 
     fn with_mute(&self) -> Result<&OutputVolume, CaptureError> {
