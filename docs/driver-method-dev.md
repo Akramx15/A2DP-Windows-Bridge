@@ -289,7 +289,8 @@ proven itself. This is a direction, not a plan with dates.
 1. **WinUSB to BlueCaster's own USB driver** (this note).
 2. **The bundled virtual audio cables to BlueCaster's own virtual audio
    device.** A second driver on the same install and signing base, once
-   signing exists.
+   signing exists. A first skeleton builds. The design and the stages are in
+   the [virtual audio device note](virtual-audio-driver-dev.md).
 3. **BTstack to BlueCaster's own Rust stack.** The first steps are done.
    `HciBackend` and `ControlRequest` are in the stack-neutral `bt-hci`
    crate, so transports no longer depend on BTstack. Controller bring-up
