@@ -1,0 +1,219 @@
+//! Rate conversion for a backend whose system does not convert the captured
+//! audio: a polyphase windowed-sinc resampler for interleaved float frames.
+//! The low-pass sits below the lower of the two Nyquist frequencies, so a
+//! lower rate does not alias. [`Resampler::process`] runs in an audio
+//! callback: it does not allocate as long as a packet fits the size given to
+//! [`Resampler::new`].
+
+use std::f64::consts::PI;
+
+/// Zero crossings of the sinc on each side of its centre, at the cut-off
+const ZERO_CROSSINGS: f64 = 32.0;
+/// Cut-off as a fraction of the lower Nyquist frequency
+const ROLLOFF: f64 = 0.93;
+/// Kaiser window beta (about 80 dB stop band)
+const KAISER_BETA: f64 = 8.6;
+/// Most filter phases kept. The usual rates need at most 640; a ratio that
+/// needs more uses the phase before its exact position.
+const MAX_PHASES: usize = 1024;
+
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Modified Bessel function of the first kind, order 0
+fn bessel_i0(x: f64) -> f64 {
+    let q = x * x / 4.0;
+    let (mut sum, mut term) = (1.0, 1.0);
+    for k in 1..64 {
+        term *= q / f64::from(k * k);
+        sum += term;
+    }
+    sum
+}
+
+#[derive(Debug)]
+pub(crate) struct Resampler {
+    channels: usize,
+    /// One output frame moves the input by `step + step_rem / den` frames
+    step: usize,
+    step_rem: usize,
+    den: usize,
+    phases: usize,
+    /// Half the filter's length, in input frames
+    half: usize,
+    /// `phases` rows of `2 * half` coefficients
+    table: Vec<f32>,
+    /// Input frames still needed, interleaved
+    buf: Vec<f32>,
+    /// The next output's position in `buf`: `pos + frac / den` frames
+    pos: usize,
+    frac: usize,
+}
+
+impl Resampler {
+    /// From `from` Hz to `to` Hz (neither 0), for packets of up to
+    /// `max_frames` frames
+    pub fn new(from: u32, to: u32, channels: usize, max_frames: usize) -> Resampler {
+        let g = gcd(from, to).max(1);
+        let (num, den) = ((from / g) as usize, (to / g).max(1) as usize);
+        let phases = den.min(MAX_PHASES);
+        // In cycles per input frame
+        let cutoff = 0.5 * (f64::from(to) / f64::from(from)).min(1.0) * ROLLOFF;
+        let half = (ZERO_CROSSINGS / (2.0 * cutoff)).ceil() as usize;
+        let taps = 2 * half;
+        let mut table = Vec::with_capacity(phases * taps);
+        for p in 0..phases {
+            let offset = p as f64 / phases as f64;
+            let row: Vec<f64> = (0..taps)
+                .map(|k| {
+                    // From input frame k of the window to the output's position
+                    let u = offset + (half - 1) as f64 - k as f64;
+                    let x = 2.0 * PI * cutoff * u;
+                    let sinc = if x.abs() < 1e-12 { 1.0 } else { x.sin() / x };
+                    let r = u / half as f64;
+                    sinc * bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt())
+                })
+                .collect();
+            // Unity gain at DC for every phase
+            let sum: f64 = row.iter().sum();
+            table.extend(row.iter().map(|c| (c / sum) as f32));
+        }
+        let mut r = Resampler {
+            channels,
+            step: num / den,
+            step_rem: num % den,
+            den,
+            phases,
+            half,
+            table,
+            buf: Vec::with_capacity((max_frames + 2 * taps) * channels),
+            pos: 0,
+            frac: 0,
+        };
+        r.reset();
+        r
+    }
+
+    /// Forgets the audio so far: what follows does not continue it
+    pub fn reset(&mut self) {
+        // The first output lines up with the first input frame; the filter
+        // reaches this far before it
+        self.buf.clear();
+        self.buf.resize((self.half - 1) * self.channels, 0.0);
+        self.pos = self.half - 1;
+        self.frac = 0;
+    }
+
+    /// Converts `input` and appends the frames that are complete to `out`.
+    /// The last frames of `input` come out with the next packet.
+    pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+        self.buf.extend_from_slice(input);
+        let (ch, taps) = (self.channels, 2 * self.half);
+        let frames = self.buf.len() / ch;
+        while self.pos + self.half < frames {
+            let phase = self.frac * self.phases / self.den;
+            let row = &self.table[phase * taps..(phase + 1) * taps];
+            let start = (self.pos + 1 - self.half) * ch;
+            let window = &self.buf[start..start + taps * ch];
+            for c in 0..ch {
+                out.push(row.iter().zip(window[c..].iter().step_by(ch)).map(|(k, s)| k * s).sum());
+            }
+            self.pos += self.step;
+            self.frac += self.step_rem;
+            if self.frac >= self.den {
+                self.frac -= self.den;
+                self.pos += 1;
+            }
+        }
+        // `pos` can lie past the input when the step is long
+        let done = (self.pos + 1 - self.half).min(frames);
+        self.buf.drain(..done * ch);
+        self.pos -= done;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Stereo: the tone left, its negative at half the level right
+    fn tone(rate: u32, hz: f64, frames: usize) -> Vec<f32> {
+        (0..frames)
+            .flat_map(|n| {
+                let v = (2.0 * PI * hz * n as f64 / f64::from(rate)).sin() as f32;
+                [v, -0.5 * v]
+            })
+            .collect()
+    }
+
+    fn convert(from: u32, to: u32, input: &[f32], packet: usize) -> Vec<f32> {
+        let mut r = Resampler::new(from, to, 2, packet);
+        let mut out = Vec::new();
+        for p in input.chunks(packet * 2) {
+            r.process(p, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn a_tone_keeps_its_pitch_level_place_and_channels() {
+        for (from, to) in [(48_000, 44_100), (44_100, 48_000), (96_000, 48_000), (192_000, 44_100), (48_000, 16_000)] {
+            let out = convert(from, to, &tone(from, 1000.0, from as usize / 20), 512);
+            let want = tone(to, 1000.0, out.len() / 2);
+            // The start holds the filter's run-in
+            for (i, (a, b)) in out.iter().zip(&want).enumerate().skip(400) {
+                assert!((a - b).abs() < 1e-3, "{from} -> {to}, sample {i}: {a} for {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_length_follows_the_rates() {
+        for (from, to) in [(48_000u32, 44_100u32), (44_100, 48_000), (192_000, 44_100), (8_000, 192_000)] {
+            let out = convert(from, to, &tone(from, 100.0, from as usize / 10), 441).len() / 2;
+            // Short by the filter's reach at the end only
+            let short = to as usize / 10 - out;
+            assert!(short <= to as usize / 200 + 1, "{from} -> {to}: {short} frames short");
+        }
+    }
+
+    #[test]
+    fn what_the_lower_rate_cannot_hold_is_removed() {
+        let out = convert(96_000, 44_100, &tone(96_000, 30_000.0, 9600), 512);
+        let peak = out[1000..].iter().fold(0f32, |m, v| m.max(v.abs()));
+        assert!(peak < 1e-3, "{peak}");
+    }
+
+    #[test]
+    fn packet_sizes_do_not_matter() {
+        let input = tone(48_000, 440.0, 1200);
+        let whole = convert(48_000, 44_100, &input, 1200);
+        for packet in [1, 7, 128, 512] {
+            assert_eq!(convert(48_000, 44_100, &input, packet), whole, "packets of {packet}");
+        }
+    }
+
+    #[test]
+    fn a_reset_forgets_the_audio_before_it() {
+        let mut r = Resampler::new(48_000, 44_100, 2, 480);
+        let mut out = Vec::new();
+        r.process(&tone(48_000, 1000.0, 480), &mut out);
+        r.reset();
+        out.clear();
+        r.process(&[0.0; 960], &mut out);
+        assert!(!out.is_empty() && out.iter().all(|&v| v == 0.0));
+    }
+
+    #[test]
+    fn packets_of_the_expected_size_do_not_allocate() {
+        let mut r = Resampler::new(48_000, 44_100, 2, 512);
+        let capacity = r.buf.capacity();
+        let mut out = Vec::with_capacity(4096);
+        for _ in 0..50 {
+            out.clear();
+            r.process(&[0.1; 1024], &mut out);
+        }
+        assert_eq!((r.buf.capacity(), out.capacity()), (capacity, 4096));
+    }
+}
