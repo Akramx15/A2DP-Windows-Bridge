@@ -166,6 +166,9 @@ cc = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 rtrb = "0.3"
+# macOS audio devices and streams (Core Audio); only the macOS backends of
+# the audio crates use it
+cpal = "0.18.2"
 socket2 = "0.6"
 thiserror = "2"
 serde = { version = "1", features = ["derive"] }

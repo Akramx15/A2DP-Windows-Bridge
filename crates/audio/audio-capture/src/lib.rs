@@ -1,4 +1,4 @@
-//! Audio sources for BlueCaster: WASAPI loopback of the default output device
+//! Audio sources for BlueCaster: loopback of the default output device
 //! or a chosen one (virtual or output device mode), per-application loopback, and the
 //! test tone; plus the device list, endpoint volume and app list the UI and
 //! core need around them (the device functions, the mixer and
@@ -7,32 +7,45 @@
 //! Port of v1's wasapi_capture, audio_device_enum, app_audio, test_tone and
 //! capture_mode. The sources deliver audio in their native format
 //! ([`Format`]: F32, I16 or I32, any channel count) on a capture thread
-//! running at MMCSS "Audio" priority; the pipeline converts and downmixes.
+//! running at MMCSS "Audio" priority (on macOS on Core Audio's own real-time
+//! thread); the pipeline converts and downmixes.
 //! All `unsafe` Win32/COM code lives in `win-sys` or the `wasapi` crate.
 //!
 //! What captures from a device or an app is one module per system with the
-//! same functions (`loopback`, `apps`, `thread_priority`; `src/windows/` and
-//! `src/portable/` for every other system). The portable one opens nothing
-//! ([`CaptureError::Unsupported`]); the generated and received sources work.
+//! same functions: `loopback`, `apps` and `thread_priority`. Windows has all
+//! three in `src/windows/`. macOS has its own `loopback` in `src/macos/`
+//! (Core Audio: devices, no single apps). Everything else is in
+//! `src/portable/`, which opens nothing ([`CaptureError::Unsupported`]). The
+//! generated and received sources work on every system.
 
 #![forbid(unsafe_code)]
 // The code around the devices is shared; only a device backend calls some of
-// it, and so far only Windows has one. A system that gets one leaves this.
-#![cfg_attr(not(windows), allow(dead_code))]
+// it. A system that gets one leaves this.
+#![cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 
 #[cfg_attr(windows, path = "windows/apps.rs")]
 #[cfg_attr(not(windows), path = "portable/apps.rs")]
 mod apps;
+// What only WASAPI and the capture of single apps need is unused on macOS
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod audio_app;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod format;
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 mod gaps;
 #[cfg_attr(windows, path = "windows/loopback.rs")]
-#[cfg_attr(not(windows), path = "portable/loopback.rs")]
+#[cfg_attr(target_os = "macos", path = "macos/loopback.rs")]
+#[cfg_attr(not(any(windows, target_os = "macos")), path = "portable/loopback.rs")]
 mod loopback;
+// For a backend that gets its packets in a callback
+#[cfg(any(target_os = "macos", test))]
+mod packets;
 pub mod path;
 pub mod received;
 mod remote;
 pub mod request;
+#[cfg(any(target_os = "macos", test))]
+mod resample;
 mod silence;
 pub mod supervise;
 mod target;
@@ -655,18 +668,30 @@ mod tests {
 
     #[cfg(not(windows))]
     #[test]
-    fn device_and_app_sources_are_not_supported_yet() {
+    fn app_capture_is_not_supported_yet() {
+        let err = Capture::open(&Source::Application { process_id: 1 }, &CaptureOptions::default()).unwrap_err();
+        assert!(matches!(err, CaptureError::Unsupported(_)), "{err}");
+        assert!(!app_capture_supported());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn unknown_device_ids_are_not_found() {
+        let id = "no such device".to_owned();
+        for source in [Source::RenderDevice { id: id.clone() }, Source::CaptureDevice { id }] {
+            let err = Capture::open(&source, &CaptureOptions::default()).unwrap_err();
+            assert!(matches!(err, CaptureError::DeviceNotFound(_)), "{source:?}: {err}");
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    fn device_sources_are_not_supported_yet() {
         let id = "x".to_owned();
-        for source in [
-            Source::SystemLoopback,
-            Source::RenderDevice { id: id.clone() },
-            Source::CaptureDevice { id },
-            Source::Application { process_id: 1 },
-        ] {
+        for source in [Source::SystemLoopback, Source::RenderDevice { id: id.clone() }, Source::CaptureDevice { id }] {
             let err = Capture::open(&source, &CaptureOptions::default()).unwrap_err();
             assert!(matches!(err, CaptureError::Unsupported(_)), "{source:?}: {err}");
         }
-        assert!(!app_capture_supported());
     }
 
     #[test]
