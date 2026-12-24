@@ -13,6 +13,9 @@ pub enum TransportKind {
     Usb,
     /// A virtual controller over TCP: nothing to set up
     Tcp,
+    /// A real controller the system's own driver runs: that driver loaded its
+    /// firmware, so there is no chip to set up
+    SystemDriver,
     /// A USB adapter shared through a virtual controller. The adapter may
     /// need its firmware first ([`TransportSource::shared_adapter`])
     SharedRadio,

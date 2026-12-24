@@ -90,6 +90,16 @@ pub fn transfer(nt_status: NtStatus, usbd_status: i32, gone: bool) -> NtStatus {
     ADAPTER_HARDWARE_ERROR
 }
 
+/// The status of a finished transfer with a timeout of `timeout_ms` (0:
+/// none), `elapsed` (100 ns units) after it was sent: a cancel after its own
+/// timeout is a timeout
+pub fn timed(status: NtStatus, elapsed: u64, timeout_ms: u32) -> NtStatus {
+    if status == CANCELLED && timeout_ms != 0 && elapsed / 10_000 >= u64::from(timeout_ms) {
+        return IO_TIMEOUT;
+    }
+    status
+}
+
 /// A synchronous WDF call's status (select setting, reset, abort, cycle)
 pub fn sync_call(nt_status: NtStatus, gone: bool) -> NtStatus {
     transfer(nt_status, if succeeded(nt_status) { usbd::SUCCESS } else { -1 }, gone)
@@ -122,6 +132,74 @@ mod tests {
         assert_eq!(transfer(STATUS_NO_SUCH_DEVICE, 0, false), DEVICE_NOT_CONNECTED);
         assert_eq!(transfer(UNSUCCESSFUL, 0xC000_0001_u32 as i32, false), ADAPTER_HARDWARE_ERROR);
         assert_eq!(transfer(STATUS_INVALID_DEVICE_STATE, 0, false), DEVICE_NOT_CONNECTED);
+    }
+
+    #[test]
+    fn a_cancel_after_the_timeout_is_a_timeout() {
+        assert_eq!(timed(CANCELLED, 199 * 10_000, 200), CANCELLED);
+        assert_eq!(timed(CANCELLED, 200 * 10_000, 200), IO_TIMEOUT);
+        // No timeout of its own: cancelled, however long it was pending
+        assert_eq!(timed(CANCELLED, u64::MAX, 0), CANCELLED);
+        // Only a cancel can be the timeout
+        for st in [SUCCESS, UNSUCCESSFUL, DEVICE_NOT_CONNECTED] {
+            assert_eq!(timed(st, u64::MAX, 1), st);
+        }
+    }
+
+    #[test]
+    fn synchronous_calls_map_to_the_contract() {
+        assert_eq!(sync_call(SUCCESS, false), SUCCESS);
+        assert_eq!(sync_call(UNSUCCESSFUL, false), ADAPTER_HARDWARE_ERROR);
+        assert_eq!(sync_call(UNSUCCESSFUL, true), DEVICE_NOT_CONNECTED);
+        assert_eq!(sync_call(IO_TIMEOUT, false), IO_TIMEOUT);
+        assert_eq!(sync_call(STATUS_DEVICE_REMOVED, false), DEVICE_NOT_CONNECTED);
+    }
+
+    #[test]
+    fn every_result_is_a_status_of_the_contract() {
+        let contract = [
+            SUCCESS,
+            UNSUCCESSFUL,
+            CANCELLED,
+            IO_TIMEOUT,
+            DEVICE_NOT_CONNECTED,
+            ADAPTER_HARDWARE_ERROR,
+            INSUFFICIENT_RESOURCES,
+        ];
+        let nts = [
+            SUCCESS,
+            UNSUCCESSFUL,
+            CANCELLED,
+            IO_TIMEOUT,
+            DEVICE_NOT_CONNECTED,
+            INSUFFICIENT_RESOURCES,
+            STATUS_NO_SUCH_DEVICE,
+            STATUS_DEVICE_REMOVED,
+            STATUS_INVALID_DEVICE_STATE,
+            STATUS_DEVICE_DOES_NOT_EXIST,
+            i32::MIN,
+            -1,
+        ];
+        let usbds = [
+            usbd::SUCCESS,
+            usbd::STALL_PID,
+            usbd::ENDPOINT_HALTED,
+            usbd::CANCELED,
+            usbd::TIMEOUT,
+            usbd::DEVICE_GONE,
+            i32::MIN,
+            -1,
+        ];
+        for n in nts {
+            for u in usbds {
+                for gone in [false, true] {
+                    let st = transfer(n, u, gone);
+                    assert!(contract.contains(&st), "{n:#x} {u:#x}: {st:#x}");
+                    // A failure of either never reads as a success
+                    assert_eq!(st == SUCCESS, n >= 0 && u >= 0);
+                }
+            }
+        }
     }
 
     #[test]

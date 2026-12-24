@@ -104,7 +104,12 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
     }
     let adapters = devices
         .into_iter()
-        .filter_map(|d| {
+        .filter_map(|mut d| {
+            // No driver to assign outside Windows: an adapter the tables know
+            // by its ID alone (vendor class) is open to BlueCaster, too
+            if cfg!(not(windows)) && known_adapter_id(d.vid, d.pid) {
+                d.driver_kind = DriverKind::WinUsb;
+            }
             // The shared radio's controller for Windows (USB/IP): Windows'
             // own, never BlueCaster's to take
             if (d.vid, d.pid) == hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID {
@@ -460,7 +465,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
         return;
     }
     if !matches!(*transport, TransportConfig::Usb(_)) {
-        return; // a virtual controller: no chipset, no firmware
+        return; // no chipset to set up: virtual, or the system's driver did it
     }
     let auto = chips::is_auto_chip(settings.bt_chip_pid, &settings.bt_chip_fw_stem);
     // The stack is not running yet (start and restart shut the old one

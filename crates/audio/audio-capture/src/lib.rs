@@ -66,7 +66,7 @@ pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
 
 use format::STEREO_MASK;
 use target::Target;
-pub(crate) use thread_priority::register_mmcss;
+pub use thread_priority::register_mmcss;
 
 /// Where the audio comes from (v1 CaptureMode, plus the test tone)
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -536,17 +536,21 @@ mod tests {
         let cap = Capture::open(&Source::TestTone, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));
+        let started = std::time::Instant::now();
         let running = cap.start(Box::new(TestSink(counts.clone()))).unwrap();
         thread::sleep(Duration::from_millis(500));
         assert!(!running.ended());
         let frames = running.frames();
+        // How long it really ran: a sleep can take much longer than asked
+        let ran = started.elapsed();
         running.stop();
         let c = counts.lock().unwrap();
         // One more block may arrive between reading the counter and stopping
         assert!(c.frames as u64 == frames || c.frames as u64 == frames + 441, "{} vs {frames}", c.frames);
-        // 10 ms blocks of 441 frames, about 50 of them in 500 ms
+        // 10 ms blocks of 441 frames, one for every 10 ms it ran: about 50
         assert_eq!(c.frames % 441, 0);
-        assert!((40..=60).contains(&c.calls), "{} blocks", c.calls);
+        let due = (ran.as_millis() / 10) as i64;
+        assert!((due - 10..=due + 10).contains(&(c.calls as i64)), "{} blocks in {ran:?}", c.calls);
         assert_eq!(c.silence, 0);
         // The first sample pair is sin(0) = 0 on both channels
         assert_eq!(&c.first[..8], &[0u8; 8]);

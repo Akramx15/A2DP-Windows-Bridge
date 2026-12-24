@@ -776,6 +776,7 @@ See [Building](building#emu).
 | Option | Description |
 |:-------|:------------|
 | `--hci-tcp <host:port>` | A virtual controller over TCP instead of the WinUSB adapter |
+| `--hci-socket <hciN>` | Linux: use this adapter, such as `hci0`, through the system's driver. See [Setup](setup#linux-system-driver) |
 | `--test-tone` | 1 kHz left / 1.5 kHz right instead of captured audio |
 | `--duration <s>` | Stop after this many seconds |
 | `--sessions <n>` | Stream n times in a row, like Disconnect / Connect in the app |

@@ -49,7 +49,7 @@ ALLOWED = {
 }
 
 # The crates and programs of the operating system's Rust APIs
-OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi", "oo7", "zbus", "ashpd"}
+OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi", "oo7", "zbus", "ashpd", "hci-socket-sys"}
 # Who may use them: the platform layer, and of the other layers the crates
 # whose subject is a piece of the operating system: a device, memory shared
 # with another process, or a program and its own process. A crate that also
@@ -67,6 +67,8 @@ OS_CRATES = {
     # Keyboard and mouse input passed to Windows, from the core's process or
     # from the helper's own
     "input-helper",
+    # The helper that opens a controller of the system's driver (Linux)
+    "bluecaster-hci-open",
     # The programs; ui-host is the window's process without its window
     "bluecaster-core-exe",
     "bluecaster-driver",

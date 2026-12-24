@@ -11,6 +11,7 @@
 use driver_info::DriverKind;
 use driver_info::node::{DevNodeStatus, problem};
 use driver_info::usb::UsbDevice;
+use hci_transport::hci_socket::{OpenFailure as HciSocketFailure, Refusal};
 use hci_transport::usb::{OpenFailure, OpenRefusal};
 use hci_transport::usb_link::Unavailable;
 use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
@@ -20,6 +21,12 @@ use ipc::{AdapterHealth, AdapterIssue, Msg, RepairAction};
 const GONE_ERRORS: [u32; 3] = [2, 1167, 433];
 /// ERROR_ACCESS_DENIED: another program has the adapter open
 const IN_USE_ERROR: u32 = 5;
+
+/// The advice for a start that failed with no more to tell. Outside Windows
+/// there is no driver to check: the likely cause is that the user may not
+/// open the adapter.
+pub const START_FAILED: &str = if cfg!(windows) { "error.btstack_init" } else { NO_ACCESS };
+const NO_ACCESS: &str = "error.adapter_no_access";
 
 /// What the rules look at of one adapter
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -144,8 +151,29 @@ pub struct Listed<'a> {
 
 /// Why the stack could not open an adapter, from how the open failed
 /// (hci-transport) and the adapters' state now: the message to show in
-/// place of error.btstack_init, None when neither tells more
+/// place of [`START_FAILED`], None when neither tells more
 pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
+    if cfg!(windows) { with_drivers(failure, adapters) } else { without_drivers(failure, adapters) }
+}
+
+/// [`diagnose_start`] where adapters need no driver of BlueCaster's: no
+/// advice on Windows drivers
+fn without_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
+    if let Some(OpenFailure::Open { refusal, .. } | OpenFailure::Claim { refusal, .. }) = failure
+        && *refusal == OpenRefusal::PermissionDenied
+    {
+        return Some(msg(NO_ACCESS));
+    }
+    with_drivers(failure, adapters).and_then(|m| match m.key.as_str() {
+        "error.adapter_none" | "error.adapter_in_use" | "error.adapter_gone" => Some(m),
+        // The devices listed are no adapters
+        "error.adapter_not_winusb" => Some(msg("error.adapter_none")),
+        _ => None,
+    })
+}
+
+/// [`diagnose_start`] on Windows
+fn with_drivers(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Option<Msg> {
     let failure = failure?;
     let find = |id: &str| adapters.iter().find(|a| a.instance_id.eq_ignore_ascii_case(id));
     let health_of = |id: &str| find(id).and_then(|a| assess(&a.facts)).map(|h| h.message);
@@ -207,8 +235,41 @@ pub fn diagnose_start(failure: Option<&OpenFailure>, adapters: &[Listed]) -> Opt
     }
 }
 
+/// Why the controller `name` of the system's driver did not open: the
+/// message in place of [`START_FAILED`], None when there is no more to tell
+pub fn system_controller_failure(name: &str) -> Option<crate::messages::Msg> {
+    let failure = hci_transport::hci_socket::last_open_failure()?;
+    let blocked = crate::os_hooks::os().system_controllers().iter().any(|c| c.id == name && c.blocked);
+    let key = system_controller_key(failure, blocked);
+    tracing::info!("adapter: {name} did not open: {failure} -> {}", key.unwrap_or("no more to tell"));
+    key.map(crate::messages::Msg::new)
+}
+
+/// `blocked`: the system's wireless switch is off, which a controller that
+/// is off may be refused for by another name
+fn system_controller_key(failure: HciSocketFailure, blocked: bool) -> Option<&'static str> {
+    Some(match failure {
+        HciSocketFailure::Refused(Refusal::Permission) => "error.adapter_permission",
+        HciSocketFailure::Refused(Refusal::Blocked) => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy | Refusal::Other(_)) if blocked => "error.adapter_blocked",
+        HciSocketFailure::Refused(Refusal::Busy) => "error.adapter_system_busy",
+        HciSocketFailure::Refused(Refusal::Missing | Refusal::BadName) => "error.adapter_none",
+        HciSocketFailure::HelperMissing | HciSocketFailure::HelperFailed => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Protocol) => "error.adapter_helper_missing",
+        HciSocketFailure::Refused(Refusal::Unsupported) | HciSocketFailure::NotSupported => {
+            "error.btstack_not_supported"
+        }
+        HciSocketFailure::Refused(Refusal::Other(_)) => return None,
+    })
+}
+
 /// Every message these rules give
-pub const KEYS: [&str; 18] = [
+pub const KEYS: [&str; 23] = [
+    NO_ACCESS,
+    "error.adapter_permission",
+    "error.adapter_system_busy",
+    "error.adapter_blocked",
+    "error.adapter_helper_missing",
     "error.adapter_wrong_node",
     "error.adapter_generated_package",
     "error.adapter_disabled",
@@ -231,7 +292,7 @@ pub const KEYS: [&str; 18] = [
 
 /// A message of these rules as the core's own (whose keys are static)
 pub fn core_msg(m: &Msg) -> crate::messages::Msg {
-    let key = KEYS.iter().find(|k| **k == m.key).copied().unwrap_or("error.btstack_init");
+    let key = KEYS.iter().find(|k| **k == m.key).copied().unwrap_or(START_FAILED);
     crate::messages::Msg { args: m.args.clone(), ..crate::messages::Msg::new(key) }
 }
 
@@ -383,7 +444,46 @@ mod tests {
     }
 
     fn diagnosed(failure: OpenFailure, adapters: &[Listed]) -> Option<String> {
-        diagnose_start(Some(&failure), adapters).map(|m| m.key)
+        with_drivers(Some(&failure), adapters).map(|m| m.key)
+    }
+
+    #[test]
+    fn a_controller_of_the_systems_driver_tells_what_to_do() {
+        let told = |r| system_controller_key(HciSocketFailure::Refused(r), false);
+        assert_eq!(told(Refusal::Permission), Some("error.adapter_permission"));
+        assert_eq!(told(Refusal::Busy), Some("error.adapter_system_busy"));
+        assert_eq!(told(Refusal::Missing), Some("error.adapter_none"));
+        assert_eq!(told(Refusal::Blocked), Some("error.adapter_blocked"));
+        assert_eq!(told(Refusal::Unsupported), Some("error.btstack_not_supported"));
+        assert_eq!(told(Refusal::Protocol), Some("error.adapter_helper_missing"));
+        assert_eq!(told(Refusal::Other(22)), None);
+        assert_eq!(system_controller_key(HciSocketFailure::HelperMissing, true), Some("error.adapter_helper_missing"));
+        let off = |r| system_controller_key(HciSocketFailure::Refused(r), true);
+        assert_eq!(off(Refusal::Busy), Some("error.adapter_blocked"));
+        assert_eq!(off(Refusal::Permission), Some("error.adapter_permission"));
+        // The Connect page takes each of them for the adapter's
+        for r in [Refusal::Permission, Refusal::Busy, Refusal::Blocked, Refusal::Protocol] {
+            assert!(crate::service::is_start_error(told(r).unwrap()));
+        }
+    }
+
+    #[test]
+    fn without_windows_drivers_no_message_names_one() {
+        let ok = listed(facts(DriverKind::WinUsb, running()));
+        let other = listed(facts(DriverKind::Other, running()));
+        let told = |f: OpenFailure, adapters: &[Listed]| without_drivers(Some(&f), adapters).map(|m| m.key);
+        let open = |refusal, code| OpenFailure::Open { instance_id: ID.into(), refusal, code };
+        let claim = |refusal, code| OpenFailure::Claim { instance_id: ID.into(), refusal, code };
+        // errno EACCES of the open, EPERM of the claim
+        assert_eq!(told(open(OpenRefusal::PermissionDenied, Some(13)), &ok).as_deref(), Some(NO_ACCESS));
+        assert_eq!(told(claim(OpenRefusal::PermissionDenied, Some(1)), &ok).as_deref(), Some(NO_ACCESS));
+        assert_eq!(told(claim(OpenRefusal::Busy, Some(16)), &ok).as_deref(), Some("error.adapter_in_use"));
+        assert_eq!(told(open(OpenRefusal::Disconnected, Some(19)), &ok).as_deref(), Some("error.adapter_gone"));
+        assert_eq!(told(OpenFailure::NoneFound, &other).as_deref(), Some("error.adapter_none"));
+        // Windows' advice (restart it, restore the driver) is left out
+        assert_eq!(told(claim(OpenRefusal::Other, Some(22)), &ok), None);
+        assert_eq!(told(OpenFailure::NoHciEndpoints { instance_id: ID.into() }, &ok), None);
+        assert_eq!(without_drivers(None, &ok), None);
     }
 
     #[test]
@@ -467,7 +567,7 @@ mod tests {
         }
         let m = core_msg(&msg_code("error.adapter_start_failed", 43));
         assert_eq!((m.key, m.args), ("error.adapter_start_failed", vec!["43".to_string()]));
-        assert_eq!(core_msg(&msg("error.other")).key, "error.btstack_init");
+        assert_eq!(core_msg(&msg("error.other")).key, START_FAILED);
         // Every key has its English text
         for key in KEYS {
             assert_ne!(crate::messages::Msg::new(key).english(), key, "{key} missing from en.json");

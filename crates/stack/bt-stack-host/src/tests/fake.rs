@@ -3,7 +3,9 @@
 //! while the stack runs, and lets the headphones act on their own.
 
 use std::collections::VecDeque;
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use bt_hci::{HciBackend, TransportKind, TransportSource, Upstream, UsbNeeds};
 use bt_proto::avdtp::{Assembler, Capability, Message, MessageKind, category, signal};
@@ -43,6 +45,17 @@ pub struct Behaviour {
     pub closes_a2dp: u32,
     pub refuses_config: bool,
     pub key_size: u8,
+    /// The transport takes one packet at a time and says later that it is
+    /// out, before or after the answer to it
+    pub is_async: bool,
+    /// It never says so again
+    pub sent_is_lost: bool,
+    /// It has no room for data
+    pub no_data_room: bool,
+    /// Events take another way than data, and longer, as over USB
+    pub late_events: bool,
+    /// The controller does not report packets completed
+    pub holds_credits: bool,
 }
 
 struct Channel {
@@ -71,6 +84,13 @@ pub struct World {
     pub authentications: u32,
     pub commands: Vec<u16>,
     pub open: bool,
+    /// The transport has a packet; packets it was given meanwhile
+    busy: bool,
+    pub overruns: u32,
+    /// The slow way of the events
+    late: Option<Sender<Vec<u8>>>,
+    /// Packets not reported completed
+    held: u8,
 }
 
 #[derive(Clone)]
@@ -105,18 +125,36 @@ impl TransportSource for Fake {
 
 impl HciBackend for Fake {
     fn is_async(&self) -> bool {
-        false
+        self.world().how.is_async
+    }
+
+    fn can_send(&mut self, packet_type: u8) -> bool {
+        let w = self.world();
+        !w.busy && !(packet_type == 2 && w.how.no_data_room)
     }
 
     fn open(&mut self, upstream: Upstream) -> Result<(), String> {
         let mut w = self.world();
+        if w.how.late_events {
+            let (late, events) = mpsc::channel::<Vec<u8>>();
+            let up = upstream.clone();
+            std::thread::spawn(move || {
+                for e in events {
+                    std::thread::sleep(Duration::from_millis(3));
+                    up.deliver(4, &e);
+                }
+            });
+            w.late = Some(late);
+        }
         w.up = Some(upstream);
         w.open = !w.how.closed;
         if w.open { Ok(()) } else { Err("no such adapter".into()) }
     }
 
     fn close(&mut self) {
-        self.world().open = false;
+        let mut w = self.world();
+        w.open = false;
+        w.late = None;
     }
 
     fn send(&mut self, packet_type: u8, packet: &[u8]) -> bool {
@@ -124,11 +162,28 @@ impl HciBackend for Fake {
         if w.how.dead {
             return true;
         }
-        match packet_type {
-            1 => w.on_command(u16::from_le_bytes([packet[0], packet[1]]), &packet[3..]),
-            2 => w.on_acl(packet),
-            _ => panic!("packet type {packet_type}"),
+        if !w.how.is_async {
+            w.on_packet(packet_type, packet);
+            return true;
         }
+        w.overruns += u32::from(std::mem::replace(&mut w.busy, true));
+        drop(w);
+        let (fake, packet) = (self.clone(), packet.to_vec());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_micros(200));
+            let mut w = fake.world();
+            let first = packet.len() % 2 == 0;
+            if first {
+                w.on_packet(packet_type, &packet);
+            }
+            w.busy = false;
+            if !w.how.sent_is_lost {
+                w.up.as_ref().expect("not open").packet_sent();
+            }
+            if !first {
+                w.on_packet(packet_type, &packet);
+            }
+        });
         true
     }
 }
@@ -139,6 +194,21 @@ fn wire() -> Vec<u8> {
 }
 
 impl World {
+    fn on_packet(&mut self, packet_type: u8, packet: &[u8]) {
+        match packet_type {
+            1 => self.on_command(u16::from_le_bytes([packet[0], packet[1]]), &packet[3..]),
+            2 => self.on_acl(packet),
+            _ => panic!("packet type {packet_type}"),
+        }
+    }
+
+    /// Reports the packets held back completed, and all from now on
+    pub fn gives_credits(&mut self) {
+        self.how.holds_credits = false;
+        let held = std::mem::take(&mut self.held);
+        self.event(0x13, &[1, HANDLE as u8, 0, held, 0]);
+    }
+
     // ---- what the headphones do on their own ----
 
     pub fn link_down(&mut self, reason: u8) {
@@ -177,7 +247,10 @@ impl World {
 
     fn event(&mut self, code: u8, params: &[u8]) {
         let packet = [&[code, params.len() as u8][..], params].concat();
-        self.up.as_ref().expect("not open").deliver(4, &packet);
+        match &self.late {
+            Some(late) => drop(late.send(packet)),
+            None => self.up.as_ref().expect("not open").deliver(4, &packet),
+        }
     }
 
     fn complete(&mut self, opcode: u16, answer: &[u8]) {
@@ -300,7 +373,11 @@ impl World {
         if !self.link || header.handle != HANDLE {
             return;
         }
-        self.event(0x13, &[1, HANDLE as u8, 0, 1, 0]);
+        if self.how.holds_credits {
+            self.held += 1;
+        } else {
+            self.event(0x13, &[1, HANDLE as u8, 0, 1, 0]);
+        }
         if header.boundary != Boundary::Continuing {
             self.rx.clear();
         }

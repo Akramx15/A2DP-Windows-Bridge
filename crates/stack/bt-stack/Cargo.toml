@@ -11,6 +11,8 @@ bt-engine.workspace = true
 bt-proto.workspace = true
 # The transport, handed over at the start (TransportSource), and the capture
 bt-hci.workspace = true
+# The chip loaders, which run before the controller is set up
+bt-chips.workspace = true
 # What the encode threads hand over
 media-queue.workspace = true
 tracing.workspace = true

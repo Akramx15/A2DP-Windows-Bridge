@@ -1,0 +1,125 @@
+//! The Bluetooth controllers the kernel's driver runs, as sysfs lists them:
+//! read from its files alone. The files name no address, and none is asked
+//! for.
+
+use std::fs;
+use std::path::Path;
+
+use os_api::adapters::SystemController;
+
+use crate::linux_usb::{folders, ids, instance_id, text};
+
+/// One folder per controller ("hci0") and per connection ("hci0:12")
+pub(crate) const CONTROLLERS: &str = "/sys/class/bluetooth";
+/// The wireless switches, one folder each
+pub(crate) const SWITCHES: &str = "/sys/class/rfkill";
+
+/// N of "hciN"; None for a connection's folder
+fn index(name: &str) -> Option<u32> {
+    let digits = name.strip_prefix("hci")?;
+    digits.bytes().all(|b| b.is_ascii_digit()).then(|| digits.parse().ok())?
+}
+
+/// The USB device the controller is a function of, as the device list has it:
+/// `device` leads to its interface ("…/1-4.2/1-4.2:1.0")
+fn usb_instance_id(controller: &Path) -> Option<String> {
+    let interface = fs::canonicalize(controller.join("device")).ok()?;
+    let device = interface.parent()?;
+    Some(instance_id(ids(device)?, device.file_name()?.to_str()?))
+}
+
+/// Whether the controller's own switch is off, by software or by a key
+fn blocked(switches: &Path, id: &str) -> bool {
+    folders(switches).iter().map(|n| switches.join(n)).any(|s| {
+        text(&s, "type").as_deref() == Some("bluetooth")
+            && text(&s, "name").as_deref() == Some(id)
+            && ["soft", "hard"].iter().any(|by| text(&s, by).as_deref() == Some("1"))
+    })
+}
+
+/// In the order of their numbers; none where there is no sysfs
+pub(crate) fn controllers(root: &Path, switches: &Path) -> Vec<SystemController> {
+    let mut found: Vec<(u32, String)> = folders(root).into_iter().filter_map(|n| Some((index(&n)?, n))).collect();
+    found.sort();
+    found
+        .into_iter()
+        .map(|(_, id)| SystemController {
+            usb_instance_id: usb_instance_id(&root.join(&id)),
+            blocked: blocked(switches, &id),
+            id,
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+    use std::path::PathBuf;
+
+    struct Sys(PathBuf);
+
+    impl Drop for Sys {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Sys {
+        fn files(&self, folder: &str, files: &[(&str, &str)]) {
+            let dir = self.0.join(folder);
+            fs::create_dir_all(&dir).unwrap();
+            for (name, value) in files {
+                fs::write(dir.join(name), format!("{value}\n")).unwrap();
+            }
+        }
+
+        /// A controller whose `device` is `target` in the devices' folder
+        fn controller(&self, id: &str, target: &str) {
+            self.files(&format!("class/{id}"), &[]);
+            symlink(self.0.join("devices").join(target), self.0.join("class").join(id).join("device")).unwrap();
+        }
+
+        fn switch(&self, folder: &str, kind: &str, name: &str, soft: &str, hard: &str) {
+            let files = [("type", kind), ("name", name), ("soft", soft), ("hard", hard)];
+            self.files(&format!("rfkill/{folder}"), &files);
+        }
+
+        fn found(&self) -> Vec<SystemController> {
+            controllers(&self.0.join("class"), &self.0.join("rfkill"))
+        }
+    }
+
+    #[test]
+    fn controllers_name_their_usb_adapter_and_their_switch() {
+        let sys = Sys(std::env::temp_dir().join(format!("bluecaster-hci-{}", std::process::id())));
+        let _ = fs::remove_dir_all(&sys.0);
+        assert!(sys.found().is_empty());
+        sys.files("devices/usb1/1-4/1-4.2", &[("idVendor", "0bda"), ("idProduct", "8771"), ("serial", "SECRET42")]);
+        sys.files("devices/usb1/1-4/1-4.2/1-4.2:1.0", &[]);
+        sys.files("devices/serial0/serial0-0", &[]);
+        sys.controller("hci10", "usb1/1-4/1-4.2/1-4.2:1.0");
+        sys.controller("hci2", "serial0/serial0-0");
+        sys.files("class/hci3", &[]);
+        // A connection of hci10's
+        sys.files("class/hci10:12", &[]);
+        sys.switch("rfkill0", "wlan", "hci2", "1", "1");
+        sys.switch("rfkill1", "bluetooth", "hci10", "0", "0");
+        sys.switch("rfkill2", "bluetooth", "hci3", "1", "0");
+        sys.switch("rfkill3", "bluetooth", "hci2", "0", "0");
+
+        let found = sys.found();
+        let listed: Vec<_> = found.iter().map(|c| (c.id.as_str(), c.usb_instance_id.as_deref(), c.blocked)).collect();
+        // As linux_usb and hci-transport write the same adapter
+        let adapter = Some(r"USB\VID_0BDA&PID_8771\1-4.2");
+        assert_eq!(listed, [("hci2", None, false), ("hci3", None, true), ("hci10", adapter, false)]);
+        assert!(!format!("{found:?}").contains("SECRET42"));
+        sys.switch("rfkill1", "bluetooth", "hci10", "0", "1");
+        assert!(sys.found()[2].blocked, "by a key");
+    }
+
+    #[test]
+    fn whatever_this_machine_has_is_listed() {
+        controllers(Path::new(CONTROLLERS), Path::new(SWITCHES));
+    }
+}

@@ -19,9 +19,11 @@ use std::sync::{Arc, OnceLock};
 use bt_api::{FirmwareFailure, Host, InitFailure};
 use bt_chips::probe::ProbeReport;
 use bt_chips::script::Script;
+use bt_chips::{broadcom, chips, realtek_btnic};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
-use bt_stack_host::{ChannelChoice, ChannelChooser, StackHost};
+use bt_hci::UsbNeeds;
+use bt_stack_host::{ChannelChoice, ChannelChooser, ChipFirmware, Firmware, StackHost};
 use hci_transport::{Transport, TransportConfig};
 use media_queue::LinkStats;
 
@@ -75,13 +77,56 @@ fn start_btstack(_config: StackConfig, _stats: Arc<LinkStats>) -> Result<Arc<dyn
 }
 
 /// What BlueCaster's own stack lacks for this adapter; None: it can start
-fn missing_for(config: &StackConfig) -> Option<String> {
-    if let Some(maker) = config.host.firmware_loader() {
-        return Some(format!("it cannot load the firmware of a {maker} adapter"));
+fn missing_for(config: &StackConfig) -> Option<&'static str> {
+    if matches!(config.transport.config, TransportConfig::SharedRadio { .. }) {
+        return Some("it does not share an adapter with Windows");
     }
-    // USB waits for a run on a real adapter
-    (!matches!(config.transport.config, TransportConfig::Tcp(_)))
-        .then(|| "it runs on a virtual controller only (HCI over TCP)".into())
+    // The system's driver loaded its firmware, whatever the chip
+    if matches!(config.transport.config, TransportConfig::SystemController(_)) {
+        return None;
+    }
+    // Their loader is BTstack's (the Realtek chips of its table). One the
+    // table is not there to name is found out once it runs (StackHost).
+    (config.host.realtek_pid != 0 || config.host.realtek_files.is_some())
+        .then_some("it cannot load the firmware of this Realtek adapter")
+}
+
+/// The loader the adapter's chip needs, in the order bt-host asks
+fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
+    if host.intel_loader {
+        return Some(ChipFirmware::Intel);
+    }
+    if host.mediatek_loader {
+        return Some(ChipFirmware::MediaTek);
+    }
+    if host.qualcomm_loader {
+        return Some(ChipFirmware::Qualcomm);
+    }
+    if host.atheros_loader {
+        return Some(ChipFirmware::Atheros);
+    }
+    if let Some((chip, file)) =
+        host.realtek_driver_chip.and_then(|(vid, pid)| realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()))
+    {
+        return Some(ChipFirmware::RealtekDriver { chip, file });
+    }
+    let patched = host.broadcom_ids.iter().any(|&(vid, pid)| broadcom::patch_files(vid, pid).is_some());
+    patched.then(|| ChipFirmware::Broadcom { marks: host.broadcom_marks.clone() })
+}
+
+/// What the adapter needs before the stack can use it. None for a virtual
+/// controller, and for one the system's driver set up.
+fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> {
+    if !matches!(transport, TransportConfig::Usb(_)) {
+        return None;
+    }
+    let beside_the_program = || std::env::current_exe().ok()?.parent().map(|d| d.to_path_buf());
+    Some(Firmware {
+        chip: chip_firmware(host)?,
+        dir: host.firmware_dir.clone().or_else(beside_the_program).unwrap_or_default(),
+        adapter: host.firmware_adapter,
+        progress: host.on_loader.clone(),
+    })
 }
 
 fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>, InitFailure> {
@@ -90,6 +135,13 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         return Err(InitFailure::NotSupported);
     }
     let StackConfig { host, transport } = config;
+    let firmware = firmware(&host, &transport.config);
+    // No voice yet. The adapter of a loader opens whatever class it names.
+    let usb = UsbNeeds {
+        sco: false,
+        known: host.firmware_adapter.into_iter().collect(),
+        mediatek: chips::mediatek_usb_ids().collect(),
+    };
     let channels = host.afh.map(|mut source| {
         // This stack does not read the controller's own channel map
         let history = ControllerHistory::default();
@@ -107,6 +159,8 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         a2dp: host.a2dp,
         channels,
         thread_priority: Some(|| raise_priority("Bluetooth stack thread")),
+        firmware,
+        usb,
     };
     Ok(Arc::new(StackHost::start(config, Box::new(transport), stats)?))
 }
@@ -163,13 +217,14 @@ pub fn set_check_failed_hook(hook: fn(&str)) {
     let _ = hook;
 }
 
-/// Why the last firmware loader failed. BlueCaster's own stack has no loader
-/// and says [`InitFailure::NotSupported`] instead.
+/// Why the last firmware loader failed. For a chip it has no loader for,
+/// BlueCaster's own stack says [`InitFailure::NotSupported`] instead.
 pub fn firmware_failure() -> Option<FirmwareFailure> {
     #[cfg(windows)]
-    return bt_host::firmware_failure();
-    #[cfg(not(windows))]
-    None
+    if !own_stack() {
+        return bt_host::firmware_failure();
+    }
+    bt_stack_host::firmware_failure()
 }
 
 /// The adapter may go away now (the PC is going to sleep): BTstack then logs
@@ -240,14 +295,41 @@ mod tests {
 
     #[test]
     fn the_own_stack_refuses_an_adapter_it_cannot_run() {
+        let usb = || config(TransportConfig::Usb(Default::default()));
         assert_eq!(missing_for(&config(TransportConfig::Tcp("127.0.0.1:1".into()))), None);
+        assert_eq!(missing_for(&usb()), None);
         let refused = |c: StackConfig| start_own(c, Arc::default()).err();
-        assert_eq!(refused(config(TransportConfig::Usb(Default::default()))), Some(InitFailure::NotSupported));
-        let mut intel = config(TransportConfig::Tcp("127.0.0.1:1".into()));
-        intel.host.intel_loader = true;
-        assert!(missing_for(&intel).unwrap().contains("Intel"));
-        assert_eq!(refused(intel), Some(InitFailure::NotSupported));
+        let shared =
+            TransportConfig::SharedRadio { adapter: "8087:0032".into(), peers: vec![], link: Default::default() };
+        assert_eq!(refused(config(shared)), Some(InitFailure::NotSupported));
+        let mut realtek = usb();
+        realtek.host.realtek_pid = 0x8771;
+        assert!(missing_for(&realtek).unwrap().contains("Realtek"));
+        // The same adapter with the firmware of the system's driver
+        let mut system = config(TransportConfig::SystemController("hci0".into()));
+        system.host.realtek_pid = 0x8771;
+        system.host.intel_loader = true;
+        assert_eq!(missing_for(&system), None);
+        assert!(firmware(&system.host, &system.transport.config).is_none());
+        assert_eq!(refused(realtek), Some(InitFailure::NotSupported));
         let shown = crate::service::start_failure_message(InitFailure::NotSupported, None);
         assert_eq!(shown.key, "error.btstack_not_supported");
+    }
+
+    #[test]
+    fn each_chip_gets_its_own_loader() {
+        let usb = TransportConfig::Usb(Default::default());
+        let mut host = HostConfig::new(crate::a2dp_stack::setup());
+        assert!(firmware(&host, &usb).is_none(), "a chip that needs none");
+        // A Broadcom adapter Broadcom's driver has no patch for
+        host.broadcom_ids = vec![(0x1234, 0x5678)];
+        assert!(chip_firmware(&host).is_none());
+        host.mediatek_loader = true;
+        host.firmware_adapter = Some((0x0E8D, 0x7925));
+        assert!(matches!(chip_firmware(&host), Some(ChipFirmware::MediaTek)));
+        assert_eq!(firmware(&host, &usb).unwrap().adapter, Some((0x0E8D, 0x7925)));
+        assert!(firmware(&host, &TransportConfig::Tcp("127.0.0.1:1".into())).is_none(), "a virtual controller");
+        host.intel_loader = true;
+        assert!(matches!(chip_firmware(&host), Some(ChipFirmware::Intel)));
     }
 }

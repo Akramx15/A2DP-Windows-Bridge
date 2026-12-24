@@ -41,7 +41,7 @@ Status:
 |---|---|---|
 | Common | Everything from the HCI-over-USB logic up: endpoint discovery, the event, ACL and SCO loops, SCO alternate settings, MediaTek interface 2 ISO data, the Intel bootloader path, HCI Reset on close, statistics, BTstack and everything above it | `hci-transport` `UsbTransport<L>`, `iso_intr`, bt-host, core |
 | Per method | The USB link (how requests reach the adapter) and the binding step (what the helper installs on the adapter) | `hci-transport/src/usb_link/{winusb,driver}.rs`; `win-sys/src/binding.rs`, `win-sys/src/driver.rs`, `bluecaster-driver.exe` |
-| The driver | A KMDF pass-through that checks every request and forwards it to the adapter's pipes | `drivers/bluecaster-usb/` (its own Cargo workspace), contract in `driver-proto` |
+| The driver | A KMDF pass-through that checks every request and forwards it to the adapter's pipes | `drivers/bluecaster-usb/` (its own Cargo workspace), contract in `driver-proto`, decisions that need no kernel in `driver-logic` |
 
 ```mermaid
 ---
@@ -242,6 +242,7 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Part | State |
 |---|---|
 | `driver-proto` (layouts, checks, handshake) | Unit tests |
+| `driver-logic` (status mapping, descriptors, pipe lookup, isochronous layout, slots, power state) | Unit tests |
 | Driver link against an in-memory driver | Unit tests (`usb_link/scenarios.rs`, both links) |
 | Link choice, health rules, messages | Unit tests (`adapter.rs`, `adapter_health.rs`) |
 | Shared radio on either link, its adapter list | Unit tests (`usb_link/scenarios.rs`, `adapter.rs`, `ui-model` `shared_radio.rs`) |
@@ -289,7 +290,8 @@ proven itself. This is a direction, not a plan with dates.
 1. **WinUSB to BlueCaster's own USB driver** (this note).
 2. **The bundled virtual audio cables to BlueCaster's own virtual audio
    device.** A second driver on the same install and signing base, once
-   signing exists.
+   signing exists. A first skeleton builds. The design and the stages are in
+   the [virtual audio device note](virtual-audio-driver-dev.md).
 3. **BTstack to BlueCaster's own Rust stack.** The first steps are done.
    `HciBackend` and `ControlRequest` are in the stack-neutral `bt-hci`
    crate, so transports no longer depend on BTstack. Controller bring-up

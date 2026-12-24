@@ -30,6 +30,13 @@ const MAX_UNANSWERED: u32 = 3;
 /// 2.0 (bits 0 to 44), Encryption Key Refresh Complete and the events of
 /// Secure Simple Pairing (47 to 53); no LE events
 const EVENT_MASK: u64 = 0x003F_9FFF_FFFF_FFFF;
+/// Those of a controller without Secure Simple Pairing: the mask every
+/// controller starts with (Core Vol 4 Part E, 7.3.1)
+const BASIC_EVENT_MASK: u64 = 0x0000_1FFF_FFFF_FFFF;
+
+/// Link policy settings (Core Vol 4 Part E, 7.2.12)
+const POLICY_ROLE_SWITCH: u16 = 0x0001;
+const POLICY_SNIFF: u16 = 0x0004;
 
 /// What the controller said of itself during bring-up
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -68,6 +75,15 @@ impl fmt::Debug for Commands {
 impl Commands {
     fn has(&self, octet: usize, bit: u8) -> bool {
         self.0[octet] >> bit & 1 == 1
+    }
+
+    /// Takes back commands the controller lists and cannot do (octet, bit)
+    fn clear(&mut self, bits: &[(usize, u8)]) {
+        for &(octet, bit) in bits {
+            if let Some(o) = self.0.get_mut(octet) {
+                *o &= !(1u8.checked_shl(bit.into()).unwrap_or(0));
+            }
+        }
     }
 
     pub fn read_encryption_key_size(&self) -> bool {
@@ -116,6 +132,21 @@ impl ControllerInfo {
     pub fn simple_pairing(&self) -> bool {
         self.feature(51)
     }
+
+    /// The controller did not say what it can do: everything is tried
+    fn features_unknown(&self) -> bool {
+        self.features == [0; 8]
+    }
+
+    fn may_pair_simply(&self) -> bool {
+        self.features_unknown() || self.simple_pairing()
+    }
+
+    /// What links may do, as far as the controller can
+    fn link_policy(&self) -> u16 {
+        let allow = |bit, setting| if self.features_unknown() || self.feature(bit) { setting } else { 0 };
+        allow(5, POLICY_ROLE_SWITCH) | allow(7, POLICY_SNIFF)
+    }
 }
 
 /// How the controller is set up
@@ -156,6 +187,8 @@ struct Sent {
 #[derive(Debug)]
 pub struct Hci {
     setup: Setup,
+    /// Commands the controller lists wrongly (octet, bit)
+    broken: &'static [(usize, u8)],
     state: State,
     info: ControllerInfo,
     /// Commands the controller has no room for yet
@@ -163,6 +196,9 @@ pub struct Hci {
     /// Commands without an answer yet
     sent: Vec<Sent>,
     credits: u8,
+    /// The controller took its last credit back while nothing is with it:
+    /// until when it may take to give one
+    starved: Option<Time>,
     resets: u32,
     unanswered: u32,
     out: VecDeque<Output>,
@@ -172,11 +208,13 @@ impl Hci {
     pub fn new(setup: Setup) -> Hci {
         Hci {
             setup,
+            broken: &[],
             state: State::Off,
             info: ControllerInfo::default(),
             queue: VecDeque::new(),
             sent: Vec::new(),
             credits: 1,
+            starved: None,
             resets: 0,
             unanswered: 0,
             out: VecDeque::new(),
@@ -191,6 +229,12 @@ impl Hci {
         self.state == State::Ready
     }
 
+    /// Commands (octet and bit of Read Local Supported Commands) this
+    /// controller lists and answers wrongly: never sent to it
+    pub fn set_broken_commands(&mut self, broken: &'static [(usize, u8)]) {
+        self.broken = broken;
+    }
+
     /// Begins bring-up with HCI Reset
     pub fn start(&mut self) {
         self.state = State::Starting;
@@ -198,6 +242,7 @@ impl Hci {
         self.queue.clear();
         self.sent.clear();
         self.credits = 1;
+        self.starved = None;
         self.resets = 1;
         self.unanswered = 0;
         self.queue.push_back(Command::Reset);
@@ -209,10 +254,25 @@ impl Hci {
         }
     }
 
+    /// The controller takes a command now. Bring-up goes step by step; what
+    /// was asked for meanwhile waits.
+    fn takes_command(&self) -> bool {
+        self.credits > 0 && (self.state != State::Starting || self.sent.is_empty())
+    }
+
+    /// Whether [`Hci::next_command`] has one
+    pub fn has_command(&self) -> bool {
+        self.takes_command() && !self.queue.is_empty()
+    }
+
     /// The next command, if the controller takes one
     pub fn next_command(&mut self, now: Time) -> Option<Vec<u8>> {
-        // Bring-up goes step by step; what was asked for meanwhile waits
-        if self.credits == 0 || (self.state == State::Starting && !self.sent.is_empty()) {
+        if self.credits == 0 && self.sent.is_empty() && !self.queue.is_empty() {
+            self.starved.get_or_insert(now + COMMAND_TIMEOUT);
+        } else {
+            self.starved = None;
+        }
+        if !self.takes_command() {
             return None;
         }
         let command = self.queue.pop_front()?;
@@ -278,6 +338,7 @@ impl Hci {
             Command::ReadLocalSupportedCommands => {
                 if ok && let Ok(commands) = r.array() {
                     self.info.commands = Commands(commands);
+                    self.info.commands.clear(self.broken);
                 }
                 Command::ReadLocalSupportedFeatures
             }
@@ -304,9 +365,12 @@ impl Hci {
                 }
                 self.info.acl_len = len;
                 self.info.acl_packets = packets;
-                Command::SetEventMask { mask: EVENT_MASK }
+                Command::SetEventMask { mask: if self.info.may_pair_simply() { EVENT_MASK } else { BASIC_EVENT_MASK } }
             }
-            Command::SetEventMask { .. } => Command::WriteSimplePairingMode { on: true },
+            // It takes none of the newer events: at least the basic ones
+            Command::SetEventMask { mask: EVENT_MASK } if !ok => Command::SetEventMask { mask: BASIC_EVENT_MASK },
+            Command::SetEventMask { .. } if self.info.may_pair_simply() => Command::WriteSimplePairingMode { on: true },
+            Command::SetEventMask { .. } => Command::WriteLocalName { name: self.setup.local_name.clone() },
             Command::WriteSimplePairingMode { .. } => Command::WriteLocalName { name: self.setup.local_name.clone() },
             Command::WriteLocalName { .. } => Command::WriteClassOfDevice { class: self.setup.class_of_device },
             Command::WriteClassOfDevice { .. } => {
@@ -314,9 +378,13 @@ impl Hci {
                 Command::WritePageTimeout { slots: slots.clamp(1, 0xFFFF) as u16 }
             }
             // Role switch and sniff mode allowed
-            Command::WritePageTimeout { .. } => Command::WriteDefaultLinkPolicySettings { settings: 0x0005 },
+            Command::WritePageTimeout { .. } if self.info.link_policy() != 0 => {
+                Command::WriteDefaultLinkPolicySettings { settings: self.info.link_policy() }
+            }
             // Connectable, not discoverable
-            Command::WriteDefaultLinkPolicySettings { .. } => Command::WriteScanEnable { scans: 0x02 },
+            Command::WritePageTimeout { .. } | Command::WriteDefaultLinkPolicySettings { .. } => {
+                Command::WriteScanEnable { scans: 0x02 }
+            }
             Command::WriteScanEnable { .. } => {
                 self.state = State::Ready;
                 self.out.push_back(Output::Ready);
@@ -342,10 +410,15 @@ impl Hci {
     }
 
     pub fn next_timeout(&self) -> Option<Time> {
-        self.sent.iter().map(|s| s.deadline).min()
+        self.sent.iter().map(|s| s.deadline).chain(self.starved).min()
     }
 
     pub fn on_timeout(&mut self, now: Time) {
+        if self.starved.is_some_and(|t| t <= now) {
+            // It does not count right: try
+            self.starved = None;
+            self.credits = 1;
+        }
         while let Some(i) = self.sent.iter().position(|s| s.deadline <= now) {
             let command = self.sent.remove(i).command;
             self.credits = self.credits.max(1);
@@ -387,7 +460,8 @@ pub(crate) mod tests {
             0x1001 => vec![0, 9, 1, 0, 9, 0x5D, 0, 0x61, 0x87],
             // Read Encryption Key Size, no isochronous channels
             0x1002 => [&[0][..], &[0; 20], &[0x10], &[0; 43]].concat(),
-            0x1003 => vec![0, 0, 0, 0, 0, 0, 0, 0x48, 0],
+            // Role switch, sniff mode; simple pairing, non-flushable packets
+            0x1003 => vec![0, 0xA0, 0, 0, 0, 0, 0, 0x48, 0],
             0x1408 => vec![0, 0x0B, 0, 16],
             0x1009 => vec![0, 1, 0, 0, 0xD0, 0xA2, 0],
             0x1005 => vec![0, 0xFD, 0x03, 0, 8, 0, 0, 0],
@@ -448,6 +522,72 @@ pub(crate) mod tests {
             }
             assert_eq!(h.next_output() == Some(Output::Ready), works, "0x{refused:04X}");
         }
+    }
+
+    /// The commands of a bring-up with these answers
+    fn bring_up_with(h: &mut Hci, answers: impl Fn(&[u8]) -> Vec<u8>) -> Vec<Vec<u8>> {
+        h.start();
+        let mut sent = Vec::new();
+        while let Some(p) = h.next_command(T0) {
+            h.on_command_complete(opcode(&p), 1, &answers(&p));
+            sent.push(p);
+        }
+        assert_eq!(h.next_output(), Some(Output::Ready));
+        sent
+    }
+
+    fn sent_of(sent: &[Vec<u8>], op: u16) -> Vec<&[u8]> {
+        sent.iter().filter(|p| opcode(p) == op).map(|p| &p[3..]).collect()
+    }
+
+    #[test]
+    fn an_old_controller_is_not_asked_for_what_it_cannot_do() {
+        let mut h = Hci::new(setup());
+        // Role switch only
+        let old = |p: &[u8]| if opcode(p) == 0x1003 { vec![0, 0x20, 0, 0, 0, 0, 0, 0, 0] } else { answer(opcode(p)) };
+        let sent = bring_up_with(&mut h, old);
+        assert_eq!(sent_of(&sent, 0x0C01), [[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x1F, 0, 0]]);
+        assert!(sent_of(&sent, 0x0C56).is_empty());
+        assert_eq!(sent_of(&sent, 0x080F), [[1, 0]]);
+        assert!(!h.info().simple_pairing() && !h.info().non_flushable_packets());
+        // Neither: no policy to write
+        let bare = |p: &[u8]| if opcode(p) == 0x1003 { vec![0, 1, 0, 0, 0, 0, 0, 0, 0] } else { answer(opcode(p)) };
+        assert!(sent_of(&bring_up_with(&mut h, bare), 0x080F).is_empty());
+        // It does not say: all is tried
+        let silent = |p: &[u8]| if opcode(p) == 0x1003 { vec![1] } else { answer(opcode(p)) };
+        assert_eq!(bring_up_with(&mut h, silent).len(), 13);
+    }
+
+    #[test]
+    fn a_refused_event_mask_is_followed_by_the_basic_one() {
+        let mut h = Hci::new(setup());
+        let sent = bring_up_with(&mut h, |p| match opcode(p) {
+            0x0C01 => vec![0x12],
+            op => answer(op),
+        });
+        assert_eq!(sent_of(&sent, 0x0C01).iter().map(|p| p[6]).collect::<Vec<_>>(), [0x3F, 0]);
+    }
+
+    #[test]
+    fn a_command_listed_wrongly_counts_as_missing() {
+        let mut h = Hci::new(setup());
+        h.set_broken_commands(&[(18, 3), (20, 4), (200, 9)]);
+        bring_up_with(&mut h, |p| answer(opcode(p)));
+        assert!(!h.info().commands.read_encryption_key_size());
+    }
+
+    #[test]
+    fn a_controller_that_gives_no_credit_back_is_tried_again() {
+        let mut h = Hci::new(setup());
+        h.start();
+        assert!(h.next_command(T0).is_some());
+        h.on_command_complete(0x0C03, 0, &[0]);
+        assert_eq!(h.next_command(T0), None);
+        assert!(!h.has_command());
+        assert_eq!(h.next_timeout(), Some(COMMAND_TIMEOUT));
+        h.on_timeout(COMMAND_TIMEOUT);
+        assert!(h.has_command());
+        assert_eq!(opcode(&h.next_command(COMMAND_TIMEOUT).unwrap()), 0x1001);
     }
 
     #[test]
