@@ -221,3 +221,40 @@ fn record(device: &Device, stop: &AtomicBool, pending: usize) -> std::result::Re
     }
     result.map(|()| packets)
 }
+
+/// Requests the driver has to refuse, a second opener, and reads that are
+/// cancelled over and over
+pub fn misuse() -> std::result::Result<(), String> {
+    let device = Device::open()?;
+    if Device::open().is_ok() {
+        return Err("the device opened twice".into());
+    }
+    let mut buffer = vec![0; MAX_READ + 1];
+    for (what, code, length) in [
+        ("GET_VERSION with a short buffer", ioctl::GET_VERSION, VersionInfo::SIZE - 1),
+        ("READ without a buffer", ioctl::READ, 0),
+        ("READ with a header's room only", ioctl::READ, PacketHeader::SIZE),
+        ("READ with too much room", ioctl::READ, MAX_READ + 1),
+        ("an unknown code", ioctl::READ + 4, 100),
+        ("READ as a buffered request", ioctl::READ & !3, MAX_READ),
+    ] {
+        match device.call(code, &mut buffer[..length]) {
+            Ok(_) => return Err(format!("the driver accepted {what}")),
+            Err(e) => println!("refused {what}: {:#010X}", e.code().0),
+        }
+    }
+    drop(device);
+    for _ in 0..200 {
+        let recorder = Recorder::start(16)?;
+        recorder.finish()?;
+    }
+    println!("PASS: 200 rounds of 16 cancelled reads");
+    Ok(())
+}
+
+/// Ends the process with reads pending
+pub fn abandon() -> ! {
+    let recorder = Recorder::start(16);
+    println!("leaving with 16 pending reads: {}", if recorder.is_ok() { "ok" } else { "no device" });
+    std::process::exit(i32::from(recorder.is_err()))
+}

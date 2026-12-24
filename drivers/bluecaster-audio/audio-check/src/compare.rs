@@ -43,8 +43,9 @@ fn spread(mut times: Vec<u64>) -> String {
     if times.is_empty() { "none".into() } else { format!("{:.3} / {:.3} / {:.3} ms", at(0.5), at(0.99), at(1.0)) }
 }
 
-/// `headroom`: how many bits below full scale the pattern stays
-pub fn compare(options: &Options, seconds: u32, headroom: u32) -> Outcome {
+/// `headroom`: how many bits below full scale the pattern stays.
+/// `pause`: stop halfway for a moment and go on without a reset.
+pub fn compare(options: &Options, seconds: u32, headroom: u32, mut pause: bool) -> Outcome {
     let device = wasapi::speaker()?;
     at("volume", wasapi::full_volume(&device))?;
     let recorder = Recorder::start(16)?;
@@ -88,6 +89,12 @@ pub fn compare(options: &Options, seconds: u32, headroom: u32) -> Outcome {
             return Err("no event for a second".into());
         }
         written = write(at("padding", stream.room())?)?;
+        if pause && written > total / 2 {
+            pause = false;
+            at("stop", stream.stop())?;
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            at("start", stream.start())?;
+        }
         if !options.exclusive && written > total / 2 && peak == 0.0 {
             peak = at("peak", wasapi::peak(&device))?;
         }

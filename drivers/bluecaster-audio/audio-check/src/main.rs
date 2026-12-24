@@ -16,6 +16,10 @@ const USAGE: &str = "audio-check list
 audio-check formats
 audio-check play shared|exclusive event|timer <seconds> [<rate>:<valid bits>[f][:<container bits>] [<period in us>]]
 audio-check compare shared|exclusive event|timer <seconds> [<format> [<period in us>]]
+audio-check pause <as compare>
+audio-check misuse
+audio-check abandon
+audio-check meter <seconds>
 audio-check cycle <times>";
 
 fn main() -> ExitCode {
@@ -28,12 +32,15 @@ fn main() -> ExitCode {
             let options = options(mode, wake, rest)?;
             play(&options, seconds.parse().map_err(|_| USAGE)?)
         }
-        ["compare", mode, wake, seconds, rest @ ..] => {
+        [command @ ("compare" | "pause"), mode, wake, seconds, rest @ ..] => {
             let options = options(mode, wake, rest)?;
             // The engine lowers peaks close to full scale
             let headroom = if options.exclusive { 0 } else { 2 };
-            compare::compare(&options, seconds.parse().map_err(|_| USAGE)?, headroom)
+            compare::compare(&options, seconds.parse().map_err(|_| USAGE)?, headroom, *command == "pause")
         }
+        ["misuse"] => reader::misuse(),
+        ["abandon"] => reader::abandon(),
+        ["meter", seconds] => meter(seconds.parse().map_err(|_| USAGE)?),
         ["cycle", times] => cycle(times.parse().map_err(|_| USAGE)?),
         _ => Err(USAGE.into()),
     });
@@ -235,5 +242,17 @@ fn cycle(times: u32) -> Outcome {
         }
     }
     println!("PASS: {times} rounds");
+    Ok(())
+}
+
+/// The loudest sample any program plays on the device
+fn meter(seconds: u32) -> Outcome {
+    let device = wasapi::speaker()?;
+    let mut peak = 0.0f32;
+    for _ in 0..seconds * 100 {
+        peak = peak.max(at("peak", wasapi::peak(&device))?);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    println!("peak: {peak:.3}");
     Ok(())
 }

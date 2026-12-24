@@ -38,10 +38,10 @@ const POOL_FLAG_NON_PAGED: u64 = 0x40;
 /// Far above any real packet; keeps sizes away from the 32-bit limit
 const MAX_PACKET_BYTES: ULONG = 16 * 1024 * 1024;
 /// How often a timer-driven stream looks for new audio, in 100 ns units
-const FOLLOW_EVERY: u64 = 50_000;
+const FOLLOW_EVERY: u64 = 30_000;
 /// How far ahead of the playing position it reads, in ms: enough for a late
 /// timer
-const LEAD: u64 = 10;
+const LEAD: u64 = 15;
 /// KSSTREAM_HEADER_OPTIONSF_ENDOFSTREAM (ks.h)
 const FLAG_END_OF_STREAM: ULONG = 0x200;
 
@@ -176,12 +176,11 @@ impl StreamContext {
     /// stream's audio up to [`LEAD`] ahead of the playing position, as Windows
     /// may write over everything behind it, and the first packet of the
     /// others, which is written before the stream starts.
-    fn follow(&self) {
+    fn follow(&self, now: u64) {
         let part = self.with(|state| {
             let clock = state.clock?;
             let packet = u64::from(state.packet_bytes);
             let (from, to) = if state.timer_driven() {
-                let now = now();
                 let played = clock.position(now);
                 let block = self.format.block() as u64;
                 let lead = clock.position(now + LEAD * self.frequency / 1000) - played;
@@ -359,14 +358,15 @@ unsafe extern "C" fn evt_assign_drm_content(stream: ACXSTREAM, _content: ULONG, 
 unsafe extern "C" fn evt_run(stream: ACXSTREAM) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
     let stream = unsafe { of(stream) };
+    // The same instant for both, so that no frame is played in between
+    let now = now();
     let started = stream.with(|state| {
         let Some(clock) = &mut state.clock else { return STATUS_INVALID_DEVICE_STATE };
-        let now = now();
         clock.run(now);
         stream.arm(state, now);
         STATUS_SUCCESS
     });
-    stream.follow();
+    stream.follow(now);
     started
 }
 
@@ -394,7 +394,7 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     let handle: ACXSTREAM = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) }.cast();
     // SAFETY: the timer is deleted before its parent.
     let stream = unsafe { of(handle) };
-    stream.follow();
+    stream.follow(now());
     let ended = stream.with(|state| {
         let clock = state.clock?;
         let now = now();
