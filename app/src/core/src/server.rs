@@ -15,7 +15,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ipc::{
-    ClientMessage, ErrorInfo, Event, FrameReader, Method, Msg, PROTOCOL_VERSION, ServerMessage, read_frame, write_frame,
+    ClientMessage, ErrorInfo, Event, EventMessage, FrameReader, Method, Msg, PROTOCOL_VERSION, ServerMessage,
+    read_frame, write_frame,
 };
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
@@ -138,8 +139,13 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     let result = loop {
         tokio::select! {
             msg = frames.read::<serde_json::Value>() => {
+                // The request's method, for the log
+                let mut method = String::new();
                 let msg = match msg.map(|m| m.map(|v| parse(&client, v))) {
-                    Ok(Some(Ok(Frame::Message(m)))) => Ok(Some(*m)),
+                    Ok(Some(Ok(Frame::Message(m, name)))) => {
+                        method = name;
+                        Ok(Some(*m))
+                    }
                     Ok(Some(Ok(Frame::Unreadable(answer)))) => {
                         if let Err(e) = write_frame(&mut wr, &answer).await { break Err(e); }
                         continue;
@@ -154,7 +160,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                         match crate::rules::check(c, &call, &*state) {
                             Ok(()) => Ok(Some(ClientMessage::Request { id, call })),
                             Err(e) => {
-                                tracing::info!("IPC: {client} #{id} {} refused: {}", method_name(&call), e.code);
+                                tracing::info!("IPC: {client} #{id} {method} refused: {}", e.code);
                                 let m = ServerMessage::Response { id, result: None, error: Some(e) };
                                 if let Err(e) = write_frame(&mut wr, &m).await { break Err(e); }
                                 continue;
@@ -185,7 +191,6 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                         let client = client.clone();
                         let ticket = caller.as_ref().and_then(|c| c.ticket());
                         tokio::spawn(async move {
-                            let method = method_name(&call);
                             tracing::trace!("IPC: {client} #{id} {call:?}");
                             let started = std::time::Instant::now();
                             let r = state.handle(call).await;
@@ -226,7 +231,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                             _ => true,
                         };
                         if wanted {
-                            let m = ServerMessage::Event { rev, event: Box::new((*event).clone()) };
+                            let m = EventMessage::new(rev, &event);
                             if let Err(e) = write_frame(&mut wr, &m).await { break Err(e); }
                         }
                         if matches!(&*event, Event::Bye) { break Ok(()); }
@@ -248,8 +253,8 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
                 gatt.written(&q);
             }
             Some(line) = log_rx.recv() => {
-                let (rev, _) = state.snapshot();
-                let m = ServerMessage::Event { rev, event: Box::new(Event::Log(line)) };
+                let event = Event::Log(line);
+                let m = EventMessage::new(state.rev(), &event);
                 if let Err(e) = write_frame(&mut wr, &m).await { break Err(e); }
             }
         }
@@ -283,8 +288,9 @@ pub(crate) fn clients() -> Vec<String> {
 
 /// A client's frame after the hello
 enum Frame {
-    /// Boxed: a request is far larger than an answer
-    Message(Box<ClientMessage>),
+    /// And its method as the client named it ("stream.start"). Boxed: a
+    /// request is far larger than an answer
+    Message(Box<ClientMessage>, String),
     /// A request this core cannot read: the answer to it
     Unreadable(ServerMessage),
 }
@@ -298,7 +304,7 @@ fn parse(client: &str, v: serde_json::Value) -> Result<Frame, serde_json::Error>
         .flatten();
     let method = v.get("method").and_then(|m| m.as_str()).unwrap_or("?").to_owned();
     match serde_json::from_value::<ClientMessage>(v) {
-        Ok(m) => Ok(Frame::Message(Box::new(m))),
+        Ok(m) => Ok(Frame::Message(Box::new(m), method)),
         Err(e) => {
             let Some(id) = id else { return Err(e) };
             // serde lists every method it knows: not for the client
@@ -312,14 +318,6 @@ fn parse(client: &str, v: serde_json::Value) -> Result<Frame, serde_json::Error>
             Ok(Frame::Unreadable(ServerMessage::Response { id, result: None, error: Some(error) }))
         }
     }
-}
-
-/// "stream.start": the method's name on the wire
-fn method_name(call: &Method) -> String {
-    serde_json::to_value(call)
-        .ok()
-        .and_then(|v| v.get("method").and_then(|m| m.as_str()).map(str::to_owned))
-        .unwrap_or_default()
 }
 
 /// Counts this connection in or out of a subscription; true if it changed
@@ -380,8 +378,9 @@ mod tests {
         let v = serde_json::json!({"type": "request", "id": 8, "method": "rfcomm.close", "params": {}});
         assert!(matches!(parse("t", v), Ok(Frame::Unreadable(ServerMessage::Response { id: 8, .. }))));
         let v = serde_json::json!({"type": "request", "id": 9, "method": "state.snapshot"});
-        let Ok(Frame::Message(m)) = parse("t", v) else { panic!("not read") };
+        let Ok(Frame::Message(m, method)) = parse("t", v) else { panic!("not read") };
         assert!(matches!(*m, ClientMessage::Request { id: 9, .. }));
+        assert_eq!(method, "state.snapshot");
         assert!(parse("t", serde_json::json!({"type": "goodbye"})).is_err());
         assert!(parse("t", serde_json::json!({"type": "request", "method": "x"})).is_err());
     }

@@ -111,13 +111,15 @@ pub enum FrameError {
 
 /// Writes one frame: length (u32 LE) and the JSON
 pub async fn write_frame<W: AsyncWrite + Unpin, T: Serialize>(w: &mut W, msg: &T) -> Result<(), FrameError> {
-    let json = serde_json::to_vec(msg)?;
-    if json.len() > MAX_FRAME {
-        return Err(FrameError::TooLarge(json.len()));
+    // The JSON goes right behind the place of its length: one buffer
+    let mut buf = Vec::with_capacity(256);
+    buf.extend_from_slice(&[0; HEAD]);
+    serde_json::to_writer(&mut buf, msg)?;
+    let len = buf.len() - HEAD;
+    if len > MAX_FRAME {
+        return Err(FrameError::TooLarge(len));
     }
-    let mut buf = Vec::with_capacity(4 + json.len());
-    buf.extend_from_slice(&(json.len() as u32).to_le_bytes());
-    buf.extend_from_slice(&json);
+    buf[..HEAD].copy_from_slice(&(len as u32).to_le_bytes());
     w.write_all(&buf).await?;
     w.flush().await?;
     Ok(())
@@ -255,6 +257,30 @@ mod tests {
         let over = (MAX_FRAME as u32 + 1).to_le_bytes();
         let e = FrameReader::new(over.as_slice()).read::<String>().await.unwrap_err();
         assert!(matches!(e, FrameError::TooLarge(n) if n == MAX_FRAME + 1));
+    }
+
+    /// The bytes on the wire: the length, then serde_json's text; a
+    /// borrowed event is written as the message it stands for
+    #[tokio::test(flavor = "current_thread")]
+    async fn frames_are_the_length_and_the_json() {
+        let event = Event::Log(LogLine {
+            time_ms: 7,
+            level: LogLevel::Info,
+            target: "t".into(),
+            message: "\"m\"".into(),
+            seq: Some(3),
+            session: None,
+        });
+        for event in [event, Event::Scanning(true), Event::Capture(None), Event::Bye] {
+            let owned = ServerMessage::Event { rev: 9, event: Box::new(event.clone()) };
+            let json = serde_json::to_vec(&owned).unwrap();
+            let wanted = [&(json.len() as u32).to_le_bytes()[..], &json].concat();
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            write_frame(&mut a, &owned).await.unwrap();
+            write_frame(&mut b, &EventMessage::new(9, &event)).await.unwrap();
+            assert_eq!(a, wanted);
+            assert_eq!(b, wanted);
+        }
     }
 
     #[test]

@@ -405,14 +405,14 @@ impl Host {
         }
     }
 
-    fn on_response(&self, msg: &Value) {
+    fn on_response(&self, msg: Value) {
         #[derive(Deserialize)]
         struct Response {
             id: u64,
             result: Option<Value>,
             error: Option<ErrorInfo>,
         }
-        let Ok(r) = serde_json::from_value::<Response>(msg.clone()) else { return };
+        let Ok(r) = serde_json::from_value::<Response>(msg) else { return };
         let Some(p) = lock(&self.pending).remove(&r.id) else { return };
         let result = match r.error {
             Some(e) => Err(e),
@@ -540,7 +540,7 @@ async fn session(host: &Host, pipe: link::Stream) -> Ended {
                     return Ended::Rejected;
                 }
                 Some("response") => {
-                    host.on_response(&msg);
+                    host.on_response(msg);
                     continue;
                 }
                 _ => {}

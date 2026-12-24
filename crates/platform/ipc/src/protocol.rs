@@ -6445,6 +6445,21 @@ pub enum ServerMessage {
     },
 }
 
+/// [`ServerMessage::Event`] around an event that is only borrowed: the same
+/// JSON, without a copy of the event for every client
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename = "event")]
+pub struct EventMessage<'a> {
+    rev: u64,
+    event: &'a Event,
+}
+
+impl<'a> EventMessage<'a> {
+    pub fn new(rev: u64, event: &'a Event) -> EventMessage<'a> {
+        EventMessage { rev, event }
+    }
+}
+
 /// Profile.hearing_aid_volume of a profile saved without it
 fn default_hearing_aid_volume() -> i8 {
     -20
