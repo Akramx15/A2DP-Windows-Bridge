@@ -50,11 +50,7 @@ macro_rules! context {
         pub unsafe fn $getter(handle: wdk_sys::WDFOBJECT) -> *mut $ty {
             // SAFETY: the caller guarantees the handle and its context type.
             unsafe {
-                wdk_sys::call_unsafe_wdf_function_binding!(
-                    WdfObjectGetTypedContextWorker,
-                    handle,
-                    $info.0.UniqueType
-                )
+                wdk_sys::call_unsafe_wdf_function_binding!(WdfObjectGetTypedContextWorker, handle, $info.0.UniqueType)
             }
             .cast::<$ty>()
         }
@@ -169,7 +165,11 @@ pub fn read_input<T: driver_proto::Wire>(request: WDFREQUEST, input_len: usize) 
 }
 
 /// Writes `value` to the start of the output buffer; Ok(bytes written)
-pub fn write_output<T: driver_proto::Wire>(request: WDFREQUEST, output_len: usize, value: &T) -> Result<usize, NtStatus> {
+pub fn write_output<T: driver_proto::Wire>(
+    request: WDFREQUEST,
+    output_len: usize,
+    value: &T,
+) -> Result<usize, NtStatus> {
     let out = output_bytes(request, output_len, T::SIZE)?;
     value.encode_into(&mut out[..T::SIZE]);
     Ok(T::SIZE)
@@ -245,9 +245,7 @@ pub fn interrupt_time_precise() -> u64 {
 pub fn complete(request: WDFREQUEST, st: NtStatus, information: usize) {
     // SAFETY: the caller owns the request (dispatched to it, or returned by
     // a completion routine) and completes it once.
-    unsafe {
-        call_unsafe_wdf_function_binding!(WdfRequestCompleteWithInformation, request, st, information as u64)
-    };
+    unsafe { call_unsafe_wdf_function_binding!(WdfRequestCompleteWithInformation, request, st, information as u64) };
 }
 
 /// Interrupt time in 100 ns units (KeQueryInterruptTime), for the transfer
@@ -287,10 +285,6 @@ pub fn sleep_ms(ms: u32) {
     // cleanup or a PnP callback); interval is a valid pointer. Not
     // alertable, so it returns STATUS_SUCCESS when the time is up.
     let _ = unsafe {
-        wdk_sys::ntddk::KeDelayExecutionThread(
-            wdk_sys::_MODE::KernelMode as i8,
-            0,
-            (&raw mut interval).cast(),
-        )
+        wdk_sys::ntddk::KeDelayExecutionThread(wdk_sys::_MODE::KernelMode as i8, 0, (&raw mut interval).cast())
     };
 }
