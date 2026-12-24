@@ -371,7 +371,7 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
             tracing::warn!("Windows' key of {} not stored: the stack did not answer", bt_api::addr_str(&addr));
         }
     }
-    let le_pairs = state.adapter_instance(adapter).map(|id| win_sys::bt_paired::le_of_classic_through(&id));
+    let le_pairs = state.adapter_instance(adapter).map(|id| crate::system::bt_paired::le_of_classic_through(&id));
     import_le_keys(state, &result, &same_pairing, le_pairs.as_deref().unwrap_or_default());
     // A kept key (taken before, its device since forgotten) still adds its
     // device: the button stays while one is unsaved
@@ -396,7 +396,7 @@ pub fn import_windows(state: &Arc<CoreState>, adapter: &str, only: Option<&[Stri
 /// which stay while the adapter is on WinUSB (Windows' device search needs
 /// a running radio).
 fn add_audio_devices(state: &Arc<CoreState>, instance_id: &str, with_key: &[String]) -> Vec<String> {
-    let windows = win_sys::bt_paired::paired_through(instance_id);
+    let windows = crate::system::bt_paired::paired_through(instance_id);
     let dir = state.config_dir();
     let saved: Vec<String> =
         bluecaster_core::devices::load(&dir).into_iter().map(|d| d.address.to_uppercase()).collect();

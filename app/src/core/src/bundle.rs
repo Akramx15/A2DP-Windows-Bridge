@@ -329,10 +329,10 @@ fn system_text(config: &Path) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "BlueCaster {} ({}), Windows build {}, pid {}",
+        "BlueCaster {} ({}), {}, pid {}",
         env!("CARGO_PKG_VERSION"),
         std::env::consts::ARCH,
-        audio_capture::windows_build(),
+        crate::system::version(),
         std::process::id()
     );
     let _ = writeln!(s, "executable: {}", std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default());
@@ -349,7 +349,7 @@ fn system_text(config: &Path) -> String {
     // identifies the devices, and every package that names their USB ID
     s.push_str("\n== USB devices that look like Bluetooth adapters (their facts: diagnostics.txt) ==\n");
     let packages = bt_chips::driver_package::this_pc_within(std::time::Duration::from_secs(10));
-    match win_sys::usb_adapters::enumerate(false) {
+    match crate::system::usb_adapters::enumerate(false) {
         Ok(devices) => {
             for d in devices.iter().filter(|d| d.looks_like_bluetooth()) {
                 let _ = writeln!(
@@ -383,7 +383,7 @@ fn system_text(config: &Path) -> String {
     }
 
     s.push_str("\n== Windows' paired Bluetooth devices ==\n");
-    match win_sys::bt_paired::paired_devices() {
+    match crate::system::bt_paired::paired_devices() {
         Ok(devices) if devices.is_empty() => s.push_str("none (or Windows' Bluetooth is off)\n"),
         Ok(devices) => {
             for d in devices {

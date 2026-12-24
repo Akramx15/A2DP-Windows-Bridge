@@ -6,10 +6,10 @@ import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 WINDOWS = os.name == 'nt'
 
-# bluecaster-core options that work on Windows only so far -> why. Cases that
+# bluecaster-core options whose cases run on Windows only so far -> why. Cases that
 # use one are skipped elsewhere.
 WINDOWS_ONLY_OPTIONS = {
-    '--ipc': "the core's IPC is a named pipe",
+    '--ipc': 'the IPC client of these tests only opens a named pipe',
     '--session-agent': 'the session agent talks to the core over a named pipe',
     '--capture-agent': 'the session agent talks to the core over a named pipe',
     '--hid-helper-record': 'the input helper is a Windows process with a named pipe',

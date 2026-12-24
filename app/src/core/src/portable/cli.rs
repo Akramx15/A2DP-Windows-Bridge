@@ -1,11 +1,12 @@
 //! The command line on other systems than Windows: the options that need
 //! Windows are refused before anything starts ([`unavailable`]), so what
-//! belongs to them here is never reached. The IPC of these systems goes in
-//! here once there is one ([`serve_ipc`], [`pass_to_clients`]).
+//! belongs to them here is never reached.
 
 use std::sync::{Arc, Mutex};
 
-use bluecaster_core::{Service, ServiceEvent};
+use bluecaster_core::Service;
+use ipc::socket::SocketFile;
+use tokio::net::UnixListener;
 
 use super::Args;
 
@@ -15,7 +16,7 @@ pub const USB_DRIVER: &str = "USB";
 
 /// What `--help` says about options this system lacks
 pub const USAGE_NOTE: &str = "
-Not available on this system yet: -l, --session-agent, --ipc, --hid-inject and
+Not available on this system yet: -l, --session-agent, --hid-inject and
 --hid-helper-record. Use -d to choose the device to stream to. --scan lists nearby devices.
 ";
 
@@ -24,7 +25,6 @@ pub fn unavailable(a: &Args) -> Option<&'static str> {
     [
         (a.list, "-l"),
         (a.session_agent, "--session-agent"),
-        (a.ipc, "--ipc"),
         (a.hid.helper_record, "--hid-helper-record"),
         // Over --hci-tcp the input is only counted, as on Windows
         (a.hid.inject && a.hci_tcp.is_none(), "--hid-inject"),
@@ -52,10 +52,40 @@ pub fn use_session_agent() -> Result<(), String> {
     Err("--session-agent is not available on this system yet".into())
 }
 
-pub fn serve_ipc(_service: Arc<Service>, _sampler: bool) {}
-
-/// Nobody listens: there is no IPC
-pub fn pass_to_clients(_event: ServiceEvent) {}
+/// --ipc: this instance's socket, for the run. It is gone once the result is
+/// dropped; None when it could not be made, and why was printed.
+pub fn serve_ipc(service: Arc<Service>, sampler: bool) -> Option<SocketFile> {
+    let path = ipc::socket::path(&bluecaster_core::paths::config_dir(), &ipc::instance_suffix());
+    let (listener, file) = match ipc::socket::bind(&path) {
+        Ok(bound) => bound,
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+            eoutln!("IPC server: BlueCaster already runs as this instance");
+            return None;
+        }
+        Err(e) => {
+            eoutln!("IPC server: {e}");
+            return None;
+        }
+    };
+    let owner = file.owner();
+    let spawned = std::thread::Builder::new().name("ipc".into()).spawn(move || {
+        let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
+            Ok(rt) => rt,
+            Err(e) => return eoutln!("IPC runtime: {e}"),
+        };
+        rt.block_on(async {
+            match UnixListener::from_std(listener) {
+                Ok(listener) => crate::server::serve(super::ipc_state(service, sampler), listener, owner).await,
+                Err(e) => eoutln!("IPC server: {e}"),
+            }
+        });
+    });
+    if let Err(e) = spawned {
+        eoutln!("IPC thread: {e}");
+        return None;
+    }
+    Some(file)
+}
 
 pub fn record_input_helper(_service: &Service) -> Result<Arc<Mutex<Vec<String>>>, i32> {
     Err(2)
@@ -74,7 +104,7 @@ mod tests {
     #[test]
     fn options_that_need_windows_are_refused() {
         assert_eq!(refused("--cli -l"), Some("-l"));
-        assert_eq!(refused("--cli -d 00:A2:D0:00:00:02 --ipc"), Some("--ipc"));
+        assert_eq!(refused("--cli -d 00:A2:D0:00:00:02 --ipc"), None);
         assert_eq!(refused("--cli --test-tone --session-agent"), Some("--session-agent"));
         let inject = "--cli --hid-test 5 --hid-device 00:A2:D0:00:00:03 --hid-inject";
         assert_eq!(refused(inject), Some("--hid-inject"));

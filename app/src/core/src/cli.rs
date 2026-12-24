@@ -13,9 +13,9 @@
 //! Audio forced on.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// `println!` that survives a closed stdout (the console or pipe reading
@@ -51,10 +51,37 @@ use codec::{CodecKind, Quality};
 use hci_transport::UsbSelector;
 use media_queue::media::clamp_media_payload_limit;
 
+use crate::state::CoreState;
+
 /// The options that need something of the system
 #[cfg_attr(windows, path = "windows/cli.rs")]
 #[cfg_attr(not(windows), path = "portable/cli.rs")]
 mod system;
+
+/// The state --ipc serves ([`ipc_state`])
+static IPC_STATE: OnceLock<Arc<CoreState>> = OnceLock::new();
+
+/// --ipc: the state the clients of this run see. It is not kept up to date:
+/// the service's events stay with the command line, which passes on only the
+/// headphone buttons ([`pass_to_clients`]). With `sampler` (--a2dp-sink) the
+/// link samples run too (diag.subscribe link: the sink tool's reception).
+/// Call inside the server's runtime.
+fn ipc_state(service: Arc<Service>, sampler: bool) -> Arc<CoreState> {
+    let state = CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
+    let _ = IPC_STATE.set(state.clone());
+    outln!("IPC: serving instance {}", ipc::instance_suffix().trim_start_matches('-'));
+    if sampler {
+        tokio::spawn(crate::sampler::sampler(state.clone()));
+    }
+    state
+}
+
+/// An event the clients of --ipc get as well
+fn pass_to_clients(event: ServiceEvent) {
+    if let Some(state) = IPC_STATE.get() {
+        state.on_service_event(event);
+    }
+}
 
 const USAGE: &str = "\
 Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
@@ -336,9 +363,9 @@ Development / testing:
                         Disconnect / Connect in the app (A2DP)
   --wait-off            headphones turned off: wait for them, as the app does
   --services            once streaming, list the services the device gives in SDP
-  --ipc                 serve the IPC pipe during the run (needs
-                        BLUECASTER_INSTANCE, so it never takes the installed
-                        core's pipe)
+  --ipc                 let other programs connect to this run (needs
+                        BLUECASTER_INSTANCE, which keeps the run apart from
+                        the installed app)
   --eq <point>[,<point>...]
                         the playback EQ on, a point as <Hz>:<dB>[:<Q>[:<type>]]
                         (type peak, lowshelf, highshelf, highpass, lowpass;
@@ -1224,7 +1251,7 @@ pub fn run(args: &[String]) -> i32 {
         return 1;
     }
     if a.ipc && ipc::instance_suffix().is_empty() {
-        eoutln!("--ipc needs BLUECASTER_INSTANCE (a test instance's own pipe)");
+        eoutln!("--ipc needs BLUECASTER_INSTANCE (the name of a test instance)");
         return 2;
     }
     let (tx, rx) = mpsc::channel();
@@ -1241,9 +1268,8 @@ pub fn run(args: &[String]) -> i32 {
     // --sink-hci-tcp: the tool's own process on the emulator's second
     // virtual controller (also for sink.start over --ipc)
     service.set_sink_tcp(a.sink_hci_tcp.clone());
-    if a.ipc {
-        system::serve_ipc(service.clone(), a.sink);
-    }
+    // Until the end of the run
+    let _ipc = a.ipc.then(|| system::serve_ipc(service.clone(), a.sink));
     if !a.eq.is_empty() {
         let eq = bluecaster_core::media_eq::MediaEq { enabled: true, bands: a.eq.clone() };
         outln!("Playback EQ: {} point(s)", eq.settings().bands().len());
@@ -1996,7 +2022,7 @@ fn stream_session(
             // --ipc: the clients get the button
             Ok(ServiceEvent::Button(b)) => {
                 outln!("Headphone button: {:?} {}", b.button, if b.pressed { "pressed" } else { "released" });
-                system::pass_to_clients(ServiceEvent::Button(b));
+                pass_to_clients(ServiceEvent::Button(b));
             }
             Ok(ServiceEvent::Voice(Some(v))) => outln!(
                 "Voice: {} at {} Hz, microphone to {}",

@@ -97,11 +97,6 @@ pub fn rear_instance() -> String {
     v
 }
 
-fn rear_pipe() -> Result<String, String> {
-    let sid = win_sys::pipe::current_user_sid().map_err(|e| format!("user SID: {e}"))?;
-    Ok(format!(r"\\.\pipe\bluecaster-{sid}-{}", rear_instance()))
-}
-
 fn config_file(config: &Path) -> PathBuf {
     config.join("classic.json")
 }
@@ -206,11 +201,7 @@ impl Classic {
             .env("BLUECASTER_CLASSIC_PART", "rear")
             .env(PARENT_VAR, std::process::id().to_string())
             .env_remove("BLUECASTER_UI_IDENTIFIER");
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
+        crate::system::no_window(&mut cmd);
         let claim = registry().claim(Role::ClassicRear, adapter);
         match cmd.spawn() {
             Ok(c) => {
@@ -285,9 +276,9 @@ impl Classic {
     pub async fn call(&self, method: Method) -> Result<Value, String> {
         let until = Instant::now() + RUN_WAIT;
         let busy_until = Instant::now() + BUSY_WAIT;
-        let name = rear_pipe()?;
+        let address = crate::system::core_address(&rear_dir(&bluecaster_core::paths::config_dir()), &rear_instance())?;
         let mut pipe = loop {
-            match win_sys::pipe_peer::open_client(&name) {
+            match crate::system::open_core(&address).await {
                 Ok(p) => break p,
                 Err(e) => {
                     // Every instance of its pipe taken (other calls at the
@@ -439,6 +430,7 @@ pub fn is_rear_core() -> bool {
 
 /// A rear core (BLUECASTER_CLASSIC_PARENT set) quits once the core that
 /// started it has ended
+#[cfg(windows)]
 pub fn watch_parent(state: &Arc<crate::state::CoreState>) {
     let Some(pid) = std::env::var(PARENT_VAR).ok().and_then(|v| v.trim().parse::<u32>().ok()) else { return };
     let Some(watch) = win_sys::process::ProcessWatch::open(pid) else {
