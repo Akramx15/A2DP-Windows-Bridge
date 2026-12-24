@@ -985,6 +985,7 @@ impl SessionReport for Inner {
     }
 
     fn notify(&self, state: StreamState, msg: Msg) {
+        let msg = crate::os_hooks::true_cause(msg, &self.opts.config_dir);
         tracing::info!("state {state:?}: {}", msg.english());
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
         // What went over the air before a failure or a lost connection; not
@@ -1579,7 +1580,6 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
-        crate::os_hooks::unlock_secrets(&self.opts.config_dir);
         for attempt in 1..=attempts {
             if attempt > 1 {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
@@ -1826,8 +1826,33 @@ impl Inner {
         });
     }
 
+    /// Before a stack starts: has the pairing files unlocked. When they stay
+    /// locked, the user is told and the stack starts without them.
+    fn unlock_secrets(&self) {
+        let dir = &self.opts.config_dir;
+        let known = crate::os_hooks::secrets_unlocked(dir);
+        if !crate::os_hooks::unlock_secrets(dir) {
+            if known != Some(false) {
+                let msg = Msg::new(crate::os_hooks::PAIRINGS_LOCKED);
+                self.send_event(ServiceEvent::State(self.state(), msg));
+            }
+        } else if crate::os_hooks::os().may_ask_user() {
+            // Left out by Service::new, which must not wait for the user, or
+            // not readable until now
+            let mut kept = self.repair_backup.lock().unwrap_or_else(|e| e.into_inner());
+            if kept.is_empty() {
+                *kept = load_repairs(&crate::paths::repair_backup_file(dir));
+            }
+        }
+    }
+
     /// The running stack, started (or restarted) as needed
     pub fn ensure_host(self: &Arc<Self>) -> Result<Arc<dyn Host>, Msg> {
+        // Without the lock on the stack: the user may take a while
+        let starts = self.host.lock().unwrap_or_else(|e| e.into_inner()).is_none();
+        if starts {
+            self.unlock_secrets();
+        }
         let mut slot = self.host.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = slot.as_ref() {
             // A stack that stopped working stays so until it is started anew
@@ -2885,7 +2910,11 @@ impl Service {
         }
         apply_dev_overrides(&settings);
         let codecs = crate::devices::load_codecs(&opts.config_dir);
-        let repairs = load_repairs(&crate::paths::repair_backup_file(&opts.config_dir));
+        // Else read once unlocked ([`Inner::unlock_secrets`])
+        let repairs = match crate::os_hooks::secrets_unlocked(&opts.config_dir) {
+            Some(_) => load_repairs(&crate::paths::repair_backup_file(&opts.config_dir)),
+            None => Vec::new(),
+        };
         let inner = Arc::new(Inner {
             opts,
             settings: Mutex::new(settings),
