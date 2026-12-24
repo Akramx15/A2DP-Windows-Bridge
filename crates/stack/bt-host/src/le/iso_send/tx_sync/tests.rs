@@ -236,3 +236,48 @@ fn reader_discards_failed_and_timed_out_commands() {
         assert_eq!(reader.take(), None);
     }
 }
+
+#[test]
+fn reader_reads_again_after_a_reply_later_than_the_timeout() {
+    // The reply before the timer (false), or a poll that sees the timeout first
+    for polled_first in [false, true] {
+        let out = SyncOut::new();
+        let mut reader = Reader::new([0x60, 0x61], 10_000);
+        reader.begin(0, 100);
+        reader.poll(&out, 200);
+        if polled_first {
+            reader.poll(&out, 420);
+            assert!(reader.active(), "the reply is still parsed");
+        }
+        reader.reply(Ok(sync_sample(0x60, 110, 1_100_000)), 421, 140, 10_000);
+        assert_eq!(reader.take(), None);
+        assert!(!reader.active());
+
+        reader.begin(500, 150);
+        reader.poll(&out, 700);
+        reader.reply(Ok(sync_sample(0x60, 160, 1_610_000)), 701, 180, 10_000);
+        reader.poll(&out, 702);
+        reader.reply(Ok(sync_sample(0x61, 160, 1_600_000)), 703, 180, 10_000);
+        assert_eq!(reader.take(), Some(10_000));
+        assert_eq!(&*out.sent.borrow(), &[0x60, 0x60, 0x61]);
+    }
+}
+
+#[test]
+fn reader_never_reports_a_controller_that_answers_zero() {
+    // Sequence numbers and time stamps always zero, then the stamps alone
+    for zero_seq in [true, false] {
+        let out = SyncOut::new();
+        let mut reader = Reader::new([0x60, 0x61], 10_000);
+        for window in 0..4u32 {
+            let (start, start_seq) = (window * 500, 100 + window as u16 * 50);
+            let seq = if zero_seq { 0 } else { start_seq + 10 };
+            reader.begin(start, start_seq);
+            for handle in [0x60, 0x61] {
+                reader.poll(&out, start + 200);
+                reader.reply(Ok(sync_sample(handle, seq, 0)), start + 201, start_seq + 20, 10_000);
+            }
+            assert_eq!(reader.take(), None);
+        }
+    }
+}

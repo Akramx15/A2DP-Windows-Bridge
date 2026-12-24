@@ -61,7 +61,11 @@ pub(super) struct Reader {
     event_us: u32,
     window: Option<(u32, u16)>,
     started: Option<u32>,
+    /// The CIS of the read not answered yet; no other read goes out before
     pending: Option<u16>,
+    /// The window of that read is over: its reply is dropped
+    stale: bool,
+    late_logged: bool,
     first: Option<Sample>,
     last_stamps: Option<[u32; 2]>,
     result: Option<i32>,
@@ -70,7 +74,7 @@ pub(super) struct Reader {
 
 impl Reader {
     pub(super) fn active(&self) -> bool {
-        self.window.is_some()
+        self.window.is_some() || self.pending.is_some()
     }
 
     /// Both reads identified the same SDU interval in a multi-SDU event.
@@ -127,16 +131,18 @@ impl Reader {
     }
 
     pub(super) fn reply(&mut self, reply: Result<Sample, u8>, now: u32, produced: u16, frame_us: u32) {
-        let (Some(handle), Some((_, start_seq))) = (self.pending, self.window) else { return };
-        if self.expired(now) {
-            return;
-        }
+        let Some(handle) = self.pending else { return };
         let sample = match reply {
             Err(status) => return self.disable(status),
             Ok(s) if s.handle == handle => s,
             _ => return,
         };
+        // Answered, however late: the next read may go out
         self.pending = None;
+        if std::mem::take(&mut self.stale) || self.expired(now) {
+            return;
+        }
+        let Some((_, start_seq)) = self.window else { return };
         if sample.seq.wrapping_sub(start_seq) >= produced.wrapping_sub(start_seq)
             || produced.wrapping_sub(sample.seq) > 64
         {
@@ -184,12 +190,15 @@ impl Reader {
         };
     }
 
-    /// Never carry a reading across a window or correction. A missing
-    /// response has no transaction ID, so do not issue a competing read.
+    /// Never carry a reading across a window or correction. A response has
+    /// no transaction ID, so do not issue a competing read: one still
+    /// outstanding stays pending, and its reply is dropped when it comes.
     pub(super) fn take(&mut self) -> Option<i32> {
-        if self.pending.take().is_some() {
-            tracing::info!("LE Audio: ISO TX Sync reply missing, suspending reads for this stream");
-            self.event_us = 0;
+        if self.pending.is_some() {
+            self.stale = true;
+            if !std::mem::replace(&mut self.late_logged, true) {
+                tracing::info!("LE Audio: ISO TX Sync reply outstanding, no further reads until it arrives");
+            }
         }
         self.window = None;
         self.started = None;

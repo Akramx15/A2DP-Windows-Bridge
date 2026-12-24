@@ -3342,7 +3342,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_tx_reply_breaks_confirmation_and_suspends_reads() {
+    fn a_missing_tx_reply_breaks_confirmation_and_suspends_reads_until_it_arrives() {
         let (mut s, out) = tx_feedback_sender(10_000, true);
         for _ in 0..ALIGN_CONFIRM {
             report_tx_sync(&mut s, &out, -10_000);
@@ -3375,6 +3375,36 @@ mod tests {
         }
         assert!(out.take().is_empty());
         assert_eq!(s.realigns, 1);
+
+        // The reply after all: dropped, and the next window reads again
+        s.on_hci_event(&out, &tx_sync_complete(0x60, s.produced as u16, 1));
+        assert_eq!(s.tx_sync.take(), None);
+        for window in 1..=ALIGN_CONFIRM {
+            report_tx_sync(&mut s, &out, -10_000);
+            fill_align_samples(&mut s, [10, 20], FAST_ALIGN_MIN_SAMPLES);
+            s.check_alignment();
+            assert_eq!(s.stats().cis_resync_needed, window == ALIGN_CONFIRM);
+        }
+    }
+
+    #[test]
+    fn feedback_reset_during_a_tx_read_keeps_later_reads() {
+        let (mut s, out) = tx_feedback_sender(10_000, true);
+        s.tx_sync.begin(0, s.produced as u16);
+        out.now.set(200);
+        s.poll_tx_sync(&out);
+        assert_eq!(out.take(), ["tx sync 60"]);
+        s.reset_feedback();
+        s.check_alignment();
+        assert!(s.tx_sync.active(), "the reply is still parsed");
+        // A new window may have begun meanwhile: not its first sample
+        s.tx_sync.begin(210, s.produced as u16);
+        s.produced += 30;
+        s.on_hci_event(&out, &tx_sync_complete(0x60, 110, 1_000_000));
+        assert_eq!(s.tx_sync.take(), None);
+        out.now.set(500);
+        report_tx_sync(&mut s, &out, -10_000);
+        assert_eq!(s.tx_sync.take(), Some(-10_000));
     }
 
     #[test]

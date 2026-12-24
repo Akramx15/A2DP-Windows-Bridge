@@ -1667,8 +1667,9 @@ hold the LE keys of classic devices (issue #86).
   also report the sequence number and CIG reference point of a transmitted
   SDU on each side (Core Vol 4 Part E, 7.8.96). The sender reads a pair
   after settling, while confirming a lag and for up to six windows after
-  a correction. Audio sends take priority. A refused or unanswered command
-  suspends reads for this stream.
+  a correction. Audio sends take priority. A refused command
+  suspends reads for this stream. An unanswered one suspends them until
+  its reply arrives, and that late reply is dropped.
 - The sender subtracts the difference in sequence numbers times the frame
   duration from the difference in controller time stamps. Several unframed
   SDUs can share a reference point. Their positions within an event can
