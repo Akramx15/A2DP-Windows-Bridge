@@ -736,9 +736,14 @@ fn app_capture_unsupported() -> Msg {
     Msg::new("error.wasapi_init")
 }
 
-/// No output device at all. The first message names Windows' remedies
-const NO_OUTPUT_DEVICE: &str =
-    if cfg!(target_os = "linux") { "error.no_output_device_linux" } else { "error.no_output_device" };
+/// No output device at all: each system's message names its own remedy
+const NO_OUTPUT_DEVICE: &str = if cfg!(target_os = "linux") {
+    "error.no_output_device_linux"
+} else if cfg!(target_os = "macos") {
+    "error.no_output_device_macos"
+} else {
+    "error.no_output_device"
+};
 
 /// Opens a source at the stream's rate, not started yet: a device's capture,
 /// or None for an application ([`start_source`] attaches to it). The error is
