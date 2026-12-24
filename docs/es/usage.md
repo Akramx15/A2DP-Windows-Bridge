@@ -251,6 +251,8 @@ Advertencias bajo **Origen de entrada**:
 | Usar el teclado | Vaya a un punto con Tab. Las teclas de flecha lo mueven (Mayús: pasos más grandes), Re Pág / Av Pág cambian Q y Supr lo elimina |
 | Guardar los puntos en un archivo | **Exportar**: formato Equalizer APO, que también usan AutoEq y muchas otras aplicaciones de ecualización |
 | Cargar puntos desde un archivo | **Importar**: sustituye los puntos por un ecualizador paramétrico de Equalizer APO o AutoEq (.txt), con hasta 16 filtros. BlueCaster ajusta la preamplificación por su cuenta |
+| Guardar los puntos como preajuste | Escriba un nombre en **Nombre del preajuste** y haga clic en **Guardar preajuste**. Si ya existe un preajuste con ese nombre, se reemplaza |
+| Cambiar de preajuste | Elíjalo en **Preajuste**. Los preajustes son los mismos para todos los dispositivos |
 
 - Los cambios se aplican mientras el dispositivo transmite, sin reconectar.
 - Para que los realces no saturen, BlueCaster baja el nivel según el realce más alto de la curva. Por eso, al subir una banda se oye más bajo el resto, en lugar de más alta esa banda.
