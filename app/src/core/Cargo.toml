@@ -41,6 +41,9 @@ lan-audio.workspace = true
 # os.rs: what the core takes from the system, handed in at start
 os-host.workspace = true
 audio-capture.workspace = true
+# main.rs, cli.rs: the thread an audio path is built on (path_thread);
+# state.rs: Developer > Measurements (channel options, spectrum)
+pipeline.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 serde_json.workspace = true
@@ -61,8 +64,6 @@ service-trust.workspace = true
 zeroize = "1"
 win-sys.workspace = true
 input-helper.workspace = true
-# state.rs: Developer > Measurements (channel options, spectrum)
-pipeline.workspace = true
 # agent.rs: the session agent and the core's end of its pipe
 session-host.workspace = true
 serde.workspace = true
