@@ -30,6 +30,7 @@ pipewire.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 cpal.workspace = true
+mac-sys.workspace = true
 
 [lints]
 workspace = true

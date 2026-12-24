@@ -5,7 +5,9 @@
 
 use std::io;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+#[cfg(not(target_os = "macos"))]
+use std::time::Instant;
 
 use os_api::OsError;
 use os_api::power::{PlanUsb, SleepSetup};
@@ -44,19 +46,21 @@ pub(crate) fn one_line(text: &str) -> Option<String> {
 
 // ---- The clock -----------------------------------------------------------
 
-/// os-api's `steady_moment`. `Instant` is the right clock already: std reads
-/// CLOCK_UPTIME_RAW on macOS and CLOCK_MONOTONIC on Linux, which every
-/// process shares and nobody can set. Std gives out no number for it except
-/// in its `Debug` text, so that is read, until a crate with unsafe code can
-/// ask the clock itself.
+/// os-api's `steady_moment`, except on macOS, where mac-sys asks the clock
+/// itself. `Instant` is the right clock already: std reads CLOCK_MONOTONIC on
+/// Linux, which every process shares and nobody can set. Std gives out no
+/// number for it except in its `Debug` text, so that is read, until a crate
+/// with unsafe code can ask the clock itself.
 ///
 /// Should a later Rust word it differently, the date's clock stands in.
 /// Every process of one build then does the same, but their times drift
 /// apart when that clock is set, or the computer sleeps, between their
 /// starts. This module's test fails in that case.
+#[cfg(not(target_os = "macos"))]
 pub(crate) fn steady_moment() -> (Instant, u64) {
     let now = Instant::now();
     let us = instant_us(&format!("{now:?}")).unwrap_or_else(|| {
+        use std::time::{SystemTime, UNIX_EPOCH};
         SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros().try_into().unwrap_or(0))
     });
     (now, us)
@@ -65,7 +69,8 @@ pub(crate) fn steady_moment() -> (Instant, u64) {
 /// The clock reading in microseconds of an `Instant` as its `Debug` prints
 /// it on macOS and Linux
 /// (`Instant { tv_sec: 5, tv_nsec: 250000000 }`)
-fn instant_us(debug: &str) -> Option<u64> {
+#[cfg(any(not(target_os = "macos"), test))]
+pub(crate) fn instant_us(debug: &str) -> Option<u64> {
     let field = |name: &str| -> Option<u64> {
         let rest = debug.split_once(name)?.1;
         rest[..rest.find([',', ' ', '}'])?].parse().ok()
@@ -152,7 +157,7 @@ mod tests {
 
     /// The number comes from the clock every process shares, not from the
     /// stand-in
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "macos")))]
     #[test]
     fn the_moment_is_read_from_the_steady_clock() {
         let (at, us) = steady_moment();

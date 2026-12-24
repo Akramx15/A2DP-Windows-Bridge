@@ -96,14 +96,26 @@ pub(crate) fn install_thread_priorities() {
     crate::stack::set_thread_priority_hook(pro_audio);
 }
 
-/// MMCSS "Pro Audio" for the calling thread (the priority hooks). Said in
-/// the log either way: a thread that runs without it is one place a
-/// stutter can come from (issue #84).
+/// MMCSS "Pro Audio" for the calling thread (the priority hooks), on macOS
+/// real-time scheduling. Said in the log either way: a thread that runs
+/// without it is one place a stutter can come from (issue #84). On
+/// macOS a refusal is said once: the next thread would get the same answer.
 fn pro_audio(thread: &str) -> Box<dyn std::any::Any> {
     let guard = match os().raise_to_pro_audio() {
+        Ok(p) if cfg!(target_os = "macos") => {
+            tracing::info!(target: LOG_TARGET, "{thread}: real-time priority");
+            Some(p.guard)
+        }
         Ok(p) => {
             tracing::info!(target: LOG_TARGET, "{thread}: MMCSS Pro Audio (task {})", p.task);
             Some(p.guard)
+        }
+        Err(e) if cfg!(target_os = "macos") => {
+            static REFUSED: std::sync::Once = std::sync::Once::new();
+            REFUSED.call_once(|| {
+                tracing::warn!(target: LOG_TARGET, "{thread}: no real-time priority, normal priority: {e}");
+            });
+            None
         }
         Err(e) => {
             tracing::warn!(target: LOG_TARGET, "{thread}: MMCSS registration failed, normal priority: {e}");

@@ -20,6 +20,7 @@ members = [
     "crates/transport/bt-hci",
     "crates/transport/bt-chips",
     "crates/platform/win-sys",
+    "crates/platform/mac-sys",
     "crates/platform/os-api",
     "crates/platform/os-host",
     "crates/transport/hci-transport",
@@ -138,6 +139,7 @@ chain-api = { path = "crates/processing/chain-api" }
 spatial-matrix = { path = "crates/processing/spatial-matrix" }
 bluecaster-core = { path = "crates/app/core", default-features = false }
 win-sys = { path = "crates/platform/win-sys" }
+mac-sys = { path = "crates/platform/mac-sys" }
 os-api = { path = "crates/platform/os-api" }
 os-host = { path = "crates/platform/os-host" }
 hci-open-proto = { path = "crates/transport/hci-open-proto" }
