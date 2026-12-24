@@ -32,6 +32,8 @@ pub mod packetizer;
 pub mod path_thread;
 pub mod say;
 mod spatial;
+#[cfg(test)]
+mod stack_tests;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

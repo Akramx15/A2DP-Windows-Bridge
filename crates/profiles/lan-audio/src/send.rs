@@ -416,6 +416,9 @@ struct SendLoop {
     error_log: Option<Instant>,
 }
 
+// Its buffers are on the heap: it moves into its thread by value
+const _: () = assert!(size_of::<SendLoop>() <= 4 * 1024);
+
 impl SendLoop {
     fn run(&mut self) {
         while !self.shared.stop.load(Ordering::Acquire) {

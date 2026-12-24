@@ -70,6 +70,11 @@ pub struct Output {
     block_mixed: Vec<f32>,
 }
 
+const _: () = {
+    pipeline::path_thread::assert_state_on_heap::<Output>();
+    pipeline::path_thread::assert_state_on_heap::<FanOut>();
+};
+
 impl Output {
     /// The output `id` whose encode thread takes `input`: float with
     /// `channels` channels at `to_rate`, from a capture at `from_rate`.

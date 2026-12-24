@@ -18,6 +18,35 @@ use std::thread::Builder;
 /// the pages that are used take memory, so a smaller stack would save nothing.
 pub const STACK_SIZE: usize = 2 * 1024 * 1024;
 
+/// The most stack that the start of an audio path may take: three times what
+/// the largest start was measured to need, and an eighth of [`STACK_SIZE`].
+/// The tests start each kind of path on a thread of this size. If one of them
+/// overflows, look for state that is held in a value instead of on the heap
+/// before raising this.
+pub const START_BUDGET: usize = STACK_SIZE / 8;
+
+/// The largest that a value of an audio path's state may be: its buffers and
+/// filters are on the heap. The largest today is the mixer's, with 2.3 KiB,
+/// half of it the settings that it plays.
+pub const STATE_LIMIT: usize = 4 * 1024;
+
+/// Does not compile when a `T` is larger than [`STATE_LIMIT`]
+pub const fn assert_state_on_heap<T>() {
+    assert!(size_of::<T>() <= STATE_LIMIT, "an audio path's state belongs on the heap");
+}
+
+const _: () = {
+    assert_state_on_heap::<crate::PipelineConfig>();
+    assert_state_on_heap::<crate::asha::AshaEncoder>();
+    assert_state_on_heap::<crate::eq::EqProcessor>();
+    assert_state_on_heap::<crate::le::LeEncoder>();
+    assert_state_on_heap::<crate::le::LePipelineConfig>();
+    assert_state_on_heap::<crate::le_rx::MicDecoder>();
+    assert_state_on_heap::<crate::mix::Mixer>();
+    assert_state_on_heap::<crate::mix::StereoPost>();
+    assert_state_on_heap::<dsp::denoise::Denoiser>();
+};
+
 /// A new thread for an audio path, to be spawned
 pub fn builder(name: &str) -> Builder {
     Builder::new().name(name.into()).stack_size(STACK_SIZE)

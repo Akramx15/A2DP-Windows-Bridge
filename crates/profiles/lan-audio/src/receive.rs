@@ -246,6 +246,9 @@ pub(crate) struct Engine {
     pcm: Box<[i16; MAX_FRAMES * 2]>,
 }
 
+// Its buffers are on the heap: it moves into its thread by value
+const _: () = assert!(size_of::<Engine>() <= 4 * 1024);
+
 impl Engine {
     pub(crate) fn new(me: Identity, pairings: &[Pairing], now: Instant) -> Engine {
         let mut e = Engine {

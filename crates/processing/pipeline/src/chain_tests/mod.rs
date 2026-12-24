@@ -184,7 +184,7 @@ impl SduSink for NoSink {
 }
 
 /// A stream with one channel per `sources`
-fn plan(sources: &[ChannelSource]) -> StreamPlan {
+pub(crate) fn plan(sources: &[ChannelSource]) -> StreamPlan {
     let cis = |(i, &source): (usize, &ChannelSource)| CisPlan {
         device_id: 1,
         ase_id: i as u8 + 1,
