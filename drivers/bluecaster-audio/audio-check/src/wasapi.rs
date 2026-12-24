@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::{
     AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_SHAREMODE, AUDCLNT_SHAREMODE_EXCLUSIVE,
     AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_EVENTCALLBACK, DEVICE_STATE_ACTIVE, IAudioClient, IAudioClient3,
@@ -149,17 +148,6 @@ pub fn speaker() -> std::result::Result<IMMDevice, String> {
 pub fn client(device: &IMMDevice) -> Result<IAudioClient> {
     // SAFETY: the device is live.
     unsafe { device.Activate(CLSCTX_ALL, None) }
-}
-
-/// The master volume at 0 dB and unmuted, so that Windows does not scale the
-/// samples
-pub fn full_volume(device: &IMMDevice) -> Result<()> {
-    // SAFETY: plain COM calls on a live interface.
-    unsafe {
-        let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
-        volume.SetMute(false, std::ptr::null())?;
-        volume.SetMasterVolumeLevelScalar(1.0, std::ptr::null())
-    }
 }
 
 /// The format the audio engine mixes in
