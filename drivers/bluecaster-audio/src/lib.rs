@@ -1,16 +1,19 @@
-//! BlueCasterAudio: BlueCaster's virtual audio device, a KMDF driver built
-//! on Microsoft's Audio Class Extensions (ACX).
+//! BlueCasterAudio: a virtual audio cable, a KMDF driver built on
+//! Microsoft's Audio Class Extensions (ACX).
 //!
-//! One speaker with one format, whose streams run on the PC's clock, and a
-//! private device that hands their audio to the app. README.md, "Status", says what was tested. The microphone and the
-//! connection to the app come in later stages
-//! (docs/virtual-audio-driver-dev.md).
+//! Every cable is a device of its own: a speaker, a microphone that records
+//! what the speaker plays, and a private device that hands the same audio to
+//! one program without the audio engine. README.md, "Status", says what was
+//! tested; docs/virtual-audio-driver-dev.md has the design.
 //!
 //! Modules:
 //! - [`device`]: device add, hardware prepare and release
-//! - [`speaker`]: the render circuit: its pins, its format, new streams
-//! - [`stream`]: a stream's buffer, state and packet timer
-//! - [`reader`]: the private device the app reads the audio from
+//! - [`endpoint`]: the speaker and the microphone: circuits, pins, new streams
+//! - [`stream`]: a playing stream: states, position and packet timer
+//! - [`capture`]: a recording stream
+//! - [`packets`]: the buffers Windows shares with both
+//! - [`cable`]: the way from the playing to the recording streams
+//! - [`reader`]: the private device a program reads the audio from
 //! - [`format`]: audio formats and kernel streaming GUIDs
 //! - [`acx`], [`wdf`]: the two frameworks from Rust
 
@@ -31,10 +34,13 @@ use wdk_sys::{
 };
 
 mod acx;
+mod cable;
+mod capture;
 mod device;
+mod endpoint;
 mod format;
+mod packets;
 mod reader;
-mod speaker;
 mod stream;
 mod wdf;
 

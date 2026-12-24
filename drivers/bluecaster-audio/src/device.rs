@@ -1,4 +1,6 @@
-//! The audio device: root-enumerated, no hardware behind it.
+//! A cable's device: root-enumerated, no hardware behind it. Every cable is
+//! one such device, and everything it needs is in the device's context, so
+//! any number of them work side by side.
 
 use core::ptr::null_mut;
 
@@ -8,14 +10,19 @@ use wdk_sys::{
 };
 
 use crate::acx::{ACX_DEVICE_CONFIG, ACXCIRCUIT, acx_call, device_init_config};
+use crate::cable::Cable;
+use crate::endpoint::{self, End};
 use crate::reader::{self, Reader};
-use crate::speaker;
-use crate::wdf::{attributes_with, check, context, status};
+use crate::wdf::{attributes_with, check, context, hardware_key_value, status, utf16};
+
+/// audio_driver_proto::cable::SAMPLE_RATE_VALUE
+static SAMPLE_RATE: [u16; 10] = utf16(b"SampleRate");
 
 struct DeviceContext {
     reader: Reader,
-    /// Created with the device; ACX publishes it when the device starts
-    speaker: ACXCIRCUIT,
+    cable: Cable,
+    /// Created with the device; ACX publishes them when the device starts
+    circuits: [ACXCIRCUIT; 2],
 }
 context!(DeviceContext, DEVICE_CONTEXT_INFO, device_context);
 
@@ -27,6 +34,15 @@ context!(DeviceContext, DEVICE_CONTEXT_INFO, device_context);
 pub unsafe fn reader<'a>(device: WDFDEVICE) -> &'a Reader {
     // SAFETY: guaranteed by the caller.
     unsafe { &(*device_context(device.cast())).reader }
+}
+
+/// What connects the two ends of the cable `device` stands for.
+///
+/// # Safety
+/// As [`reader`].
+pub unsafe fn cable<'a>(device: WDFDEVICE) -> &'a Cable {
+    // SAFETY: guaranteed by the caller.
+    unsafe { &(*device_context(device.cast())).cable }
 }
 
 pub unsafe extern "C" fn evt_device_add(_driver: WDFDRIVER, init: PWDFDEVICE_INIT) -> NTSTATUS {
@@ -62,7 +78,12 @@ unsafe fn add_device(mut init: PWDFDEVICE_INIT) -> Result<(), NTSTATUS> {
     // SAFETY: the device exists and has a DeviceContext; no other callback
     // of it runs before this function returns.
     unsafe {
-        let context = DeviceContext { reader: Reader::new(device)?, speaker: speaker::create(device)? };
+        let rate = hardware_key_value(device, &SAMPLE_RATE);
+        let context = DeviceContext {
+            reader: Reader::new(device)?,
+            cable: Cable::new(device)?,
+            circuits: [endpoint::create(device, End::Speaker, rate)?, endpoint::create(device, End::Microphone, rate)?],
+        };
         device_context(device.cast()).write(context);
         reader::create_device(device)
     }
@@ -74,10 +95,23 @@ unsafe extern "C" fn evt_prepare_hardware(
     _translated: WDFCMRESLIST,
 ) -> NTSTATUS {
     // SAFETY: the device has a DeviceContext, filled in by add_device.
-    unsafe { acx_call!(AcxDeviceAddCircuit(device, (*device_context(device.cast())).speaker)) }
+    let [speaker, microphone] = unsafe { (*device_context(device.cast())).circuits };
+    // SAFETY: the circuits belong to this device. If the second one fails,
+    // the device does not start, and the first one goes again.
+    status(unsafe {
+        check(acx_call!(AcxDeviceAddCircuit(device, speaker))).and_then(|()| {
+            check(acx_call!(AcxDeviceAddCircuit(device, microphone))).inspect_err(|_| {
+                let _ = acx_call!(AcxDeviceRemoveCircuit(device, speaker));
+            })
+        })
+    })
 }
 
 unsafe extern "C" fn evt_release_hardware(device: WDFDEVICE, _translated: WDFCMRESLIST) -> NTSTATUS {
-    // SAFETY: as in evt_prepare_hardware.
-    unsafe { acx_call!(AcxDeviceRemoveCircuit(device, (*device_context(device.cast())).speaker)) }
+    // SAFETY: as in evt_prepare_hardware. Both go, whatever the first says.
+    unsafe {
+        let [speaker, microphone] = (*device_context(device.cast())).circuits;
+        let results = [microphone, speaker].map(|circuit| acx_call!(AcxDeviceRemoveCircuit(device, circuit)));
+        if results[0] < 0 { results[0] } else { results[1] }
+    }
 }
