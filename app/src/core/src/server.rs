@@ -14,7 +14,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ipc::{ClientMessage, ErrorInfo, Event, Method, Msg, PROTOCOL_VERSION, ServerMessage, read_frame, write_frame};
+use ipc::{
+    ClientMessage, ErrorInfo, Event, FrameReader, Method, Msg, PROTOCOL_VERSION, ServerMessage, read_frame, write_frame,
+};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, mpsc};
 
@@ -53,7 +55,10 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     let hello = tokio::time::timeout(HELLO_TIMEOUT, read_frame::<_, ClientMessage>(&mut pipe)).await;
     // After the first read: Windows lets the server read the client's token
     let identity = identify.map(|of| of(&pipe));
-    let (mut rd, mut wr) = tokio::io::split(pipe);
+    let (rd, mut wr) = tokio::io::split(pipe);
+    // Keeps a request that arrived in part when an event or answer goes out
+    // first
+    let mut frames = FrameReader::new(rd);
     let client = match hello {
         Ok(Ok(Some(ClientMessage::Hello { protocol, client }))) => {
             if protocol != PROTOCOL_VERSION {
@@ -132,7 +137,7 @@ async fn session<S: AsyncRead + AsyncWrite + Unpin>(
     let gatt = crate::gatt::Sessions::new(state.clone(), client.clone(), gatt_tx);
     let result = loop {
         tokio::select! {
-            msg = read_frame::<_, serde_json::Value>(&mut rd) => {
+            msg = frames.read::<serde_json::Value>() => {
                 let msg = match msg.map(|m| m.map(|v| parse(&client, v))) {
                     Ok(Some(Ok(Frame::Message(m)))) => Ok(Some(*m)),
                     Ok(Some(Ok(Frame::Unreadable(answer)))) => {
@@ -379,5 +384,58 @@ mod tests {
         assert!(matches!(*m, ClientMessage::Request { id: 9, .. }));
         assert!(parse("t", serde_json::json!({"type": "goodbye"})).is_err());
         assert!(parse("t", serde_json::json!({"type": "request", "method": "x"})).is_err());
+    }
+
+    fn state(name: &str) -> (Arc<CoreState>, std::path::PathBuf) {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-server-{name}-{}", std::process::id()));
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let options = bluecaster_core::ServiceOptions {
+            config_dir: dir.clone(),
+            hci_tcp: None,
+            capture: bt_hci::capture::HciCapture::new(),
+            afh: None,
+            usb: Default::default(),
+        };
+        let service = Arc::new(bluecaster_core::Service::new(options, tx));
+        (CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {})), dir)
+    }
+
+    /// An event that goes out while a request is still arriving (a large one
+    /// comes in several reads) does not cost the client its request, nor the
+    /// connection
+    #[test]
+    fn an_event_between_two_parts_of_a_request() {
+        use tokio::io::AsyncWriteExt;
+        let (state, dir) = state("partial");
+        let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let talk = async {
+            let (client, server) = tokio::io::duplex(1 << 20);
+            tokio::spawn(session(state.clone(), server, None));
+            let (mut rd, mut wr) = tokio::io::split(client);
+            let hello = ClientMessage::Hello { protocol: PROTOCOL_VERSION, client: "test".into() };
+            write_frame(&mut wr, &hello).await.unwrap();
+            for kind in ["welcome", "snapshot"] {
+                let m: serde_json::Value = read_frame(&mut rd).await.unwrap().unwrap();
+                assert_eq!(m["type"], kind);
+            }
+            let mut request = Vec::new();
+            write_frame(&mut request, &ClientMessage::Request { id: 5, call: Method::HidStatus }).await.unwrap();
+            // Cut in the length, then in the JSON
+            for (from, to) in [(0, 2), (2, 20)] {
+                wr.write_all(&request[from..to]).await.unwrap();
+                // Read by the session before the event
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                state.publish(Event::Scanning(true));
+                let m: serde_json::Value = read_frame(&mut rd).await.unwrap().unwrap();
+                assert_eq!((&m["type"], &m["event"]["kind"]), (&"event".into(), &"scanning".into()));
+            }
+            wr.write_all(&request[20..]).await.unwrap();
+            let m: serde_json::Value = read_frame(&mut rd).await.unwrap().expect("the connection stays");
+            assert_eq!((&m["type"], &m["id"], &m["error"]), (&"response".into(), &5.into(), &serde_json::Value::Null));
+        };
+        rt.block_on(async { tokio::time::timeout(Duration::from_secs(20), talk).await.expect("an answer") });
+        rt.shutdown_background();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

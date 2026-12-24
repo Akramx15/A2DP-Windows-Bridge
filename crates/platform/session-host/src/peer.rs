@@ -179,7 +179,8 @@ pub(crate) async fn run<S>(
 where
     S: AsyncRead + AsyncWrite + Send + 'static,
 {
-    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (reader, mut writer) = tokio::io::split(stream);
+    let mut frames = ipc::FrameReader::new(reader);
     let writer_peer = peer.clone();
     let mut writer_task = tokio::spawn(async move {
         while let Some(frame) = rx.recv().await {
@@ -193,7 +194,7 @@ where
     });
     let end = loop {
         tokio::select! {
-            read = ipc::read_frame::<_, Frame>(&mut reader) => match read {
+            read = frames.read::<Frame>() => match read {
                 Ok(Some(Frame::Reply { id, result })) => peer.complete(id, result.map_err(HostError::Remote)),
                 Ok(Some(Frame::Request { id, group, body })) => incoming(Incoming::Request { id, group, body }),
                 Ok(Some(Frame::Event { group, body, .. })) => incoming(Incoming::Event { group, body }),
