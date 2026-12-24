@@ -148,7 +148,7 @@ def starts_core(args, out, config):
                 failures.append('the window did not end with the core')
             if sys.platform != 'darwin' or failures:
                 return failures
-            # Quit as the Dock's menu does it, without a window on the screen
+            # Quit as the Dock's menu does it
             window = subprocess.Popen([program], stdout=log, stderr=subprocess.STDOUT, env=env)
             if not wait_until(lambda: connections() >= 3 or window.poll() is not None, CONNECT_S):
                 return ['the window to quit did not connect']
@@ -182,9 +182,9 @@ def osascript(out, name, *arguments):
 
 
 def mac_menus(out, window, ui_log):
-    """The menu bar, and the window closed from it -> what is wrong. Only
-    where this process may control the screen: what cannot be asked is said
-    and not counted."""
+    """The menu bar, the window closed from it, and opened again from the
+    Dock -> what is wrong. Only where this process may control the screen:
+    what cannot be asked is said and not counted."""
     process = f'tell application "System Events" to tell (first process whose unix id is {window.pid})'
     names = osascript(out, 'menus', '-e', f'{process} to get name of menu bar items of menu bar 1')
     if names is None:
@@ -199,7 +199,13 @@ def mac_menus(out, window, ui_log):
         failures.append('the window did not close')
     time.sleep(2)
     if window.poll() is not None:
-        failures.append(f'the application ended with its window ({window.returncode})')
+        return [*failures, f'the application ended with its window ({window.returncode})']
+    shown = ui_log().count('[main] shown')
+    dock = 'tell application "System Events" to tell process "Dock" to click UI element "bluecaster" of list 1'
+    if osascript(out, 'dock', '-e', dock) is None:
+        return [*failures, 'the Dock has no icon to click']
+    if not wait_until(lambda: ui_log().count('[main] shown') > shown, 20):
+        failures.append('a click on the Dock icon did not open the window')
     return failures
 
 
