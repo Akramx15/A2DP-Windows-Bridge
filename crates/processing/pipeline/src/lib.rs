@@ -36,7 +36,7 @@ mod spatial;
 mod stack_tests;
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::thread::{JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
@@ -203,9 +203,7 @@ impl CaptureInput {
 
     /// `bytes` more written into the ring, now
     fn written(&self, bytes: usize) {
-        let mut c = self.control.capture_clock.lock().unwrap_or_else(|e| e.into_inner());
-        c.0 += (bytes / self.frame_bytes.max(1)) as u64;
-        c.1 = clicks::now_us();
+        self.control.capture_clock.written((bytes / self.frame_bytes.max(1)) as u64, clicks::now_us());
     }
 
     pub fn frame_bytes(&self) -> usize {
@@ -226,9 +224,37 @@ struct Control {
     overflows: AtomicU32,
     /// Where the stream's packets were when the encode thread stopped
     stopped_at: std::sync::Mutex<Option<packetizer::Continuation>>,
-    /// The frames written into the capture ring so far and when the last
-    /// of them came (µs, [`clicks::now_us`]): when a frame was captured
-    capture_clock: std::sync::Mutex<(u64, u64)>,
+    /// When a frame was captured
+    capture_clock: CaptureClock,
+}
+
+/// How many frames were written into the capture ring so far and when the
+/// last of them came. The capture thread writes it with every buffer and the
+/// encode thread reads it, neither with a lock: both values are in one word,
+/// the low half of each, and the reader knows about where they are.
+#[derive(Default)]
+struct CaptureClock(AtomicU64);
+
+impl CaptureClock {
+    /// The capture thread (one alone): `frames` more, the last at `now_us`
+    /// (µs, [`clicks::now_us`])
+    fn written(&self, frames: u64, now_us: u64) {
+        let total = (self.0.load(Ordering::Relaxed) >> 32).wrapping_add(frames);
+        self.0.store(total << 32 | (now_us & 0xFFFF_FFFF), Ordering::Release);
+    }
+
+    /// When frame `frame` was captured (µs) in audio at `rate`: as long
+    /// before the last one as the frames between them take. `now_us` is a
+    /// function so that the time is taken after the word was read. Good for
+    /// the last 2^31 frames (12 hours at 48 kHz) and an hour without any.
+    fn captured_at(&self, frame: u64, rate: u32, now_us: impl FnOnce() -> u64) -> u64 {
+        let word = self.0.load(Ordering::Acquire);
+        // (Not counted yet: not behind)
+        let behind = ((word >> 32) as u32).wrapping_sub(frame as u32).cast_signed().max(0);
+        let now = now_us();
+        let at = now.saturating_sub(u64::from((now as u32).wrapping_sub(word as u32)));
+        at.saturating_sub((f64::from(behind) * 1e6 / f64::from(rate.max(1))) as u64)
+    }
 }
 
 impl Control {
@@ -240,7 +266,7 @@ impl Control {
             reset: AtomicBool::new(false),
             overflows: AtomicU32::new(0),
             stopped_at: std::sync::Mutex::new(None),
-            capture_clock: std::sync::Mutex::new((0, 0)),
+            capture_clock: CaptureClock::default(),
         })
     }
 
@@ -780,9 +806,7 @@ fn encode_thread(
         if out_ch == 2
             && let Some(s) = clicks::schedule_for(first)
         {
-            let (written, at) = *control.capture_clock.lock().unwrap_or_else(|e| e.into_inner());
-            let behind = written.saturating_sub(round_first) as f64;
-            let first_us = at.saturating_sub((behind * 1e6 / f64::from(input.sample_rate.max(1))) as u64);
+            let first_us = control.capture_clock.captured_at(round_first, input.sample_rate, clicks::now_us);
             let rate = input.sample_rate;
             match fmt {
                 PcmFormat::I16 => {
@@ -1347,6 +1371,31 @@ mod tests {
         pipeline.reset();
         assert!(wait(&|| calls.reset.load(Ordering::Relaxed) == 1));
         assert!(pipeline.stop().is_some());
+    }
+
+    /// The time of a frame as from the whole counters, also where their low
+    /// halves start again from 0
+    #[test]
+    fn a_frame_has_its_capture_time_past_every_wrap() {
+        const WRAP: u64 = 1 << 32;
+        for (written, at) in [(0, 0), (4_800, 1_000_000), (WRAP - 100, WRAP - 7), (WRAP + 300, 3 * WRAP + 5)] {
+            let clock = CaptureClock::default();
+            clock.written(written, at);
+            for behind in [0u64, 1, 480, 12_000] {
+                let Some(frame) = written.checked_sub(behind) else { continue };
+                let want = at.saturating_sub((behind as f64 * 1e6 / 48_000.0) as u64);
+                for later in [0, 250, 10_000_000] {
+                    assert_eq!(clock.captured_at(frame, 48_000, || at + later), want, "{written} at {at}, {behind}");
+                }
+            }
+            // The encode thread may read frames before they are counted
+            assert_eq!(clock.captured_at(written + 480, 48_000, || at + 20), at);
+        }
+        let clock = CaptureClock::default();
+        for i in 1..=10 {
+            clock.written(WRAP / 8, i * 1_000);
+        }
+        assert_eq!(clock.captured_at(10 * (WRAP / 8) - 48, 48_000, || 10_400), 9_000);
     }
 
     /// A ring that holds no whole number of frames, full of silence: what
