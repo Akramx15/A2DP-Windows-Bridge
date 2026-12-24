@@ -451,12 +451,26 @@ mod tests {
     use super::*;
     use crate::SampleFormat;
     use std::sync::Mutex;
+    #[cfg(windows)]
     use std::sync::atomic::AtomicU32;
 
+    #[cfg(windows)]
     static TEST_SEQ: AtomicU32 = AtomicU32::new(0);
 
+    #[cfg(windows)]
     fn channel() -> String {
         format!(r"Local\BlueCaster_test_agent_{}_{}", std::process::id(), TEST_SEQ.fetch_add(1, Ordering::Relaxed))
+    }
+
+    /// A link for both ends in this process
+    #[cfg(windows)]
+    fn link(ring_bytes: usize) -> Arc<Link> {
+        Link::create(&channel(), ring_bytes).unwrap()
+    }
+
+    #[cfg(not(windows))]
+    fn link(ring_bytes: usize) -> Arc<Link> {
+        Link::in_process(ring_bytes)
     }
 
     #[derive(Default)]
@@ -501,6 +515,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn the_test_tone_crosses_the_link() {
         let ch = channel();
@@ -535,7 +550,7 @@ mod tests {
 
     #[test]
     fn a_lost_agent_ends_the_capture() {
-        let link = Link::create(&channel(), 64 << 10).unwrap();
+        let link = link(64 << 10);
         let mut writer = Writer::new(link.clone());
         let format = Format { sample_rate: 48_000, channels: 2, sample_format: SampleFormat::I16 };
         let got = Arc::new(Mutex::new(Got::default()));
@@ -554,7 +569,7 @@ mod tests {
 
     #[test]
     fn the_agents_end_reason_and_counters_reach_the_core() {
-        let link = Link::create(&channel(), 64 << 10).unwrap();
+        let link = link(64 << 10);
         let mut writer = Writer::new(link.clone());
         let format = Format { sample_rate: 48_000, channels: 2, sample_format: SampleFormat::F32 };
         let got = Arc::new(Mutex::new(Got::default()));
@@ -584,7 +599,7 @@ mod tests {
     fn a_full_ring_turns_into_a_discontinuity() {
         // Nobody reads: the sink drops, then reports the loss ahead of the
         // next record that fits
-        let link = Link::create(&channel(), 3584).unwrap();
+        let link = link(3584);
         let mut sink = RingSink { writer: Writer::new(link.clone()), lost: None };
         let format = Format { sample_rate: 48_000, channels: 2, sample_format: SampleFormat::I16 };
         let block = [0u8; 1000];
@@ -607,6 +622,7 @@ mod tests {
         assert_eq!(link.stat(Stat::DroppedFrames).load(Ordering::Relaxed), 500);
     }
 
+    #[cfg(windows)]
     #[test]
     fn open_errors_are_the_sources() {
         let ch = channel();

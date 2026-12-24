@@ -11,11 +11,12 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use bt_api::{DiscoveredDevice, HeadsetMic, Host, HostEvent, InitFailure, LeDeviceId, LeScanResult};
+use bt_config::{HostConfig, LeConfig};
 use bt_hci::capture::HciCapture;
-use bt_host::{HostConfig, LeConfig};
 use hci_transport::{Transport, TransportConfig, UsbSelector};
 use media_queue::LinkStats;
 
+use crate::adapter_registry::{Claim, Role, registry};
 use crate::devices::SavedDevice;
 use crate::messages::Msg;
 use crate::report::SessionReport;
@@ -600,16 +601,42 @@ pub struct VoiceChange {
     pub voice_codec: Option<voice_link::VoiceCodec>,
 }
 
+/// A controller the command line names in place of a USB adapter
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamedController {
+    /// `--hci-tcp`: a virtual one, H4 over TCP to "host:port" (tools/emu)
+    Tcp(String),
+    /// `--hci-socket`: a real one of the system's own driver, "hci0" (Linux)
+    System(String),
+}
+
+impl NamedController {
+    fn transport(&self) -> TransportConfig {
+        match self {
+            NamedController::Tcp(addr) => TransportConfig::Tcp(addr.clone()),
+            NamedController::System(name) => TransportConfig::SystemController(name.clone()),
+        }
+    }
+}
+
 pub struct ServiceOptions {
     pub config_dir: PathBuf,
-    /// H4 over TCP to a virtual controller instead of USB (tools/emu)
-    pub hci_tcp: Option<String>,
+    /// The controller to run on instead of a USB adapter (named after the
+    /// first kind there was)
+    pub hci_tcp: Option<NamedController>,
     pub capture: HciCapture,
     /// AFH policy instead of the settings' (command line)
     pub afh: Option<String>,
     /// The USB adapter to open (the command line's -u); default: the
     /// first one that works. Not used with hci_tcp.
     pub usb: UsbSelector,
+}
+
+impl ServiceOptions {
+    /// The controller is the emulator's: nothing it sends may act on this PC
+    fn emulated(&self) -> bool {
+        matches!(self.hci_tcp, Some(NamedController::Tcp(_)))
+    }
 }
 
 /// A host's button as the IPC names it
@@ -637,7 +664,7 @@ fn le_config(le_on: bool, cli: Option<&LeCliOptions>, opts: &ServiceOptions) -> 
     }
     // --mcp-dry-run, implied by --hci-tcp (the emulator): the simulated
     // player answers, nothing in Windows is read or controlled
-    let dry_run = cli.is_some_and(|c| c.mcp_dry_run) || opts.hci_tcp.is_some();
+    let dry_run = cli.is_some_and(|c| c.mcp_dry_run) || opts.emulated();
     Some(LeConfig {
         bonds_file: Some(crate::paths::le_bonds_file(&opts.config_dir)),
         imported_bonds_file: Some(crate::paths::windows_le_keys_file(&opts.config_dir)),
@@ -820,6 +847,8 @@ pub(crate) struct Inner {
     /// The adapter the running stack was started for (adapter::adapter_for;
     /// empty: automatic)
     host_adapter: Mutex<String>,
+    /// The adapter the running stack opened, in the registry
+    adapter_claim: Mutex<Option<Claim>>,
     /// The adapter the running broadcast's stack opened (its instance ID):
     /// a broadcast set up again goes on the same one, also when none is
     /// chosen; empty: no broadcast, or none opened yet
@@ -1390,6 +1419,7 @@ impl Inner {
         }
         if let Some(h) = slot.take() {
             tracing::info!("Auracast: the broadcast ended, leaving the Auracast adapter");
+            let _until_closed = self.take_adapter_claim();
             h.shutdown();
             self.adapter_changed(false);
         }
@@ -1426,7 +1456,7 @@ impl Inner {
             tracing::info!("shared radio: skipped while LE Audio, hearing aids or keyboards and mice are on");
         }
         let mut transport = match (&self.opts.hci_tcp, sharing) {
-            (Some(addr), _) => TransportConfig::Tcp(addr.clone()),
+            (Some(named), _) => named.transport(),
             (None, Some((adapter, peers, link))) => TransportConfig::SharedRadio { adapter, peers, link },
             // bt-host adds the adapters it knows to `known`; never the A2DP
             // sink tool's own adapter (developer mode)
@@ -1448,7 +1478,7 @@ impl Inner {
         c.le_audio = le_config(le_on, cli.as_ref(), &self.opts);
         // The LE keys of classic devices do not depend on LE Audio (issue
         // #86: Windows and Linux get them of headphones without it)
-        c.le_keys = Some(bt_host::LeKeysConfig {
+        c.le_keys = Some(bt_config::LeKeysConfig {
             bonds_file: crate::paths::le_bonds_file(&self.opts.config_dir),
             imported_bonds_file: Some(crate::paths::windows_le_keys_file(&self.opts.config_dir)),
         });
@@ -1462,7 +1492,7 @@ impl Inner {
             || self.voice_offered.load(Ordering::Acquire)
             || self.mic_test.needs_voice();
         // The computer's name, as Windows' own Bluetooth (issue #86)
-        c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
+        c.local_name = bt_config::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
         // The Adapters screen shows a loader's progress while the adapter
         // starts (the stack's handle comes only after)
         let events = self.events.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1509,6 +1539,7 @@ impl Inner {
         if asha_on {
             tracing::info!("hearing aids are on: BTstack starts with LE for them");
         }
+        crate::os_hooks::unlock_secrets(&self.opts.config_dir);
         for attempt in 1..=attempts {
             if attempt > 1 {
                 tracing::warn!("the Bluetooth adapter did not answer, opening it again ({attempt}/{attempts})");
@@ -1533,6 +1564,8 @@ impl Inner {
                     self.streamed.store(false, Ordering::Release);
                     self.note_le_capable(&h);
                     self.pump_events(&h);
+                    *self.adapter_claim.lock().unwrap_or_else(|e| e.into_inner()) =
+                        hci_transport::usb::last_opened_instance().map(|id| registry().claim(Role::MainStack, &id));
                     self.adapter_changed(true);
                     return Ok(h);
                 }
@@ -1545,8 +1578,11 @@ impl Inner {
                 }
             }
         }
-        let usb = self.opts.hci_tcp.is_none();
-        Err(start_error(last, bt_host::firmware_failure(), || usb.then(|| self.start_diagnosis()).flatten()))
+        Err(start_error(last, crate::stack::firmware_failure(), || match &self.opts.hci_tcp {
+            None => self.start_diagnosis(),
+            Some(NamedController::Tcp(_)) => None,
+            Some(NamedController::System(name)) => crate::adapter_health::system_controller_failure(name),
+        }))
     }
 
     /// Why the USB adapter did not open (crate::adapter_health)
@@ -1578,6 +1614,13 @@ impl Inner {
             m.as_ref().map_or("no more to tell", |m| m.key.as_str())
         );
         m.as_ref().map(crate::adapter_health::core_msg)
+    }
+
+    /// The running stack's claim on its adapter, for whoever shuts the stack
+    /// down: taken before the shutdown (the next stack makes its own right
+    /// after), dropped once the adapter is closed
+    fn take_adapter_claim(&self) -> Option<Claim> {
+        self.adapter_claim.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// The state's adapter in use: the one the stack opened (`running`), or
@@ -1644,7 +1687,7 @@ impl Inner {
         let Some(rx) = host.take_events() else { return };
         let weak: Weak<Inner> = Arc::downgrade(self);
         // The emulator's buttons press no key on this PC
-        let keys_dry_run = self.opts.hci_tcp.is_some();
+        let keys_dry_run = self.opts.emulated();
         let _ = std::thread::Builder::new().name("host-events".into()).spawn(move || {
             while let Ok(e) = rx.recv() {
                 match e {
@@ -1791,6 +1834,7 @@ impl Inner {
                 }
                 Some(why) => {
                     tracing::warn!("restarting BTstack: {why}");
+                    let _until_closed = self.take_adapter_claim();
                     h.shutdown();
                     *slot = None;
                     self.hid_stack_stopped();
@@ -1880,6 +1924,7 @@ impl Inner {
         let old = self.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = old {
             tracing::info!("stopping BTstack until the PC resumes");
+            let _until_closed = self.take_adapter_claim();
             h.shutdown_lost();
             self.hid_stack_stopped();
             self.adapter_changed(false);
@@ -1896,7 +1941,7 @@ impl Inner {
             if ticks == RESUME_WAIT_TICKS {
                 tracing::warn!("no resume notification after going to sleep");
                 self.power.end_suspend();
-                bt_host::expect_transport_loss(false);
+                crate::stack::expect_transport_loss(false);
                 break;
             }
             self.wait_tick(RESUME_TICK);
@@ -1931,6 +1976,7 @@ impl Inner {
     ) -> Result<bt_chips::probe::ProbeReport, Msg> {
         let mut slot = self.host.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(h) = slot.take() {
+            let _until_closed = self.take_adapter_claim();
             h.shutdown();
             self.adapter_changed(false);
         }
@@ -1938,6 +1984,9 @@ impl Inner {
         if let (TransportConfig::Usb(sel), Some(id)) = (&mut c.transport.config, instance_id) {
             // The link of this adapter, not of the one configure chose
             sel.link = crate::adapter::link_for_instance(&id, self.adapter_filter(), self.own_driver());
+            // Asked for by name: only the A2DP sink tool's stays left out
+            let sink = self.sink.own_adapter();
+            sel.excluded.retain(|x| !x.eq_ignore_ascii_case(&id) || sink.as_ref() == Some(x));
             sel.instance_id = Some(id);
             sel.vid_pid = None;
             sel.preferred = None;
@@ -1945,7 +1994,7 @@ impl Inner {
         tracing::info!("{what}: transport {:?}", c.transport);
         run(c).map_err(|f| {
             tracing::error!("{what}: no stack could run ({f:?})");
-            Msg::new("error.btstack_init")
+            start_failure_message(f, None)
         })
     }
 
@@ -1953,6 +2002,7 @@ impl Inner {
         let old = self.host.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(h) = old {
             let t = Instant::now();
+            let _until_closed = self.take_adapter_claim();
             // Also when the session still holds the Arc: the adapter must be
             // free for the next stack
             h.shutdown();
@@ -2599,7 +2649,7 @@ pub struct Service {
 /// The error of a stack that did not start, by one path per failure: an
 /// adapter that did not open (InitFailure::Failed) is named by its state
 /// (`diagnose`, crate::adapter_health::diagnose_start), a firmware loader's
-/// failure by [`start_failure_message`]; error.btstack_init stays for what
+/// failure by [`start_failure_message`]; START_FAILED stays for what
 /// neither tells. `diagnose` runs only for a failed open, so a stale open
 /// failure never names a firmware problem and a stale firmware failure
 /// never names an open that failed.
@@ -2644,7 +2694,8 @@ pub fn start_failure_message(last: InitFailure, firmware: Option<bt_api::Firmwar
         },
         (InitFailure::FirmwareFailed, None) => Msg::new("error.firmware_load_failed"),
         (InitFailure::NoAnswer | InitFailure::NeedsReplug, _) => Msg::new("error.btstack_no_answer"),
-        _ => Msg::new("error.btstack_init"),
+        (InitFailure::NotSupported, _) => Msg::new("error.btstack_not_supported"),
+        _ => Msg::new(crate::adapter_health::START_FAILED),
     }
 }
 
@@ -2685,7 +2736,7 @@ pub fn preflight_remedy(
 /// The saved AFH policy, as a stack runs it: the experimental "blend-*"
 /// only in developer mode (the CLI's --afh is taken as given)
 fn afh_policy(settings: &Settings) -> &str {
-    bt_host::afh::effective_policy(&settings.afh, settings.afh_blend())
+    bt_config::afh::effective_policy(&settings.afh, settings.afh_blend())
 }
 
 /// The names of both forms of Game Mode's preset start so (le-audio's
@@ -2699,7 +2750,7 @@ const GAME_PRESET: &str = "game_48";
 fn apply_dev_overrides(settings: &Settings) {
     // Not a developer option, but applied with them: at start and each change
     crate::volume_sync::set_show_indicator(settings.volume_sync && settings.volume_indicator);
-    bt_host::set_ctkd(true);
+    crate::stack::set_ctkd(true);
     let dev = if settings.debug_mode { settings.dev_overrides } else { Default::default() };
     codec::dev::set_overrides(dev);
     // Those of them the stack reads: it knows no codec
@@ -2722,19 +2773,20 @@ fn apply_dev_overrides(settings: &Settings) {
     });
     // WinUSB completions on audio-priority threads: always outside developer
     // mode; read when the adapter opens next
+    #[cfg(windows)]
     hci_transport::usb_link::winusb::set_completion_pool(!debug.usb_priority_completions_off);
-    let command = bt_host::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
+    let command = crate::stack::debug_command::parse(&debug.mtk_command).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: command not sent: {e}");
         None
     });
-    bt_host::debug_command::set(command);
-    bt_host::debug_command::set_iso_queue(debug.mtk_iso_queue);
-    bt_host::debug_command::set_before_reset(debug.mtk_command_before_reset);
-    let register = bt_host::debug_command::parse_register(&debug.mtk_register).unwrap_or_else(|e| {
+    crate::stack::debug_command::set(command);
+    crate::stack::debug_command::set_iso_queue(debug.mtk_iso_queue);
+    crate::stack::debug_command::set_before_reset(debug.mtk_command_before_reset);
+    let register = crate::stack::debug_command::parse_register(&debug.mtk_register).unwrap_or_else(|e| {
         tracing::warn!("Developer > Debug: register write not sent: {e}");
         None
     });
-    bt_host::debug_command::set_register(register);
+    crate::stack::debug_command::set_register(register);
     // LE Audio, read when the next stream is set up
     bt_api::tuning::set_cig_overrides(bt_api::tuning::CigOverrides {
         latency_c_to_p_ms: debug.le_latency_c_to_p_ms,
@@ -2778,7 +2830,7 @@ impl Service {
         let os = crate::os_hooks::os();
         // A folder v1 used is backed up and brought to v2's schema first
         tracing::debug!(
-            "service: config dir {}, hci tcp {:?}, usb {:?}, afh override {:?}",
+            "service: config dir {}, named controller {:?}, usb {:?}, afh override {:?}",
             opts.config_dir.display(),
             opts.hci_tcp,
             opts.usb,
@@ -2820,6 +2872,7 @@ impl Service {
             asha_cli: AtomicBool::new(false),
             broadcast: AtomicBool::new(false),
             host_adapter: Mutex::new(String::new()),
+            adapter_claim: Mutex::new(None),
             broadcast_adapter: Mutex::new(String::new()),
             scanning: AtomicBool::new(false),
             le_stream: Mutex::new(None),
@@ -2855,7 +2908,7 @@ impl Service {
                     if inner.power.suspend() {
                         tracing::info!("the PC is going to sleep");
                         // The USB transfers get cancelled now: not an error
-                        bt_host::expect_transport_loss(true);
+                        crate::stack::expect_transport_loss(true);
                     } else {
                         tracing::debug!("power: repeated suspend notification ignored");
                     }
@@ -2867,7 +2920,7 @@ impl Service {
                     } else {
                         tracing::debug!("power: second resume notification ignored");
                     }
-                    bt_host::expect_transport_loss(false);
+                    crate::stack::expect_transport_loss(false);
                     inner.wake_tick();
                 }
             }
@@ -3245,11 +3298,21 @@ impl Service {
         r
     }
 
+    /// The USB adapter (instance ID) the running stack has open
+    fn open_adapter(&self) -> Option<String> {
+        self.host().and_then(|_| registry().current(Role::MainStack))
+    }
+
     /// The USB adapters (instance IDs) a stack has open or is about to: the
-    /// core's own, and the A2DP sink tool's
+    /// core's own, the A2DP sink tool's, the Auracast assistants' and the one
+    /// of classic surround's rear core
     pub fn adapters_in_use(&self) -> Vec<String> {
-        let own = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
-        own.into_iter().chain(self.inner.sink.own_adapter()).chain(crate::assist_child::own_adapter()).collect()
+        self.open_adapter()
+            .into_iter()
+            .chain(self.inner.sink.own_adapter())
+            .chain(crate::assist_child::own_adapter())
+            .chain(registry().current(Role::ClassicRear))
+            .collect()
     }
 
     /// The Auracast assistants' own adapter (developer mode,
@@ -3259,7 +3322,7 @@ impl Service {
     /// the A2DP sink tool's. None: they run on the broadcast's adapter (a
     /// reason is logged).
     pub fn assist_child_spec(&self) -> Option<crate::assist_child::ChildSpec> {
-        use crate::sink_child::ChildTransport;
+        use crate::stack_child::ChildTransport;
         let s = self.settings();
         let id = s.auracast_assist_adapter_id.trim().to_string();
         if !s.debug_mode || id.is_empty() {
@@ -3272,11 +3335,7 @@ impl Service {
         // The broadcast's adapter: the one chosen for broadcasts, else the
         // one Bluetooth runs on now (none chosen: the one it opened)
         let broadcast = crate::adapter::adapter_for(&s, true).trim().to_string();
-        let broadcast = if broadcast.is_empty() {
-            self.host().and_then(|_| hci_transport::usb::last_opened_instance()).unwrap_or_default()
-        } else {
-            broadcast
-        };
+        let broadcast = if broadcast.is_empty() { self.open_adapter().unwrap_or_default() } else { broadcast };
         if broadcast.eq_ignore_ascii_case(&id) {
             tracing::warn!("Auracast assistant: its adapter is the broadcast's, the assistants run there");
             return None;
@@ -3301,22 +3360,24 @@ impl Service {
     /// virtual controller ([`Service::set_sink_tcp`]), else the USB adapter
     /// unless this core's stack uses it
     fn sink_child_spec(&self, id: &str) -> Result<crate::sink_child::ChildSpec, Msg> {
-        use crate::sink_child::{ChildSpec, ChildTransport};
+        use crate::sink_child::ChildSpec;
+        use crate::stack_child::{self, ChildTransport};
         let config_dir = self.inner.opts.config_dir.clone();
         if let Some(addr) = self.inner.sink_tcp.lock().unwrap_or_else(|e| e.into_inner()).clone() {
-            return Ok(ChildSpec { transport: ChildTransport::Tcp(addr), config_dir, codecs: Vec::new() });
+            let child = stack_child::ChildSpec { transport: ChildTransport::Tcp(addr), config_dir };
+            return Ok(ChildSpec { child, codecs: Vec::new() });
         }
         // A virtual controller of the emulator: no USB adapter beside it
         if self.inner.opts.hci_tcp.is_some() {
             return Err(Msg::new("error.sink_adapter_unavailable"));
         }
         let headphones = self.settings().adapter_id;
-        // The adapter this core's stack has open (the process's last open)
-        let running = self.host().and_then(|_| hci_transport::usb::last_opened_instance());
+        let running = self.open_adapter();
         if headphones.trim().eq_ignore_ascii_case(id) || running.is_some_and(|r| r.eq_ignore_ascii_case(id)) {
             return Err(Msg::new("error.sink_adapter_in_use"));
         }
-        Ok(ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir, codecs: Vec::new() })
+        let child = stack_child::ChildSpec { transport: ChildTransport::Usb(id.to_string()), config_dir };
+        Ok(ChildSpec { child, codecs: Vec::new() })
     }
 
     /// The emulator's second virtual controller for the tool's own process
@@ -4578,10 +4639,10 @@ mod tests {
         let in_use = || Some(Msg::new("error.adapter_in_use"));
         // An adapter that did not open: its state, else the general advice
         assert_eq!(start_error(InitFailure::Failed, None, in_use).key, "error.adapter_in_use");
-        assert_eq!(start_error(InitFailure::Failed, None, || None).key, "error.btstack_init");
+        assert_eq!(start_error(InitFailure::Failed, None, || None).key, crate::adapter_health::START_FAILED);
         // ... even with a firmware failure left from an earlier start
         assert_eq!(start_error(InitFailure::Failed, missing(), in_use).key, "error.adapter_in_use");
-        assert_eq!(start_error(InitFailure::Failed, missing(), || None).key, "error.btstack_init");
+        assert_eq!(start_error(InitFailure::Failed, missing(), || None).key, crate::adapter_health::START_FAILED);
         // A loader's failure: its own remedy, the adapter's state is not
         // asked (an open failure left from an earlier start says nothing)
         let asked = std::cell::Cell::new(false);
@@ -4639,8 +4700,8 @@ mod tests {
         let stopped = FirmwareFailure::Download { vendor: "MediaTek".into(), step: "download".into() };
         assert_eq!(msg(InitFailure::FirmwareFailed, Some(stopped)).0, "error.firmware_load_failed");
         assert_eq!(msg(InitFailure::NeedsReplug, None).0, "error.btstack_no_answer");
-        assert_eq!(msg(InitFailure::Failed, None).0, "error.btstack_init");
-        assert_eq!(msg(InitFailure::FirmwareMissing, None).0, "error.btstack_init");
+        assert_eq!(msg(InitFailure::Failed, None).0, crate::adapter_health::START_FAILED);
+        assert_eq!(msg(InitFailure::FirmwareMissing, None).0, crate::adapter_health::START_FAILED);
     }
 
     #[test]
@@ -5704,15 +5765,18 @@ mod tests {
         assert!(le_config(false, None, &opts).is_none());
         let cli = LeCliOptions { mcp_dry_run: true, ccp_sim: Some("1:incoming x".into()), ccp_console: true };
         let c = le_config(true, Some(&cli), &opts).unwrap();
-        assert_eq!(c.bond_dir.as_deref(), Some(std::path::Path::new(r"cfg\pairing")));
-        assert_eq!(c.bonds_file.as_deref(), Some(std::path::Path::new(r"cfg\pairing\le_audio_bonds.tlv")));
+        assert_eq!(c.bond_dir.as_deref(), Some(std::path::Path::new("cfg/pairing")));
+        assert_eq!(c.bonds_file.as_deref(), Some(std::path::Path::new("cfg/pairing/le_audio_bonds.tlv")));
         assert!(c.media.is_none());
         assert_eq!(c.ccp_sim.as_deref(), Some("1:incoming x"));
         assert!(c.ccp_console);
         // The emulator transport implies the MCP dry run
-        let tcp = ServiceOptions { hci_tcp: Some("127.0.0.1:9510".into()), ..opts };
+        let tcp = ServiceOptions { hci_tcp: Some(NamedController::Tcp("127.0.0.1:9510".into())), ..opts };
         let c = le_config(true, Some(&LeCliOptions::default()), &tcp).unwrap();
         assert!(c.media.is_none() && c.ccp_sim.is_none() && !c.ccp_console);
+        // A real controller of the system's driver is no emulator
+        let system = ServiceOptions { hci_tcp: Some(NamedController::System("hci0".into())), ..tcp };
+        assert!(!system.emulated());
     }
 
     #[test]
@@ -5768,6 +5832,19 @@ mod tests {
         s.set_settings(settings);
         s.inner.on_device_connected(addr);
         assert_eq!(rx.try_recv().unwrap(), ServiceEvent::DeviceBack(addr));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_rear_cores_adapter_is_in_use_while_it_runs() {
+        const REAR: &str = r"USB\VID_0BDA&PID_8771\the_rear_cores_adapter";
+        let dir = std::env::temp_dir().join(format!("bc-rear-in-use-{}", std::process::id()));
+        let service = service_in(dir.clone());
+        let claim = registry().claim(Role::ClassicRear, REAR);
+        assert_eq!(service.adapters_in_use(), [REAR]);
+        drop(claim);
+        assert!(service.adapters_in_use().is_empty());
+        drop(service);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

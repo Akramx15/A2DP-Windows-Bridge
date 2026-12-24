@@ -23,7 +23,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{LocalHost, RemoteHost};
+use crate::LocalHost;
+#[cfg(windows)]
+use crate::RemoteHost;
 
 pub const GROUP: &str = "migration";
 
@@ -228,6 +230,7 @@ impl MigrationHost for LocalHost {
     }
 }
 
+#[cfg(windows)]
 impl MigrationHost for RemoteHost {
     fn migration_collect(&self) -> Result<Vec<Entry>, crate::HostError> {
         self.call(GROUP, &Request::Collect)

@@ -49,7 +49,7 @@ ALLOWED = {
 }
 
 # The crates and programs of the operating system's Rust APIs
-OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi"}
+OS_APIS = {"win-sys", "windows", "windows-core", "windows-sys", "wasapi", "oo7", "zbus", "ashpd", "hci-socket-sys"}
 # Who may use them: the platform layer, and of the other layers the crates
 # whose subject is a piece of the operating system: a device, memory shared
 # with another process, or a program and its own process. A crate that also
@@ -67,6 +67,8 @@ OS_CRATES = {
     # Keyboard and mouse input passed to Windows, from the core's process or
     # from the helper's own
     "input-helper",
+    # The helper that opens a controller of the system's driver (Linux)
+    "bluecaster-hci-open",
     # The programs; ui-host is the window's process without its window
     "bluecaster-core-exe",
     "bluecaster-driver",
@@ -81,8 +83,6 @@ OS_FREE_LAYERS = {"stack"}
 # (crate, dependency): why it is allowed
 EXCEPTIONS = {
     # --- Against the order of the layers
-    ("media-queue", "le-audio"): "the queues carry LE Audio's SDUs, whose types are there",
-    ("pipeline", "le-audio"): "the encode thread packs LE Audio's SDUs, whose layout is there",
     ("auracast", "bt-api"): "reaches the stack only through its neutral API",
     # --- The platform layer uses plain data of other layers
     ("win-sys", "driver-info"): "fills in what is known of a USB device and its driver",

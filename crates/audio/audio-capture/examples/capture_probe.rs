@@ -106,9 +106,10 @@ fn main() -> Result<(), CaptureError> {
     // user's system settings, so the probe never calls it
     let _never_called: fn(&str) -> Result<(), CaptureError> = audio_capture::set_default_render_device;
 
+    #[cfg(windows)]
+    println!("Windows build {}", audio_capture::windows_build());
     println!(
-        "Windows build {} (application capture {})",
-        audio_capture::windows_build(),
+        "Application capture: {}",
         if audio_capture::app_capture_supported() { "supported" } else { "not supported" }
     );
 

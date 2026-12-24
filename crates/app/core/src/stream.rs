@@ -724,6 +724,18 @@ impl ActiveSource {
     }
 }
 
+/// Application capture on a Windows too old for it
+#[cfg(windows)]
+fn app_capture_unsupported() -> Msg {
+    Msg::with("error.app_capture_unsupported", &[&audio_capture::windows_build()])
+}
+
+/// Elsewhere the general message: the one above asks for a newer Windows
+#[cfg(not(windows))]
+fn app_capture_unsupported() -> Msg {
+    Msg::new("error.wasapi_init")
+}
+
 /// Opens a source at the stream's rate, not started yet: a device's capture,
 /// or None for an application ([`start_source`] attaches to it). The error is
 /// what ends the session.
@@ -746,9 +758,8 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
         SourceRequest::InputDevice { id, .. } if id.is_empty() => return Err(Msg::new("error.wasapi_init")),
         SourceRequest::InputDevice { id, .. } => Source::CaptureDevice { id: id.clone() },
         SourceRequest::Application { exe } => {
-            let build = audio_capture::windows_build();
-            if build < audio_capture::APP_CAPTURE_MIN_BUILD {
-                return Err(Msg::with("error.app_capture_unsupported", &[&build]));
+            if !audio_capture::app_capture_supported() {
+                return Err(app_capture_unsupported());
             }
             if exe.is_empty() {
                 return Err(Msg::new("error.no_app_selected"));
@@ -1054,7 +1065,7 @@ const AUTO_SAMPLE_RATE: u32 = 48000;
 const LL_QUEUE_MAX_WAIT_MS: u32 = 100;
 
 /// How long a packet may wait in the send queue while the controller drops
-/// stale audio (bt_host::media_flush_ms): what waited longer would reach the
+/// stale audio (bt_config::media_flush): what waited longer would reach the
 /// headphones late and stay in their buffer as extra delay, as the
 /// controller's flush keeps it from doing
 const FLUSH_QUEUE_MAX_WAIT_MS: u32 = 100;
@@ -1082,7 +1093,7 @@ fn resync_stream(host: &dyn Host, why: &str) {
 /// default (0)
 pub(crate) fn set_queue_max_wait(stats: &media_queue::LinkStats, kind: CodecKind, peer: &PeerParams) {
     let dev = codec::dev::overrides().queue_max_wait_ms;
-    let flush = bt_host::media_flush_ms() > 0;
+    let flush = bt_config::media_flush::media_flush_ms() > 0;
     let low_latency = low_latency(kind, peer);
     let wait = if dev > 0 {
         dev
@@ -1388,7 +1399,7 @@ enum Records {
 impl Records {
     fn get(&mut self, host: &dyn Sdp, device: [u8; 6]) -> Option<&[SdpRecord]> {
         if let Records::Asking(rx) = self {
-            let got = rx.recv_timeout(bt_host::sdp_services::DEADLINE + Duration::from_secs(3)).ok().flatten();
+            let got = rx.recv_timeout(bt_config::SDP_SERVICES_DEADLINE + Duration::from_secs(3)).ok().flatten();
             // Its query failed (the link went down meanwhile): asked again
             *self = if got.is_some() { Records::Known(got) } else { Records::NotAsked };
         }

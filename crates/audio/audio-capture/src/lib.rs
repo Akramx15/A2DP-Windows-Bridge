@@ -9,12 +9,25 @@
 //! ([`Format`]: F32, I16 or I32, any channel count) on a capture thread
 //! running at MMCSS "Audio" priority; the pipeline converts and downmixes.
 //! All `unsafe` Win32/COM code lives in `win-sys` or the `wasapi` crate.
+//!
+//! What captures from a device or an app is one module per system with the
+//! same functions (`loopback`, `apps`, `thread_priority`; `src/windows/` and
+//! `src/portable/` for every other system). The portable one opens nothing
+//! ([`CaptureError::Unsupported`]); the generated and received sources work.
 
 #![forbid(unsafe_code)]
+// The code around the devices is shared; only a device backend calls some of
+// it, and so far only Windows has one. A system that gets one leaves this.
+#![cfg_attr(not(windows), allow(dead_code))]
 
+#[cfg_attr(windows, path = "windows/apps.rs")]
+#[cfg_attr(not(windows), path = "portable/apps.rs")]
 mod apps;
+mod audio_app;
 mod format;
 mod gaps;
+#[cfg_attr(windows, path = "windows/loopback.rs")]
+#[cfg_attr(not(windows), path = "portable/loopback.rs")]
 mod loopback;
 pub mod path;
 pub mod received;
@@ -22,17 +35,22 @@ mod remote;
 pub mod request;
 mod silence;
 pub mod supervise;
+mod target;
+#[cfg_attr(windows, path = "windows/thread_priority.rs")]
+#[cfg_attr(not(windows), path = "portable/thread_priority.rs")]
+mod thread_priority;
 mod tone;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 
-pub use apps::{
-    APP_CAPTURE_MIN_BUILD, AudioApp, app_capture_supported, audio_apps, find_process, process_exited, windows_build,
-};
+#[cfg(windows)]
+pub use apps::{APP_CAPTURE_MIN_BUILD, windows_build};
+pub use apps::{app_capture_supported, audio_apps, find_process, process_exited};
+pub use audio_app::AudioApp;
 pub use audio_devices::{
-    CaptureError, DeviceInfo, EndpointVolume, MixFormat, MixerApp, SYSTEM_SOUNDS, capture_devices,
+    CaptureError, DeviceInfo, EndpointRole, EndpointVolume, MixFormat, MixerApp, SYSTEM_SOUNDS, capture_devices,
     default_capture_device, default_render_device, mic_capture_active, mic_recorders, mix_format, mix_rate, mixer_apps,
     paired_capture_device, render_devices, set_default_capture_device, set_default_render_device, set_mixer_app,
 };
@@ -45,7 +63,10 @@ pub use test_signal as signal;
 pub use tone::RIGHT_HZ as TEST_TONE_RIGHT_HZ;
 pub use tone::{AMPLITUDE as TEST_TONE_AMPLITUDE, LEFT_HZ as TEST_TONE_LEFT_HZ};
 pub use tone::{QUAD_HZ as TEST_TONE_QUAD_HZ, set_quad as set_test_tone_quad};
-pub use win_sys::audio_policy::EndpointRole;
+
+use format::STEREO_MASK;
+use target::Target;
+pub(crate) use thread_priority::register_mmcss;
 
 /// Where the audio comes from (v1 CaptureMode, plus the test tone)
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -56,8 +77,8 @@ pub enum Source {
     SystemLoopback,
     /// Loopback of this render endpoint (virtual or output device mode)
     RenderDevice { id: String },
-    /// Process loopback of this process and its child processes (Windows
-    /// build >= [`APP_CAPTURE_MIN_BUILD`]). Float stereo at the requested
+    /// Process loopback of this process and its child processes
+    /// ([`app_capture_supported`]). Float stereo at the requested
     /// rate (48 kHz by default), converted by Windows.
     Application { process_id: u32 },
     /// This capture endpoint (a microphone, line in or a cable's recording
@@ -185,21 +206,6 @@ impl Drop for PanicGuard {
     }
 }
 
-/// MMCSS "Audio" for the calling (capture) thread; without the service the
-/// thread keeps normal priority, as in v1
-pub(crate) fn register_mmcss() -> Option<win_sys::mmcss::MmcssGuard> {
-    match win_sys::mmcss::MmcssGuard::register(win_sys::mmcss::MmcssTask::Audio) {
-        Ok(g) => {
-            tracing::info!("audio capture: MMCSS Audio (task {})", g.task_index());
-            Some(g)
-        }
-        Err(e) => {
-            tracing::warn!("audio capture: MMCSS registration failed: {e}");
-            None
-        }
-    }
-}
-
 enum Backend {
     Loopback(loopback::Opened),
     /// The test tone, or a test signal in its place
@@ -246,31 +252,31 @@ impl Capture {
     pub fn open_local(source: &Source, options: &CaptureOptions) -> Result<Capture, CaptureError> {
         let (format, channel_mask, backend) = match source {
             Source::SystemLoopback => {
-                let o = loopback::Opened::open(loopback::Target::Device(None), options)?;
+                let o = loopback::Opened::open(Target::Device(None), options)?;
                 (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::RenderDevice { id } => {
                 if id.is_empty() {
                     return Err(CaptureError::DeviceNotFound(String::new()));
                 }
-                let o = loopback::Opened::open(loopback::Target::Device(Some(id.clone())), options)?;
+                let o = loopback::Opened::open(Target::Device(Some(id.clone())), options)?;
                 (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::Application { process_id } => {
-                let o = loopback::Opened::open(loopback::Target::Process(*process_id), options)?;
+                let o = loopback::Opened::open(Target::Process(*process_id), options)?;
                 (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::CaptureDevice { id } => {
                 if id.is_empty() {
                     return Err(CaptureError::DeviceNotFound(String::new()));
                 }
-                let o = loopback::Opened::open(loopback::Target::Input(id.clone()), options)?;
+                let o = loopback::Opened::open(Target::Input(id.clone()), options)?;
                 (o.format, o.channel_mask, Backend::Loopback(o))
             }
             Source::TestTone => {
                 let rate = options.preferred_rate.filter(|&r| r >= 100).unwrap_or(DEFAULT_RATE);
                 tracing::debug!("audio source: test tone, requested {:?}, using {rate} Hz", options.preferred_rate);
-                let mask = if tone::quad() { tone::QUAD_MASK } else { loopback::STEREO_MASK };
+                let mask = if tone::quad() { tone::QUAD_MASK } else { STEREO_MASK };
                 (tone::format(rate), mask, Backend::Tone(None))
             }
             Source::Signal { text } => {
@@ -281,7 +287,7 @@ impl Capture {
                     options.preferred_rate
                 );
                 let fmt = Format { sample_rate: rate, channels: 2, sample_format: SampleFormat::F32 };
-                (fmt, loopback::STEREO_MASK, Backend::Tone(Some(s)))
+                (fmt, STEREO_MASK, Backend::Tone(Some(s)))
             }
             Source::Received | Source::PcLink => {
                 let rate = options.preferred_rate.filter(|&r| r >= 8000).unwrap_or(DEFAULT_RATE);
@@ -289,7 +295,7 @@ impl Capture {
                     Source::PcLink => received::Origin::PcLink,
                     _ => received::Origin::Bluetooth,
                 };
-                (received::format(rate), loopback::STEREO_MASK, Backend::Received(origin))
+                (received::format(rate), STEREO_MASK, Backend::Received(origin))
             }
         };
         Ok(Capture { format, channel_mask, backend: Some(backend) })
@@ -530,17 +536,21 @@ mod tests {
         let cap = Capture::open(&Source::TestTone, &opts).unwrap();
         assert_eq!(cap.format(), Format { sample_rate: 44_100, channels: 2, sample_format: SampleFormat::F32 });
         let counts = Arc::new(Mutex::new(Counts::default()));
+        let started = std::time::Instant::now();
         let running = cap.start(Box::new(TestSink(counts.clone()))).unwrap();
         thread::sleep(Duration::from_millis(500));
         assert!(!running.ended());
         let frames = running.frames();
+        // How long it really ran: a sleep can take much longer than asked
+        let ran = started.elapsed();
         running.stop();
         let c = counts.lock().unwrap();
         // One more block may arrive between reading the counter and stopping
         assert!(c.frames as u64 == frames || c.frames as u64 == frames + 441, "{} vs {frames}", c.frames);
-        // 10 ms blocks of 441 frames, about 50 of them in 500 ms
+        // 10 ms blocks of 441 frames, one for every 10 ms it ran: about 50
         assert_eq!(c.frames % 441, 0);
-        assert!((40..=60).contains(&c.calls), "{} blocks", c.calls);
+        let due = (ran.as_millis() / 10) as i64;
+        assert!((due - 10..=due + 10).contains(&(c.calls as i64)), "{} blocks in {ran:?}", c.calls);
         assert_eq!(c.silence, 0);
         // The first sample pair is sin(0) = 0 on both channels
         assert_eq!(&c.first[..8], &[0u8; 8]);
@@ -567,6 +577,7 @@ mod tests {
         assert!(matches!(err, CaptureError::DeviceNotFound(_)));
     }
 
+    #[cfg(windows)]
     #[test]
     fn unknown_device_id_is_not_found() {
         let err = Capture::open(
@@ -577,6 +588,7 @@ mod tests {
         assert!(matches!(err, CaptureError::DeviceNotFound(_)), "{err}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn a_recording_device_needs_a_recording_id() {
         let open = |id: &str| Capture::open(&Source::CaptureDevice { id: id.into() }, &CaptureOptions::default());
@@ -590,6 +602,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     fn missing_process_is_reported() {
         // PIDs are multiples of 4; this one is never in use
@@ -597,6 +610,7 @@ mod tests {
         assert!(matches!(err, CaptureError::ProcessNotFound(3) | CaptureError::UnsupportedBuild(_)), "{err}");
     }
 
+    #[cfg(windows)]
     #[test]
     fn application_capture_ends_when_the_app_exits() {
         if !app_capture_supported() {
@@ -637,6 +651,22 @@ mod tests {
         assert!(c.frames + c.silence > 0);
         assert_eq!(c.silence as u64, running.silence_frames());
         assert_eq!(c.frames as u64, running.frames());
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn device_and_app_sources_are_not_supported_yet() {
+        let id = "x".to_owned();
+        for source in [
+            Source::SystemLoopback,
+            Source::RenderDevice { id: id.clone() },
+            Source::CaptureDevice { id },
+            Source::Application { process_id: 1 },
+        ] {
+            let err = Capture::open(&source, &CaptureOptions::default()).unwrap_err();
+            assert!(matches!(err, CaptureError::Unsupported(_)), "{source:?}: {err}");
+        }
+        assert!(!app_capture_supported());
     }
 
     #[test]

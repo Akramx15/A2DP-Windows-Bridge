@@ -7,10 +7,11 @@
 
 use std::io::Write;
 
-use win_sys::hid_guard::HeldSet;
-use win_sys::input_inject::Inject;
-
 use crate::desktop::{Check, DesktopApi, DesktopFollow};
+use crate::input::Inject;
+use crate::os::HeldSet;
+#[cfg(windows)]
+pub use crate::os::SendInputInjector;
 use crate::protocol::{DesktopState, ToCore};
 
 /// Windows took only the first `taken`; `access_denied`: because the
@@ -40,34 +41,9 @@ pub trait Injector {
     }
 }
 
-/// `SendInput` (win_sys::input_inject) on the injecting thread
-pub struct SendInputInjector;
-
-impl Injector for SendInputInjector {
-    fn inject(&mut self, batch: &[Inject]) -> Result<usize, Refused> {
-        win_sys::input_inject::send(batch).map_err(|e| {
-            let access_denied = win_sys::input_desktop::is_access_denied(&e);
-            let win_sys::input_inject::InjectError::Partial { inserted, .. } = e;
-            Refused { taken: inserted, access_denied }
-        })
-    }
-
-    fn lock_keys(&mut self) -> u8 {
-        win_sys::input_inject::lock_keys()
-    }
-
-    fn tick(&mut self) -> Option<u32> {
-        Some(win_sys::input_inject::tick_now())
-    }
-
-    fn input_since(&mut self, tick: u32) -> Option<bool> {
-        win_sys::input_inject::input_since(tick)
-    }
-}
-
 /// The test switch: writes what it would pass to Windows, one line per
 /// input, to a pipe the test reads; never calls `SendInput`. Lock keys:
-/// read from Windows (reading changes nothing).
+/// read from Windows (reading changes nothing); none are on elsewhere.
 pub struct RecordInjector<W: Write> {
     out: W,
 }
@@ -102,7 +78,7 @@ impl<W: Write> Injector for RecordInjector<W> {
     }
 
     fn lock_keys(&mut self) -> u8 {
-        win_sys::input_inject::lock_keys()
+        crate::os::lock_keys().unwrap_or(0)
     }
 
     fn note(&mut self, line: &str) {
@@ -336,7 +312,7 @@ impl<I: Injector, D: DesktopApi> HelperEngine<I, D> {
 mod tests {
     use super::*;
     use crate::desktop::fake::FakeDesktops;
-    use win_sys::input_inject::MouseButton;
+    use crate::input::MouseButton;
 
     /// Records what it was given; refuses with access denied while told to
     #[derive(Default)]
@@ -373,7 +349,7 @@ mod tests {
         }
 
         fn input_since(&mut self, tick: u32) -> Option<bool> {
-            self.clock.map(|(_, last)| win_sys::input_inject::tick_not_older(last, tick))
+            self.clock.map(|(_, last)| last >= tick)
         }
     }
 

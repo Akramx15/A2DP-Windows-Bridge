@@ -35,6 +35,20 @@ fn turn() -> std::sync::MutexGuard<'static, ()> {
 struct Got {
     left: Vec<f32>,
     blocks: Vec<bool>,
+    /// When the last block came, and the longest wait for one: how late the
+    /// stream's own thread runs, for the failure messages
+    last: Option<Instant>,
+    longest_wait: Duration,
+}
+
+impl Got {
+    fn block(&mut self, audio: bool) {
+        let now = Instant::now();
+        if let Some(last) = self.last.replace(now) {
+            self.longest_wait = self.longest_wait.max(now - last);
+        }
+        self.blocks.push(audio);
+    }
 }
 
 struct TestSink(Arc<Mutex<Got>>);
@@ -47,13 +61,13 @@ impl Sink for TestSink {
         for f in data.as_chunks::<4>().0.chunks(ch).take(frames) {
             g.left.push(f32::from_le_bytes(f[0]));
         }
-        g.blocks.push(true);
+        g.block(true);
     }
 
     fn silence(&mut self, frames: usize, _format: Format) {
         let mut g = self.0.lock().unwrap();
         g.left.extend(std::iter::repeat_n(0.0, frames));
-        g.blocks.push(false);
+        g.block(false);
     }
 }
 
@@ -70,6 +84,72 @@ fn tone_share(xs: &[f32], rate: f64, hz: f64) -> f64 {
     let total: f64 = xs.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
     // A pure tone's bin is N²/4 · A², its power N · A²/2
     bin * 2.0 / (xs.len() as f64 * total.max(1e-12))
+}
+
+/// 20 ms at 48 kHz
+const WINDOW: usize = 960;
+
+/// The 20 ms window of `xs` with the least of the left test tone in it: its
+/// number and that share. Not one share over seconds: the stream follows the
+/// sender's clock by playing up to 0.5 % faster or slower, and over 2 s a
+/// tone 0.5 Hz away already counts as another one. In 20 ms the full 0.5 %
+/// leaves 97 %, while a break in the audio still shows in its window.
+fn worst_window(xs: &[f32]) -> (usize, f64) {
+    let share = |w: &[f32; WINDOW]| tone_share(w, 48_000.0, audio_capture::TEST_TONE_LEFT_HZ);
+    let shares = xs.as_chunks::<WINDOW>().0.iter().map(share).enumerate();
+    shares.min_by(|a, b| a.1.total_cmp(&b.1)).expect("a window of audio")
+}
+
+/// Checks `count` blocks from block `from` on: all of them audio, and the
+/// test tone without a break
+fn assert_unbroken_tone(got: &Mutex<Got>, from: usize, count: usize, state: &dyn std::fmt::Debug) {
+    // A copy, so a failed check does not poison the lock the stream writes to
+    let (blocks, left, longest_wait) = {
+        let g = got.lock().unwrap();
+        let samples = from * 480..(from + count) * 480;
+        (g.blocks[from..from + count].to_vec(), g.left[samples].to_vec(), g.longest_wait)
+    };
+    // Lost on the way (the packet counters), or a thread that ran late (the
+    // sleeps): the source keeps 80 ms and the threads at both ends sleep
+    let why = || {
+        let sleep = longest_sleep();
+        format!("longest wait for a block {longest_wait:?}, a 10 ms sleep takes up to {sleep:?} here; {state:?}")
+    };
+    let silent: Vec<usize> = (0..count).filter(|&i| !blocks[i]).collect();
+    assert!(silent.is_empty(), "silent blocks after the start: {silent:?} of {count}; {}", why());
+    let (window, share) = worst_window(&left);
+    assert!(share > 0.9, "1 kHz holds {share:.3} of the power {} ms after the start; {}", window * 20, why());
+}
+
+/// The longest of a few 10 ms sleeps: how precise this machine's timers are
+fn longest_sleep() -> Duration {
+    let sleep = |_| {
+        let t = Instant::now();
+        std::thread::sleep(Duration::from_millis(10));
+        t.elapsed()
+    };
+    (0..20).map(sleep).max().unwrap_or_default()
+}
+
+#[test]
+fn the_tone_check_takes_a_followed_clock_and_no_break() {
+    let tone = |hz: f64, n: usize| -> Vec<f32> {
+        (0..n).map(|i| (0.5 * (std::f64::consts::TAU * hz * i as f64 / 48_000.0).sin()) as f32).collect()
+    };
+    for hz in [995.0, 1000.0, 1005.0] {
+        let (_, share) = worst_window(&tone(hz, 96_000));
+        assert!(share > 0.95, "{hz} Hz: {share}");
+    }
+    assert!(worst_window(&tone(1020.0, 96_000)).1 < 0.9);
+    // Half a period missing, and 3 ms of silence, each in window 5
+    let mut cut = tone(1000.0, 96_000);
+    cut.drain(5 * WINDOW + 480..5 * WINDOW + 504);
+    let (window, share) = worst_window(&cut);
+    assert!(window == 5 && share < 0.9, "{window}: {share}");
+    let mut dry = tone(1000.0, 96_000);
+    dry[5 * WINDOW + 480..5 * WINDOW + 624].fill(0.0);
+    let (window, share) = worst_window(&dry);
+    assert!(window == 5 && share < 0.9, "{window}: {share}");
 }
 
 fn wait_for(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
@@ -93,7 +173,8 @@ fn stream() -> (Running, Arc<Mutex<Got>>) {
 }
 
 /// Waits for audio in the stream, then checks 1 s of it is the test tone
-fn assert_tone_arrives(got: &Mutex<Got>) {
+/// the sending PC `from` sends
+fn assert_tone_arrives(got: &Mutex<Got>, from: &Pc) {
     let until = Instant::now() + Duration::from_secs(5);
     let start = loop {
         if let Some(i) = got.lock().unwrap().blocks.iter().position(|&b| b) {
@@ -103,16 +184,7 @@ fn assert_tone_arrives(got: &Mutex<Got>) {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(wait_for(Duration::from_secs(5), || got.lock().unwrap().blocks.len() >= start + 110));
-    // A copy, so a failed check does not poison the lock the stream writes to
-    let (blocks, left) = {
-        let g = got.lock().unwrap();
-        (g.blocks.clone(), g.left.clone())
-    };
-    let blocks = &blocks[start + 10..start + 110];
-    assert_eq!(blocks.iter().filter(|&&b| !b).count(), 0, "silent blocks after the start");
-    let left = &left[(start + 10) * 480..(start + 110) * 480];
-    let share = tone_share(left, 48_000.0, audio_capture::TEST_TONE_LEFT_HZ);
-    assert!(share > 0.9, "1 kHz holds {share} of the power");
+    assert_unbroken_tone(got, start + 10, 100, &from.state());
 }
 
 #[test]
@@ -162,14 +234,10 @@ fn the_test_tone_arrives_in_the_stream() {
     let stats = sender.stats();
     drop(sender);
 
-    let g = got.lock().unwrap();
     // 2 s after priming (10 ms blocks of 480 frames): every block audio
-    let blocks = &g.blocks[start..start + 200];
-    let gaps = blocks.iter().filter(|&&b| !b).count();
-    assert_eq!(gaps, 0, "silent blocks after the start");
+    assert_unbroken_tone(&got, start, 200, &(&stats, &state));
+    let g = got.lock().unwrap();
     let left = &g.left[start * 480..(start + 200) * 480];
-    let share = tone_share(left, 48_000.0, audio_capture::TEST_TONE_LEFT_HZ);
-    assert!(share > 0.9, "1 kHz holds {share} of the power");
     let peak = left.iter().fold(0f32, |m, x| m.max(x.abs()));
     assert!((f64::from(peak) - audio_capture::TEST_TONE_AMPLITUDE).abs() < 0.05, "peak {peak}");
 
@@ -339,7 +407,7 @@ fn two_pcs_pair_send_and_forget() {
         assert!(os_api::secrets::is_encrypted(&keys));
     }
     assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
-    assert_tone_arrives(&got);
+    assert_tone_arrives(&got, &b);
     assert_eq!(b.state().target_address, "127.0.0.1");
     let peers = a.state().peers;
     assert_eq!((peers.len(), peers[0].id.as_str()), (1, b.id().as_str()));
@@ -357,7 +425,7 @@ fn two_pcs_pair_send_and_forget() {
     let b = Pc::open(&b_dir);
     *got.lock().unwrap() = Got::default();
     assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
-    assert_tone_arrives(&got);
+    assert_tone_arrives(&got, &b);
 
     // The sending PC forgets: it stops at once, nothing chosen to send to
     b.link.forget(&a.id());
@@ -420,19 +488,22 @@ fn the_headset_microphone_goes_to_the_sending_pc_only_while_it_asks() {
     assert!(wait_for(Duration::from_secs(5), || b.state().connected), "{:?}", b.state());
     let mic = a.link.remote_mic();
     let wav = b.dir.join("mic.wav");
-    // The headset microphone: a 16 kHz mono ramp in 10 ms blocks
+    // The headset microphone: a 16 kHz mono ramp in 10 ms blocks, each due at
+    // its time on the clock as a capture device delivers it. A sleep may take
+    // several times what was asked (55 ms for 10 ms on GitHub's Macs): the
+    // blocks due meanwhile follow at once.
     let mut n: i16 = 0;
-    let mut speak = |ms: u64| {
-        let until = Instant::now() + Duration::from_millis(ms);
-        while Instant::now() < until {
+    let mut speak = |blocks: u32| {
+        let started = Instant::now();
+        for i in 0..blocks {
+            std::thread::sleep((started + Duration::from_millis(10) * i).saturating_duration_since(Instant::now()));
             let block: Vec<i16> = (0..160).map(|i| n.wrapping_add(i)).collect();
             n = n.wrapping_add(160);
             mic.push(16_000, 1, &block);
-            std::thread::sleep(Duration::from_millis(10));
         }
     };
     // Not asked for: nothing goes out
-    speak(1500);
+    speak(150);
     assert!(!a.link.remote_mic().wanted());
     assert_eq!(b.state().mic_packets, 0);
     // Asked for (the setting on, a file as its output): it arrives
@@ -441,16 +512,18 @@ fn the_headset_microphone_goes_to_the_sending_pc_only_while_it_asks() {
         s.mic_output = wav.to_string_lossy().into_owned();
     });
     assert!(wait_for(Duration::from_secs(4), || a.link.remote_mic().wanted()), "the receiving PC sees no wish");
-    speak(1500);
+    speak(150);
     let state = b.state();
-    assert!(state.mic_arriving && state.mic_packets >= 100, "{state:?}");
-    assert_eq!((state.mic_lost, &state.mic_error), (0, &None), "{state:?}");
+    // Of the 300 packets of 5 ms pushed
+    let why = || format!("a 10 ms sleep takes up to {:?} here; {state:?}; {:?}", longest_sleep(), a.state());
+    assert!(state.mic_arriving && state.mic_packets >= 100, "{}", why());
+    assert_eq!((state.mic_lost, &state.mic_error), (0, &None), "{}", why());
     assert!(a.state().peers.iter().any(|p| p.mic), "{:?}", a.state());
     // No longer asked for: the microphone stops
     b.owner.update(&mut |s| s.mic = false);
     assert!(wait_for(Duration::from_secs(4), || !a.link.remote_mic().wanted()));
     let packets = b.state().mic_packets;
-    speak(1000);
+    speak(100);
     assert_eq!(b.state().mic_packets, packets);
     // What arrived went into the file: one ramp, in order
     b.link.stop();

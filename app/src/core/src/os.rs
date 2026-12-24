@@ -1,14 +1,14 @@
-//! What the core takes from Windows (os-api), handed in from os-host
+//! What the core takes from the system (os-api), handed in from os-host
 
 use std::sync::Arc;
 
 /// The first step of every mode of this program (and of its tests that use
 /// the core), before anything uses the core or the crates below it
 pub(crate) fn install() {
-    bluecaster_core::os_hooks::install(Arc::new(os_host::WindowsOs));
+    bluecaster_core::os_hooks::install(Arc::new(os_host::HostOs {}));
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     /// Both cores of classic surround compare these times
     #[test]

@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 use codec::{CodecKind, Encoded, Encoder, EncoderError, Pcm, PcmFormat};
 use dsp::EqBand;
 use dsp::eq::{EqHandle, EqProcessor, EqSettings};
-use le_audio::plan::{ChannelPlan, ChannelSource, CisPlan, StreamPlan};
-use le_audio::presets::StreamPreset;
-use le_audio::sdu_queue::SduSet;
+use le_stream::plan::{ChannelPlan, ChannelSource, CisPlan, StreamPlan};
+use le_stream::presets::StreamPreset;
+use le_stream::sdu_queue::SduSet;
 use media_queue::LinkStats;
 
 use crate::crossfeed::{CrossfeedHandle, CrossfeedProcessor, CrossfeedSettings};

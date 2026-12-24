@@ -55,9 +55,8 @@ fn main() {
     build
         .define("PACKAGE_VERSION", Some(format!("\"{version}\"").as_str()))
         .includes(["include", "celt", "silk", "silk/float", "dnn", "."].iter().map(|d| dir.join(d)))
-        // As its CMakeLists.txt defines them for MSVC (no VLAs: alloca)
+        // As its CMakeLists.txt defines them (the stack arrays: below)
         .define("OPUS_BUILD", None)
-        .define("USE_ALLOCA", None)
         .define("DISABLE_DEBUG_FLOAT", None)
         // lrintf / lrint for float -> int (celt/float_cast.h takes them
         // with C99 or later; x64 MSVC uses an SSE intrinsic before that,
@@ -69,10 +68,12 @@ fn main() {
         // The encoder runs in real time on the encode thread: keep it
         // optimized in debug builds of BlueCaster too
         .opt_level(2);
+    // Arrays on the stack, as Opus's own builds choose: C99's variable-length
+    // arrays where the compiler has them, alloca for MSVC, which does not
     if build.get_compiler().is_like_msvc() {
-        build.flag("/std:c11").flag("/W1").flag("/utf-8");
+        build.define("USE_ALLOCA", None).flag("/std:c11").flag("/W1").flag("/utf-8");
     } else {
-        build.std("c11").flag("-w");
+        build.define("VAR_ARRAYS", None).std("c11").flag("-w");
     }
     compile_parallel(&build, &sources, "opus");
 

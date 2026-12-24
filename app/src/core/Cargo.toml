@@ -1,6 +1,6 @@
 [package]
 name = "bluecaster-core-exe"
-description = "bluecaster-core.exe: the resident BlueCaster process (tray, IPC) and the command line"
+description = "bluecaster-core: the resident BlueCaster process (tray, IPC; Windows) and the command line"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,15 +17,13 @@ default = ["le-game-codec"]
 # (off by default). --no-default-features builds without it
 le-game-codec = ["bluecaster-core/le-game-codec", "pipeline/le-game-codec"]
 
+# What the command line uses, on every system
 [dependencies]
 bluecaster-core.workspace = true
-# The stack's API (roles, data types); bt-host is the stack behind it
+# The stack's API (roles, data types)
 bt-api.workspace = true
 # The HCI capture
 bt-hci.workspace = true
-bt-host.workspace = true
-# pairing.rs, driver.rs: the key files
-bt-store.workspace = true
 # Chip loaders, tables, probe and scripts; the driver store
 bt-chips.workspace = true
 # The link statistics and the encode threads' ends of the stack's queues
@@ -38,30 +36,37 @@ codec = { workspace = true, features = ["default"] }
 # cli.rs: --eq's points
 dsp.workspace = true
 ipc.workspace = true
-# Whether the service's pipe is the service's
-service-trust.workspace = true
 # cli.rs: the PC audio link's identities and discovery (--pc-link-pair)
 lan-audio.workspace = true
+# os.rs: what the core takes from the system, handed in at start
+os-host.workspace = true
+audio-capture.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde_json.workspace = true
+# "termination": SIGTERM and SIGHUP end the command line as Ctrl+C does
+ctrlc = { version = "3", features = ["termination"] }
+# logging.rs: daily log files, local timestamps
+tracing-appender = "0.2"
+time = { version = "0.3", features = ["local-offset"] }
+
+# What the resident process uses. A line moves up with the module that needs
+# it, once that module is built on other systems
+[target.'cfg(windows)'.dependencies]
+# pairing.rs, driver.rs: the key files
+bt-store.workspace = true
+# Whether the service's pipe is the service's
+service-trust.workspace = true
 # state.rs: the pairing code wiped once it is in pc_link.pairing_open's answer
 zeroize = "1"
 win-sys.workspace = true
-# os.rs: what the core takes from Windows, handed in at start
-os-host.workspace = true
 input-helper.workspace = true
-audio-capture.workspace = true
 # state.rs: Developer > Measurements (channel options, spectrum)
 pipeline.workspace = true
 # agent.rs: the session agent and the core's end of its pipe
 session-host.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-ctrlc = "3"
-# logging.rs: daily log files, local timestamps
-tracing-appender = "0.2"
-time = { version = "0.3", features = ["local-offset"] }
-# bundle.rs: the diagnostic bundle's .zip
+# zip.rs: the diagnostic bundle's .zip
 flate2 = "1"
 crc32fast = "1"
 # vb_cable.rs: VB-Audio's driver pack, fetched when the user installs it
@@ -72,7 +77,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "net", "time", "
 tray-icon = "0.26"
 tao = "0.37"
 
-[build-dependencies]
+# build.rs: the program's resources
+[target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
 [lints]

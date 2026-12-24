@@ -91,6 +91,8 @@ mod tests {
         assert_eq!(BindingMethod::of_record(Some("?")), BindingMethod::WinUsb);
     }
 
+    // A Windows path: elsewhere `\` separates nothing
+    #[cfg(windows)]
     #[test]
     fn package_sits_beside_the_helper() {
         let inf = BindingMethod::own_driver_inf_beside(std::path::Path::new(r"C:\BC\bluecaster-driver.exe")).unwrap();

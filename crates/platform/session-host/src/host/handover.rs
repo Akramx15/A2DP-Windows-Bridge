@@ -24,7 +24,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{HostError, LocalHost, RemoteHost};
+#[cfg(windows)]
+use crate::RemoteHost;
+use crate::{HostError, LocalHost};
 
 pub const GROUP: &str = "handover";
 
@@ -155,6 +157,7 @@ impl HandoverHost for LocalHost {
     }
 }
 
+#[cfg(windows)]
 impl HandoverHost for RemoteHost {
     fn hand_over(&self, kind: Kind, data: &[u8]) -> Result<String, HostError> {
         let Begun { id } = self.call(GROUP, &Request::Begin { kind, size: data.len() as u64 })?;

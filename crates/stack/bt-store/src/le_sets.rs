@@ -198,7 +198,7 @@ mod tests {
             size: 2,
             rank: a,
         };
-        win_sys::dpapi::write_secret(&dir.join(FILE_NAME), format_stored(&[line(1), line(2)]).as_bytes()).unwrap();
+        write_file(&dir.join(FILE_NAME), &[line(1), line(2)]).unwrap();
         assert_eq!(stored_sets(&dir), vec![vec![[0xC0, 0, 0, 0, 0, 1], [0xC0, 0, 0, 0, 0, 2]]]);
         assert!(forget(&dir, [0xC0, 0, 0, 0, 0, 1]));
         assert!(!forget(&dir, [0xC0, 0, 0, 0, 0, 1]));

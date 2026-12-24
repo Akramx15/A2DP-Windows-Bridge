@@ -44,13 +44,18 @@ macro_rules! out {
 }
 
 use bluecaster_core::{
-    HeadsetMic, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState, VolumeSync,
+    HeadsetMic, NamedController, Service, ServiceEvent, ServiceOptions, SourceRequest, StreamRequest, StreamState,
+    VolumeSync,
 };
 use bt_hci::capture::HciCapture;
 use codec::{CodecKind, Quality};
 use hci_transport::UsbSelector;
 use media_queue::media::clamp_media_payload_limit;
-use win_sys::bt_paired::{self, PairedDevice};
+
+/// The options that need something of the system
+#[cfg_attr(windows, path = "windows/cli.rs")]
+#[cfg_attr(not(windows), path = "portable/cli.rs")]
+mod system;
 
 const USAGE: &str = "\
 Usage: bluecaster-core --cli [-d XX:XX:XX:XX:XX:XX] [options]
@@ -298,6 +303,8 @@ More headphones (developer tool):
 
 Development / testing:
   --hci-tcp <host:port> H4 over TCP to a virtual controller (tools/emu)
+  --hci-socket <hciN>   Use a Bluetooth adapter through the system's driver
+                        (Linux; e.g. hci0). No headset microphone
   --hci-capture <path>  HCI capture (.pklg) of the whole run: no audio, addresses,
                         device names, pairing keys or keyboard and mouse input
   --hci-capture-keep <what>
@@ -427,6 +434,8 @@ struct Args {
     script: Option<PathBuf>,
     allow_writes: bool,
     hci_tcp: Option<String>,
+    /// --hci-socket: a controller of the system's driver (Linux)
+    hci_socket: Option<String>,
     hci_capture: Option<PathBuf>,
     hci_capture_keep: bt_hci::capture::Keep,
     test_tone: bool,
@@ -663,6 +672,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
         script: None,
         allow_writes: false,
         hci_tcp: None,
+        hci_socket: None,
         hci_capture: None,
         hci_capture_keep: bt_hci::capture::Keep::default(),
         test_tone: false,
@@ -886,6 +896,13 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 );
             }
             "--hci-tcp" => a.hci_tcp = Some(value(&mut it, "--hci-tcp")?),
+            "--hci-socket" => {
+                let v = value(&mut it, "--hci-socket")?;
+                if !hci_transport::hci_socket::is_controller_name(&v) {
+                    return Err(format!("--hci-socket takes a name such as hci0, not {v}"));
+                }
+                a.hci_socket = Some(v);
+            }
             "--pc-link-send" => a.pc_link_send = Some(value(&mut it, "--pc-link-send")?),
             "--pc-link-key" => {
                 let v = value(&mut it, "--pc-link-key")?;
@@ -1118,6 +1135,9 @@ fn parse(args: &[String]) -> Result<Args, String> {
     if a.pc_link_pairing && a.mode != "pc_link" {
         return Err("--pc-link-pairing needs -m pc_link".into());
     }
+    if a.hci_tcp.is_some() && a.hci_socket.is_some() {
+        return Err("--hci-tcp and --hci-socket cannot be used together".into());
+    }
     if a.pc_link_key.is_some() && (a.pc_link_pair.is_some() || a.pc_link_pairing) {
         return Err("--pc-link-key is a test pairing: not with --pc-link-pair or --pc-link-pairing".into());
     }
@@ -1169,26 +1189,19 @@ pub fn run(args: &[String]) -> i32 {
             if !e.is_empty() {
                 eoutln!("{e}\n");
             }
-            out!("{USAGE}");
+            out!("{USAGE}{}", system::USAGE_NOTE);
             return if e.is_empty() { 0 } else { 2 };
         }
     };
+    if let Some(option) = system::unavailable(&a) {
+        eoutln!("{option} is not available on this system yet.");
+        return 2;
+    }
     if a.list {
-        // Windows' list only: no service, no adapter
-        return match bt_paired::paired_devices() {
-            Ok(devices) => {
-                print_paired(&devices);
-                outln!("\nDone.");
-                0
-            }
-            Err(e) => {
-                eoutln!("BluetoothFindFirstDevice failed: {e}");
-                1
-            }
-        };
+        return system::list_paired();
     }
     if a.session_agent {
-        if let Err(e) = crate::agent::use_agent() {
+        if let Err(e) = system::use_session_agent() {
             eoutln!("{e}");
             return 1;
         }
@@ -1207,15 +1220,22 @@ pub fn run(args: &[String]) -> i32 {
         return pc_link_send(&a, host, &running);
     }
 
-    match (&a.hci_tcp, &a.usb) {
-        (Some(addr), usb) => {
+    let named = named_controller(&a);
+    match (&named, &a.usb) {
+        (Some(NamedController::System(name)), usb) => {
+            outln!("Transport: {name}, through the system's driver");
+            if let Some((u, _)) = usb {
+                outln!("-u {u} is not used with --hci-socket");
+            }
+        }
+        (Some(NamedController::Tcp(addr)), usb) => {
             outln!("Transport: H4 over TCP to {addr} (development / testing)");
             if let Some((u, _)) = usb {
                 outln!("-u {u} is not used with --hci-tcp");
             }
         }
-        (None, Some((u, _))) => outln!("Transport: USB (WinUSB), adapter {u}"),
-        (None, None) => outln!("Transport: USB (WinUSB)"),
+        (None, Some((u, _))) => outln!("Transport: {}, adapter {u}", system::USB_TRANSPORT),
+        (None, None) => outln!("Transport: {}", system::USB_TRANSPORT),
     }
     let capture = HciCapture::new();
     capture.set_keep(a.hci_capture_keep);
@@ -1234,7 +1254,7 @@ pub fn run(args: &[String]) -> i32 {
     let service = Arc::new(Service::new(
         ServiceOptions {
             config_dir: bluecaster_core::paths::config_dir(),
-            hci_tcp: a.hci_tcp.clone(),
+            hci_tcp: named,
             capture: capture.clone(),
             afh: a.afh.clone(),
             usb: a.usb.as_ref().map(|(_, s)| s.clone()).unwrap_or_default(),
@@ -1245,7 +1265,7 @@ pub fn run(args: &[String]) -> i32 {
     // virtual controller (also for sink.start over --ipc)
     service.set_sink_tcp(a.sink_hci_tcp.clone());
     if a.ipc {
-        serve_ipc(service.clone(), a.sink);
+        system::serve_ipc(service.clone(), a.sink);
     }
     if !a.eq.is_empty() {
         let eq = bluecaster_core::media_eq::MediaEq { enabled: true, bands: a.eq.clone() };
@@ -1471,36 +1491,14 @@ pub fn run(args: &[String]) -> i32 {
                 return stop(1);
             }
         },
-        // v1: the first Windows-paired device that is an A2DP sink by its
-        // class of device (works while the adapter has WinUSB: Windows
-        // remembers its paired devices)
-        None => {
-            outln!("Scanning for Bluetooth audio devices...");
-            let devices = match bt_paired::paired_devices() {
-                Ok(devices) => devices,
-                Err(e) => {
-                    eoutln!("BluetoothFindFirstDevice failed: {e}");
-                    Vec::new()
-                }
-            };
-            print_paired(&devices);
-            match bt_paired::first_a2dp_sink(&devices) {
-                Some(d) => {
-                    outln!("Auto-selected device: {} ({})", d.name, d.address_string());
-                    device_name = d.name.clone();
-                    d.address
-                }
-                None => {
-                    eoutln!(
-                        "No Bluetooth audio device found.\n\
-                         Use -d XX:XX:XX:XX:XX:XX to specify the device address.\n\
-                         (Find the address in Windows Settings > Bluetooth before switching to WinUSB,\n\
-                         or list the devices nearby with --scan)"
-                    );
-                    return stop(1);
-                }
+        // The first audio device the system has paired
+        None => match system::first_paired() {
+            Some((address, name)) => {
+                device_name = name;
+                address
             }
-        }
+            None => return stop(1),
+        },
     };
     bluecaster_core::measure::set_signal(a.test_signal);
     let source = if a.mode == "bluetooth" {
@@ -2021,9 +2019,7 @@ fn stream_session(
             // --ipc: the clients get the button
             Ok(ServiceEvent::Button(b)) => {
                 outln!("Headphone button: {:?} {}", b.button, if b.pressed { "pressed" } else { "released" });
-                if let Some(state) = IPC_STATE.get() {
-                    state.on_service_event(ServiceEvent::Button(b));
-                }
+                system::pass_to_clients(ServiceEvent::Button(b));
             }
             Ok(ServiceEvent::Voice(Some(v))) => outln!(
                 "Voice: {} at {} Hz, microphone to {}",
@@ -2035,40 +2031,6 @@ fn stream_session(
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return false,
         }
-    }
-}
-
-/// The state --ipc serves ([`serve_ipc`])
-static IPC_STATE: std::sync::OnceLock<Arc<crate::state::CoreState>> = std::sync::OnceLock::new();
-
-/// --ipc: the IPC pipe of this test instance, for the run (the emulator's
-/// RFCOMM passthrough and button cases). The state the clients see is not
-/// kept up to date: the service's events stay with the command line, which
-/// passes on only the headphone buttons. With `sampler` (--a2dp-sink) the
-/// link samples run too (diag.subscribe link: the sink tool's reception).
-fn serve_ipc(service: Arc<Service>, sampler: bool) {
-    let spawned = std::thread::Builder::new().name("ipc".into()).spawn(move || {
-        let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
-            Ok(rt) => rt,
-            Err(e) => return eoutln!("IPC runtime: {e}"),
-        };
-        let sid = match win_sys::pipe::current_user_sid() {
-            Ok(sid) => sid,
-            Err(e) => return eoutln!("cannot read the user SID: {e}"),
-        };
-        let state = crate::state::CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
-        let _ = IPC_STATE.set(state.clone());
-        let (name, old_name) = (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid));
-        outln!("IPC: serving the pipe of instance {}", ipc::instance_suffix().trim_start_matches('-'));
-        if sampler {
-            rt.spawn(crate::resident::sampler(state.clone()));
-        }
-        if let Err(e) = rt.block_on(crate::server::serve(state, name, old_name)) {
-            eoutln!("IPC server: {e}");
-        }
-    });
-    if let Err(e) = spawned {
-        eoutln!("IPC thread: {e}");
     }
 }
 
@@ -2441,16 +2403,9 @@ fn hid_test(a: &Args, service: &Service, secs: u64, running: &AtomicBool) -> i32
     // The input through a real input helper that only records it (debug
     // builds): what it would inject is read back here and counted
     let recorded = if a.hid.helper_record {
-        if !crate::agent::TEST_SWITCHES {
-            eoutln!("--hid-helper-record is a test switch of debug builds");
-            return 2;
-        }
-        match helper_recorder(service) {
+        match system::record_input_helper(service) {
             Ok(r) => Some(r),
-            Err(e) => {
-                eoutln!("the input helper's record pipe failed: {e}");
-                return 1;
-            }
+            Err(code) => return code,
         }
     } else {
         None
@@ -2566,26 +2521,6 @@ fn hid_test(a: &Args, service: &Service, secs: u64, running: &AtomicBool) -> i32
         outln!("hid helper: started={started} connected={} recorded={inputs} held={held}", u8::from(connected));
     }
     0
-}
-
-/// A pipe the input helper records to (its write end inherited), read on
-/// a thread into lines; the helper is enabled with it
-fn helper_recorder(service: &Service) -> std::io::Result<Arc<std::sync::Mutex<Vec<String>>>> {
-    use std::io::BufRead;
-    let (read, write) = win_sys::input_desktop::inheritable_pipe()?;
-    let number = win_sys::input_desktop::handle_number(std::os::windows::io::AsHandle::as_handle(&write));
-    // Kept open for the life of this process: each helper inherits it
-    std::mem::forget(write);
-    let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = lines.clone();
-    std::thread::Builder::new().name("helper-record".into()).spawn(move || {
-        for line in std::io::BufReader::new(read).lines().map_while(Result::ok) {
-            sink.lock().unwrap_or_else(|e| e.into_inner()).push(line);
-        }
-    })?;
-    let exe = std::env::current_exe()?;
-    service.enable_input_helper(exe, Some(number));
-    Ok(lines)
 }
 
 /// The keys and buttons a record leaves held (downs without their up)
@@ -3021,7 +2956,7 @@ fn le_source(a: &Args) -> SourceRequest {
 /// the app's stream.start_broadcast does; the exit code
 fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, running: &AtomicBool) -> i32 {
     let le = &a.le;
-    let b = crate::state::BroadcastStream {
+    let b = crate::stream_requests::BroadcastStream {
         name: le.broadcast.clone().unwrap_or_default(),
         code: le.broadcast_code.clone(),
         quality: "hq".into(),
@@ -3030,13 +2965,14 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
         source: "tone".into(),
         ..Default::default()
     };
-    let mut request = match crate::state::broadcast_request(&b, media_queue::media::MEDIA_PAYLOAD_LIMIT_DEFAULT) {
-        Ok(r) => r,
-        Err(e) => {
-            eoutln!("Auracast: {} {:?}", e.code, e.message.args);
-            return 2;
-        }
-    };
+    let mut request =
+        match crate::stream_requests::broadcast_request(&b, media_queue::media::MEDIA_PAYLOAD_LIMIT_DEFAULT) {
+            Ok(r) => r,
+            Err(e) => {
+                eoutln!("Auracast: {} {:?}", e.code, e.message.args);
+                return 2;
+            }
+        };
     request.source = le_source(a);
     if let (Some(p), Some(l)) = (&le.preset, request.le.as_mut()) {
         l.preset = Some(p.clone());
@@ -3118,6 +3054,12 @@ fn le_broadcast(a: &Args, service: &Service, rx: &mpsc::Receiver<ServiceEvent>, 
     code
 }
 
+/// --hci-tcp or --hci-socket: the controller in place of a USB adapter
+fn named_controller(a: &Args) -> Option<NamedController> {
+    let system = a.hci_socket.clone().map(NamedController::System);
+    a.hci_tcp.clone().map(NamedController::Tcp).or(system)
+}
+
 /// The LE Audio flow (v1 le_audio_cli_run); the process exit code
 fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     let le = &a.le;
@@ -3130,7 +3072,7 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
 
     outln!(
         "\n[LE Audio, experimental] Initializing BTstack ({} transport)...",
-        if a.hci_tcp.is_none() { "WinUSB" } else { "H4 over TCP" }
+        if a.hci_tcp.is_none() { system::USB_DRIVER } else { "H4 over TCP" }
     );
     let host = match service.ensure_host() {
         Ok(h) => h,
@@ -3440,8 +3382,6 @@ fn le_run(a: &Args, service: &Service, running: &Arc<AtomicBool>) -> i32 {
     rc
 }
 
-/// v1's listing of the Windows-paired devices (BtDeviceDiscovery::
-/// scan_paired_devices)
 /// "Buds: left 80%, right 75% (charging), case 30%, noise control Transparency of Off, ..."
 fn buds_line(b: &ipc::BudsStatus) -> String {
     let part = |name: &str, p: Option<ipc::BudBattery>| match p {
@@ -3484,17 +3424,6 @@ fn buds_line(b: &ipc::BudsStatus) -> String {
         line += if on { ", low latency on" } else { ", low latency off" };
     }
     line
-}
-
-fn print_paired(devices: &[PairedDevice]) {
-    if devices.is_empty() {
-        outln!("No paired Bluetooth devices found");
-        return;
-    }
-    for d in devices {
-        outln!("  [{}] {} ({})", if d.is_a2dp_sink() { "A2DP" } else { "----" }, d.name, d.address_string());
-    }
-    outln!("Found {} devices ({} with A2DP Sink)", devices.len(), devices.iter().filter(|d| d.is_a2dp_sink()).count());
 }
 
 /// A Bluetooth address as v1 took it (BtDeviceDiscovery::normalize_address):
@@ -3680,6 +3609,18 @@ mod tests {
         // Above 53 with the settings not held to the device's list (issue #839)
         assert!(parse(&args("--cli --sbc-bitpool 250")).is_err());
         assert_eq!(parse(&args("--cli --unlisted-options --sbc-bitpool 250")).unwrap().sbc_bitpool, 250);
+    }
+
+    #[test]
+    fn a_controller_of_the_systems_driver_is_named() {
+        let a = parse(&args("--cli --hci-socket hci0 --test-tone")).unwrap();
+        assert_eq!(named_controller(&a), Some(NamedController::System("hci0".into())));
+        let a = parse(&args("--cli --hci-tcp 127.0.0.1:1")).unwrap();
+        assert_eq!(named_controller(&a), Some(NamedController::Tcp("127.0.0.1:1".into())));
+        assert_eq!(named_controller(&parse(&args("--cli --test-tone")).unwrap()), None);
+        for bad in ["--hci-socket", "--hci-socket 0", "--hci-socket eth0", "--hci-socket hci0 --hci-tcp 127.0.0.1:1"] {
+            assert!(parse(&args(&format!("--cli {bad}"))).is_err(), "{bad}");
+        }
     }
 
     #[test]

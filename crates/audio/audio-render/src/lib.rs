@@ -27,6 +27,9 @@
 //! (Win32 goes through win-sys).
 
 #![forbid(unsafe_code)]
+// The code around the devices is shared; only a device backend calls some of
+// it, and so far only Windows has one. A system that gets one leaves this.
+#![cfg_attr(not(windows), allow(dead_code))]
 
 mod clock;
 pub mod drift;

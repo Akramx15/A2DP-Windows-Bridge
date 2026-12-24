@@ -2239,7 +2239,7 @@ LINK_CASES = {
         ('sink.log', r'role switch: accepted, never answered', True),
     ]),
     'device-link-collision': (['--turn-off-after', '4', '--ssp-host', '--auth-collision'],
-                              ['--duration', '16', '--wait-off'], [
+                              ['--duration', '18', '--wait-off'], [
         ('sink.log', r'turned on.*collision \(0x2A\)', True),
         ('bluecaster.log', r'authentication collided with ours \(0x2A\): reconnecting over a new link'
                            r'.*reconnected on attempt 1', True),

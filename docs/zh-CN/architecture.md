@@ -147,7 +147,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 - 协议栈不依赖编码器，也不了解任何编解码器。`bt-host` 通过 `bt-api` 以原始编解码器信息的形式接收自己的流端点和每次配置，并以同样的形式向上传递设备的能力。它从 `media-queue` 取得编码后的数据包。
 - 协议栈不直接或间接依赖任何调用操作系统的 crate。启动时，核心以 `bt-hci` 中 `TransportSource` trait 的形式把传输层交给 `bt-host`。该 trait 由 `hci-transport` 实现。
 
-其他依赖关系尚未遵循这一顺序。例如，`pipeline` 和 `media-queue` 使用 `profiles` 中的 `le-audio`。
+其他依赖关系尚未遵循这一顺序。例如，`auracast` 使用 `stack` 中的 `bt-api`。
 
 调用操作系统的代码留在负责相应功能的层中：
 
@@ -180,6 +180,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 | `crates/codecs` | `a2dp-sink` | A2DP 接收工具的接收端：对音源发送的数据解包并解码 |
 | `crates/processing` | `pipeline` | PCM 环形缓冲区、格式转换、缩混、编码、媒体负载、发送节奏控制、ABR |
 | `crates/processing` | `media-queue` | 把编码后的音频从编码线程交给协议栈：媒体数据包环形缓冲区、LE Audio SDU 队列、链路统计 |
+| `crates/processing` | `le-stream` | 编码线程与 LE Audio 代码共用的部分：流的配置（声道、编解码器、时序），以及两者之间传递编码后音频的队列 |
 | `crates/processing` | `multi-output` | 将一路捕获发送到多个输出：使各输出保持同步的延迟、左右耳各用一个输出的配对、各输出之间的比特率分配 |
 | `crates/processing` | `chain-api` | 音频处理模块的公共接口：一个 trait 用于音频分配到各输出之前的空间处理，一个 trait 用于单个输出的处理，以及在播放过程中更改设置的方式 |
 | `crates/processing` | `spatial-matrix` | 矩阵混音器（开发者模式），首个空间处理模块：为每个输出混合音源的各声道，并应用该输出的延迟、极性、均衡器和分频 |

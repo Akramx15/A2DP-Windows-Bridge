@@ -17,6 +17,9 @@
 //!   cannot be told from the other words.
 //! - a word with a backslash or a drive (`C:/`), and the few words between
 //!   two such words (a path with spaces): `<path>`
+//! - a word with a Linux or macOS path ([`posix_path_at`], the rule of the
+//!   core's masker), and what follows it up to the next word with a '/', if
+//!   that is close: `<path>`
 //! - a file name with the extension of a program, library or data file:
 //!   `<file>`
 //! - an ID in braces (`{0.0.0.00000000}.{...}`) or a GUID: `<id>`
@@ -33,6 +36,101 @@ const PATH_GAP: usize = 3;
 /// File extensions whose names are redacted
 const FILE_EXTENSIONS: &[&str] =
     &["exe", "dll", "sys", "lnk", "bat", "cmd", "ps1", "msi", "wav", "json", "txt", "log", "dmp", "pklg", "zip"];
+
+/// The top folders of Linux and macOS systems
+const POSIX_ROOTS: &[&str] = &[
+    "home",
+    "Users",
+    "root",
+    "var",
+    "tmp",
+    "private",
+    "opt",
+    "usr",
+    "etc",
+    "mnt",
+    "media",
+    "run",
+    "Volumes",
+    "Library",
+    "Applications",
+    "System",
+];
+/// A file name with one of these ends a Linux or macOS path at the next space
+const FILE_ENDS: &[&str] = &[
+    "log", "txt", "json", "csv", "md", "xml", "toml", "conf", "cfg", "ini", "plist", "service", "sh", "wav", "pklg",
+    "bin", "dat", "dmp", "zip", "so", "dylib", "exe", "dll", "sys",
+];
+/// What stands before the '/' in a unit ("990 kbit/s", "3 /s")
+const PER_SECOND: &[&str] =
+    &["", "bit", "kbit", "Mbit", "B", "kB", "KB", "MB", "pkt", "pkts", "packets", "frames", "samples"];
+
+/// A Linux or macOS path at `i`. A '/' is no sign of one by itself
+/// ("audio/x-sbc", "3/4", "https://a.b/c", "/UPDATE"), so:
+/// - `~/name` and `/folder/name` count at the start of a word: at the start
+///   of the text, after white space (Rust's and JSON's `\\n` too), an opening
+///   quote or bracket, `=`, `,`, `;`, `|` or `file://`. The folder has no space
+///   and at least one letter.
+/// - below a top folder of the system ([`POSIX_ROOTS`]) `/folder/name` also
+///   counts after any other character that is no part of a path, a URL or an
+///   ASCII word (`path:/home/...`, or a Japanese word).
+///
+/// Not `/rustc/...` (the standard library in a backtrace, on Windows too) and
+/// `/users/...` in lower case, as in the core's masker.
+fn posix_path_at(text: &str, i: usize) -> bool {
+    let b = text.as_bytes();
+    let home = b[i..].starts_with(b"~/");
+    let slash = i + usize::from(home);
+    let name_at = |k: usize| b.get(k).is_some_and(|&c| !name_ends(c) && c != b' ');
+    if b.get(slash) != Some(&b'/') || !name_at(slash + 1) {
+        return false;
+    }
+    let before = &text[..i];
+    let prev = before.chars().next_back();
+    let starts_word = prev.is_none_or(|c| c.is_whitespace() || "\"'`\u{201C}\u{2018}\u{AB}([{=,;|".contains(c))
+        || ["file://", "\\n", "\\r", "\\t"].iter().any(|e| before.ends_with(e));
+    if home {
+        return starts_word;
+    }
+    let mut end = slash + 1;
+    while name_at(end) {
+        end += 1;
+    }
+    let folder = &text[slash + 1..end];
+    let mut next = end;
+    while b.get(next) == Some(&b'/') {
+        next += 1;
+    }
+    let exempt = folder == "rustc" || (folder != "Users" && folder.eq_ignore_ascii_case("Users"));
+    if next == end || !name_at(next) || exempt {
+        return false;
+    }
+    if POSIX_ROOTS.contains(&folder) {
+        let joins = |c: char| c.is_ascii_alphanumeric() || "/\\._<>)]}~%&?#*$".contains(c);
+        return starts_word || prev.is_some_and(|c| !joins(c));
+    }
+    starts_word && folder.chars().any(char::is_alphabetic)
+}
+
+/// A word with a '/' that is a ratio, a date or a unit ("3/4", "2026/12/23",
+/// "kbit/s"), not a part of a path
+fn ratio_or_unit(word: &str) -> bool {
+    let word = word.trim_matches(|c| "()[],.;:".contains(c));
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit());
+    word.contains('/')
+        && (word.split('/').all(digits) || word.strip_suffix("/s").is_some_and(|unit| PER_SECOND.contains(&unit)))
+}
+
+/// `name` is a file's ([`FILE_ENDS`]), with or without punctuation after it
+fn ends_as_file(name: &str) -> bool {
+    let name = name.trim_end_matches(|c| "'`,;.)]".contains(c));
+    name.rsplit_once('.').is_some_and(|(_, ext)| FILE_ENDS.iter().any(|e| e.eq_ignore_ascii_case(ext)))
+}
+
+/// What a file name cannot contain, and where a path stops
+fn name_ends(c: u8) -> bool {
+    c < 0x20 || b"\\/:*?\"<>|".contains(&c)
+}
 
 /// A forwarded log line without names, IDs, paths and control characters,
 /// at most [`MAX_CHARS`] long
@@ -143,6 +241,7 @@ fn redact_words(s: &str) -> String {
             }
         }
     }
+    join_posix_paths(&mut words);
     let mut out = String::with_capacity(s.len());
     let mut i = 0;
     while i < words.len() {
@@ -178,13 +277,45 @@ fn redact_words(s: &str) -> String {
     out
 }
 
+/// A Linux or macOS path with spaces: only its first word starts as a path,
+/// so the next word with a '/' ("/Users/x/Library/Application Support/y"),
+/// at most [`PATH_GAP`] words on, and the words up to it belong to it. Not
+/// after a file name, and not a ratio, a unit or a URL.
+fn join_posix_paths(words: &mut [Word<'_>]) {
+    let mut i = 0;
+    while i < words.len() {
+        let w = &words[i];
+        i += 1;
+        if w.kind != Kind::Path || w.core.contains('\\') || !w.core.contains('/') || ends_as_file(w.core) {
+            continue;
+        }
+        let mut open = w.trail.is_empty();
+        for j in i..words.len().min(i + PATH_GAP + 1) {
+            let next = &words[j];
+            if !open || next.kind == Kind::Path || ratio_or_unit(next.core) || next.core.contains("://") {
+                break;
+            }
+            if next.core.contains('/') {
+                for w in &mut words[i..=j] {
+                    w.kind = Kind::Path;
+                }
+                // Goes on from this word
+                i = j;
+                break;
+            }
+            open = next.kind == Kind::Plain && next.trail.is_empty();
+        }
+    }
+}
+
 fn kind(core: &str) -> Kind {
     if core.is_empty() {
         return Kind::Plain;
     }
     let b = core.as_bytes();
     let drive = b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'/';
-    if core.contains('\\') || drive || core.starts_with("file:") {
+    let posix = b.iter().enumerate().any(|(i, c)| matches!(c, b'/' | b'~') && posix_path_at(core, i));
+    if core.contains('\\') || drive || posix || core.starts_with("file:") {
         return Kind::Path;
     }
     if has_braced_id(core) || has_guid(core) {
@@ -343,6 +474,37 @@ mod tests {
             "voice link: render last 10 s: 480000 frames, 0 silence, 0 underruns, 0 overflow",
             "session agent: lost (process 4242, the pipe was closed), 0 request(s) failed",
             "12:34:56 tick, version 3.0.3, ratio 1.5.",
+        ] {
+            assert_eq!(reduce(line), line);
+        }
+    }
+
+    #[test]
+    fn linux_and_macos_paths_do_not_reach_the_core() {
+        for (line, want) in [
+            ("voice link: /home/taro/mic.wav written, 16000 samples", "voice link: <path> written, 16000 samples"),
+            ("dump: /Users/taro/Library/Application Support/BlueCaster/logs/x.log", "dump: <path>"),
+            ("in /Users/taro/Library/Application Support/BlueCaster/logs, 3 files", "in <path>, 3 files"),
+            ("open /Volumes/Taro Yamada Disk/a b/c.wav (3.0 MB)", "open <path> (3.0 MB)"),
+            ("temp /private/var/folders/x1/abc123/T/bc.sock: refused", "temp <path>: refused"),
+            ("socket=/run/user/1000/bluecaster.sock", "<path>"),
+            ("config ~/.config/bluecaster found", "config <path> found"),
+            ("('/mnt/c/Users/taro/x') and path:/home/taro", "('<path>') and <path>"),
+            ("file:///home/taro/x.wav opened", "<path> opened"),
+            ("moved /home/a/x.log to /tmp/b/x.log", "moved <path>"),
+            ("/home/taro/x.log 3/4 done, audio/x-sbc", "<path> 3/4 done, audio/x-sbc"),
+            ("/usr/bin/bluecaster at 990 kbit/s", "<path> at 990 kbit/s"),
+        ] {
+            assert_eq!(reduce(line), want, "{line}");
+            assert_eq!(reduce(want), want, "{want}");
+        }
+        for line in [
+            "https://example.com/a/b and https://example.com/home/x",
+            "audio/x-sbc over L2CAP/AVDTP, A2DP/AVRCP and/or HFP",
+            "3/4 of 48000/2, 1/6 voice links on 2026/12/23 (87.5 /s)",
+            "990 kbit/s, 84 pkt/s, 5 ms/frame",
+            r"at /rustc/0123456789/library/std/src/backtrace.rs:331",
+            "started with /UPDATE /SILENT, ~3/4 done",
         ] {
             assert_eq!(reduce(line), line);
         }

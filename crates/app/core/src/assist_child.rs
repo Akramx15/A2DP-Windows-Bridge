@@ -6,9 +6,10 @@
 //! free for the BIGs leaves that to the second adapter.
 //!
 //! BTstack runs one controller per process, so the second adapter gets a
-//! process of its own, as the A2DP sink tool's does ([`crate::sink_child`]):
-//! `bluecaster-core.exe --assist-host`, started by the core with a
-//! broadcast's assistants and ended with them. It runs the same assistants
+//! process of its own, as the A2DP sink tool's does (what the two share is
+//! in [`crate::stack_child`]): `bluecaster-core.exe --assist-host`, started
+//! by the core with a broadcast's assistants and ended with them. It runs
+//! the same assistants
 //! ([`crate::auracast_assist`]) on its own stack; what they need of the
 //! broadcast (its BIGs' names, SIDs, Broadcast_IDs, BIS and the advertising
 //! address) comes from the core, which runs it.
@@ -30,28 +31,38 @@
 //! (`<config>\assist-adapter\`).
 
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, ChildStdin};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use bt_api::Host;
-use bt_host::HostConfig;
-use hci_transport::{Transport, TransportConfig};
 use le_audio::broadcast::BroadcastGroup;
 use serde::{Deserialize, Serialize};
 
+use crate::adapter_registry::{Claim, Role, registry};
 use crate::auracast_assist::{self as assist, Ask, Assistants, BroadcastSide, Job, Out, Receiver};
 use crate::messages::Msg;
-use crate::sink_child::ChildTransport;
-use crate::stack::StackConfig;
+use crate::stack_child::{
+    self, ChildArgs, ChildKind, NotReady, READY_WAIT, Started, UNAVAILABLE, ready_channel, ready_message,
+};
+pub use crate::stack_child::{ChildSpec, ChildTransport};
 use crate::surround_rear::{RearRun, RearState, WireConfig, WireRear, WireSound};
 
 /// The child's first argument
 pub const CHILD_ARG: &str = "--assist-host";
-/// The child's stack is up: a firmware download comes first
-const READY_WAIT: Duration = Duration::from_secs(45);
+/// The assistants' process among the core's children
+pub(crate) const CHILD: ChildKind = ChildKind {
+    arg: CHILD_ARG,
+    tag: "assist",
+    folder: "assist-adapter",
+    name: "Auracast assistant",
+    log_prefix: "assist adapter",
+    log_thread: "assist-child-log",
+    host_name: "assist host",
+    info: |m| tracing::info!("{m}"),
+    warn: |m| tracing::warn!("{m}"),
+};
 /// The core tells the child the broadcast this often
 const FEED_EVERY: Duration = Duration::from_millis(500);
 /// Without word of the broadcast this long (the core is gone or stuck),
@@ -65,46 +76,10 @@ const START_WAIT: Duration = Duration::from_secs(30);
 /// or is ended past this (the core's stop waits a little longer, so that
 /// the adapter is free when Bluetooth goes back to it)
 pub const EXIT_WAIT: Duration = Duration::from_secs(10);
-/// No console window for the child (the core has none)
-const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-/// The error for an adapter that did not open
-const UNAVAILABLE: &str = "error.sink_adapter_unavailable";
-
-/// The adapter (instance ID) of the child running now
-static OWN_ADAPTER: Mutex<Option<String>> = Mutex::new(None);
 
 /// The USB adapter the assistants' process has open or is about to
 pub fn own_adapter() -> Option<String> {
-    OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-/// The children started, ended or not (dropped once they are)
-static CHILDREN: Mutex<Vec<Weak<Inner>>> = Mutex::new(Vec::new());
-
-/// Another child than `me` has the adapter `id` open or is about to: a
-/// broadcast's before, still taking its sources off
-fn other_child_on(id: &str, me: &Arc<Inner>) -> bool {
-    let mut list = CHILDREN.lock().unwrap_or_else(|e| e.into_inner());
-    list.retain(|w| w.strong_count() > 0);
-    list.iter().filter_map(Weak::upgrade).any(|c| {
-        !Arc::ptr_eq(&c, me)
-            && !c.ended.load(Ordering::Acquire)
-            && c.adapter.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(id))
-    })
-}
-
-/// The child's folder for its own data (GATT cache, classic keys)
-pub fn assist_dir(config: &Path) -> PathBuf {
-    config.join("assist-adapter")
-}
-
-/// What the core starts the child with
-#[derive(Debug, Clone)]
-pub struct ChildSpec {
-    pub transport: ChildTransport,
-    /// The core's data folder: the child keeps its own data in
-    /// [`assist_dir`] and reads the firmware folder
-    pub config_dir: PathBuf,
+    registry().current(Role::Assistant)
 }
 
 /// The core's messages to the child
@@ -280,11 +255,23 @@ struct Inner {
     stopping: AtomicBool,
     /// The child ended
     ended: AtomicBool,
-    /// The USB adapter it opens (instance ID)
-    adapter: Option<String>,
+    /// The USB adapter it has open or is about to, until it ended
+    claim: Mutex<Option<Claim>>,
 }
 
 impl Inner {
+    /// The child ended: its adapter is free from now on
+    fn set_ended(&self) {
+        self.claim.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.ended.store(true, Ordering::Release);
+    }
+
+    /// Another child has the adapter open or is about to: a broadcast's
+    /// before, still taking its sources off
+    fn other_child_there(&self) -> bool {
+        self.claim.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(Claim::shared)
+    }
+
     /// One message to the child; false when it is not there
     fn send(&self, msg: &ToChild) -> bool {
         let mut stdin = self.stdin.lock().unwrap_or_else(|e| e.into_inner());
@@ -315,24 +302,12 @@ impl Inner {
                 std::thread::sleep(Duration::from_millis(100));
                 continue;
             };
-            match p.try_wait() {
-                Ok(Some(status)) => {
-                    tracing::info!("Auracast assistant: the second adapter's process ended ({status})");
-                    self.ended.store(true, Ordering::Release);
-                    return;
-                }
-                Ok(None) if Instant::now() < deadline => {
-                    drop(process);
-                    std::thread::sleep(Duration::from_millis(100));
-                }
-                _ => {
-                    tracing::warn!("Auracast assistant: the second adapter's process did not end in time, ending it");
-                    let _ = p.kill();
-                    let _ = p.wait();
-                    self.ended.store(true, Ordering::Release);
-                    return;
-                }
+            if CHILD.gone(p, deadline) {
+                self.set_ended();
+                return;
             }
+            drop(process);
+            std::thread::sleep(Duration::from_millis(100));
         }
     }
 }
@@ -389,18 +364,16 @@ pub fn start_rear(
 }
 
 fn new_inner(spec: &ChildSpec) -> Arc<Inner> {
-    let inner = Arc::new(Inner {
+    Arc::new(Inner {
         process: Mutex::new(None),
         stdin: Mutex::new(None),
         stopping: AtomicBool::new(false),
         ended: AtomicBool::new(false),
-        adapter: match &spec.transport {
-            ChildTransport::Usb(id) => Some(id.clone()),
+        claim: Mutex::new(match &spec.transport {
+            ChildTransport::Usb(id) => Some(registry().claim(Role::Assistant, id)),
             ChildTransport::Tcp(_) => None,
-        },
-    });
-    CHILDREN.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&inner));
-    inner
+        }),
+    })
 }
 
 fn ask_of(inner: &Arc<Inner>) -> assist::AskElsewhere {
@@ -420,8 +393,6 @@ fn spawn(
     let starter = inner.clone();
     let rear_start = rear.as_ref().map(|r| r.1);
     let rear = rear.map(|r| r.0);
-    let usb = inner.adapter.clone();
-    *OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner()) = usb.clone();
     let spawned = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
         if let Err(msg) = run_core_side(&spec, &starter, host, jobs, rear, rear_start, report, out.clone()) {
             out(&format!("Assistant: the second adapter did not open ({})", msg.key));
@@ -434,33 +405,25 @@ fn spawn(
         if let Some(start) = rear_start {
             crate::surround_rear::rear_ended(start);
         }
-        // Its process ended (or never started): the adapter is free, unless
-        // a newer broadcast's child took it. Polled, so that a stop that
-        // waits for it can still end it (Inner::wait)
+        // Its process ended (or never started): the adapter is free.
+        // Polled, so that a stop that waits for it can still end it
+        // (Inner::wait)
         loop {
-            let running = starter
-                .process
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .as_mut()
-                .is_some_and(|p| matches!(p.try_wait(), Ok(None)));
+            let running =
+                starter.process.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(stack_child::running);
             if !running {
                 break;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        starter.ended.store(true, Ordering::Release);
-        let mut own = OWN_ADAPTER.lock().unwrap_or_else(|e| e.into_inner());
-        if own.is_some() && *own == usb && !usb.as_deref().is_some_and(|id| other_child_on(id, &starter)) {
-            *own = None;
-        }
+        starter.set_ended();
     });
     if spawned.is_err() {
         report.fail("the assistant's adapter did not open");
         if let Some(start) = rear_start {
             crate::surround_rear::rear_ended(start);
         }
-        inner.ended.store(true, Ordering::Release);
+        inner.set_ended();
     }
 }
 
@@ -477,34 +440,16 @@ fn run_core_side(
     report: Report,
     out: Out,
 ) -> Result<(), Msg> {
-    use std::os::windows::process::CommandExt;
-    let exe = std::env::current_exe().map_err(|e| {
-        tracing::warn!("Auracast assistant: the core's own program was not found: {e}");
-        Msg::new(UNAVAILABLE)
-    })?;
-    let mut cmd = Command::new(exe);
-    cmd.arg(CHILD_ARG);
-    match &spec.transport {
-        ChildTransport::Usb(id) => cmd.arg("--usb").arg(id),
-        ChildTransport::Tcp(addr) => cmd.arg("--hci-tcp").arg(addr),
-    };
-    cmd.arg("--config").arg(&spec.config_dir);
-    if crate::os_hooks::os().secret_scope() == os_api::secrets::Scope::Service {
-        cmd.arg("--service-scope");
-    }
-    cmd.env("BLUECASTER_INSTANCE", crate::sink_child::tagged_instance(&ipc::instance_suffix(), "assist"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
+    let cmd = CHILD.command(spec, &[])?;
     // The core's stack leaves this adapter for the broadcast's (it was the
     // headphones'), and a broadcast's child before takes its sources off:
-    // the child opens it once both closed it
+    // the child opens it once both closed it. The device opened last, not
+    // the stack's claim: that one is gone between two stacks
     if let ChildTransport::Usb(id) = &spec.transport {
         let deadline = Instant::now() + READY_WAIT;
         while hci_transport::usb::last_opened_instance().is_some_and(|o| o.eq_ignore_ascii_case(id))
             || host().is_none()
-            || other_child_on(id, inner)
+            || inner.other_child_there()
         {
             if inner.stopping.load(Ordering::Acquire) {
                 return Ok(());
@@ -519,39 +464,21 @@ fn run_core_side(
     if inner.stopping.load(Ordering::Acquire) {
         return Ok(());
     }
-    let mut child = cmd.spawn().map_err(|e| {
-        tracing::warn!("Auracast assistant: the process for the second adapter did not start: {e}");
-        Msg::new(UNAVAILABLE)
-    })?;
-    tracing::info!("Auracast assistant: the second adapter's process started (pid {})", child.id());
-    let (stdout, stderr, stdin) = (child.stdout.take(), child.stderr.take(), child.stdin.take());
-    if let Some(err) = stderr {
-        let _ = std::thread::Builder::new()
-            .name("assist-child-log".into())
-            .spawn(move || crate::sink_child::relay_log_as(err, "assist adapter"));
-    }
+    let Started { process, stdin, stdout } = CHILD.spawn(cmd)?;
     *inner.stdin.lock().unwrap_or_else(|e| e.into_inner()) = stdin;
-    *inner.process.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
+    *inner.process.lock().unwrap_or_else(|e| e.into_inner()) = Some(process);
     let Some(stdout) = stdout else {
         inner.signal_stop();
         return Err(Msg::new(UNAVAILABLE));
     };
-    let (ready_tx, ready_rx) = mpsc::channel();
+    let (mut ready, ready_rx) = ready_channel();
     let (player_tx, player_rx) = mpsc::channel::<ForCore>();
     let reader = std::thread::Builder::new().name("assist-child".into()).spawn(move || {
-        let mut ready = Some(ready_tx);
         for line in BufReader::new(stdout).lines() {
             let Ok(line) = line else { break };
             match serde_json::from_str::<FromChild>(&line) {
                 Ok(FromChild::Ready { error, args }) => {
-                    let msg = error.map(|k| {
-                        let mut m = Msg::new(crate::sink_child::known_key(&k));
-                        m.args = args;
-                        m
-                    });
-                    if let Some(tx) = ready.take() {
-                        let _ = tx.send(msg);
-                    }
+                    ready.tell(ready_message(error, args));
                 }
                 Ok(FromChild::Receivers(list)) => report.show(list),
                 Ok(FromChild::Out(l)) => out(&l),
@@ -569,24 +496,19 @@ fn run_core_side(
                 Err(_) => {}
             }
         }
-        if let Some(tx) = ready.take() {
-            let _ = tx.send(Some(Msg::new(UNAVAILABLE)));
-        }
-        tracing::info!("Auracast assistant: the second adapter's process closed its output");
+        CHILD.output_ended(&mut ready);
     });
     if reader.is_err() {
         inner.signal_stop();
         return Err(Msg::new(UNAVAILABLE));
     }
-    match ready_rx.recv_timeout(READY_WAIT) {
-        Ok(None) => tracing::info!("Auracast assistant: on, on the second adapter"),
-        Ok(Some(msg)) => {
-            tracing::warn!("Auracast assistant: the second adapter did not open ({})", msg.key);
+    match CHILD.wait_ready(&ready_rx) {
+        Ok(()) => {}
+        Err(NotReady::Refused(msg)) => {
             inner.signal_stop();
             return Err(msg);
         }
-        Err(_) => {
-            tracing::warn!("Auracast assistant: the second adapter did not open within {} s", READY_WAIT.as_secs());
+        Err(NotReady::NoAnswer) => {
             if let Some(p) = inner.process.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 let _ = p.kill();
             }
@@ -605,12 +527,8 @@ fn run_core_side(
     // The broadcast as it is, until the child ended (also after the stop:
     // it takes the sources off while the broadcast is still up)
     while !inner.ended.load(Ordering::Acquire) {
-        let running = inner
-            .process
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_mut()
-            .is_some_and(|p| matches!(p.try_wait(), Ok(None)));
+        let running =
+            inner.process.lock().unwrap_or_else(|e| e.into_inner()).as_mut().is_some_and(stack_child::running);
         if !running || !inner.send(&ToChild::Broadcast(feed(host().as_deref()))) {
             break;
         }
@@ -650,30 +568,8 @@ fn player_command(host: Option<&dyn Host>, from: [u8; 6], op: u8) {
 
 // ---- The child ---------------------------------------------------------
 
-#[derive(Debug, PartialEq)]
-struct ChildArgs {
-    transport: ChildTransport,
-    config: PathBuf,
-    service_scope: bool,
-}
-
 fn parse_child(args: &[String]) -> Result<ChildArgs, String> {
-    let (mut transport, mut config, mut service_scope) = (None, None, false);
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        match a.as_str() {
-            "--usb" => transport = it.next().map(|v| ChildTransport::Usb(v.clone())),
-            "--hci-tcp" => transport = it.next().map(|v| ChildTransport::Tcp(v.clone())),
-            "--config" => config = it.next().map(PathBuf::from),
-            "--service-scope" => service_scope = true,
-            other => return Err(format!("unknown argument {other}")),
-        }
-    }
-    Ok(ChildArgs {
-        transport: transport.ok_or("--usb or --hci-tcp missing")?,
-        config: config.ok_or("--config missing")?,
-        service_scope,
-    })
+    stack_child::parse_args(args, |_, _| Ok(false))
 }
 
 /// The broadcast as the core last told it
@@ -748,12 +644,7 @@ pub fn run_child(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if opts.service_scope {
-        crate::os_hooks::os().use_service_scope();
-    }
-    if let Err(e) = crate::os_hooks::os().run_at_full_speed() {
-        tracing::warn!("power throttling could not be turned off: {e}");
-    }
+    CHILD.set_up_process(&opts);
     let core = ToCore(Arc::new(Mutex::new(io::stdout())));
     let host = match start_host(&opts) {
         Ok(h) => h,
@@ -913,46 +804,16 @@ pub fn run_child(args: &[String]) -> i32 {
 
 /// The child's stack on the adapter named, with LE and its own bonds
 fn start_host(opts: &ChildArgs) -> Result<Arc<dyn Host>, Msg> {
-    let own = assist_dir(&opts.config);
-    let _ = std::fs::create_dir_all(crate::paths::pairing_dir(&own));
-    let mut settings = crate::settings::Settings::default();
-    let mut transport = match &opts.transport {
-        ChildTransport::Tcp(addr) => TransportConfig::Tcp(addr.clone()),
-        ChildTransport::Usb(id) => {
-            // As the A2DP sink tool's child: the main settings' own-driver switch
-            let saved = crate::settings::Settings::load(&opts.config);
-            settings.debug_mode = saved.debug_mode;
-            settings.own_driver = saved.own_driver;
-            crate::sink_child::check_adapter(id, settings.own_driver())?;
-            settings.adapter_id = id.clone();
-            TransportConfig::Usb(hci_transport::usb::UsbSelector {
-                instance_id: Some(id.clone()),
-                preferred: Some(id.clone()),
-                ..Default::default()
-            })
-        }
-    };
-    let mut c = HostConfig::new(crate::a2dp_stack::setup());
-    c.link_key_file = Some(crate::paths::link_keys_file(&own));
-    c.firmware_dir = Some(crate::paths::firmware_dir(&opts.config));
-    crate::adapter::configure(&mut c, &mut transport, &settings, &own);
-    c.local_name = bt_host::local_name(&crate::os_hooks::os().computer_name().unwrap_or_default());
-    // LE for the receivers; the PC's player is the core's (a dry run here:
-    // a receiver's media buttons are only logged)
-    c.le_audio = Some(bt_host::LeConfig {
-        // The core's: each adapter has its own file beside it
-        bonds_file: Some(crate::paths::le_bonds_file(&opts.config)),
-        bond_dir: Some(crate::paths::pairing_dir(&own)),
-        ..bt_host::LeConfig::default()
-    });
-    let c = StackConfig { host: c, transport: Transport { config: transport, on_shared_radio: None } };
-    match crate::stack::start(c, Arc::new(media_queue::stats::LinkStats::default())) {
-        Ok(h) => Ok(h),
-        Err(f) => {
-            tracing::warn!("assist host: the stack did not start ({f:?})");
-            Err(crate::service::start_failure_message(f, bt_host::firmware_failure()))
-        }
-    }
+    CHILD.start_stack(opts, |c, own| {
+        // LE for the receivers; the PC's player is the core's (a dry run
+        // here: a receiver's media buttons are only logged)
+        c.le_audio = Some(bt_config::LeConfig {
+            // The core's: each adapter has its own file beside it
+            bonds_file: Some(crate::paths::le_bonds_file(&opts.config)),
+            bond_dir: Some(crate::paths::pairing_dir(own)),
+            ..bt_config::LeConfig::default()
+        });
+    })
 }
 
 #[cfg(test)]
@@ -1005,12 +866,36 @@ mod tests {
         assert_eq!(serde_json::from_slice::<ToChild>(&line_of(&ToChild::Stop)).unwrap(), ToChild::Stop);
     }
 
+    /// The command line the core writes, whole and in order, and what the
+    /// child reads back
+    #[test]
+    fn what_the_core_writes_the_child_reads() {
+        let usb = r"USB\VID_0BDA&PID_8771\1";
+        for (transport, option, value) in [
+            (ChildTransport::Usb(usb.into()), "--usb", usb),
+            (ChildTransport::Tcp("127.0.0.1:9".into()), "--hci-tcp", "127.0.0.1:9"),
+        ] {
+            for service_scope in [false, true] {
+                let spec = stack_child::ChildSpec { transport: transport.clone(), config_dir: "C:/a b".into() };
+                let written = CHILD.arguments(&spec, &[], service_scope);
+                let written: Vec<String> = written.into_iter().map(|a| a.into_string().unwrap()).collect();
+                let mut expected = vec!["--assist-host", option, value, "--config", "C:/a b"];
+                if service_scope {
+                    expected.push("--service-scope");
+                }
+                assert_eq!(written, expected);
+                let child = ChildArgs { transport: transport.clone(), config: "C:/a b".into(), service_scope };
+                assert_eq!(parse_child(&written[1..]), Ok(child));
+            }
+        }
+    }
+
     #[test]
     fn child_arguments() {
         let args = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
         let a = parse_child(&args(r"--usb USB\VID_8087&PID_0033\1 --config C:/x")).unwrap();
         assert_eq!(a.transport, ChildTransport::Usb(r"USB\VID_8087&PID_0033\1".into()));
-        assert_eq!((a.config, a.service_scope), (PathBuf::from("C:/x"), false));
+        assert_eq!((a.config, a.service_scope), (std::path::PathBuf::from("C:/x"), false));
         assert!(parse_child(&args("--hci-tcp x --config C:/x --service-scope")).unwrap().service_scope);
         assert!(parse_child(&args("--config C:/x")).is_err());
         assert!(parse_child(&args("--usb x --config C:/x --codecs sbc")).is_err());

@@ -587,18 +587,23 @@ fn on_off(v: Option<u32>) -> &'static str {
     }
 }
 
-fn power_lines(out: &mut String, p: &Power) {
-    let source = match (p.source.ac, p.source.battery) {
+/// "battery, battery saver on"
+fn power_source_text(s: &os_api::power::PowerSource) -> String {
+    let source = match (s.ac, s.battery) {
         (_, Some(false)) => "mains (no battery)",
         (Some(true), _) => "mains",
         (Some(false), _) => "battery",
         (None, _) => "unknown",
     };
-    let saver = if p.source.saver { ", battery saver on" } else { "" };
+    format!("{source}{}", if s.saver { ", battery saver on" } else { "" })
+}
+
+fn power_lines(out: &mut String, p: &Power) {
+    let source = power_source_text(&p.source);
     let plan = p.plan.scheme.map_or("unknown", plan_name);
     let _ = writeln!(
         out,
-        "  Power: {source}{saver}; plan {plan}, USB selective suspend {} on mains, {} on battery",
+        "  Power: {source}; plan {plan}, USB selective suspend {} on mains, {} on battery",
         on_off(p.plan.ac),
         on_off(p.plan.dc)
     );
@@ -705,7 +710,10 @@ fn arch_name(arch: &str) -> &str {
 /// Everything [`gather`] read
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Report {
-    pub windows: os_api::system::WindowsVersion,
+    /// None on another system: what only Windows has (its drivers and
+    /// Bluetooth, security settings, power plan, the old app) is then not
+    /// known, and [`Report::section`] and [`Report::facts`] leave it out
+    pub windows: Option<os_api::system::WindowsVersion>,
     /// The PC's processor architecture (IMAGE_FILE_MACHINE_*)
     pub machine: Option<u16>,
     /// The app's ("x86_64")
@@ -765,7 +773,7 @@ pub fn gather(ctx: &Context) -> Report {
         !ctx.service,
     );
     Report {
-        windows: os.windows_version(),
+        windows: cfg!(windows).then(|| os.windows_version()),
         machine: os.native_machine(),
         app_arch: std::env::consts::ARCH,
         service: ctx.service,
@@ -790,21 +798,38 @@ pub fn gather(ctx: &Context) -> Report {
     }
 }
 
+fn receiver_lines(out: &mut String, receivers: &[Receiver]) {
+    for r in receivers {
+        let place = match r.place {
+            Place::SameHub => "on the same USB hub as the adapter",
+            Place::SameController => "on the same USB controller as the adapter",
+            Place::Elsewhere => "on another USB controller",
+            Place::Unknown => "place unknown",
+        };
+        let _ = writeln!(
+            out,
+            "  2.4 GHz receiver: {} {} [{:04X}:{:04X}], {place}",
+            r.kind.vendor, r.kind.kind, r.vid, r.pid
+        );
+    }
+}
+
 impl Report {
     /// "Windows 11 Pro 24H2 (build 26100.2605, x64)": the report form's
-    /// Windows field
-    pub fn windows_field(&self) -> String {
-        let full = windows_text(&self.windows);
+    /// Windows field; None on another system
+    pub fn windows_field(&self) -> Option<String> {
+        let full = windows_text(self.windows.as_ref()?);
         let (name, build) = full.split_once(", ").unwrap_or((&full, ""));
         let machine = self.machine.map(machine_name).unwrap_or_else(|| arch_name(self.app_arch).to_owned());
-        if build.is_empty() { format!("{name} ({machine})") } else { format!("{name} ({build}, {machine})") }
+        Some(if build.is_empty() { format!("{name} ({machine})") } else { format!("{name} ({build}, {machine})") })
     }
 
     /// The facts a GitHub report is prefilled with
     pub fn facts(&self) -> ipc::ReportFacts {
         ipc::ReportFacts {
-            windows: Some(self.windows_field()),
-            other_adapters: Some(self.radios.other_enabled()),
+            windows: self.windows_field(),
+            // Elsewhere the adapters and their state are not read
+            other_adapters: self.windows.is_some().then(|| self.radios.other_enabled()),
             wifi_band: self.wifi.as_ref().ok().and_then(|w| wifi_fact(w)),
         }
     }
@@ -815,29 +840,25 @@ impl Report {
         let machine = self.machine.map(machine_name).unwrap_or_else(|| "unknown".into());
         let app = arch_name(self.app_arch);
         let emulated = if self.machine.is_some_and(|m| machine_name(m) != app) { ", emulated" } else { "" };
+        let Some(windows) = &self.windows else {
+            let _ = writeln!(out, "  OS: {} on {machine}; app {app}{emulated}", std::env::consts::OS);
+            receiver_lines(&mut out, &self.receivers);
+            wifi_lines(&mut out, &self.wifi);
+            let _ = writeln!(out, "  Power: {}", power_source_text(&self.power.source));
+            let _ = writeln!(out, "  Up {}", duration_text(self.power.uptime));
+            return out;
+        };
         let _ = writeln!(
             out,
             "  Windows: {} on {machine}; app {app}{emulated}, {}",
-            windows_text(&self.windows),
+            windows_text(windows),
             if self.service { "as a Windows service" } else { "in the user's session" }
         );
         radio_lines(&mut out, &self.radios);
         if self.receivers.is_empty() {
             out.push_str("  2.4 GHz receivers: none recognised\n");
         }
-        for r in &self.receivers {
-            let place = match r.place {
-                Place::SameHub => "on the same USB hub as the adapter",
-                Place::SameController => "on the same USB controller as the adapter",
-                Place::Elsewhere => "on another USB controller",
-                Place::Unknown => "place unknown",
-            };
-            let _ = writeln!(
-                out,
-                "  2.4 GHz receiver: {} {} [{:04X}:{:04X}], {place}",
-                r.kind.vendor, r.kind.kind, r.vid, r.pid
-            );
-        }
+        receiver_lines(&mut out, &self.receivers);
         wifi_lines(&mut out, &self.wifi);
         security_line(&mut out, &self.security);
         old_app_line(&mut out, &self.old_app);
@@ -1037,13 +1058,13 @@ mod tests {
     /// A report as a PC with everything to tell
     fn sample() -> Report {
         Report {
-            windows: WindowsVersion {
+            windows: Some(WindowsVersion {
                 edition: Some("Core".into()),
                 display_version: Some("24H2".into()),
                 build: Some(26100),
                 ubr: Some(4652),
                 installation_type: Some("Client".into()),
-            },
+            }),
             machine: Some(0xAA64),
             app_arch: "x86_64",
             service: false,
@@ -1162,6 +1183,26 @@ mod tests {
         assert!(s.contains("  2.4 GHz receivers: none recognised\n"), "{s}");
         assert!(!s.contains("Adapter power values"), "{s}");
         assert_eq!(r.facts().wifi_band, None);
+    }
+
+    #[test]
+    fn another_system_reports_nothing_only_windows_has() {
+        let mut r = Report { windows: None, ..sample() };
+        r.receivers.clear();
+        r.wifi = Err("0x80004001".into());
+        assert_eq!(
+            r.section(),
+            format!(
+                "\n[Environment]\n\
+                 \x20 OS: {} on ARM64; app x64, emulated\n\
+                 \x20 Wi-Fi: not readable (0x80004001)\n\
+                 \x20 Power: battery, battery saver on\n\
+                 \x20 Up 3 d 1 h\n",
+                std::env::consts::OS
+            )
+        );
+        let f = r.facts();
+        assert_eq!((f.windows, f.other_adapters, f.wifi_band), (None, None, None));
     }
 
     /// Read-only, on this PC (cargo test -p bluecaster-core

@@ -10,6 +10,14 @@
 //!   win-sys (isochronous pipes, raw control transfers)
 //! - [`driver::DriverLink`]: the adapter on BlueCaster's own driver
 //!   (`BlueCasterUsb`), through the IOCTLs of the driver-proto crate
+//! - `iokit::IoKitLink`: the adapter on macOS, through `nusb`; no
+//!   isochronous pipes, so no SCO
+//! - `usbfs::UsbFsLink`: the adapter on Linux, through `nusb`; the same
+//!   limits
+//!
+//! The first two are Windows only. [`OsLink`] is the one through nusb on
+//! the OS this is built for; an OS without one gets `absent`'s, which
+//! refuses to open.
 //!
 //! The method list of [`UsbLink`], [`LinkDevice`], [`LinkInterface`],
 //! [`LinkPipe`], [`IsochInStream`] and [`IsochOutStream`] is every USB
@@ -19,8 +27,9 @@
 //! nusb's descriptor parser and transfer types ([`Buffer`], [`Completion`],
 //! [`TransferError`], [`ControlIn`], [`ControlOut`]) are the vocabulary of
 //! these traits for every link (plain data types: any link can make
-//! them); only [`winusb`] does I/O through nusb. The isochronous streams'
-//! [`WaitHandle`]s are win-sys events, which every link on Windows has.
+//! them); only [`winusb`], `iokit` and `usbfs` do I/O through nusb. The isochronous
+//! streams' [`WaitHandle`]s are win-sys events on Windows, which every link
+//! there has, and neutral ones elsewhere (`os`).
 
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -28,27 +37,55 @@ use std::time::Duration;
 use nusb::Speed;
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDescriptor};
 use nusb::transfer::{Buffer, Completion, ControlIn, ControlOut, TransferError};
-pub use win_sys::usb_isoch::{PipeInfo, WaitHandle, Win32Error};
 
 use crate::usb::{OpenRefusal, UsbCandidate};
 
+#[cfg(not(windows))]
+pub mod absent;
+#[cfg(windows)]
 pub mod driver;
-#[cfg(test)]
+// The scenarios run on the driver link too, so they and their fakes stay on
+// Windows
+#[cfg(all(test, windows))]
 pub(crate) mod fake;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod fake_driver;
+#[cfg(target_os = "macos")]
+pub mod iokit;
+#[cfg(any(target_os = "macos", test))]
+mod iokit_parts;
+mod nusb_pipe;
+mod os;
+#[cfg(windows)]
 pub mod probe;
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod scenarios;
+#[cfg(target_os = "linux")]
+pub mod usbfs;
+#[cfg(windows)]
 pub mod winusb;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+pub use absent::NoUsbLink as OsLink;
+#[cfg(target_os = "macos")]
+pub use iokit::IoKitLink as OsLink;
+#[cfg(not(windows))]
+pub(crate) use os::NOT_SUPPORTED;
+pub(crate) use os::{Event, packets_for, wait_any};
+pub use os::{PipeInfo, WaitHandle, Win32Error};
+#[cfg(target_os = "linux")]
+pub use usbfs::UsbFsLink as OsLink;
+#[cfg(windows)]
+pub use winusb::WinUsbLink as OsLink;
 
 /// How the adapter is reached
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LinkMethod {
-    /// The adapter is on WinUSB
+    /// The adapter is on WinUSB (macOS: reached through IOKit, Linux:
+    /// through usbfs, which need no driver of their own)
     #[default]
     WinUsb,
-    /// The adapter is on BlueCaster's own driver
+    /// The adapter is on BlueCaster's own driver (Windows only)
     Driver,
 }
 
@@ -62,6 +99,9 @@ pub enum Unavailable {
     /// This process may not open the driver's devices: only BlueCaster's
     /// service (LocalSystem) or an elevated administrator may
     NeedsService,
+    /// This OS has no such link
+    #[cfg(not(windows))]
+    NotSupported,
 }
 
 impl std::fmt::Display for Unavailable {
@@ -71,6 +111,8 @@ impl std::fmt::Display for Unavailable {
             Unavailable::NeedsService => {
                 f.write_str("this process may not open the BlueCaster driver's devices (not LocalSystem or elevated)")
             }
+            #[cfg(not(windows))]
+            Unavailable::NotSupported => f.write_str("this way to reach a USB adapter is not supported on this system"),
             Unavailable::Unknown(e) => write!(f, "cannot tell whether the BlueCaster driver is installed: {e}"),
         }
     }
@@ -80,7 +122,7 @@ impl std::fmt::Display for Unavailable {
 #[derive(Clone)]
 pub struct LinkError {
     pub refusal: OpenRefusal,
-    /// The Win32 error, if any
+    /// The OS' error, if any (Win32; macOS: IOReturn; Linux: errno)
     pub code: Option<u32>,
     /// The driver answered, but this app cannot work with its version
     pub mismatch: Option<driver_proto::Mismatch>,
@@ -153,6 +195,19 @@ pub trait UsbLink: Send + 'static {
 
     /// The adapter is on this link's driver
     fn accepts(&self, candidate: &UsbCandidate) -> bool;
+
+    /// The link has isochronous streams; without them the transport offers
+    /// no SCO audio and leaves interface 1 alone
+    fn isochronous(&self) -> bool {
+        true
+    }
+
+    /// What to add to the message when interface 0 could not be claimed.
+    /// Seen right after WinUSB was assigned while Windows still had the old
+    /// driver loaded (issue #81: "failed to initialize WinUSB (error 50)").
+    fn claim_hint(&self, _refusal: OpenRefusal) -> String {
+        format!(" (if {} was just assigned: replug the adapter or restart Windows)", self.driver_name())
+    }
 
     /// Every USB device present, in enumeration order
     fn list(&self) -> Result<Vec<FoundDevice<Self::Token>>, String>;

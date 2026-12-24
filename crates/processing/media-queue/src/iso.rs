@@ -89,7 +89,7 @@ pub struct LeRxHandle {
     /// The source preset's name, e.g. "32_2_1"
     pub preset: String,
     /// The source preset's vendor codec (Game Mode's microphone), None: LC3
-    pub vendor: Option<le_audio::presets::VendorCodec>,
+    pub vendor: Option<le_stream::presets::VendorCodec>,
     pub stats: Arc<LeRxStats>,
 }
 

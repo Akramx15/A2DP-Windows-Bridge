@@ -147,7 +147,7 @@ O áudio passa pelas camadas nesta ordem: audio → codecs → processing → pr
 - A pilha não depende dos codificadores e não conhece nenhum codec. O `bt-host` recebe seus endpoints de transmissão e cada configuração pelo `bt-api` como informações brutas de codec, e repassa as capacidades de um dispositivo da mesma forma. O `bt-host` recebe os pacotes codificados do `media-queue`.
 - A pilha não depende de nenhum crate que chame o sistema operacional, nem indiretamente. Ao iniciar, o núcleo entrega ao `bt-host` o transporte como o trait `TransportSource` do `bt-hci`. O `hci-transport` implementa esse trait.
 
-Outras dependências ainda não seguem essa ordem. Por exemplo, `pipeline` e `media-queue` usam o `le-audio`, de `profiles`.
+Outras dependências ainda não seguem essa ordem. Por exemplo, `auracast` usa o `bt-api`, de `stack`.
 
 O código que chama o sistema operacional fica na camada responsável por ele:
 
@@ -180,6 +180,7 @@ O comando `python tools/check_layers.py` verifica essas regras e também é exec
 | `crates/codecs` | `a2dp-sink` | O lado de recepção da ferramenta de receptor A2DP: desempacota e decodifica o que uma fonte envia |
 | `crates/processing` | `pipeline` | Buffers circulares de PCM, conversão de formato, downmix, codificação, payloads de mídia, cadência de envio, ABR |
 | `crates/processing` | `media-queue` | Leva o áudio codificado das threads de codificação até a pilha: o buffer circular de pacotes de mídia, as filas de SDU do LE Audio, as estatísticas do link |
+| `crates/processing` | `le-stream` | O que as threads de codificação e o código do LE Audio compartilham: a configuração de uma transmissão (canais, codec e tempos) e a fila de áudio codificado entre eles |
 | `crates/processing` | `multi-output` | Envia uma captura para várias saídas: os atrasos que mantêm as saídas sincronizadas, um par com uma saída para cada ouvido, a divisão da taxa de bits |
 | `crates/processing` | `chain-api` | O contrato dos módulos de processamento de áudio: um trait para o processamento espacial antes de o áudio ser dividido entre as saídas, outro para o processamento de uma única saída e uma forma de mudar as configurações durante a reprodução |
 | `crates/processing` | `spatial-matrix` | O mixer de matriz (modo de desenvolvedor), o primeiro módulo espacial: mistura os canais da fonte para cada saída e aplica o atraso, a polaridade, o equalizador e o crossover da saída |

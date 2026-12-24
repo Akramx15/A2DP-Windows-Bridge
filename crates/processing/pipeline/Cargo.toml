@@ -15,7 +15,8 @@ le-game-codec = ["dep:le-game-codec"]
 [dependencies]
 media-queue.workspace = true
 codec = { workspace = true, features = ["lc3"] }
-le-audio.workspace = true
+# LE Audio: the stream plan and the SDU queue
+le-stream.workspace = true
 le-game-codec = { workspace = true, optional = true }
 dsp.workspace = true
 # What an output plays of the sound (the output mapping)

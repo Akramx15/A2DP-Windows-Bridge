@@ -2,7 +2,7 @@
 //! the headset microphone's voice played to a Windows output. The core
 //! creates each channel's ring and writes into it ([`RenderChannel::push`]
 //! never blocks: an audio thread may call it); the renderer reads it
-//! ([`crate::handlers::render::Renderer`]), in the agent or, with the
+//! ([`renderer::Renderer`]), in the agent or, with the
 //! local host, on a thread of this process.
 //!
 //! Targets: [`RenderTarget::Discard`] (reads and counts: the transport's
@@ -21,20 +21,22 @@
 //! that thread opens the channel again through the next agent.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
-use audio_capture::{Format, Link, SampleFormat};
+use audio_capture::{Format, Link};
+use audio_render::PcmProducer;
 use pcm_link::{Kind, LOST_UNKNOWN, Stat, Writer};
 use serde::{Deserialize, Serialize};
-use audio_render::{PcmConsumer, PcmProducer};
 
-use crate::handlers::render::Renderer;
-use crate::hub::{ChannelState, Hub, new_channel};
-use crate::wire::{decode_reply, to_body};
-use crate::{HostError, LocalHost, RemoteHost};
+use crate::{HostError, LocalHost};
+
+#[cfg(windows)]
+mod remote;
+pub(crate) mod renderer;
+
+use renderer::Renderer;
 
 pub const GROUP: &str = "render";
 
@@ -163,17 +165,29 @@ pub fn open_voice(target: &RenderTarget, rate: u32) -> Result<VoiceOutput, Strin
     crate::host().open_voice(target, rate)
 }
 
+/// A local channel's ring
+#[cfg(windows)]
+fn local_link() -> std::io::Result<Arc<Link>> {
+    let (_, name) = crate::hub::new_channel();
+    Link::create(&name, RENDER_RING_BYTES)
+}
+
+/// A local channel's ring: both ends are in this process, so it needs no
+/// name (which only Windows has so far)
+#[cfg(not(windows))]
+fn local_link() -> std::io::Result<Arc<Link>> {
+    Ok(Link::in_process(RENDER_RING_BYTES))
+}
+
 impl RenderHost for LocalHost {
     fn open_render(&self, format: Format, target: RenderTarget) -> Result<RenderChannel, HostError> {
-        let (_, name) = new_channel();
-        let link = Link::create(&name, RENDER_RING_BYTES).map_err(|e| HostError::Protocol(format!("ring: {e}")))?;
+        let link = local_link().map_err(|e| HostError::Protocol(format!("ring: {e}")))?;
         let renderer = Renderer::start(link.clone(), format, &target).map_err(|e| HostError::Protocol(e.full))?;
         Ok(RenderChannel {
             writer: Writer::new(link),
             format,
             lost: Arc::new(AtomicBool::new(false)),
             inner: Inner::Local(renderer),
-            closed: false,
         })
     }
 
@@ -194,38 +208,10 @@ impl RenderHost for LocalHost {
     }
 }
 
-impl RenderHost for RemoteHost {
-    fn open_render(&self, format: Format, target: RenderTarget) -> Result<RenderChannel, HostError> {
-        open_remote(self.hub(), format, target)
-    }
-
-    fn open_voice(&self, target: &RenderTarget, rate: u32) -> Result<VoiceOutput, String> {
-        AgentVoice::open(self.hub(), target, rate).map(|a| VoiceOutput(Voice::Agent(a)))
-    }
-}
-
-fn open_remote(hub: &Arc<Hub>, format: Format, target: RenderTarget) -> Result<RenderChannel, HostError> {
-    // The channel is made for the agent the request goes to (in service
-    // mode: handles duplicated into that agent)
-    let (_, agent, id, link) = hub.request_with_link(GROUP, RENDER_RING_BYTES, |channel, name| {
-        to_body(&Request::Open { channel, name, format, target })
-    })?;
-    let lost = Arc::new(AtomicBool::new(false));
-    let state = Arc::new(ChannelState { generation: agent.generation, lost: lost.clone(), link: link.clone() });
-    hub.register_channel(&state);
-    tracing::debug!("render: channel {id} opened");
-    Ok(RenderChannel {
-        writer: Writer::new(link),
-        format,
-        lost,
-        inner: Inner::Remote { hub: hub.clone(), id, state },
-        closed: false,
-    })
-}
-
 enum Inner {
     Local(Renderer),
-    Remote { hub: Arc<Hub>, id: u64, state: Arc<ChannelState> },
+    #[cfg(windows)]
+    Remote(remote::RemoteRender),
 }
 
 /// The core's end of a render channel. Dropping it closes the channel.
@@ -234,8 +220,6 @@ pub struct RenderChannel {
     format: Format,
     lost: Arc<AtomicBool>,
     inner: Inner,
-    /// [`RenderChannel::close`] sent the close already
-    closed: bool,
 }
 
 impl std::fmt::Debug for RenderChannel {
@@ -288,26 +272,22 @@ impl RenderChannel {
     /// audio thread)
     pub fn stats(&self) -> Result<RenderStats, HostError> {
         match &self.inner {
-            Inner::Remote { hub, .. } => self.stats_within(hub.request_timeout()),
             Inner::Local(_) => self.stats_within(Duration::ZERO),
+            #[cfg(windows)]
+            Inner::Remote(r) => self.stats_within(r.request_timeout()),
         }
     }
 
     /// [`RenderChannel::stats`], waiting at most `timeout` for the agent
     pub fn stats_within(&self, timeout: Duration) -> Result<RenderStats, HostError> {
         match &self.inner {
-            Inner::Local(r) => Ok(r.stats()),
-            Inner::Remote { hub, id, state } => {
-                if self.lost() {
-                    return Err(HostError::AgentLost);
-                }
-                let request = Request::Stats { channel: *id };
-                let (reply, agent) = hub.request_on(GROUP, to_body(&request), timeout)?;
-                if agent.generation != state.generation {
-                    return Err(HostError::AgentLost);
-                }
-                decode_reply(reply)
+            Inner::Local(r) => {
+                // In this process: nothing to wait for
+                let _ = timeout;
+                Ok(r.stats())
             }
+            #[cfg(windows)]
+            Inner::Remote(r) => r.stats_within(timeout),
         }
     }
 
@@ -315,26 +295,13 @@ impl RenderChannel {
     /// read everything pushed and stopped (a WAV file is then complete).
     /// Dropping it closes without waiting.
     pub fn close(mut self, timeout: Duration) {
-        if let Inner::Remote { hub, id, state } = &self.inner
-            && !self.lost()
-        {
-            self.closed = true;
-            let request = to_body(&Request::Close { channel: *id });
-            if hub.agent().is_some_and(|a| a.generation == state.generation)
-                && let Err(e) = hub.request_on(GROUP, request, timeout)
-            {
-                tracing::debug!("render: channel {id} not closed in time ({e})");
+        match &mut self.inner {
+            Inner::Local(_) => {
+                // Its drop, right after this, waits for the thread
+                let _ = timeout;
             }
-        }
-    }
-}
-
-impl Drop for RenderChannel {
-    fn drop(&mut self) {
-        if let Inner::Remote { hub, id, state } = &self.inner
-            && !self.closed
-        {
-            hub.notify(state.generation, GROUP, to_body(&Request::Close { channel: *id }));
+            #[cfg(windows)]
+            Inner::Remote(r) => r.close(timeout),
         }
     }
 }
@@ -349,7 +316,8 @@ enum Voice {
     /// In this process: the WAV writer
     Wav(audio_render::WavSink),
     /// In the session agent, fed from here
-    Agent(AgentVoice),
+    #[cfg(windows)]
+    Agent(remote::AgentVoice),
 }
 
 impl std::fmt::Debug for VoiceOutput {
@@ -357,6 +325,7 @@ impl std::fmt::Debug for VoiceOutput {
         let kind = match &self.0 {
             Voice::Device(_) => "device",
             Voice::Wav(_) => "wav",
+            #[cfg(windows)]
             Voice::Agent(_) => "agent",
         };
         f.debug_struct("VoiceOutput").field("kind", &kind).finish()
@@ -370,6 +339,7 @@ impl VoiceOutput {
         match &mut self.0 {
             Voice::Device(r) => Some(r.producer()),
             Voice::Wav(w) => w.producer(),
+            #[cfg(windows)]
             Voice::Agent(a) => a.producer.take(),
         }
     }
@@ -379,6 +349,7 @@ impl VoiceOutput {
     pub fn ended(&self) -> Option<String> {
         match &self.0 {
             Voice::Device(r) if r.ended() => Some(r.end_error().unwrap_or("ended").to_string()),
+            #[cfg(windows)]
             Voice::Agent(a) => a.shared.ended.get().cloned(),
             _ => None,
         }
@@ -392,278 +363,22 @@ impl VoiceOutput {
         match &self.0 {
             Voice::Device(r) => Some(r.stats()),
             Voice::Wav(_) => None,
+            #[cfg(windows)]
             Voice::Agent(a) => a.endpoint.then(|| *lock(&a.shared.stats)),
         }
     }
 
     /// Rendered in the session agent
     pub fn in_agent(&self) -> bool {
-        matches!(self.0, Voice::Agent(_))
+        match &self.0 {
+            Voice::Device(_) | Voice::Wav(_) => false,
+            #[cfg(windows)]
+            Voice::Agent(_) => true,
+        }
     }
 }
 
-fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+#[cfg(windows)]
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// The core's queue in front of the agent: room for the time an agent
-/// takes to answer and for the thread's rounds
-const VOICE_QUEUE_MS: usize = 200;
-/// How often the thread moves the queue into the channel
-const PUMP_EVERY: Duration = Duration::from_millis(5);
-/// How often it reads the renderer's counters, and how long it waits
-const STATS_EVERY: Duration = Duration::from_secs(1);
-const STATS_TIMEOUT: Duration = Duration::from_millis(250);
-/// After a lost agent: between tries to open the output again, and how
-/// long each try waits for an agent (so a stop is seen soon)
-const REOPEN_EVERY: Duration = Duration::from_secs(1);
-const REOPEN_WAIT: Duration = Duration::from_millis(500);
-/// How long the end waits for the agent to finish the output
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Default)]
-struct VoiceShared {
-    stop: AtomicBool,
-    ended: OnceLock<String>,
-    stats: Mutex<audio_render::RenderStats>,
-    reopened: AtomicU64,
-}
-
-/// The microphone output in the session agent
-struct AgentVoice {
-    shared: Arc<VoiceShared>,
-    producer: Option<PcmProducer>,
-    /// An endpoint (with counters), not a file
-    endpoint: bool,
-    thread: Option<JoinHandle<()>>,
-}
-
-/// Errors worth another try with the next agent
-fn retryable(e: &HostError) -> bool {
-    matches!(e, HostError::AgentLost | HostError::NoAgent | HostError::Timeout)
-}
-
-/// The text for the log of a failed open: the output's own error (the
-/// failure's detail), as the in-process output words it
-fn open_error(e: &HostError) -> String {
-    match e {
-        HostError::Remote(w) => w.detail_as::<String>().unwrap_or_else(|| w.message.clone()),
-        other => other.to_string(),
-    }
-}
-
-impl AgentVoice {
-    fn open(hub: &Arc<Hub>, target: &RenderTarget, rate: u32) -> Result<AgentVoice, String> {
-        if rate == 0 || matches!(target, RenderTarget::Discard) {
-            return Err("not a microphone output".into());
-        }
-        let target = match target {
-            // The agent's working directory may be another
-            RenderTarget::Wav { path } => {
-                RenderTarget::Wav { path: std::path::absolute(path).unwrap_or_else(|_| path.clone()) }
-            }
-            other => other.clone(),
-        };
-        let format = Format { sample_rate: rate, channels: 1, sample_format: SampleFormat::I16 };
-        let channel = open_remote(hub, format, target.clone()).map_err(|e| open_error(&e))?;
-        let (producer, queue) = audio_render::pcm_channel((rate as usize * VOICE_QUEUE_MS / 1000).max(1));
-        let shared = Arc::new(VoiceShared::default());
-        let endpoint = matches!(target, RenderTarget::Endpoint { .. });
-        let now = Instant::now();
-        let pump = Pump {
-            hub: hub.clone(),
-            target,
-            format,
-            queue,
-            channel: Some(channel),
-            shared: shared.clone(),
-            base: audio_render::RenderStats::default(),
-            current: audio_render::RenderStats::default(),
-            refused: 0,
-            discarded: 0,
-            next_stats: now + STATS_EVERY,
-            next_open: now,
-            buf: vec![0; (rate as usize / 10).max(1)],
-            bytes: Vec::new(),
-        };
-        let thread = std::thread::Builder::new()
-            .name("voice-agent-render".into())
-            .spawn(move || pump.run())
-            .map_err(|e| format!("cannot start the render thread: {e}"))?;
-        tracing::info!("voice render: the microphone output runs in the session agent ({rate} Hz)");
-        Ok(AgentVoice { shared, producer: Some(producer), endpoint, thread: Some(thread) })
-    }
-}
-
-impl Drop for AgentVoice {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::Release);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
-    }
-}
-
-/// The thread between the core's queue and the agent's channel
-struct Pump {
-    hub: Arc<Hub>,
-    target: RenderTarget,
-    format: Format,
-    /// Read here: the microphone's processing and tap run on what is read
-    queue: PcmConsumer,
-    channel: Option<RenderChannel>,
-    shared: Arc<VoiceShared>,
-    /// The counters of the channels before this one, and of this one
-    base: audio_render::RenderStats,
-    current: audio_render::RenderStats,
-    /// Frames the ring had no room for, and frames read while no agent
-    /// rendered them
-    refused: u64,
-    discarded: u64,
-    next_stats: Instant,
-    next_open: Instant,
-    buf: Vec<i16>,
-    bytes: Vec<u8>,
-}
-
-fn add(a: audio_render::RenderStats, b: audio_render::RenderStats) -> audio_render::RenderStats {
-    audio_render::RenderStats {
-        frames_written: a.frames_written + b.frames_written,
-        silence_frames: a.silence_frames + b.silence_frames,
-        underruns: a.underruns + b.underruns,
-        overflow: a.overflow + b.overflow,
-        dropped: a.dropped + b.dropped,
-        duplicated: a.duplicated + b.duplicated,
-        queued: b.queued,
-        ratio_ppm: b.ratio_ppm,
-    }
-}
-
-impl Pump {
-    fn run(mut self) {
-        loop {
-            let stopping = self.shared.stop.load(Ordering::Acquire);
-            self.forward();
-            if stopping {
-                break;
-            }
-            self.check();
-            std::thread::sleep(PUMP_EVERY);
-        }
-        if let Some(ch) = self.channel.take() {
-            if !ch.lost() {
-                self.current_stats(&ch);
-            }
-            ch.close(CLOSE_TIMEOUT);
-        }
-        self.publish();
-        let s = *lock(&self.shared.stats);
-        tracing::debug!(
-            "voice render: in the session agent: {} frames, {} underruns, {} overflow, {} reopen(s)",
-            s.frames_written,
-            s.underruns,
-            s.overflow,
-            self.shared.reopened.load(Ordering::Relaxed)
-        );
-    }
-
-    /// Everything queued into the channel (or counted, with none)
-    fn forward(&mut self) {
-        loop {
-            let n = self.queue.pop(&mut self.buf);
-            if n == 0 {
-                return;
-            }
-            match &mut self.channel {
-                Some(ch) if !ch.lost() => {
-                    self.bytes.clear();
-                    self.bytes.extend(self.buf[..n].iter().flat_map(|s| s.to_le_bytes()));
-                    if !ch.push(&self.bytes) {
-                        self.refused += n as u64;
-                    }
-                }
-                _ => self.discarded += n as u64,
-            }
-            if n < self.buf.len() {
-                return;
-            }
-        }
-    }
-
-    /// The renderer's counters into `current`; false if it did not answer
-    fn current_stats(&mut self, ch: &RenderChannel) -> bool {
-        match ch.stats_within(STATS_TIMEOUT) {
-            Ok(s) => {
-                if let Some(o) = s.output {
-                    self.current = o.into();
-                }
-                true
-            }
-            Err(_) => false,
-        }
-    }
-
-    fn check(&mut self) {
-        let now = Instant::now();
-        if let Some(ch) = self.channel.take() {
-            if ch.lost() {
-                self.base = add(self.base, self.current);
-                self.current = audio_render::RenderStats::default();
-                self.next_open = now;
-                tracing::warn!("voice render: the session agent was lost, opening the microphone output again");
-            } else {
-                if ch.ended() && self.shared.ended.get().is_none() {
-                    let why = ch.stats_within(STATS_TIMEOUT).ok().and_then(|s| s.end_error);
-                    let _ = self.shared.ended.set(why.unwrap_or_else(|| "the microphone output ended".into()));
-                } else if now >= self.next_stats {
-                    self.next_stats = now + STATS_EVERY;
-                    self.current_stats(&ch);
-                }
-                self.channel = Some(ch);
-            }
-        }
-        if self.channel.is_none() && self.shared.ended.get().is_none() && now >= self.next_open {
-            self.reopen();
-        }
-        self.publish();
-    }
-
-    fn reopen(&mut self) {
-        // No agent yet: the next round waits again (the wait paces it)
-        if self.hub.wait_agent(REOPEN_WAIT).is_none() {
-            return;
-        }
-        self.next_open = Instant::now() + REOPEN_EVERY;
-        match open_remote(&self.hub, self.format, self.target.clone()) {
-            Ok(ch) => {
-                // What queued while no agent rendered is stale: the new
-                // renderer starts from now
-                loop {
-                    let n = self.queue.pop(&mut self.buf);
-                    self.discarded += n as u64;
-                    if n < self.buf.len() {
-                        break;
-                    }
-                }
-                self.channel = Some(ch);
-                let n = self.shared.reopened.fetch_add(1, Ordering::Relaxed) + 1;
-                tracing::info!(
-                    "voice render: the microphone output runs again in the session agent ({n} reopen(s), {} \
-                     frames lost)",
-                    self.discarded
-                );
-            }
-            Err(e) if retryable(&e) => tracing::debug!("voice render: opening again failed ({e}), trying again"),
-            Err(e) => {
-                tracing::warn!("voice render: the microphone output does not open again");
-                let _ = self.shared.ended.set(open_error(&e));
-            }
-        }
-    }
-
-    fn publish(&mut self) {
-        let mut s = add(self.base, self.current);
-        s.overflow += self.queue.stats().overflow + self.refused + self.discarded;
-        *lock(&self.shared.stats) = s;
-    }
 }

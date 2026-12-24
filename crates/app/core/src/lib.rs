@@ -8,6 +8,7 @@
 pub mod a2dp_stack;
 pub mod adapter;
 pub mod adapter_health;
+pub mod adapter_registry;
 pub mod asha;
 mod asha_stream;
 pub mod assist_child;
@@ -57,6 +58,7 @@ pub use pipeline::le_channels;
 /// The headphone makers' own control protocols, a crate of their own
 pub use vendor_control as vendor;
 mod stack;
+mod stack_child;
 mod voice;
 
 pub use hid::{HidCounts, HidDevice};
@@ -67,9 +69,10 @@ pub use le_stream::{
 };
 pub use messages::{CodecStop, CodecStopKind, Msg};
 pub use service::{
-    IdleListen, LeCliOptions, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions, VoiceChange,
-    is_start_error, preflight_remedy,
+    IdleListen, LeCliOptions, NamedController, OUTPUT_IS_STREAM, ScannedDevice, Service, ServiceEvent, ServiceOptions,
+    VoiceChange, is_start_error, preflight_remedy,
 };
+pub use stack::realtek_usb_firmware;
 pub use stream::{
     AacDetails, AacDeviceCaps, AptxAdaptiveDetails, CodecDetails, CodecDeviceCaps, KnownCodecs, SbcDetails,
     SbcDeviceCaps, SourceInfo, SourceRequest, StreamInfo, StreamRequest, StreamState, VolumeSync,

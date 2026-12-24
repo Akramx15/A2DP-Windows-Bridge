@@ -40,6 +40,7 @@ use bluecaster_core::diag::{Masker, quoted};
 use bluecaster_core::paths;
 use ipc::DiagBundle;
 
+use crate::diagnostics;
 use crate::state::CoreState;
 use crate::zip::ZipWriter;
 
@@ -75,13 +76,13 @@ pub fn create(state: &CoreState, mask: bool, hci: bool) -> Result<DiagBundle, St
     for d in bluecaster_core::devices::load(&config).into_iter().chain(bluecaster_core::devices::load_le(&config)) {
         masker.know(&d.name);
     }
-    for a in crate::adapter_addresses(&state.snapshot().1.adapter.adapters) {
+    for a in diagnostics::adapter_addresses(&state.snapshot().1.adapter.adapters) {
         masker.know_adapter(&a);
     }
     let mut text = |s: String| if mask { masker.mask(&s) } else { s };
     let mut skipped: Vec<String> = Vec::new();
 
-    zip.add("diagnostics.txt", text(crate::diag_text(state, false, &crate::environment(state))).as_bytes());
+    zip.add("diagnostics.txt", text(diagnostics::diag_text(state, false, &diagnostics::environment(state))).as_bytes());
     zip.add("system.txt", text(system_text(&config)).as_bytes());
 
     if hci {

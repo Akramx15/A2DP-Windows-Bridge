@@ -807,8 +807,10 @@ dependencies = [
  "auracast",
  "bt-api",
  "bt-chips",
+ "bt-config",
  "bt-hci",
  "bt-host",
+ "bt-stack-host",
  "bt-store",
  "codec",
  "driver-info",
@@ -852,7 +854,6 @@ dependencies = [
  "bt-api",
  "bt-chips",
  "bt-hci",
- "bt-host",
  "bt-store",
  "codec",
  "crc32fast",
@@ -895,6 +896,15 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "win-sys",
+]
+
+[[package]]
+name = "bluecaster-hci-open"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "hci-open-proto",
+ "hci-socket-sys",
+ "rustix",
 ]
 
 [[package]]
@@ -973,6 +983,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-config"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-api",
+ "bt-chips",
+ "bt-hci",
+ "hid-types",
+ "le-audio",
+ "media-queue",
+ "tracing",
+]
+
+[[package]]
+name = "bt-engine"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-proto",
+]
+
+[[package]]
 name = "bt-hci"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -986,6 +1016,7 @@ dependencies = [
  "a2dp-caps",
  "bt-api",
  "bt-chips",
+ "bt-config",
  "bt-hci",
  "bt-store",
  "btstack-sys",
@@ -997,10 +1028,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-proto"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "bt-stack"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-chips",
+ "bt-engine",
+ "bt-hci",
+ "bt-proto",
+ "media-queue",
+ "rtrb",
+ "tracing",
+]
+
+[[package]]
+name = "bt-stack-host"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "a2dp-caps",
+ "bt-api",
+ "bt-chips",
+ "bt-config",
+ "bt-hci",
+ "bt-proto",
+ "bt-stack",
+ "bt-store",
+ "codec-sbc",
+ "hci-transport",
+ "hid-types",
+ "le-audio",
+ "media-queue",
+ "test-signal",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "bt-store"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-api",
+ "os-api",
  "tracing",
  "win-sys",
 ]
@@ -4134,12 +4205,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "hci-open-proto"
+version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "hci-socket-sys"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "rustix",
+]
+
+[[package]]
 name = "hci-transport"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "bt-hci",
  "driver-proto",
+ "hci-open-proto",
  "nusb",
+ "rustix",
  "tracing",
  "win-sys",
 ]
@@ -4641,6 +4725,7 @@ name = "input-helper"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
  "hid-input",
+ "hid-types",
  "tokio",
  "tracing",
  "win-sys",
@@ -5022,12 +5107,20 @@ dependencies = [
 name = "le-audio"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "le-stream",
  "tracing",
 ]
 
 [[package]]
 name = "le-game-codec"
 version = "3.2.0-beta.1.alpha.1"
+
+[[package]]
+name = "le-stream"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "tracing",
+]
 
 [[package]]
 name = "lebe"
@@ -5350,7 +5443,7 @@ dependencies = [
 name = "media-queue"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
- "le-audio",
+ "le-stream",
  "rtrb",
  "tracing",
 ]
@@ -6380,10 +6473,21 @@ dependencies = [
 name = "os-host"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "async-io",
+ "chacha20poly1305",
+ "core-foundation 0.10.1",
  "driver-info",
+ "futures-lite",
+ "getrandom 0.3.4",
+ "ipc",
+ "oo7",
  "os-api",
+ "security-framework",
+ "tracing",
+ "tracing-subscriber",
  "win-sys",
  "windows-core 0.62.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -6661,8 +6765,8 @@ dependencies = [
  "chain-api",
  "codec",
  "dsp",
- "le-audio",
  "le-game-codec",
+ "le-stream",
  "media-queue",
  "proptest",
  "rtrb",

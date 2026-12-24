@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use bt_chips::chips::{self, ChipVendor};
 use bt_chips::driver_package;
-use bt_host::afh;
-use bt_host::{AfhClassification, AfhSource, HostConfig};
+use bt_config::afh;
+use bt_config::{AfhClassification, AfhSource, HostConfig};
 use driver_info::DriverKind;
 use driver_info::usb::UsbDevice;
 use hci_transport::{LinkMethod, TransportConfig};
 
+use crate::adapter_registry::{Role, left_to_others, registry};
 use crate::settings::Settings;
 
 /// A USB Bluetooth adapter as the UI and the stack setup see it
@@ -89,7 +90,7 @@ pub fn adapters(probe_winusb: bool, filter: bool) -> Vec<Adapter> {
 /// `adapters`, and how many USB devices Windows could not read at all
 /// (`UsbDevice::unreadable`): one may be an adapter whose chip hung
 pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
-    let ids = bt_host::realtek_usb_firmware();
+    let ids = crate::stack::realtek_usb_firmware();
     let devices = match crate::os_hooks::os().usb_devices(probe_winusb) {
         Ok(d) => d,
         Err(e) => {
@@ -103,7 +104,12 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
     }
     let adapters = devices
         .into_iter()
-        .filter_map(|d| {
+        .filter_map(|mut d| {
+            // No driver to assign outside Windows: an adapter the tables know
+            // by its ID alone (vendor class) is open to BlueCaster, too
+            if cfg!(not(windows)) && known_adapter_id(d.vid, d.pid) {
+                d.driver_kind = DriverKind::WinUsb;
+            }
             // The shared radio's controller for Windows (USB/IP): Windows'
             // own, never BlueCaster's to take
             if (d.vid, d.pid) == hci_transport::shared::VIRTUAL_CONTROLLER_USB_ID {
@@ -459,7 +465,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
         return;
     }
     if !matches!(*transport, TransportConfig::Usb(_)) {
-        return; // a virtual controller: no chipset, no firmware
+        return; // no chipset to set up: virtual, or the system's driver did it
     }
     let auto = chips::is_auto_chip(settings.bt_chip_pid, &settings.bt_chip_fw_stem);
     // The stack is not running yet (start and restart shut the old one
@@ -469,6 +475,7 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
     // Adapters on BlueCaster's own driver, while it is on: probed through
     // that driver as WinUSB ones are above (whether another program holds
     // one, and a vendor-class interface 0)
+    #[cfg(windows)]
     if settings.own_driver() {
         for a in present.iter_mut().filter(|a| a.device.driver_kind == DriverKind::OwnDriver) {
             a.device.probe = Some(hci_transport::usb_link::probe::probe_own_driver(&a.device.instance_id));
@@ -488,8 +495,28 @@ pub fn configure(config: &mut HostConfig, transport: &mut TransportConfig, setti
             }
         }
     }
-    // The A2DP sink tool's own adapter (developer mode) is not this stack's:
-    // its chip counts for nothing here
+    // With no adapter named on the command line: those other roles have are
+    // left to them (a child process knows of none, its adapter is named)
+    if let TransportConfig::Usb(sel) = &mut *transport
+        && sel.instance_id.is_none()
+        && sel.vid_pid.is_none()
+    {
+        let excluded = |id: &str| sel.excluded.iter().any(|x| x.eq_ignore_ascii_case(id));
+        let free: Vec<&str> = present
+            .iter()
+            .filter(|a| usable(a, settings.own_driver()) && !a.device.in_use())
+            .map(|a| a.device.instance_id.as_str())
+            .filter(|id| !excluded(id))
+            .collect();
+        let claimed: Vec<(Role, String)> =
+            registry().of_others(Role::MainStack).into_iter().filter(|(_, id)| !excluded(id)).collect();
+        for (role, id) in left_to_others(&free, &settings.adapter_id, &claimed) {
+            tracing::info!("adapter: one is left to another role ({role:?})");
+            sel.excluded.push(id);
+        }
+    }
+    // An adapter of another role (the A2DP sink tool's, developer mode) is
+    // not this stack's: its chip counts for nothing here
     let excluded = match &*transport {
         TransportConfig::Usb(sel) => sel.excluded.clone(),
         _ => Vec::new(),
@@ -1183,6 +1210,18 @@ fn answers_from_rom(a: &Adapter, company: Option<u16>) -> bool {
         && matches!(vendor, ChipVendor::Unknown | ChipVendor::Csr | ChipVendor::Barrot | ChipVendor::Actions)
 }
 
+/// The address of an adapter on BlueCaster's own driver, asked through it
+#[cfg(windows)]
+fn own_driver_address(instance_id: &str) -> Result<[u8; 6], String> {
+    hci_transport::usb_link::probe::read_bd_addr_own_driver(instance_id, ADDRESS_ANSWER)
+}
+
+/// The own driver is a Windows driver: no adapter is on it elsewhere
+#[cfg(not(windows))]
+fn own_driver_address(_instance_id: &str) -> Result<[u8; 6], String> {
+    Err(hci_transport::usb_link::Unavailable::NotSupported.to_string())
+}
+
 /// Asks each adapter on WinUSB (or the own driver) that nothing has open for its Bluetooth
 /// address, once after it appeared, and remembers the address for its USB
 /// device: two adapters of one model then show their own (issue #786).
@@ -1218,7 +1257,7 @@ pub fn read_free_addresses(dir: &Path, present: &[Adapter], busy: &[String], own
     for a in free {
         let (vid, pid) = (a.device.vid, a.device.pid);
         let read = if a.device.driver_kind == DriverKind::OwnDriver {
-            hci_transport::usb_link::probe::read_bd_addr_own_driver(&a.device.instance_id, ADDRESS_ANSWER)
+            own_driver_address(&a.device.instance_id)
         } else {
             crate::os_hooks::os().read_bd_addr(&a.device.device_path, ADDRESS_ANSWER)
         };
@@ -1338,7 +1377,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&windows);
 
         let adapter = |vid, pid| {
-            let realtek_pid = chips::resolve_realtek_pid(vid, pid, bt_host::realtek_usb_firmware());
+            let realtek_pid = chips::resolve_realtek_pid(vid, pid, crate::stack::realtek_usb_firmware());
             let vendor = chips::vendor_for_usb(vid, pid, realtek_pid);
             let mut a = Adapter {
                 device: device(vid, pid, None),

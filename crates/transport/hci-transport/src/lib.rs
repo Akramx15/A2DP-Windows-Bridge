@@ -1,9 +1,11 @@
 //! HCI transports for BTstack ([`bt_hci::HciBackend`]):
 //!
 //! - [`usb::UsbTransport`]: a USB Bluetooth controller (HCI over USB,
-//!   "H2") through a [`usb_link::UsbLink`]: WinUSB through `nusb`, or
-//!   BlueCaster's own driver
+//!   "H2") through a [`usb_link::UsbLink`]: WinUSB (macOS: IOKit, Linux:
+//!   usbfs) through `nusb`, or on Windows BlueCaster's own driver
 //! - [`tcp::TcpH4`]: H4 over TCP to a virtual controller (tools/emu)
+//! - [`hci_socket::HciSocketTransport`]: a controller the system's own
+//!   driver runs (Linux), over an HCI socket
 //! - [`shared::SharedRadio`]: a USB controller shared with Windows' BLE
 //!   peripherals (experimental), wrapping [`usb::UsbTransport`] on the
 //!   adapter's link
@@ -11,20 +13,36 @@
 //! [`source::Transport`] makes the one a [`TransportConfig`] names, for a
 //! stack that knows them only as [`bt_hci::TransportSource`].
 //!
-//! Both deliver whole HCI packets: they reassemble events and ACL packets
+//! All deliver whole HCI packets: they reassemble events and ACL packets
 //! that arrive split over several transfers or reads.
 
 #![forbid(unsafe_code)]
 
+pub mod hci_socket;
 pub mod iso_intr;
 pub mod reassembly;
+#[cfg(windows)]
 pub mod shared;
+/// The shared radio is Windows only: elsewhere its status types stay, and
+/// [`shared::SharedRadio`] refuses to open.
+#[cfg(not(windows))]
+pub mod shared {
+    mod status;
+    mod unsupported;
+
+    pub use status::{
+        SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit, VIRTUAL_CONTROLLER_USB_ID,
+    };
+    pub use unsupported::SharedRadio;
+}
 pub mod source;
 pub mod tcp;
 pub mod usb;
+#[cfg(windows)]
 pub mod usb_hid;
 pub mod usb_link;
 
+pub use hci_socket::HciSocketTransport;
 pub use source::{Transport, TransportConfig};
 pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};
