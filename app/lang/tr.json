@@ -1961,6 +1961,7 @@
   "error.adapter_start_failed": "Windows Bluetooth bağdaştırıcısını başlatamadı (kod %s). Yeniden denemek için cihazı yeniden başlatın.",
   "error.adapter_faulty": "Windows Bluetooth bağdaştırıcısını hâlâ başlatamıyor (kod %s). Bağdaştırıcıyı başka bir USB bağlantı noktasına takın veya çıkarıp 10 saniye bekledikten sonra yeniden takın. Hiçbir bağlantı noktasında çalışmıyorsa bağdaştırıcı arızalı olabilir.",
   "error.adapter_problem": "Windows, Bluetooth bağdaştırıcısında bir sorun bildiriyor (kod %s). Yeniden denemek için cihazı yeniden başlatın.",
+  "error.adapter_no_access": "Bluetooth bağdaştırıcısı başlatılamadı. Kullanıcı hesabınızın bağdaştırıcıya erişim izni olduğunu denetleyin.",
   "error.adapter_none": "Bluetooth bağdaştırıcısı bulunamadı. Bir USB Bluetooth bağdaştırıcısı takın.",
   "error.adapter_not_winusb": "Bluetooth bağdaştırıcısını kullanmak için sürücüsünü WinUSB ile değiştirin.",
   "error.adapter_in_use": "Bluetooth bağdaştırıcısını başka bir program kullanıyor. O programı kapatıp yeniden deneyin.",

@@ -13,6 +13,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use bt_api::{RemoteSeps, SetConfiguration};
+use bt_config::loader_failure;
 use bt_hci::HciBackend;
 use btstack_sys::consts::*;
 use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
@@ -191,61 +192,6 @@ fn rom_without_setup(
         && !loader_ok
         && !virtual_controller
         && is_realtek_rom(lmp_subver, hci_ver)
-}
-
-/// How a loader's error ends the adapter's start, and what the user is told
-/// (crate::FirmwareFailure):
-/// - a file not found: Missing, with the files (Intel's go in the firmware
-///   folder; the other vendors' come from their Windows driver), or Invalid
-///   when the firmware folder had it but it was not usable (`loaded`'s
-///   rejections), so the user deletes or replaces it
-/// - a file the loader read but refused (another ROM's): Invalid when it was
-///   the firmware folder's, else Missing (the driver's is the wrong one)
-/// - the chip stopped answering once the loader had begun (`step`):
-///   FirmwareFailed with the step (issue #692)
-/// - a replug: NeedsReplug; anything else (a chip the loader does not know):
-///   Failed
-pub(crate) fn loader_failure(
-    vendor: &str,
-    e: &bringup::LoadError,
-    missing: Vec<String>,
-    loaded: &crate::driver_files::LoadedFirmware,
-    step: &str,
-) -> (InitFailure, Option<crate::FirmwareFailure>) {
-    use bringup::LoadError;
-    let vendor_s = vendor.to_owned();
-    let in_folder = |file: &str| {
-        loaded.folder_files.iter().any(|f| f.eq_ignore_ascii_case(file))
-            || loaded.rejected.iter().any(|r| r.folder && r.file.eq_ignore_ascii_case(file))
-    };
-    match e {
-        LoadError::Replug(_) => (InitFailure::NeedsReplug, None),
-        LoadError::MissingFile(file) | LoadError::BadFile { file, .. } if in_folder(file) => (
-            InitFailure::FirmwareMissing,
-            Some(crate::FirmwareFailure::Invalid { vendor: vendor_s, file: file.clone() }),
-        ),
-        LoadError::MissingFile(file) | LoadError::BadFile { file, .. } => {
-            let files = if missing.is_empty() { vec![file.clone()] } else { missing };
-            (
-                InitFailure::FirmwareMissing,
-                Some(crate::FirmwareFailure::Missing {
-                    vendor: vendor_s,
-                    files,
-                    folder: vendor == "Intel",
-                    driver_installed: None,
-                }),
-            )
-        }
-        LoadError::Timeout(_) | LoadError::Command { .. } | LoadError::Rejected(_) | LoadError::Host(_)
-            if !step.is_empty() =>
-        {
-            (
-                InitFailure::FirmwareFailed,
-                Some(crate::FirmwareFailure::Download { vendor: vendor_s, step: step.to_owned() }),
-            )
-        }
-        _ => (InitFailure::Failed, None),
-    }
 }
 
 pub(crate) struct HostApp {

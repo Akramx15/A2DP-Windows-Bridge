@@ -59,7 +59,7 @@ absent_link!(
     "BlueCaster driver"
 );
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 absent_link!(
     /// The link through nusb on an OS that has none here yet
     NoUsbLink,

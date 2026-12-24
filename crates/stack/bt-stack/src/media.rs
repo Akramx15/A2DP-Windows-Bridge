@@ -85,6 +85,11 @@ impl Media {
         self.addr.filter(|_| self.streaming.load(Ordering::Acquire))
     }
 
+    /// Audio is ready and has no room yet
+    pub fn waits(&self) -> bool {
+        self.waiting.is_some() && self.playing().is_some()
+    }
+
     /// The encode thread queued audio
     pub fn on_queued(&mut self) {
         // Before looking into the queue: what comes after wakes again

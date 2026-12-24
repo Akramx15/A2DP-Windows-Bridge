@@ -23,6 +23,7 @@ use os_api::wifi::{AccessPoint, ScanError, WifiSurvey};
 
 use crate::linux_keystore::SecretService;
 use crate::linux_text;
+use crate::linux_usb;
 use crate::secret_store::{SecretStore, WithoutKeystore};
 use crate::unix::{self, MACHINE_ARM64, MACHINE_X64, NOT_IMPLEMENTED, not_yet};
 
@@ -37,21 +38,22 @@ fn own_cost() -> Option<linux_text::Cost> {
 }
 
 impl os_api::Adapters for LinuxOs {
-    /// None yet
+    /// From sysfs. No device is opened, so an adapter is always probed.
     fn usb_devices(&self, _probe_winusb: bool) -> Result<Vec<UsbDevice>, OsError> {
-        Ok(Vec::new())
+        Ok(linux_usb::devices(Path::new(linux_usb::DEVICES)))
     }
 
+    /// Not there: it would take the adapter from the system's Bluetooth. No
+    /// listed device has the path that is asked for here.
     fn read_bd_addr(&self, _device_path: &str, _timeout: Duration) -> Result<[u8; 6], String> {
         Err(not_yet("reading an adapter's address").text)
     }
 
-    /// None yet, as [`Self::usb_devices`]
     fn usb_nodes(&self) -> Vec<UsbNode> {
-        Vec::new()
+        linux_usb::nodes(Path::new(linux_usb::DEVICES))
     }
 
-    /// None yet, as [`Self::usb_devices`]
+    /// These are values of Windows' registry
     fn device_power(&self, _instance_id: &str) -> Vec<(&'static str, u32)> {
         Vec::new()
     }

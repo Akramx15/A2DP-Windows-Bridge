@@ -8,7 +8,10 @@
 #![forbid(unsafe_code)]
 
 pub mod afh;
+mod loader_failure;
 pub mod media_flush;
+
+pub use loader_failure::loader_failure;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -232,20 +235,6 @@ impl HostConfig {
             firmware_adapter: None,
             a2dp,
         }
-    }
-
-    /// The firmware loader the adapter needs before a stack can use it, by
-    /// its chip maker; None: none
-    pub fn firmware_loader(&self) -> Option<&'static str> {
-        let loaders = [
-            (self.realtek_pid != 0 || self.realtek_files.is_some() || self.realtek_driver_chip.is_some(), "Realtek"),
-            (self.intel_loader, "Intel"),
-            (self.mediatek_loader, "MediaTek"),
-            (self.qualcomm_loader, "Qualcomm"),
-            (self.atheros_loader, "Atheros"),
-            (!self.broadcom_ids.is_empty(), "Broadcom"),
-        ];
-        loaders.into_iter().find(|(needed, _)| *needed).map(|(_, maker)| maker)
     }
 }
 

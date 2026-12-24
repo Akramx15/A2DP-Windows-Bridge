@@ -12,6 +12,8 @@
 //!   (`BlueCasterUsb`), through the IOCTLs of the driver-proto crate
 //! - `iokit::IoKitLink`: the adapter on macOS, through `nusb`; no
 //!   isochronous pipes, so no SCO
+//! - `usbfs::UsbFsLink`: the adapter on Linux, through `nusb`; the same
+//!   limits
 //!
 //! The first two are Windows only. [`OsLink`] is the one through nusb on
 //! the OS this is built for; an OS without one gets `absent`'s, which
@@ -25,7 +27,7 @@
 //! nusb's descriptor parser and transfer types ([`Buffer`], [`Completion`],
 //! [`TransferError`], [`ControlIn`], [`ControlOut`]) are the vocabulary of
 //! these traits for every link (plain data types: any link can make
-//! them); only [`winusb`] and `iokit` do I/O through nusb. The isochronous
+//! them); only [`winusb`], `iokit` and `usbfs` do I/O through nusb. The isochronous
 //! streams' [`WaitHandle`]s are win-sys events on Windows, which every link
 //! there has, and neutral ones elsewhere (`os`).
 
@@ -58,10 +60,12 @@ mod os;
 pub mod probe;
 #[cfg(all(test, windows))]
 mod scenarios;
+#[cfg(target_os = "linux")]
+pub mod usbfs;
 #[cfg(windows)]
 pub mod winusb;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 pub use absent::NoUsbLink as OsLink;
 #[cfg(target_os = "macos")]
 pub use iokit::IoKitLink as OsLink;
@@ -69,14 +73,16 @@ pub use iokit::IoKitLink as OsLink;
 pub(crate) use os::NOT_SUPPORTED;
 pub(crate) use os::{Event, packets_for, wait_any};
 pub use os::{PipeInfo, WaitHandle, Win32Error};
+#[cfg(target_os = "linux")]
+pub use usbfs::UsbFsLink as OsLink;
 #[cfg(windows)]
 pub use winusb::WinUsbLink as OsLink;
 
 /// How the adapter is reached
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum LinkMethod {
-    /// The adapter is on WinUSB (macOS: reached through IOKit, which needs
-    /// no driver of its own)
+    /// The adapter is on WinUSB (macOS: reached through IOKit, Linux:
+    /// through usbfs, which need no driver of their own)
     #[default]
     WinUsb,
     /// The adapter is on BlueCaster's own driver (Windows only)
@@ -116,7 +122,7 @@ impl std::fmt::Display for Unavailable {
 #[derive(Clone)]
 pub struct LinkError {
     pub refusal: OpenRefusal,
-    /// The OS' error, if any (Win32; macOS: IOReturn)
+    /// The OS' error, if any (Win32; macOS: IOReturn; Linux: errno)
     pub code: Option<u32>,
     /// The driver answered, but this app cannot work with its version
     pub mismatch: Option<driver_proto::Mismatch>,
