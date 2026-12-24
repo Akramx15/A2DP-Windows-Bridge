@@ -604,6 +604,7 @@ AAC와 SBC는 A2DP 사양에 정의된 표준 A2DP 코덱 ID를 사용합니다.
 | `settings.json` | 앱 설정 (`schema_version` 포함). 알 수 없는 키는 유지됨 |
 | `ui-state.json` | 다음 실행 때도 유지되는 창 상태: **나중에**로 미룬 업데이트, **지원되는 코덱만 표시** 선택, 닫은 알림 |
 | `profiles.json` | 프로필 |
+| `eq_presets.json` | 저장된 이퀄라이저 프리셋(모든 장치 공용) |
 | `devices\devices.txt` | 알려진 장치 |
 | `devices\le_audio_devices.txt` | LE Audio: 장치 목록의 LE Audio 항목 |
 | `devices\le_audio_sets.txt` | LE Audio: 저장된 장치의 조정 세트(구성원 주소만 저장하며, 한 쌍의 이어폰은 장치 하나로 취급) |

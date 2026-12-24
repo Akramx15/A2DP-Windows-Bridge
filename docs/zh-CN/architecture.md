@@ -604,6 +604,7 @@ AAC 和 SBC 使用 A2DP 规范中定义的标准 A2DP 编解码器 ID。
 | `settings.json` | 应用设置，带有 `schema_version`；未知的键会被保留 |
 | `ui-state.json` | 在多次启动之间保留的窗口状态：用**稍后**推迟的更新、**仅显示支持的编解码器**的选择，以及已关闭的通知 |
 | `profiles.json` | 配置文件 |
+| `eq_presets.json` | 已保存的均衡器预设，所有设备共用 |
 | `devices\devices.txt` | 已知设备 |
 | `devices\le_audio_devices.txt` | LE Audio：设备列表中的 LE Audio 条目 |
 | `devices\le_audio_sets.txt` | LE Audio：已保存设备的协调集（仅成员地址；一对耳机算作一个设备） |

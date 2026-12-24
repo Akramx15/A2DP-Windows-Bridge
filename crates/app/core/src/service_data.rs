@@ -96,6 +96,7 @@ pub const CLASSIFICATION: &[DataFile] = &[
     // window's preferences (one file for now). Moved with the feature off.
     f("settings.json", Place::Machine, Moved::Yes),
     f("profiles.json", Place::Machine, Moved::Yes),
+    f("eq_presets.json", Place::Machine, Moved::Yes),
     f("devices/devices.txt", Place::Machine, Moved::Yes),
     f("devices/le_audio_devices.txt", Place::Machine, Moved::Yes),
     f("devices/le_audio_sets.txt", Place::Machine, Moved::Yes),
@@ -404,6 +405,7 @@ pub fn check(item: Item, data: &[u8]) -> Option<Vec<u8>> {
     match item {
         Item::Settings => settings(data),
         Item::Profiles => profiles(data),
+        Item::EqPresets => crate::eq_presets::valid(data).then(|| data.to_vec()),
         Item::DeviceCodecs | Item::DeviceServices => {
             let v: serde_json::Value = serde_json::from_slice(data).ok()?;
             v.is_object().then(|| data.to_vec())
@@ -539,6 +541,7 @@ mod tests {
         let files = [
             paths::settings_file(r),
             paths::profiles_file(r),
+            paths::eq_presets_file(r),
             paths::capture_file(r, "20261122_101010"),
             paths::devices_file(r),
             paths::le_devices_file(r),
@@ -608,6 +611,7 @@ mod tests {
         // The same places as crate::paths
         assert_eq!(item_path(r, Item::Settings), paths::settings_file(r));
         assert_eq!(item_path(r, Item::Profiles), paths::profiles_file(r));
+        assert_eq!(item_path(r, Item::EqPresets), paths::eq_presets_file(r));
         assert_eq!(item_path(r, Item::Devices), paths::devices_file(r));
         assert_eq!(item_path(r, Item::LeDevices), paths::le_devices_file(r));
         assert_eq!(item_path(r, Item::LeSets), paths::le_sets_file(r));
@@ -882,6 +886,8 @@ mod tests {
         assert!(check(Item::DeviceCodecs, b"{}").is_some());
         assert!(check(Item::Profiles, br#"{"profiles":[1]}"#).is_none());
         assert!(check(Item::Settings, b"[]").is_none());
+        assert!(check(Item::EqPresets, br#"{"presets":[{"name":"Music","bands":[]}]}"#).is_some());
+        assert!(check(Item::EqPresets, br#"{"presets":[1]}"#).is_none());
         // Long lines
         let long = vec![b'a'; 1025];
         assert!(check(Item::Devices, &long).is_none());

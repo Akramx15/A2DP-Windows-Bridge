@@ -35,6 +35,7 @@ pub const GROUP: &str = "migration";
 pub enum Item {
     Settings,
     Profiles,
+    EqPresets,
     Devices,
     LeDevices,
     LeSets,
@@ -47,9 +48,10 @@ pub enum Item {
 }
 
 impl Item {
-    pub const ALL: [Item; 11] = [
+    pub const ALL: [Item; 12] = [
         Item::Settings,
         Item::Profiles,
+        Item::EqPresets,
         Item::Devices,
         Item::LeDevices,
         Item::LeSets,
@@ -67,6 +69,7 @@ impl Item {
         match self {
             Item::Settings => "settings.json",
             Item::Profiles => "profiles.json",
+            Item::EqPresets => "eq_presets.json",
             Item::Devices => "devices/devices.txt",
             Item::LeDevices => "devices/le_audio_devices.txt",
             Item::LeSets => "devices/le_audio_sets.txt",
@@ -88,7 +91,7 @@ impl Item {
     /// (ipc::MAX_FRAME) as hex.
     pub fn max_bytes(self) -> usize {
         match self {
-            Item::Settings | Item::DeviceCodecs | Item::DeviceServices => 256 << 10,
+            Item::Settings | Item::EqPresets | Item::DeviceCodecs | Item::DeviceServices => 256 << 10,
             Item::Profiles => 512 << 10,
             Item::Devices | Item::LeDevices | Item::LeSets => 64 << 10,
             Item::LinkKeys | Item::LeCsip | Item::WindowsLeKeys => 16 << 10,
@@ -100,6 +103,7 @@ impl Item {
         match self {
             Item::Settings => "settings",
             Item::Profiles => "profiles",
+            Item::EqPresets => "eq_presets",
             Item::Devices => "devices",
             Item::LeDevices => "le_devices",
             Item::LeSets => "le_sets",

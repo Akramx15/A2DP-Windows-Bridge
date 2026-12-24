@@ -251,6 +251,8 @@ Avertissements sous **Source d'entrée** :
 | Utiliser le clavier | Atteignez un point avec Tab ; les touches fléchées le déplacent (Maj : pas plus grands), Page préc. / Page suiv. changent le Q, Suppr le supprime |
 | Enregistrer les points dans un fichier | **Exporter** : au format Equalizer APO, qu'utilisent aussi AutoEq et beaucoup d'autres applications d'égalisation |
 | Charger des points depuis un fichier | **Importer** : remplace les points par un égaliseur paramétrique d'Equalizer APO ou d'AutoEq (.txt), jusqu'à 16 filtres. BlueCaster règle lui-même le préampli |
+| Enregistrer les points comme préréglage | Saisissez un nom dans **Nom du préréglage**, puis cliquez sur **Enregistrer le préréglage**. Un préréglage du même nom est remplacé |
+| Changer de préréglage | Choisissez-le dans **Préréglage**. Les préréglages sont communs à tous les appareils |
 
 - Les changements s'appliquent pendant la diffusion, sans reconnexion.
 - Pour éviter que les hausses ne saturent, BlueCaster baisse le niveau de la plus forte hausse de la courbe. Monter une bande rend donc le reste plus faible, plutôt que cette bande plus forte.
