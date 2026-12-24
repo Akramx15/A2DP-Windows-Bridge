@@ -231,11 +231,23 @@ jobs:
           --codecs sbc sbc-system-sound sbc-own-device
           --bluecaster target/release/bluecaster-core
           --out emu-out
+      # The emulated Share with Windows exists in debug builds only. The unit
+      # tests left most of this one behind
+      - name: bluecaster-core (debug)
+        run: cargo build --locked -p bluecaster-core-exe
+      - name: run_test.py --peer (Share with Windows)
+        run: >
+          tools/emu/.venv/bin/python tools/emu/run_test.py
+          --peer share-typing share-reconnect share-audio share-gaps
+          --bluecaster target/debug/bluecaster-core
+          --out emu-out-peer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: emu-out-linux
-          path: emu-out
+          path: |
+            emu-out
+            emu-out-*
 
   # A few cases on every pull request, so a change that breaks the basic
   # stream, the session agent or the voice link fails at the PR, not after
