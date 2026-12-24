@@ -241,11 +241,14 @@ impl<W: Conn> Radio<W> {
             2 => 1,
             _ => return Ok(()),
         };
+        // Only what a search finds (inquiry results, advertising reports) can
+        // be dropped when Windows is busy: early, so other events have room
+        let found =
+            h4[0] == 4 && (matches!(h4[1], 0x02 | 0x22 | 0x2F) || h4[1] == 0x3E && matches!(h4.get(3), Some(2 | 13)));
+        if found && self.packets[i].len() >= QUEUE_MAX / 2 {
+            return Ok(());
+        }
         if self.packets[i].len() >= QUEUE_MAX {
-            // Only advertising reports can be dropped when Windows is busy
-            if h4.len() > 3 && h4[1] == 0x3E && matches!(h4[3], 2 | 13) {
-                return Ok(());
-            }
             return Err(io::Error::other("Windows stopped reading the controller"));
         }
         self.packets[i].push_back(h4[1..].to_vec());
@@ -714,11 +717,17 @@ mod tests {
     #[test]
     fn a_full_event_queue() {
         let mut r = radio();
+        // Advertising reports and inquiry results are dropped, and leave
+        // room for other events
         for _ in 0..QUEUE_MAX {
+            r.deliver(&[4, 0x3E, 2, 2, 0]).unwrap();
+            r.deliver(&[4, 0x2F, 2, 1, 0]).unwrap();
+        }
+        assert_eq!(r.packets[0].len(), QUEUE_MAX / 2);
+        for _ in QUEUE_MAX / 2..QUEUE_MAX {
             r.deliver(&[4, 0x0E, 4, 1, 0, 0, 0]).unwrap();
         }
-        // Advertising reports are dropped, other events end the connection
-        assert!(r.deliver(&[4, 0x3E, 2, 2, 0]).is_ok());
+        // Too many of those end the connection
         assert!(r.deliver(&[4, 0x0E, 4, 1, 0, 0, 0]).is_err());
         r.close();
         assert!(!r.attached());
