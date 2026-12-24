@@ -155,8 +155,22 @@ def main(argv):
     if why:
         print(f'pipewire_session.py: {why}')
         return 1
-    with PipeWireSession() as session:
-        return subprocess.run(argv, env=session.env).returncode
+    logs = tempfile.mkdtemp(prefix='bc-pw-logs-')
+    try:
+        with PipeWireSession(logs) as session:
+            return subprocess.run(argv, env=session.env).returncode
+    except RuntimeError as e:
+        # What the daemons said, to tell why none came up
+        print(f'pipewire_session.py: {e}')
+        for name in DAEMONS:
+            try:
+                with open(os.path.join(logs, f'{name}.log'), encoding='utf-8', errors='replace') as f:
+                    print(f'--- {name}\n{f.read()[-4000:]}')
+            except OSError:
+                pass
+        return 1
+    finally:
+        shutil.rmtree(logs, ignore_errors=True)
 
 
 if __name__ == '__main__':

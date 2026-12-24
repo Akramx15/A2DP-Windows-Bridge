@@ -189,7 +189,7 @@ jobs:
         # daemons for the tests that capture sound
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
+          sudo apt-get install -y \
             libpipewire-0.3-dev libclang-dev pipewire pipewire-bin wireplumber
       - name: Clippy
         # bt-store without its tests: they encrypt with Windows' own API
