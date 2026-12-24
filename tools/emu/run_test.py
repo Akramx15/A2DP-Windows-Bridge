@@ -244,7 +244,10 @@ as "Passed only when run again" and does not fail the run.
 
 On Linux and macOS the same commands apply, with a core built there. Cases
 that need a named pipe (the IPC client, the session agent, the input helper)
-are skipped (emu_platform.py). The decoder is expected where a Makefile or
+are skipped (emu_platform.py). The two cases with the system sound
+(sbc-system-sound, sbc-own-device: SYSTEM_SOUND) run on Linux only: another
+program plays the tones in a PipeWire session of its own (pipewire_session.py).
+They are skipped where PipeWire is not installed. The decoder is expected where a Makefile or
 Ninja build puts it, build/a2dp_decode/bluecaster_decode.
 """
 
@@ -270,6 +273,7 @@ import multi_tests
 import sink_tests
 import le_audio_tests
 import le_audio_tests.auracast
+import pipewire_session
 from emu_platform import WINDOWS, decoder_path, exe, needs_windows, venv_python
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -283,6 +287,9 @@ SINK_ADDRESS = '00:A2:D0:00:00:02'
 BASE_PORT = 9101  # A2DP cases; LE Audio cases use BASE_PORT + 100
 
 CODECS = ['sbc', 'sbcxq', 'aac', 'aptx', 'aptxhd', 'aptxll', 'ldac', 'lhdcv5', 'faststream', 'opus', 'opus05']
+# NEGOTIATION cases without --test-tone: the default output device, and
+# BlueCaster's own output device, which becomes the default while it streams
+SYSTEM_SOUND = {'sbc-system-sound', 'sbc-own-device'}
 CONFIG_PATTERN = {  # bluecaster_decode's "Configuration :" line
     'sbc': r'SBC \d+ Hz, joint stereo, 16 blocks, 8 subbands, loudness, bitpool 2-53$',
     # SBC XQ: dual channel up to bitpool 47 (44.1 kHz) / 43 (48 kHz)
@@ -393,6 +400,9 @@ NEGOTIATION = {
     'aac-eq': ('aac', [], 'aac', ['--eq', '1000:6:4']),
     'aptxhd-eq': ('aptxhd', [], 'aptxhd', ['--eq', '1000:6:4']),  # 24-bit
     'sbcxq-44k': ('sbcxq', [], 'sbcxq', ['--rate', '44100']),            # bitpool 47
+    # What another program plays, instead of --test-tone (SYSTEM_SOUND)
+    'sbc-system-sound': ('sbc', [], 'sbc', []),
+    'sbc-own-device': ('sbc', [], 'sbc', ['-m', 'virtual']),
     # A codec chosen on its card that the sink does not list (the profile's
     # codec_forced, issue #86): LDAC to a sink that lists SBC only
     'force-ldac': ('ldac', ['--codecs', 'sbc'], 'ldac', ['--force-codec']),
@@ -1722,6 +1732,28 @@ def run_codec(args, codec, port):
     out = os.path.join(args.out, codec)
     shutil.rmtree(out, ignore_errors=True)
     os.makedirs(out)
+    if codec not in SYSTEM_SOUND:
+        return stream_codec(args, codec, port, out)
+    with pipewire_session.PipeWireSession(out) as session:
+        tones = os.path.join(out, 'played.wav')
+        pipewire_session.write_tones(tones, TONES, args.duration + 60)
+        player = session.play(tones)
+        try:
+            failures, detail = stream_codec(args, codec, port, out, session.env)
+            if player.poll() is not None:
+                failures.append(f'the player ended early ({player.returncode})')
+        finally:
+            player.terminate()
+            player.wait(10)
+        default = session.default_sink()
+        if default != pipewire_session.SINK:
+            failures.append(f'the default output device is {default or "none"} afterwards')
+        return failures, detail
+
+
+def stream_codec(args, codec, port, out, base_env=None):
+    """One stream; base_env: with the system sound of that environment instead
+    of the test tone"""
     src_capture = os.path.join(out, 'bluecaster.pklg')
     sink_capture = os.path.join(out, 'sink.pklg')
     failures = []
@@ -1731,7 +1763,7 @@ def run_codec(args, codec, port):
     sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=sink_args)
     hand_agent = None
     try:
-        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'))  # isolated link keys
+        env = dict(base_env or os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'))  # isolated link keys
         if any(a in bluecaster_args for a in ('--session-agent', '--capture-agent')) or codec in OWN_INSTANCE:
             env['BLUECASTER_INSTANCE'] = f'emu-{codec}-{port}'  # its own agent pipe
         if codec in AGENT_FIRST:
@@ -1755,8 +1787,9 @@ def run_codec(args, codec, port):
             try:
                 rc = subprocess.run(
                     [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS,
-                     '-c', cli_codec, '--test-tone', '--duration', str(args.duration),
-                     '--hci-capture-keep', 'audio', '--hci-capture', src_capture] + bluecaster_args
+                     '-c', cli_codec, '--duration', str(args.duration),
+                     '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
+                    + ([] if base_env else ['--test-tone']) + bluecaster_args
                     + (['--max-packet', str(args.max_packet)] if args.max_packet else []),
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=case_duration(args, bluecaster_args) + 90).returncode
             except subprocess.TimeoutExpired:
@@ -4351,6 +4384,10 @@ def main():
 
     def one(index, codec):
         print(f'--- {codec} ...', flush=True)
+        reason = pipewire_session.missing() if codec in SYSTEM_SOUND else None
+        if reason:
+            print(f'    SKIP  {reason}', flush=True)
+            return None
         failures, detail = run_codec(args, codec, args.base_port + index)
         print_result(failures, detail)
         return codec, failures
