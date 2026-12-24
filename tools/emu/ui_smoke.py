@@ -3,7 +3,8 @@
 system with a screen: `bluecaster-core --cli --ipc` streams to the emulated
 headphones, and the window must open and reach the core over its socket. Then
 a window without a core: it must start the bluecaster-core beside it, which
-goes on when the window ends, and `--quit` must end both.
+goes on when the window ends, and `--quit` must end both. On macOS, quitting
+the application must end the core too.
 
   ui_smoke.py --bluecaster <bluecaster-core> --window <bluecaster> --out <dir>
 
@@ -120,9 +121,11 @@ def starts_core(args, out, config):
         """The exit code: 0 a core ran and ended, 2 none ran"""
         return subprocess.run([core, '--quit'], env=env, timeout=30, capture_output=True).returncode
 
+    def ui_log():
+        return ''.join(read_text(f) for f in glob.glob(os.path.join(config, 'logs', '*', 'ui.log')))
+
     def connections():
-        logs = ''.join(read_text(f) for f in glob.glob(os.path.join(config, 'logs', '*', 'ui.log')))
-        return len(re.findall(r'core connected \(', logs))
+        return len(re.findall(r'core connected \(', ui_log()))
 
     window = None
     failures = []
@@ -143,12 +146,61 @@ def starts_core(args, out, config):
                 failures.append(f'no core to end after the first window ended (--quit: {code})')
             if not wait_until(lambda: window.poll() is not None, 20):
                 failures.append('the window did not end with the core')
+            if sys.platform != 'darwin' or failures:
+                return failures
+            # Quit as the Dock's menu does it, without a window on the screen
+            window = subprocess.Popen([program], stdout=log, stderr=subprocess.STDOUT, env=env)
+            if not wait_until(lambda: connections() >= 3 or window.poll() is not None, CONNECT_S):
+                return ['the window to quit did not connect']
+            failures += mac_menus(out, window, ui_log)
+            quit_app = f'$.NSRunningApplication.runningApplicationWithProcessIdentifier({window.pid}).terminate'
+            osascript(out, 'quit', '-l', 'JavaScript', '-e', f'ObjC.import("AppKit"); {quit_app}')
+            if not wait_until(lambda: window.poll() is not None, 20):
+                return [*failures, 'the application did not quit']
+            # The core was asked and needs a moment; --quit would end one that
+            # was not
+            time.sleep(8)
+            if (code := quit_core()) != 2:
+                failures.append(f'the core went on after the application quit (--quit: {code})')
             return failures
     finally:
         stop(window)
         quit_core()
         shutil.copytree(os.path.join(config, 'logs'), os.path.join(out, 'logs-start'), dirs_exist_ok=True)
         shutil.rmtree(programs, ignore_errors=True)
+
+
+def osascript(out, name, *arguments):
+    """What a script says, kept in <out>/<name>.txt; None when it failed"""
+    try:
+        r = subprocess.run(['osascript', *arguments], timeout=30, capture_output=True, text=True)
+    except subprocess.TimeoutExpired:
+        r = subprocess.CompletedProcess([], 1, '', 'no answer in time')
+    with open(os.path.join(out, f'{name}.txt'), 'w') as f:
+        f.write(f'{r.returncode}\n{r.stdout}{r.stderr}')
+    return None if r.returncode else r.stdout.strip()
+
+
+def mac_menus(out, window, ui_log):
+    """The menu bar, and the window closed from it -> what is wrong. Only
+    where this process may control the screen: what cannot be asked is said
+    and not counted."""
+    process = f'tell application "System Events" to tell (first process whose unix id is {window.pid})'
+    names = osascript(out, 'menus', '-e', f'{process} to get name of menu bar items of menu bar 1')
+    if names is None:
+        print('The menus were not checked: this process may not control the screen')
+        return []
+    print(f'Menus: {names}')
+    failures = [f'no menu "{m}"' for m in ('Edit', 'Window') if m not in names.split(', ')]
+    close = 'click menu item "Close Window" of menu 1 of menu bar item "Window" of menu bar 1'
+    if osascript(out, 'close', '-e', f'{process} to {close}') is None:
+        return [*failures, 'the menu did not close the window']
+    if not wait_until(lambda: '[main] closed' in ui_log(), 20):
+        failures.append('the window did not close')
+    time.sleep(2)
+    if window.poll() is not None:
+        failures.append(f'the application ended with its window ({window.returncode})')
+    return failures
 
 
 def draws(args, out, config):

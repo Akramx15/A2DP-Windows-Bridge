@@ -294,7 +294,11 @@ impl Settings {
     fn quit(window: &mut Window, cx: &mut App) {
         dialog::ask(
             Question::new(t("ui.settings.quit")).confirm(t("ui.settings.quit")).danger(),
-            |_, _| div().child(t("ui.settings.quit_confirm")).into_any_element(),
+            |_, cx| {
+                let tray = host::offers(cx).tray;
+                let text = if tray { "ui.settings.quit_confirm" } else { "ui.settings.quit_confirm_no_tray" };
+                div().child(t(text)).into_any_element()
+            },
             |_, cx| {
                 let quit = app::request::<serde_json::Value>(Method::AppQuit, cx);
                 cx.spawn(async move |cx: &mut AsyncApp| {

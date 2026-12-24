@@ -3,6 +3,11 @@
 
 use gpui_kit::{App, Window};
 
+use crate::offers::Offers;
+
+/// What the screens offer here
+pub const OFFERS: Offers = Offers::PORTABLE;
+
 /// The accent colour of each theme ("#rrggbb")
 pub struct AccentColors {
     pub light: String,
