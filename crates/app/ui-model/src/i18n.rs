@@ -1,12 +1,15 @@
 //! Translations: the flat JSON files of app/lang (shared with the core), all
 //! built in. A key missing from a language shows the English text, as in v1.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use ipc::Msg;
 
-type Dict = HashMap<String, String>;
+/// The texts of a language: parts of its file as it is in the program, a
+/// copy only where the JSON has an escape
+type Dict = HashMap<&'static str, Cow<'static, str>>;
 
 /// The languages of app/lang: code (file name) -> name in that language
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -43,11 +46,10 @@ fn source(code: &str) -> Option<&'static str> {
 }
 
 fn parse(code: &str) -> Option<Arc<Dict>> {
-    let dict: Dict = serde_json::from_str::<HashMap<String, serde_json::Value>>(source(code)?)
-        .ok()?
-        .into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
-        .collect();
+    #[derive(serde::Deserialize)]
+    struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+    let texts: HashMap<&'static str, Text<'static>> = serde_json::from_str(source(code)?).ok()?;
+    let dict: Dict = texts.into_iter().map(|(k, t)| (k, t.0)).collect();
     Some(Arc::new(dict))
 }
 
@@ -141,7 +143,7 @@ num_arg!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
 
 fn template(key: &str) -> String {
     let cur = CURRENT.read().unwrap_or_else(|e| e.into_inner());
-    cur.dict.get(key).or_else(|| ENGLISH.get(key)).cloned().unwrap_or_else(|| key.to_owned())
+    cur.dict.get(key).or_else(|| ENGLISH.get(key)).map_or(key, |t| t).to_owned()
 }
 
 /// The text of `key` in the current language. Shown as it is, as v1 did:
@@ -183,13 +185,13 @@ pub fn tm(msg: Option<&Msg>) -> String {
 /// The English text of a core message, as the core's Msg::english makes it
 /// (the text fields next to a Msg, such as FlowStepView.detail)
 pub fn english_text(msg: &Msg) -> String {
-    let template = ENGLISH.get(&msg.key).cloned().unwrap_or_else(|| msg.key.clone());
+    let template = english(&msg.key);
     if msg.args.is_empty() { template } else { printf(&template, &msg_args(msg)) }
 }
 
 /// The English text of `key`, whatever language is shown
 pub fn english(key: &str) -> String {
-    ENGLISH.get(key).cloned().unwrap_or_else(|| key.to_owned())
+    ENGLISH.get(key).map_or(key, |t| t).to_owned()
 }
 
 /// Whether a key exists in English
@@ -363,7 +365,12 @@ mod tests {
         codes.sort();
         assert_eq!(codes, files);
         for (code, name) in LANGUAGES {
-            assert_eq!(parse(code).unwrap().get("_language_name").map(String::as_str), Some(*name));
+            let texts = parse(code).unwrap();
+            assert_eq!(texts.get("_language_name").map(|t| &**t), Some(*name));
+            // Every text as the file has it
+            let file: HashMap<String, String> = serde_json::from_str(source(code).unwrap()).unwrap();
+            assert_eq!(texts.len(), file.len(), "{code}");
+            assert!(file.iter().all(|(k, v)| texts.get(k.as_str()).is_some_and(|t| t == v)), "{code}");
         }
     }
 }
