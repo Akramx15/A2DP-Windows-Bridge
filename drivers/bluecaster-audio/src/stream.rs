@@ -239,7 +239,10 @@ unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
     STATUS_SUCCESS
 }
 
-/// A packet has ended
+/// A packet has ended. The timer is set again only at the end: if this
+/// processor stalls for a whole packet, a timer set earlier would run this
+/// function on another one meanwhile, and ACX would get the packets out of
+/// order.
 unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     // SAFETY: create_timer() made the stream the timer's parent.
     let handle: ACXSTREAM = unsafe { call_unsafe_wdf_function_binding!(WdfTimerGetParentObject, timer) }.cast();
@@ -248,7 +251,6 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     let ended = stream.with(|state| {
         let clock = state.clock?;
         let now = now();
-        stream.arm(state, now);
         let playing = clock.packet(now);
         if !clock.running() || playing <= state.completed {
             return None;
@@ -263,6 +265,7 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
         // means the stream is being torn down.
         let _ = unsafe { acx_call!(AcxRtStreamNotifyPacketComplete(handle, packet, time)) };
     }
+    stream.with(|state| stream.arm(state, now()));
 }
 
 // ---- Position ----

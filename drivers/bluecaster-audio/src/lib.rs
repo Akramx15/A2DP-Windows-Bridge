@@ -1,9 +1,8 @@
 //! BlueCasterAudio: BlueCaster's virtual audio device, a KMDF driver built
 //! on Microsoft's Audio Class Extensions (ACX).
 //!
-//! A skeleton: it builds, and no Windows has loaded it yet (README.md,
-//! "Status"). It describes one speaker with one format, whose streams run
-//! on the PC's clock and discard their audio. The microphone and the
+//! One speaker with one format, whose streams run on the PC's clock and
+//! discard their audio. README.md, "Status", says what was tested. The microphone and the
 //! connection to the app come in later stages
 //! (docs/virtual-audio-driver-dev.md).
 //!
