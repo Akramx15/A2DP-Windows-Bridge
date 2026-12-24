@@ -23,6 +23,8 @@ Without --cli, BlueCaster keeps running until you stop it, and other programs
 can control it. There is no tray icon on this system.
 
   bluecaster-core            start BlueCaster (Ctrl+C stops it)
+                             -u chooses the adapter for this run,
+                             --adapter-way how to use it
   bluecaster-core --quit     stop the running BlueCaster and wait until it has stopped
   bluecaster-core --resync   restart the sound of the running BlueCaster to clear a
                              delay that has built up in the headphones

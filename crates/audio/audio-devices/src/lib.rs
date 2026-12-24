@@ -33,6 +33,9 @@ mod info;
 #[cfg_attr(not(windows), path = "portable/mixer.rs")]
 mod mixer;
 mod mixer_app;
+#[cfg(target_os = "linux")]
+#[path = "linux/notify.rs"]
+mod notify;
 #[cfg(not(windows))]
 #[cfg_attr(target_os = "macos", path = "macos/volume.rs")]
 #[cfg_attr(not(target_os = "macos"), path = "portable/volume.rs")]
@@ -62,5 +65,7 @@ pub use info::EndpointRole;
 pub use info::{DeviceInfo, MixFormat};
 pub use mixer::{mixer_apps, set_mixer_app};
 pub use mixer_app::{MixerApp, SYSTEM_SOUNDS};
+#[cfg(target_os = "linux")]
+pub use notify::{DeviceWatch, watch_devices};
 #[cfg(windows)]
 pub use win_sys::audio_policy::EndpointRole;

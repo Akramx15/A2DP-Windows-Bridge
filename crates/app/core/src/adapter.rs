@@ -17,6 +17,7 @@ use driver_info::usb::UsbDevice;
 use hci_transport::{LinkMethod, TransportConfig};
 
 use crate::adapter_registry::{Role, left_to_others, registry};
+use crate::adapter_way::{self, Way};
 use crate::settings::Settings;
 
 /// A USB Bluetooth adapter as the UI and the stack setup see it
@@ -30,6 +31,8 @@ pub struct Adapter {
     /// The chip as this PC's driver package for the USB ID told it, for an
     /// ID BlueCaster's tables do not know ([`from_driver_package`])
     pub from_driver: Option<driver_package::Identified>,
+    /// The way to it where there are two (Linux); None: this system has one
+    pub way: Option<Way>,
 }
 
 impl Adapter {
@@ -173,6 +176,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
                 realtek_pid,
                 vendor,
                 from_driver: None,
+                way: None,
             })?;
             // An ID no table knows: the driver packages as far as read (a
             // first call starts reading them; the list after it has them)
@@ -184,6 +188,7 @@ pub fn scan(probe_winusb: bool, filter: bool) -> (Vec<Adapter>, usize) {
             Some(a)
         })
         .collect();
+    let adapters = if adapter_way::CHOICE { adapter_way::join(adapters, crate::os_hooks::os()) } else { adapters };
     (adapters, unreadable)
 }
 
@@ -312,7 +317,12 @@ fn realtek_adapter(detected: &[&Adapter]) -> Option<(u16, u16)> {
 /// One on the own driver while it is off stays listed, bound to
 /// BlueCaster: the Adapters page offers its restore, and a start that
 /// finds only it says why (adapter_health).
+/// Nor can a stack open one that neither way of this system reaches
+/// (adapter_way).
 pub fn usable(a: &Adapter, own_driver: bool) -> bool {
+    if matches!(a.way, Some(Way::Refused(_))) {
+        return false;
+    }
     match a.device.driver_kind {
         DriverKind::WinUsb => true,
         DriverKind::OwnDriver => own_driver,
@@ -1400,6 +1410,7 @@ mod tests {
                 vendor,
                 display_name: chips::display_name(vid, pid, realtek_pid, vendor),
                 from_driver: None,
+                way: None,
             };
             from_driver_package(&mut a, &index);
             a
@@ -1522,6 +1533,7 @@ mod tests {
             vendor: ChipVendor::Intel,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None));
         let realtek = adapter(device(0x0BDA, 0x8771, None));
@@ -1544,6 +1556,7 @@ mod tests {
             vendor,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         let intel = adapter(0x8087, 0x0033, ChipVendor::Intel);
         // Its firmware is Realtek's driver's; it has its own (RTL8761C)
@@ -1565,6 +1578,7 @@ mod tests {
             vendor: ChipVendor::Realtek,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         let winusb = adapter(0x8771, DriverKind::WinUsb);
         let own = adapter(0xA728, DriverKind::OwnDriver);
@@ -1593,6 +1607,7 @@ mod tests {
             vendor: ChipVendor::Intel,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         let winusb = adapter(0x0033, DriverKind::WinUsb);
         let own = adapter(0x0033, DriverKind::OwnDriver);
@@ -1637,6 +1652,7 @@ mod tests {
             vendor,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         let intel = adapter(device(0x8087, 0x0033, None), ChipVendor::Intel);
         let realtek = adapter(device(0x0BDA, 0x8771, None), ChipVendor::Realtek);
@@ -1746,6 +1762,7 @@ mod tests {
             vendor,
             display_name: String::new(),
             from_driver: None,
+            way: None,
         };
         assert!(answers_from_rom(&adapter(0x0B05, 0x1D70, ChipVendor::Unknown, None), None));
         assert!(answers_from_rom(&adapter(0x0A12, 0x0001, ChipVendor::Csr, None), None));

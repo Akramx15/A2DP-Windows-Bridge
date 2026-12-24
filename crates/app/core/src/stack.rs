@@ -94,6 +94,12 @@ fn missing_for(config: &StackConfig) -> Option<&'static str> {
     })
 }
 
+/// Whether BlueCaster's own stack can bring up this chip when it opens the
+/// adapter itself
+pub(crate) fn runs_chip(vendor: bt_chips::chips::ChipVendor, vid: u16, pid: u16) -> bool {
+    bt_chips::chips::chip_supported(vendor, vid, pid) && realtek_common::table::not_served(vid, pid).is_none()
+}
+
 /// A Realtek chip that takes its firmware as one image
 /// (bt_chips::realtek_common), and the files the settings or Realtek's
 /// Windows driver give for it. None: no such adapter.

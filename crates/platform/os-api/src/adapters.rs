@@ -23,7 +23,8 @@ pub trait Adapters: Send + Sync {
     /// The power values Windows keeps for the device that decide whether it
     /// may be suspended or wake the PC, by name; empty if they cannot be read
     fn device_power(&self, instance_id: &str) -> Vec<(&'static str, u32)>;
-    /// Tells `callback` when a USB device arrives or leaves, until the watch
+    /// Tells `callback` when a USB device arrives or leaves (on Linux also
+    /// when the system's driver has a controller ready), until the watch
     /// is dropped. It runs on a thread of the system: only pass the event on
     /// (send on a channel), and never drop the watch in it, which waits for
     /// the callbacks that run. Ok(None): this system sends no such
@@ -36,6 +37,13 @@ pub trait Adapters: Send + Sync {
     /// program have (Linux); none on a system that lets no program have one
     fn system_controllers(&self) -> Vec<SystemController> {
         Vec::new()
+    }
+    /// Whether the user may open the USB device `instance_id`
+    /// ([`UsbDevice::instance_id`]), asked without opening it. None: not
+    /// known before it is opened.
+    fn may_open(&self, instance_id: &str) -> Option<bool> {
+        let _ = instance_id;
+        None
     }
 }
 
@@ -53,6 +61,10 @@ pub struct AdapterEvent {
     /// Sent for a driver BlueCaster bound an adapter to (WinUSB or its own):
     /// the device is an adapter. Otherwise it is any USB device.
     pub bound: bool,
+    /// It arrived with the system's driver: one of
+    /// [`Adapters::system_controllers`]. An adapter opened directly comes
+    /// back to that driver each time it is closed.
+    pub system_driver: bool,
     /// The device ([`UsbDevice::instance_id`]), of a composite device maybe
     /// one function; empty if not known. Not for the log: it often ends in
     /// the adapter's Bluetooth address.
@@ -64,6 +76,7 @@ impl std::fmt::Debug for AdapterEvent {
         f.debug_struct("AdapterEvent")
             .field("arrived", &self.arrived)
             .field("bound", &self.bound)
+            .field("system_driver", &self.system_driver)
             .finish_non_exhaustive()
     }
 }
@@ -76,6 +89,16 @@ pub struct SystemController {
     /// The same adapter's [`UsbDevice::instance_id`] in
     /// [`Adapters::usb_devices`]; None: not a USB one
     pub usb_instance_id: Option<String>,
+    /// Where the system has it ("serial0-0"). It stays when `id` changes.
+    pub place: String,
     /// Turned off by the system's wireless switch (airplane mode)
     pub blocked: bool,
+}
+
+impl SystemController {
+    /// As the adapter list names it: its USB device, or its place for one
+    /// that is no USB device
+    pub fn instance_id(&self) -> String {
+        self.usb_instance_id.clone().unwrap_or_else(|| format!(r"HCI\{}", self.place))
+    }
 }

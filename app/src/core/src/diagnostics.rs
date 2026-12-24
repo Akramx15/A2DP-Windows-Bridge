@@ -339,6 +339,7 @@ mod tests {
             problem_code: None,
             health: None,
             driver_packages: None,
+            way: None,
             firmware_source: None,
         };
         let csr = ipc::AdapterInfo { display_name: "CSR8510".into(), firmware_present: None, ..a.clone() };

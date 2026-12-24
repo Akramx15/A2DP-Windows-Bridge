@@ -136,8 +136,15 @@ pub(crate) fn watch_endpoints(changed: Changed) -> Result<EndpointsWatch, String
     }
 }
 
+/// Changes of PipeWire's devices
+#[cfg(target_os = "linux")]
+pub(crate) fn watch_endpoints(changed: Changed) -> Result<EndpointsWatch, String> {
+    let watch = audio_capture::watch_devices(changed).map_err(|e| e.to_string())?;
+    Ok(EndpointsWatch { stop: Some(Box::new(move || drop(watch))) })
+}
+
 /// Changes of the audio devices are not reported here
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub(crate) fn watch_endpoints(_changed: Changed) -> Result<EndpointsWatch, String> {
     Err(unsupported().to_string())
 }
@@ -159,7 +166,7 @@ mod tests {
         assert!(LocalHost.autostart_set("BlueCaster", "x").is_err());
         assert_eq!(LocalHost.autostart_remove("BlueCaster"), Ok(false));
         assert!(matches!(LocalHost.run_setup(Path::new("x"), &[]), Err(ElevatedError::Failed(_))));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         assert!(LocalHost.watch_endpoints(Box::new(|| {})).is_err());
         assert!(LocalHost.watch_recording("x", std::time::Duration::from_millis(50)).is_err());
     }

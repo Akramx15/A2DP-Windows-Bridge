@@ -110,6 +110,7 @@
   "error.connect_link_lost": "连接立即断开。请重试，或将适配器移近设备。",
   "error.connect_refused": "设备断开了连接。设备可能正在关机、充电或已连接到其他设备。请检查后重试。",
   "error.connect_auth_failed": "身份验证失败。请让设备进入配对模式，或删除它与此电脑的配对，然后重试。",
+  "error.pairings_locked": "BlueCaster 无法访问已保存的配对。请重新启动 BlueCaster，并在出现提示时允许访问。",
   "error.pairing_hint": "无法连接。请确认设备处于配对模式。",
   "error.le_audio_disabled": "此音频设备仅通过 LE Audio 配对，但在设置了与 Windows 共享时 LE Audio 处于关闭状态。请在“工具 > 外设”中关闭共享。如果要在不使用 LE Audio 的情况下连接，请移除该设备，然后重新添加。",
   "error.le_audio_unavailable": "无法启动 LE Audio。此蓝牙适配器可能不支持。",

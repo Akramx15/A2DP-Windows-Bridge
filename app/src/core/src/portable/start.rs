@@ -6,6 +6,9 @@
 
 use std::io::Write as _;
 
+use bluecaster_core::adapter_way;
+use hci_transport::UsbSelector;
+
 use crate::{cli, headless, logging, quit, resync, settings_backup};
 
 /// The modes and options of windows/start.rs that only Windows has
@@ -24,6 +27,11 @@ const WINDOWS_MODES: &[&str] = &[
 /// What the core that keeps running takes. `--background` and `--minimized`
 /// ask Windows' core not to open the window.
 const RUN_OPTIONS: &[&str] = &["--headless", "--background", "--minimized", settings_backup::RESTARTED_ARG];
+
+/// Those of them with a value after it: the adapter and the way to it, as
+/// the command line's
+const ADAPTER: &str = "-u";
+const ADAPTER_WAY: &str = "--adapter-way";
 
 /// What the program does with its arguments
 #[derive(Debug, PartialEq, Eq)]
@@ -57,11 +65,50 @@ fn mode(args: &[String]) -> Mode<'_> {
         Mode::Quit
     } else if has(&["--resync"]) {
         Mode::Resync
-    } else if let Some(option) = args.iter().find(|a| !RUN_OPTIONS.contains(&a.as_str())) {
+    } else if let Some(option) = unknown(args) {
         Mode::Unknown(option)
     } else {
         Mode::Resident
     }
+}
+
+/// The first option the core that keeps running does not take
+fn unknown(args: &[String]) -> Option<&str> {
+    let mut args = args.iter().map(String::as_str);
+    while let Some(a) = args.next() {
+        if [ADAPTER, ADAPTER_WAY].contains(&a) {
+            args.next();
+        } else if !RUN_OPTIONS.contains(&a) {
+            return Some(a);
+        }
+    }
+    None
+}
+
+/// The value after `option`
+fn value<'a>(args: &'a [String], option: &str) -> Result<Option<&'a str>, String> {
+    let Some(at) = args.iter().position(|a| a == option) else { return Ok(None) };
+    args.get(at + 1).map(|v| Some(v.as_str())).ok_or_else(|| format!("{option} needs a value"))
+}
+
+/// The adapter options among `args`, for a core that starts in place of this
+/// one
+pub fn adapter_args(args: impl Iterator<Item = String>) -> Vec<String> {
+    let mut kept = Vec::new();
+    let mut args = args.peekable();
+    while let Some(a) = args.next() {
+        if [ADAPTER, ADAPTER_WAY].contains(&a.as_str()) {
+            kept.extend([Some(a), args.next()].into_iter().flatten());
+        }
+    }
+    kept
+}
+
+/// Which adapter the core that keeps running uses, and which way, in place
+/// of the settings
+fn adapter(args: &[String]) -> Result<(UsbSelector, Option<adapter_way::WaySetting>), String> {
+    let usb = value(args, ADAPTER)?.map(cli::adapter_arg).transpose()?.unwrap_or_default();
+    Ok((usb, value(args, ADAPTER_WAY)?.map(cli::way_arg).transpose()?))
 }
 
 /// Runs what `args` ask for; the exit code
@@ -97,6 +144,13 @@ fn refuse(why: &str) -> i32 {
 
 /// Logs to daily files in the settings folder, as on Windows
 fn run_resident(args: &[String]) -> i32 {
+    let (usb, way) = match adapter(args) {
+        Ok(a) => a,
+        Err(e) => return refuse(&e),
+    };
+    if let Some(way) = way {
+        adapter_way::force(way);
+    }
     let config = bluecaster_core::paths::config_dir();
     // Dropped on return, before main's process::exit skips destructors: the
     // log is flushed
@@ -107,7 +161,7 @@ fn run_resident(args: &[String]) -> i32 {
         dev: bluecaster_core::settings::Settings::load(&config).log(),
         ..Default::default()
     });
-    headless::run(args)
+    headless::run(args, usb)
 }
 
 fn run_cli(args: &[String]) -> i32 {
@@ -140,6 +194,21 @@ mod tests {
         assert_eq!(mode(&[]), Mode::Resident);
         assert_eq!(mode(&args("--headless")), Mode::Resident);
         assert_eq!(mode(&args("--background --restarted")), Mode::Resident);
+    }
+
+    #[test]
+    fn the_core_that_keeps_running_takes_an_adapter() {
+        assert_eq!(mode(&args("--background -u 0bda:8771")), Mode::Resident);
+        assert_eq!(mode(&args("-u 0bda:8771 --adapter-way auto -d x")), Mode::Unknown("-d"));
+        assert_eq!(adapter(&args("-u 0bda:8771")).unwrap().0.vid_pid, Some((0x0BDA, 0x8771)));
+        assert!(matches!(adapter(&[]), Ok((usb, None)) if usb.instance_id.is_none() && usb.vid_pid.is_none()));
+        for bad in ["-u", "-u hci", "--adapter-way", "--adapter-way usb"] {
+            assert!(adapter(&args(bad)).is_err(), "{bad}");
+        }
+        let kept = adapter_args(args("--background -u 0bda:8771 --restarted --adapter-way auto").into_iter());
+        assert_eq!(kept, args("-u 0bda:8771 --adapter-way auto"));
+        let system = adapter(&args("-u hci1 --adapter-way system"));
+        assert_eq!(system.is_ok(), cfg!(target_os = "linux"));
     }
 
     /// Neither starts a core that would keep running

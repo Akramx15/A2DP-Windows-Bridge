@@ -409,13 +409,17 @@ impl ChildKind {
                 let saved = crate::settings::Settings::load(&args.config);
                 settings.debug_mode = saved.debug_mode;
                 settings.own_driver = saved.own_driver;
-                check_adapter(id, settings.own_driver())?;
+                crate::adapter_way::set(&saved.adapter_way, &args.config);
+                let system = check_adapter(id, settings.own_driver())?;
                 settings.adapter_id = id.clone();
-                TransportConfig::Usb(hci_transport::usb::UsbSelector {
-                    instance_id: Some(id.clone()),
-                    preferred: Some(id.clone()),
-                    ..Default::default()
-                })
+                match system {
+                    Some(controller) => TransportConfig::SystemController(controller),
+                    None => TransportConfig::Usb(hci_transport::usb::UsbSelector {
+                        instance_id: Some(id.clone()),
+                        preferred: Some(id.clone()),
+                        ..Default::default()
+                    }),
+                }
             }
         };
         let mut c = HostConfig::new(crate::a2dp_stack::setup());
@@ -441,8 +445,9 @@ impl ChildKind {
 
 /// The adapter is there, on WinUSB (or BlueCaster's own driver while
 /// `own_driver` is on), and no other program has it. Its instance ID is not
-/// logged (it holds the serial number or address).
-fn check_adapter(id: &str, own_driver: bool) -> Result<(), Msg> {
+/// logged (it holds the serial number or address). The controller to open
+/// where its way is the system's driver (Linux).
+fn check_adapter(id: &str, own_driver: bool) -> Result<Option<String>, Msg> {
     let present = crate::adapter::adapters(false, false);
     let Some(a) = present.iter().find(|a| a.device.instance_id.eq_ignore_ascii_case(id.trim())) else {
         tracing::warn!(target: LOG_TARGET, "second adapter: not connected");
@@ -461,7 +466,7 @@ fn check_adapter(id: &str, own_driver: bool) -> Result<(), Msg> {
         tracing::warn!(target: LOG_TARGET, "second adapter: {vid:04X}:{pid:04X} is in use by another program");
         return Err(Msg::new(UNAVAILABLE));
     }
-    Ok(())
+    Ok(crate::adapter_way::controller_of(id, &present))
 }
 
 #[cfg(test)]

@@ -222,7 +222,7 @@ mod tests {
     const ADAPTER: &str = r"USB\VID_0BDA&PID_8771\1";
 
     fn event(arrived: bool, bound: bool, id: &str) -> AdapterEvent {
-        AdapterEvent { arrived, bound, instance_id: id.into() }
+        AdapterEvent { arrived, bound, system_driver: false, instance_id: id.into() }
     }
 
     /// `reset` and `listed` with short waits, never stopped

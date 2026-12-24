@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use os_api::adapters::{AdapterEvent, AdapterWatch};
 
+use crate::adapter_way::Way;
 use crate::service::Service;
 
 /// Reported once no notification came for this long: those of one plug come
@@ -92,6 +93,8 @@ fn of_adapters(events: &[AdapterEvent], before: &[String], now: &[String]) -> Ad
 struct Hooks {
     /// The adapters present now (instance IDs)
     present: Box<dyn Fn() -> Vec<String> + Send>,
+    /// This adapter is opened directly
+    direct: Box<dyn Fn(&str) -> bool + Send>,
     /// Not now: a driver is being changed
     hold: Box<dyn Fn() -> bool + Send>,
     /// The PC is going to sleep or sleeps
@@ -134,8 +137,11 @@ fn run(events: &Receiver<AdapterEvent>, hooks: &Hooks) {
         }
         sleep_ticks = 0;
         held_until = None;
-        let events = gathered.take();
+        let mut events = gathered.take();
         let now = (hooks.present)();
+        // The system's driver has back what a stack gave up: no arrival, or
+        // a start that fails would be tried again at once for ever
+        events.retain(|e| !(e.system_driver && (hooks.direct)(&e.instance_id)));
         let change = of_adapters(&events, &known, &now);
         known = now;
         if change == AdapterChange::default() {
@@ -199,6 +205,7 @@ impl Service {
         changed: impl Fn(AdapterChange) + Send + 'static,
     ) -> Option<AdapterWatcher> {
         let (listing, power, session) = (Arc::downgrade(self), Arc::downgrade(self), Arc::downgrade(self));
+        let ways = Arc::downgrade(self);
         start(
             crate::os_hooks::os(),
             Hooks {
@@ -206,6 +213,11 @@ impl Service {
                     let Some(service) = listing.upgrade() else { return Vec::new() };
                     let filter = service.settings().adapter_filter_on();
                     crate::adapter::adapters(false, filter).into_iter().map(|a| a.device.instance_id).collect()
+                }),
+                direct: Box::new(move |id| {
+                    let Some(service) = ways.upgrade() else { return false };
+                    let present = crate::adapter::adapters(false, service.settings().adapter_filter_on());
+                    present.iter().any(|a| a.way == Some(Way::Direct) && a.device.instance_id.eq_ignore_ascii_case(id))
                 }),
                 hold: Box::new(hold),
                 asleep: Box::new(move || power.upgrade().is_some_and(|s| s.inner().power.suspending())),
@@ -230,9 +242,10 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     const ADAPTER: &str = r"USB\VID_0BDA&PID_8771\1";
+    const BUILT_IN: &str = r"HCI\serial0-0";
 
     fn event(arrived: bool, bound: bool, id: &str) -> AdapterEvent {
-        AdapterEvent { arrived, bound, instance_id: id.into() }
+        AdapterEvent { arrived, bound, system_driver: false, instance_id: id.into() }
     }
 
     fn ms(n: u64) -> Duration {
@@ -305,7 +318,8 @@ mod tests {
         let watcher = start(
             &os,
             Hooks {
-                present: Box::new(|| vec![ADAPTER.to_string()]),
+                present: Box::new(|| vec![ADAPTER.to_string(), BUILT_IN.to_string()]),
+                direct: Box::new(|id| id == ADAPTER),
                 hold: Box::new(move || h.load(Ordering::SeqCst)),
                 asleep: Box::new(move || a.load(Ordering::SeqCst)),
                 changed: Box::new(move |c| {
@@ -319,6 +333,15 @@ mod tests {
     }
 
     const SOON: Duration = Duration::from_secs(10);
+
+    #[test]
+    fn an_adapter_given_back_to_the_system_is_no_arrival() {
+        let r = rig();
+        let controller = |id: &str| AdapterEvent { system_driver: true, ..event(true, false, id) };
+        r.os.send_adapter_event(&controller(ADAPTER));
+        r.os.send_adapter_event(&controller(BUILT_IN));
+        assert_eq!(r.reports.recv_timeout(SOON), Ok(AdapterChange { arrivals: 1, removals: 0 }));
+    }
 
     #[test]
     fn a_driver_change_is_one_report() {
@@ -382,6 +405,7 @@ mod tests {
         }
         let hooks = Hooks {
             present: Box::new(Vec::new),
+            direct: Box::new(|_| false),
             hold: Box::new(|| false),
             asleep: Box::new(|| false),
             changed: Box::new(|_| {}),
