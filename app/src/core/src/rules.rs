@@ -67,6 +67,14 @@ impl Caller {
         let elevated = id.elevated && ours(id.image.as_deref(), programs);
         Caller { elevated, ticket: ticket.filter(|_| elevated).map(str::to_owned) }
     }
+
+    pub(crate) fn is_elevated(&self) -> bool {
+        self.elevated
+    }
+
+    pub(crate) fn ticket(&self) -> Option<String> {
+        self.ticket.clone()
+    }
 }
 
 /// What the rules need of the core's state

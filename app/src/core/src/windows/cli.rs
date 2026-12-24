@@ -2,13 +2,12 @@
 //! the session agent, the IPC pipe and the input helper.
 //! portable/cli.rs has the same functions for the other systems.
 
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
-use bluecaster_core::{Service, ServiceEvent};
+use bluecaster_core::Service;
 use win_sys::bt_paired::{self, PairedDevice};
 
 use super::Args;
-use crate::state::CoreState;
 
 /// The transport's names in the output
 pub const USB_TRANSPORT: &str = "USB (WinUSB)";
@@ -87,15 +86,8 @@ pub fn use_session_agent() -> Result<(), String> {
     crate::agent::use_agent()
 }
 
-/// The state --ipc serves ([`serve_ipc`])
-static IPC_STATE: OnceLock<Arc<CoreState>> = OnceLock::new();
-
 /// --ipc: the IPC pipe of this test instance, for the run (the emulator's
-/// RFCOMM passthrough and button cases). The state the clients see is not
-/// kept up to date: the service's events stay with the command line, which
-/// passes on only the headphone buttons ([`pass_to_clients`]). With
-/// `sampler` (--a2dp-sink) the link samples run too (diag.subscribe link:
-/// the sink tool's reception).
+/// RFCOMM passthrough and button cases)
 pub fn serve_ipc(service: Arc<Service>, sampler: bool) {
     let spawned = std::thread::Builder::new().name("ipc".into()).spawn(move || {
         let rt = match tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build() {
@@ -106,26 +98,15 @@ pub fn serve_ipc(service: Arc<Service>, sampler: bool) {
             Ok(sid) => sid,
             Err(e) => return eoutln!("cannot read the user SID: {e}"),
         };
-        let state = CoreState::new(service, Box::new(|_| {}), Box::new(|| {}), Box::new(|_| {}));
-        let _ = IPC_STATE.set(state.clone());
         let (name, old_name) = (ipc::pipe_name(&sid), ipc::old_pipe_name(&sid));
-        outln!("IPC: serving the pipe of instance {}", ipc::instance_suffix().trim_start_matches('-'));
-        if sampler {
-            rt.spawn(crate::resident::sampler(state.clone()));
-        }
-        if let Err(e) = rt.block_on(crate::server::serve(state, name, old_name)) {
+        let served =
+            rt.block_on(async { crate::server::serve(super::ipc_state(service, sampler), name, old_name).await });
+        if let Err(e) = served {
             eoutln!("IPC server: {e}");
         }
     });
     if let Err(e) = spawned {
         eoutln!("IPC thread: {e}");
-    }
-}
-
-/// An event the clients of --ipc get as well
-pub fn pass_to_clients(event: ServiceEvent) {
-    if let Some(state) = IPC_STATE.get() {
-        state.on_service_event(event);
     }
 }
 

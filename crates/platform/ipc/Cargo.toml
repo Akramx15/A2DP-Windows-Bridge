@@ -13,8 +13,12 @@ thiserror.workspace = true
 tokio = { version = "1", features = ["io-util"] }
 ts-rs = { version = "12", features = ["serde-json-impl"] }
 
+# socket.rs: the Unix domain socket
+[target.'cfg(not(windows))'.dependencies]
+tokio = { version = "1", features = ["net"] }
+
 [dev-dependencies]
-tokio = { version = "1", features = ["io-util", "rt", "macros"] }
+tokio = { version = "1", features = ["io-util", "rt", "macros", "time"] }
 
 [lints]
 workspace = true

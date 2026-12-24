@@ -33,7 +33,6 @@ use ipc::{
 use media_queue::LinkStats;
 use serde_json::Value;
 use tokio::sync::broadcast;
-use win_sys::process::{Boost, PriorityBoost};
 
 pub(crate) use crate::stream_requests::{
     BroadcastStream, CustomStream, bad_request, broadcast_quality, broadcast_request, broadcast_source, custom_request,
@@ -41,6 +40,7 @@ pub(crate) use crate::stream_requests::{
 };
 
 use crate::idle_listen::{self, IdlePlan};
+use crate::system::process::{Boost, PriorityBoost};
 
 /// Work of a request that blocks (scan, driver change), run off the runtime
 type BlockingJob = Box<dyn FnOnce(&Arc<CoreState>) -> Result<Value, ErrorInfo> + Send>;
@@ -1023,7 +1023,7 @@ fn to_ipc_settings(s: &CoreSettings) -> Settings {
         auto_codec: s.auto_codec,
         hid_host: s.hid_host,
         own_driver: s.own_driver,
-        core_priority: win_sys::process::priority_class().to_owned(),
+        core_priority: crate::system::process::priority_class().to_owned(),
     }
 }
 
@@ -1501,7 +1501,7 @@ fn adapter_chip(vendor: ChipVendor, realtek_pid: Option<u16>, settings: &CoreSet
 /// The devices paired in Windows' Bluetooth (its list is one for all its
 /// radios): what BlueCaster adds may then be taken by both
 fn windows_paired() -> Vec<String> {
-    match win_sys::bt_paired::paired_devices() {
+    match crate::system::bt_paired::paired_devices() {
         Ok(list) => {
             list.iter().filter(|d| d.remembered || d.authenticated).map(|d| bt_api::addr_str(&d.address)).collect()
         }
@@ -1520,14 +1520,14 @@ fn other_radio(adapters: &[AdapterInfo]) -> Option<OtherRadio> {
     if !adapters.iter().any(|a| a.driver.usable()) {
         return None;
     }
-    let radio = win_sys::bt_radios::radios()
+    let radio = crate::system::bt_radios::radios()
         .into_iter()
         .find(|r| !r.name.is_empty() && !bluecaster_core::environment::shared_radio_controller(r))?;
-    if win_sys::bt_radios::switched_on() == Some(false) {
+    if crate::system::bt_radios::switched_on() == Some(false) {
         return None;
     }
-    let paired =
-        win_sys::bt_paired::paired_devices().is_ok_and(|list| list.iter().any(|d| d.remembered || d.authenticated));
+    let paired = crate::system::bt_paired::paired_devices()
+        .is_ok_and(|list| list.iter().any(|d| d.remembered || d.authenticated));
     Some(OtherRadio { name: radio.name, paired })
 }
 
@@ -1544,16 +1544,16 @@ fn near_receiver(adapters: &[AdapterInfo]) -> Vec<String> {
 /// Windows' stack stored on its device node: also for an adapter BlueCaster
 /// does not support (issue #86)
 fn windows_radio(
-    radios: &[win_sys::bt_radios::WindowsRadio],
+    radios: &[crate::system::bt_radios::WindowsRadio],
     instance_id: &str,
-) -> Option<win_sys::bt_radios::WindowsRadio> {
+) -> Option<crate::system::bt_radios::WindowsRadio> {
     radios
         .iter()
         .find(|r| r.on_device(instance_id))
         .cloned()
         .map(|mut r| {
             if r.address.is_none()
-                && let Some(p) = win_sys::bt_radios::device_radio(instance_id)
+                && let Some(p) = crate::system::bt_radios::device_radio(instance_id)
             {
                 r.address = p.address;
                 r.hci_version = r.hci_version.or(p.hci_version);
@@ -1562,7 +1562,7 @@ fn windows_radio(
             }
             r
         })
-        .or_else(|| win_sys::bt_radios::device_radio(instance_id))
+        .or_else(|| crate::system::bt_radios::device_radio(instance_id))
 }
 
 /// What keeps a listed adapter from working (AdapterInfo::health), with
@@ -1570,11 +1570,11 @@ fn windows_radio(
 /// Windows runs, the stack refused its interface, a repair that did not
 /// help. An adapter that works ends what a repair left.
 fn adapter_health(
-    d: &win_sys::usb_adapters::UsbDevice,
-    radios: &[win_sys::bt_radios::WindowsRadio],
+    d: &crate::system::usb_adapters::UsbDevice,
+    radios: &[crate::system::bt_radios::WindowsRadio],
     packages: Option<&ipc::AdapterDriverPackages>,
     own_driver: bool,
-    shipped: Option<win_sys::driver::DriverVer>,
+    shipped: Option<crate::system::driver::DriverVer>,
 ) -> Option<ipc::AdapterHealth> {
     use bluecaster_core::adapter_health::Facts;
     let id = d.instance_id.as_str();
@@ -1635,7 +1635,7 @@ fn with_memo(
 /// no adapter to read its address (the read-only tests on a PC)
 fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[String]>) -> (Vec<AdapterInfo>, bool) {
     use bluecaster_core::adapter::Known;
-    let radios = win_sys::bt_radios::radios();
+    let radios = crate::system::bt_radios::radios();
     let (adapters, unreadable) = bluecaster_core::adapter::scan(false, settings.adapter_filter_on());
     // What this PC's driver packages tell of each (once they are read)
     let packages: Vec<Option<ipc::AdapterDriverPackages>> =
@@ -1659,7 +1659,7 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
     // What Windows' Bluetooth tells now is kept for when the adapter is on
     // WinUSB (issue #86)
     let before = Known::load(config_dir);
-    let radios: Vec<Option<win_sys::bt_radios::WindowsRadio>> = adapters
+    let radios: Vec<Option<crate::system::bt_radios::WindowsRadio>> = adapters
         .iter()
         .map(|a| {
             let (vid, pid, id) = (a.device.vid, a.device.pid, a.device.instance_id.as_str());
@@ -1713,11 +1713,11 @@ fn adapter_infos(config_dir: &Path, settings: &CoreSettings, busy: Option<&[Stri
                 chips::display_name(vid, pid, a.realtek_pid, vendor)
             };
             let driver = match a.device.driver_kind {
-                win_sys::driver::DriverKind::WinUsb => DriverKind::Winusb,
-                win_sys::driver::DriverKind::OwnDriver => DriverKind::OwnDriver,
-                win_sys::driver::DriverKind::Bluetooth => DriverKind::Bluetooth,
-                win_sys::driver::DriverKind::Other => DriverKind::Other,
-                win_sys::driver::DriverKind::None => DriverKind::None,
+                crate::system::driver::DriverKind::WinUsb => DriverKind::Winusb,
+                crate::system::driver::DriverKind::OwnDriver => DriverKind::OwnDriver,
+                crate::system::driver::DriverKind::Bluetooth => DriverKind::Bluetooth,
+                crate::system::driver::DriverKind::Other => DriverKind::Other,
+                crate::system::driver::DriverKind::None => DriverKind::None,
             };
             let (chip_pid, fw_stem) = adapter_chip(vendor, a.realtek_pid, settings);
             let files = chips::firmware_files(chip_pid, fw_stem);
@@ -2419,7 +2419,7 @@ fn effective_volume_sync(global: bool, _profile: VolumeSync) -> VolumeSync {
 /// (resident::EXIT_SERVICE_HOSTS) and works again once it is removed.
 /// This program (the service folder's core) must never be written there.
 fn apply_autostart(enabled: bool, minimized: bool) -> Result<(), String> {
-    use win_sys::autostart::{VALUE_NAME, command_line};
+    use crate::system::autostart::{VALUE_NAME, command_line};
     if bluecaster_core::paths::service_mode() {
         tracing::info!("start with Windows: left as it is in service mode");
         return Ok(());
@@ -2447,7 +2447,7 @@ use bluecaster_core::compat::OLD_CORE_EXE;
 /// The Run value's program is named `name` (any folder, any case)
 fn runs(command: Option<&str>, name: &str) -> bool {
     command
-        .and_then(win_sys::autostart::program_of)
+        .and_then(crate::system::autostart::program_of)
         .and_then(|p| p.file_name().map(|n| n.eq_ignore_ascii_case(name)))
         .unwrap_or(false)
 }
@@ -2455,8 +2455,8 @@ fn runs(command: Option<&str>, name: &str) -> bool {
 /// What the start does with the Run values: ours ([`VALUE_NAME`]) and the
 /// one of v1 and 2.0.x ([`OLD_VALUE_NAME`])
 ///
-/// [`VALUE_NAME`]: win_sys::autostart::VALUE_NAME
-/// [`OLD_VALUE_NAME`]: win_sys::autostart::OLD_VALUE_NAME
+/// [`VALUE_NAME`]: crate::system::autostart::VALUE_NAME
+/// [`OLD_VALUE_NAME`]: crate::system::autostart::OLD_VALUE_NAME
 #[derive(Debug, PartialEq, Eq)]
 struct AutostartPlan {
     ours: AutostartFix,
@@ -2512,7 +2512,7 @@ fn autostart_fix(
     replaces_v1: bool,
     exists: impl Fn(&std::path::Path) -> bool,
 ) -> AutostartFix {
-    let program = current.and_then(win_sys::autostart::program_of);
+    let program = current.and_then(crate::system::autostart::program_of);
     let named = |name: &str| program.as_ref().and_then(|p| p.file_name()).is_some_and(|n| n.eq_ignore_ascii_case(name));
     if replaces_v1 && named(bluecaster_core::compat::V1_EXE) {
         return if enabled { AutostartFix::Write } else { AutostartFix::Remove };
@@ -6581,8 +6581,8 @@ impl CoreState {
     /// session host (the agent's user's when the agent does the session's
     /// work).
     pub fn refresh_autostart(&self, replaces_v1: bool) {
+        use crate::system::autostart::{OLD_VALUE_NAME, VALUE_NAME};
         use session_host::autostart::get;
-        use win_sys::autostart::{OLD_VALUE_NAME, VALUE_NAME};
         // Service mode: the Run value belongs to the per-user core
         // (apply_autostart)
         if bluecaster_core::paths::service_mode() {
@@ -7204,7 +7204,7 @@ impl CoreState {
                 };
                 // The audio devices: only those are saved by an import
                 blocking(Box::new(move |_| {
-                    let list: Vec<WindowsPairedDevice> = win_sys::bt_paired::paired_through(&instance_id)
+                    let list: Vec<WindowsPairedDevice> = crate::system::bt_paired::paired_through(&instance_id)
                         .iter()
                         .filter(|d| d.is_a2dp_sink())
                         .map(|d| WindowsPairedDevice {
@@ -8217,7 +8217,7 @@ impl CoreState {
                     return Ok(json(&Vec::<WindowsPairedDevice>::new()));
                 }
                 blocking(Box::new(move |_| {
-                    let list: Vec<WindowsPairedDevice> = win_sys::bt_paired::devices_through(&instance_id)
+                    let list: Vec<WindowsPairedDevice> = crate::system::bt_paired::devices_through(&instance_id)
                         .iter()
                         .map(|d| WindowsPairedDevice {
                             address: bt_api::addr_str(&d.address),
@@ -8484,7 +8484,7 @@ impl CoreState {
             Method::DiagWifiScan => {
                 // Waits for the scan: off the runtime
                 blocking(Box::new(|_| {
-                    use win_sys::wlan::{ScanError, scan};
+                    use crate::system::wlan::{ScanError, scan};
                     match scan(std::time::Duration::from_secs(4)) {
                         Ok(aps) => {
                             let list: Vec<WifiAccessPoint> = aps
@@ -9330,6 +9330,7 @@ mod tests {
     /// Diagnostics for this PC's adapters, read-only: no adapter is opened,
     /// the settings folder is a new temporary one, masked as reports are.
     /// `cargo test -p bluecaster-core-exe this_pcs_diagnostics -- --ignored --nocapture`
+    #[cfg(windows)]
     #[test]
     #[ignore = "reads this PC's adapters, driver store and environment"]
     fn this_pcs_diagnostics() {
@@ -9364,10 +9365,11 @@ mod tests {
     fn what_a_repair_left_shows_until_the_adapter_runs() {
         use crate::driver::RepairMemo;
         use bluecaster_core::adapter_health::Facts;
-        use win_sys::device_health::DevNodeStatus;
+        use driver_info::node::DevNodeStatus;
         let runs = DevNodeStatus { present: true, started: true, driver_loaded: true, ..Default::default() };
         let pending = DevNodeStatus { need_restart: true, ..runs };
-        let facts = |status| Facts { driver: Some(win_sys::driver::DriverKind::WinUsb), status, ..Facts::default() };
+        let facts =
+            |status| Facts { driver: Some(crate::system::driver::DriverKind::WinUsb), status, ..Facts::default() };
         let key = |h: &Option<ipc::AdapterHealth>| h.as_ref().map(|h| (h.message.key.clone(), h.fix));
         // Nothing left: the rules alone
         assert_eq!(with_memo(None, &facts(runs), true), (None, false));
@@ -10945,6 +10947,7 @@ mod tests {
         assert_eq!(autostart_args(false), "");
     }
 
+    #[cfg(windows)]
     #[test]
     fn autostart_fix_takes_over_v1_and_leaves_other_programs_alone() {
         use AutostartFix::{Keep, Remove, Write};
@@ -10977,6 +10980,7 @@ mod tests {
         assert_eq!(fix(Some(r"C:\Tools\other.exe /x"), false), Keep);
     }
 
+    #[cfg(windows)]
     #[test]
     fn autostart_takes_over_the_old_value_of_a_core_or_v1() {
         use AutostartFix::{Keep, Remove, Write};

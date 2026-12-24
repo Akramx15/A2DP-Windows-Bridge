@@ -1,54 +1,63 @@
 //! bluecaster-core: BlueCaster's core as a program. On Windows
 //! (windows/start.rs) it is the resident process (core service, tray, IPC
-//! for the UI), and `--cli` runs the command line instead (same core, no tray
-//! and no IPC). Other systems have the command line only so far
-//! (portable/start.rs).
+//! for the UI), and `--cli` runs the command line instead (same core, no
+//! tray, and the IPC only with `--ipc`). Other systems have the command line
+//! only so far (portable/start.rs).
 //!
 //! A module declared for Windows alone below is one the resident process
-//! needs. Some use nothing of Windows themselves: they wait for the tray,
-//! the window's start and the IPC of the other systems.
+//! needs. Some use nothing of Windows themselves: they wait for the tray and
+//! the window's start of the other systems. What the other modules need of
+//! Windows is in `system`, or in a module with a twin in portable/.
 
 #![forbid(unsafe_code)]
 #![windows_subsystem = "windows"]
 
+mod bundle;
+mod classic;
 mod cli;
+mod crashes;
+mod diagnostics;
+#[cfg_attr(not(windows), path = "portable/driver.rs")]
+mod driver;
+mod gaia;
+mod gatt;
+mod handover;
+#[cfg_attr(not(windows), path = "portable/headless.rs")]
+mod headless;
+#[cfg_attr(not(windows), path = "portable/hotkeys.rs")]
+mod hotkeys;
+mod idle_listen;
 // The parts for the window's log view wait for the resident process
 #[cfg_attr(not(windows), allow(dead_code))]
 mod logging;
 mod os;
+mod pairing;
+mod rfcomm;
+#[cfg_attr(not(windows), path = "portable/rules.rs")]
+mod rules;
+mod sampler;
+mod server;
+// The parts for the tray and the start wait for the resident process
+#[cfg_attr(not(windows), allow(dead_code))]
+mod settings_backup;
 #[cfg_attr(windows, path = "windows/start.rs")]
 #[cfg_attr(not(windows), path = "portable/start.rs")]
 mod start;
+// The parts for the tray and the start wait for the resident process
+#[cfg_attr(not(windows), allow(dead_code))]
+mod state;
 mod stream_requests;
+#[cfg_attr(windows, path = "windows/system.rs")]
+#[cfg_attr(not(windows), path = "portable/system.rs")]
+mod system;
+#[cfg_attr(not(windows), path = "portable/vb_cable.rs")]
+mod vb_cable;
+mod zip;
 
 #[cfg(windows)]
 mod agent;
 #[cfg(windows)]
 mod agent_shell;
-#[cfg(windows)]
-mod bundle;
-#[cfg(windows)]
-mod classic;
-#[cfg(windows)]
-mod crashes;
-#[cfg(windows)]
-mod diagnostics;
-#[cfg(windows)]
-mod driver;
-#[cfg(windows)]
-mod gaia;
-#[cfg(windows)]
-mod gatt;
-#[cfg(windows)]
-mod handover;
-#[cfg(windows)]
-mod headless;
-#[cfg(windows)]
-mod hotkeys;
-#[cfg(windows)]
-mod idle_listen;
-#[cfg(windows)]
-mod pairing;
 #[cfg(windows)]
 mod quit;
 #[cfg(windows)]
@@ -58,25 +67,11 @@ mod resident;
 #[cfg(windows)]
 mod resync;
 #[cfg(windows)]
-mod rfcomm;
-#[cfg(windows)]
-mod rules;
-#[cfg(windows)]
-mod server;
-#[cfg(windows)]
 mod service_host;
 #[cfg(windows)]
 mod service_setup;
 #[cfg(windows)]
-mod settings_backup;
-#[cfg(windows)]
-mod state;
-#[cfg(windows)]
 mod tray_image;
-#[cfg(windows)]
-mod vb_cable;
-#[cfg(windows)]
-mod zip;
 
 use pipeline::path_thread;
 
