@@ -13,11 +13,13 @@ virtual audio cables, with less delay and unchanged samples.
 
 Status:
 
-- **A skeleton of the driver builds.** It describes one speaker with one
-  format. See
-  [drivers/bluecaster-audio/README.md](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md).
-- **No Windows has loaded it.** Everything below about run-time behaviour
-  comes from Microsoft's documentation and samples, not from our own tests.
+- **The driver runs in a test VM on Windows 11.** It has one speaker with one
+  format, and apps can play to it. The
+  [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
+  lists the test results.
+- **Windows 10, ARM64 and real PCs are untested.** Statements below about
+  run-time behaviour come from Microsoft's documentation and samples, unless
+  they say that we measured them.
 - **Nothing changes in the app.** Loopback and the bundled cables stay as
   they are. The new device will first appear in developer mode, beside them.
 - **No release ships the driver.** Windows needs a Microsoft-signed package,
@@ -65,8 +67,8 @@ to copy samples.
 removal and object lifetime go through WDF, as in the USB driver.
 
 **The main risk is Windows 10.** Microsoft documents ACX 1.1 for version 2004,
-but far fewer drivers use ACX than PortCls. A Windows 10 VM must load the
-driver before more is built on it. PortCls is the fallback.
+but far fewer drivers use ACX than PortCls. The driver works on Windows 11.
+We have no Windows 10 VM yet, so this risk remains. PortCls is the fallback.
 
 ### What Rust offers today
 
@@ -106,11 +108,12 @@ What the driver does for unchanged samples:
 - **Raw mode only.** Windows drivers declare formats per signal processing
   mode. The speaker declares its formats only for raw mode, and the INF
   registers no effects. Windows picks the closest supported mode when an app
-  asks for another one.
+  asks for another one. On Windows 11, shared and exclusive mode both work
+  this way.
 - **Several rates (later).** The speaker will offer 44.1, 48, 88.2 and 96 kHz,
   each with 16-bit, 24-bit in 32-bit and, if Windows accepts it, 32-bit float
   samples. In shared mode the user picks the rate in Windows' sound settings.
-  The skeleton offers 48 kHz with 24-bit in 32-bit samples.
+  Today the speaker offers 48 kHz with 24-bit in 32-bit samples.
 - **Volume control (later).** Without a volume element in the driver, Windows
   scales the samples itself. With one, the samples stay at full scale and
   the app gets the volume as a number, which it can send to the headphones.
@@ -124,7 +127,8 @@ that connects the app has to include this.
 Windows sends audio to a driver in packets. The length of a packet, the
 period, decides most of the delay.
 
-- **The default period is 10 ms.** The driver can offer shorter ones through
+- **The default period is 10 ms.** On Windows 11, the shared engine offers only
+  this period today, while exclusive mode goes down to 3 ms. The driver can offer shorter ones through
   the device property `DEVPKEY_KsAudio_PacketSize_Constraints2`, which must
   be set before Windows enables the audio interface.
 - **An app has to ask for a short period** through `IAudioClient3`. As soon as
@@ -177,7 +181,8 @@ events and positions the driver reports, so **the driver is the clock.**
 
 - **Today:** the position comes from the performance counter at the nominal
   rate. The timer only triggers the packet events. A late timer therefore
-  delays one event but never slows the stream.
+  delays one event but never slows the stream. In the VM, the stream's clock
+  stayed within 0.01 ppm of the performance counter for a minute.
 - **The problem:** Bluetooth headphones and voice links run on their own
   clocks. Over time the app would have too many or too few samples.
 - **The plan:** the app sends a rate correction in parts per million, and the
@@ -221,10 +226,10 @@ covers both drivers.
 
 Each stage is one pull request. All of them stay in developer mode.
 
-1. **Skeleton** (this one). Proves that an ACX driver can be written in Rust
+1. **Skeleton** (done). Proves that an ACX driver can be written in Rust
    and packaged.
-2. **First run in the test VM**, on Windows 11 and on Windows 10, with Driver
-   Verifier. Proves that the speaker appears, that an app plays at the right
+2. **First run in the test VM**, on Windows 11 (done) and on Windows 10 (open),
+   with Driver Verifier. Proves that the speaker appears, that an app plays at the right
    speed, and that the driver unloads cleanly. Decides between ACX and
    PortCls for good.
 3. **Contract crate and the read path.** Adds the private interface, pending

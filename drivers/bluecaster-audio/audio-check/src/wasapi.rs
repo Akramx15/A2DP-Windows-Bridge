@@ -18,15 +18,21 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
 };
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
-use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
+use windows::Win32::System::Threading::{
+    CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, WaitForSingleObject,
+};
 use windows::core::{GUID, HRESULT, Result};
 
 /// KSDATAFORMAT_SUBTYPE_IEEE_FLOAT
 const SUBTYPE_FLOAT: GUID = GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
 
+/// COM, and a priority that keeps other programs from delaying the audio
 pub fn init() -> Result<()> {
     // SAFETY: once, on the thread that makes every COM call.
-    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL)
+    }
 }
 
 /// A stereo format
