@@ -1055,7 +1055,8 @@ impl Equalizer {
     }
 
     fn flat(&self) -> u8 {
-        (self.steps - 1) / 2
+        // The headphones may state no steps at all
+        self.steps.saturating_sub(1) / 2
     }
 
     /// What is shown before a curve is read
@@ -2532,6 +2533,10 @@ mod tests {
         let even = Equalizer::parse(0x00, &hex("51 00 0A 0C 02 00 00 A0 00")).unwrap();
         assert!(!even.custom);
         assert_eq!(even.status().presets, ["Off", "Manual"]);
+        // No steps: the presets alone
+        let none = Equalizer::parse(0x00, &hex("51 00 0A 00 02 00 00 A0 00")).unwrap();
+        assert!(!none.custom && none.status().bands.is_empty());
+        assert_eq!(none.status().presets, ["Off", "Manual"]);
         // A curve's length must match its count
         assert_eq!(even.curve(&hex("57 00 00 0A 06 06")), None);
         assert_eq!(eq_type(Generation::V1, &hex("50 51")), Some(0x01));

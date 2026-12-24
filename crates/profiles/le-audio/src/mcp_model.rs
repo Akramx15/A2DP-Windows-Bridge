@@ -279,12 +279,13 @@ impl MediaInfo {
         }
         let mut p = self.position as i64;
         if self.state == STATE_PLAYING && self.rate > 0.0 {
-            p += (now_ms.saturating_sub(self.updated_ms) as f64 / 10.0 * self.rate) as i64;
+            // The rate is the player's word: it may be anything, infinity too
+            p = p.saturating_add((now_ms.saturating_sub(self.updated_ms) as f64 / 10.0 * self.rate) as i64);
         }
         if self.duration > 0 && p > self.duration as i64 {
             p = self.duration as i64;
         }
-        p.max(0) as i32
+        p.clamp(0, i32::MAX as i64) as i32
     }
 
     /// MCS Playback Speed: 64 * log2(rate), -128..127
@@ -661,6 +662,12 @@ mod tests {
         assert_eq!(playing(100, 1.0).position_now(60000), 1000);
         assert_eq!(playing(100, 1.0).position_now(4000), 100);
         assert_eq!(playing(-1, 1.0).position_now(6000), -1);
+        // A rate out of all bounds: the end of the track, if it is known
+        for rate in [1e300, f64::INFINITY] {
+            assert_eq!(playing(100, rate).position_now(6000), 1000);
+            assert_eq!(MediaInfo { duration: -1, ..playing(100, rate) }.position_now(6000), i32::MAX);
+        }
+        assert_eq!(playing(100, f64::NAN).position_now(6000), 100);
         let paused = MediaInfo { state: STATE_PAUSED, ..playing(100, 1.0) };
         assert_eq!(paused.position_now(60000), 100);
         assert_eq!(playing(0, 1.0).playback_speed(), 0);
