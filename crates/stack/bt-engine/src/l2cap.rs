@@ -18,8 +18,8 @@ use bt_proto::l2cap::{
     config_result, connection_result, frame, information, parse_frame, parse_signals, reject_reason,
 };
 
-use crate::Time;
 use crate::acl::Class;
+use crate::{Note, Time};
 
 /// Waiting for the answer to a Connection Request (RTX)
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -48,6 +48,10 @@ pub enum Client {
     SdpClient,
     SdpServer,
     A2dp,
+    Avrcp,
+    Rfcomm,
+    /// Channels of the application's own, and its SDP queries
+    App,
 }
 
 /// What a channel is opened with
@@ -66,6 +70,8 @@ pub struct ChannelConfig {
 pub enum CloseReason {
     /// We closed it
     Local,
+    /// Likewise, and the device never confirmed it
+    Unconfirmed,
     /// The device closed it
     Remote,
     LinkDown,
@@ -87,6 +93,7 @@ pub enum ChannelEvent {
     Incoming {
         cid: u16,
         handle: u16,
+        psm: u16,
     },
     /// It is open and takes payloads of up to `mtu` bytes
     Open {
@@ -119,6 +126,8 @@ pub enum Output {
         handle: u16,
     },
     Event(Client, ChannelEvent),
+    /// About the link with this handle
+    Note(u16, Note),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,9 +211,34 @@ impl L2cap {
         self.out.is_empty()
     }
 
-    /// Takes the channels devices open to `psm`
-    pub fn serve(&mut self, psm: u16, client: Client, config: ChannelConfig) {
-        self.servers.push(Server { psm, client, config });
+    /// Takes the channels devices open to `psm`; false when another client
+    /// does
+    pub fn serve(&mut self, psm: u16, client: Client, config: ChannelConfig) -> bool {
+        match self.servers.iter().find(|s| s.psm == psm) {
+            Some(s) => s.client == client,
+            None => {
+                self.servers.push(Server { psm, client, config });
+                true
+            }
+        }
+    }
+
+    /// Takes no more of them; those open stay
+    pub fn unserve(&mut self, psm: u16, client: Client) {
+        self.servers.retain(|s| s.psm != psm || s.client != client);
+    }
+
+    /// Closes every channel of a link; [`L2cap::is_closing`] until the
+    /// device has confirmed it
+    pub fn close_link(&mut self, now: Time, handle: u16) {
+        let all = self.channels.iter().filter(|c| c.handle == handle && !c.silent).map(|c| c.cid);
+        for cid in all.collect::<Vec<_>>() {
+            self.close(now, cid);
+        }
+    }
+
+    pub fn is_closing(&self, handle: u16) -> bool {
+        self.channels.iter().any(|c| c.handle == handle && matches!(c.state, State::Closing { .. }))
     }
 
     pub fn on_link_up(&mut self, handle: u16) {
@@ -225,6 +259,11 @@ impl L2cap {
             l.encrypted = ok;
         }
         let waits = |c: &Channel| c.handle == handle && matches!(c.state, State::SecureOut | State::SecureIn { .. });
+        let theirs = |c: &&Channel| c.handle == handle && matches!(c.state, State::SecureIn { .. });
+        let held = self.channels.iter().filter(theirs).count();
+        if ok && held > 0 {
+            self.out.push_back(Output::Note(handle, Note::ChannelsGoOn(held)));
+        }
         while let Some(i) = self.channels.iter().position(waits) {
             match (self.channels[i].state, ok) {
                 (State::SecureIn { id, .. }, true) => self.ask_client(i, id),
@@ -421,7 +460,7 @@ impl L2cap {
         let c = &mut self.channels[i];
         c.state = State::Deciding { id };
         c.deadline = None;
-        let (client, event) = (c.client, ChannelEvent::Incoming { cid: c.cid, handle: c.handle });
+        let (client, event) = (c.client, ChannelEvent::Incoming { cid: c.cid, handle: c.handle, psm: c.psm });
         self.event(client, event);
     }
 
@@ -577,6 +616,7 @@ impl L2cap {
             // Authentication pending
             self.respond(i, id, connection_result::PENDING, 1);
             self.channels[i].deadline = Some(now + SECURITY_GRACE);
+            self.out.push_back(Output::Note(handle, Note::ChannelWaits));
         } else {
             self.ask_client(i, id);
         }
@@ -721,8 +761,12 @@ impl L2cap {
                 }
                 State::SecureOut => self.remove(i, CloseReason::Security),
                 State::Requested { .. } => self.remove(i, CloseReason::NoAnswer),
-                State::Configuring => self.give_up(now, i, CloseReason::ConfigStalled),
-                State::Closing { .. } => self.remove(i, CloseReason::Local),
+                State::Configuring => {
+                    let note = Note::ConfigStalled { cid: c.cid, after: CONFIG_TIMEOUT };
+                    self.out.push_back(Output::Note(handle, note));
+                    self.give_up(now, i, CloseReason::ConfigStalled);
+                }
+                State::Closing { .. } => self.remove(i, CloseReason::Unconfirmed),
                 State::Deciding { .. } | State::Open => c.deadline = None,
             }
         }

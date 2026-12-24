@@ -105,6 +105,11 @@ pub enum SessionEvent {
     Failed(Step, Failure),
     /// In 0.1 ms
     Delay(u16),
+    /// An answer to nothing that was asked was ignored
+    Stray {
+        signal: u8,
+        awaited: u8,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -429,7 +434,12 @@ impl Session {
         let ours = |p: &mut Pending| {
             p.label == message.label && (p.signal == message.signal || message.kind == MessageKind::GeneralReject)
         };
-        let Some(pending) = self.pending.take_if(ours) else { return };
+        let Some(pending) = self.pending.take_if(ours) else {
+            if let Some(p) = &self.pending {
+                self.event(SessionEvent::Stray { signal: message.signal, awaited: p.signal });
+            }
+            return;
+        };
         let result = match message.kind {
             MessageKind::Accept => Ok(message.data),
             MessageKind::GeneralReject => Err(Failure::Rejected(error::NOT_SUPPORTED_COMMAND)),

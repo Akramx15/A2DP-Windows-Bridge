@@ -7,11 +7,12 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use bt_api::{
-    A2dpSetup, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, Host, HostEvent, InitFailure, RawSep,
-    ReconnectError, RemoteSeps, RfcommError, SepHint, SetConfiguration,
+    A2dpSetup, Button, CapsObserver, ConfigureError, ConnectFailure, EndpointDef, Host, HostEvent, InitFailure,
+    MediaKey, RawSep, ReconnectError, RemoteSeps, RfcommError, SepHint, SetConfiguration,
 };
 use bt_proto::avdtp::signal;
 use bt_proto::hci::status;
+use bt_stack::operation;
 use media_queue::MediaPacket;
 
 use super::*;
@@ -200,6 +201,44 @@ fn audio_waits_for_a_transport_without_room_for_data() {
 }
 
 #[test]
+fn more_headphones_have_a_queue_and_a_volume_of_their_own() {
+    let (fake, host) = start(Behaviour { tells_volume: true, ..paired() });
+    host.set_restore_volume(Some(99));
+    let mut out = host.output_connect(HEADPHONES, true).ok().unwrap();
+    let slot = out.slot;
+    // One connection to a device; the next headphones would get a new slot
+    assert!(host.output_connect(HEADPHONES, true).is_err());
+    assert!(!host.output_start(slot + 1) && host.output_configure(slot + 1, &rebuild(&out.caps).unwrap()).is_err());
+    assert!(host.output_configure(slot, &rebuild(&out.caps).unwrap()).is_ok() && host.output_start(slot));
+    let link = host.output_link(slot);
+    assert!(link.used && link.connected && link.streaming && !link.closed && link.mtu > 0);
+    // Nothing of it is the stream's
+    assert!(!host.is_connected() && !host.is_streaming() && !host.device_came_back(HEADPHONES));
+    let mut stream = host.take_media_sink().unwrap();
+    assert!(!stream.send(&packet(true)) && out.media.send(&packet(true)));
+    until("the packet", || fake.world().media == 1);
+    until("AVRCP", || host.output_link(slot).avrcp);
+    host.output_set_volume(slot, 40);
+    until("the volume", || fake.world().volumes == [40]);
+    until("its answer", || host.output_link(slot).volume == Some(40));
+    assert_eq!(host.remote_volume(), None);
+    host.output_close(slot);
+    let link = host.output_link(slot);
+    assert!(!link.used && link.closed && !link.avrcp && !fake.world().has_link() && !out.media.is_streaming());
+    // Without control there is no AVRCP, and the slot is free again
+    let out = host.output_connect(HEADPHONES, false).ok().unwrap();
+    assert!(out.slot == slot && host.output_configure(slot, &rebuild(&out.caps).unwrap()).is_ok());
+    assert!(host.output_start(slot));
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!host.output_link(slot).avrcp);
+    fake.world().link_down(status::REMOTE_POWER_OFF);
+    until("the loss", || host.output_link(slot).closed);
+    assert!(!host.output_link(slot).connected && !host.check_disconnected());
+    host.output_close(slot);
+    assert!(!host.output_link(slot).used);
+}
+
+#[test]
 fn a_transport_that_sends_no_more_is_a_lost_connection() {
     let (fake, host) = start(Behaviour { is_async: true, ..paired() });
     let events = host.take_events().unwrap();
@@ -227,7 +266,11 @@ fn no_answer_is_tried_three_times() {
     let (result, retries) = connect(&*host);
     assert!(result.is_ok());
     assert_eq!((retries, fake.world().pages), (2, 3));
+    // The link stays for the next connection, until it is dropped
     host.disconnect();
+    assert!(connect(&*host).0.is_ok() && fake.world().pages == 3);
+    host.disconnect();
+    host.drop_acl_link(Duration::from_secs(5));
     fake.world().how.pages = pages(4);
     assert_eq!(connect(&*host), (Err(ConnectFailure::NoAnswer), 2));
     assert_eq!(fake.world().pages, 6);
@@ -383,7 +426,9 @@ fn a_lost_stream_comes_back() {
     until("the loss", || host.check_disconnected());
     assert!(host.lost_to_the_device());
     assert!(matches!(host.reconnect(&|_| None), Err(ReconnectError::CodecGone)));
-    assert!(!fake.world().has_link() && !host.check_disconnected());
+    assert!(!host.is_connected() && !host.check_disconnected());
+    host.drop_acl_link(Duration::from_secs(5));
+    assert!(!fake.world().has_link());
     // A user's stop holds across the attempts
     host.cancel_pending_waits();
     let pages = fake.world().pages;
@@ -430,6 +475,85 @@ fn an_adapter_pulled_out_stalls_the_stack() {
     assert_eq!(connect(&*host), (Err(ConnectFailure::Stalled), 0));
     assert!(matches!(host.reconnect(&rebuild), Err(ReconnectError::Failed)));
     host.shutdown_lost();
+}
+
+#[test]
+fn volume_and_buttons() {
+    let (fake, host) = start(Behaviour { tells_volume: true, ..paired() });
+    let events = host.take_events().unwrap();
+    host.set_restore_volume(Some(40));
+    connect(&*host).0.unwrap();
+    until("the volume from before", || host.remote_volume() == Some(40));
+    let next = || events.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(next(), HostEvent::Volume(40));
+    host.request_volume(50);
+    assert_eq!(next(), HostEvent::Volume(50));
+    fake.world().turns_volume(70);
+    assert_eq!((next(), host.remote_volume()), (HostEvent::Volume(70), Some(70)));
+    let button = |pressed| HostEvent::Button { button: Button::Play, pressed, le_audio: false };
+    fake.world().presses(operation::PLAY);
+    assert_eq!([next(), next(), next()], [button(true), HostEvent::MediaKey(MediaKey::PlayPause), button(false)]);
+    host.set_media_keys(false);
+    fake.world().presses(operation::PLAY);
+    assert_eq!([next(), next()], [button(true), button(false)]);
+    assert_eq!(fake.world().volumes, [40, 50]);
+    host.disconnect();
+    until("the volume to be unknown", || host.remote_volume().is_none());
+}
+
+#[test]
+fn devices_around_and_their_names() {
+    let (fake, host) = start(paired());
+    let mut shown = Vec::new();
+    let found = host.scan_with(3, &mut |d| shown.push(d[0].name.clone()));
+    // Without a name in its answer it was asked for it
+    assert_eq!(shown, ["", "Fake"]);
+    assert_eq!((found.len(), found[0].addr, found[0].rssi), (1, HEADPHONES, -40));
+    assert!(found[0].is_audio() && !host.scan_stopped());
+    assert_eq!(host.remote_name(HEADPHONES).as_deref(), Some("Fake"));
+    // Stopped by the user as the first device is listed
+    fake.world().how.endless_inquiry = true;
+    let found = host.scan_with(60, &mut |_| host.stop_scan());
+    assert!(host.scan_stopped() && found.len() == 1);
+    assert_eq!(fake.world().commands.last(), Some(&0x0402));
+}
+
+#[test]
+fn a_makers_own_services() {
+    use bt_api::{L2capCloseReason as Reason, L2capError, L2capEvent, L2capSink, ServicesError};
+    let (fake, host) = start(paired());
+    let (tx, told) = mpsc::channel();
+    let sink = move || -> L2capSink {
+        let tx = tx.clone();
+        Box::new(move |id, event| tx.send((id, event)).is_ok())
+    };
+    assert_eq!(host.l2cap_open(HEADPHONES, fake::VENDOR, sink()), Err(L2capError::NotConnected));
+    assert_eq!(host.device_services(HEADPHONES), Err(ServicesError::NotConnected));
+    play(&*host);
+    assert_eq!(host.device_services(HEADPHONES), Ok(vec![]));
+    let rfcomm = host.rfcomm_open(HEADPHONES, [7; 16], Box::new(|_, _| true));
+    assert_eq!(rfcomm, Err(RfcommError::ServiceNotFound));
+    assert_eq!(host.rfcomm_send(1, vec![1]).wait(), Err(RfcommError::NoChannel));
+
+    let next = || told.recv_timeout(Duration::from_secs(5)).unwrap();
+    let ours = host.l2cap_open(HEADPHONES, fake::VENDOR, sink()).unwrap();
+    assert_eq!(host.l2cap_send(ours.id, vec![1, 2]).wait(), Ok(()));
+    assert_eq!(next(), (ours.id, L2capEvent::Data(vec![1, 2])));
+    let too_long = vec![0; usize::from(ours.mtu) + 1];
+    assert_eq!(host.l2cap_send(ours.id, too_long).wait(), Err(L2capError::TooLong));
+    assert_eq!(
+        (host.l2cap_close(ours.id).wait(), host.l2cap_close(ours.id).wait()),
+        (Ok(()), Err(L2capError::NoChannel))
+    );
+
+    let listener = host.l2cap_listen(HEADPHONES, fake::VENDOR, Box::new(move || Some(sink()))).unwrap();
+    fake.world().opens(fake::VENDOR);
+    let (theirs, L2capEvent::Opened(opened)) = next() else { panic!() };
+    assert!(theirs == opened.id && theirs != ours.id && theirs != listener);
+    host.disconnect();
+    assert_eq!(next(), (theirs, L2capEvent::Closed(Reason::Disconnected)));
+    // It went with the connection
+    assert_eq!(host.l2cap_unlisten(listener).wait(), Err(L2capError::NoChannel));
 }
 
 #[test]
@@ -511,11 +635,6 @@ fn a_role_not_there_yet_answers_at_once() {
     let (_fake, host) = start(paired());
     assert!(!host.gatt_ready() && !host.le_ready() && !host.asha_ready());
     assert!(!host.voice_enabled() && !host.hid_enabled() && host.hid_le_unavailable());
-    assert!(host.scan(30).is_empty() && host.remote_name(HEADPHONES).is_none());
-    assert_eq!(host.rfcomm_open(HEADPHONES, [0; 16], Box::new(|_, _| true)), Err(RfcommError::ServiceNotFound));
-    assert_eq!(host.rfcomm_send(1, vec![1]).wait(), Err(RfcommError::NoChannel));
-    assert_eq!(host.l2cap_send(1, vec![1]).wait(), Err(bt_api::L2capError::NoChannel));
-    assert!(host.device_services(HEADPHONES).is_err() && host.output_connect(HEADPHONES, false).is_err());
     assert!(host.remote_volume().is_none() && !host.volume_watch().is_zero());
     assert_eq!(host.le_iso_buffers(), (0, 0));
 }

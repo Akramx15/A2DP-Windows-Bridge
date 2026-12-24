@@ -106,9 +106,9 @@ but it needs permission to create symbolic links (Developer Mode or an
 elevated shell). With current Cargo, its scripts can also fail to link
 (LNK1104) because their paths exceed 260 characters.
 
-`Cargo.lock` names the version of `driver-proto`, which is the app's
-version. After a version bump, `cargo update driver-proto` brings the entry
-up to date. A build without `--locked` does the same.
+`Cargo.lock` names the versions of `driver-proto` and `driver-logic`, which are
+the app's version. After a version bump, `cargo update driver-proto driver-logic`
+brings both entries up to date. A build without `--locked` does the same.
 
 ### CI
 

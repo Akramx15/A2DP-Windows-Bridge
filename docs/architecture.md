@@ -183,9 +183,9 @@ Every other crate takes what it needs from the operating system through a hook o
 
 | Folder | Crate | Does |
 |:--|:--|:--|
-| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); app list, test tone, reopening a source that stopped (`supervise`) |
+| `crates/audio` | `audio-capture` | WASAPI capture (`wasapi` crate): system loopback, virtual device, one application (process loopback); on Linux, PipeWire capture (`pipewire` crate): default output device, BlueCaster's own output device; app list, test tone, reopening a source that stopped (`supervise`) |
 | `crates/audio` | `audio-render` | Playback in Windows: the headset microphone and the A2DP sink tool's music played on an output device (WASAPI), WAV files, test signals on a second output |
-| `crates/audio` | `audio-devices` | Windows' audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer) |
+| `crates/audio` | `audio-devices` | The system's audio devices: device lists, the default device, output volume, per-app volume (Volume Mixer, Windows only) |
 | `crates/audio` | `audio-driver-proto` | The messages between the app and BlueCaster's own virtual audio driver |
 | `crates/audio` | `pcm-link` | PCM between two processes: a lock-free ring in shared memory and a wake event |
 | `crates/audio` | `test-signal` | Test signals for measurements (tone, sweep, noise, clicks) and WAV files of them |
@@ -428,11 +428,15 @@ The 2.0.2 betas had one codec order for all devices, `auto_order` in settings.js
 
 ### Audio capture (`audio-capture`)
 
-Captures audio in real time using the Windows Audio Session API.
+Captures audio in real time. On Windows, `audio-capture` uses the Windows Audio Session API:
 
 - **Sources**: system loopback of the default output device, loopback of a chosen (virtual) device, or process loopback of one application and its child processes (Windows 10 build 19041 or later)
 - **Format**: delivers the device's shared-mode mix format (usually float32). The pipeline converts it for the encoder.
 - **Application mode**: waits for the application to start, and resumes capturing it after a restart
+- **On Linux** (`src/linux/`), captures through PipeWire (`pipewire` crate), without a single-application source.
+  - System loopback records the default output device and follows when the default changes.
+  - The virtual device is BlueCaster's own virtual audio device (speaker only). The device is the capture stream itself, so it exists only during a capture and needs no driver. The [Windows driver](virtual-audio-driver-dev) for the same purpose is in development.
+  - PipeWire converts the sound to the requested rate, and delivers float32 on its real-time thread.
 - **App volume** (`audio-devices`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
   - A session's volume applies to loopback capture.
   - This holds even while the core mutes that output during a System Loopback stream (`bluecaster-core::mute_output`).

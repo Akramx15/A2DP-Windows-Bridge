@@ -736,6 +736,10 @@ fn app_capture_unsupported() -> Msg {
     Msg::new("error.wasapi_init")
 }
 
+/// No output device at all. The first message names Windows' remedies
+const NO_OUTPUT_DEVICE: &str =
+    if cfg!(target_os = "linux") { "error.no_output_device_linux" } else { "error.no_output_device" };
+
 /// Opens a source at the stream's rate, not started yet: a device's capture,
 /// or None for an application ([`start_source`] attaches to it). The error is
 /// what ends the session.
@@ -778,12 +782,14 @@ fn open_source(request: &SourceRequest, rate: u32) -> Result<Option<(DeviceSourc
         Ok((c, side)) => Ok(Some((DeviceSource::new(source, options, side), c))),
         Err(e) => {
             tracing::error!("audio capture: {e}");
-            let key = if matches!(request, SourceRequest::VirtualDevice { .. }) {
+            let key = if matches!(e, CaptureError::NoAudioServer) {
+                "error.no_audio_server"
+            } else if matches!(request, SourceRequest::VirtualDevice { .. }) {
                 "error.virtual_capture_init"
             } else if matches!(e, CaptureError::NoDevice) {
                 // System Loopback on a PC where Windows has no output device
                 // at all (no speakers, no virtual cable): #982
-                "error.no_output_device"
+                NO_OUTPUT_DEVICE
             } else {
                 "error.wasapi_init"
             };

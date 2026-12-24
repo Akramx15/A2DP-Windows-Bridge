@@ -84,6 +84,8 @@
   "error.no_compatible_codec": "L'appareil n'a aucun codec compatible",
   "error.wasapi_init": "Impossible de démarrer la capture audio",
   "error.no_output_device": "Aucun périphérique de sortie audio n’est disponible dans Windows. Installez VB-CABLE dans l’écran Périphériques audio, ou activez un périphérique de sortie dans les paramètres Son de Windows.",
+  "error.no_output_device_linux": "Aucun périphérique de sortie audio n’a été trouvé. Vérifiez le périphérique de sortie dans les paramètres de son du système.",
+  "error.no_audio_server": "BlueCaster ne peut pas capturer le son, car PipeWire n’est pas en cours d’exécution. Installez ou démarrez PipeWire, puis reconnectez l’appareil.",
   "error.codec_configure": "Impossible de configurer le codec",
   "error.codec_unsupported_refused": "L'appareil audio ne prend pas en charge %s. Choisissez un autre codec ou activez la sélection automatique.",
   "error.codec_unlisted_refused": "L'appareil audio ne prend pas en charge ces réglages %s. Dans les réglages du codec, affichez uniquement les options prises en charge.",

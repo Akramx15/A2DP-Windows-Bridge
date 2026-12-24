@@ -43,6 +43,8 @@ pub mod usb_hid;
 pub mod usb_link;
 
 pub use hci_socket::HciSocketTransport;
+#[cfg(debug_assertions)]
+pub use source::EmulatedShare;
 pub use source::{Transport, TransportConfig};
 pub use tcp::TcpH4;
 pub use usb::{UsbCandidate, UsbSelector, UsbTransport, usb_backend};

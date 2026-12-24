@@ -13,12 +13,12 @@ use bt_proto::hci::status;
 use bt_proto::l2cap::{DEFAULT_MTU, connection_result, psm};
 use bt_proto::sdp::{attribute, uuid};
 
-use crate::Time;
 use crate::acl::{AclTx, Class};
 use crate::avdtp::{Failure, LocalEndpoint, RemoteEndpoint, Session, SessionEvent, Step, StreamConfig};
 use crate::l2cap::{ChannelConfig, ChannelEvent, Client, CloseReason, L2cap};
 use crate::link::Links;
 use crate::sdp::{Answer, QueryError, SdpClient};
+use crate::{Note, Time};
 
 /// From the link to the list of endpoints. Every step has its own, shorter
 /// limit; this one is for a device that is slow in all of them.
@@ -82,6 +82,19 @@ pub enum A2dpEvent {
         addr: BdAddr,
         failure: ConnectFailure,
     },
+    /// The connection was given up; its link stays, unless the device
+    /// confirmed nothing ([`Note::Silent`])
+    Released {
+        addr: BdAddr,
+    },
+    /// All of its channels are closed: the link is dropped next
+    Dropping {
+        addr: BdAddr,
+    },
+    Note {
+        addr: BdAddr,
+        note: Note,
+    },
     /// The link is gone, and with it the stream (HCI reason)
     Disconnected {
         addr: BdAddr,
@@ -109,6 +122,7 @@ enum Phase {
 enum After {
     Suspend,
     Close,
+    Release,
     Disconnect,
 }
 
@@ -135,6 +149,13 @@ struct Peer {
     session: Option<Session>,
     endpoints: Vec<RemoteEndpoint>,
     after_media: Option<(After, Time)>,
+    /// The stream and its signaling are closed; the link's other channels
+    /// are closing
+    closing_link: bool,
+    /// Leaving, but not the link
+    keep_link: bool,
+    /// The device did not confirm the end of the signaling channel
+    silent: bool,
 }
 
 #[derive(Debug)]
@@ -183,6 +204,9 @@ impl A2dp {
             session: None,
             endpoints: Vec::new(),
             after_media: None,
+            closing_link: false,
+            keep_link: false,
+            silent: false,
         });
         self.peers.len() - 1
     }
@@ -219,22 +243,45 @@ impl A2dp {
     /// over is sent first.
     pub fn disconnect(&mut self, now: Time, core: &mut Core, addr: BdAddr) {
         let Some(i) = self.by_addr(addr) else {
-            // A link the device opened and has not used
-            if let Some(handle) = core.links.handle(addr) {
-                core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+            // A link the device opened and has not used, or one left by
+            // `release`; other channels may run over it
+            if let Some(handle) = core.links.handle(addr).filter(|&h| core.links.is_up(h)) {
+                let i = self.add(addr, Some(handle), Phase::Leaving, Some(now + LEAVE_TIMEOUT));
+                self.leave(now, core, i);
             }
             return;
         };
         match self.peers[i].phase {
             Phase::Page => core.links.cancel_connect(now, addr),
-            // Not connected again once the old link is gone
             Phase::Leaving => {
-                if std::mem::take(&mut self.peers[i].wanted) {
-                    self.out.push_back(A2dpEvent::ConnectFailed { addr, failure: ConnectFailure::Cancelled });
+                self.unwant(i);
+                let p = &mut self.peers[i];
+                // The link goes as well now
+                if std::mem::take(&mut p.keep_link) {
+                    self.out.push_back(A2dpEvent::Released { addr });
                 }
             }
             Phase::Up => self.after_media(now, core, i, After::Disconnect),
             _ => self.fail(now, core, i, ConnectFailure::Cancelled),
+        }
+    }
+
+    /// Not connected again once the old link is gone
+    fn unwant(&mut self, i: usize) {
+        let p = &mut self.peers[i];
+        if std::mem::take(&mut p.wanted) {
+            self.out.push_back(A2dpEvent::ConnectFailed { addr: p.addr, failure: ConnectFailure::Cancelled });
+        }
+    }
+
+    /// Closes everything but the link: [`A2dpEvent::Released`] follows. A
+    /// connect under way is given up with its link.
+    pub fn release(&mut self, now: Time, core: &mut Core, addr: BdAddr) {
+        match self.by_addr(addr) {
+            None => self.out.push_back(A2dpEvent::Released { addr }),
+            Some(i) if self.peers[i].phase == Phase::Up => self.after_media(now, core, i, After::Release),
+            Some(i) if self.peers[i].phase == Phase::Leaving => self.unwant(i),
+            Some(_) => self.disconnect(now, core, addr),
         }
     }
 
@@ -320,6 +367,9 @@ impl A2dp {
             p.handle = Some(handle);
             p.phase = Phase::Secure;
             p.deadline = Some(now + CONNECT_TIMEOUT);
+            if !core.links.is_encrypted(handle) {
+                self.out.push_back(A2dpEvent::Note { addr, note: Note::SecuresFirst });
+            }
             core.links.secure(now, handle);
         }
     }
@@ -369,7 +419,7 @@ impl A2dp {
 
     pub fn on_channel(&mut self, now: Time, core: &mut Core, event: ChannelEvent) {
         match event {
-            ChannelEvent::Incoming { cid, handle } => self.on_incoming(now, core, cid, handle),
+            ChannelEvent::Incoming { cid, handle, .. } => self.on_incoming(now, core, cid, handle),
             ChannelEvent::Open { cid, handle, mtu } => self.on_open(now, core, cid, handle, mtu),
             ChannelEvent::Data { cid, data } => {
                 let Some(i) = self.peers.iter().position(|p| p.signaling == Some(cid)) else { return };
@@ -395,6 +445,9 @@ impl A2dp {
             Some(_) => return core.l2cap.refuse(cid, connection_result::NO_RESOURCES),
             None if p.signaling.is_none() => {
                 core.sdp.cancel(now, &mut core.l2cap, Client::A2dp, handle);
+                if p.phase == Phase::Sdp {
+                    self.out.push_back(A2dpEvent::Note { addr, note: Note::QueryDropped });
+                }
                 p.phase = Phase::Signaling;
                 p.signaling = Some(cid);
                 p.theirs = Some(cid);
@@ -456,6 +509,7 @@ impl A2dp {
             }
             p.session = None;
             p.discover_at = None;
+            p.silent = reason == CloseReason::Unconfirmed;
             match (p.phase, reason) {
                 (Phase::Leaving, _) => self.leave(now, core, i),
                 // Nothing can be asked of it any more. Headphones turned off
@@ -568,8 +622,49 @@ impl A2dp {
         self.check_media(now, core);
     }
 
-    /// Goes on with what waited for the audio to be sent
-    pub fn check_media(&mut self, now: Time, core: &mut Core) {
+    /// Drops the links whose last channels have closed, or lets them go
+    fn check_closing(&mut self, now: Time, core: &mut Core) {
+        let closed =
+            |p: &Peer, core: &Core| p.closing_link && p.handle.is_some_and(|handle| !core.l2cap.is_closing(handle));
+        while let Some(i) = self.peers.iter().position(|p| closed(p, core)) {
+            let p = &mut self.peers[i];
+            let (addr, Some(handle)) = (p.addr, p.handle) else { return };
+            if p.keep_link && p.silent {
+                self.drop_silent(now, core, i);
+            } else if p.keep_link {
+                let p = self.peers.remove(i);
+                self.out.push_back(A2dpEvent::Released { addr });
+                if p.wanted {
+                    self.connect(now, core, addr);
+                }
+            } else {
+                p.closing_link = false;
+                p.deadline = None;
+                self.out.push_back(A2dpEvent::Dropping { addr });
+                core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+            }
+        }
+    }
+
+    /// A device that confirms nothing: nothing more would come over its link
+    fn drop_silent(&mut self, now: Time, core: &mut Core, i: usize) {
+        let p = &mut self.peers[i];
+        (p.keep_link, p.closing_link, p.deadline) = (false, false, None);
+        self.out.push_back(A2dpEvent::Note { addr: p.addr, note: Note::Silent });
+        self.out.push_back(A2dpEvent::Released { addr: p.addr });
+        if let Some(handle) = p.handle {
+            core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+        }
+    }
+
+    /// Goes on with what waited for the audio to be sent, or for channels
+    /// to close
+    pub fn check(&mut self, now: Time, core: &mut Core) {
+        self.check_media(now, core);
+        self.check_closing(now, core);
+    }
+
+    fn check_media(&mut self, now: Time, core: &mut Core) {
         for i in 0..self.peers.len() {
             let p = &mut self.peers[i];
             let (Some((after, deadline)), Some(handle)) = (p.after_media, p.handle) else { continue };
@@ -579,8 +674,9 @@ impl A2dp {
             core.tx.drop_media(handle);
             p.after_media = None;
             match (after, p.session.as_mut()) {
-                (After::Disconnect, _) => {
+                (After::Disconnect | After::Release, _) => {
                     p.phase = Phase::Leaving;
+                    p.keep_link = after == After::Release;
                     p.deadline = Some(now + LEAVE_TIMEOUT);
                     self.leave(now, core, i);
                 }
@@ -592,7 +688,8 @@ impl A2dp {
         }
     }
 
-    /// The next step down: the stream, the signaling channel, the link
+    /// The next step down: the stream, the signaling channel, what else runs
+    /// over the link, the link
     fn leave(&mut self, now: Time, core: &mut Core, i: usize) {
         let p = &mut self.peers[i];
         let Some(handle) = p.handle else { return };
@@ -600,8 +697,8 @@ impl A2dp {
             (Some(s), Some(_)) => s.close(now),
             (_, Some(cid)) => core.l2cap.close(now, cid),
             (_, None) => {
-                p.deadline = None;
-                core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
+                p.closing_link = true;
+                core.l2cap.close_link(now, handle);
             }
         }
     }
@@ -609,6 +706,9 @@ impl A2dp {
     pub fn on_link_down(&mut self, now: Time, core: &mut Core, handle: u16, reason: u8) {
         let Some(i) = self.by_handle(handle) else { return };
         let p = self.peers.remove(i);
+        if p.keep_link {
+            self.out.push_back(A2dpEvent::Released { addr: p.addr });
+        }
         if p.told {
             self.out.push_back(A2dpEvent::Disconnected { addr: p.addr, reason });
         }
@@ -654,7 +754,9 @@ impl A2dp {
             let p = &mut self.peers[i];
             p.deadline = None;
             match (p.phase, p.handle) {
+                (Phase::Leaving, _) if p.keep_link => self.drop_silent(now, core, i),
                 (Phase::Leaving, Some(handle)) => {
+                    p.closing_link = false;
                     core.links.disconnect(now, handle, status::REMOTE_USER_TERMINATED);
                 }
                 _ => self.fail(now, core, i, ConnectFailure::Stalled),
