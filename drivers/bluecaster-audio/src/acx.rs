@@ -4,7 +4,7 @@
 use core::mem::size_of;
 use core::sync::atomic::AtomicU32;
 
-use wdk_sys::{GUID, ULONG};
+use wdk_sys::{_WDF_EXECUTION_LEVEL, _WDF_SYNCHRONIZATION_SCOPE, GUID, ULONG};
 
 pub use bindings::*;
 
@@ -61,12 +61,21 @@ macro_rules! sized {
 }
 sized! {
     ACX_DRIVER_CONFIG
-    ACX_DEVICEINIT_CONFIG
     ACX_DEVICE_CONFIG
     ACX_PIN_CALLBACKS
     ACX_STREAM_CALLBACKS
     ACX_RT_STREAM_CALLBACKS
     ACX_RTPACKET
+}
+
+/// ACX_DEVICEINIT_CONFIG_INIT
+pub fn device_init_config() -> ACX_DEVICEINIT_CONFIG {
+    ACX_DEVICEINIT_CONFIG {
+        Size: size_of::<ACX_DEVICEINIT_CONFIG>() as ULONG,
+        SynchronizationScope: _WDF_SYNCHRONIZATION_SCOPE::WdfSynchronizationScopeNone,
+        ExecutionLevel: _WDF_EXECUTION_LEVEL::WdfExecutionLevelPassive,
+        ..Default::default()
+    }
 }
 
 /// ACX_PIN_CONFIG_INIT
