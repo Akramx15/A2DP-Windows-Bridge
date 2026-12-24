@@ -46,9 +46,8 @@ impl Links for StackHost {
         self.shared.update(|s| matches!(s.lost_reason, status::REMOTE_USER_TERMINATED | status::REMOTE_POWER_OFF))
     }
 
-    /// Mostly the link is down already: ending the A2DP connection takes it
-    /// along. The stack's own limits hold instead of `timeout`: it closes
-    /// the channels first, and each step has a limit.
+    /// The stack's own limits hold instead of `timeout`: it closes the
+    /// channels first, and each step has a limit.
     fn drop_acl_link(&self, _timeout: Duration) {
         if let Some(addr) = self.shared.update(|s| s.target)
             && !self.end_link(addr)

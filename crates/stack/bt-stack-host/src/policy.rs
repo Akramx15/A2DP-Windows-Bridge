@@ -48,6 +48,17 @@ fn classify(failure: Failed) -> ConnectFailure {
     }
 }
 
+/// Likewise, of the stack's answer; `stalled`: the stack ended by itself
+pub(crate) fn connect_error(e: Error, stalled: bool) -> ConnectFailure {
+    match e {
+        Error::Connect(f) => classify(f),
+        Error::Cancelled => ConnectFailure::Cancelled,
+        Error::Timeout => ConnectFailure::LinkLost,
+        Error::Stopped(_) if stalled => ConnectFailure::Stalled,
+        _ => ConnectFailure::Other,
+    }
+}
+
 /// Whether the device turned the stored key down, rather than the
 /// authentication being cut short
 fn key_turned_down(collision: bool, encrypted: bool) -> bool {
@@ -73,33 +84,30 @@ impl StackHost {
             s.caps = RemoteSeps::default();
             s.last_failure = None;
             s.security = None;
+            s.encryption_collided = false;
+            s.config_stalled = false;
         });
         let result = self.stack.connect(BdAddr(addr));
-        let (result, wants_central) = self.shared.update(|s| {
+        let (result, wants_clock) = self.shared.update(|s| {
             s.connecting = false;
             let result = match result {
                 Ok(_) if s.connected => Ok(s.caps.clone()),
                 // It went again at once
                 Ok(_) => Err(ConnectFailure::LinkLost),
-                Err(Error::Connect(f)) => {
-                    if let Failed::Security(status) = f {
+                Err(e) => {
+                    if let Error::Connect(Failed::Security(status)) = e {
                         s.security = Some(status);
                     }
-                    Err(classify(f))
+                    Err(connect_error(e, s.stalled))
                 }
-                Err(Error::Cancelled) => Err(ConnectFailure::Cancelled),
-                Err(Error::Timeout) => Err(ConnectFailure::LinkLost),
-                Err(Error::Stopped(_)) if s.stalled => Err(ConnectFailure::Stalled),
-                Err(_) => Err(ConnectFailure::Other),
             };
             s.last_failure = result.as_ref().err().copied();
-            let wants = s.link(addr).is_some_and(|l| l.wants_central && !l.central);
+            let wants = s.link(addr).is_some_and(|l| l.wants_clock);
             (result, wants && s.connected)
         });
         self.shared.publish_link();
-        if wants_central {
-            tracing::info!("role switch: asking to be the central of the A2DP link");
-            self.stack.request_central(BdAddr(addr));
+        if wants_clock {
+            self.stack.follow_clock(BdAddr(addr));
         }
         result
     }
@@ -222,6 +230,8 @@ impl StackHost {
                         tracing::warn!(
                             "authentication failed (0x{status:02X}) after the stored link key encrypted the link: trying again with it"
                         );
+                    } else if self.shared.update(|s| s.encryption_collided) {
+                        tracing::info!("the device did not encrypt the link: connecting over a new link");
                     } else {
                         tracing::warn!(
                             "authentication collided with the device's own (0x{status:02X}): trying again with the stored link key"
@@ -319,21 +329,9 @@ impl StackHost {
         } else {
             tracing::info!("reconnecting to {}", addr_str(&addr));
         }
-        let mut result = self.attempt(addr);
-        // On the link headphones opened as they were turned on, every
-        // authentication collided with theirs (EDIFIER W830NB, #775)
-        let collision = self.shared.update(|s| s.security).filter(|&s| auth_collision(s));
-        if result == Err(ConnectFailure::AuthFailed)
-            && let Some(status) = collision
-        {
-            tracing::warn!(
-                "the device's authentication collided with ours (0x{status:02X}): reconnecting over a new link"
-            );
-            if !self.pause(&cancelled) {
-                return Err(ReconnectError::Failed);
-            }
-            result = self.attempt(addr);
-        }
+        self.shared.update(|s| s.reconnecting = true);
+        let result = self.reach_again(addr, &cancelled);
+        self.shared.update(|s| s.reconnecting = false);
         match result {
             Ok(remote) => self.configure_and_start(remote, &last.config, rebuild),
             Err(_) => {
@@ -341,6 +339,24 @@ impl StackHost {
                 Err(ReconnectError::Failed)
             }
         }
+    }
+
+    fn reach_again(&self, addr: Addr, cancelled: &dyn Fn() -> bool) -> Result<RemoteSeps, ConnectFailure> {
+        let result = self.attempt(addr);
+        // On the link headphones opened as they were turned on, every
+        // authentication collided with theirs (EDIFIER W830NB, #775)
+        let (status, encryption) = self.shared.update(|s| (s.security, s.encryption_collided));
+        let Some(status) = status.filter(|&s| auth_collision(s) && result == Err(ConnectFailure::AuthFailed)) else {
+            return result;
+        };
+        if encryption {
+            tracing::info!("the device did not encrypt the link: reconnecting over a new link");
+        } else {
+            tracing::warn!(
+                "the device's authentication collided with ours (0x{status:02X}): reconnecting over a new link"
+            );
+        }
+        if self.pause(cancelled) { self.attempt(addr) } else { Err(ConnectFailure::Cancelled) }
     }
 }
 

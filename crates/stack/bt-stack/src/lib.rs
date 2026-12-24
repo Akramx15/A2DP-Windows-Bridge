@@ -12,8 +12,10 @@
 
 #![forbid(unsafe_code)]
 
+mod channels;
 mod loader;
 mod media;
+mod playback;
 mod run;
 #[cfg(test)]
 mod tests;
@@ -30,11 +32,20 @@ use bt_hci::{HostSink, TransportSource, UsbNeeds};
 use media_queue::{LinkStats, MediaSink};
 
 pub use bt_engine::a2dp::ConnectFailure;
+pub use bt_engine::app::SendError;
 pub use bt_engine::avdtp::{Failure, LocalEndpoint, RemoteEndpoint, SessionEvent, Step, StreamConfig};
-pub use bt_engine::hci::{ControllerInfo, Fault};
-pub use bt_engine::{Config, Event, Role};
+pub use bt_engine::avrcp::AvrcpEvent;
+pub use bt_engine::channels::{End, Target};
+pub use bt_engine::details::Detail;
+pub use bt_engine::hci::{ControllerInfo, Fault, OPTIONAL_TIMEOUT};
+pub use bt_engine::inquiry::{InquiryEvent, PagingHint};
+pub use bt_engine::sdp::QueryError;
+pub use bt_engine::{Config, Event, Note, Role};
 pub use bt_proto::BdAddr;
+pub use bt_proto::avrcp::operation;
 pub use bt_proto::hci::status;
+pub use bt_proto::sdp;
+pub use channels::{Accept, ChannelEnd, ChannelError, ChannelEvent, ChannelSink, Done, next_channel_id};
 pub use loader::{LoadFailure, LoaderSetup};
 
 /// Longer than the engine's own bring-up takes to give up
@@ -159,6 +170,7 @@ enum Request {
     Start,
     Suspend,
     Close,
+    Release,
     Disconnect,
 }
 
@@ -179,11 +191,22 @@ enum Message {
     TransportFailed(String),
     /// Audio is in the queue
     Media,
+    /// More headphones, whether their AVRCP is wanted, and their queue
+    AddOutput(BdAddr, bool, Box<media::Media>),
+    RemoveOutput(BdAddr),
     Request(BdAddr, Request, Reply),
     Cancel,
     Probe(Sender<()>),
     AfhChannels([u8; 10]),
-    Central(BdAddr),
+    FollowClock(BdAddr),
+    Inquire(u8),
+    CancelInquiry,
+    AskName(BdAddr, PagingHint, Duration),
+    CancelName,
+    Channel(channels::Request),
+    Volume(BdAddr, u8),
+    RestoreVolume(Option<u8>),
+    MediaKeys(bool),
     /// End; `lost`: without a word to the adapter, which is not there
     Stop {
         lost: bool,
@@ -266,23 +289,29 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// Both ends of a queue for one stream's audio
+fn media_queue(messages: &Sender<Message>, stats: Arc<LinkStats>) -> (MediaSink, media::Media) {
+    // One message for however many packets, until the thread looks
+    let woken = Arc::new(AtomicBool::new(false));
+    let wake = {
+        let (messages, woken) = (messages.clone(), woken.clone());
+        move || {
+            if !woken.swap(true, Ordering::AcqRel) {
+                let _ = messages.send(Message::Media);
+            }
+        }
+    };
+    let (sink, queue, streaming) = media_queue::media::queue(stats.clone(), Arc::new(wake));
+    (sink, media::Media::new(queue, streaming, woken, stats))
+}
+
 impl Stack {
     /// Starts the stack and waits until the controller is set up
     pub fn start(setup: Setup) -> Result<Stack, StartError> {
         let (messages, inbox) = mpsc::channel();
         let (ready, ready_out) = mpsc::channel();
         let (ending, ended) = mpsc::channel();
-        // One message for however many packets, until the thread looks
-        let woken = Arc::new(AtomicBool::new(false));
-        let wake = {
-            let (messages, woken) = (messages.clone(), woken.clone());
-            move || {
-                if !woken.swap(true, Ordering::AcqRel) {
-                    let _ = messages.send(Message::Media);
-                }
-            }
-        };
-        let (sink, queue, streaming) = media_queue::media::queue(setup.stats.clone(), Arc::new(wake));
+        let (sink, media) = media_queue(&messages, setup.stats.clone());
         let host = Arc::new(Inbox { messages: messages.clone(), running: AtomicBool::new(true) });
         tracing::debug!("starting on {:?}", setup.transport);
         let loading = if setup.loader.is_some() { loader::LOADER_TIMEOUT } else { Duration::ZERO };
@@ -291,7 +320,6 @@ impl Stack {
             .spawn(move || {
                 let _ending = ending;
                 let _priority = setup.thread_priority.map(|raise| raise());
-                let media = media::Media::new(queue, streaming, woken, setup.stats.clone());
                 run::Runner::new(setup, media, ready).run(&host, &inbox);
             })
             .map_err(|e| StartError::Failed(e.to_string()))?;
@@ -318,6 +346,20 @@ impl Stack {
 
     pub fn return_media_sink(&self, sink: MediaSink) {
         *lock(&self.media) = Some(sink);
+    }
+
+    /// Headphones beside the stream's, before they are connected: their
+    /// stream is fed from the queue this gives the end of. With `control`
+    /// their volume and buttons are told, else they have no AVRCP.
+    pub fn add_output(&self, addr: BdAddr, control: bool, stats: Arc<LinkStats>) -> MediaSink {
+        let (sink, media) = media_queue(&self.messages, stats);
+        let _ = self.messages.send(Message::AddOutput(addr, control, Box::new(media)));
+        sink
+    }
+
+    /// Takes their queue away again, once they are disconnected
+    pub fn remove_output(&self, addr: BdAddr) {
+        let _ = self.messages.send(Message::RemoveOutput(addr));
     }
 
     pub fn canceller(&self) -> Canceller {
@@ -364,6 +406,13 @@ impl Stack {
         self.ask(addr, Request::Close).map(drop)
     }
 
+    /// Closes the stream and the connection; the link stays for the next
+    /// one, unless the device confirms nothing. Ends a
+    /// [`connect`](Self::connect) under way with its link.
+    pub fn release(&self, addr: BdAddr) -> Result<(), Error> {
+        self.ask(addr, Request::Release).map(drop)
+    }
+
     /// Closes the stream and drops the link, whoever opened it; also ends a
     /// [`connect`](Self::connect) under way. Returns once the link is down.
     pub fn disconnect(&self, addr: BdAddr) -> Result<(), Error> {
@@ -381,9 +430,51 @@ impl Stack {
         let _ = self.messages.send(Message::AfhChannels(map));
     }
 
-    /// Asks to become the central of the link; the device may refuse
-    pub fn request_central(&self, addr: BdAddr) {
-        let _ = self.messages.send(Message::Central(addr));
+    /// The stream to come follows the link's clock, which is read from now
+    /// on. On a link the device opened, asks to become the central, which
+    /// sets it; the device may refuse.
+    pub fn follow_clock(&self, addr: BdAddr) {
+        let _ = self.messages.send(Message::FollowClock(addr));
+    }
+
+    /// Looks for devices for `units` x 1.28 s. The observer is told of each
+    /// ([`InquiryEvent::Found`]) and of the end ([`InquiryEvent::Ended`]).
+    pub fn inquire(&self, units: u8) {
+        let _ = self.messages.send(Message::Inquire(units));
+    }
+
+    /// [`InquiryEvent::Ended`] follows
+    pub fn cancel_inquiry(&self) {
+        let _ = self.messages.send(Message::CancelInquiry);
+    }
+
+    /// Asks a device for its name, and gives up after `within`: the observer
+    /// is told ([`InquiryEvent::Named`])
+    pub fn ask_name(&self, addr: BdAddr, hint: PagingHint, within: Duration) {
+        let _ = self.messages.send(Message::AskName(addr, hint, within));
+    }
+
+    /// [`InquiryEvent::Named`] follows
+    pub fn cancel_name(&self) {
+        let _ = self.messages.send(Message::CancelName);
+    }
+
+    /// Sets the headphones' volume (0 to 127) over AVRCP, if it is up. While
+    /// one is on its way, of those asked for the last is sent.
+    pub fn set_volume(&self, addr: BdAddr, volume: u8) {
+        let _ = self.messages.send(Message::Volume(addr, volume));
+    }
+
+    /// The volume headphones get as soon as AVRCP is up; None: they keep
+    /// their own. Follows theirs when they go.
+    pub fn set_restore_volume(&self, volume: Option<u8>) {
+        let _ = self.messages.send(Message::RestoreVolume(volume));
+    }
+
+    /// Whether buttons are passed on to the player: then the headphones are
+    /// told the state they asked for at once
+    pub fn set_media_keys(&self, on: bool) {
+        let _ = self.messages.send(Message::MediaKeys(on));
     }
 
     /// Closes the connections and the transport, and ends the thread. With

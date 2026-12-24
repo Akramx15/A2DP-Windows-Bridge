@@ -1,15 +1,18 @@
 //! What is known of the links and the stream. The stack's thread writes it
 //! (watcher.rs) before the call that caused it returns.
 
-use std::sync::atomic::AtomicU16;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU16};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 use bt_api::{ConnectFailure, HostEvent, RawSep, RemoteSeps, SetConfiguration};
-use bt_stack::{ControllerInfo, RemoteEndpoint};
+use bt_stack::{ControllerInfo, RemoteEndpoint, StreamConfig};
 use media_queue::LinkStats;
 use media_queue::stats::LinkDetails;
+
+use crate::discovery::Scan;
+use crate::outputs::Slots;
 
 pub type Addr = [u8; 6];
 
@@ -35,8 +38,14 @@ pub struct Link {
     pub a2dp_by_device: bool,
     /// Its A2DP connection is up: the device's audio sinks
     pub endpoints: Option<Vec<RemoteEndpoint>>,
-    /// Its stream may follow the link's clock, which the central sets
-    pub wants_central: bool,
+    /// The stream the device set up itself and nobody has replaced
+    pub device_stream: Option<StreamConfig>,
+    /// Its stream may follow the link's clock
+    pub wants_clock: bool,
+    /// What else is known of it (details.rs)
+    pub details: LinkDetails,
+    /// When the failed contacts were last read
+    pub contacts_read: Option<Instant>,
 }
 
 /// The stream before the connection was lost
@@ -49,6 +58,9 @@ pub struct LastStream {
 #[derive(Default)]
 pub struct State {
     pub controller: ControllerInfo,
+    /// It lists Read Clock and does not have it
+    pub clock_missing: bool,
+    pub scan: Scan,
     /// The start is over: an end from now on is a failure of its own
     pub ready: bool,
     /// The stack ended without being asked to
@@ -60,6 +72,13 @@ pub struct State {
     pub target: Option<Addr>,
     /// A connect to it is under way
     pub connecting: bool,
+    /// ... to get a lost stream back
+    pub reconnecting: bool,
+    /// The last connect's encryption collided with the device's own, which
+    /// did not come
+    pub encryption_collided: bool,
+    /// The device did not configure a channel of the last connect
+    pub config_stalled: bool,
     /// Its connection ends because this side wants it to
     pub leaving: bool,
     /// Its A2DP connection is up and was asked for
@@ -93,9 +112,10 @@ impl State {
     }
 
     fn details(&self) -> LinkDetails {
-        // The clock is not read yet: a source-timed stream goes by the PC's
-        let mut d = LinkDetails { piconet_clock_unavailable: true, ..LinkDetails::default() };
-        if let Some(l) = self.links.iter().find(|l| self.is_target(l.addr)) {
+        let link = self.links.iter().find(|l| self.is_target(l.addr));
+        let mut d = link.map(|l| l.details.clone()).unwrap_or_default();
+        d.piconet_clock_unavailable = self.clock_missing || !self.controller.commands.read_clock();
+        if let Some(l) = link {
             d.central = Some(l.central);
             d.role_changes = l.role_changes;
             d.encryption_key_size = l.key_size;
@@ -107,18 +127,48 @@ impl State {
 pub struct Shared {
     state: Mutex<State>,
     events: Mutex<Sender<HostEvent>>,
-    stats: Arc<LinkStats>,
+    pub stats: Arc<LinkStats>,
+    /// The scan went on (discovery.rs)
+    pub scanned: Condvar,
     /// Upper limit of the media payload, for the streams set up next
     pub payload_limit: AtomicU16,
+    /// The headphones' volume: unknown (-1) without AVRCP
+    pub volume: Arc<AtomicI32>,
+    /// Buttons become media keys
+    pub media_keys: AtomicBool,
+    /// More headphones
+    pub outputs: Slots,
 }
 
 impl Shared {
     pub fn new(events: Sender<HostEvent>, stats: Arc<LinkStats>) -> Shared {
-        Shared { state: Mutex::default(), events: Mutex::new(events), stats, payload_limit: AtomicU16::new(0) }
+        Shared {
+            state: Mutex::default(),
+            events: Mutex::new(events),
+            stats,
+            scanned: Condvar::new(),
+            payload_limit: AtomicU16::new(0),
+            volume: Arc::new(AtomicI32::new(-1)),
+            media_keys: AtomicBool::new(true),
+            outputs: Slots::default(),
+        }
     }
 
     pub fn update<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
         f(&mut lock(&self.state))
+    }
+
+    /// Waits until `f` gives a result, or for `time` at most
+    pub fn wait_scan<R>(&self, time: Duration, mut f: impl FnMut(&mut State) -> Option<R>) -> Option<R> {
+        let until = Instant::now() + time;
+        let mut state = lock(&self.state);
+        loop {
+            if let Some(r) = f(&mut state) {
+                return Some(r);
+            }
+            let left = until.checked_duration_since(Instant::now())?;
+            state = self.scanned.wait_timeout(state, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
     }
 
     pub fn send(&self, event: HostEvent) {
