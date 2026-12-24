@@ -1524,7 +1524,7 @@ impl HostApp {
         let Some(ev) = event_type(p) else { return };
         // Events from the controller (not BTstack's own 0x60..0xFE)
         if ev < 0x60 || ev == HCI_EVENT_VENDOR_SPECIFIC {
-            self.shared.update(|s| s.controller_events += 1);
+            self.shared.count_controller_event();
         }
         if ev == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS && self.streaming {
             let now = Instant::now();

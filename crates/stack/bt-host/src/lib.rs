@@ -782,14 +782,14 @@ impl BtHost {
                 return true;
             }
             // A controller that answers nothing will not answer later either
-            s.power_on_at.is_some_and(|t| t.elapsed() >= INIT_NO_ANSWER) && s.controller_events == 0
+            s.power_on_at.is_some_and(|t| t.elapsed() >= INIT_NO_ANSWER) && self.shared.controller_events() == 0
         });
         let s = self.shared.lock();
         tracing::debug!(
             "init wait: {r:?} after {} ms, init_done {:?}, controller events {}, realtek rom {}",
             started.elapsed().as_millis(),
             s.init_done,
-            s.controller_events,
+            self.shared.controller_events(),
             s.realtek_rom
         );
         match (r, s.init_done) {
