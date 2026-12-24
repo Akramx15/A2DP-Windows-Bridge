@@ -11,7 +11,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -118,8 +118,9 @@ type Job = Box<dyn FnOnce() + Send>;
 /// The gatt part of one connection
 pub struct Sessions {
     shared: Arc<Shared>,
-    /// To the worker thread; dropping it ends the thread
-    jobs: std::sync::mpsc::Sender<Job>,
+    /// To the worker thread, started with the first gatt request (most
+    /// clients never send one); dropping it ends the thread
+    jobs: OnceLock<std::sync::mpsc::Sender<Job>>,
 }
 
 struct Shared {
@@ -162,16 +163,22 @@ impl Drop for Session {
 impl Sessions {
     pub fn new(state: Arc<CoreState>, client: String, out: mpsc::UnboundedSender<Queued>) -> Sessions {
         let shared = Arc::new(Shared { state, client, out, inner: Mutex::default(), pending: AtomicUsize::new(0) });
-        let (jobs, rx) = std::sync::mpsc::channel::<Job>();
-        std::thread::Builder::new()
-            .name("ipc-gatt".into())
-            .spawn(move || {
-                for job in rx {
-                    job();
-                }
-            })
-            .ok();
-        Sessions { shared, jobs }
+        Sessions { shared, jobs: OnceLock::new() }
+    }
+
+    fn jobs(&self) -> &std::sync::mpsc::Sender<Job> {
+        self.jobs.get_or_init(|| {
+            let (jobs, rx) = std::sync::mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("ipc-gatt".into())
+                .spawn(move || {
+                    for job in rx {
+                        job();
+                    }
+                })
+                .ok();
+            jobs
+        })
     }
 
     /// The writer sent `q`
@@ -182,6 +189,9 @@ impl Sessions {
     /// Takes a gatt request (false: not one); its answer follows on the
     /// queue, after those of the requests before it
     pub fn request(&self, id: u64, call: &Method) -> bool {
+        if !is_gatt(call) {
+            return false;
+        }
         let started = Instant::now();
         let shared = self.shared.clone();
         let job: Job = match call.clone() {
@@ -240,7 +250,7 @@ impl Sessions {
             }),
             _ => return false,
         };
-        if self.jobs.send(job).is_err() {
+        if self.jobs().send(job).is_err() {
             self.shared.answer(id, "gatt", started, Err(err("gatt.timeout", "ipc.error.gatt_timeout")));
         }
         true
@@ -499,6 +509,20 @@ impl Shared {
         };
         let _ = self.out.send(Queued { msg, bytes: 0 });
     }
+}
+
+/// Asked of every request of every client, before it is copied for the
+/// worker
+fn is_gatt(call: &Method) -> bool {
+    matches!(
+        call,
+        Method::GattDevices
+            | Method::GattOpen { .. }
+            | Method::GattRead { .. }
+            | Method::GattWrite { .. }
+            | Method::GattSubscribe { .. }
+            | Method::GattClose { .. }
+    )
 }
 
 /// Whether gatt.devices lists, and gatt.open opens, the LE device at `addr`:
