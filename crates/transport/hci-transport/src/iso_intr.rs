@@ -39,6 +39,7 @@ use nusb::descriptors::TransferType;
 use nusb::transfer::{Buffer, TransferError};
 
 use crate::reassembly::Reassembler;
+use crate::usb::{resubmit_in, submit_in};
 use crate::usb_link::{LinkDevice, LinkInterface, LinkPipe};
 
 /// Interfaces 0 (HCI) and 1 (SCO) are never taken
@@ -173,6 +174,8 @@ pub(crate) struct IsoInterface<I: LinkInterface> {
     candidate: Candidate,
     pad_to: usize,
     out_tx: Option<mpsc::Sender<Buffer>>,
+    /// Sent packets' buffers, for the next ones
+    recycle_rx: mpsc::Receiver<Buffer>,
     writer: Thread,
     stop: Arc<AtomicBool>,
     threads: Vec<JoinHandle<()>>,
@@ -243,6 +246,7 @@ impl<I: LinkInterface> IsoInterface<I> {
         let stop = Arc::new(AtomicBool::new(false));
         let counters = Arc::new(Counters::default());
         let (out_tx, out_rx) = mpsc::channel::<Buffer>();
+        let (recycle_tx, recycle_rx) = mpsc::channel::<Buffer>();
         let mut threads = Vec::new();
         let reader = {
             let (stop, counters, upstream) = (stop.clone(), counters.clone(), upstream.clone());
@@ -254,7 +258,7 @@ impl<I: LinkInterface> IsoInterface<I> {
             let (stop, counters) = (stop.clone(), counters.clone());
             std::thread::Builder::new().name("usb-iso-out".into()).spawn(move || {
                 let _priority = crate::thread_priority("USB ISO writer");
-                write_loop(&mut out, out_rx, &stop, &counters)
+                write_loop(&mut out, out_rx, recycle_tx, &stop, &counters)
             })
         };
         let (reader, writer) = match (reader, writer) {
@@ -277,6 +281,7 @@ impl<I: LinkInterface> IsoInterface<I> {
             candidate: c,
             pad_to,
             out_tx: Some(out_tx),
+            recycle_rx,
             writer: writer_thread,
             stop,
             threads,
@@ -288,11 +293,8 @@ impl<I: LinkInterface> IsoInterface<I> {
     /// is gone
     pub(crate) fn send(&self, packet: &[u8]) -> bool {
         let Some(tx) = &self.out_tx else { return false };
-        let len = packet.len().max(self.pad_to);
-        let mut buf = Buffer::new(len);
-        buf.extend_from_slice(packet);
-        if len > packet.len() {
-            buf.extend_from_slice(&vec![0u8; len - packet.len()]);
+        let buf = padded(packet, self.pad_to, self.recycle_rx.try_recv().ok());
+        if buf.len() > packet.len() {
             Counters::add(&self.counters.padded, 1);
         }
         Counters::add(&self.counters.queued, 1);
@@ -339,9 +341,25 @@ impl<I: LinkInterface> Drop for IsoInterface<I> {
     }
 }
 
+/// `packet` zero-padded to `pad_to` bytes, in `recycled` if it fits there
+fn padded(packet: &[u8], pad_to: usize, recycled: Option<Buffer>) -> Buffer {
+    let len = packet.len().max(pad_to);
+    let mut buf = recycled.filter(|b| b.capacity() >= len).unwrap_or_else(|| Buffer::new(len));
+    buf.clear();
+    buf.extend_from_slice(packet);
+    buf.extend_fill(len - packet.len(), 0);
+    buf
+}
+
 /// Submits queued packets, up to [`OUT_IN_FLIGHT`] at a time, and counts
 /// their completions; a stall clears the pipe, the packets in it are lost
-fn write_loop<P: LinkPipe>(ep: &mut P, rx: mpsc::Receiver<Buffer>, stop: &AtomicBool, counters: &Counters) {
+fn write_loop<P: LinkPipe>(
+    ep: &mut P,
+    rx: mpsc::Receiver<Buffer>,
+    recycle: mpsc::Sender<Buffer>,
+    stop: &AtomicBool,
+    counters: &Counters,
+) {
     let addr = ep.address();
     let mut queue: VecDeque<Buffer> = VecDeque::new();
     let mut open = true;
@@ -368,6 +386,7 @@ fn write_loop<P: LinkPipe>(ep: &mut P, rx: mpsc::Receiver<Buffer>, stop: &Atomic
             continue;
         }
         let Some(c) = ep.wait_next_complete(POLL) else { continue };
+        let _ = recycle.send(c.buffer);
         match c.status {
             Ok(()) => {
                 if Counters::get(&counters.completed) == 0 {
@@ -400,12 +419,10 @@ fn write_loop<P: LinkPipe>(ep: &mut P, rx: mpsc::Receiver<Buffer>, stop: &Atomic
 /// Reads the interrupt IN endpoint into ISO packets for BTstack
 fn read_loop<P: LinkPipe>(ep: &mut P, stop: &AtomicBool, counters: &Counters, upstream: &Upstream) {
     let addr = ep.address();
-    let mps = ep.max_packet_size().max(1);
-    let size = IN_TRANSFER_SIZE.div_ceil(mps) * mps;
     let mut iso = Reassembler::new(HCI_ISO_DATA_PACKET);
     let mut errors = 0u32;
     for _ in 0..IN_TRANSFERS {
-        ep.submit(Buffer::new(size));
+        submit_in(ep, IN_TRANSFER_SIZE);
     }
     while !stop.load(Ordering::Acquire) {
         let Some(c) = ep.wait_next_complete(POLL) else { continue };
@@ -443,7 +460,7 @@ fn read_loop<P: LinkPipe>(ep: &mut P, stop: &AtomicBool, counters: &Counters, up
                 }
             }
         }
-        ep.submit(Buffer::new(size));
+        resubmit_in(ep, c.buffer, IN_TRANSFER_SIZE);
     }
     ep.cancel_all();
     while ep.pending() > 0 && ep.wait_next_complete(Duration::from_secs(1)).is_some() {}
@@ -479,6 +496,22 @@ mod tests {
             (3, 0, vec![ep(0x8B, Bulk, 64), ep(0x0B, Bulk, 64)]),
         ];
         assert_eq!(pick(&settings), None);
+    }
+
+    /// A recycled buffer leaves nothing of its last packet behind
+    #[test]
+    fn a_packet_is_padded_with_zeros_in_a_new_or_a_used_buffer() {
+        let first = padded(&[0xAA; 300], 342, None);
+        assert_eq!(first[..], [&[0xAA; 300][..], &[0; 42]].concat());
+        let at = first.as_ptr();
+        let second = padded(&[0xBB; 60], 342, Some(first));
+        assert_eq!(second[..], [&[0xBB; 60][..], &[0; 282]].concat());
+        assert_eq!(second.as_ptr(), at, "the same buffer");
+        // Longer than the padding, and than the buffer
+        let third = padded(&[0xCC; 500], 342, Some(second));
+        assert_eq!(third[..], [0xCC; 500]);
+        let fourth = padded(&[], 0, Some(third));
+        assert!(fourth.is_empty());
     }
 
     #[test]
