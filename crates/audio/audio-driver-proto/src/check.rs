@@ -2,7 +2,7 @@
 //! it divides a packet among reads. Pure functions, tested here without a
 //! kernel; the lengths come from the I/O manager.
 
-use crate::{MAX_READ, MIN_READ, PacketHeader, VersionInfo, ioctl};
+use crate::{MAX_READ, MIN_READ, PacketHeader, Status, VersionInfo, ioctl};
 
 /// Why a request is refused
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -20,6 +20,7 @@ pub const fn request(code: u32, input: usize, output: usize) -> Result<(), Inval
     let (min, max) = match code {
         ioctl::GET_VERSION => (VersionInfo::SIZE, usize::MAX),
         ioctl::READ => (MIN_READ, MAX_READ),
+        ioctl::GET_STATUS => (Status::SIZE, usize::MAX),
         _ => return Err(Invalid::Code),
     };
     if output < min {
@@ -56,7 +57,10 @@ mod tests {
         assert_eq!(request(ioctl::READ, 0, MIN_READ - 1), Err(Invalid::BufferTooSmall));
         assert_eq!(request(ioctl::READ, 0, MAX_READ + 1), Err(Invalid::Parameter));
         assert_eq!(request(ioctl::READ, 4, MIN_READ), Err(Invalid::Parameter));
-        assert_eq!(request(ioctl::READ + 4, 0, MIN_READ), Err(Invalid::Code));
+        assert_eq!(request(ioctl::GET_STATUS, 0, 48), Ok(()));
+        assert_eq!(request(ioctl::GET_STATUS, 0, 47), Err(Invalid::BufferTooSmall));
+        assert_eq!(request(ioctl::GET_STATUS, 1, 48), Err(Invalid::Parameter));
+        assert_eq!(request(ioctl::GET_STATUS + 4, 0, MIN_READ), Err(Invalid::Code));
     }
 
     #[test]

@@ -5,21 +5,19 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 
-use audio_driver_proto::{INTERFACE_GUID, MAX_READ, PacketHeader, VersionInfo, ioctl};
-use windows::Win32::Devices::DeviceAndDriverInstallation::{
-    CM_GET_DEVICE_INTERFACE_LIST_PRESENT, CM_Get_Device_Interface_List_SizeW, CM_Get_Device_Interface_ListW, CR_SUCCESS,
-};
+use audio_driver_proto::{MAX_READ, PacketHeader, Status, VersionInfo, ioctl};
 use windows::Win32::Foundation::{CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE};
 use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_SHARE_NONE, OPEN_EXISTING};
 use windows::Win32::System::IO::{CancelIoEx, DeviceIoControl, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL,
 };
-use windows::core::{GUID, HRESULT, PCWSTR, Result};
+use windows::core::{HRESULT, PCWSTR, Result};
 
 use crate::wasapi::now;
 
 const ERROR_IO_PENDING: HRESULT = HRESULT::from_win32(997);
+const ERROR_SHARING_VIOLATION: HRESULT = HRESULT::from_win32(32);
 
 /// A completed read
 pub struct Packet {
@@ -43,26 +41,14 @@ impl Drop for Device {
     }
 }
 
+/// AUDIO_CHECK_CABLE chooses the cable by its number; without it, the one
+/// with the lowest number is used
 fn path() -> std::result::Result<Vec<u16>, String> {
-    let (a, b, c, d) = INTERFACE_GUID;
-    let guid = GUID::from_values(a, b, c, d);
-    let mut length = 0;
-    // SAFETY: the GUID and the length are valid for the call.
-    let answer = unsafe {
-        CM_Get_Device_Interface_List_SizeW(&mut length, &guid, PCWSTR::null(), CM_GET_DEVICE_INTERFACE_LIST_PRESENT)
+    let number = match std::env::var("AUDIO_CHECK_CABLE") {
+        Ok(text) => Some(text.parse().map_err(|_| "AUDIO_CHECK_CABLE is not a number")?),
+        Err(_) => None,
     };
-    let mut list = vec![0; length as usize];
-    // SAFETY: the list has the length Windows asked for.
-    let answer = if answer == CR_SUCCESS {
-        unsafe { CM_Get_Device_Interface_ListW(&guid, PCWSTR::null(), &mut list, CM_GET_DEVICE_INTERFACE_LIST_PRESENT) }
-    } else {
-        answer
-    };
-    // The first path; the list ends with an empty one
-    if answer != CR_SUCCESS || list.first().is_none_or(|&c| c == 0) {
-        return Err(format!("the driver's private device is not there ({})", answer.0));
-    }
-    Ok(list)
+    audio_cables::private_device::path(number).map_err(|e| e.to_string())
 }
 
 impl Device {
@@ -87,6 +73,12 @@ impl Device {
         let version = VersionInfo::decode(&answer[..length]).ok_or("GET_VERSION: wrong length")?;
         version.compatible().map_err(|e| e.to_string())?;
         Ok(device)
+    }
+
+    pub fn status(&self) -> std::result::Result<Status, String> {
+        let mut answer = [0; Status::SIZE];
+        let length = self.call(ioctl::GET_STATUS, &mut answer).map_err(|e| format!("GET_STATUS: {e}"))?;
+        Status::decode(&answer[..length]).ok_or_else(|| "GET_STATUS: a wrong answer".into())
     }
 
     /// One request, waited for
@@ -222,20 +214,32 @@ fn record(device: &Device, stop: &AtomicBool, pending: usize) -> std::result::Re
     result.map(|()| packets)
 }
 
-/// Requests the driver has to refuse, a second opener, and reads that are
+/// Requests the driver has to refuse, a second reader, and reads that are
 /// cancelled over and over
 pub fn misuse() -> std::result::Result<(), String> {
     let device = Device::open()?;
-    if Device::open().is_ok() {
-        return Err("the device opened twice".into());
+    // Asking is open to several handles, reading to the first one that does
+    let recorder = Recorder::start(1)?;
+    if !device.status()?.reader {
+        return Err("the status does not know the reader".into());
+    }
+    match device.call(ioctl::READ, &mut vec![0; MAX_READ]) {
+        Err(e) if e.code() == ERROR_SHARING_VIOLATION => println!("refused a second reader"),
+        Err(e) => return Err(format!("a second reader got another error: {e}")),
+        Ok(_) => return Err("two handles read at the same time".into()),
+    }
+    recorder.finish()?;
+    if device.status()?.reader {
+        return Err("the reader is still there after its handle closed".into());
     }
     let mut buffer = vec![0; MAX_READ + 1];
     for (what, code, length) in [
         ("GET_VERSION with a short buffer", ioctl::GET_VERSION, VersionInfo::SIZE - 1),
         ("READ without a buffer", ioctl::READ, 0),
+        ("GET_STATUS with a short buffer", ioctl::GET_STATUS, Status::SIZE - 1),
         ("READ with a header's room only", ioctl::READ, PacketHeader::SIZE),
         ("READ with too much room", ioctl::READ, MAX_READ + 1),
-        ("an unknown code", ioctl::READ + 4, 100),
+        ("an unknown code", ioctl::GET_STATUS + 4, 100),
         ("READ as a buffered request", ioctl::READ & !3, MAX_READ),
     ] {
         match device.call(code, &mut buffer[..length]) {

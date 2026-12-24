@@ -1,10 +1,14 @@
-//! Bit-perfect or not: plays a known pattern and compares it with what the
-//! driver hands out, frame by frame.
+//! Bit-perfect or not: plays a known pattern and compares it, frame by
+//! frame, with what the private device hands out or the microphone records.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 
 use audio_driver_proto::{FLAG_END, FLAG_PROTECTED};
 
 use crate::reader::{Packet, Recorder};
-use crate::wasapi::{self, Format, Options, Render, now};
+use crate::wasapi::{self, Capture, Format, Options, Render, now};
 use crate::{Outcome, at};
 
 /// Frame `n` of the pattern as signed samples of `bits` bits: a counter and
@@ -43,12 +47,122 @@ fn spread(mut times: Vec<u64>) -> String {
     if times.is_empty() { "none".into() } else { format!("{:.3} / {:.3} / {:.3} ms", at(0.5), at(0.99), at(1.0)) }
 }
 
+/// What was played
+struct Played {
+    /// Frame number at the start of each write, and when it was handed over
+    writes: Vec<(u32, u64)>,
+    /// Frames of the pattern
+    total: u32,
+    /// Bits of a sample the format carries, and those the pattern uses
+    valid: u16,
+    bits: u32,
+}
+
+/// The driver's own way out: the private device.
+///
 /// `headroom`: how many bits below full scale the pattern stays.
 /// `pause`: stop halfway for a moment and go on without a reset.
-pub fn compare(options: &Options, seconds: u32, headroom: u32, mut pause: bool) -> Outcome {
+pub fn compare(options: &Options, seconds: u32, headroom: u32, pause: bool) -> Outcome {
+    let recorder = Recorder::start(16)?;
+    let played = play_pattern(options, seconds, headroom, pause)?;
+    let packets = recorder.finish()?;
+    examine(&packets, &played.writes, played.total, played.valid, played.bits)
+}
+
+/// The cable: what another app records from the microphone, in the same mode
+/// and format
+pub fn through_the_cable(options: &Options, seconds: u32, headroom: u32) -> Outcome {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (started, ready) = std::sync::mpsc::channel();
+    let (on_stop, on_options) = (stop.clone(), *options);
+    let thread = std::thread::spawn(move || record(&on_options, &on_stop, &started));
+    let played = match ready.recv() {
+        Ok(()) => play_pattern(options, seconds, headroom, false),
+        // record() returned early and says why
+        Err(_) => Err("no recording".into()),
+    };
+    stop.store(true, Ordering::Release);
+    let recorded = thread.join().map_err(|_| "the recording thread panicked")??;
+    examine_recording(&recorded, &played?, &options.format)
+}
+
+/// What the microphone delivered
+#[derive(Default)]
+struct Recorded {
+    audio: Vec<u8>,
+    /// Where each piece begins in `audio`, and when it arrived
+    arrivals: Vec<(usize, u64)>,
+    /// How often Windows said that audio is missing
+    breaks: usize,
+}
+
+fn record(options: &Options, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
+    let stream = at("opening the recording", Capture::open(&wasapi::microphone()?, options))?;
+    at("start of the recording", stream.start())?;
+    let _ = started.send(());
+    let mut recorded = Recorded::default();
+    while !stop.load(Ordering::Acquire) {
+        if !stream.wait() {
+            return Err("no event for the recording for a second".into());
+        }
+        let time = now();
+        let read = stream.read(|audio, lost| {
+            // The first piece always counts as a break
+            recorded.breaks += usize::from(lost && !recorded.arrivals.is_empty());
+            recorded.arrivals.push((recorded.audio.len(), time));
+            recorded.audio.extend_from_slice(audio);
+        });
+        at("reading the recording", read)?;
+    }
+    Ok(recorded)
+}
+
+fn examine_recording(recorded: &Recorded, played: &Played, format: &Format) -> Outcome {
+    let block = format.block();
+    let want = |n| pattern(n, played.bits);
+    let frames: Vec<[i32; 2]> = recorded.audio.chunks_exact(block).map(|f| read(f, format, played.valid)).collect();
+    let first = frames.iter().position(|f| *f == want(0)).ok_or("the pattern does not start in the recording")?;
+    let before = frames[..first].iter().filter(|f| **f != [0; 2]).count();
+    let pattern = &frames[first..];
+    let compared = pattern.len().min(played.total as usize);
+    let wrong = (0..compared).filter(|&n| pattern[n] != want(n as u32)).count();
+    if let Some(n) = (0..compared).find(|&n| pattern[n] != want(n as u32)) {
+        println!("first difference: frame {n} is {:X?}, not {:X?}", pattern[n], want(n as u32));
+    }
+    // From the write that contains a frame to the arrival of the piece that
+    // contains it
+    let delay = played.writes.iter().filter_map(|&(frame, written)| {
+        let byte = (first + frame as usize) * block;
+        let piece = recorded.arrivals.partition_point(|a| a.0 <= byte).checked_sub(1)?;
+        (byte < recorded.audio.len()).then(|| recorded.arrivals[piece].1.saturating_sub(written))
+    });
+    println!("write to recording: {} (median / 99 % / largest)", spread(delay.collect()));
+    println!("breaks Windows reported: {}", recorded.breaks);
+    println!("compared {compared} of {} frames: {wrong} differ", played.total);
+    if before > 0 {
+        println!("{before} frames of something else came first");
+    }
+    if compared < played.total as usize || wrong > 0 || before > 0 || recorded.breaks > 0 {
+        return Err("not bit-perfect".into());
+    }
+    println!("PASS: bit-perfect");
+    Ok(())
+}
+
+/// The samples of a frame in the client's format, `valid` bits each
+fn read(frame: &[u8], format: &Format, valid: u16) -> [i32; 2] {
+    if !format.float {
+        return get(frame, format.container, valid);
+    }
+    std::array::from_fn(|channel| {
+        let sample = f32::from_le_bytes(std::array::from_fn(|i| frame[channel * 4 + i]));
+        (f64::from(sample) * f64::from(1u32 << (valid - 1))).round() as i32
+    })
+}
+
+fn play_pattern(options: &Options, seconds: u32, headroom: u32, mut pause: bool) -> Result<Played, String> {
     let device = wasapi::speaker()?;
     at("volume", wasapi::full_volume(&device))?;
-    let recorder = Recorder::start(16)?;
     let stream = at("opening the stream", Render::open(&device, options))?;
     if !options.exclusive {
         let (level, muted) = at("volume", stream.full_volume())?;
@@ -61,7 +175,6 @@ pub fn compare(options: &Options, seconds: u32, headroom: u32, mut pause: bool) 
     let bits = u32::from(valid) - headroom;
     let total = options.format.rate * seconds;
     let mut next = 0;
-    // Frame number at the start of each write, and when it was handed over
     let mut writes: Vec<(u32, u64)> = Vec::new();
     let mut write = |frames: u32| {
         let first = next;
@@ -105,8 +218,7 @@ pub fn compare(options: &Options, seconds: u32, headroom: u32, mut pause: bool) 
     at("stop", stream.stop())?;
     drop(stream);
     std::thread::sleep(std::time::Duration::from_millis(100));
-    let packets = recorder.finish()?;
-    examine(&packets, &writes, total, valid, bits)
+    Ok(Played { writes, total, valid, bits })
 }
 
 fn examine(packets: &[Packet], writes: &[(u32, u64)], total: u32, valid: u16, bits: u32) -> Outcome {
@@ -216,6 +328,51 @@ mod tests {
                 put(right, samples[1], valid, &format);
                 assert_eq!(get(&frame, container, valid), samples);
             }
+        }
+    }
+
+    /// A recording of the pattern in pieces of 480 frames, after some silence
+    fn recording(format: &Format, valid: u16, bits: u32, total: u32) -> Recorded {
+        let mut audio = vec![0; 1000 * format.block()];
+        for n in 0..total {
+            for sample in pattern(n, bits) {
+                let from = audio.len();
+                audio.resize(from + format.block() / 2, 0);
+                put(&mut audio[from..], sample, valid, format);
+            }
+        }
+        let piece = 480 * format.block();
+        let arrivals = (0..audio.len().div_ceil(piece)).map(|i| (i * piece, 100_000 * i as u64)).collect();
+        Recorded { audio, arrivals, breaks: 0 }
+    }
+
+    #[test]
+    fn a_recording_is_judged_frame_by_frame() {
+        for format in [
+            Format { rate: 48_000, container: 32, valid: 24, float: false },
+            Format { rate: 48_000, container: 16, valid: 16, float: false },
+            Format { rate: 48_000, container: 32, valid: 32, float: true },
+        ] {
+            let valid = if format.float { 24 } else { format.valid };
+            let played = Played { writes: vec![(0, 0), (480, 0)], total: 4000, valid, bits: u32::from(valid) - 2 };
+            let good = || recording(&format, valid, played.bits, played.total);
+            assert_eq!(examine_recording(&good(), &played, &format), Ok(()));
+
+            let mut changed = good();
+            changed.audio[(1000 + 2000) * format.block() + 1] ^= 0x10;
+            assert!(examine_recording(&changed, &played, &format).is_err());
+
+            let mut lost = good();
+            lost.audio.drain(3000 * format.block()..3001 * format.block());
+            assert!(examine_recording(&lost, &played, &format).is_err());
+
+            let mut short = good();
+            short.audio.truncate(3000 * format.block());
+            assert!(examine_recording(&short, &played, &format).is_err());
+
+            let mut broken = good();
+            broken.breaks = 1;
+            assert!(examine_recording(&broken, &played, &format).is_err());
         }
     }
 

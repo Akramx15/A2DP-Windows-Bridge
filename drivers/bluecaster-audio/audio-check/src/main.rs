@@ -1,4 +1,4 @@
-//! Plays to BlueCaster's speaker and measures what comes of it. Runs in the
+//! Plays to a cable and measures what comes out of it. Runs in the
 //! test VM, also without a desktop (over SSH). README.md of the driver,
 //! "Testing in the VM", lists the commands.
 
@@ -7,6 +7,8 @@ mod reader;
 mod wasapi;
 
 use std::process::ExitCode;
+
+use windows::Win32::Media::Audio::{eCapture, eRender};
 
 use wasapi::{Format, Options, Render, now};
 
@@ -17,10 +19,13 @@ audio-check formats
 audio-check play shared|exclusive event|timer <seconds> [<rate>:<valid bits>[f][:<container bits>] [<period in us>]]
 audio-check compare shared|exclusive event|timer <seconds> [<format> [<period in us>]]
 audio-check pause <as compare>
+audio-check loop <as compare>
 audio-check misuse
 audio-check abandon
 audio-check meter <seconds>
-audio-check cycle <times>";
+audio-check cycle <times>
+With several cables, AUDIO_CHECK_CABLE is the number of the one to read from
+and AUDIO_CHECK_DEVICE a part of the names of its speaker and microphone";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,11 +37,15 @@ fn main() -> ExitCode {
             let options = options(mode, wake, rest)?;
             play(&options, seconds.parse().map_err(|_| USAGE)?)
         }
-        [command @ ("compare" | "pause"), mode, wake, seconds, rest @ ..] => {
+        [command @ ("compare" | "pause" | "loop"), mode, wake, seconds, rest @ ..] => {
             let options = options(mode, wake, rest)?;
             // The engine lowers peaks close to full scale
             let headroom = if options.exclusive { 0 } else { 2 };
-            compare::compare(&options, seconds.parse().map_err(|_| USAGE)?, headroom, *command == "pause")
+            let seconds = seconds.parse().map_err(|_| USAGE)?;
+            match *command {
+                "loop" => compare::through_the_cable(&options, seconds, headroom),
+                _ => compare::compare(&options, seconds, headroom, *command == "pause"),
+            }
         }
         ["misuse"] => reader::misuse(),
         ["abandon"] => reader::abandon(),
@@ -79,7 +88,8 @@ fn options(mode: &str, wake: &str, rest: &[&str]) -> Result<Options, String> {
 }
 
 fn list() -> Outcome {
-    for (name, device) in at("enumerating endpoints", wasapi::endpoints())? {
+    let all = |flow| at("enumerating endpoints", wasapi::endpoints(flow));
+    for (name, device) in all(eRender)?.into_iter().chain(all(eCapture)?) {
         println!("{name}");
         let client = match wasapi::client(&device) {
             Ok(client) => client,
