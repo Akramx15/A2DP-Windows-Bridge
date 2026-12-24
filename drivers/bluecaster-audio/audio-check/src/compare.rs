@@ -133,7 +133,7 @@ pub fn through_the_cable(options: &Options, seconds: u32, headroom: u32, reader:
     let stop = Arc::new(AtomicBool::new(false));
     let (started, ready) = std::sync::mpsc::channel();
     let (on_stop, on_options) = (stop.clone(), *options);
-    let thread = std::thread::spawn(move || record(&on_options, &on_stop, &started));
+    let thread = std::thread::spawn(move || record(&on_options, seconds, &on_stop, &started));
     let played = match ready.recv() {
         Ok(()) => play_pattern(options, seconds, headroom, false),
         // record() returned early and says why
@@ -218,12 +218,17 @@ struct Recorded {
     breaks: usize,
 }
 
-fn record(options: &Options, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
+/// `seconds`: how long the pattern is
+fn record(options: &Options, seconds: u32, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
     at("priority", wasapi::init())?;
     let stream = at("opening the recording", Capture::open(&wasapi::microphone()?, options))?;
+    // Moving a growing buffer takes longer than a few packets, and those
+    // would be lost. The cable may wait, so there is room for more.
+    let room = (seconds as usize * 3 / 2 + 10) * options.format.rate as usize * options.format.block();
+    let mut recorded =
+        Recorded { audio: Vec::with_capacity(room), arrivals: Vec::with_capacity(room / 1024), breaks: 0 };
     at("start of the recording", stream.start())?;
     let _ = started.send(());
-    let mut recorded = Recorded::default();
     while !stop.load(Ordering::Acquire) {
         if !stream.wait() {
             return Err("no event for the recording for a second".into());
@@ -309,7 +314,7 @@ fn play_pattern(options: &Options, seconds: u32, headroom: u32, mut pause: bool)
     let bits = u32::from(valid) - headroom;
     let total = options.format.rate * seconds;
     let mut next = 0;
-    let mut writes: Vec<(u32, u64)> = Vec::new();
+    let mut writes: Vec<(u32, u64)> = Vec::with_capacity(seconds as usize * 1000);
     let mut write = |frames: u32| {
         let first = next;
         let result = stream.write(frames, |data| {

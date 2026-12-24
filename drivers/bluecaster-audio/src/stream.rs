@@ -27,7 +27,7 @@ use crate::acx::{
 };
 use crate::cable::Cable;
 use crate::device;
-use crate::packets::{self, FOLLOW_EVERY, MAX_PACKET_BYTES, WAITING_EVERY, now};
+use crate::packets::{self, MAX_PACKET_BYTES, WAITING_EVERY, now};
 use crate::reader::{Read, Reader};
 use crate::wdf::{self, attributes_with, context, locked, status};
 
@@ -102,13 +102,11 @@ impl StreamContext {
     }
 
     /// Sets the timer to the end of the packet being played, or to the next
-    /// look at a timer-driven stream; nothing while the stream is paused. Called under the lock, so that a pause either
-    /// comes first or stops this timer.
+    /// look; nothing while the stream is paused. Called under the lock, so
+    /// that a pause either comes first or stops this timer.
     fn arm(&self, state: &State, now: u64) {
-        let Some(mut wait) = state.clock.and_then(|clock| clock.until_packet_end(now)) else { return };
-        if state.timer_driven() {
-            wait = wait.min(FOLLOW_EVERY);
-        }
+        let next = |clock: PacketClock| Some(clock.until_packet_end(now)?.min(clock.look_every()));
+        let Some(mut wait) = state.clock.and_then(next) else { return };
         if self.cable().waits() {
             wait = WAITING_EVERY;
         }
@@ -133,7 +131,7 @@ impl StreamContext {
             Buffer::Announced
         };
         let player = Player::new(self.number, clock, self.format, buffer, state.copied, now);
-        self.cable().start(player, now, state.packets.map(|p| p.cast_const()));
+        self.cable().start(player, state.packets.map(|p| p.cast_const()));
         // The first packet is written before the stream starts
         self.cable().announce(self.number, state.sent.max(packet), state.ended, state.protected);
     }
@@ -375,8 +373,8 @@ unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
     STATUS_SUCCESS
 }
 
-/// A packet has ended, or a timer-driven stream has moved on. The timer is set again only at the end: if this
-/// processor stalls for a whole packet, a timer set earlier would run this
+/// A packet has ended, or it is time to look. The timer is set again only at
+/// the end: if this processor stalls for a whole packet, a timer set earlier would run this
 /// function on another one meanwhile, and ACX would get the packets out of
 /// order.
 unsafe extern "C" fn evt_timer(timer: WDFTIMER) {

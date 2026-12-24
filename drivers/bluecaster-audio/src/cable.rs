@@ -99,13 +99,13 @@ impl Cable {
     }
 
     /// The cable's time, which every clock of its streams counts. It stands
-    /// still while the cable waits for a late program (packet-clock, `hold`).
+    /// still while the cable waits (packet-clock, `hold`).
     pub fn time(&self) -> u64 {
         // The counter is read under the lock, so that the time never goes back
         self.locked(|state| state.cable.hold.time(now()))
     }
 
-    /// Whether the time stands still
+    /// Whether the time stands still for a late program
     pub fn waits(&self) -> bool {
         self.locked(|state| state.cable.hold.waits())
     }
@@ -115,19 +115,11 @@ impl Cable {
         time + self.locked(|state| state.cable.hold.held())
     }
 
-    /// The recording program has fetched this many packets.
-    pub fn fetched(&self, packets: u64) {
-        self.locked(|state| {
-            state.cable.hold.time(now());
-            state.cable.hold.fetched(packets);
-        });
-    }
-
-    /// A stream plays from `now` on; its packets stay valid until stop().
-    pub fn start(&self, player: Player, now: u64, packets: [*const u8; 2]) {
+    /// A stream plays from now on; its packets stay valid until stop().
+    pub fn start(&self, player: Player, packets: [*const u8; 2]) {
         self.locked(|state| {
             state.packets = packets;
-            state.cable.start(player, now);
+            state.cable.start(player);
         });
     }
 
@@ -186,6 +178,14 @@ impl Cable {
                 recorder.fill(now, cable, memory, put);
             });
         });
+    }
+
+    /// packet-clock's `Recorder::complete`, with the end as a counter value
+    pub fn complete(&self, recorder: &mut Recorder, now: u64) -> Option<(u64, u64)> {
+        self.locked(|state| {
+            let (packet, time) = recorder.complete(now, &mut state.cable)?;
+            Some((packet, time + state.cable.hold.held()))
+        })
     }
 
     pub fn status(&self, reader: bool) -> Status {

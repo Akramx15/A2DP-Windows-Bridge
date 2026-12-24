@@ -75,6 +75,18 @@ impl PacketClock {
         self.base.saturating_add(frames.saturating_mul(u64::from(self.block)))
     }
 
+    /// How often a stream's timer has to look, in 100 ns units: three times
+    /// per packet, but every 1 to 3.3 ms ([`hold`])
+    pub fn look_every(&self) -> u64 {
+        let packet = u64::from(self.packet_bytes) * HNS_PER_SEC as u64 / u64::from(self.bytes_per_sec);
+        (packet / 3).clamp(10_000, 33_000)
+    }
+
+    /// 100 ns units as counter ticks
+    fn ticks(&self, hns: u64) -> u64 {
+        (u128::from(hns) * u128::from(self.frequency) / HNS_PER_SEC) as u64
+    }
+
     /// Whole frames that `ticks` counter ticks take
     fn frames_in(&self, ticks: u64) -> u64 {
         let frames = u128::from(ticks) * u128::from(self.bytes_per_sec / self.block) / u128::from(self.frequency);

@@ -22,12 +22,8 @@ use crate::acx::{
 };
 use crate::cable::Cable;
 use crate::device;
-use crate::packets::{self, FOLLOW_EVERY, MAX_PACKET_BYTES, WAITING_EVERY, now};
+use crate::packets::{self, MAX_PACKET_BYTES, WAITING_EVERY, now};
 use crate::wdf::{self, attributes_with, context, locked, status};
-
-/// How often a stream collects audio at least, in 100 ns units, however long
-/// its packets are: well below what the cable's memory holds
-const COLLECT_EVERY: u64 = 100_000;
 
 struct CaptureContext {
     /// Guards `state`
@@ -85,9 +81,9 @@ impl CaptureContext {
     /// collect audio; nothing while the stream is paused. Called under the
     /// lock, so that a pause either comes first or stops this timer.
     fn arm(&self, state: &State, now: u64) {
-        let Some(wait) = state.recorder.as_ref().and_then(|r| r.clock().until_packet_end(now)) else { return };
-        let most = if state.packets[1].is_null() { FOLLOW_EVERY } else { COLLECT_EVERY };
-        let wait = if self.cable().waits() { WAITING_EVERY } else { wait.min(most) };
+        let next = |r: &Recorder| Some(r.clock().until_packet_end(now)?.min(r.clock().look_every()));
+        let Some(wait) = state.recorder.as_ref().and_then(next) else { return };
+        let wait = if self.cable().waits() { WAITING_EVERY } else { wait };
         // SAFETY: the timer lives as long as the stream; at DISPATCH_LEVEL.
         unsafe { packets::set_timer(self.timer, wait) };
     }
@@ -219,8 +215,7 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     let ended = stream.with(|state| {
         let now = stream.cable().time();
         stream.fill(state, now);
-        let (packet, time) = state.recorder.as_mut()?.complete(now)?;
-        Some((packet, stream.cable().counter(time)))
+        stream.cable().complete(state.recorder.as_mut()?, now)
     });
     if let Some((packet, time)) = ended {
         // SAFETY: the stream is live; allowed at DISPATCH_LEVEL. A failure
@@ -252,7 +247,6 @@ unsafe extern "C" fn evt_get_capture_packet(
     let stream = unsafe { of(stream) };
     let last = stream.with(|state| {
         let (number, time) = state.recorder.as_ref()?.last_packet(stream.cable().time())?;
-        stream.cable().fetched(number + 1);
         Some((number, stream.cable().counter(time)))
     });
     let Some((number, time)) = last else { return STATUS_DEVICE_NOT_READY };

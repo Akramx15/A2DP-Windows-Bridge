@@ -186,10 +186,9 @@ impl Cable {
 
     /// A stream plays from now on. Windows runs one at a time; if two run
     /// all the same, the recorders hear the newer one.
-    pub fn start(&mut self, player: Player, now: u64) {
+    pub fn start(&mut self, player: Player) {
         self.ring.begin(player.format, player.ahead());
-        let looked = matches!(player.buffer, Buffer::Looped { .. }).then_some(now);
-        self.hold.player_starts(player.clock, looked);
+        self.hold.player_starts(player.clock);
         self.player = Some(player);
     }
 
@@ -228,7 +227,6 @@ impl Cable {
     /// it reports a packet complete, as Windows then writes over the packet.
     pub fn advance(&mut self, now: u64, memory: &mut [u8], mut source: impl FnMut(usize, usize, &mut [u8])) {
         let Some(player) = &mut self.player else { return };
-        self.hold.looked(now);
         let block = player.format.block() as u64;
         let packet = u64::from(player.clock.packet_bytes);
         let lead = match player.buffer {
@@ -344,20 +342,15 @@ impl Recorder {
             self.clock.run(now);
             self.run = None;
             cable.recorder_starts(self.format);
-            if self.packets == 2 && cable.recorders == 1 {
-                cable.hold.recorder_starts(self.clock, self.completed);
-            } else {
-                // The cable cannot follow what several programs have read
-                cable.hold.recorder_stops();
-            }
+            cable.hold.recorder_starts(self.clock, self.completed);
         }
     }
 
     pub fn stop(&mut self, now: u64, cable: &mut Cable) {
         if self.clock.running() {
+            cable.hold.recorder_stops(&self.clock);
             self.clock.pause(now);
             cable.recorder_stops();
-            cable.hold.recorder_stops();
         }
     }
 
@@ -444,12 +437,13 @@ impl Recorder {
     /// The packet that ended by `now` and was not reported yet, and when it
     /// ended. After a stall this is the newest one. Call [`Self::fill`] with
     /// the same `now` first.
-    pub fn complete(&mut self, now: u64) -> Option<(u64, u64)> {
+    pub fn complete(&mut self, now: u64, cable: &mut Cable) -> Option<(u64, u64)> {
         let current = self.clock.packet(now);
         if !self.clock.running() || current <= self.completed {
             return None;
         }
         self.completed = current;
+        cable.hold.reported(&self.clock, current);
         Some((current - 1, self.clock.packet_start(current).unwrap_or(now)))
     }
 

@@ -37,6 +37,7 @@ impl Drop for Timer {
 /// ordinary priority
 #[derive(Clone, Copy, Debug)]
 pub struct Stall {
+    processor: usize,
     /// When it was over
     end: u64,
     length: u64,
@@ -63,7 +64,7 @@ fn watch(processor: usize, stop: &AtomicBool) -> windows::core::Result<Vec<Stall
         }
         let time = now();
         if time - last >= KEPT {
-            long.push(Stall { end: time, length: time - last });
+            long.push(Stall { processor, end: time, length: time - last });
         }
         last = time;
     }
@@ -110,12 +111,15 @@ impl Watch {
         let losses = one_each(losses);
         let causes: Vec<_> = losses.iter().map(|&at| cause(&all, at)).collect();
         let ms = |t: u64| t as f64 / 1e4;
+        let processors = thread::available_parallelism().map_or(1, usize::from);
+        let whole = |s: &Stall| together(&all, s) == processors;
         for (at, stall) in losses.iter().zip(&causes).take(40) {
             let when = ms(at.saturating_sub(begin)) / 1e3;
             match stall {
                 Some(s) => println!(
-                    "loss at {when:.3} s: a stall of {:.1} ms ended {:.1} ms before",
+                    "loss at {when:.3} s: a stall of {:.1} ms on {} processors ended {:.1} ms before",
                     ms(s.length),
+                    together(&all, s),
                     ms(at.saturating_sub(s.end))
                 ),
                 None => println!("loss at {when:.3} s: no stall of {:.0} ms or more", ms(KEPT)),
@@ -125,10 +129,11 @@ impl Watch {
         let long = |at| cause(&all, at).is_some_and(|s| s.length >= 10_000 * 10 && s.end + 10_000 >= at);
         let picked = (0..10_000).filter(|n| long(begin + took / 10_000 * n)).count();
         println!(
-            "losses: {}, {} of them after a stall, {} within 1 ms after one of 10 ms or more; \
+            "losses: {}, {} of them after a stall ({} of the whole PC), {} within 1 ms after one of 10 ms or more; \
              {:.1} % of all moments are that close to one",
             losses.len(),
             causes.iter().flatten().count(),
+            causes.iter().flatten().filter(|s| whole(s)).count(),
             losses.iter().filter(|at| long(**at)).count(),
             picked as f64 / 100.0
         );
@@ -140,6 +145,17 @@ impl Watch {
 fn cause(stalls: &[Stall], at: u64) -> Option<Stall> {
     let fits = |s: &&Stall| s.end <= at + KEPT && s.end + BEFORE >= at;
     stalls.iter().filter(fits).max_by_key(|s| s.length).copied()
+}
+
+/// How many processors stood still for most of this stall
+fn together(stalls: &[Stall], one: &Stall) -> usize {
+    let start = |s: &Stall| s.end - s.length;
+    let most = |s: &&Stall| {
+        let both = s.end.min(one.end).saturating_sub(start(s).max(start(one)));
+        2 * both >= one.length
+    };
+    let processors: std::collections::BTreeSet<_> = stalls.iter().filter(most).map(|s| s.processor).collect();
+    processors.len()
 }
 
 /// One stall can show in several places shortly after each other
@@ -178,11 +194,23 @@ mod tests {
     #[test]
     fn a_loss_finds_the_longest_stall_before_it() {
         let ms = |n: u64| n * 10_000;
-        let stalls = [(100, 4), (110, 12), (111, 5), (300, 50)].map(|(end, l)| Stall { end: ms(end), length: ms(l) });
+        let stalls = [(100, 4), (110, 12), (111, 5), (300, 50)].map(|(end, l)| Stall {
+            processor: 0,
+            end: ms(end),
+            length: ms(l),
+        });
         assert_eq!(cause(&stalls, ms(125)).map(|s| s.length), Some(ms(12)));
         // The stall came after the loss, or long before
         assert!(cause(&stalls, ms(290)).is_none());
         assert!(cause(&stalls, ms(160)).is_none());
+    }
+
+    #[test]
+    fn stalls_of_one_processor_and_of_all_are_told_apart() {
+        let stall = |processor, end, length| Stall { processor, end, length };
+        let all = [stall(0, 1000, 100), stall(1, 990, 80), stall(1, 5000, 100), stall(2, 5080, 90)];
+        assert_eq!(together(&all, &all[0]), 2);
+        assert_eq!(together(&all, &all[2]), 1);
     }
 
     #[test]

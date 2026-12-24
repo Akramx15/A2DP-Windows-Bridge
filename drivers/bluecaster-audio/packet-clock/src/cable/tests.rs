@@ -108,7 +108,7 @@ impl Sim {
         play.clock.run(now);
         let buffer = if play.looped { Buffer::Looped { lead: 15 * MS } } else { Buffer::Announced };
         let player = Player::new(play.number, play.clock, play.format, buffer, play.copied, now);
-        self.cable.start(player, now);
+        self.cable.start(player);
         let written = play.written * play.format.block() as u64;
         self.cable.announce(play.number, written, false, false);
     }
@@ -165,7 +165,7 @@ impl Sim {
                 record.heard.extend_from_slice(audio);
             }
         });
-        if let Some((packet, _)) = record.recorder.complete(now) {
+        if let Some((packet, _)) = record.recorder.complete(now, &mut self.cable) {
             assert_eq!(record.recorder.last_packet(now).unwrap().0, packet);
             let slot = (packet % record.recorder.packets) as usize;
             if !looped {
@@ -268,7 +268,7 @@ fn the_ends_do_not_drift_apart() {
         let mut recorder = Recorder::new(play, format, 2).unwrap();
         recorder.start(17, &mut cable);
         play.run(4_242);
-        cable.start(Player::new(1, play, format, Buffer::Looped { lead: 0 }, 0, 4_242), 4_242);
+        cable.start(Player::new(1, play, format, Buffer::Looped { lead: 0 }, 0, 4_242));
         let mut now = 5_000;
         let end = 120 * freq;
         while now < end {
@@ -424,6 +424,8 @@ struct Pc {
     sim: Sim,
     seed: u64,
     counter: u64,
+    /// When the streams' timers run next
+    timers: u64,
     /// When each program comes for its packet. Windows asks for the second one
     /// as soon as the stream runs.
     programs: [Option<u64>; 2],
@@ -439,7 +441,7 @@ impl Pc {
         sim.start_recording(0, recorder, frames, 2);
         sim.play = Some(Play::new(1, 5, player, frames, false));
         sim.run_player(0);
-        Self { sim, seed: 1, counter: 0, programs: [Some(MS / 5), None], told: None, copying: None }
+        Self { sim, seed: 1, counter: 0, timers: 0, programs: [Some(MS / 5), None], told: None, copying: None }
     }
 
     fn random(&mut self, below: u64) -> u64 {
@@ -452,6 +454,11 @@ impl Pc {
         let end = self.counter + ms * MS;
         while self.counter < end {
             self.counter += MS / 10;
+            if self.counter < self.timers {
+                self.playing_program();
+                self.recording_program();
+                continue;
+            }
             let time = self.sim.cable.hold.time(self.counter);
             self.sim.advance(time);
             // The player's timer
@@ -467,11 +474,14 @@ impl Pc {
             record.recorder.fill(time, &mut self.sim.cable, &self.sim.memory, |slot, offset, audio| {
                 packets[slot][offset..][..audio.len()].copy_from_slice(audio);
             });
-            if let Some((packet, _)) = record.recorder.complete(time) {
+            if let Some((packet, _)) = record.recorder.complete(time, &mut self.sim.cable) {
                 assert_eq!(packet, self.told.map_or(0, |last| last + 1), "a packet was passed over");
                 self.told = Some(packet);
                 self.programs[1] = Some(self.counter + late(self)[1]);
             }
+            let clock = self.sim.play.as_ref().unwrap().clock;
+            let wait = clock.until_packet_end(time).unwrap().min(clock.look_every());
+            self.timers = self.counter + if self.sim.cable.hold.waits() { MS } else { wait };
             self.playing_program();
             self.recording_program();
         }
@@ -495,8 +505,6 @@ impl Pc {
         }
         if self.programs[1].take_if(|at| *at <= self.counter).is_some() {
             let packet = self.told.unwrap();
-            self.sim.cable.hold.time(self.counter);
-            self.sim.cable.hold.fetched(packet + 1);
             self.copying = Some((self.counter + MS / 5, packet));
         }
     }
@@ -523,11 +531,11 @@ fn stalls_lose_nothing() {
     }
 }
 
-/// Programs that are late by more than a packet now and then, each on its own
+/// A player that is late by more than a packet now and then
 #[test]
-fn late_programs_lose_nothing() {
+fn a_late_player_loses_nothing() {
     let mut pc = Pc::new(DEFAULT, DEFAULT, 480);
-    pc.run(20_000, |pc| std::array::from_fn(|_| if pc.random(20) == 0 { pc.random(60 * MS) } else { MS / 5 }));
+    pc.run(20_000, |pc| [if pc.random(20) == 0 { pc.random(60 * MS) } else { MS / 5 }, MS / 5]);
     assert_eq!((pc.sim.cable.missed, pc.sim.cable.lost), (0, 0));
     assert_all(&pc.sim.heard(5, DEFAULT), 48 * 14_000);
     assert!(pc.sim.cable.hold.held() > 500 * MS);
@@ -591,8 +599,8 @@ fn cables_are_independent() {
 fn a_stream_that_is_not_playing_changes_nothing() {
     let mut cable = Cable::default();
     let mut memory = vec![0; RING];
-    cable.start(Player::new(1, clock(DEFAULT, 480), DEFAULT, Buffer::Announced, 0, 0), 0);
-    cable.start(Player::new(2, clock(DEFAULT, 480), DEFAULT, Buffer::Announced, 0, 0), 0);
+    cable.start(Player::new(1, clock(DEFAULT, 480), DEFAULT, Buffer::Announced, 0, 0));
+    cable.start(Player::new(2, clock(DEFAULT, 480), DEFAULT, Buffer::Announced, 0, 0));
     assert_eq!(cable.stop(1, 0, &mut memory, |_, _, _| {}), None);
     assert!(cable.playing().is_some());
     assert_eq!(cable.stop(2, 0, &mut memory, |_, _, _| {}), Some(0));
