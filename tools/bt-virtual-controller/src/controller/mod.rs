@@ -3,6 +3,7 @@
 mod acl;
 mod connect;
 mod inquiry;
+mod le;
 mod policy;
 mod reading;
 mod security;
@@ -18,6 +19,7 @@ use crate::wire::{Params, Reader};
 use crate::{BdAddr, Config, ControllerId, Fault, FaultId, Lmp, Message, Note, Rule, Time, What};
 
 use acl::AclLink;
+pub use le::{LeActivity, LeLinkState, LeParameters};
 pub use policy::{Mode, Role};
 
 /// One slot of the piconet clock, the unit of HCI's times
@@ -32,6 +34,7 @@ pub struct Controller {
     links: BTreeMap<BdAddr, AclLink>,
     connecting: connect::Connecting,
     inquiry: Option<inquiry::Inquiry>,
+    le: le::Le,
     timers: Vec<(Time, u64, Timer)>,
     /// Numbers timers, frames and attempts
     count: u64,
@@ -98,6 +101,7 @@ enum Timer {
     SecurityTimeout(BdAddr, u64),
     /// The peer encrypts the link after a collision
     PeerEncrypts(BdAddr, u16),
+    Le(le::LeTimer),
 }
 
 impl Controller {
@@ -113,6 +117,7 @@ impl Controller {
             links: BTreeMap::new(),
             connecting: connect::Connecting::default(),
             inquiry: None,
+            le: le::Le::default(),
             timers: Vec::new(),
             count: 0,
             faults: Vec::new(),
@@ -209,6 +214,7 @@ impl Controller {
             Timer::NameTimeout(peer, id) => self.name_timeout(peer, id),
             Timer::SecurityTimeout(peer, id) => self.security_timeout(peer, id),
             Timer::PeerEncrypts(peer, handle) => self.peer_encrypts(peer, handle),
+            Timer::Le(timer) => self.run_le_timer(timer),
         }
     }
 
@@ -221,6 +227,11 @@ impl Controller {
             Message::Inquiry { access_code } => self.on_inquiry_message(from, access_code),
             Message::InquiryAnswer(answer) => self.on_inquiry_answer(from, &answer),
             Message::Paging(paging) => self.on_paging(from, paging),
+            Message::Advertisement(_)
+            | Message::Advertising(_)
+            | Message::Ll(_)
+            | Message::LeAcl(_)
+            | Message::LeAclTaken { .. } => self.on_le_message(from, message),
             // What belongs to a connection that is gone means nothing
             _ if !self.links.contains_key(&from) => {}
             Message::Lmp(lmp) => self.on_lmp(from, lmp),
@@ -271,6 +282,7 @@ impl Controller {
         }
         self.withdraw_pages();
         self.inquiry = None;
+        self.clear_le();
         self.timers.clear();
         self.to_host.clear();
         self.settings = settings::Settings::default();
@@ -296,13 +308,13 @@ impl Controller {
                 self.status(opcode, error::SUCCESS);
                 self.start_timer(by, Timer::Command { opcode, params: params.to_vec(), status_sent: true });
             }
-            Some(Fault::Refused { status, .. }) => self.refuse(opcode, status),
+            Some(Fault::Refused { status, .. }) => self.answer(opcode, status),
             _ => self.run(opcode, params),
         }
     }
 
     fn run(&mut self, opcode: u16, params: &[u8]) {
-        if cmd::info(opcode).is_none() || self.config.without_commands.contains(&opcode) {
+        if !self.config.has_command(opcode) {
             // Always an answer: a host with one command slot waits for it
             self.counters.unknown_commands += 1;
             self.complete(opcode, Params::new().u8(error::UNKNOWN_COMMAND));
@@ -366,11 +378,12 @@ impl Controller {
             | cmd::READ_RSSI
             | cmd::READ_AFH_CHANNEL_MAP
             | cmd::READ_CLOCK => self.reading_command(opcode, r),
+            _ if cmd::is_le(opcode) => self.le_command(opcode, r),
             _ => self.settings_command(opcode, r),
         };
         if done.is_none() {
             self.mistake("a command with too few or wrong parameters");
-            self.refuse(opcode, error::INVALID_PARAMETERS);
+            self.answer(opcode, error::INVALID_PARAMETERS);
         }
     }
 
@@ -386,7 +399,8 @@ impl Controller {
         }
     }
 
-    fn refuse(&mut self, opcode: u16, status: u8) {
+    /// An answer with nothing but a status, in the event the command has
+    fn answer(&mut self, opcode: u16, status: u8) {
         match cmd::info(opcode).map(|i| i.reply) {
             Some(Reply::Status) => self.status(opcode, status),
             _ => self.complete(opcode, Params::new().u8(status)),
@@ -404,8 +418,16 @@ impl Controller {
         self.counters.events += 1;
         let length = u8::try_from(params.0.len()).expect("an event has at most 255 bytes of parameters");
         let packet = [&[h4::EVENT, code, length], params.0.as_slice()].concat();
-        match self.take_fault(|f| matches!(f, Fault::LateEvent { event, .. } if *event == code)) {
-            Some(Fault::LateEvent { by, .. }) => self.start_timer(by, Timer::Event(packet)),
+        let subevent = params.0.first().copied().filter(|_| code == event::LE_META);
+        let late = self.take_fault(|f| match *f {
+            Fault::LateEvent { event, .. } => event == code,
+            Fault::LateLeEvent { subevent: s, .. } => Some(s) == subevent,
+            _ => false,
+        });
+        match late {
+            Some(Fault::LateEvent { by, .. } | Fault::LateLeEvent { by, .. }) => {
+                self.start_timer(by, Timer::Event(packet));
+            }
             _ => self.to_host.push_back(packet),
         }
     }
@@ -462,6 +484,11 @@ impl Controller {
         Some(rule.fault)
     }
 
+    /// A handle no connection has
+    fn free_handle(&self) -> u16 {
+        (1..).find(|&h| self.peer_of(h).is_none() && self.le_peer_of(h).is_none()).expect("a handle is free")
+    }
+
     fn link_by_handle(&self, handle: u16) -> Option<&AclLink> {
         self.links.values().find(|l| l.handle == handle)
     }
@@ -474,12 +501,16 @@ impl Controller {
     fn peer_or_refuse(&mut self, opcode: u16, handle: u16) -> Option<BdAddr> {
         let peer = self.peer_of(handle);
         if peer.is_none() {
-            match cmd::info(opcode).map(|i| i.reply) {
-                Some(Reply::Status) => self.status(opcode, error::UNKNOWN_CONNECTION),
-                _ => self.complete(opcode, Params::new().u8(error::UNKNOWN_CONNECTION).u16(handle)),
-            }
+            self.unknown_handle(opcode, handle);
         }
         peer
+    }
+
+    fn unknown_handle(&mut self, opcode: u16, handle: u16) {
+        match cmd::info(opcode).map(|i| i.reply) {
+            Some(Reply::Status) => self.status(opcode, error::UNKNOWN_CONNECTION),
+            _ => self.complete(opcode, Params::new().u8(error::UNKNOWN_CONNECTION).u16(handle)),
+        }
     }
 }
 
@@ -492,5 +523,17 @@ impl From<Lmp> for Message {
 impl From<crate::Paging> for Message {
     fn from(paging: crate::Paging) -> Message {
         Message::Paging(paging)
+    }
+}
+
+impl From<crate::message::Advertising> for Message {
+    fn from(advertising: crate::message::Advertising) -> Message {
+        Message::Advertising(advertising)
+    }
+}
+
+impl From<crate::message::Ll> for Message {
+    fn from(ll: crate::message::Ll) -> Message {
+        Message::Ll(ll)
     }
 }

@@ -1,6 +1,6 @@
 //! Reads the parameters of a command and builds packets for the host.
 
-use crate::BdAddr;
+use crate::{BdAddr, LeAddr};
 
 pub struct Reader<'a>(pub &'a [u8]);
 
@@ -34,6 +34,13 @@ impl<'a> Reader<'a> {
 
     pub fn addr(&mut self) -> Option<BdAddr> {
         self.array().map(BdAddr::from_wire)
+    }
+
+    /// The type of an address of LE, then the address. Types 2 and 3 say
+    /// that a public or random one is an identity.
+    pub fn le_addr(&mut self) -> Option<LeAddr> {
+        let kind = self.u8().filter(|&k| k <= 3)?;
+        Some(LeAddr { addr: self.addr()?, random: kind & 1 != 0 })
     }
 
     /// A connection handle: the upper four bits mean nothing
@@ -70,6 +77,10 @@ impl Params {
 
     pub fn addr(self, v: BdAddr) -> Params {
         self.bytes(&v.to_wire())
+    }
+
+    pub fn le_addr(self, v: LeAddr) -> Params {
+        self.u8(v.random.into()).addr(v.addr)
     }
 
     pub fn bytes(mut self, v: &[u8]) -> Params {

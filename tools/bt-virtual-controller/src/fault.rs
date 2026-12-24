@@ -25,6 +25,20 @@ pub enum Fault {
     /// Encryption this host asks for collides with the peer's own (0x2A);
     /// the peer encrypts the link this much later, if at all
     EncryptionCollision { peer: Option<BdAddr>, peer_encrypts_after: Option<Time> },
+    /// An event of LE reaches the host this much later than what follows it.
+    /// With a connection's event, the host can cancel what has succeeded.
+    LateLeEvent { subevent: u8, by: Time },
+    /// This controller advertises and does not hear who connects to it: the
+    /// other side goes on trying
+    LeConnectsUnheard,
+    /// The next LE connection of this controller goes down for this reason,
+    /// this long after it came up
+    LeConnectionLost { after: Time, reason: u8 },
+    /// LE encryption this host starts fails for this reason; `ends_link`: as
+    /// the reason the connection goes down
+    LeEncryptionFails { reason: u8, ends_link: bool },
+    /// New parameters this host asks for on an LE connection are refused
+    LeUpdateRefused { status: u8 },
     /// Nothing gets to this controller and nothing leaves it, for this long.
     /// A link ends when its supervision timeout runs out;
     /// `ends_links`: at the end of the hang at the latest
@@ -43,6 +57,11 @@ impl Fault {
             Fault::PagesUnanswered { .. } => "pages_unanswered",
             Fault::AuthenticationCollision { .. } => "authentication_collision",
             Fault::EncryptionCollision { .. } => "encryption_collision",
+            Fault::LateLeEvent { .. } => "late_le_event",
+            Fault::LeConnectsUnheard => "le_connects_unheard",
+            Fault::LeConnectionLost { .. } => "le_connection_lost",
+            Fault::LeEncryptionFails { .. } => "le_encryption_fails",
+            Fault::LeUpdateRefused { .. } => "le_update_refused",
             Fault::Hang { .. } => "hang",
         }
     }

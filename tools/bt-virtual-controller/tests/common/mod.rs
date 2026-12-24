@@ -3,9 +3,11 @@
 
 use std::collections::VecDeque;
 
-use bt_virtual_controller::codes::{event, h4};
+use bt_virtual_controller::codes::{event, h4, le_event};
 use bt_virtual_controller::commands::*;
-use bt_virtual_controller::{BdAddr, Config, ControllerId, Fault, FaultId, Link, LinkState, Rule, Time, What};
+use bt_virtual_controller::{
+    BdAddr, Config, ControllerId, Fault, FaultId, LeConfig, LeLinkState, Link, LinkState, Rule, Time, What,
+};
 
 pub const A: usize = 0;
 pub const B: usize = 1;
@@ -65,6 +67,23 @@ impl Net {
             net.done(i, WRITE_DEFAULT_LINK_POLICY, &[5, 0]);
         }
         net
+    }
+
+    /// Dual-mode controllers that hear every event of LE too
+    pub fn le(count: usize, change: impl Fn(&mut Config)) -> Net {
+        let mut net = Net::with(count, |config| {
+            config.le = Some(LeConfig::default());
+            change(config);
+        });
+        for i in 0..count {
+            net.done(i, LE_SET_EVENT_MASK, &[0xFF; 8]);
+        }
+        net
+    }
+
+    /// What LE can do without extended advertising
+    pub fn le_legacy(count: usize) -> Net {
+        Net::le(count, |c| c.le.as_mut().unwrap().extended_advertising = false)
     }
 
     fn collect(&mut self) {
@@ -151,7 +170,55 @@ impl Net {
         self.link.controllers()[i].links().next()
     }
 
+    pub fn le_state(&self, i: usize) -> Option<LeLinkState> {
+        self.link.controllers()[i].le_links().next()
+    }
+
+    /// The next event is this one of LE: its parameters after the subevent
+    #[track_caller]
+    pub fn le_event(&mut self, i: usize, subevent: u8) -> Vec<u8> {
+        let params = self.event(i, event::LE_META);
+        assert_eq!(params[0], subevent, "host {i} heard {params:02X?}");
+        params[1..].to_vec()
+    }
+
     // --- Common steps
+
+    /// Advertises with the older commands: type, own address type, peer
+    pub fn advertise(&mut self, i: usize, kind: u8, own: u8, peer: usize) {
+        let params = [&[0xA0, 0, 0xA0, 0, kind, own, 0][..], &wire(peer), &[7, 0]].concat();
+        self.done(i, LE_SET_ADVERTISING_PARAMETERS, &params);
+        self.done(i, LE_SET_ADVERTISING_ENABLE, &[1]);
+    }
+
+    /// Advertises with an extended set, 100 ms apart
+    pub fn advertise_set(&mut self, i: usize, handle: u8, properties: u16, peer: usize) {
+        self.done(i, LE_SET_EXTENDED_ADVERTISING_PARAMETERS, &set_parameters(handle, properties, peer));
+        self.done(i, LE_SET_EXTENDED_ADVERTISING_ENABLE, &[1, 1, handle, 0, 0, 0]);
+    }
+
+    /// The outcome of a connection, in the enhanced event: the handle
+    #[track_caller]
+    pub fn le_connected(&mut self, i: usize) -> u16 {
+        let complete = self.le_event(i, le_event::ENHANCED_CONNECTION_COMPLETE);
+        assert_eq!(complete[0], 0);
+        u16_at(&complete, 1)
+    }
+
+    /// A connects to B, which advertises: both handles
+    pub fn le_connect(&mut self) -> (u16, u16) {
+        self.advertise(B, 0, 0, A);
+        self.start(A, LE_CREATE_CONNECTION, &le_create(0, 0, B));
+        self.wait(ms(100));
+        (self.le_connected(A), self.le_connected(B))
+    }
+
+    /// A encrypts and B's host has the key
+    pub fn le_encrypt(&mut self, (a, b): (u16, u16), key: [u8; 16]) {
+        self.start(A, LE_ENABLE_ENCRYPTION, &enable_encryption(a, key));
+        self.le_event(B, le_event::LONG_TERM_KEY_REQUEST);
+        self.done(B, LE_LONG_TERM_KEY_REPLY, &[&b.to_le_bytes()[..], &key].concat());
+    }
 
     /// Create Connection, which lets the other become the central
     pub fn page(&mut self, from: usize, to: usize) {
@@ -219,4 +286,31 @@ pub fn create_connection(to: usize) -> Vec<u8> {
 
 pub fn encryption(handle: u16, on: bool) -> Vec<u8> {
     [&handle.to_le_bytes()[..], &[u8::from(on)]].concat()
+}
+
+/// Parameters of an extended set: 160 slots, 1M, SID 5, tells of scans
+pub fn set_parameters(handle: u8, properties: u16, peer: usize) -> Vec<u8> {
+    let head = [&[handle][..], &properties.to_le_bytes(), &[0xA0, 0, 0, 0xA0, 0, 0, 7, 0, 0]].concat();
+    [&head[..], &wire(peer), &[0, 0x7F, 1, 0, 1, 5, 1]].concat()
+}
+
+/// 30 to 50 ms, latency 0, 5 s
+const PARAMETERS: [u8; 12] = [24, 0, 40, 0, 0, 0, 0xF4, 1, 0, 0, 0, 0];
+
+/// The filter policy, the own address type, and whom
+pub fn le_create(filter: u8, own: u8, to: usize) -> Vec<u8> {
+    [&[0x60, 0, 0x30, 0, filter, 0][..], &wire(to), &[own], &PARAMETERS].concat()
+}
+
+pub fn extended_create(filter: u8, own: u8, to: usize) -> Vec<u8> {
+    [&[filter, own, 0][..], &wire(to), &[1, 0x60, 0, 0x30, 0], &PARAMETERS].concat()
+}
+
+pub fn enable_encryption(handle: u16, key: [u8; 16]) -> Vec<u8> {
+    [&handle.to_le_bytes()[..], &[7; 8], &[9, 1], &key].concat()
+}
+
+/// Shortest and longest interval, latency, timeout
+pub fn update(handle: u16, [min, max, latency, timeout]: [u16; 4]) -> Vec<u8> {
+    [handle, min, max, latency, timeout, 0, 0].iter().flat_map(|v| v.to_le_bytes()).collect()
 }
