@@ -102,7 +102,7 @@ BlueCaster/
 │   ├── lang/               Localização (en.json é o original; tools/check_lang.py verifica os demais)
 │   └── resources/          Ícone e manifesto
 ├── crates/                 Bibliotecas, uma pasta por camada
-│   ├── audio/              audio-capture, audio-render, audio-devices, audio-driver-proto, pcm-link, test-signal
+│   ├── audio/              audio-capture, audio-render, audio-devices, audio-driver-proto, pcm-link, resample, test-signal
 │   ├── codecs/             codec, codec-api, codec-sbc … codec-g722, a2dp-caps, a2dp-sink, aptx-adaptive (codificador aptX Adaptive), le-game-codec,
 │   │                       sbc-voice-sys e os crates -sys dos codificadores
 │   ├── processing/         pipeline, media-queue, le-stream, multi-output, chain-api, spatial-matrix, dsp, speaker-layout

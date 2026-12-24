@@ -7,6 +7,7 @@
 //! - [`clock`]: the clock every process shares, as a number.
 //! - [`power`]: sleep and wake, and what powers the Mac.
 //! - [`process`]: the CPU time and the threads of this process.
+//! - [`system`]: the version of macOS.
 //! - [`thread_priority`]: the scheduling of the threads that carry audio.
 //!
 //! Empty on other systems.
@@ -17,6 +18,7 @@ pub mod audio;
 pub mod clock;
 pub mod power;
 pub mod process;
+pub mod system;
 pub mod thread_priority;
 
 use std::fmt;

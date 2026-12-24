@@ -48,8 +48,10 @@ pub mod path;
 pub mod received;
 mod remote;
 pub mod request;
-#[cfg(any(target_os = "macos", target_os = "linux", test))]
-mod resample;
+// macOS: what to record of an output device
+#[cfg(any(target_os = "macos", test))]
+#[path = "macos/side.rs"]
+mod side;
 mod silence;
 pub mod supervise;
 mod target;
