@@ -8,7 +8,7 @@ use aes::cipher::{BlockEncrypt, KeyInit};
 use bt_proto::BdAddr;
 use bt_proto::hci::le::LeAddr;
 use cmac::{Cmac, Mac};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 
 pub type Key = [u8; 16];
@@ -177,7 +177,7 @@ impl KeyPair {
 
     fn from_secret(secret: &[u8; 32]) -> Option<KeyPair> {
         let secret = SecretKey::from_slice(secret).ok()?;
-        let point = secret.public_key().to_encoded_point(false);
+        let point = secret.public_key().to_sec1_point(false);
         let public = ((*point.x()?).into(), (*point.y()?).into());
         Some(KeyPair { secret, public })
     }
@@ -189,7 +189,7 @@ impl KeyPair {
         if *x == self.public.0 {
             return None;
         }
-        let point = p256::EncodedPoint::from_affine_coordinates(x.into(), y.into(), false);
+        let point = p256::Sec1Point::from_affine_coordinates(x.into(), y.into(), false);
         let public = PublicKey::from_sec1_bytes(point.as_bytes()).ok()?;
         let shared = p256::ecdh::diffie_hellman(self.secret.to_nonzero_scalar(), public.as_affine());
         Some((*shared.raw_secret_bytes()).into())
