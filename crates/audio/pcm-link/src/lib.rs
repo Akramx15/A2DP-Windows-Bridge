@@ -313,8 +313,12 @@ impl Writer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Corrupt;
 
-/// The reading end (one per channel). Holds a buffer of the ring's size,
-/// allocated once.
+/// The reader's buffer at the start: 20 ms of 192 kHz 8-channel 32-bit. It
+/// grows (to the ring's size at most) for a longer record only.
+const READ_BUFFER: usize = 128 << 10;
+
+/// The reading end (one per channel). Its buffer is allocated once, unless a
+/// record is unusually long ([`READ_BUFFER`]).
 #[derive(Debug)]
 pub struct Reader {
     link: Arc<Link>,
@@ -325,7 +329,7 @@ pub struct Reader {
 impl Reader {
     pub fn new(link: Arc<Link>) -> Reader {
         let pos = link.shm.word(W_READ).load(Ordering::Relaxed);
-        let buf = vec![0; link.capacity()];
+        let buf = vec![0; link.capacity().min(READ_BUFFER)];
         Reader { link, pos, buf }
     }
 
@@ -359,6 +363,10 @@ impl Reader {
             self.link.shm.word(W_READ).store(self.pos, Ordering::Release);
             return Err(Corrupt);
         };
+        // At most the ring's size (checked against `avail` above)
+        if self.buf.len() < record.len {
+            self.buf.resize(record.len, 0);
+        }
         // The other process may have set the positions to anything: wrapping,
         // as everywhere they are calculated with
         self.link.copy_out(self.pos.wrapping_add(RECORD_HEADER as u64), &mut self.buf[..record.len]);
@@ -622,6 +630,21 @@ mod tests {
         assert!(w.push(Kind::Audio, 1, 0, &[1; 4]));
         link.shm.word(W_READ).store(5000, Ordering::Release);
         assert!(!w.push(Kind::Audio, 1, 0, &[1; 4]));
+    }
+
+    #[test]
+    fn the_readers_buffer_grows_for_a_long_record_only() {
+        let (mut w, mut r) = pair(1 << 20);
+        for _ in 0..20 {
+            // 20 ms of 192 kHz, 8 channels, 32-bit
+            assert!(w.push(Kind::Audio, 3840, 0, &vec![1; 3840 * 32]));
+            r.pop().unwrap().unwrap();
+        }
+        assert_eq!(r.buf.capacity(), READ_BUFFER);
+        let long: Vec<u8> = (0..700_000u32).map(|i| i as u8).collect();
+        assert!(w.push(Kind::Audio, 1, 0, &long));
+        let record = r.pop().unwrap().unwrap();
+        assert!(r.payload(&record) == long);
     }
 
     #[test]
