@@ -46,6 +46,8 @@ mod headless;
 #[cfg(windows)]
 mod hotkeys;
 #[cfg(windows)]
+mod idle_listen;
+#[cfg(windows)]
 mod pairing;
 #[cfg(windows)]
 mod quit;

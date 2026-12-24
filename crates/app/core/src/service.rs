@@ -808,6 +808,8 @@ pub(crate) struct Inner {
     running: AtomicBool,
     pub power: PowerState,
     tick: (Mutex<()>, Condvar),
+    /// Counts the arrivals of adapters ([`Inner::adapter_arrived`])
+    adapter_arrivals: AtomicU64,
     state: Mutex<StreamState>,
     /// What each device (address) offered at its last connection, also
     /// in device_codecs.json
@@ -1247,12 +1249,24 @@ impl Inner {
         }
     }
 
-    /// Sleeps up to `d`, returning early on a stop
+    /// An adapter arrived (crate::adapter_watch): a session that waits for
+    /// its adapter tries again now
+    pub(crate) fn adapter_arrived(&self) {
+        self.adapter_arrivals.fetch_add(1, Ordering::AcqRel);
+        self.wake_tick();
+    }
+
+    /// The arrivals so far, to tell a new one
+    pub(crate) fn adapter_arrivals(&self) -> u64 {
+        self.adapter_arrivals.load(Ordering::Acquire)
+    }
+
     /// Ends a session's [`Inner::wait_tick`] now
     pub(crate) fn wake_tick(&self) {
         self.tick.1.notify_all();
     }
 
+    /// Sleeps up to `d`, returning early on a stop
     pub fn wait_tick(&self, d: Duration) {
         let guard = self.tick.0.lock().unwrap_or_else(|e| e.into_inner());
         if !self.stop_requested() {
@@ -2856,6 +2870,7 @@ impl Service {
             running: AtomicBool::new(false),
             power: PowerState::default(),
             tick: (Mutex::new(()), Condvar::new()),
+            adapter_arrivals: AtomicU64::new(0),
             state: Mutex::new(StreamState::Idle),
             codecs: Mutex::new(codecs),
             reload: AtomicBool::new(false),

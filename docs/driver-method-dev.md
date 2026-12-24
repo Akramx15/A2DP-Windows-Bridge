@@ -151,6 +151,7 @@ the driver method covers it:
 | USB descriptors for diagnostics, last opened adapter | Shared |
 | Adapter unplugged mid-stream | Shared: the driver link maps `DEVICE_NOT_CONNECTED` to `Disconnected`, the transport calls `Upstream::fail` |
 | Sleep and resume, a dead handle after a port cycle | Shared: the core sees the stale power state or the dead controller and starts a new stack, whose transport opens the adapter again (`ensure_host`). The driver link fails the same way, so the same restart runs |
+| Adapter arrives or leaves (plugged in, port cycle, driver change, resume) | Shared: the core is notified of both methods' device interfaces and checks the adapters at once (`adapter_watch.rs`). See [Adapter arrival](#adapter-arrival) |
 | Replug recovery (USB port reset) | Shared: the helper resets the hub port, whatever driver the adapter has |
 | Health and diagnostics facts (Device Manager state) | Shared (device node); `OwnDriverOff` added |
 | Probe before a start (another program holds it, vendor-class interface 0) | Driver link (`usb_link::probe`), while the switch is on |
@@ -162,6 +163,36 @@ the driver method covers it:
 
 On a real adapter with the driver, only open, close and HCI Reset on close
 have run so far, in the test VM (see [What is verified](#what-is-verified)).
+
+## Adapter arrival
+
+An adapter that is plugged in or comes back is used again within about a
+second, on both methods. The adapter list in the window updates by itself.
+
+- **Source.** Windows notifies the core through `CM_Register_Notification`,
+  which needs no window and works in a service. The core watches three
+  device interface classes: every USB device, adapters BlueCaster bound to
+  WinUSB, and adapters on BlueCaster driver.
+- **One check per plug.** One plug sends several notifications. The core
+  waits until none has come for 0.3 s (1 s at most), then checks once.
+  Checks are at least 1 s apart. Other USB devices are ignored.
+- **Held back.** Nothing is checked while the driver helper runs or while
+  the PC sleeps. The check follows right after.
+- **Arrival.** If the adapter is not ready yet, the core tries again after
+  1 s and 3 s more. A session that is reconnecting because its adapter was
+  lost tries again at once.
+- **Removal.** The list updates at once. A stream ends through its own
+  failure path. An idle stack is checked after 5 s, so that an adapter that
+  only restarts is not replaced by another one.
+- **Repeated failures.** After 6 failed starts within 5 minutes, arrivals
+  no longer start the stack until 5 minutes have passed since the earliest
+  one. Some chips restart on USB when their start fails, and this keeps
+  them from looping.
+- **Fallback.** The timers stay: every 30 s with a stack, every 5 minutes
+  without an adapter.
+
+An adapter that has no driver at all sends no notification until Windows
+installs one. It appears in the list after a refresh.
 
 ## Safety model
 
@@ -256,7 +287,8 @@ and not kept: it gave no gain, and its maximum under load was worse.
 | Binding through the service (`adapter.assign`, `adapter.restore_driver`) | In the VM: `adapter.restore_driver` put the adapter back on the vendor's driver, and `adapter.assign` bound the adapter to the driver again. Each needed the user to confirm the elevation prompt |
 | Streaming to headphones | In the VM, with Sony headphones using an existing pairing: LDAC 990 kbps from the test tone and from system audio, stop and start, service stop while streaming, no USB errors. The tone run also passed with Driver Verifier on |
 | SCO voice (mSBC) | In the VM: a 38 s voice link through the microphone test, no failed isochronous packets, then back to A2DP. With Driver Verifier on: ten voice links of up to 38 s, six of them ended by a stream stop. Writes never failed. At each close, every pending transfer ended with `CANCELLED`. There was no Verifier stop. A few reads fail while a link runs (driver README, open point 10) |
-| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check |
+| Adapter lost while open | In the VM, by accident: the host lost the adapter's hub. With Driver Verifier on, the driver unloaded with no Verifier stop. After the replug, the service opened the adapter again at its next 5-minute check (before the core was notified of arrivals) |
+| Notification of arrival and removal | Unit tests; registering and unregistering on a real PC. Not yet run with a real unplug or driver change |
 
 ## Once driver signing is available
 

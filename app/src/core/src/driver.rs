@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use ipc::{ErrorInfo, Msg};
@@ -36,6 +37,31 @@ pub(crate) fn run(config: &Path, args: &[&str]) -> Result<(u32, Value), ErrorInf
     })
 }
 
+/// The runs of the helper under way
+static RUNS: AtomicUsize = AtomicUsize::new(0);
+
+/// The helper runs: it may be changing an adapter's driver, which nothing
+/// may open meanwhile
+pub(crate) fn helper_running() -> bool {
+    RUNS.load(Ordering::Acquire) > 0
+}
+
+/// One run, until it is dropped
+struct Run;
+
+impl Run {
+    fn begin() -> Run {
+        RUNS.fetch_add(1, Ordering::AcqRel);
+        Run
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        RUNS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 /// `run` with the caller's errors for a failed start (UAC cancelled, ...).
 /// The session host runs the helper (in the agent when it does the
 /// session's work: a service shows no UAC prompt) and adds its `--out`.
@@ -55,7 +81,10 @@ pub(crate) fn run_with(
     if crate::logging::verbose_now().is_some() {
         all.push("--verbose".into());
     }
-    let run = session_host::elevation::driver_helper(&all).map_err(start_failed)?;
+    let run = {
+        let _running = Run::begin();
+        session_host::elevation::driver_helper(&all).map_err(start_failed)?
+    };
     let (code, json) = (run.code, run.result);
     // windows-keys and restore give link keys back: not for the log
     let shown = json.as_ref().map(without_keys);

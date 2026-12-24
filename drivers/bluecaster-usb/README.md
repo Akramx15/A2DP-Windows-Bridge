@@ -349,10 +349,13 @@ rest need a high-speed adapter, a physical PC or the app.
     while the service held the adapter open. The pending reads failed with
     Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
     voice link was up at the time. When the adapter came back, the core
-    found it at its next adapter check. That check runs every 5 minutes
-    while no adapter is present. Windows registered the adapter 79 s before
-    the core opened it. On both the driver and WinUSB, the core gets no
-    notification when an adapter arrives.
+    found it only at its next 5-minute check, 79 s after Windows had
+    registered it. Since then the core asks Windows to notify it when an
+    adapter arrives or leaves, on both the driver and WinUSB
+    (`CM_Register_Notification`). It checks the adapters about 0.3 s after
+    the last notification. The 5-minute check stays as a fallback. The
+    notifications have been tested with unit tests only, not with a real
+    unplug.
 
 ## First hardware bring-up
 
