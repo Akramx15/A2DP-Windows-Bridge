@@ -926,6 +926,9 @@ pub(crate) struct Inner {
     /// The emulator's second virtual controller for the tool's own process
     /// (--sink-hci-tcp)
     sink_tcp: Mutex<Option<String>>,
+    /// The emulator's second virtual controller for the Auracast assistants'
+    /// process (--assist-hci-tcp)
+    assist_tcp: Mutex<Option<String>>,
     /// The emulator's shared radio: its port and trace ([`Service::set_shared_radio_emu`])
     #[cfg(debug_assertions)]
     shared_radio_emu: Mutex<Option<(u16, Option<std::path::PathBuf>)>>,
@@ -2993,6 +2996,7 @@ impl Service {
             multi_out: Default::default(),
             pc_link: Default::default(),
             sink_tcp: Mutex::new(None),
+            assist_tcp: Mutex::new(None),
             #[cfg(debug_assertions)]
             shared_radio_emu: Mutex::new(None),
             le_support: Mutex::new(None),
@@ -3432,9 +3436,16 @@ impl Service {
     /// connected, and neither the broadcast's (Bluetooth moves there for it,
     /// off the headphones' adapter, which the assistants may then have) nor
     /// the A2DP sink tool's. None: they run on the broadcast's adapter (a
-    /// reason is logged).
+    /// reason is logged). The emulator's second virtual controller
+    /// ([`Service::set_assist_tcp`]) needs none of these.
     pub fn assist_child_spec(&self) -> Option<crate::assist_child::ChildSpec> {
         use crate::stack_child::ChildTransport;
+        if let Some(addr) = self.inner.assist_tcp.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            return Some(crate::assist_child::ChildSpec {
+                transport: ChildTransport::Tcp(addr),
+                config_dir: self.inner.opts.config_dir.clone(),
+            });
+        }
         let s = self.settings();
         let id = s.auracast_assist_adapter_id.trim().to_string();
         if !s.debug_mode || id.is_empty() {
@@ -3466,6 +3477,31 @@ impl Service {
             transport: ChildTransport::Usb(id),
             config_dir: self.inner.opts.config_dir.clone(),
         })
+    }
+
+    /// The emulator's second virtual controller for the Auracast assistants'
+    /// process (the command line's --assist-hci-tcp): the assistants run on
+    /// it whatever the settings say
+    pub fn set_assist_tcp(&self, addr: Option<String>) {
+        *self.inner.assist_tcp.lock().unwrap_or_else(|e| e.into_inner()) = addr;
+    }
+
+    /// Starts a broadcast's assistants: on an adapter of their own when one
+    /// is set ([`Service::assist_child_spec`]), else on the broadcast's
+    pub fn start_assistants(
+        self: &Arc<Self>,
+        jobs: Vec<crate::auracast_assist::Job>,
+        out: crate::auracast_assist::Out,
+    ) -> crate::auracast_assist::Assistants {
+        let service = self.clone();
+        let host = move || service.host();
+        match self.assist_child_spec().filter(|_| !jobs.is_empty()) {
+            Some(spec) => {
+                tracing::info!("Auracast assistant: on its own adapter");
+                crate::assist_child::start(spec, host, jobs, out)
+            }
+            None => crate::auracast_assist::Assistants::start(host, jobs, out),
+        }
     }
 
     /// The tool's own process for the adapter `id`: the emulator's second

@@ -5778,14 +5778,7 @@ impl CoreState {
             return;
         }
         // On an adapter of their own when one is set (developer mode)
-        let started = match self.service.assist_child_spec().filter(|_| !jobs.is_empty()) {
-            Some(spec) => {
-                tracing::info!("Auracast assistant: on its own adapter");
-                bluecaster_core::assist_child::start(spec, move || service.host(), jobs, out)
-            }
-            None => Assistants::start(move || service.host(), jobs, out),
-        };
-        *slot = Some(started);
+        *slot = Some(service.start_assistants(jobs, out));
     }
 
     /// The stream running goes on under its profile's new name (a save that
