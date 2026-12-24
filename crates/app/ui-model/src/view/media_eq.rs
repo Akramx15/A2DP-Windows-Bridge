@@ -3,12 +3,13 @@
 //! where Add point puts one, the fields' values and which controls are
 //! enabled. The maths of the curve is [`crate::eq`].
 
-use ipc::{EqBandType, EqPoint, MediaEq};
+use ipc::{EqBandType, EqPoint, EqPreset, MediaEq};
 
 use crate::eq::{
     DEFAULT_POINTS, FREQ_MAX, FREQ_MIN, GAIN_LIMIT, MAX_POINTS, format_freq, format_gain, has_gain, has_q, held_point,
     is_default_points, round_freq, round_gain, round_q,
 };
+use crate::format::js_trim;
 use crate::i18n::t;
 use crate::series::to_fixed;
 use crate::t;
@@ -17,6 +18,8 @@ use crate::t;
 pub const EXPORT_NAME: &str = "BlueCaster EQ.txt";
 /// Shortest time between two previews sent while dragging (ms)
 pub const PREVIEW_MS: u64 = 40;
+/// The longest name of a preset (UTF-16 units; bluecaster_core::eq_presets)
+pub const PRESET_NAME_MAX: usize = 64;
 
 pub fn type_key(b: EqBandType) -> &'static str {
     match b {
@@ -284,6 +287,19 @@ pub fn valid_selection(eq: &MediaEq, selected: Option<usize>) -> Option<usize> {
     selected.filter(|i| *i < eq.bands.len())
 }
 
+/// The preset whose curve is in use: the one chosen or saved last (`last`)
+/// if several have these points, None once a point differs
+pub fn preset_in_use<'a>(presets: &'a [EqPreset], last: &str, bands: &[EqPoint]) -> Option<&'a EqPreset> {
+    let same = |p: &&EqPreset| p.bands == bands;
+    presets.iter().filter(same).find(|p| p.name == last).or_else(|| presets.iter().find(same))
+}
+
+/// The name to save a preset under as typed; None when it is not one
+pub fn preset_name(typed: &str) -> Option<&str> {
+    let name = js_trim(typed);
+    (!name.is_empty() && name.encode_utf16().count() <= PRESET_NAME_MAX).then_some(name)
+}
+
 /// Which of the editor's controls take input. Nothing hides (issue #86):
 /// off, everything stays but disabled; the fields are empty while no point
 /// is selected.
@@ -303,6 +319,10 @@ pub struct EqControls {
     pub reset: bool,
     pub import: bool,
     pub export: bool,
+    /// A preset can be chosen or deleted
+    pub presets: bool,
+    /// The curve can be saved as a preset (with a name)
+    pub save_preset: bool,
 }
 
 pub fn eq_controls(eq: &MediaEq, has_entry: bool, selected: Option<usize>) -> EqControls {
@@ -322,6 +342,8 @@ pub fn eq_controls(eq: &MediaEq, has_entry: bool, selected: Option<usize>) -> Eq
         reset: active && !is_default_points(&eq.bands),
         import: active,
         export: active && !eq.bands.is_empty(),
+        presets: active,
+        save_preset: active && !eq.bands.is_empty(),
     }
 }
 
@@ -449,6 +471,33 @@ mod tests {
         assert_eq!(lines[6], "Filter 6: ON PK Fc 1000 Hz Gain 0.5 dB Q 1.41");
         assert_eq!(lines[10], "Filter 10: ON PK Fc 16000 Hz Gain 0.0 dB Q 1.41");
         assert!(eq_controls(&on(bands), true, None).reset);
+    }
+
+    #[test]
+    fn the_preset_in_use_is_the_one_with_the_curves_points() {
+        let preset = |name: &str, gain: f32| EqPreset { name: name.into(), bands: vec![peak(1000.0, gain, 1.0)] };
+        let presets = [preset("Music", 3.0), preset("Games", 6.0), preset("Copy", 3.0)];
+        let name =
+            |last: &str, gain: f32| preset_in_use(&presets, last, &[peak(1000.0, gain, 1.0)]).map(|p| p.name.as_str());
+        assert_eq!(name("", 6.0), Some("Games"));
+        // Two with the same points: the one chosen last
+        assert_eq!((name("", 3.0), name("Copy", 3.0)), (Some("Music"), Some("Copy")));
+        // Chosen, then a point moved: none; another device's curve: its own
+        assert_eq!((name("Music", 3.5), name("Music", 6.0)), (None, Some("Games")));
+    }
+
+    #[test]
+    fn presets_need_a_name_and_an_eq_that_is_on() {
+        assert_eq!(preset_name("  Music "), Some("Music"));
+        assert_eq!(preset_name("   "), None);
+        assert!(preset_name(&"x".repeat(64)).is_some() && preset_name(&"x".repeat(65)).is_none());
+        let c = eq_controls(&on(vec![peak(1000.0, 3.0, 1.0)]), true, None);
+        assert!(c.presets && c.save_preset);
+        // Without points there is no curve to save, but one to choose
+        let c = eq_controls(&on(Vec::new()), true, None);
+        assert!(c.presets && !c.save_preset);
+        let c = eq_controls(&MediaEq::default(), true, None);
+        assert!(!c.presets && !c.save_preset);
     }
 
     #[test]

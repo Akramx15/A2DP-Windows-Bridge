@@ -50,7 +50,7 @@ def summary(entries):
         if e.get('virtual_controller') == 'no answer':
             count(unanswered, name(e))
     return {'packets': len(entries), 'ways': ways, 'events': events, 'unanswered': unanswered,
-            'refused': refused}
+            'unanswered_count': sum(unanswered.values()), 'refused': refused}
 
 
 class Central:

@@ -52,9 +52,9 @@ const OP_LE_EXT_CREATE: u16 = 0x2043;
 
 /// Commands whose first argument is a connection handle: this host's are
 /// refused on Windows' links, Windows' are let through only on them
-pub(crate) const LINK_COMMANDS: [u16; 15] = [
-    0x0406, 0x041D, 0x1405, 0x1408, 0x1403, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022, 0x2030,
-    0x2032,
+pub(crate) const LINK_COMMANDS: [u16; 16] = [
+    0x0406, 0x041D, 0x0C2D, 0x1405, 0x1408, 0x1403, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022,
+    0x2030, 0x2032,
 ];
 /// Of those, the ones answered with Command Status
 const ASYNC_COMMANDS: [u16; 6] = [0x0406, 0x041D, 0x2013, 0x2016, 0x2019, 0x2032];
@@ -1271,6 +1271,25 @@ mod tests {
         assert_eq!(r.b.peers[0].handle, None);
         assert_eq!(r.b.peers[1].handle, Some(0x41));
         assert_eq!(r.io.changes.last(), Some(&true));
+    }
+
+    /// Windows reads the transmit power of its own links only
+    #[test]
+    fn transmit_power_of_a_link() {
+        let mut r = two_peers();
+        r.seen(0, 0, -60);
+        let read = |handle: u8| cmd(0x0C2D, &[handle, 0, 0]);
+        assert!(r.guest(&read(0x40)));
+        assert_eq!(r.io.guest.pop(), Some(complete(0x0C2D, 0x02)));
+        assert!(r.io.phy.is_empty());
+        r.guest(&accept_list_create());
+        r.controller(&status_event(OP_LE_CREATE, 0));
+        r.controller(&connection_complete(0, 0x40, &r.raw(0), 24));
+        assert!(r.guest(&read(0x40)));
+        assert_eq!(r.io.phy.last(), Some(&read(0x40)));
+        let answer = complete_with(0x0C2D, &[0, 0x40, 0, 4]);
+        r.controller(&answer);
+        assert_eq!(r.io.guest.last(), Some(&answer));
     }
 
     #[test]

@@ -5,6 +5,10 @@
 //! it). With "Minimize to System Tray" off, closing the main window exits
 //! BlueCaster, core included, as the tray's Exit does (v1).
 //!
+//! Without a tray that setting means nothing: closing the main window only
+//! takes it away, and the core keeps streaming. On macOS the process then
+//! stays in the Dock until the user quits it (app_menu.rs).
+//!
 //! GPUI fixes a window's minimum size when it makes the window, so the main
 //! window gets the setup's (the smaller one), and on Windows win-sys raises
 //! it to the normal minimum outside the setup.
@@ -198,6 +202,9 @@ fn main_closing(window: &mut Window, cx: &mut App) {
     w.main = None;
     w.main_bounds = Some(w.before_setup.take().unwrap_or_else(|| window.window_bounds()));
     tracing::info!("[main] closed");
+    if !crate::host::offers(cx).tray {
+        return;
+    }
     // Not connected: the setting is not known, the window is only gone
     // (and the process ends when idle)
     let Some(to_tray) = app::core(cx).read(cx).snap().map(|s| s.settings.minimize_to_tray) else { return };
@@ -216,6 +223,21 @@ fn main_closing(window: &mut Window, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Closes the main window as its close button does
+pub fn close_main(cx: &mut App) {
+    let Some(main) = windows(cx).main else { return };
+    let _ = main.update(cx, |_, window, cx| {
+        main_closing(window, cx);
+        window.remove_window();
+    });
+}
+
+/// Minimizes the main window
+pub fn minimize_main(cx: &mut App) {
+    let Some(main) = windows(cx).main else { return };
+    let _ = main.update(cx, |_, window, _| window.minimize_window());
 }
 
 /// Hides the main window to the tray ("Minimize to System Tray" on

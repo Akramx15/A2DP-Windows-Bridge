@@ -173,3 +173,20 @@ fn the_update_notice_opens_the_updates_tab_of_a_new_settings(cx: &mut TestAppCon
     h.settle(cx);
     assert_eq!(tab(&view, cx), Tab::Updates);
 }
+
+/// Without a tray, start with the system and shortcut keys: no row for them
+#[gpui_kit::test]
+fn a_system_without_a_tray_shows_no_tray_settings(cx: &mut TestAppContext) {
+    use crate::offers::Offers;
+    let (mut h, w, view) = open(cx, json!({}));
+    let rows = ["start-with-windows", "start-minimized", "minimize-to-tray", "flyout-from"];
+    for (offers, there) in [(Offers::WINDOWS, true), (Offers::PORTABLE, false)] {
+        cx.update(|cx| host::set_offers(offers, cx));
+        select(&mut h, cx, &view, Tab::Advanced);
+        select(&mut h, cx, &view, Tab::General);
+        for id in rows {
+            assert_eq!(shows(&mut h, cx, w, id), there, "{id}");
+        }
+        assert!(shows(&mut h, cx, w, "notify-connected"));
+    }
+}

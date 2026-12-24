@@ -9,7 +9,7 @@
 //!
 //! ```text
 //! BlueCaster\
-//!   settings.json  profiles.json  auracast_mix.json
+//!   settings.json  profiles.json  eq_presets.json  auracast_mix.json
 //!   devices\    devices.txt  le_audio_devices.txt  device_codecs.json  device_services.json
 //!   pairing\    link_keys.txt  le_audio_bonds.tlv   (the secrets: never in a bundle)
 //!   adapters\   adapter_caps.json  driver\<instance id>.json
@@ -339,6 +339,11 @@ pub fn profiles_file(config: &Path) -> PathBuf {
 /// The Auracast matrix mixer and its presets (developer mode)
 pub fn auracast_mix_file(config: &Path) -> PathBuf {
     config.join("auracast_mix.json")
+}
+
+/// The playback EQ's named presets, for every device
+pub fn eq_presets_file(config: &Path) -> PathBuf {
+    config.join("eq_presets.json")
 }
 
 /// The last broadcast started (stream.start_broadcast's parameters, but

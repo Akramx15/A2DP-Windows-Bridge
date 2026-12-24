@@ -22,7 +22,8 @@ two debug peers against each other.
   - share-reconnect: a mouse with a random static address is switched off,
     and connects again through the accept list with the keys of its pairing
   - share-audio: share-typing while BlueCaster streams to a headset
-  - share-gaps: what the broker does not pass yet. Passes while that is so
+  - share-gaps: what the broker does not pass yet. Passes while that is so.
+    Also checks that the virtual controller answers every command
     The share cases need a debug build (--shared-radio-emu)
 Outputs go to tools/emu/out/<case>/.
 """
