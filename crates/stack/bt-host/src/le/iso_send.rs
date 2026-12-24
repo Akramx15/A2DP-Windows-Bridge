@@ -239,6 +239,10 @@ const RESYNC_MIN_LOSS: u64 = 50;
 const RESYNC_GAP_FRAMES: u16 = 3;
 /// Clean windows for a persistent multi-frame offset without reported loss.
 const RESYNC_CLEAN_WINDOWS: u8 = 2 * ALIGN_CONFIRM;
+/// Windows a one-frame correction is put off for matching TX sequences.
+/// The restart asked for halfway did not come by then (reconnecting is
+/// off, or its cooldown runs): the frame is skipped after all.
+const DEFER_WINDOWS: u8 = 2 * RESYNC_CLEAN_WINDOWS;
 
 /// BIG rounds are counted over windows this long
 const RATE_WINDOW_MS: u32 = 1000;
@@ -2178,7 +2182,8 @@ impl IsoSender {
         if self.align_armed && same_group && measured == 1 {
             self.tx_group_matches = if windows == 1 { 1 } else { matches.saturating_add(1) };
         }
-        if windows >= ALIGN_CONFIRM && self.tx_group_matches >= 2 {
+        let deferred = windows >= ALIGN_CONFIRM && self.tx_group_matches >= 2;
+        if deferred && windows < DEFER_WINDOWS {
             if windows == ALIGN_CONFIRM {
                 tracing::info!(
                     "LE Audio: deferring one-frame correction on CIS 0x{handle:04X}: grouped TX sequences match \
@@ -2197,7 +2202,7 @@ impl IsoSender {
             }
             return;
         }
-        if windows > ALIGN_CONFIRM {
+        if windows > ALIGN_CONFIRM && !deferred {
             // A missing or changed TX reading ends a deferred decision.
             // Confirm the current direction and magnitude from scratch.
             windows = 1;
@@ -3460,6 +3465,29 @@ mod tests {
             assert_eq!(s.realigns, 0, "window {window}");
             assert!(s.cis.iter().all(|cis| cis.skip == 0), "window {window}");
             assert_eq!(s.stats().cis_resync_needed, window == 5, "window {window}");
+        }
+    }
+
+    #[test]
+    fn a_deferred_skip_happens_when_no_restart_comes() {
+        let (mut s, out) = tx_feedback_sender(30_000, true);
+        s.produced = 48;
+        for window in 1..=DEFER_WINDOWS {
+            let seq = 69 + u16::from(window - 1) * 51;
+            let stamp = 120_078_724 + u32::from(window) * 510_000;
+            report_grouped_tx_sync(&mut s, &out, [seq; 2], [stamp, stamp + 1_040]);
+            grouped_host_skew(&mut s);
+            let last = window == DEFER_WINDOWS;
+            assert_eq!(s.stats().cis_resync_needed, window >= RESYNC_CLEAN_WINDOWS && !last, "window {window}");
+            assert_eq!((s.realigns, s.cis[0].skip), (u32::from(last), u8::from(last)), "window {window}");
+            assert_eq!(s.cis[1].skip, 0);
+        }
+        // Once: a difference that stays is not skipped again
+        s.cis[0].skip = 0;
+        for _ in 0..2 * DEFER_WINDOWS {
+            grouped_host_skew(&mut s);
+            assert_eq!((s.realigns, s.cis[0].skip, s.cis[1].skip), (1, 0, 0));
+            assert!(!s.stats().cis_resync_needed);
         }
     }
 

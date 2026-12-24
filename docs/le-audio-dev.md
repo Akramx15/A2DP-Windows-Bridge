@@ -1684,7 +1684,9 @@ hold the LE keys of classic devices (issue #86).
   completions put the same CIS one frame behind, the sender defers the
   skip. Six consecutive windows of skew, with the adjusted median also
   behind by at least 80 % of a frame in the last three, request a joint
-  restart. A missing or changed reading during deferral starts a fresh
+  restart. If none has come after twelve windows (automatic reconnection
+  is off, or the last restart was too recent), the sender skips the frame
+  after all. A missing or changed reading during deferral starts a fresh
   confirmation period.
 - A CIS later than in line by 80 % of a frame or more, in three windows in a
   row, gets one SDU left out for every frame confirmed in all three windows,
