@@ -985,6 +985,9 @@ struct ReceiveLoop {
 
 impl ReceiveLoop {
     fn run(&mut self) {
+        // As the stream that plays the audio: it keeps 80 ms, and on a busy
+        // PC a thread of normal priority waits longer than that for its turn
+        let _mmcss = audio_capture::register_mmcss();
         // One byte more than the longest datagram: a longer one shows as too long
         let mut buf = [0u8; MAX_DATAGRAM + 1];
         let mut next_tick = Instant::now() + TICK;
