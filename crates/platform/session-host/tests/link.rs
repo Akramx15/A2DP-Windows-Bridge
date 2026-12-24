@@ -188,6 +188,50 @@ fn events_and_requests_from_the_agent_reach_the_core() {
     hub.shutdown();
 }
 
+/// The agent speaks as soon as it is connected; the core sets up some groups
+/// later (the shell's, once its state exists)
+#[test]
+fn events_sent_before_their_listener_are_heard_in_order() {
+    use session_host::wire::Frame;
+    let name = pipe();
+    let hub = hub(&name);
+    rt().block_on(async {
+        let (_, mut c) = raw_agent(&name, my_hello()).await;
+        let event = |seq: u64, group: &str| Frame::Event { seq, group: group.into(), body: serde_json::json!(seq) };
+        // More than is kept: the oldest go
+        for seq in 1..=40 {
+            ipc::write_frame(&mut c, &event(seq, "other")).await.unwrap();
+        }
+        for seq in 41..=43 {
+            ipc::write_frame(&mut c, &event(seq, "news")).await.unwrap();
+        }
+        // Answered once all of that was read
+        ipc::write_frame(&mut c, &Frame::Request { id: 1, group: "nobody".into(), body: serde_json::Value::Null })
+            .await
+            .unwrap();
+        assert!(matches!(ipc::read_frame::<_, Frame>(&mut c).await.unwrap().unwrap(), Frame::Reply { id: 1, .. }));
+        let (tx, events) = std::sync::mpsc::channel();
+        let news = tx.clone();
+        hub.on_event("news", move |body| {
+            let _ = news.send(("news", body));
+        });
+        ipc::write_frame(&mut c, &event(44, "news")).await.unwrap();
+        for seq in 41..=44 {
+            let got = events.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(got, ("news", serde_json::json!(seq)));
+        }
+        hub.on_event("other", move |body| {
+            let _ = tx.send(("other", body));
+        });
+        let kept: Vec<_> = events.try_iter().collect();
+        assert_eq!(kept.len(), 29);
+        assert_eq!(
+            (kept[0].clone(), kept[28].clone()),
+            (("other", serde_json::json!(12)), ("other", serde_json::json!(40)))
+        );
+    });
+}
+
 #[test]
 fn a_client_that_is_not_the_agent_it_names_is_refused() {
     use session_host::wire::{Frame, RejectReason};

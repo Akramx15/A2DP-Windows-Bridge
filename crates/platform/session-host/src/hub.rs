@@ -200,6 +200,20 @@ fn launch_agent(config: &LaunchConfig, session: u32) -> std::io::Result<Child> {
 }
 
 type EventFn = Arc<dyn Fn(Value) + Send + Sync>;
+
+/// The most events kept for groups that nobody listens to yet
+const EARLY_EVENTS_MAX: usize = 32;
+
+/// Who hears the agent's events, and the events that came too early. The
+/// agent may connect and speak before the core has set up every group: its
+/// first words (the shell's "ready") must not be lost for that.
+#[derive(Default)]
+struct Events {
+    listeners: HashMap<String, EventFn>,
+    /// Events of groups without a listener, oldest first, of the agent
+    /// connected now
+    early: std::collections::VecDeque<(String, Value)>,
+}
 type ServeFn = Arc<dyn Fn(Value) -> Result<Value, WireError> + Send + Sync>;
 type AgentFn = Arc<dyn Fn(AgentInfo) + Send + Sync>;
 type SessionFn = Arc<dyn Fn(Option<u32>, Option<u32>) + Send + Sync>;
@@ -248,7 +262,7 @@ pub struct Hub {
     config: HubConfig,
     state: Mutex<State>,
     changed: Condvar,
-    events: Mutex<HashMap<String, EventFn>>,
+    events: Mutex<Events>,
     services: Mutex<HashMap<String, ServeFn>>,
     channels: Mutex<Vec<Weak<ChannelState>>>,
     stop: AtomicBool,
@@ -283,7 +297,7 @@ impl Hub {
             config,
             state: Mutex::new(State { idle_since: Some(Instant::now()), ..State::default() }),
             changed: Condvar::new(),
-            events: Mutex::new(HashMap::new()),
+            events: Mutex::new(Events::default()),
             services: Mutex::new(HashMap::new()),
             channels: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
@@ -453,9 +467,22 @@ impl Hub {
     }
 
     /// Calls `f` with each event the agent sends for `group` (on the hub's
-    /// thread: `f` must not block)
+    /// thread: `f` must not block, and must not call this). The events the
+    /// connected agent sent for `group` before this call come first, on the
+    /// caller's thread.
     pub fn on_event(&self, group: &str, f: impl Fn(Value) + Send + Sync + 'static) {
-        lock(&self.events).insert(group.to_string(), Arc::new(f));
+        let mut events = lock(&self.events);
+        // What the agent said before, in its order and before anything new:
+        // an event that arrives now waits for the lock
+        let mut early = std::mem::take(&mut events.early);
+        early.retain(|(g, body)| {
+            if g == group {
+                f(body.clone());
+            }
+            g != group
+        });
+        events.early = early;
+        events.listeners.insert(group.to_string(), Arc::new(f));
     }
 
     /// Answers the agent's requests for `group` with `f` (on a blocking
@@ -537,6 +564,8 @@ impl Hub {
         };
         state.idle_since = Some(Instant::now());
         drop(state);
+        // What that agent said and nobody heard is of no use to the next
+        lock(&self.events).early.clear();
         let failed = conn.peer.close();
         let mut lost = 0;
         for ch in lock(&self.channels).iter().filter_map(Weak::upgrade) {
@@ -562,10 +591,19 @@ impl Hub {
         match msg {
             Incoming::Event { group, body } if group == LOG_GROUP => agent_log(body),
             Incoming::Event { group, body } => {
-                let f = lock(&self.events).get(&group).cloned();
-                match f {
-                    Some(f) => f(body),
-                    None => tracing::debug!("session agent: event of an unknown group"),
+                let mut events = lock(&self.events);
+                match events.listeners.get(&group).cloned() {
+                    Some(f) => {
+                        drop(events);
+                        f(body);
+                    }
+                    None => {
+                        if events.early.len() == EARLY_EVENTS_MAX {
+                            events.early.pop_front();
+                        }
+                        events.early.push_back((group, body));
+                        tracing::debug!("session agent: event of a group nobody listens to yet, kept");
+                    }
                 }
             }
             Incoming::Request { id, group, body } => {
