@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{BufferSize, Device, ErrorKind, InputCallbackInfo, Stream, StreamConfig};
 use mac_sys::audio::{self, Transport};
+use mac_sys::system;
 
 use crate::format::STEREO_MASK;
 use crate::packets::{Packets, StreamShape};
@@ -60,8 +61,6 @@ use crate::silence::silence_threshold;
 use crate::target::Target;
 use crate::{CaptureError, CaptureOptions, EndReason, Format, SampleFormat, Shared, Sink};
 
-/// Names the running macOS version
-const SYSTEM_VERSION: &str = "/System/Library/CoreServices/SystemVersion.plist";
 /// How long `start` waits for Core Audio
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the capture thread looks for the end and fills silence
@@ -91,7 +90,7 @@ impl Opened {
                     Some(id) => find(host.output_devices().map_err(|e| error("listing the output devices", &e))?, id)?,
                 };
                 let playing = Playing { has_input: device.supports_input(), is_virtual: is_virtual(&device) };
-                let side = playing.side(macos_version()).map_err(CaptureError::Unsupported)?;
+                let side = playing.side(system::version()).map_err(CaptureError::Unsupported)?;
                 (device, side)
             }
             Target::Input(id) => {
@@ -360,21 +359,6 @@ fn error(context: &'static str, e: &cpal::Error) -> CaptureError {
     }
 }
 
-/// The running macOS version (major, minor); None if it cannot be read
-fn macos_version() -> Option<(u32, u32)> {
-    product_version(&std::fs::read_to_string(SYSTEM_VERSION).ok()?)
-}
-
-/// The version in the text of SystemVersion.plist
-fn product_version(plist: &str) -> Option<(u32, u32)> {
-    let (_, after) = plist.split_once("<key>ProductVersion</key>")?;
-    let (_, value) = after.split_once("<string>")?;
-    let (version, _) = value.split_once("</string>")?;
-    let mut parts = version.trim().split('.');
-    let major = parts.next()?.parse().ok()?;
-    Some((major, parts.next().map_or(Some(0), |minor| minor.parse().ok())?))
-}
-
 // These run without a permission to record and maybe without a device, so
 // none of them starts a stream
 #[cfg(test)]
@@ -382,27 +366,6 @@ mod tests {
     use cpal::{InputStreamTimestamp, StreamInstant};
 
     use super::*;
-
-    #[test]
-    fn the_version_is_read_from_the_plist() {
-        let plist = |v: &str| {
-            format!(
-                "<dict>\n<key>ProductName</key>\n<string>macOS</string>\n\
-                 <key>ProductVersion</key>\n<string>{v}</string>\n\
-                 <key>iOSSupportVersion</key>\n<string>17.6</string>\n</dict>"
-            )
-        };
-        assert_eq!(product_version(&plist("14.5")), Some((14, 5)));
-        assert_eq!(product_version(&plist("14.6.1")), Some((14, 6)));
-        assert_eq!(product_version(&plist("15")), Some((15, 0)));
-        assert_eq!(product_version(&plist("x")), None);
-        assert_eq!(product_version(""), None);
-    }
-
-    #[test]
-    fn this_mac_tells_its_version() {
-        assert!(macos_version().is_some_and(|(major, _)| major >= 11));
-    }
 
     /// Opening reads the format only. A machine without a loopback driver
     /// passes.
