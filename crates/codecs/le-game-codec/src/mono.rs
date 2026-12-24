@@ -22,7 +22,7 @@
 
 use std::sync::OnceLock;
 
-use crate::{Bits, quantise};
+use crate::{Bits, by_tap, filter, quantise};
 
 /// Bytes of a block
 pub const BLOCK_BYTES: usize = 36;
@@ -102,6 +102,12 @@ pub(crate) fn bank() -> &'static [[f32; TAPS]; BANDS] {
         }
         g
     })
+}
+
+/// [`bank`] by tap, then band: how the encoder reads it
+fn bank_by_tap() -> &'static [[f32; BANDS]; TAPS] {
+    static BANK: OnceLock<[[f32; BANDS]; TAPS]> = OnceLock::new();
+    BANK.get_or_init(|| by_tap(bank()))
 }
 
 /// One block of the bank on its history (hist[0] newest), in float
@@ -291,7 +297,7 @@ impl Encoder {
         // Everything the encode thread needs, now: the bank's table, and
         // room for the history, what a 12-step frame left over and a frame
         // of input (a 13-step frame takes 312 samples)
-        bank();
+        bank_by_tap();
         let mut buf = Vec::with_capacity(TAPS - 1 + 2 * FRAME_BLOCKS * 13 * 8);
         buf.resize(TAPS - 1, 0.0);
         Encoder { buf, long: false }
@@ -308,14 +314,12 @@ impl Encoder {
         if self.buf.len() < TAPS - 1 + n {
             self.buf.resize(TAPS - 1 + n, 0.0);
         }
-        let g = bank();
+        let g = bank_by_tap();
         let mut v = [[0f32; BANDS]; 13];
         for b in 0..FRAME_BLOCKS {
             for (s, row) in v.iter_mut().enumerate().take(steps) {
                 let newest = TAPS - 1 + (b * steps + s) * 8 + 7;
-                for (k, r) in row.iter_mut().enumerate() {
-                    *r = GAIN * g[k].iter().enumerate().map(|(t, &h)| h * self.buf[newest - t]).sum::<f32>();
-                }
+                *row = filter(g, &self.buf[..=newest]).map(|v| GAIN * v);
             }
             encode_block(&v, self.long, &mut out[b * BLOCK_BYTES..(b + 1) * BLOCK_BYTES]);
         }
