@@ -293,7 +293,7 @@ En Linux no hace falta instalar ningún controlador. BlueCaster puede usar un ad
 | | Mediante el controlador del sistema | Directamente |
 |:--|:--|:--|
 | Adaptadores | Todos los adaptadores Bluetooth compatibles con Linux, incluidos los integrados | Solo algunos adaptadores USB |
-| Micrófono de los auriculares | No compatible | Todavía no compatible |
+| Micrófono de los auriculares | No compatible | Compatible, aún sin probar con hardware |
 | Preparación | Instalar un pequeño programa auxiliar | Instalar una regla de udev |
 | Opción para usarla siempre | `--adapter-way system` | `--adapter-way direct` |
 

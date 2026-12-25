@@ -293,7 +293,7 @@ Linux'ta sürücü yüklemeniz gerekmez. BlueCaster bir bağdaştırıcıyı iki
 | | Sistemin sürücüsü üzerinden | Doğrudan |
 |:--|:--|:--|
 | Bağdaştırıcılar | Yerleşik olanlar dahil, Linux'un desteklediği tüm Bluetooth bağdaştırıcıları | Yalnızca bazı USB bağdaştırıcıları |
-| Kulaklık seti mikrofonu | Desteklenmez | Henüz desteklenmiyor |
+| Kulaklık seti mikrofonu | Desteklenmez | Destekleniyor, henüz donanımda test edilmedi |
 | Kurulum | Küçük bir yardımcı program yükleyin | Bir udev kuralı yükleyin |
 | Her zaman bu yolu kullanma seçeneği | `--adapter-way system` | `--adapter-way direct` |
 

@@ -137,7 +137,7 @@ El transporte USB conserva los pasos de recuperación que necesitaron los adapta
 
 La pila propia de BlueCaster (`bt-stack-host`) usa el mismo transporte USB. Es la única pila fuera de Windows. En Windows, la variable de entorno `BLUECASTER_STACK=rust` selecciona esta pila para el desarrollo.
 
-- **Linux**: El transporte toma el adaptador del controlador Bluetooth del kernel a través de usbfs y, al cerrar, lo devuelve a ese controlador. El transporte no admite transferencias isócronas, así que el micrófono de los auriculares no funciona.
+- **Linux**: El transporte toma el adaptador del controlador Bluetooth del kernel a través de usbfs y, al cerrar, lo devuelve a ese controlador. El micrófono de los auriculares usa transferencias isócronas. La copia de `nusb` incluida en BlueCaster añade compatibilidad con ellas.
 - **Firmware**: `bt-stack` ejecuta los cargadores de chips de `bt-chips` antes de configurar el controlador HCI. `realtek_common` cubre la mayoría de los chips Realtek (RTL8761B y otros). `bt-stack` rechaza los chips Realtek que no tienen cargador.
 - **Orden de los paquetes**: Los eventos y los datos ACL llegan por endpoints USB distintos, así que pueden llegar desordenados. `bt-engine` retiene los datos de un enlace nuevo hasta que llega el evento que anuncia ese enlace.
 

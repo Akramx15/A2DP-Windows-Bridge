@@ -293,7 +293,7 @@ No Linux, você não precisa instalar nenhum driver. O BlueCaster pode usar um a
 | | Pelo driver do sistema | Diretamente |
 |:--|:--|:--|
 | Adaptadores | Todos os adaptadores Bluetooth compatíveis com o Linux, inclusive os integrados | Apenas alguns adaptadores USB |
-| Microfone dos fones de ouvido | Sem suporte | Ainda sem suporte |
+| Microfone dos fones de ouvido | Sem suporte | Com suporte, ainda não testado em hardware |
 | Preparação | Instalar um pequeno programa auxiliar | Instalar uma regra do udev |
 | Opção para sempre usar esta maneira | `--adapter-way system` | `--adapter-way direct` |
 

@@ -137,7 +137,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 
 BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸層。在 Windows 以外的系統上，這是唯一的協定堆疊。在 Windows 上，開發時可以用環境變數 `BLUECASTER_STACK=rust` 選用這個協定堆疊。
 
-- **Linux**：傳輸層透過 usbfs 從 Linux 核心的藍牙驅動程式接手介面卡，關閉時再把介面卡交還給該驅動程式。這個傳輸層不支援等時傳輸，因此耳機麥克風無法使用。
+- **Linux**：傳輸層透過 usbfs 從 Linux 核心的藍牙驅動程式接手介面卡，關閉時再把介面卡交還給該驅動程式。耳機麥克風使用等時傳輸，BlueCaster 內附的 `nusb` 副本加入了對它的支援。
 - **韌體**：`bt-stack` 會在設定控制器之前執行 `bt-chips` 的晶片載入程式。`realtek_common` 涵蓋大多數 Realtek 晶片（RTL8761B 等）。`bt-stack` 會拒絕沒有載入程式的 Realtek 晶片。
 - **封包順序**：事件與 ACL 資料經由不同的 USB 端點送達，因此送達的順序可能顛倒。`bt-engine` 會先保留新連結的資料，等到宣告該連結的事件送達為止。
 

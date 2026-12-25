@@ -293,7 +293,7 @@ Sous Linux, vous n'avez aucun pilote à installer. BlueCaster peut utiliser un a
 | | Via le pilote du système | Directement |
 |:--|:--|:--|
 | Adaptateurs | Tous les adaptateurs Bluetooth pris en charge par Linux, y compris les adaptateurs intégrés | Certains adaptateurs USB seulement |
-| Micro du casque | Non pris en charge | Pas encore pris en charge |
+| Micro du casque | Non pris en charge | Pris en charge, pas encore testé sur du matériel |
 | Préparation | Installer un petit programme d'aide | Installer une règle udev |
 | Option pour toujours l'utiliser | `--adapter-way system` | `--adapter-way direct` |
 

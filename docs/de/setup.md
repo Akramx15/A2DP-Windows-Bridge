@@ -293,7 +293,7 @@ Unter Linux müssen Sie keinen Treiber installieren. BlueCaster kann einen Adapt
 | | Über den Treiber des Systems | Direkt |
 |:--|:--|:--|
 | Adapter | Jeder Bluetooth-Adapter, den Linux unterstützt, auch eingebaute | Nur einige USB-Adapter |
-| Headset-Mikrofon | Nicht unterstützt | Noch nicht unterstützt |
+| Headset-Mikrofon | Nicht unterstützt | Unterstützt, noch nicht mit Hardware getestet |
 | Einrichtung | Ein kleines Hilfsprogramm installieren | Eine udev-Regel installieren |
 | Option, um diese Art immer zu verwenden | `--adapter-way system` | `--adapter-way direct` |
 
