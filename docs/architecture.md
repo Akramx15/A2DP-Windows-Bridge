@@ -137,6 +137,7 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the only stack outside Windows. On Windows, the environment variable `BLUECASTER_STACK=rust` selects this stack for development.
 
 - **Linux**: The transport takes the adapter over from the kernel's Bluetooth driver through usbfs, and returns the adapter to that driver on close. The headset microphone uses isochronous transfers. BlueCaster's copy of `nusb` adds support for them.
+- **macOS**: The transport accesses the adapter through IOKit. The headset microphone uses isochronous transfers, as on Linux. The microphone has not been tested with an adapter yet.
 - **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. `realtek_common` covers most Realtek chips (RTL8761B and others). `bt-stack` refuses Realtek chips that have no loader.
 - **Packet order**: Events and ACL data arrive on different USB endpoints, so they can arrive out of order. `bt-engine` holds data for a new link until the event that announces the link arrives.
 - **LE Audio**: `bt-stack-host` also plays LE Audio, Auracast broadcasts and hearing aids (ASHA). This part has run only against the emulator so far. `bt-engine` recognizes received ISO data on the bulk pipe by its stream handle.
