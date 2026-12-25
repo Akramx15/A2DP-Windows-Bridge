@@ -21,9 +21,9 @@ Status:
   exclusive mode, the samples arrive unchanged in all 12 formats. The
   [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
   lists the test results.
-- **Long event-driven runs often lose audio in the VM.** The VM stands still for
-  10 ms or more several times a minute, also without the driver. A long run on a
-  real PC has to show that nothing else loses audio.
+- **An hour of audio arrives complete in the VM**, although the VM often stands
+  still for some milliseconds. The cable [waits](#cable-time) when that happens. A
+  real PC has to show how much it waits there.
 - **The samples in shared mode are not compared yet.** That needs someone signed
   in to the VM.
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
@@ -175,9 +175,9 @@ has waited. The code is in `packet-clock`, module `hold`.
 
 | When | What cable time does |
 |---|---|
-| The PC stood still, so a stream's timer comes more than about 1 ms late | It goes on as if the timer had come 1 ms late |
+| The PC stood still, so a stream's timer comes too late: more than 1 ms, or a third of a packet if that is shorter | It goes on as if the timer had been just that late |
 | The playing program has not written the next packet | It stops before that packet, for up to 100 ms |
-| A recorded packet has ended, but the driver has not reported it yet | It goes at most 1 ms further |
+| A recorded packet has ended, but the driver has not reported it yet | It goes on for the same 1 ms at most |
 
 A program that is still late after 100 ms gets no more time. Its audio is then
 replaced by silence, as before. The cable waits for this program again after it
@@ -189,7 +189,9 @@ ends wait together, so the delay between them does not grow.
 **What it costs:** while the cable waits, its streams run slower than the PC's
 clock. They do not catch up later. A video player that shows its picture by the
 PC's clock has to adjust, as it does for any sound card. On a PC that never
-stands still, the cable never waits.
+stands still, the cable never waits. In the VM it waited 10.2 s in one hour, about
+0.3 %, while the host was idle. The cable also waits while someone records and
+nothing plays, so a recording of silence gets shorter too.
 
 **What it cannot do:** Windows does not tell the driver when a recording program
 has read a packet. A recording program that is late on its own, while the rest
@@ -245,16 +247,22 @@ settings to them. We know of no supported way to prevent this.
 
 Windows 11 24H2 adds a **stable ID** for this purpose. It is the property
 `PKEY_AudioEndpoint_StableId`, `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},12`.
-Programs can open an endpoint with it, just as with the normal ID. The endpoints
-of our cables have one. **We have not tested yet whether it survives an update**
-or `rate`.
+Programs can open an endpoint with it, just as with the normal ID. **In the VM, the
+stable ID survived** three driver updates in a row and `rate`, with four cables.
+Each cable also kept its own volume. BlueCaster should store the stable ID where
+Windows has one.
 
-**A likely problem with several cables:** when Windows copies the settings, it
-finds the old endpoint by the hardware ID and the interface's reference
-string. Both are the same in all our cables. Microsoft says that the copy does not
-work correctly then. Each cable would need its own hardware ID or reference
-string. We have to test this before the first release, because changing either one
-later creates new endpoints once more.
+**Each cable has its own reference strings**, such as `BlueCasterSpeaker0003` and
+`BlueCasterMicrophone0003`. When Windows copies the settings, it finds the old
+endpoint by the hardware ID and the interface's reference string. Microsoft says
+that the copy does not work correctly if several devices share both. The driver
+therefore registers its interfaces itself (`src/interface.rs`), with names made
+from the cable's number. An INF can only give all cables the same names.
+
+With shared strings, one update and `rate` also worked in the VM. We changed them
+anyway: older Windows versions may behave as documented, and changing the strings
+after a release would create new endpoints once more. **They must never change
+again after the first release.**
 
 **The private device** of a cable is the child of its device. A program finds
 the cable's number through the parent's instance ID and does not have to open
@@ -559,9 +567,8 @@ would interrupt the other cables.
 The INF:
 
 - uses the class `MEDIA` and starts at Windows 10 build 19041
-- registers the speaker (`Speaker0`) under the audio, render and real-time
-  categories, and the microphone (`Microphone0`) under audio, capture and
-  real-time. These reference strings must match the circuits' names
+- does not list the speaker's and the microphone's interfaces. The driver registers
+  them, because each cable needs [its own names](#several-cables)
 - names the device "BlueCaster"
 - needs no coinstaller, because KMDF and ACX are part of Windows
 
@@ -611,26 +618,32 @@ Run with Driver Verifier on, as in the
 
 **Still open:**
 
-1. `loop shared event 60` with someone signed in.
+1. `loop shared event 60` with someone signed in to the guest. Sign in at the VM's
+   console, then run on the host
+   `.\vm.ps1 run 'C:\bc-test\audio\audio-check.exe loop shared event 60'`.
 2. The default device after a restart, and Windows' sound settings with 32 cables
    and more. Both need someone signed in.
-3. `loop exclusive event 3600`, and `record exclusive event 1200`, in the VM and on
-   a real PC. The longest run with [cable time](#cable-time) was 60 s.
-4. Let the PC sleep and wake up while audio plays and records.
-5. Record for several hours without playing, then play. The silence keeps its
-   pace.
-6. A protected stream: both the microphone and the private device get silence.
-7. Everything under "Repeat after every change" below. Since cable time was added,
-   only `compare` and `loop` at 48 kHz with 24 bits have run.
-8. Three driver updates in a row and one `rate`, with four cables. Does each cable
-   keep its stable ID and its volume?
-9. Start 8 cables at the same time, at least 10 times. In one earlier run, a
-   recording could not be opened (0x88890008, unsupported format).
-10. A new name for a cable in use still shows after an update that waits for the
-    restart.
-11. Windows 10, ARM64 and a real PC. On each one: `vm.ps1 install`, or
-    `pnputil /add-driver bluecasteraudio.inf` and `audio-cable add`. Then `formats`,
-    `loop exclusive event 60` and `cycle 15`.
+3. Let the PC sleep and wake up while audio plays and records.
+4. Record for several hours without playing, then play.
+5. A protected stream: both the microphone and the private device get silence.
+6. `loop exclusive event 3600` on a real PC, then `audio-cable status 1`. How long
+   did the cable wait? In the VM it was about 0.3 % of the time.
+7. Windows 10, ARM64 and a real PC. On each one, in test-signing mode:
+
+   ```powershell
+   pnputil /add-driver bluecasteraudio.inf
+   .\audio-cable.exe add
+   .\audio-check.exe formats
+   .\audio-check.exe loop exclusive event 60
+   .\audio-check.exe cycle 15
+   ```
+
+   On Windows 10, also set a volume on two cables, update the driver, and check that
+   both volumes are still there.
+
+In one early run with 8 cables, a recording could not be opened (0x88890008,
+unsupported format). It did not happen again in 12 runs, and we do not know the
+cause.
 
 **Repeat after every change to the driver:**
 
@@ -646,9 +659,15 @@ Run with Driver Verifier on, as in the
 stream. It hands out silence at both ends, which is what we intend. Microsoft's
 [rules for DRM](https://learn.microsoft.com/windows-hardware/drivers/audio/drm-requirements)
 say that a driver must not pass protected audio on to a component without a
-DRM signature. Such a signature needs a passed DRM test. Without one, Windows may
-refuse to play protected audio to the cable at all. We have not checked the
-current certification requirements or run the test.
+DRM signature. Without that signature, Windows may refuse to play protected audio
+to the cable at all.
+
+- **The requirement** is `Device.Audio.Base.DRM` in the WHCP requirements. The test
+  kit checks it with "Audio Codec - DRM Test", which takes about 8 minutes.
+- **What the driver does already:** it blocks capture of a stream that is marked
+  against copying or against digital outputs. No setting turns this off.
+- **Still open:** we have not run the test. We assume that an attestation signature
+  is not enough for protected audio.
 
 ## Open questions for the owner
 
