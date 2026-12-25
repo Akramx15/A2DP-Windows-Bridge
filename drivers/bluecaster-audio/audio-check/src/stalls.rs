@@ -117,7 +117,7 @@ impl Watch {
             let when = ms(at.saturating_sub(begin)) / 1e3;
             match stall {
                 Some(s) => println!(
-                    "loss at {when:.3} s: a stall of {:.1} ms on {} processors ended {:.1} ms before",
+                    "loss at {when:.3} s: a stall of {:.1} ms on {} processors ended {:.1} ms earlier",
                     ms(s.length),
                     together(&all, s),
                     ms(at.saturating_sub(s.end))
@@ -129,8 +129,8 @@ impl Watch {
         let long = |at| cause(&all, at).is_some_and(|s| s.length >= 10_000 * 10 && s.end + 10_000 >= at);
         let picked = (0..10_000).filter(|n| long(begin + took / 10_000 * n)).count();
         println!(
-            "losses: {}, {} of them after a stall ({} of the whole PC), {} within 1 ms after one of 10 ms or more; \
-             {:.1} % of all moments are that close to one",
+            "losses: {}, {} after a stall ({} after one on all processors), {} within 1 ms after a stall of 10 ms or more; \
+             {:.1} % of all moments are that close to such a stall",
             losses.len(),
             causes.iter().flatten().count(),
             causes.iter().flatten().filter(|s| whole(s)).count(),

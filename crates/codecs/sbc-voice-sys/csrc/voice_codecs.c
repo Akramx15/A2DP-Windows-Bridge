@@ -237,42 +237,73 @@ void bluecaster_cvsd_plc_free(void *plc) {
 #include "oi_codec_sbc.h"
 #include "oi_status.h"
 
+/* The longest frame: dual channel, 16 blocks, 8 subbands, bitpool 128 */
+#define SBC_FRAME_CAP (SBC_HEADER_LEN + (2 * 4 * 8 + 2 * 16 * 128) / 8)
+/* The decoder's bit reader is up to 3 bytes ahead of the bits it returns */
+#define SBC_READ_AHEAD 4
+
 /* The Bluedroid decoder for plain SBC frames (A2DP, SBC XQ, FastStream),
  * up to stereo, each frame decoded on its own */
 typedef struct {
     OI_CODEC_SBC_DECODER_CONTEXT context;
     OI_UINT32 data[CODEC_DATA_WORDS(SBC_MAX_CHANNELS, SBC_CODEC_FAST_FILTER_BUFFERS)];
+    /* The end of the input, with zeros to read ahead into */
+    uint8_t tail[SBC_FRAME_CAP + SBC_READ_AHEAD];
 } bluecaster_sbc_decoder_t;
 
-/* `channels`: the configured channels (1: mono, its PCM unstrided) */
-void *bluecaster_sbc_decoder_new(int channels) {
+/* Always stereo PCM, whatever the stream was configured as: a frame says
+ * itself how many channels it has, and the decoder puts a mono one on both */
+void *bluecaster_sbc_decoder_new(void) {
     bluecaster_sbc_decoder_t *d = (bluecaster_sbc_decoder_t *)calloc(1, sizeof(bluecaster_sbc_decoder_t));
     if (d == NULL) return NULL;
-    OI_UINT8 stride = channels == 1 ? 1 : 2;
-    if (OI_CODEC_SBC_DecoderReset(&d->context, d->data, sizeof(d->data), SBC_MAX_CHANNELS, stride, FALSE) != OI_OK) {
+    if (OI_CODEC_SBC_DecoderReset(&d->context, d->data, sizeof(d->data), SBC_MAX_CHANNELS, 2, FALSE) != OI_OK) {
         free(d);
         return NULL;
     }
     return d;
 }
 
+/* The largest bitpool of the frame whose header starts at `header`: 16 bits
+ * a subband and channel, shared by the channels in stereo and joint stereo */
+static OI_UINT32 sbc_max_bitpool(const uint8_t *header) {
+    OI_UINT32 subbands = (header[1] & 0x01) ? 8 : 4;
+    OI_UINT8 mode = (header[1] >> 2) & 0x03;
+    return (mode == SBC_STEREO || mode == SBC_JOINT_STEREO ? 32 : 16) * subbands;
+}
+
 /* Decodes the frame at the start of `data` (`len` bytes there). Returns the
  * bytes the frame took (0: an error, `*status` the decoder's), the PCM in
- * `pcm` (interleaved, room for `pcm_cap` samples) as `*samples` samples per
- * channel, `*channels` and `*rate`. */
+ * `pcm` (interleaved stereo, room for `pcm_cap` samples) as `*samples`
+ * samples per channel, and `*rate`. */
 int bluecaster_sbc_decode_frame(void *decoder, const uint8_t *data, uint32_t len, int16_t *pcm, uint32_t pcm_cap,
-                                uint32_t *samples, uint32_t *channels, uint32_t *rate, int *status) {
+                                uint32_t *samples, uint32_t *rate, int *status) {
     bluecaster_sbc_decoder_t *d = (bluecaster_sbc_decoder_t *)decoder;
     const OI_BYTE *p = (const OI_BYTE *)data;
     OI_UINT32 left = len;
     OI_UINT32 bytes = pcm_cap * sizeof(int16_t);
+    while (left > 0 && *p != OI_SBC_SYNCWORD) {
+        ++p;
+        --left;
+    }
+    /* The decoder checks the bitpool in debug builds (OI_DEBUG) only. Bits
+     * the subbands have no room for go past its bit table, one byte each:
+     * over the decoder's stride and filter buffers. */
+    if (left >= SBC_HEADER_LEN && p[2] > sbc_max_bitpool(p)) {
+        *status = OI_STATUS_INVALID_PARAMETERS;
+        return 0;
+    }
+    /* The frame may be the last thing in the input: near its end, decode a
+     * copy that has room for the read-ahead */
+    if (left < sizeof(d->tail)) {
+        memcpy(d->tail, p, left);
+        memset(d->tail + left, 0, sizeof(d->tail) - left);
+        p = d->tail;
+    }
     OI_STATUS st = OI_CODEC_SBC_DecodeFrame(&d->context, &p, &left, (OI_INT16 *)pcm, &bytes);
     *status = (int)st;
     if (st != OI_OK) return 0;
-    const OI_CODEC_SBC_FRAME_INFO *fi = &d->context.common.frameInfo;
-    *channels = fi->nrof_channels;
-    *rate = fi->frequency;
-    *samples = fi->nrof_channels ? (uint32_t)(bytes / sizeof(int16_t) / fi->nrof_channels) : 0;
+    *rate = d->context.common.frameInfo.frequency;
+    *samples = (uint32_t)(bytes / sizeof(int16_t) / 2);
     return (int)(len - left);
 }
 

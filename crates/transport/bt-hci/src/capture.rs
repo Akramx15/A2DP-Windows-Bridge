@@ -180,20 +180,41 @@ impl Recorder {
         self.buf.is_empty()
     }
 
-    /// The records with their numbers, oldest first
-    fn records(&self) -> Vec<(u64, Vec<u8>)> {
-        let all: Vec<u8> = self.buf.iter().copied().collect();
-        let mut out = Vec::new();
-        let mut off = 0;
-        while off + 12 <= all.len() {
-            let seq = u64::from_le_bytes(all[off..off + 8].try_into().unwrap_or_default());
-            let len = 4 + u32::from_be_bytes(all[off + 8..off + 12].try_into().unwrap_or_default()) as usize;
-            let Some(rec) = all.get(off + 8..off + 8 + len) else { break };
-            out.push((seq, rec.to_vec()));
-            off += 8 + len;
+    /// The number of the oldest record
+    fn first(&self) -> Option<u64> {
+        let mut seq = [0u8; 8];
+        for (to, from) in seq.iter_mut().zip(self.buf.range(..self.buf.len().min(8))) {
+            *to = *from;
         }
-        out
+        (self.buf.len() >= 8).then_some(u64::from_le_bytes(seq))
     }
+
+    /// Appends the ring's bytes to `to` ([`entries`] reads them)
+    fn copy_to(&self, to: &mut Vec<u8>) {
+        let (a, b) = self.buf.as_slices();
+        to.extend_from_slice(a);
+        to.extend_from_slice(b);
+    }
+
+    /// The records with their numbers, oldest first
+    #[cfg(test)]
+    fn records(&self) -> Vec<(u64, Vec<u8>)> {
+        let mut all = Vec::new();
+        self.copy_to(&mut all);
+        entries(&all).map(|(seq, rec)| (seq, rec.to_vec())).collect()
+    }
+}
+
+/// The records with their numbers in a copy of the flight recorder's ring
+/// ([`Recorder::copy_to`]), oldest first
+fn entries(mut all: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+    std::iter::from_fn(move || {
+        let (seq, rest) = all.split_first_chunk::<8>()?;
+        let len = u32::from_be_bytes(*rest.first_chunk::<4>()?) as usize;
+        let (rec, rest) = rest.split_at_checked(4 + len)?;
+        all = rest;
+        Some((u64::from_le_bytes(*seq), rec))
+    })
 }
 
 /// Keeps the newest [`KEEP_RECORDINGS`] flight recorder files (their names
@@ -471,12 +492,16 @@ impl HciCapture {
     /// The flight recorder as a .pklg file: the setup packets of the open
     /// connections it no longer holds, then what it holds -> bytes written
     pub fn write_recent(&self, path: &Path, why: &str) -> std::io::Result<u64> {
-        let (setup, recent) = {
+        // Under the lock only the copy: the host stack's thread waits for it
+        // with its next packet (`log_packet`), also while it streams. The
+        // buffer is filled once before, so its pages are there by then.
+        let mut recent = vec![0xFF; RECENT_BYTES];
+        recent.clear();
+        let setup: Vec<Vec<u8>> = {
             let s = self.lock();
-            let recent = s.recent.records();
-            let first = recent.first().map_or(u64::MAX, |r| r.0);
-            let setup: Vec<Vec<u8>> = s.setup.iter().filter(|r| r.1 < first).map(|r| r.3.clone()).collect();
-            (setup, recent.into_iter().map(|r| r.1).collect::<Vec<_>>())
+            s.recent.copy_to(&mut recent);
+            let first = s.recent.first().unwrap_or(u64::MAX);
+            s.setup.iter().filter(|r| r.1 < first).map(|r| r.3.clone()).collect()
         };
         let mut out = std::io::BufWriter::new(File::create(path)?);
         let mut written = 0u64;
@@ -488,7 +513,7 @@ impl HciCapture {
         put(&mut out, &record(0xFC, MASKED_NOTE.as_bytes()))?;
         let head = format!(
             "BlueCaster flight recorder ({why}): the last {} packets; media, SCO and ISO packets cut to their headers",
-            recent.len()
+            entries(&recent).count()
         );
         put(&mut out, &record(0xFC, head.as_bytes()))?;
         if !setup.is_empty() {
@@ -499,7 +524,7 @@ impl HciCapture {
             }
             put(&mut out, &record(0xFC, b"BlueCaster: the recorded packets follow"))?;
         }
-        for r in &recent {
+        for (_, r) in entries(&recent) {
             put(&mut out, r)?;
         }
         out.flush()?;
@@ -754,6 +779,60 @@ mod tests {
         let recs = records(&data);
         // 3 notes, the Connection Complete again, note, ...
         assert_eq!((recs[2].0, recs[3], recs[4].0), (0xFC, (0x01, 13), 0xFC));
+    }
+
+    /// The file against the ring read byte by byte, once it has wrapped
+    #[test]
+    fn a_wrapped_flight_recorder_is_written_whole_and_in_order() {
+        let cap = HciCapture::new();
+        for i in 0..60_000u32 {
+            let mut event = vec![0x0E, 0];
+            event.extend_from_slice(&i.to_le_bytes());
+            event.resize(6 + i as usize % 97, i as u8);
+            event[1] = (event.len() - 2) as u8;
+            cap.log_packet(HCI_EVENT_PACKET, true, &event);
+        }
+        let mut expected = Vec::new();
+        let mut packets = 0;
+        {
+            let s = cap.lock();
+            assert!(!s.recent.buf.as_slices().1.is_empty(), "the ring has not wrapped");
+            let all: Vec<u8> = s.recent.buf.iter().copied().collect();
+            assert_eq!(s.recent.first(), Some(u64::from_le_bytes(all[..8].try_into().unwrap())));
+            let mut off = 0;
+            while off < all.len() {
+                let len = 4 + u32::from_be_bytes(all[off + 8..off + 12].try_into().unwrap()) as usize;
+                expected.extend_from_slice(&all[off + 8..off + 8 + len]);
+                off += 8 + len;
+                packets += 1;
+            }
+        }
+        let path = std::env::temp_dir().join(format!("bluecaster-rec3-{}.pklg", std::process::id()));
+        let written = cap.write_recent(&path, "test").unwrap();
+        let data = std::fs::read(&path).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(written, data.len() as u64);
+        assert!(data.ends_with(&expected));
+        assert_eq!(records(&data).len(), 2 + packets);
+        let head = format!("(test): the last {packets} packets;");
+        assert!(data.windows(head.len()).any(|w| w == head.as_bytes()));
+    }
+
+    #[test]
+    fn an_empty_flight_recorder_has_no_records() {
+        let r = Recorder::default();
+        assert_eq!(r.first(), None);
+        assert!(r.records().is_empty());
+        // A copy cut inside a record ends before it
+        let mut r = Recorder::default();
+        r.push(7, 0x01, &[0x0E, 1, 2]);
+        r.push(8, 0x01, &[0x0E, 1, 3]);
+        let mut all = Vec::new();
+        r.copy_to(&mut all);
+        assert_eq!(entries(&all).map(|e| e.0).collect::<Vec<_>>(), [7, 8]);
+        for cut in 1..12 {
+            assert_eq!(entries(&all[..all.len() - cut]).map(|e| e.0).collect::<Vec<_>>(), [7]);
+        }
     }
 
     #[test]

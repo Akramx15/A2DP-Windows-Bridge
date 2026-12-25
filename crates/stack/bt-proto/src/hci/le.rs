@@ -1,6 +1,7 @@
 //! The commands and events of Bluetooth LE (Core Vol 4 Part E, 7.8 and
 //! 7.7.65): scanning, connections and their encryption.
 
+use super::iso::{BigCreated, CisEstablished, IsoCommand};
 use super::{HANDLE_MASK, Role};
 use crate::wire::{Put, Reader};
 use crate::{BdAddr, ParseError};
@@ -17,6 +18,8 @@ pub mod opcode {
     pub const ENABLE_ENCRYPTION: u16 = 0x2019;
     pub const LONG_TERM_KEY_NEGATIVE_REPLY: u16 = 0x201B;
     pub const CONNECTION_PARAMETER_REPLY: u16 = 0x2020;
+    pub const SET_DATA_LENGTH: u16 = 0x2022;
+    pub const SET_PHY: u16 = 0x2032;
     pub const SET_EXTENDED_SCAN_PARAMETERS: u16 = 0x2041;
     pub const SET_EXTENDED_SCAN_ENABLE: u16 = 0x2042;
     pub const EXTENDED_CREATE_CONNECTION: u16 = 0x2043;
@@ -141,6 +144,8 @@ pub enum LeCommand {
         handle: u16,
         params: ConnectionParams,
     },
+    /// Isochronous channels, and the advertising of broadcasts
+    Iso(IsoCommand),
 }
 
 fn reversed<const N: usize>(mut b: [u8; N]) -> [u8; N] {
@@ -166,6 +171,7 @@ impl LeCommand {
             LeCommand::EnableEncryption { .. } => opcode::ENABLE_ENCRYPTION,
             LeCommand::LongTermKeyNegativeReply { .. } => opcode::LONG_TERM_KEY_NEGATIVE_REPLY,
             LeCommand::ConnectionParameterReply { .. } => opcode::CONNECTION_PARAMETER_REPLY,
+            LeCommand::Iso(c) => c.opcode(),
         }
     }
 
@@ -219,6 +225,7 @@ impl LeCommand {
                 p.extend_from_slice(&reversed(*key));
             }
             LeCommand::LongTermKeyNegativeReply { handle } => p.put_u16_le(*handle),
+            LeCommand::Iso(c) => c.params(p),
         }
     }
 
@@ -263,6 +270,9 @@ pub enum LeEvent {
     ConnectionUpdate { status: u8, handle: u16, interval: u16 },
     LongTermKeyRequest { handle: u16 },
     ParameterRequest { handle: u16, params: ConnectionParams },
+    CisEstablished(CisEstablished),
+    BigCreated(BigCreated),
+    BigTerminated { big_handle: u8, reason: u8 },
     Other { code: u8 },
 }
 
@@ -308,6 +318,9 @@ impl LeEvent {
                     timeout: p.u16_le()?,
                 },
             },
+            0x19 | 0x2A => LeEvent::CisEstablished(CisEstablished::parse(p)?),
+            0x1B => LeEvent::BigCreated(BigCreated::parse(p)?),
+            0x1C => LeEvent::BigTerminated { big_handle: p.u8()?, reason: p.u8()? },
             code => LeEvent::Other { code },
         })
     }

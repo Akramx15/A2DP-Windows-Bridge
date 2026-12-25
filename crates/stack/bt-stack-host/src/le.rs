@@ -1,19 +1,19 @@
 //! The roles `GattClient` and `LeCentral`: LE devices are looked for,
-//! connected, secured, and their GATT services listed, read and written.
-//! Nothing of LE Audio is read from them yet.
+//! connected, secured, and their GATT services read and written. What is on
+//! a link that is secured is found out by [`crate::le_audio`].
 //!
 //! A connect goes step by step on the caller's thread; what the stack tells
 //! of the devices comes on its own ([`Devices`]).
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use bt_api::{
-    GattClient, LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED,
-    LE_PAIRING_REFUSED, LE_SECURING_CUT, LeAddr, LeCentral, LeDeviceId, LeDeviceInfo, LeGattChar, LeGattService,
-    LeScanResult, NearbyLe,
+    GattClient, HearingAidAdvert, LE_CONNECT_BUSY, LE_CONNECT_TIMED_OUT, LE_LINK_DOWN, LE_NO_ANSWER, LE_NO_LINK,
+    LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED, LE_SECURING_CUT, LeAddr, LeCentral, LeDeviceId, LeDeviceInfo, LeGattChar,
+    LeGattService, LeLinkParams, LeScanResult, NearbyLe, addr_str,
 };
 use bt_stack::{
     BdAddr, ConnectionParams, GattAnswer, LeConnectFailure, LeError, LeEvent, Operation, PairFailure, ScanTiming,
@@ -24,6 +24,9 @@ use le_audio::defs::UUID_SERVICE_ASCS;
 use crate::StackHost;
 use crate::adverts;
 use crate::bonds::Bonds;
+use crate::le_audio::core::{Attach, Stopped};
+use crate::le_audio::modules::csip;
+use crate::le_audio::{LePoster, RUN_TIMEOUT};
 use crate::state::lock;
 
 /// Half the time on air
@@ -92,9 +95,9 @@ impl Devices {
     }
 
     /// On the stack's thread
-    pub fn on_event(&self, event: &LeEvent, bonds: &Bonds) {
+    pub fn on_event(self: &Arc<Self>, event: &LeEvent, bonds: &Bonds, profiles: Option<&LePoster>) {
         match event {
-            LeEvent::Report(r) => self.on_report(r, bonds),
+            LeEvent::Report(r) => self.on_report(r, bonds, profiles),
             LeEvent::ScanFailed(status) => tracing::warn!("LE Audio: the scan failed (0x{status:02x})"),
             LeEvent::Connected { handle, interval, .. } => self.update(|s| {
                 let Some(d) = s.connecting.and_then(|i| s.devices.get_mut(i)) else { return };
@@ -126,29 +129,54 @@ impl Devices {
         }
     }
 
-    fn on_report(&self, r: &bt_stack::AdvReport, bonds: &Bonds) {
-        self.update(|s| {
+    fn on_report(self: &Arc<Self>, r: &bt_stack::AdvReport, bonds: &Bonds, profiles: Option<&LePoster>) {
+        let member = self.update(|s| {
             if !s.scanning {
-                return;
+                return None;
             }
             if let Some(found) = &mut s.survey {
-                return adverts::survey(found, r);
+                adverts::survey(found, r);
+                return None;
             }
             let addr = adverts::address(r);
             let found = adverts::list(&mut s.results, r, |a| bonds.resolve(a));
             let identity = s.results.iter().find(|e| e.addr == addr).and_then(|e| e.identity);
             if let Some(identity) = identity.or((!addr.is_rpa()).then_some(addr)) {
+                if addr.is_rpa() && s.heard.iter().all(|h| h.0 != addr) {
+                    tracing::info!("LE Audio: {addr} resolves to {identity}");
+                }
                 s.heard.retain(|h| h.0 != addr && h.2.elapsed() < HEARD_FOR);
                 s.heard.push((addr, identity, Instant::now()));
             }
             if let Some(i) = found {
                 log_found(&s.results[i]);
             }
+            // One of a coordinated set, maybe
+            s.results.iter().find(|e| e.addr == addr && (e.rsi.is_some() || e.identity.is_some())).cloned()
+        });
+        if let Some((mut e, profiles)) = member.zip(profiles) {
+            let devices = self.clone();
+            profiles.post(move |ctx| {
+                ctx.each_module(|m, ctx| m.on_scan_result(ctx, &mut e));
+                devices.take_set(e);
+            });
+        }
+    }
+
+    /// What the profiles know of an advertiser
+    fn take_set(&self, of: LeScanResult) {
+        self.update(|s| {
+            let Some(e) = s.results.iter_mut().find(|e| e.addr == of.addr && of.set_id.is_some()) else { return };
+            let known = e.le_audio;
+            (e.set_id, e.le_audio, e.note) = (of.set_id, true, of.note);
+            if !known {
+                log_found(e);
+            }
         });
     }
 
     /// Of a device, while its link is up
-    fn handle(&self, id: LeDeviceId) -> Option<u16> {
+    pub(crate) fn handle(&self, id: LeDeviceId) -> Option<u16> {
         self.device(id, |d| d.handle)
     }
 
@@ -198,7 +226,7 @@ fn uuids(uuid: &bt_stack::Uuid) -> (u16, [u8; 16]) {
     (uuid.short().unwrap_or(0), uuid.0)
 }
 
-fn service(s: &Service) -> LeGattService {
+pub(crate) fn service(s: &Service) -> LeGattService {
     let (uuid16, uuid128) = uuids(&s.uuid);
     LeGattService {
         uuid16,
@@ -225,17 +253,6 @@ fn service(s: &Service) -> LeGattService {
     }
 }
 
-fn list_of(services: &[LeGattService]) -> String {
-    let one = |s: &LeGattService| {
-        let uuid = match s.uuid16 {
-            0 => bt_store::le_gatt_cache::uuid_string(0, &s.uuid128),
-            short => format!("0x{short:04X}"),
-        };
-        uuid + if s.primary { "" } else { " secondary" }
-    };
-    services.iter().map(one).collect::<Vec<_>>().join(", ")
-}
-
 /// How a device is connected
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum How {
@@ -258,6 +275,12 @@ struct Setup<'a> {
     host: &'a StackHost,
     id: usize,
     deadline: Instant,
+    /// The profiles leave it alone
+    bare: bool,
+    params: ConnectionParams,
+    retries: u32,
+    /// The HCI status or reason that ended it, 0: none
+    status: u8,
 }
 
 impl Drop for Setup<'_> {
@@ -286,26 +309,31 @@ impl Setup<'_> {
         for n in 1.. {
             let within = link_until.saturating_duration_since(Instant::now()).min(self.left());
             let peer = bt_stack::LeAddr { random: target.addr_type != LeAddr::PUBLIC, addr: BdAddr(target.addr) };
-            let reason = match self.host.stack.le_connect(peer, SCAN, LINK, within) {
+            let reason = match self.host.stack.le_connect(peer, SCAN, self.params, within) {
                 Ok((handle, interval)) => match self.on_link(handle, interval, how) {
                     Ok(()) => return Ok(()),
                     Err(Stop::Why(why)) => return Err(why),
                     Err(Stop::Down(reason)) => reason,
                 },
                 Err(LeConnectFailure::Status(status::FAILED_TO_BE_ESTABLISHED)) => status::FAILED_TO_BE_ESTABLISHED,
-                Err(LeConnectFailure::Status(s)) => return Err(format!("LE connection failed (0x{s:02x})")),
+                Err(LeConnectFailure::Status(s)) => {
+                    self.status = s;
+                    return Err(format!("LE connection failed (0x{s:02x})"));
+                }
                 Err(LeConnectFailure::Timeout) => {
                     return Err(if short { LE_NO_LINK } else { LE_CONNECT_TIMED_OUT }.into());
                 }
                 Err(LeConnectFailure::Cancelled) => return Err("cancelled".into()),
                 Err(LeConnectFailure::Busy) => return Err(LE_CONNECT_BUSY.into()),
             };
-            if reason != status::FAILED_TO_BE_ESTABLISHED || n > LINK_RETRIES {
+            if reason != status::FAILED_TO_BE_ESTABLISHED || n > self.retries {
+                self.status = reason;
                 return Err(format!("{LE_LINK_DOWN} (0x{reason:02x})"));
             }
             tracing::info!(
-                "LE Audio: device {}: the link failed to be established, connecting again ({n} of {LINK_RETRIES})",
-                self.id
+                "LE Audio: device {}: the link failed to be established, connecting again ({n} of {})",
+                self.id,
+                self.retries
             );
         }
         unreachable!("the retries are counted")
@@ -326,7 +354,7 @@ impl Setup<'_> {
         } else {
             self.secure(handle, how, &shown)?;
         }
-        self.discover(handle)
+        self.attach(handle)
     }
 
     fn secure(&mut self, handle: u16, how: How, shown: &str) -> Result<(), Stop> {
@@ -342,6 +370,7 @@ impl Setup<'_> {
                 Err(LeError::Status(s)) => s,
                 Err(LeError::LinkDown(reason)) => {
                     let reason = self.end_reason(reason);
+                    tracing::info!("LE Audio: the link went down while the stored key secured it: bond kept");
                     return Err(match reason {
                         status::FAILED_TO_BE_ESTABLISHED => Stop::Down(reason),
                         _ => Stop::Why(format!("{LE_SECURING_CUT} (0x{reason:02x})")),
@@ -359,8 +388,11 @@ impl Setup<'_> {
                     return Err(Stop::Why(format!("{LE_PAIRING_NOT_ASKED} (0x{status:02x})")));
                 }
                 status::PIN_OR_KEY_MISSING => {
-                    // The device has forgotten it
+                    tracing::warn!(
+                        "LE Audio: the device has no key for the stored bond (0x{status:02x}): pairing again"
+                    );
                     bonds.delete(&b.identity_addr);
+                    self.host.forget_set(b.identity_addr);
                 }
                 status::AUTHENTICATION_FAILURE => {}
                 _ => return Err(Stop::Why(format!("{LE_SECURING_CUT} (0x{status:02x})"))),
@@ -410,6 +442,10 @@ impl Setup<'_> {
 
     /// A device known before under its identity keeps its id
     fn on_identity(&mut self, identity: LeAddr) {
+        let addr = self.device(|d| d.addr);
+        if addr != identity {
+            tracing::info!("LE Audio: {addr} has the identity address {identity} (type {})", identity.addr_type);
+        }
         self.id = self.host.devices.update(|s| {
             let known = s.devices.iter().position(|d| d.addr == identity).filter(|&i| i != self.id);
             let Some(known) = known.filter(|&i| s.devices[i].handle.is_none()) else {
@@ -425,30 +461,31 @@ impl Setup<'_> {
         });
     }
 
-    fn discover(&mut self, handle: u16) -> Result<(), Stop> {
-        let result = self.host.stack.le_gatt(handle, Operation::Discover, self.left());
-        let services: Vec<_> = match result {
-            Ok(GattAnswer::Services(list)) => list.iter().map(service).collect(),
-            Ok(_) => Vec::new(),
-            Err(code) => {
-                return Err(match self.device(|d| (d.handle, d.last_error)) {
-                    (None, reason) => Stop::Down(reason),
-                    _ => Stop::Why(format!("GATT discovery failed (0x{code:02x})")),
-                });
+    /// Its services are listed, and the profiles get it
+    fn attach(&mut self, handle: u16) -> Result<(), Stop> {
+        let Some(profiles) = &self.host.profiles else { return Err(Stop::Why("LE Audio is not running".into())) };
+        let (done, end) = mpsc::channel();
+        let (addr, peer, name) = self.device(|d| (d.addr, d.peer, d.name.clone()));
+        let identity_known = self.host.bonds.key_for(&addr).is_some();
+        let id = LeDeviceId(self.id as u32);
+        let a = Attach { id, con: handle, addr, peer, identity_known, name, bare: self.bare, done };
+        let devices = self.host.devices.clone();
+        profiles.poster.post(move |ctx| {
+            // Its end was told before this
+            if devices.handle(id) == Some(handle) {
+                ctx.attach(a);
             }
-        };
-        tracing::info!(
-            "LE Audio: device {}: {} services, {} characteristics ({})",
-            self.id,
-            services.len(),
-            services.iter().map(|s| s.chars.len()).sum::<usize>(),
-            list_of(&services)
-        );
-        self.device(|d| {
-            d.services = services;
-            d.ready = d.handle.is_some();
-            d.ready.then_some(()).ok_or(Stop::Down(d.last_error))
-        })
+        });
+        match end.recv() {
+            Ok(Ok(services)) => self.device(|d| {
+                d.services = services;
+                d.ready = d.handle.is_some();
+                d.ready.then_some(()).ok_or(Stop::Down(d.last_error))
+            }),
+            Ok(Err(Stopped::Down(reason))) => Err(Stop::Down(reason)),
+            Ok(Err(Stopped::Why(why))) => Err(Stop::Why(why)),
+            Err(_) => Err(Stop::Down(self.end_reason(0))),
+        }
     }
 }
 
@@ -460,8 +497,9 @@ impl StackHost {
         tracing::info!("shared radio: observing LE advertisements during classic audio");
     }
 
-    fn le_works(&self) -> bool {
-        self.le_audio && self.shared.update(|s| s.ready && !s.stalled)
+    /// LE devices can be looked for and connected
+    pub(crate) fn le_works(&self) -> bool {
+        (self.le_audio || self.asha) && self.shared.update(|s| s.ready && !s.stalled)
     }
 
     fn scan_starts(&self, active: bool, timing: ScanTiming, survey: bool) {
@@ -516,6 +554,27 @@ impl StackHost {
         timing: ScanTiming,
         timeout: Duration,
     ) -> Option<(usize, LeScanResult)> {
+        self.find_by(addrs, avoid, None, timing, timeout)
+    }
+
+    /// See [`bt_api::Asha::le_find_hearing_aid`]
+    pub(crate) fn find_hearing_aid(
+        &self,
+        addr: [u8; 6],
+        advert: Option<HearingAidAdvert>,
+        timeout: Duration,
+    ) -> Option<LeScanResult> {
+        self.find_by(&[addr], &[], advert, FULL_SCAN, timeout).map(|f| f.1)
+    }
+
+    fn find_by(
+        &self,
+        addrs: &[[u8; 6]],
+        avoid: &[[u8; 6]],
+        advert: Option<HearingAidAdvert>,
+        timing: ScanTiming,
+        timeout: Duration,
+    ) -> Option<(usize, LeScanResult)> {
         if !self.le_works() || addrs.is_empty() {
             return None;
         }
@@ -529,10 +588,25 @@ impl StackHost {
                     return Some(None);
                 }
                 let avoid = if started.elapsed() < AVOID_FOR { avoid } else { &[] };
-                self.best_of(addrs, avoid).map(Some)
+                let by_advert = || self.devices.update(|s| adverts::find_hearing_aid(&s.results, advert?));
+                self.best_of(addrs, avoid).or_else(|| Some((0, by_advert()?))).map(Some)
             })
             .flatten();
         self.scan_ends();
+        if let Some((_, r)) = found.as_ref().filter(|f| advert.is_some() && f.1.hearing_aid == advert)
+            && r.addr.addr != addrs[0]
+        {
+            tracing::info!("ASHA: the hearing aid has another address now (found by its HiSyncId)");
+        } else if let Some((i, r)) = &found
+            && r.addr.addr != addrs[*i]
+        {
+            tracing::info!(
+                "LE Audio: {} advertises as {} now (identity {})",
+                addr_str(&addrs[*i]),
+                r.addr,
+                r.identity.map(|i| i.to_string()).unwrap_or_default()
+            );
+        }
         match &found {
             Some((i, r)) => tracing::debug!(
                 "LE Audio: find: device {i} of the list{}, advert {}",
@@ -586,9 +660,41 @@ impl StackHost {
         link: Duration,
         timeout: Duration,
         how: How,
+        bare: bool,
     ) -> Result<LeDeviceId, String> {
+        self.connect_with(addr, name, link, timeout, how, bare, (LINK, LINK_RETRIES)).map_err(|e| e.0)
+    }
+
+    /// See [`bt_api::Asha::le_connect_hearing_aid`]
+    pub(crate) fn connect_hearing_aid(
+        &self,
+        addr: LeAddr,
+        name: &str,
+        timeout: Duration,
+        link: LeLinkParams,
+    ) -> Result<LeDeviceId, (String, u8)> {
+        let LeLinkParams { interval, latency, supervision_timeout } = link;
+        let params =
+            ConnectionParams { interval_min: interval, interval_max: interval, latency, timeout: supervision_timeout };
+        self.connect_with(addr, name, timeout, timeout, How::Paired, true, (params, 0))
+    }
+
+    /// `first`: the link's parameters, and how often one that fails to be
+    /// established is made again. Err: why, and the HCI status or reason
+    /// (0: none).
+    #[expect(clippy::too_many_arguments, reason = "one step of the connects above")]
+    fn connect_with(
+        &self,
+        addr: LeAddr,
+        name: &str,
+        link: Duration,
+        timeout: Duration,
+        how: How,
+        bare: bool,
+        first: (ConnectionParams, u32),
+    ) -> Result<LeDeviceId, (String, u8)> {
         if !self.le_works() {
-            return Err("Bluetooth LE is not running".into());
+            return Err(("Bluetooth LE is not running".into(), 0));
         }
         let deadline = Instant::now() + timeout;
         let identity = self.bonds.resolve(&addr).unwrap_or(addr);
@@ -623,23 +729,27 @@ impl StackHost {
             s.connecting = Some(i);
             (i, None)
         });
-        tracing::info!("LE Audio: connecting to device {id} (address type {})", target.addr_type);
+        tracing::info!("LE Audio: connecting to device {id} (address type {})", addr.addr_type);
         if let Some(result) = done {
             if let Err(e) = &result {
                 tracing::warn!("LE Audio: connecting to device {id} failed: {e}");
             }
-            return result;
+            return result.map_err(|e| (e, 0));
         }
-        let mut setup = Setup { host: self, id, deadline };
+        if target != addr || identity != addr {
+            tracing::info!("LE Audio: device {id}: connecting with {target} (address type {})", target.addr_type);
+        }
+        let (params, retries) = first;
+        let mut setup = Setup { host: self, id, deadline, bare, params, retries, status: 0 };
         let result = self.guarded(deadline, || setup.run(target, link.min(timeout), how));
-        let id = setup.id;
+        let (id, status) = (setup.id, setup.status);
         if let Err(e) = &result {
             tracing::warn!("LE Audio: connecting to device {id} failed: {e}");
             self.end_le_link(id);
         } else {
-            tracing::info!("LE Audio: device {id} ready");
+            tracing::info!("LE Audio: {addr} ready (device {id})");
         }
-        result.map(|()| LeDeviceId(id as u32))
+        result.map(|()| LeDeviceId(id as u32)).map_err(|e| (e, status))
     }
 
     /// Runs a setup, whose steps have long limits of their own: at the
@@ -663,6 +773,7 @@ impl StackHost {
                     if let Some(handle) = handle
                         && !done.load(Ordering::Acquire)
                     {
+                        self.log_setup_stage();
                         lock(&stopped).get_or_insert(why);
                         self.stack.le_disconnect(handle, DISCONNECT_TIMEOUT);
                     }
@@ -677,6 +788,29 @@ impl StackHost {
             Some(why) => Err(why.into()),
             None => result,
         }
+    }
+
+    /// Where the setup is that is given up now (issue #811)
+    fn log_setup_stage(&self) {
+        let Some((id, addr)) = self.devices.update(|s| s.connecting.map(|i| (i, s.devices[i].peer))) else { return };
+        let id = LeDeviceId(id as u32);
+        if let Some(stage) = self.le_run(RUN_TIMEOUT, move |ctx| ctx.setup_stage(id)).flatten() {
+            tracing::info!("LE Audio: {addr}: the connection setup stopped at {stage}");
+        }
+    }
+
+    /// A scan that `stop` ends, looked at every `poll`
+    pub(crate) fn le_scan_until(&self, for_: Duration, poll: Duration, stop: &dyn Fn() -> bool) -> Vec<LeScanResult> {
+        if !self.le_works() {
+            return Vec::new();
+        }
+        tracing::info!("LE Audio: scanning for {} ms", for_.as_millis());
+        self.scan_starts(true, FULL_SCAN, false);
+        let end = Instant::now() + for_;
+        while !stop() && Instant::now() < end {
+            std::thread::sleep(poll.min(end.saturating_duration_since(Instant::now())));
+        }
+        self.scan_ends()
     }
 
     fn end_le_link(&self, id: usize) {
@@ -761,7 +895,7 @@ impl GattClient for StackHost {
     }
 
     fn le_devices(&self) -> Vec<LeDeviceInfo> {
-        self.devices.update(|s| {
+        let mut list = self.devices.update(|s| {
             let info = |(i, d): (usize, &Device)| LeDeviceInfo {
                 id: LeDeviceId(i as u32),
                 addr: d.addr,
@@ -778,12 +912,28 @@ impl GattClient for StackHost {
                 source_pacs: String::new(),
                 roles: String::new(),
             };
-            s.devices.iter().enumerate().map(info).collect()
-        })
+            s.devices.iter().enumerate().map(info).collect::<Vec<_>>()
+        });
+        for known in self.le_run(RUN_TIMEOUT, |ctx| ctx.device_infos()).unwrap_or_default() {
+            if let Some(d) = list.iter_mut().find(|d| d.id == known.id) {
+                let (connected, ready, last_error) = (d.connected, d.ready, d.last_error);
+                let has_ascs = d.has_ascs || known.has_ascs;
+                *d = LeDeviceInfo {
+                    connected,
+                    ready,
+                    last_error,
+                    has_ascs,
+                    addr: d.addr,
+                    name: std::mem::take(&mut d.name),
+                    ..known
+                };
+            }
+        }
+        list
     }
 
     fn le_connect_unsecured(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
-        self.connect_as(addr, name, timeout, timeout, How::Open)
+        self.connect_as(addr, name, timeout, timeout, How::Open, true)
     }
 
     fn le_connected(&self, device: LeDeviceId) -> bool {
@@ -824,7 +974,7 @@ impl GattClient for StackHost {
 
 impl LeCentral for StackHost {
     fn le_ready(&self) -> bool {
-        self.le_works()
+        self.le_audio && self.le_works()
     }
 
     fn le_find(&self, addr: [u8; 6], timeout: Duration) -> Option<LeScanResult> {
@@ -868,7 +1018,7 @@ impl LeCentral for StackHost {
     }
 
     fn le_connect(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
-        self.connect_as(addr, name, timeout, timeout, How::Paired)
+        self.connect_as(addr, name, timeout, timeout, How::Paired, false)
     }
 
     fn le_connect_within(
@@ -878,16 +1028,15 @@ impl LeCentral for StackHost {
         link: Duration,
         timeout: Duration,
     ) -> Result<LeDeviceId, String> {
-        self.connect_as(addr, name, link, timeout, How::Paired)
+        self.connect_as(addr, name, link, timeout, How::Paired, false)
     }
 
-    /// The same as [`LeCentral::le_connect`]: no profile reads a device yet
     fn le_connect_bare(&self, addr: LeAddr, name: &str, timeout: Duration) -> Result<LeDeviceId, String> {
-        self.connect_as(addr, name, timeout, timeout, How::Paired)
+        self.connect_as(addr, name, timeout, timeout, How::Paired, true)
     }
 
     fn le_connect_with_keys(&self, addr: LeAddr, timeout: Duration) -> Result<LeDeviceId, String> {
-        self.connect_as(addr, "", timeout, timeout, How::StoredKeys)
+        self.connect_as(addr, "", timeout, timeout, How::StoredKeys, true)
     }
 
     fn le_disconnect_all(&self) {
@@ -916,16 +1065,17 @@ impl LeCentral for StackHost {
         self.devices.device(device, |d| d.handle.map(|_| d.interval))
     }
 
-    /// None: a device's set is not read
     fn le_known_sets(&self) -> Vec<(u32, Vec<[u8; 6]>)> {
-        Vec::new()
+        self.le_run(RUN_TIMEOUT, csip::known_sets).unwrap_or_default()
     }
 
     fn le_remote_volume(&self) -> Option<u8> {
-        None
+        self.profiles.as_ref()?.shared.hooks().iter().find_map(|h| h.remote_volume())
     }
 
-    fn le_request_volume(&self, _level: u8) -> bool {
-        false
+    fn le_request_volume(&self, level: u8) -> bool {
+        let handled = self.profiles.as_ref().is_some_and(|p| p.shared.hooks().iter().any(|h| h.request_volume(level)));
+        tracing::debug!("LE Audio: volume request {level}: handled {handled}");
+        handled
     }
 }

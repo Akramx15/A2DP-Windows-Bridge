@@ -193,6 +193,7 @@ on_both_links!(
     idle_adapter_is_probed,
     idle_adapter_tells_its_address,
     shared_radio_opens_its_adapter_through_the_link,
+    shared_radio_waits_for_an_adapter_that_restarts,
 );
 
 fn generic_adapter_opens_and_closes<H: Harness>() {
@@ -421,6 +422,39 @@ fn shared_radio_opens_its_adapter_through_the_link<H: Harness>() {
     assert!(radio.usb_descriptors().is_some());
     radio.close();
     wait_logged(&state, "command [03, 0c, 00]");
+}
+
+/// After its firmware loader an adapter may leave USB for a moment: the
+/// shared radio looks for it again, but only for one this process had open
+fn shared_radio_waits_for_an_adapter_that_restarts<H: Harness>() {
+    let ids = (0x8087, 0x0025);
+    let radio = |missing: usize| {
+        let opens = Arc::new(Mutex::new(0));
+        let counted = opens.clone();
+        let opener: crate::shared::AdapterOpener = Box::new(move |selector: UsbSelector| {
+            let mut n = counted.lock().unwrap();
+            *n += 1;
+            let there = if *n > missing { vec![adapter::<H>(ids.0, ids.1, false)] } else { Vec::new() };
+            Box::new(UsbTransport::with_link(H::make(there).0, selector)) as Box<dyn HciBackend>
+        });
+        (crate::shared::SharedRadio::new("8087:0025", &[], None).with_link(H::METHOD).with_opener(opener), opens)
+    };
+    let upstream = || Upstream::for_test(Arc::new(Received::default()));
+
+    // Another adapter was the last one: this one is not plugged in
+    let (mut other, _, _) = opened::<H>(adapter::<H>(0x0A12, 0x0001, false), false);
+    other.close();
+    let (mut unplugged, opens) = radio(usize::MAX);
+    assert!(unplugged.open(upstream()).is_err());
+    assert_eq!(*opens.lock().unwrap(), 1);
+
+    let (mut loader, _, _) = opened::<H>(adapter::<H>(ids.0, ids.1, false), false);
+    loader.close();
+    let (mut back, opens) = radio(2);
+    back.open(upstream()).expect("it is back");
+    assert_eq!(*opens.lock().unwrap(), 3);
+    assert_eq!(crate::usb::last_opened(), Some(ids));
+    back.close();
 }
 
 /// As on macOS: voice was asked for, but interface 1 is left alone and

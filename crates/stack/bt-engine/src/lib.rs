@@ -16,6 +16,7 @@
 //! - `inquiry`: devices around, and their names
 //! - `details`: what the controllers tell of a link
 //! - `le`: advertisers, LE links and the GATT client on them
+//! - `iso`: isochronous channels, for streams to LE devices and broadcasts
 //! - `smp`: pairing over LE, and the LE keys of devices paired over BR/EDR
 //! - `note`: what is told for the log only
 //! - [`Engine`]: puts them together
@@ -38,6 +39,7 @@ mod engine;
 pub mod hci;
 pub mod hfp;
 pub mod inquiry;
+pub mod iso;
 pub mod l2cap;
 pub mod le;
 pub mod link;

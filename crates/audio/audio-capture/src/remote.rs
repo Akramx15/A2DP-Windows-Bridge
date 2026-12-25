@@ -163,12 +163,22 @@ fn end_reason(code: u64, detail: u64) -> EndReason {
     }
 }
 
+/// Refuses a format no source delivers: the agent is another process, and
+/// what follows calculates with both
+pub(crate) fn check_format(format: Format) -> Result<(), CaptureError> {
+    if format.channels == 0 || format.sample_rate == 0 {
+        return Err(CaptureError::UnsupportedFormat(format!("{} Hz, {} ch", format.sample_rate, format.channels)));
+    }
+    Ok(())
+}
+
 /// Starts what the agent opened: the agent's capture, and the pump to `sink`
 pub(crate) fn start(
     mut channel: Box<dyn AgentChannel>,
     format: Format,
     sink: Box<dyn Sink>,
 ) -> Result<Running, CaptureError> {
+    check_format(format)?;
     let reader = Reader::new(channel.link());
     channel.start()?;
     let (thread, shared) = start_pump(reader, channel.lost_flag(), format, sink)?;
@@ -200,6 +210,10 @@ fn pump(mut reader: Reader, lost: &AtomicBool, format: Format, mut sink: Box<dyn
     let _mmcss = register_mmcss();
     let link = reader.link().clone();
     let bytes_per_frame = format.bytes_per_frame();
+    // The silence fill gives at most 200 ms at once and a silent packet holds
+    // a device buffer. A sink may make room for all of a record's frames, so
+    // one of more than a second is not handed on.
+    let max_silence = format.sample_rate;
     let mut last_packet: Option<Instant> = None;
     let mut corrupt = 0u64;
     let mut agent_gone = false;
@@ -240,6 +254,11 @@ fn pump(mut reader: Reader, lost: &AtomicBool, format: Format, mut sink: Box<dyn
                     sink.discontinuity(Some(frames as u64));
                     shared.discontinuities.fetch_add(1, Ordering::Relaxed);
                     shared.lost_frames.fetch_add(frames as u64, Ordering::Relaxed);
+                }
+                Kind::Silence if record.frames > max_silence => {
+                    corrupt += 1;
+                    sink.discontinuity(None);
+                    shared.discontinuities.fetch_add(1, Ordering::Relaxed);
                 }
                 Kind::Silence => {
                     sink.silence(frames, format);
@@ -593,6 +612,47 @@ mod tests {
         assert!(running.take_packet_gap() >= Duration::from_millis(25));
         assert_eq!(running.frames(), 0);
         assert_eq!(got.lock().unwrap().gaps, [Some(96), None, Some(3)]);
+    }
+
+    #[test]
+    fn a_silence_record_of_hours_is_not_handed_on() {
+        let link = link(64 << 10);
+        let mut writer = Writer::new(link.clone());
+        let format = Format { sample_rate: 48_000, channels: 2, sample_format: SampleFormat::F32 };
+        let got = Arc::new(Mutex::new(Got::default()));
+        let running = running_of(Reader::new(link), &Arc::new(AtomicBool::new(false)), format, &got);
+        assert!(writer.push(Kind::Silence, u32::MAX, 0, &[]));
+        // The longest the fill gives at once
+        assert!(writer.push(Kind::Silence, 9600, 0, &[]));
+        wait_until(|| running.silence_frames() > 0);
+        assert_eq!((running.silence_frames(), running.discontinuities()), (9600, 1));
+        let g = got.lock().unwrap();
+        assert_eq!((g.silence, &g.gaps[..]), (9600, &[None][..]));
+    }
+
+    #[derive(Debug)]
+    struct NoChannel;
+
+    impl AgentChannel for NoChannel {
+        fn link(&self) -> Arc<Link> {
+            panic!("a refused format needs no link")
+        }
+        fn start(&mut self) -> Result<(), CaptureError> {
+            panic!("a refused format is not started")
+        }
+        fn lost_flag(&self) -> Arc<AtomicBool> {
+            Arc::default()
+        }
+    }
+
+    #[test]
+    fn an_agents_format_without_channels_or_rate_is_refused() {
+        for (sample_rate, channels) in [(48_000, 0), (0, 2)] {
+            let format = Format { sample_rate, channels, sample_format: SampleFormat::F32 };
+            let sink = Box::new(TestSink(Arc::default()));
+            let err = Capture::from_agent(format, 0x3, Box::new(NoChannel)).start(sink).unwrap_err();
+            assert!(matches!(err, CaptureError::UnsupportedFormat(_)), "{err}");
+        }
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! translates them (app/lang/*.json, shared with the UI); logs and the CLI use
 //! the English text.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::OnceLock;
@@ -54,7 +55,7 @@ impl Msg {
 
     /// The English text
     pub fn english(&self) -> String {
-        let template = english_strings().get(self.key).map(String::as_str).unwrap_or(self.key);
+        let template = english_strings().get(self.key).map_or(self.key, |t| &t.0);
         format_printf(template, &self.args)
     }
 }
@@ -70,34 +71,61 @@ impl fmt::Display for Msg {
 /// when it has no translation, `default` when not even English has it. For
 /// the few texts the core shows itself (tray menu, notifications).
 pub fn translate(lang: &str, key: &str, default: &str) -> String {
-    static LANGS: OnceLock<HashMap<&'static str, HashMap<String, String>>> = OnceLock::new();
-    let langs = LANGS.get_or_init(|| {
-        let files: [(&str, &str); 11] = [
-            ("ja", include_str!("../../../../app/lang/ja.json")),
-            ("de", include_str!("../../../../app/lang/de.json")),
-            ("fr", include_str!("../../../../app/lang/fr.json")),
-            ("es", include_str!("../../../../app/lang/es.json")),
-            ("ko", include_str!("../../../../app/lang/ko.json")),
-            ("zh-CN", include_str!("../../../../app/lang/zh-CN.json")),
-            ("zh-TW", include_str!("../../../../app/lang/zh-TW.json")),
-            ("uk", include_str!("../../../../app/lang/uk.json")),
-            ("ru", include_str!("../../../../app/lang/ru.json")),
-            ("tr", include_str!("../../../../app/lang/tr.json")),
-            ("pt-BR", include_str!("../../../../app/lang/pt-BR.json")),
-        ];
-        files.iter().map(|(l, text)| (*l, serde_json::from_str(text).unwrap_or_default())).collect()
-    });
-    langs
-        .get(lang)
-        .and_then(|m| m.get(key))
+    language(lang)
+        .and_then(|l| l.texts().get(key))
         .or_else(|| english_strings().get(key))
-        .cloned()
-        .unwrap_or_else(|| default.to_string())
+        .map_or(default, |t| &t.0)
+        .to_string()
 }
 
-fn english_strings() -> &'static HashMap<String, String> {
-    static STRINGS: OnceLock<HashMap<String, String>> = OnceLock::new();
-    STRINGS.get_or_init(|| serde_json::from_str(include_str!("../../../../app/lang/en.json")).unwrap_or_default())
+/// A text of a language file: a part of the file as it is in the program,
+/// a copy only where the JSON has an escape
+#[derive(serde::Deserialize)]
+struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+
+type Texts = HashMap<&'static str, Text<'static>>;
+
+/// A language of app/lang, read when its first text is asked for: this
+/// process shows one language, seldom two
+struct Language {
+    code: &'static str,
+    json: &'static str,
+    texts: OnceLock<Texts>,
+}
+
+impl Language {
+    const fn new(code: &'static str, json: &'static str) -> Language {
+        Language { code, json, texts: OnceLock::new() }
+    }
+
+    fn texts(&self) -> &Texts {
+        self.texts.get_or_init(|| serde_json::from_str(self.json).unwrap_or_default())
+    }
+}
+
+static ENGLISH: Language = Language::new("en", include_str!("../../../../app/lang/en.json"));
+
+/// The languages beside English
+static LANGUAGES: [Language; 11] = [
+    Language::new("ja", include_str!("../../../../app/lang/ja.json")),
+    Language::new("de", include_str!("../../../../app/lang/de.json")),
+    Language::new("fr", include_str!("../../../../app/lang/fr.json")),
+    Language::new("es", include_str!("../../../../app/lang/es.json")),
+    Language::new("ko", include_str!("../../../../app/lang/ko.json")),
+    Language::new("zh-CN", include_str!("../../../../app/lang/zh-CN.json")),
+    Language::new("zh-TW", include_str!("../../../../app/lang/zh-TW.json")),
+    Language::new("uk", include_str!("../../../../app/lang/uk.json")),
+    Language::new("ru", include_str!("../../../../app/lang/ru.json")),
+    Language::new("tr", include_str!("../../../../app/lang/tr.json")),
+    Language::new("pt-BR", include_str!("../../../../app/lang/pt-BR.json")),
+];
+
+fn language(code: &str) -> Option<&'static Language> {
+    LANGUAGES.iter().find(|l| l.code == code)
+}
+
+fn english_strings() -> &'static Texts {
+    ENGLISH.texts()
 }
 
 /// Fills %s / %d / %u / %zu / %.1f placeholders in order (the formats the
@@ -155,5 +183,21 @@ mod tests {
         assert_eq!(m.english(), "The device does not support LDAC");
         assert_eq!(m.codec_stop, Some(CodecStop { codec: codec::CodecKind::Ldac, kind: CodecStopKind::Unsupported }));
         assert_eq!(Msg::new("error.codec_configure").codec_stop, None);
+    }
+
+    /// Every text of every language, as the file has it
+    #[test]
+    fn languages_read_as_their_files() {
+        for l in LANGUAGES.iter().chain([&ENGLISH]) {
+            let file: HashMap<String, String> = serde_json::from_str(l.json).unwrap();
+            assert!(file.len() > 1000, "{}", l.code);
+            assert_eq!(l.texts().len(), file.len(), "{}", l.code);
+            for (key, text) in &file {
+                assert_eq!(translate(l.code, key, "none"), *text, "{} {key}", l.code);
+            }
+        }
+        // Not in the language, not known at all, no such language
+        assert_eq!(translate("ja", "no.such.key", "default"), "default");
+        assert_eq!(translate("xx", "ui.nav.home", ""), translate("en", "ui.nav.home", ""));
     }
 }

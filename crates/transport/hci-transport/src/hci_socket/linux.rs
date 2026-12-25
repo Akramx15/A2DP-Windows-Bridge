@@ -77,18 +77,31 @@ fn helpers(beside: Option<PathBuf>) -> Vec<PathBuf> {
     beside.into_iter().chain(INSTALLED.map(PathBuf::from)).map(|dir| dir.join(PROGRAM)).collect()
 }
 
+/// The kernel's node of virtual controllers, which only root may open unless
+/// the system's rules say otherwise
+pub(crate) fn open_virtual_node() -> Result<OwnedFd, OpenFailure> {
+    ask_each(&helpers(beside()), hci_open_proto::VIRTUAL)
+}
+
 fn open_with(helpers: &[PathBuf], controller: &str) -> Result<UserChannel, OpenFailure> {
+    UserChannel::new(ask_each(helpers, controller)?).map_err(|_| OpenFailure::HelperFailed)
+}
+
+/// The descriptor of the first helper that opens `controller` (or
+/// hci-open-proto's `VIRTUAL`)
+fn ask_each(helpers: &[PathBuf], controller: &str) -> Result<OwnedFd, OpenFailure> {
     let mut told = None;
     for helper in helpers.iter().filter(|h| h.is_file()) {
         match ask(helper, controller) {
-            Ok(socket) => return UserChannel::new(socket).map_err(|_| OpenFailure::HelperFailed),
+            Ok(descriptor) => return Ok(descriptor),
             Err(e) => {
                 tracing::debug!("HCI socket: {e}");
                 // One that was built or unpacked has no privilege, and one
                 // may be too old: the installed one can still do it
                 let next = matches!(
                     e,
-                    OpenFailure::Refused(Refusal::Permission | Refusal::Protocol) | OpenFailure::HelperFailed
+                    OpenFailure::Refused(Refusal::Permission | Refusal::Protocol | Refusal::BadName)
+                        | OpenFailure::HelperFailed
                 );
                 if !next {
                     return Err(e);
@@ -100,7 +113,7 @@ fn open_with(helpers: &[PathBuf], controller: &str) -> Result<UserChannel, OpenF
     Err(told.unwrap_or(OpenFailure::HelperMissing))
 }
 
-/// Runs one helper and takes the socket it opened
+/// Runs one helper and takes the descriptor it opened
 fn ask(helper: &Path, controller: &str) -> Result<OwnedFd, OpenFailure> {
     let failed = |what: &str, e: io::Error| {
         tracing::warn!("HCI socket: {PROGRAM}: {what}: {e}");

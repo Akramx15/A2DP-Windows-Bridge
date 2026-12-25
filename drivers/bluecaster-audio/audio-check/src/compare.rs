@@ -199,7 +199,7 @@ pub fn record_only(options: &Options, seconds: u64) -> Outcome {
     let late: Vec<u64> = wakes.windows(2).map(|w| w[1] - w[0]).filter(|gap| *gap > mean * 3 / 2).collect();
     println!("late wake-ups: {}, {:.1} ms in all", late.len(), late.iter().map(|g| g - mean).sum::<u64>() as f64 / 1e4);
     println!("frames that are not silent: {loud} of {frames}; breaks Windows reported: {breaks}");
-    println!("frames skipped by their numbers: {skipped}, in {} places", losses.len());
+    println!("frames missing from the numbering: {skipped}, in {} places", losses.len());
     watch.map_or(Ok(()), |w| w.explain(&losses, begin))?;
     if (recorded + waited - took).abs() > 0.05 || breaks > 0 || skipped != 0 {
         return Err("the recording does not keep its pace".into());

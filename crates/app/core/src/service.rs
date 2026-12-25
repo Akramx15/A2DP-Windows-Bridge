@@ -602,6 +602,11 @@ pub struct VoiceChange {
     pub voice_codec: Option<voice_link::VoiceCodec>,
 }
 
+/// The emulator's shared radio: the port its virtual controller is served on
+/// (None: the system gets it) and the file for the broker's trace
+#[cfg(debug_assertions)]
+type SharedRadioEmu = (Option<u16>, Option<std::path::PathBuf>);
+
 /// A controller the command line names in place of a USB adapter
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NamedController {
@@ -937,7 +942,7 @@ pub(crate) struct Inner {
     assist_tcp: Mutex<Option<String>>,
     /// The emulator's shared radio: its port and trace ([`Service::set_shared_radio_emu`])
     #[cfg(debug_assertions)]
-    shared_radio_emu: Mutex<Option<(u16, Option<std::path::PathBuf>)>>,
+    shared_radio_emu: Mutex<Option<SharedRadioEmu>>,
 }
 
 /// The PC audio link's pairings in the service's settings
@@ -1366,7 +1371,10 @@ impl Inner {
                 if !le_in_use
                     && crate::adapter::shared_radio_link(&adapter, s.adapter_filter_on(), s.own_driver()).is_some() =>
             {
-                adapter
+                match crate::adapter_way::share(&adapter, s.adapter_filter_on()) {
+                    Some(shared) => shared.instance_id().to_owned(),
+                    None => adapter,
+                }
             }
             _ => self.wanted_adapter(),
         }
@@ -1492,6 +1500,9 @@ impl Inner {
         if shared_radio && sharing.is_none() && s.shared_radio().is_some() && le_in_use {
             tracing::info!("shared radio: skipped while LE Audio, hearing aids or keyboards and mice are on");
         }
+        // Where there are two ways to an adapter (Linux), the one it can be
+        // shared on
+        let sharing = sharing.map(|(adapter, peers, link)| (self.pick_shared(adapter, &s), peers, link));
         let mut transport = match (&self.opts.hci_tcp, sharing) {
             (Some(named), _) => named.transport(),
             (None, Some((adapter, peers, link))) => TransportConfig::SharedRadio { adapter, peers, link },
@@ -1514,7 +1525,15 @@ impl Inner {
         c.link_key_file = Some(crate::paths::link_keys_file(&self.opts.config_dir));
         c.firmware_dir = Some(crate::paths::firmware_dir(&self.opts.config_dir));
         c.capture = self.opts.capture.clone();
-        crate::adapter::configure(&mut c, &mut transport, &s, &self.opts.config_dir);
+        // A shared radio's chip is set up as if the stack had the adapter to
+        // itself
+        match shared_adapter(&transport) {
+            Some(sel) => {
+                let chip = shared_chip_settings(&s, sel.vid_pid);
+                crate::adapter::configure(&mut c, &mut TransportConfig::Usb(sel), &chip, &self.opts.config_dir);
+            }
+            None => crate::adapter::configure(&mut c, &mut transport, &s, &self.opts.config_dir),
+        }
         let cli = self.le_cli.lock().unwrap_or_else(|e| e.into_inner()).clone();
         c.le_audio = le_config(le_on, cli.as_ref(), &self.opts);
         // The LE keys of classic devices do not depend on LE Audio (issue
@@ -1588,18 +1607,13 @@ impl Inner {
         // leaves it out
         let mut asked = usb.clone();
         asked.excluded.extend(registry().of_others(Role::MainStack).into_iter().map(|(_, id)| id));
-        let until = Instant::now() + crate::adapter_way::CONTROLLER_WAIT;
-        let pick = loop {
-            let present = crate::adapter::adapters(false, s.adapter_filter_on());
-            let pick = crate::adapter_way::pick(&present, &asked, &s.adapter_id);
-            let wait =
-                matches!(&pick, Some(Pick::Refused { instance_id, .. }) if crate::adapter_way::may_come(instance_id));
-            let stop = self.running.load(Ordering::Acquire) && self.stop_requested();
-            if !wait || Instant::now() >= until || stop {
-                break pick;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        };
+        let pick = self.once_ready(
+            || {
+                let present = crate::adapter::adapters(false, s.adapter_filter_on());
+                crate::adapter_way::pick(&present, &asked, &s.adapter_id)
+            },
+            |pick| pick.as_ref(),
+        );
         let transport = match &pick {
             Some(Pick::System(p)) => {
                 let (vid, pid) = p.ids;
@@ -1614,6 +1628,37 @@ impl Inner {
         };
         *self.pick.lock().unwrap_or_else(|e| e.into_inner()) = pick;
         transport
+    }
+
+    /// What `find` finds. While that is a refused adapter whose controller
+    /// may come in a moment, it is asked again.
+    fn once_ready<T>(&self, find: impl Fn() -> T, pick: impl Fn(&T) -> Option<&Pick>) -> T {
+        let until = Instant::now() + crate::adapter_way::CONTROLLER_WAIT;
+        loop {
+            let found = find();
+            let wait = matches!(pick(&found), Some(Pick::Refused { instance_id, .. }) if crate::adapter_way::may_come(instance_id));
+            let stop = self.running.load(Ordering::Acquire) && self.stop_requested();
+            if !wait || Instant::now() >= until || stop {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    /// The adapter of the settings that is shared, as the shared radio opens
+    /// it: `adapter` itself where there is one way to it, and on the
+    /// emulator
+    fn pick_shared(&self, adapter: String, s: &Settings) -> String {
+        if self.opts.hci_tcp.is_some() {
+            return adapter;
+        }
+        let find = || crate::adapter_way::share(&adapter, s.adapter_filter_on());
+        let Some(shared) = self.once_ready(find, |f| f.as_ref().map(|f| &f.pick)) else { return adapter };
+        if let Pick::System(p) = &shared.pick {
+            tracing::info!("shared radio: the adapter goes through the system's driver, as {}", p.controller);
+        }
+        *self.pick.lock().unwrap_or_else(|e| e.into_inner()) = Some(shared.pick);
+        shared.adapter
     }
 
     /// The controller of the system's driver the last start picked
@@ -3626,10 +3671,10 @@ impl Service {
 
     /// The emulator tests' shared radio (debug builds, --shared-radio-emu,
     /// only with hci_tcp): the virtual controller is served on this loopback
-    /// port for a stand-in for Windows, never to Windows; and the file for
-    /// the broker's trace
+    /// port for a stand-in for Windows, never to Windows. Without a port the
+    /// system itself gets it. And the file for the broker's trace
     #[cfg(debug_assertions)]
-    pub fn set_shared_radio_emu(&self, emu: Option<(u16, Option<std::path::PathBuf>)>) {
+    pub fn set_shared_radio_emu(&self, emu: Option<SharedRadioEmu>) {
         *self.inner.shared_radio_emu.lock().unwrap_or_else(|e| e.into_inner()) = emu;
     }
 
@@ -4824,9 +4869,57 @@ fn link_is_fresh(age: Option<Duration>) -> bool {
     age.is_some_and(|a| a < FRESH_LINK)
 }
 
+/// The adapter behind a shared radio, as an ordinary start would name it.
+/// None: no shared radio, or not one of a real adapter
+fn shared_adapter(transport: &TransportConfig) -> Option<UsbSelector> {
+    let TransportConfig::SharedRadio { adapter, link, .. } = transport else { return None };
+    let sel = UsbSelector::from_arg(adapter).ok()?;
+    Some(UsbSelector { link: *link, ..sel })
+}
+
+/// The settings a shared radio's chip is set up with. The Realtek chip
+/// chosen by hand is the main adapter's: it does not count for a shared one
+/// whose USB ID names another vendor
+fn shared_chip_settings(settings: &Settings, adapter: Option<(u16, u16)>) -> Settings {
+    use bt_chips::chips::{ChipVendor, vendor_for_usb};
+    let mut s = settings.clone();
+    let vendor = adapter.map(|(vid, pid)| vendor_for_usb(vid, pid, None));
+    if vendor.is_some_and(|v| !matches!(v, ChipVendor::Realtek | ChipVendor::Unknown)) {
+        s.bt_chip_pid = 0;
+        s.bt_chip_fw_stem.clear();
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_radio_names_its_adapter_for_the_chip_setup() {
+        let shared = |adapter: &str| TransportConfig::SharedRadio {
+            adapter: adapter.into(),
+            peers: Vec::new(),
+            link: hci_transport::LinkMethod::Driver,
+        };
+        let sel = shared_adapter(&shared("0BDA:8771")).unwrap();
+        assert_eq!((sel.vid_pid, sel.link), (Some((0x0BDA, 0x8771)), hci_transport::LinkMethod::Driver));
+        assert!(shared_adapter(&shared("nonsense")).is_none());
+        assert!(shared_adapter(&TransportConfig::Tcp("127.0.0.1:1".into())).is_none());
+    }
+
+    #[test]
+    fn a_realtek_chip_chosen_by_hand_is_not_a_shared_intel_adapters() {
+        let s = Settings { bt_chip_pid: 0x8771, bt_chip_fw_stem: "rtl8761bu".into(), ..Settings::default() };
+        let chip = |adapter| {
+            let s = shared_chip_settings(&s, adapter);
+            (s.bt_chip_pid, s.bt_chip_fw_stem)
+        };
+        assert_eq!(chip(Some((0x8087, 0x0033))), (0, String::new()));
+        assert_eq!(chip(Some((0x0BDA, 0x8771))), (0x8771, "rtl8761bu".into()));
+        // An ID no table knows may be a Realtek chip
+        assert_eq!(chip(Some((0x1234, 0x5678))), (0x8771, "rtl8761bu".into()));
+    }
 
     #[test]
     fn the_adapters_screen_says_what_the_start_would() {

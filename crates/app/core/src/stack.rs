@@ -18,13 +18,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use bt_api::{FirmwareFailure, Host, InitFailure};
+use bt_chips::chips::ChipVendor;
 use bt_chips::probe::ProbeReport;
 use bt_chips::script::Script;
 use bt_chips::{broadcom, chips, firmware_pick, realtek_btnic, realtek_common};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
 use bt_hci::UsbNeeds;
-use bt_stack_host::{BondFiles, ChannelChoice, ChannelChooser, ChipFirmware, Firmware, LeSetup, StackHost};
+use bt_stack_host::{BondFiles, ChannelChoice, ChannelChooser, ChipFirmware, Firmware, LeAudio, LeSetup, StackHost};
 use hci_transport::{Transport, TransportConfig};
 use media_queue::LinkStats;
 
@@ -79,8 +80,8 @@ fn start_btstack(_config: StackConfig, _stats: Arc<LinkStats>) -> Result<Arc<dyn
 
 /// What BlueCaster's own stack lacks for this adapter; None: it can start
 fn missing_for(config: &StackConfig) -> Option<&'static str> {
-    if matches!(config.transport.config, TransportConfig::SharedRadio { .. }) {
-        return Some("it does not share an adapter with Windows");
+    if let TransportConfig::SharedRadio { adapter, .. } = &config.transport.config {
+        return unshareable(adapter);
     }
     // The system's driver loaded its firmware, whatever the chip
     if matches!(config.transport.config, TransportConfig::SystemController(_)) {
@@ -94,10 +95,43 @@ fn missing_for(config: &StackConfig) -> Option<&'static str> {
     })
 }
 
+/// Why BlueCaster's own stack cannot share this adapter; None: it can. It
+/// loads no firmware into a shared one.
+fn unshareable(adapter: &str) -> Option<&'static str> {
+    if cfg!(windows) {
+        return Some("it does not share an adapter with Windows");
+    }
+    // The system's driver loaded its firmware, whatever the chip
+    if hci_transport::hci_socket::is_controller_name(adapter) {
+        return None;
+    }
+    // Not an adapter's name: the open tells
+    let (vid, pid) = driver_info::usb::parse_vid_pid(adapter).or_else(|| {
+        let (vid, pid) = adapter.split_once(':')?;
+        Some((u16::from_str_radix(vid, 16).ok()?, u16::from_str_radix(pid, 16).ok()?))
+    })?;
+    let realtek = chips::resolve_realtek_pid(vid, pid, realtek_usb_firmware());
+    needs_firmware(chips::vendor_for_usb(vid, pid, realtek), vid, pid)
+        .then_some("it can share an adapter that needs firmware only through the system's driver")
+}
+
+/// Whether BlueCaster loads firmware into this chip when it opens the
+/// adapter itself. One its USB ID does not tell is taken for a chip that
+/// needs none, as in a start without sharing.
+pub(crate) fn needs_firmware(vendor: ChipVendor, vid: u16, pid: u16) -> bool {
+    match vendor {
+        ChipVendor::Realtek => !chips::realtek_other_chip(vid, pid).is_some_and(|c| c.built_in_firmware),
+        ChipVendor::Intel | ChipVendor::MediaTek | ChipVendor::Qualcomm => true,
+        // Its ROM runs too, but not every one without its patch
+        ChipVendor::Broadcom => broadcom::patch_files(vid, pid).is_some(),
+        ChipVendor::Csr | ChipVendor::Barrot | ChipVendor::Marvell | ChipVendor::Actions | ChipVendor::Unknown => false,
+    }
+}
+
 /// Whether BlueCaster's own stack can bring up this chip when it opens the
 /// adapter itself
-pub(crate) fn runs_chip(vendor: bt_chips::chips::ChipVendor, vid: u16, pid: u16) -> bool {
-    bt_chips::chips::chip_supported(vendor, vid, pid) && realtek_common::table::not_served(vid, pid).is_none()
+pub(crate) fn runs_chip(vendor: ChipVendor, vid: u16, pid: u16) -> bool {
+    chips::chip_supported(vendor, vid, pid) && realtek_common::table::not_served(vid, pid).is_none()
 }
 
 /// A Realtek chip that takes its firmware as one image
@@ -166,13 +200,20 @@ fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> 
 }
 
 /// LE Audio's devices, or only the LE keys of classic devices
-fn le_setup(host: &HostConfig) -> Option<LeSetup> {
+fn le_setup(host: &mut HostConfig) -> Option<LeSetup> {
     let files = match (&host.le_audio, &host.le_keys) {
         (Some(le), _) => BondFiles { bonds: le.bonds_file.clone(), imported: le.imported_bonds_file.clone() },
         (None, Some(k)) => BondFiles { bonds: Some(k.bonds_file.clone()), imported: k.imported_bonds_file.clone() },
+        (None, None) if host.asha => BondFiles::default(),
         (None, None) => return None,
     };
-    Some(LeSetup { files, devices: host.le_audio.is_some(), cross_keys: CTKD.load(Ordering::Relaxed) })
+    let audio = host.le_audio.take().map(|le| LeAudio {
+        bond_dir: le.bond_dir,
+        media: le.media,
+        ccp_sim: le.ccp_sim,
+        ccp_console: le.ccp_console,
+    });
+    Some(LeSetup { files, audio, asha: host.asha, cross_keys: CTKD.load(Ordering::Relaxed) })
 }
 
 fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>, InitFailure> {
@@ -180,9 +221,9 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         tracing::error!("this Bluetooth adapter is not supported by BlueCaster's own stack yet: {why}");
         return Err(InitFailure::NotSupported);
     }
-    let StackConfig { host, transport } = config;
+    let StackConfig { mut host, transport } = config;
     let firmware = firmware(&host, &transport.config);
-    let le = le_setup(&host);
+    let le = le_setup(&mut host);
     // The adapter of a loader opens whatever class it names
     let usb = UsbNeeds {
         sco: host.voice,
@@ -351,9 +392,17 @@ mod tests {
         assert_eq!(missing_for(&config(TransportConfig::Tcp("127.0.0.1:1".into()))), None);
         assert_eq!(missing_for(&usb()), None);
         let refused = |c: StackConfig| start_own(c, Arc::default()).err();
-        let shared =
-            TransportConfig::SharedRadio { adapter: "8087:0032".into(), peers: vec![], link: Default::default() };
-        assert_eq!(refused(config(shared)), Some(InitFailure::NotSupported));
+        let shared = |adapter: &str| {
+            config(TransportConfig::SharedRadio { adapter: adapter.into(), peers: vec![], link: Default::default() })
+        };
+        // Intel, Realtek: their firmware is not loaded into a shared adapter
+        for adapter in ["8087:0032", r"USB\VID_8087&PID_0032\1-4", "0BDA:8771"] {
+            assert_eq!(refused(shared(adapter)), Some(InitFailure::NotSupported), "{adapter}");
+        }
+        // CSR, and the system's driver with any chip. Never on Windows
+        for adapter in ["0A12:0001", r"USB\VID_0A12&PID_0001\1-4", "hci0"] {
+            assert_eq!(missing_for(&shared(adapter)).is_some(), cfg!(windows), "{adapter}");
+        }
         let mut realtek = usb();
         realtek.host.realtek_adapter = Some((0x2357, 0x0604));
         realtek.host.realtek_pid = 0x8771;

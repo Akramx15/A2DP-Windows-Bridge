@@ -53,9 +53,18 @@ fn blocked(switches: &Path, id: &str) -> bool {
     })
 }
 
-/// In the order of their numbers; none where there is no sysfs
+/// Whether a program made the controller, through the kernel's virtual HCI
+/// device: it belongs to no device of this computer. BlueCaster makes one for
+/// the system while it shares its adapter, and must never take it.
+fn is_virtual(root: &Path, id: &str) -> bool {
+    fs::canonicalize(root.join(id)).is_ok_and(|p| p.ends_with(Path::new("devices/virtual/bluetooth").join(id)))
+}
+
+/// In the order of their numbers, without virtual ones; none where there is
+/// no sysfs
 pub(crate) fn controllers(root: &Path, switches: &Path) -> Vec<SystemController> {
     let mut found: Vec<(u32, String)> = folders(root).into_iter().filter_map(|n| Some((index(&n)?, n))).collect();
+    found.retain(|(_, id)| !is_virtual(root, id));
     found.sort();
     found.into_iter().map(|(_, id)| controller(root, switches, id)).collect()
 }
@@ -110,6 +119,9 @@ mod tests {
         sys.controller("hci10", "usb1/1-4/1-4.2/1-4.2:1.0");
         sys.controller("hci2", "serial0/serial0-0");
         sys.files("class/hci3", &[]);
+        // One that a program made, BlueCaster for one
+        sys.files("devices/virtual/bluetooth/hci4", &[]);
+        symlink(sys.0.join("devices/virtual/bluetooth/hci4"), sys.0.join("class/hci4")).unwrap();
         // A connection of hci10's
         sys.files("class/hci10:12", &[]);
         sys.switch("rfkill0", "wlan", "hci2", "1", "1");

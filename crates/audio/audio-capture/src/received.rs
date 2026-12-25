@@ -51,7 +51,9 @@ pub(crate) struct Feed {
     /// Counts up when the received format changes or the feed is cleared:
     /// the reader starts over
     generation: u64,
-    queue: VecDeque<[f32; 2]>,
+    /// As received: half the memory of float frames, and moving them in and
+    /// out under the lock is a plain copy
+    queue: VecDeque<[i16; 2]>,
     /// Sources reading it
     readers: usize,
 }
@@ -71,15 +73,14 @@ impl Feed {
             self.generation += 1;
             self.queue.clear();
         }
-        let scale = 1.0 / 32768.0;
-        self.queue
-            .extend(samples.as_chunks::<2>().0.iter().map(|&[l, r]| [f32::from(l) * scale, f32::from(r) * scale]));
-        // A reader that stopped taking (it ends): never more than a second
+        // A reader that stopped taking (it ends): never more than the last
+        // second
         let max = rate as usize;
-        if self.queue.len() > max {
-            let extra = self.queue.len() - max;
-            self.queue.drain(..extra);
-        }
+        let frames = samples.as_chunks::<2>().0;
+        let frames = &frames[frames.len().saturating_sub(max)..];
+        let extra = (self.queue.len() + frames.len()).saturating_sub(max);
+        self.queue.drain(..extra);
+        self.queue.extend(frames);
     }
 
     fn clear(&mut self) {
@@ -188,7 +189,7 @@ pub(crate) struct Reader {
     in_rate: u32,
     /// Received frames taken from the feed; `local[0]` is the frame before
     /// `pos` rounded down (the interpolation's history)
-    local: Vec<[f32; 2]>,
+    local: Vec<[i16; 2]>,
     /// Read position in `local`, in received frames
     pos: f64,
     /// Waiting for the target level before playing
@@ -234,17 +235,26 @@ impl Reader {
         (error_s / CORRECT_S).clamp(-MAX_ADJUST, MAX_ADJUST)
     }
 
-    /// The next block: `out` is stereo f32 frames at the stream's rate
-    pub fn block(&mut self, feed: &mut Feed, out: &mut [[f32; 2]]) -> Block {
+    /// Takes what the feed holds. All that needs the feed's lock: the thread
+    /// that pushes never waits for the conversion.
+    pub fn take(&mut self, feed: &mut Feed) {
         if self.generation != Some(feed.generation) {
             self.generation = Some(feed.generation);
             self.in_rate = feed.rate;
             self.local.clear();
-            self.local.push([0.0; 2]);
+            self.local.push([0; 2]);
             self.pos = 1.0;
             self.primed = false;
         }
-        self.local.extend(feed.queue.drain(..));
+        let (a, b) = feed.queue.as_slices();
+        self.local.extend_from_slice(a);
+        self.local.extend_from_slice(b);
+        feed.queue.clear();
+    }
+
+    /// The next block from what was taken: `out` is stereo f32 frames at the
+    /// stream's rate
+    pub fn play(&mut self, out: &mut [[f32; 2]]) -> Block {
         out.fill([0.0; 2]);
         if self.in_rate == 0 {
             return Block::Silence;
@@ -277,7 +287,7 @@ impl Reader {
             let t = (self.pos - i as f64) as f32;
             let (a, b, c, d) = (self.local[i - 1], self.local[i], self.local[i + 1], self.local[i + 2]);
             for ch in 0..2 {
-                o[ch] = cubic(a[ch], b[ch], c[ch], d[ch], t);
+                o[ch] = cubic(float(a[ch]), float(b[ch]), float(c[ch]), float(d[ch]), t);
             }
             self.pos += step;
             produced += 1;
@@ -293,6 +303,11 @@ impl Reader {
         self.pos -= keep_from as f64;
         if produced == 0 { Block::Silence } else { Block::Audio }
     }
+}
+
+/// A received sample as float, full scale 1.0 (exact)
+fn float(s: i16) -> f32 {
+    f32::from(s) * (1.0 / 32768.0)
 }
 
 /// Catmull-Rom between `b` (t = 0) and `c` (t = 1)
@@ -343,7 +358,8 @@ pub(crate) fn run(origin: Origin, rate: u32, mut sink: Box<dyn Sink>, shared: Ar
     while !shared.stop.load(Ordering::Acquire) {
         let dry = reader.counts.underruns;
         reader.behind = Instant::now().saturating_duration_since(next) >= BLOCK;
-        let got = reader.block(&mut origin.feed(), &mut block);
+        reader.take(&mut origin.feed());
+        let got = reader.play(&mut block);
         // The first few, for the log: when the received audio ran dry
         if reader.counts.underruns > dry && reader.counts.underruns <= 5 {
             tracing::info!("audio source: {what} ran dry {:.1} s in", started.elapsed().as_secs_f64());
@@ -390,6 +406,14 @@ mod tests {
             .collect()
     }
 
+    impl Reader {
+        /// One round of the source's thread
+        fn block(&mut self, feed: &mut Feed, out: &mut [[f32; 2]]) -> Block {
+            self.take(feed);
+            self.play(out)
+        }
+    }
+
     fn feed_with_reader() -> Feed {
         let mut f = Feed::new();
         f.readers = 1;
@@ -407,6 +431,56 @@ mod tests {
         let mut f = Feed::new();
         f.push(48_000, &tone(48_000, 1000.0, 0, 480));
         assert!(f.queue.is_empty());
+    }
+
+    #[test]
+    fn the_feed_keeps_the_last_second_and_no_more() {
+        let mut f = feed_with_reader();
+        let pcm: Vec<i16> = (0..2 * 2500).map(|i| i as i16).collect();
+        // 1000 Hz: 600 frames, then 600 more
+        f.push(1000, &pcm[..1200]);
+        f.push(1000, &pcm[1200..2400]);
+        assert_eq!(f.queue.len(), 1000);
+        assert_eq!((f.queue[0], f.queue[999]), ([400, 401], [2398, 2399]));
+        // More than a second at once
+        f.push(1000, &pcm);
+        assert_eq!(f.queue.len(), 1000);
+        assert_eq!((f.queue[0], f.queue[999]), ([3000, 3001], [4998, 4999]));
+        assert!(f.queue.capacity() < 2500, "{}", f.queue.capacity());
+    }
+
+    #[test]
+    fn the_samples_are_the_received_ones_over_full_scale() {
+        // At the same rate and the target level the ratio is exactly 1: the
+        // output is the input, bit for bit
+        let pcm: Vec<i16> = (0..2 * 3840).map(|i| (i * 7919) as i16).collect();
+        let mut f = feed_with_reader();
+        let mut r = Reader::new(48_000);
+        f.push(48_000, &pcm);
+        let mut out = vec![[0.0; 2]; 480];
+        assert_eq!(r.block(&mut f, &mut out), Block::Audio);
+        for (i, (o, s)) in out.iter().zip(pcm.as_chunks::<2>().0).enumerate() {
+            assert_eq!(*o, s.map(|v| f32::from(v) / 32768.0), "frame {i}");
+        }
+        assert_eq!((float(i16::MIN), float(i16::MAX)), (-1.0, 32767.0 / 32768.0));
+    }
+
+    #[test]
+    fn a_running_source_does_not_allocate() {
+        let mut f = feed_with_reader();
+        let mut r = Reader::new(48_000);
+        let mut out = vec![[0.0; 2]; 480];
+        let packet = tone(44_100, 1000.0, 0, 441);
+        let mut settled = None;
+        for i in 0..2_000 {
+            f.push(44_100, &packet);
+            r.block(&mut f, &mut out);
+            let now = (f.queue.capacity(), r.local.capacity());
+            if i >= 50 {
+                assert_eq!(*settled.get_or_insert(now), now, "block {i}");
+            }
+        }
+        assert_eq!(r.counts, Counts::default());
     }
 
     #[test]

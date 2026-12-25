@@ -11,6 +11,7 @@ use std::fmt;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
+use bt_proto::hci::iso::{HOST_FEATURE_CONNECTED_STREAMS, IsoCommand};
 use bt_proto::hci::{Command, LeCommand, opcode, status};
 use bt_proto::wire::Reader;
 
@@ -42,6 +43,9 @@ const LE_META_EVENT: u64 = 1 << 61;
 /// Connections (0, 9), reports (1, 12), new parameters (2, 5), a device's
 /// request for a key (4)
 const LE_EVENT_MASK: u64 = 0x1237;
+/// ... and with isochronous channels: a stream is up (24), a broadcast is up
+/// or ended (26, 27)
+const ISO_EVENT_MASK: u64 = LE_EVENT_MASK | 0x0D00_0000;
 
 /// The last step: connectable, not discoverable
 const PAGE_SCAN: Command = Command::WriteScanEnable { scans: 0x02 };
@@ -145,6 +149,11 @@ impl Commands {
     /// LE Read Buffer Size v2: the isochronous channels of LE Audio
     pub fn isochronous_channels(&self) -> bool {
         self.has(41, 5)
+    }
+
+    /// LE Read ISO TX Sync
+    pub fn iso_tx_sync(&self) -> bool {
+        self.has(41, 6)
     }
 }
 
@@ -470,7 +479,10 @@ impl Hci {
                 }
             }
             Command::WriteSecureConnectionsHostSupport => self.begin_le(),
-            Command::WriteLeHostSupport => Command::Le(LeCommand::SetEventMask { mask: LE_EVENT_MASK }),
+            Command::WriteLeHostSupport => {
+                let mask = if self.info.commands.isochronous_channels() { ISO_EVENT_MASK } else { LE_EVENT_MASK };
+                Command::Le(LeCommand::SetEventMask { mask })
+            }
             Command::Le(LeCommand::SetEventMask { .. }) => Command::Le(LeCommand::ReadLocalFeatures),
             Command::Le(LeCommand::ReadLocalFeatures) => {
                 let features = if ok { r.array().map_or(0, u64::from_le_bytes) } else { 0 };
@@ -492,8 +504,14 @@ impl Hci {
                 if let (Some(le), Ok(len), Ok(packets)) = (&mut self.info.le, r.u16_le(), r.u8()) {
                     (le.iso_len, le.iso_packets) = (len, packets);
                 }
-                PAGE_SCAN
+                if self.info.le.as_ref().is_some_and(|le| le.iso_packets > 0) {
+                    let bit = HOST_FEATURE_CONNECTED_STREAMS;
+                    Command::Le(LeCommand::Iso(IsoCommand::SetHostFeature { bit }))
+                } else {
+                    PAGE_SCAN
+                }
             }
+            Command::Le(LeCommand::Iso(IsoCommand::SetHostFeature { .. })) => PAGE_SCAN,
             Command::WriteScanEnable { .. } => {
                 self.state = State::Ready;
                 self.out.push_back(Output::Ready);
@@ -656,7 +674,7 @@ pub(crate) mod tests {
         let sent = bring_up_with(&mut h, |p| le_answer(opcode(p)));
         assert_eq!(sent_of(&sent, 0x0C01), [[0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xDF, 0x3F, 0x20]]);
         let opcodes: Vec<_> = sent[12..].iter().map(|p| opcode(p)).collect();
-        assert_eq!(opcodes, [0x0C7A, 0x0C6D, 0x2001, 0x2003, 0x2060, 0x0C1A]);
+        assert_eq!(opcodes, [0x0C7A, 0x0C6D, 0x2001, 0x2003, 0x2060, 0x2074, 0x0C1A]);
         assert_eq!(sent_of(&sent, 0x0C6D), [[1, 0]]);
         let info = LeInfo { features: 0x1000_0001, acl_len: 251, acl_packets: 4, iso_len: 120, iso_packets: 6 };
         assert_eq!(h.info().le, Some(info.clone()));

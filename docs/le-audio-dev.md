@@ -56,6 +56,8 @@ The emulator's checks parse the log lines, so do not reword them.
 | `crates/transport/hci-transport/src/usb.rs` | HCI ISO data on the ACL bulk endpoints, as in v1 and Linux btusb. OUT: the bulk ACL slot. IN: passed up as ACL; `hci.c` reclassifies by CIS handle |
 | `crates/stack/bt-host/src/le/` | The LE core: see [below](#the-le-core-in-bt-host) |
 | `crates/stack/bt-host/src/le/modules/` | The profiles: `csip.rs`, `vcp.rs`, `mcp.rs`, `ccp.rs`, `tmap_gmap.rs`, `bas.rs`. `mod.rs` registers them in v1's order: CSIP, VCP, MCP, CCP, TMAP / GMAP, then BAS |
+| `crates/stack/bt-stack-host/src/le_audio/` | The same core and profiles on BlueCaster's own stack, ported from `bt-host`'s `le/`. `core.rs` runs on one thread, `io.rs` is all it sees of the stack. A fix in one of the two copies usually belongs in the other |
+| `crates/stack/bt-engine/src/iso.rs`, `le/coc.rs` | On that stack: CIG / CIS / BIG, data paths and SDUs; the LE credit based channels of hearing aids |
 | `crates/processing/pipeline/src/le.rs` | The LE encode thread: capture -> stereo downmix -> linear resampling to the LC3 rate -> LC3 per channel -> SDU set per frame into the `LeSduSink` |
 | `crates/processing/media-queue/` | The handover between the encode threads and the stack: the encode end of the SDU jitter buffer (`LeSduSink`), the received microphone SDUs and the link statistics |
 | `crates/processing/pipeline/src/le_rx.rs` | The headset microphone: the "le-decode" thread (jitter buffer by sequence number, LC3 decoding with PLC, mono mix) and its output trait `PcmOut` |

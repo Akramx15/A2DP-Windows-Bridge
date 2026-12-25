@@ -14,7 +14,9 @@ use bt_engine::hci::{ControllerInfo, Fault};
 use bt_engine::hfp::{HfpEvent, NO_SCO_PATH, ScoPath};
 use bt_engine::{Engine, Event, Time};
 use bt_hci::capture::{HciCapture, LOG_MESSAGE_PACKET};
-use bt_hci::consts::{HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_SCO_DATA_PACKET};
+use bt_hci::consts::{
+    HCI_ACL_DATA_PACKET, HCI_COMMAND_DATA_PACKET, HCI_EVENT_PACKET, HCI_ISO_DATA_PACKET, HCI_SCO_DATA_PACKET,
+};
 use bt_hci::{ControlRequest, HciBackend, Upstream};
 use bt_proto::BdAddr;
 use media_queue::LinkStats;
@@ -22,6 +24,7 @@ use media_queue::media::RTP_HEADER_SIZE;
 
 use crate::channels::Channels;
 use crate::esco_watch::AfterVoice;
+use crate::iso;
 use crate::le::Le;
 use crate::loader::{LoadFailure, LoaderSetup, Loading, Need, Next};
 use crate::media::Media;
@@ -376,6 +379,7 @@ impl Runner {
                     }
                     HCI_ACL_DATA_PACKET => self.engine.handle_acl(now, &packet),
                     HCI_SCO_DATA_PACKET => self.voice.on_received(&mut self.engine, &packet),
+                    HCI_ISO_DATA_PACKET => self.engine.handle_iso(now, &packet),
                     _ => {}
                 }
             }
@@ -414,6 +418,10 @@ impl Runner {
             Message::CancelName => self.engine.cancel_name(now),
             Message::Channel(request) => self.channels.on_request(now, &mut self.engine, request),
             Message::Le(request) => self.le.on_request(now, &mut self.engine, request),
+            Message::Iso(iso::Request::Do(f)) => self.engine.iso(now, |iso| f(now, iso)),
+            Message::Iso(iso::Request::Sdu { handle, sequence, data }) => {
+                self.engine.iso(now, |iso| iso.send_sdu(handle, sequence, &data));
+            }
             Message::Sink(Some((endpoints, class, visible))) => self.engine.sink_on(now, endpoints, class, visible),
             Message::Sink(None) => self.engine.sink_off(now),
             Message::Voice(request) => self.voice.on_request(now, &mut self.engine, request),
@@ -762,7 +770,16 @@ impl Runner {
             self.voice.on_sent(self.send_failures <= failures);
             return true;
         }
-        let waits = self.engine.has_acl() || self.every_media().any(Media::waits);
+        // Before the rest: it is of use only in its interval
+        let waits = self.engine.has_iso();
+        if waits
+            && self.room(HCI_ISO_DATA_PACKET, waits)
+            && let Some(p) = self.engine.next_iso()
+        {
+            self.send(HCI_ISO_DATA_PACKET, &p);
+            return true;
+        }
+        let waits = waits || self.engine.has_acl() || self.every_media().any(Media::waits);
         if self.room(HCI_ACL_DATA_PACKET, waits)
             && let Some(p) = self.engine.next_acl()
         {

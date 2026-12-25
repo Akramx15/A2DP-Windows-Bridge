@@ -385,7 +385,7 @@ Intel と同じように行います（`intel_loader` で検索してくださ�
 
 6. `crates/stack/bt-host/src/lib.rs`:
    - `intel_loader` のような `HostConfig` のフィールドを `crates/stack/bt-config/src/lib.rs` に追加し、既定値を `HostConfig::new` に設定します。`bt-host` では、`BtHost::launch` の分割代入と debug の行にもこのフィールドを追加します。
-   - `BtHost::launch` に、トランスポートを設定し、`setup_hci_and_power_on` の代わりにアプリの起動関数を呼ぶ分岐を追加します。この分岐は、実際のアダプターのときだけ通るようにします（Intel と同じく `&& !virtual_controller`）。エミュレーターのコントローラーは実際のチップではないためです。
+   - `crates/stack/bt-host/src/chip_setup.rs` の `FirmwareLoader` と `firmware_loader()` にローダーを追加し、`start_firmware_loader`（`app.rs`）から起動します。これで、通常の音声でも Windows との共有でもローダーが動きます。エミュレーターのコントローラーは実際のチップではないため、そこでは動きません。
    - 1 回の起動で動くローダーは 1 つだけです。2 つのベンダーのフラグが立っているとき（両方のアダプターが WinUSB）は最初の分岐が優先されるので、自分のアダプターだけを WinUSB にしてテストしてください。
 7. ローダーの起動関数（スタックごとに 1 つ）:
    - `crates/stack/bt-host/src/app.rs`: `start_mediatek_loader` のような `start_<vendor>_loader` を追加します（ローダーを並べた `use crate::{...}` の行に `<vendor>` も追加）。この関数は、ローダーに `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` を渡して `start_loader` を呼びます。

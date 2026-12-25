@@ -29,7 +29,7 @@ use std::time::Instant;
 
 use crate::bringup::{Action, ChipLoader, FileReader, HciEvent, LoadError, Outcome, hci_command, parse_event};
 use crate::driver_files::{self, Rejected, file_name};
-use crate::firmware_pick::{self, full_check};
+use crate::firmware_pick::{self, Origin, Picked, Preflight, full_check};
 use crate::quirks::realtek_without_firmware;
 use crate::realtek_btnic::{
     KEY_ID_REGISTER, OP_DOWNLOAD, OP_PREPARE as OP_DROP_FIRMWARE, OP_READ_LOCAL_VERSION, OP_READ_REGISTER,
@@ -367,21 +367,38 @@ fn find<'a>(
     first: Option<&'a str>,
     known: &'a [&'a str],
 ) -> impl Iterator<Item = (String, Vec<u8>)> + 'a {
-    let names = first.into_iter().chain(known.iter().copied().filter(move |n| Some(*n) != first));
-    names.filter_map(move |n| read(n).map(|data| (n.to_owned(), data)))
+    names(first, known).filter_map(move |n| read(n).map(|data| (n.to_owned(), data)))
 }
 
-/// A file outside the search by name, checked and recorded as that one does
-fn read_path(path: &Path, folder: bool) -> Option<(String, Vec<u8>)> {
+/// The names in the order they are tried
+fn names<'a>(first: Option<&'a str>, known: &'a [&'a str]) -> impl Iterator<Item = &'a str> {
+    first.into_iter().chain(known.iter().copied().filter(move |n| Some(*n) != first))
+}
+
+/// A file outside the search by name, checked as that one does
+fn pick_path(path: &Path, folder: bool) -> Picked {
+    let Ok(data) = std::fs::read(path) else { return Picked { data: None, rejected: Vec::new() } };
     let file = file_name(path);
-    let data = std::fs::read(path).ok()?;
     // Realtek's driver has the same file under other extensions, too
     let check = if folder { check_file } else { |_: &str, data: &[u8]| image::check_firmware(data) };
-    if let Err(why) = full_check(check, &file, &data) {
-        tracing::warn!(target: LOG_TARGET, "realtek: {file} skipped: {why}");
-        driver_files::note_rejected(Rejected { file, folder, why: why.to_owned() });
-        return None;
+    match full_check(check, &file, &data) {
+        Ok(()) => {
+            let origin = if folder { Origin::Folder } else { Origin::Driver { path: path.to_owned(), own: false } };
+            Picked { data: Some((data, origin)), rejected: Vec::new() }
+        }
+        Err(why) => Picked { data: None, rejected: vec![Rejected { file, folder, why: why.to_owned() }] },
     }
+}
+
+/// [`pick_path`], recorded
+fn read_path(path: &Path, folder: bool) -> Option<(String, Vec<u8>)> {
+    let picked = pick_path(path, folder);
+    for r in picked.rejected {
+        tracing::warn!(target: LOG_TARGET, "realtek: {} skipped: {}", r.file, r.why);
+        driver_files::note_rejected(r);
+    }
+    let (data, _) = picked.data?;
+    let file = file_name(path);
     if folder {
         driver_files::note_folder_file_named(&file);
     } else {
@@ -471,14 +488,51 @@ pub const SOURCE: firmware_pick::Source = firmware_pick::Source {
     extra: firmware_pick::no_extra,
 };
 
-/// The firmware of a chip before it starts: a file under any of the names
-/// the loader takes for it
-pub fn family(chip: &'static Chip) -> firmware_pick::Family {
-    firmware_pick::Family {
-        src: SOURCE,
-        wants: Box::new(|f| chip.firmware.iter().any(|n| n.eq_ignore_ascii_case(f))),
-        optional: false,
+/// Whether the loader will find its files, before the chip starts: looked for
+/// as [`Loader::firmware`] and [`Loader::config`] do, with nothing recorded.
+/// The ROM version and the key ID are not known yet, so a file without a patch
+/// for them still counts. `chip`: None for one known by its files only.
+/// `system`: the system's own firmware folder. [`Files::driver`] is not
+/// looked at.
+pub fn preflight(chip: Option<&Chip>, files: &Files, dir: &Path, system: Option<&Path>) -> Preflight {
+    let pick = |name: &str| firmware_pick::pick_anywhere(dir, None, None, None, system, &SOURCE, name);
+    let mut out = Preflight::default();
+    let picks: Vec<(String, Picked)> = match &files.custom {
+        Some((path, _)) => vec![(file_name(path), pick_path(path, true))],
+        None => {
+            let named = files.names.as_ref().map(|n| n.0.as_str());
+            names(named, chip.map_or(&[], |c| c.firmware)).map(|n| (n.to_owned(), pick(n))).collect()
+        }
+    };
+    for (file, picked) in picks {
+        out.rejected.extend(picked.rejected);
+        let Some((data, origin)) = picked.data else { continue };
+        let folder = origin == Origin::Folder;
+        if let Err(why) = chip.map_or(Ok(()), |c| image::check_project(&data, c.project)) {
+            out.rejected.push(Rejected { file, folder, why: why.to_owned() });
+            continue;
+        }
+        let system = origin == Origin::System;
+        out = Preflight { available: true, folder: folder || system, system, files: vec![file], ..out };
+        break;
     }
+    if out.available && chip.is_some_and(|c| c.config_required) {
+        let picks: Vec<Picked> = match &files.custom {
+            Some((_, path)) => vec![pick_path(path, true)],
+            None => {
+                let named = files.names.as_ref().map(|n| n.1.as_str());
+                names(named, chip.map_or(&[], |c| c.config)).map(pick).collect()
+            }
+        };
+        if picks.iter().all(|p| p.data.is_none()) {
+            // Only what is wrong with the config file is in the way
+            return Preflight {
+                rejected: picks.into_iter().flat_map(|p| p.rejected).collect(),
+                ..Preflight::default()
+            };
+        }
+    }
+    out
 }
 
 #[cfg(test)]

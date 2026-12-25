@@ -3,11 +3,19 @@
 use bt_api::{CtkdOutcome, ImportedLeBond, LeBondAdded, LeKeys, Pairing, PairingBackup, addr_str};
 
 use crate::StackHost;
+use crate::le_audio::modules::csip;
 use crate::state::Addr;
 
 impl StackHost {
     fn local(&self) -> Option<Addr> {
         self.stack.controller().addr.map(|a| a.0)
+    }
+
+    /// The coordinated set of a device whose bond goes
+    pub(crate) fn forget_set(&self, addr: Addr) {
+        if let Some(p) = &self.profiles {
+            p.poster.post(move |ctx| csip::forget_stored(ctx, addr));
+        }
     }
 }
 
@@ -30,6 +38,9 @@ impl Pairing for StackHost {
             key
         });
         let le_bonds = if le { self.bonds.delete(&addr) } else { Vec::new() };
+        if le {
+            self.forget_set(addr);
+        }
         tracing::info!(
             "pairing of {} taken out on this adapter: link key {}, {} LE bond(s)",
             addr_str(&addr),
@@ -65,6 +76,7 @@ impl Pairing for StackHost {
     }
 
     fn forget_le_bond(&self, addr: [u8; 6]) -> bool {
+        self.forget_set(addr);
         self.bonds.forget(&addr)
     }
 

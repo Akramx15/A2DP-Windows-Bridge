@@ -21,9 +21,10 @@ Status:
   exclusive mode, the samples arrive unchanged in all 12 formats. The
   [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
   lists the test results.
-- **An hour of audio arrives complete in the VM**, although the VM often stands
-  still for some milliseconds. The cable [waits](#cable-time) when that happens. A
-  real PC has to show how much it waits there.
+- **An hour of audio arrives complete in the VM**, although the VM often stalls for
+  a few milliseconds. The cable [waits](#cable-time) when the VM stalls. A
+  three-hour run on a busy host lost 0.3 s of audio in total. How much the cable
+  waits and loses on a real PC is still untested.
 - **The samples in shared mode are not compared yet.** That needs someone signed
   in to the VM.
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
@@ -116,8 +117,8 @@ rate. The distance between them is set when a recording meets a playing
 stream, and then stays. Nothing drifts, so nothing has to be resampled.
 
 **The clock can wait.** A sound card's clock never stops, so a late program
-loses audio. A cable has no such clock. [Cable time](#cable-time) stands still
-instead until the program has caught up.
+loses audio. A cable has no hardware clock. Instead, [cable time](#cable-time)
+pauses until the program has caught up.
 
 **Silence.** The microphone's clock always runs. While nothing plays, apps
 record silence at the normal pace.
@@ -148,8 +149,9 @@ ends keep the last rate until someone changes it in the sound settings.
 
 **Copy-protected audio** is recorded as silence, as on the private device.
 
-**The microphone and the private device work at the same time.** The private
-device delivers audio when an app writes it, the microphone when it plays.
+**The microphone and the private device work at the same time.** The private device
+delivers audio when an app writes it. The microphone delivers audio at playback
+time.
 
 ### Delay through the cable
 
@@ -174,27 +176,30 @@ has waited. The code is in `packet-clock`, module `hold`.
 
 | When | What cable time does |
 |---|---|
-| The PC stood still, so a stream's timer comes too late: more than 1 ms, or a third of a packet if that is shorter | It goes on as if the timer had been just that late |
-| The playing program has not written the next packet | It stops before that packet, for up to 100 ms |
-| A recorded packet has ended, but the driver has not reported it yet | It goes on for the same 1 ms at most |
+| The PC stalled, so a stream's timer fires late: by more than 1 ms, or a third of a packet if that is shorter | Continues as if the timer had been only that late |
+| The playing program has not written the next packet | Stops before that packet, for up to 100 ms |
+| A recorded packet has ended, but the driver has not reported it yet | Continues for at most the same 1 ms |
 
-A program that is still late after 100 ms gets no more time. Its audio is then
-replaced by silence, as before. The cable waits for this program again after it
-has written 100 packets.
+A program that is still late after 100 ms gets no more time. Silence then replaces
+the program's audio, as before. The cable waits for the program again after the
+program has written 100 packets.
 
 **Why this is right for a cable:** the audio arrives late instead of never. Both
 ends wait together, so the delay between them does not grow.
 
-**What it costs:** while the cable waits, its streams run slower than the PC's
-clock. They do not catch up later. A video player that shows its picture by the
-PC's clock has to adjust, as it does for any sound card. On a PC that never
-stands still, the cable never waits. In the VM it waited 10.2 s in one hour, about
-0.3 %, while the host was idle. The cable also waits while someone records and
-nothing plays, so a recording of silence gets shorter too.
+**What waiting costs:** while the cable waits, its streams run slower than the PC's
+clock. They do not catch up later. A video player that times its picture by the PC's
+clock has to adjust, as it does for any sound card. On a PC that never stalls, the
+cable never waits. In the VM, the cable waited 10.2 s in one hour, about 0.3 %,
+while the host was idle. The cable also waits while someone records and nothing
+plays, so a recording of silence gets shorter too.
 
-**What it cannot do:** Windows does not tell the driver when a recording program
-has read a packet. A recording program that is late on its own, while the rest
-of the PC runs normally, still loses audio.
+**What waiting cannot fix:** Windows does not tell the driver when a recording
+program has read a packet. A recording program can also be late while the rest of
+the PC runs normally. Such a program still loses audio. This happened in a
+three-hour run in the VM, with the host 67 % busy on average. The recording lost 30
+packets of 10 ms in 19 places. The driver's counters stayed at zero, because the
+driver cannot see such a loss.
 
 `audio-cable status` shows how long a cable has waited.
 
@@ -246,10 +251,10 @@ settings to them. We know of no supported way to prevent this.
 
 Windows 11 24H2 adds a **stable ID** for this purpose. It is the property
 `PKEY_AudioEndpoint_StableId`, `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},12`.
-Programs can open an endpoint with it, just as with the normal ID. **In the VM, the
-stable ID survived** three driver updates in a row and `rate`, with four cables.
-Each cable also kept its own volume. BlueCaster should store the stable ID where
-Windows has one.
+Programs can open an endpoint with the stable ID, just as with the normal ID. **In
+the VM, the stable ID survived** three driver updates in a row and `rate`, with four
+cables. Each cable also kept its own volume. BlueCaster should store the stable ID
+where Windows has one.
 
 **Each cable has its own reference strings**, such as `BlueCasterSpeaker0003` and
 `BlueCasterMicrophone0003`. When Windows copies the settings, it finds the old
@@ -258,10 +263,10 @@ that the copy does not work correctly if several devices share both. The driver
 therefore registers its interfaces itself (`src/interface.rs`), with names made
 from the cable's number. An INF can only give all cables the same names.
 
-With shared strings, one update and `rate` also worked in the VM. We changed them
-anyway: older Windows versions may behave as documented, and changing the strings
-after a release would create new endpoints once more. **They must never change
-again after the first release.**
+With shared strings, one driver update and `rate` also worked in the VM. We changed
+the strings anyway: older Windows versions may behave as documented, and changing
+the strings after a release would create new endpoints once more. **The strings must
+never change after the first release.**
 
 **The private device** of a cable is the child of its device. A program finds
 the cable's number through the parent's instance ID and does not have to open
@@ -617,16 +622,23 @@ Run with Driver Verifier on, as in the
 
 **Still open:**
 
+0. Everything under "Repeat after every change" below, with commit `5c0b35143`.
 1. `loop shared event 60` with someone signed in to the guest. Sign in at the VM's
    console, then run on the host
    `.\vm.ps1 run 'C:\bc-test\audio\audio-check.exe loop shared event 60'`.
 2. The default device after a restart, and Windows' sound settings with 32 cables
    and more. Both need someone signed in.
-3. Let the PC sleep and wake up while audio plays and records.
+3. Let a real PC sleep and wake up while audio plays and records. The VM cannot
+   show this: when the guest goes to sleep, VMware suspends the whole VM. We tried
+   sleep in the VM once. Windows did not crash and all cables were still there, but
+   both test programs gave up because they got no event for a second. We do not know
+   whether a stream continues after wake-up. **Do not repeat the sleep test in the
+   test VM.** When the VM resumes, VMware takes the USB Bluetooth adapter named in
+   its settings away from the host.
 4. Record for several hours without playing, then play.
 5. A protected stream: both the microphone and the private device get silence.
-6. `loop exclusive event 3600` on a real PC, then `audio-cable status 1`. How long
-   did the cable wait? In the VM it was about 0.3 % of the time.
+6. `loop exclusive event 3600` on a real PC, then `audio-cable status 1`. Note how
+   long the cable waited. In the VM it was about 0.3 % of the time.
 7. Windows 10, ARM64 and a real PC. On each one, in test-signing mode:
 
    ```powershell
@@ -641,8 +653,8 @@ Run with Driver Verifier on, as in the
    both volumes are still there.
 
 In one early run with 8 cables, a recording could not be opened (0x88890008,
-unsupported format). It did not happen again in 12 runs, and we do not know the
-cause.
+unsupported format). The error did not happen again in 12 runs, and we do not know
+the cause.
 
 **Repeat after every change to the driver:**
 
@@ -655,16 +667,17 @@ cause.
 6. `vm.ps1 remove` leaves no device behind, also under `BLUECASTERAUDIO`.
 
 **Before signing: protected audio.** The driver reports no error for a protected
-stream. It hands out silence at both ends, which is what we intend. Microsoft's
+stream. Instead, the driver hands out silence at both ends, as we intend.
+Microsoft's
 [rules for DRM](https://learn.microsoft.com/windows-hardware/drivers/audio/drm-requirements)
-say that a driver must not pass protected audio on to a component without a
-DRM signature. Without that signature, Windows may refuse to play protected audio
-to the cable at all.
+say that a driver must not pass protected audio on to a component without a DRM
+signature. Without that signature, Windows may refuse to play protected audio to the
+cable at all.
 
 - **The requirement** is `Device.Audio.Base.DRM` in the WHCP requirements. The test
   kit checks it with "Audio Codec - DRM Test", which takes about 8 minutes.
-- **What the driver does already:** it blocks capture of a stream that is marked
-  against copying or against digital outputs. No setting turns this off.
+- **What the driver does already:** the driver blocks capture of a stream that is
+  marked as no-copy or no-digital-output. No setting turns this off.
 - **Still open:** we have not run the test. We assume that an attestation signature
   is not enough for protected audio.
 

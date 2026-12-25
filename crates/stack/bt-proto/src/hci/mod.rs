@@ -1,4 +1,4 @@
-//! HCI commands, events, ACL and SCO data packets (Core Vol 4 Part E), without
+//! HCI commands, events, ACL, SCO and ISO data packets (Core Vol 4 Part E), without
 //! the H4 packet type byte: the transport carries it separately.
 //!
 //! Only what the stack uses is typed. Another command is a variant of
@@ -9,6 +9,7 @@
 mod acl;
 mod command;
 mod event;
+pub mod iso;
 pub mod le;
 mod sco;
 pub mod status;
@@ -16,6 +17,7 @@ pub mod status;
 pub use acl::{AclHeader, Boundary};
 pub use command::{Command, opcode};
 pub use event::{Event, Inquired, LinkType, SyncLink};
+pub use iso::{IsoCommand, IsoHeader};
 pub use le::{LeCommand, LeEvent};
 pub use sco::{ScoHeader, SyncParams, packet_type};
 

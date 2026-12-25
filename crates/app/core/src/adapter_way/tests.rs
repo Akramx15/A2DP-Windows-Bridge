@@ -236,3 +236,49 @@ fn the_reasons_have_messages() {
         assert_ne!(crate::messages::translate("en", key, "none"), "none", "{key}");
     }
 }
+
+#[test]
+fn a_shared_adapter_goes_through_the_systems_driver_first() {
+    // A CSR dongle, which needs no firmware, and an Intel adapter
+    const CSR: &str = r"USB\VID_0A12&PID_0001\1-2";
+    const INTEL: &str = r"USB\VID_8087&PID_0032\1-3";
+    let present = [adapter(CSR, 0x0A12, 0x0001), adapter(INTEL, 0x8087, 0x0032)];
+    let os = |controllers: bool| {
+        let both = vec![controller("hci0", Some(CSR), false), controller("hci1", Some(INTEL), false)];
+        let os = FakeOs::default();
+        os.set_adapters(FakeAdapters {
+            usb: present.iter().map(|a| a.device.clone()).collect(),
+            controllers: if controllers { both } else { vec![] },
+            may_open: Some(true),
+        });
+        os
+    };
+    let share = |named: &str, controllers, setting, helper| {
+        let s = share_in(named, &present, &os(controllers), setting, helper)?;
+        let how = match &s.pick {
+            Pick::System(p) => format!("system {}", p.controller),
+            Pick::Direct { .. } => "direct".to_owned(),
+            Pick::Refused { key, .. } => (*key).to_owned(),
+        };
+        Some((s.adapter, how))
+    };
+    let is = |adapter: &str, how: &str| Some((adapter.to_owned(), how.to_owned()));
+    let (auto, ready) = (WaySetting::Auto, Helper::Ready);
+    // By its USB IDs, its instance ID and its controller's name
+    for named in ["0a12:0001", CSR, "hci0"] {
+        assert_eq!(share(named, true, auto, ready), is("hci0", "system hci0"), "{named}");
+    }
+    assert_eq!(share("8087:0032", true, auto, ready), is("hci1", "system hci1"));
+    // Without the helper: directly, if the chip needs no firmware
+    let missing = Helper::Missing;
+    assert_eq!(share("0A12:0001", true, auto, missing), is(CSR, "direct"));
+    assert_eq!(share("8087:0032", true, auto, missing), is("8087:0032", "error.adapter_helper_missing"));
+    // The setting forces a way
+    assert_eq!(share("0A12:0001", true, WaySetting::Direct, ready), is(CSR, "direct"));
+    assert_eq!(share("8087:0032", true, WaySetting::Direct, ready), is("8087:0032", NEEDS_SYSTEM_DRIVER));
+    assert_eq!(share("0A12:0001", true, WaySetting::System, missing), is("0A12:0001", "error.adapter_helper_missing"));
+    assert_eq!(share("0A12:0001", false, WaySetting::System, ready), is("0A12:0001", "error.btstack_not_supported"));
+    assert_eq!(share("8087:0032", false, auto, ready), is("8087:0032", NEEDS_SYSTEM_DRIVER));
+    // Not there
+    assert_eq!(share("1234:5678", true, auto, ready), None);
+}

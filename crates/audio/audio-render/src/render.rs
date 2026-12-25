@@ -570,18 +570,16 @@ pub(crate) fn place_stereo(frames: &[StereoFrame], layout: &Layout, out: &mut Ve
 pub struct StereoProducer {
     queue: rtrb::Producer<StereoFrame>,
     shared: Arc<Shared>,
-    frames: Vec<StereoFrame>,
 }
 
 impl StereoProducer {
     /// Queues as much of `interleaved` (left, right, ...) as fits; returns
     /// the frames accepted (the rest is counted as overflow)
     pub fn push(&mut self, interleaved: &[i16]) -> usize {
-        self.frames.clear();
-        self.frames.extend(interleaved.as_chunks::<2>().0.iter().copied());
-        let n = push_from(&mut self.queue, &self.frames);
-        if n < self.frames.len() {
-            self.shared.overflow.fetch_add((self.frames.len() - n) as u64, Ordering::Relaxed);
+        let frames: &[StereoFrame] = interleaved.as_chunks().0;
+        let n = push_from(&mut self.queue, frames);
+        if n < frames.len() {
+            self.shared.overflow.fetch_add((frames.len() - n) as u64, Ordering::Relaxed);
         }
         n
     }
@@ -641,7 +639,7 @@ impl StereoRenderer {
                 return Err(RenderError::ThreadGone);
             }
         }
-        let producer = StereoProducer { queue: producer, shared: shared.clone(), frames: Vec::new() };
+        let producer = StereoProducer { queue: producer, shared: shared.clone() };
         Ok(StereoRenderer { rate, shared, producer: Mutex::new(Some(producer)), thread: Some(thread) })
     }
 
@@ -662,7 +660,7 @@ impl StereoRenderer {
             .name("sink-render-wav".into())
             .spawn(move || paced_wav_thread(file, rate, prefill, consumer, thread_shared))?;
         tracing::info!(target: LOG_TARGET, "sink render: paced WAV file {} ({rate} Hz stereo)", path.display());
-        let producer = StereoProducer { queue: producer, shared: shared.clone(), frames: Vec::new() };
+        let producer = StereoProducer { queue: producer, shared: shared.clone() };
         Ok(StereoRenderer { rate, shared, producer: Mutex::new(Some(producer)), thread: Some(thread) })
     }
 
@@ -1174,6 +1172,20 @@ mod tests {
         let mut out = Vec::new();
         upmix(&[5, 6], &Layout::mono(), &mut out);
         assert_eq!(frames(&out, 1), vec![vec![5], vec![6]]);
+    }
+
+    #[test]
+    fn a_stereo_push_queues_whole_frames_and_counts_the_rest() {
+        let (queue, mut consumer) = rtrb::RingBuffer::<StereoFrame>::new(3);
+        let mut p = StereoProducer { queue, shared: Arc::new(Shared::default()) };
+        // A lone sample at the end is no frame
+        assert_eq!(p.push(&[1, 2, 3, 4, 5]), 2);
+        assert_eq!((p.queued(), p.shared.stats().overflow), (2, 0));
+        assert_eq!(p.push(&[6, 7, 8, 9, 10, 11]), 1);
+        assert_eq!((p.queued(), p.shared.stats().overflow), (3, 2));
+        let mut out = [[0; 2]; 3];
+        assert_eq!(pop_into(&mut consumer, &mut out), 3);
+        assert_eq!(out, [[1, 2], [3, 4], [6, 7]]);
     }
 
     #[test]

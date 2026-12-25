@@ -227,7 +227,7 @@ fn play(options: &Options, seconds: u64) -> Outcome {
     if waited > 0.0 {
         // A device that plays, started within the first 50 ms
         return if (took - waited - last.0).abs() < 0.05 {
-            println!("PASS: only the waiting is missing");
+            println!("PASS: the stream is behind only by the time the cable waited");
             Ok(())
         } else {
             Err("the stream runs at the wrong speed".into())

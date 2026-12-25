@@ -385,7 +385,7 @@ Intel과 같은 방식으로 합니다(`intel_loader`로 검색).
 
 6. `crates/stack/bt-host/src/lib.rs`:
    - `crates/stack/bt-config/src/lib.rs`에 `intel_loader` 같은 `HostConfig` 필드를 추가하고, `HostConfig::new`에 기본값을 넣습니다. `bt-host`에서는 `BtHost::launch`의 구조 분해와 디버그 줄에 이 필드를 추가합니다.
-   - `BtHost::launch`에 트랜스포트를 설치하고 `setup_hci_and_power_on` 대신 앱의 시작 함수를 호출하는 분기를 추가합니다. 이 분기는 실제 어댑터일 때만 실행합니다(Intel처럼 `&& !virtual_controller`). 에뮬레이터의 컨트롤러는 실제 칩이 아니기 때문입니다.
+   - `crates/stack/bt-host/src/chip_setup.rs`의 `FirmwareLoader`와 `firmware_loader()`에 로더를 추가하고 `start_firmware_loader`(`app.rs`)에서 시작합니다. 그러면 일반 오디오와 Windows 공유에서 모두 로더가 실행됩니다. 에뮬레이터의 컨트롤러는 실제 칩이 아니므로 로더가 실행되지 않습니다.
    - 시작할 때마다 로더는 하나만 실행됩니다. 두 벤더의 플래그가 모두 설정되면(두 어댑터 모두 WinUSB) 첫 번째 분기가 우선합니다. 그러니 테스트할 때는 자신의 어댑터에만 WinUSB를 할당하세요.
 7. 스택마다 하나씩 있는 시작 함수:
    - `crates/stack/bt-host/src/app.rs`: `start_mediatek_loader` 같은 `start_<vendor>_loader`를 추가합니다(로더를 나열한 `use crate::{...}` 줄에 `<vendor>` 추가). 이 함수는 로더에 `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)`를 넘기고 `start_loader`를 호출합니다.

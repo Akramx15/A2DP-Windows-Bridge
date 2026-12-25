@@ -1,8 +1,9 @@
 //! LE devices as the core asks for them
 
 use bt_api::{
-    CtkdOutcome, GattClient, ImportedLeBond, LE_CONNECT_TIMED_OUT, LE_NO_ANSWER, LE_NO_LINK, LE_PAIRING_NOT_ASKED,
-    LE_PAIRING_REFUSED, LeAddr, LeBondAdded, LeCentral, LeDeviceId, LeUnicast, Pairing,
+    Asha, CtkdOutcome, GattClient, ImportedLeBond, LE_CONNECT_TIMED_OUT, LE_NO_ANSWER, LE_NO_LINK,
+    LE_PAIRING_NOT_ASKED, LE_PAIRING_REFUSED, LeAddr, LeBondAdded, LeCentral, LeDeviceId, LeLinkParams, LeUnicast,
+    Pairing,
 };
 
 use super::earbud::{EARBUD, EARBUD_KEY, VALUE};
@@ -13,7 +14,12 @@ const WAIT: Duration = Duration::from_secs(10);
 
 fn start_le(devices: bool) -> (Fake, StackHost) {
     let fake = Fake::new(Behaviour { le: true, ..paired() });
-    let le = Some(LeSetup { files: BondFiles::default(), devices, cross_keys: true });
+    let le = Some(LeSetup {
+        files: BondFiles::default(),
+        audio: devices.then(LeAudio::default),
+        asha: false,
+        cross_keys: true,
+    });
     let host = try_start(&fake, HostConfig { le, ..config() }).unwrap();
     (fake, host)
 }
@@ -81,6 +87,38 @@ fn an_earbud_is_found_connected_and_read() {
     assert!(!host.le_connected(id));
     assert_eq!(host.le_down_reason(id), Some(0x16));
     assert_eq!(fake.world().earbud.pairings, 0);
+}
+
+/// Without LE Audio
+#[test]
+fn a_hearing_aid_is_connected_once_and_told_why_not() {
+    let fake = Fake::new(Behaviour { le: true, ..paired() });
+    let le = Some(LeSetup { files: BondFiles::default(), audio: None, asha: true, cross_keys: false });
+    let host = try_start(&fake, HostConfig { le, ..config() }).unwrap();
+    assert!(host.asha_ready() && !host.le_ready());
+    assert_eq!(host.add_le_bond(HEADPHONES, bond(EARBUD_KEY)), Some(LeBondAdded::Added));
+    let link = LeLinkParams { interval: 16, latency: 10, supervision_timeout: 100 };
+    fake.world().earbud.fails = 1;
+    let (why, status) = host.le_connect_hearing_aid(ADDR, "", WAIT, link).unwrap_err();
+    assert!(why.contains("(0x3e)") && status == 0x3E, "{why}");
+    assert_eq!(fake.world().earbud.fails, 0);
+    let id = host.le_connect_hearing_aid(ADDR, "", WAIT, link).unwrap();
+    assert!(host.asha_prepare_link(id) && host.asha_link_interval(id).is_some());
+
+    assert!(!host.le_request_volume(3) && host.le_remote_volume().is_none());
+    host.asha_volume_targets(vec![(id, VALUE)], 0);
+    assert_eq!(host.le_remote_volume(), Some(127));
+    host.asha_mute(true);
+    until("the mute", || fake.world().earbud.written == [0x80]);
+    host.asha_mute(false);
+    until("the volume", || fake.world().earbud.written == [0x80, 0]);
+    host.asha_volume_targets(Vec::new(), 0);
+    assert_eq!(host.le_remote_volume(), None);
+
+    fake.world().earbud_goes(0x13);
+    until("its end", || !host.le_connected(id));
+    assert!(!host.asha_prepare_link(id));
+    assert_eq!(host.asha_open(id, 0x80, WAIT).err().as_deref(), Some("not connected"));
 }
 
 #[test]
@@ -153,7 +191,7 @@ fn a_shared_radio_scans_from_the_start() {
     const SCAN_ENABLE: u16 = 0x200C;
     let fake = Fake::new(Behaviour { le: true, shared: true, ..paired() });
     // As the core starts it: the LE keys of classic devices only
-    let le = Some(LeSetup { files: BondFiles::default(), devices: false, cross_keys: false });
+    let le = Some(LeSetup { files: BondFiles::default(), audio: None, asha: false, cross_keys: false });
     let host = try_start(&fake, HostConfig { le, ..config() }).unwrap();
     let scans = || fake.world().commands.iter().filter(|&&c| c == SCAN_ENABLE).count();
     until("the scan is on", || scans() == 1);

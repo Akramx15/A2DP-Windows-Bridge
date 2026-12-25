@@ -2,8 +2,9 @@
 //!
 //! The rest of the shared radio is the same on every OS. A [`Presenter`] is
 //! the part that is not: Windows takes the controller over USB/IP
-//! ([`windows`]). No other system has one yet, so there [`Nobody`] keeps the
-//! shared radio from opening. The emulator's ([`Emulator`], debug builds)
+//! ([`windows`]), Linux through the kernel's virtual HCI device ([`linux`]).
+//! No other system has one yet, so there [`Nobody`] keeps the shared radio
+//! from opening. The emulator's ([`Emulator`], debug builds)
 //! works everywhere.
 
 use std::sync::Arc;
@@ -18,11 +19,13 @@ use super::StatusCell;
 use super::usbip;
 use super::usbip::ToRadio;
 
+#[cfg(target_os = "linux")]
+mod linux;
 #[cfg(windows)]
 pub(super) mod windows;
 
 /// What a presenter works with while the shared radio is open
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "linux")), allow(dead_code))]
 pub(super) struct Session {
     /// To the virtual controller's thread
     pub radio: Sender<ToRadio>,
@@ -52,18 +55,20 @@ pub(super) trait Presenter: Send {
 pub(super) fn system() -> Box<dyn Presenter> {
     #[cfg(windows)]
     return Box::new(windows::UsbIpWin2);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return Box::new(linux::VirtualHci);
+    #[cfg(not(any(windows, target_os = "linux")))]
     return Box::new(Nobody);
 }
 
 /// A system that BlueCaster cannot give a virtual controller to yet
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 struct Nobody;
 
-#[cfg(not(windows))]
-const NOT_SUPPORTED: &str = "the shared radio is not supported on this system (Windows only)";
+#[cfg(not(any(windows, target_os = "linux")))]
+const NOT_SUPPORTED: &str = "the shared radio is not supported on this system (Windows and Linux only)";
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "linux")))]
 impl Presenter for Nobody {
     fn unsupported(&self) -> Option<&'static str> {
         Some(NOT_SUPPORTED)

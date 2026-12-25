@@ -3281,6 +3281,59 @@ fn restart_for_order(stream: &StreamStatus, p: &CoreProfile, auto_select: bool) 
     restart_after_save(stream, &p.name) && !p.le_audio && (auto_select || p.codec == "auto" || fell_back)
 }
 
+/// What the tray shows of the state
+fn tray_view(s: &Snapshot) -> TrayView {
+    let lang = s.settings.language.clone();
+    let streaming = s.stream.state == StreamState::Streaming;
+    let base = if streaming {
+        bluecaster_core::messages::translate(&lang, "tray.tooltip_streaming", "BlueCaster - Connected")
+    } else {
+        bluecaster_core::messages::translate(&lang, "tray.tooltip_idle", "BlueCaster - Idle")
+    };
+    // The streamed profile's device (v1)
+    let device = streamed_device(s);
+    let tooltip = if let Some(stop) = s.stream.codec_stop.as_ref().filter(|_| s.stream.state == StreamState::Error) {
+        // What stopped it, in a few words (issue #86)
+        tray_tooltip(&base, device, &[codec_stop_text(&lang, stop)])
+    } else if streaming {
+        let mut lines = Vec::new();
+        if let Some(i) = &s.stream.info {
+            lines.push(tray_codec_line(&i.codec, i.bitrate_kbps, i.sample_rate, i.bits, i.abr));
+        }
+        if let Some(v) = &s.stream.voice {
+            lines.push(voice_line(&lang, &v.codec));
+        }
+        // Not a broadcast's: it has none (a receiver's own classic link,
+        // HomeBuddy's HFP, reported one beside it)
+        if let Some(b) = s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()) {
+            let template = bluecaster_core::messages::translate(&lang, "ui.home.battery", "Battery %d%%");
+            lines.push(bluecaster_core::messages::format_printf(&template, &[b.to_string()]));
+        }
+        tray_tooltip(&base, device, &lines)
+    } else {
+        base
+    };
+    let le = bluecaster_core::messages::translate(&lang, "device.tag_le_audio", "LE Audio");
+    let shown = tray_order(s);
+    let labels = shown.iter().map(|p| tray_label(device_name(&s.devices, p), p.le_audio, &le)).collect();
+    let buds = s.stream.buds.as_ref().filter(|_| streaming);
+    TrayView {
+        streaming,
+        tooltip,
+        profiles: shown.iter().map(|p| p.name.clone()).collect(),
+        labels,
+        active_profile: s.active_profile.clone(),
+        language: lang,
+        noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
+        noise: buds.and_then(|b| b.noise),
+        battery: tray_battery(
+            s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()),
+            streaming,
+            &s.settings,
+        ),
+    }
+}
+
 fn unix_ms() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
@@ -3640,57 +3693,10 @@ impl CoreState {
     }
 
     fn update_tray(&self) {
-        let (_, s) = self.snapshot();
-        let lang = s.settings.language.clone();
-        let streaming = s.stream.state == StreamState::Streaming;
-        let base = if streaming {
-            bluecaster_core::messages::translate(&lang, "tray.tooltip_streaming", "BlueCaster - Connected")
-        } else {
-            bluecaster_core::messages::translate(&lang, "tray.tooltip_idle", "BlueCaster - Idle")
-        };
-        // The streamed profile's device (v1)
-        let device = streamed_device(&s);
-        let tooltip = if let Some(stop) = s.stream.codec_stop.as_ref().filter(|_| s.stream.state == StreamState::Error)
-        {
-            // What stopped it, in a few words (issue #86)
-            tray_tooltip(&base, device, &[codec_stop_text(&lang, stop)])
-        } else if streaming {
-            let mut lines = Vec::new();
-            if let Some(i) = &s.stream.info {
-                lines.push(tray_codec_line(&i.codec, i.bitrate_kbps, i.sample_rate, i.bits, i.abr));
-            }
-            if let Some(v) = &s.stream.voice {
-                lines.push(voice_line(&lang, &v.codec));
-            }
-            // Not a broadcast's: it has none (a receiver's own classic link,
-            // HomeBuddy's HFP, reported one beside it)
-            if let Some(b) = s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()) {
-                let template = bluecaster_core::messages::translate(&lang, "ui.home.battery", "Battery %d%%");
-                lines.push(bluecaster_core::messages::format_printf(&template, &[b.to_string()]));
-            }
-            tray_tooltip(&base, device, &lines)
-        } else {
-            base
-        };
-        let le = bluecaster_core::messages::translate(&lang, "device.tag_le_audio", "LE Audio");
-        let shown = tray_order(&s);
-        let labels = shown.iter().map(|p| tray_label(device_name(&s.devices, p), p.le_audio, &le)).collect();
-        let buds = s.stream.buds.as_ref().filter(|_| streaming);
-        (self.tray)(TrayView {
-            streaming,
-            tooltip,
-            profiles: shown.iter().map(|p| p.name.clone()).collect(),
-            labels,
-            active_profile: s.active_profile.clone(),
-            language: lang,
-            noise_modes: buds.map(|b| b.noise_modes.clone()).unwrap_or_default(),
-            noise: buds.and_then(|b| b.noise),
-            battery: tray_battery(
-                s.stream.battery.filter(|_| !bluecaster_core::broadcast_volume::live()),
-                streaming,
-                &s.settings,
-            ),
-        });
+        // Runs with every published change: read in place, not from a copy
+        // of the whole state. The tray itself is told without the lock.
+        let view = self.with_snapshot(tray_view);
+        (self.tray)(view);
     }
 
     /// A microphone note out of date: the message it replaced comes back
