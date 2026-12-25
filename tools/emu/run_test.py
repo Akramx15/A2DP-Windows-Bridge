@@ -3382,8 +3382,9 @@ def start_voice_agent_killer(log_path, delay):
     return thread
 
 
-def run_voice_case(args, case, port):
-    """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>"""
+def run_voice_case(args, case, port, plug_in=None):
+    """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>. `plug_in`: called with the sink's
+    port, the core's arguments for another way to its controller (usb_voice_test.py)"""
     codec, rate = VOICE_CASES[case]
     hf_case = case.split('-')[0]
     reopen = case.endswith('-reopen')
@@ -3420,7 +3421,10 @@ def run_voice_case(args, case, port):
         sink_extra += ['--link-policy-delay', str(REOPEN_LINK_POLICY_DELAY)]
     sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=sink_extra)
     try:
-        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
+        transport = plug_in(port) if plug_in else ['--hci-tcp', f'127.0.0.1:{port}']
+        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'),
+                   # nusb logs every transfer, on the threads that keep the audio's pace
+                   BLUECASTER_LOG='debug,nusb=info' if plug_in else 'debug')
         if agent or pc_link:
             env['BLUECASTER_INSTANCE'] = f'emu-voice-{case}-{port}'  # its own agent pipe
         if pc_link:
@@ -3430,7 +3434,7 @@ def run_voice_case(args, case, port):
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             try:
                 rc = subprocess.run(
-                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc']
+                    [args.bluecaster, '--cli'] + transport + ['-d', SINK_ADDRESS, '-c', 'sbc']
                     + source + ['--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
                     + headset + ['--mic-output', mic_wav],
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=duration + 90).returncode

@@ -281,6 +281,11 @@ impl HciBackend for SharedRadio {
         false
     }
 
+    /// The adapter is opened without its isochronous interface
+    fn carries_sco(&self) -> bool {
+        false
+    }
+
     fn open(&mut self, upstream: Upstream) -> Result<(), String> {
         self.close();
         self.stop = Arc::new(AtomicBool::new(false));

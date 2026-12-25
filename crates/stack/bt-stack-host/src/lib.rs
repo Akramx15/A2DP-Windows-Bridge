@@ -117,6 +117,7 @@ fn tuning() -> Tuning {
         controller_media_max: m::controller_media_max(),
         packet_dump: m::packet_dump(),
         media_flush_off: m::media_flush_off(),
+        keep_bitrate_on_slow_link: m::keep_bitrate_on_slow_link(),
     }
 }
 

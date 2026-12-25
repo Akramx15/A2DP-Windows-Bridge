@@ -4,6 +4,7 @@
 use bt_hci::{HciBackend, TransportKind, TransportSource, UsbNeeds};
 
 use crate::shared::{SharedRadio, SharedRadioHook};
+use crate::usb::link_carries_sco;
 use crate::{HciSocketTransport, LinkMethod, TcpH4, UsbSelector, usb_backend};
 
 /// How to reach the controller
@@ -116,6 +117,18 @@ impl TransportSource for Transport {
         }
     }
 
+    fn carries_sco(&self) -> bool {
+        match &self.config {
+            TransportConfig::Usb(sel) => link_carries_sco(sel.link),
+            TransportConfig::Tcp(_) => true,
+            // The system's driver keeps SCO data to itself, and the shared
+            // radio leaves the isochronous interface alone
+            TransportConfig::SystemController(_) | TransportConfig::SharedRadio { .. } => false,
+            #[cfg(debug_assertions)]
+            TransportConfig::EmulatedShare(_) => false,
+        }
+    }
+
     fn shared_adapter(&self) -> Option<(u16, u16)> {
         self.shared_selector()?.vid_pid
     }
@@ -159,6 +172,20 @@ mod tests {
         assert_eq!(radio.shared_adapter(), Some((0x8087, 0x0032)));
         assert_eq!(radio.shared_selector().unwrap().link, LinkMethod::Driver);
         assert_eq!(shared("nonsense").shared_adapter(), None);
+    }
+
+    #[test]
+    fn where_the_headset_microphone_works() {
+        assert!(transport(TransportConfig::Tcp("127.0.0.1:1".into())).carries_sco());
+        assert!(!transport(TransportConfig::SystemController("hci0".into())).carries_sco());
+        assert!(!shared("8087:0032").carries_sco());
+        let usb = |link| transport(TransportConfig::Usb(UsbSelector { link, ..Default::default() }));
+        assert_eq!(usb(LinkMethod::WinUsb).carries_sco(), cfg!(any(windows, target_os = "linux")));
+        assert_eq!(usb(LinkMethod::Driver).carries_sco(), cfg!(windows));
+        // The backends agree, as far as they can tell unopened
+        for kind in [TransportConfig::SystemController("hci0".into()), TransportConfig::Usb(Default::default())] {
+            assert!(!transport(kind).backend(UsbNeeds { sco: true, ..Default::default() }).carries_sco());
+        }
     }
 
     /// Neither exists there: each says so when it is opened

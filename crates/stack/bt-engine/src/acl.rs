@@ -138,6 +138,14 @@ impl AclTx {
             .all(|l| l.media.is_empty() && !matches!(l.current, Some((_, _, Class::Media))))
     }
 
+    /// The controller has sent all there was for the link
+    pub fn all_sent(&self, handle: u16) -> bool {
+        self.links
+            .iter()
+            .filter(|l| l.handle == handle)
+            .all(|l| l.control.is_empty() && l.media.is_empty() && l.current.is_none() && l.in_controller == 0)
+    }
+
     pub fn drop_media(&mut self, handle: u16) {
         if let Some(l) = self.link(handle) {
             l.media.clear();
