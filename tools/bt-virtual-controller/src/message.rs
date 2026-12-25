@@ -1,10 +1,10 @@
 //! What controllers send each other over the virtual link.
 //!
 //! Not the packets of a radio: a message stands for the exchange that a
-//! host can tell apart by its events. LE, SCO and ISO get variants of their
-//! own in [`Message`].
+//! host can tell apart by its events. SCO and ISO get variants of their own
+//! in [`Message`].
 
-use crate::BdAddr;
+use crate::{BdAddr, LeAddr, LeParameters};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Message {
@@ -19,6 +19,121 @@ pub enum Message {
     /// The frame arrived: its buffer is free
     AclTaken {
         sequence: u64,
+    },
+    /// To every controller, once in an advertising interval
+    Advertisement(Advertisement),
+    Advertising(Advertising),
+    Ll(Ll),
+    /// ACL data of an LE connection
+    LeAcl(AclFrame),
+    LeAclTaken {
+        sequence: u64,
+    },
+}
+
+impl Message {
+    /// Whether it belongs to an LE connection
+    pub(crate) fn is_of_le_link(&self) -> bool {
+        matches!(self, Message::Ll(_) | Message::LeAcl(_) | Message::LeAclTaken { .. })
+    }
+}
+
+/// What an advertising set sends, or its answer to a scan request
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Advertisement {
+    /// The set, for what is sent back
+    pub handle: u8,
+    pub advertiser: LeAddr,
+    /// As in the parameters of an extended advertising set: connectable,
+    /// scannable, directed, ..., legacy PDUs
+    pub properties: u16,
+    pub target: Option<LeAddr>,
+    pub is_scan_response: bool,
+    pub data: Vec<u8>,
+    pub secondary_phy: u8,
+    pub sid: u8,
+    /// If the set tells
+    pub tx_power: Option<i8>,
+    pub rssi: i8,
+}
+
+/// Answers to an advertisement. Like it, they are sent once: a controller
+/// that hangs misses them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Advertising {
+    ScanRequest {
+        handle: u8,
+        scanner: LeAddr,
+    },
+    ScanResponse(Advertisement),
+    ConnectRequest {
+        handle: u8,
+        initiator: LeAddr,
+        parameters: LeParameters,
+    },
+    /// The advertiser has the connection
+    Connected {
+        advertiser: LeAddr,
+        parameters: LeParameters,
+    },
+}
+
+/// On an LE connection, as the Link Layers do (Core Vol 6 Part B, 2.4.2)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ll {
+    Terminate {
+        reason: u8,
+    },
+    TerminateTaken,
+    /// The connection went down on both sides
+    Lost {
+        reason: u8,
+    },
+    FeaturesRequest,
+    Features([u8; 8]),
+    VersionRequest,
+    Version {
+        version: u8,
+        company: u16,
+        subversion: u16,
+    },
+    /// The central's word: these are in force
+    Update(LeParameters),
+    /// The peripheral asks the central for an update
+    UpdateRequest {
+        interval_min: u16,
+        parameters: LeParameters,
+    },
+    UpdateRejected {
+        reason: u8,
+    },
+    /// The sender's packets have at most so many bytes from now on
+    Length {
+        octets: u16,
+    },
+    LengthTaken {
+        octets: u16,
+    },
+    /// PHYs the sender would send and receive on, a bit each
+    PhyRequest {
+        tx: u8,
+        rx: u8,
+    },
+    /// The PHYs in force, as the one who asked sees them
+    Phy {
+        tx: u8,
+        rx: u8,
+    },
+    /// The real one sends no key: it shows when the first packet cannot be
+    /// decrypted. Here the keys are compared.
+    EncryptionRequest {
+        random: [u8; 8],
+        diversifier: u16,
+        key: [u8; 16],
+    },
+    EncryptionStarted,
+    EncryptionRejected {
+        reason: u8,
     },
 }
 
@@ -156,6 +271,12 @@ pub(crate) struct Envelope {
     pub message: Message,
 }
 
+impl Envelope {
+    pub fn is_between(&self, a: BdAddr, b: BdAddr) -> bool {
+        (self.from, self.to) == (a, Some(b)) || (self.from, self.to) == (b, Some(a))
+    }
+}
+
 /// What a controller asks of the link
 #[derive(Debug)]
 pub(crate) enum Outgoing {
@@ -167,6 +288,10 @@ pub(crate) enum Outgoing {
     },
     /// The connection to that controller is gone: nothing of it arrives
     Forget {
+        peer: BdAddr,
+    },
+    /// ... the LE connection
+    ForgetLe {
         peer: BdAddr,
     },
 }

@@ -19,9 +19,17 @@ impl Controller {
         let mut features = [0; 8];
         let secure = self.config.secure_connections;
         match page {
-            0 => features = self.config.features,
+            0 => {
+                features = self.config.features;
+                if self.config.le.is_some() {
+                    // LE, and at the same time as BR/EDR
+                    features[4] |= 1 << 6;
+                    features[6] |= 1 << 1;
+                }
+            }
             1 => {
                 features[0] = u8::from(self.settings.simple_pairing())
+                    | self.le.host_support() << 1
                     | u8::from(secure && self.settings.secure_connections()) << 3;
             }
             2 => features[1] = u8::from(secure),
@@ -33,7 +41,7 @@ impl Controller {
     /// A bit for each command there is
     fn supported_commands(&self) -> [u8; 64] {
         let mut mask = [0; 64];
-        for info in cmd::ALL.iter().filter(|i| !self.config.without_commands.contains(&i.opcode)) {
+        for info in cmd::ALL.iter().filter(|i| self.config.has_command(i.opcode)) {
             if let Some((octet, bit)) = info.bit {
                 mask[usize::from(octet)] |= 1 << bit;
             }
@@ -53,7 +61,7 @@ impl Controller {
                 ok.u8(config.version).u16(0).u8(config.version).u16(config.company).u16(config.subversion)
             }
             cmd::READ_LOCAL_SUPPORTED_COMMANDS => ok.bytes(&self.supported_commands()),
-            cmd::READ_LOCAL_SUPPORTED_FEATURES => ok.bytes(&config.features),
+            cmd::READ_LOCAL_SUPPORTED_FEATURES => ok.bytes(&self.features_page(0)),
             cmd::READ_LOCAL_EXTENDED_FEATURES => {
                 let page = r.u8()?;
                 let status = if page > LAST_PAGE { error::INVALID_PARAMETERS } else { error::SUCCESS };
@@ -79,6 +87,10 @@ impl Controller {
         // The controller's own clock needs no connection
         if opcode == cmd::READ_CLOCK && argument == 0 {
             self.complete(opcode, ok.u32(self.clock()).u16(0));
+            return Some(());
+        }
+        if let Some(peer) = self.le_peer_of(handle) {
+            self.le_link_reading(opcode, peer);
             return Some(());
         }
         let Some(peer) = self.peer_or_refuse(opcode, handle) else { return Some(()) };

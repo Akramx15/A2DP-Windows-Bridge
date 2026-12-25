@@ -1,4 +1,4 @@
-use crate::BdAddr;
+use crate::{BdAddr, commands};
 
 /// A controller as its maker built it. What a host writes is not here.
 #[derive(Debug, Clone)]
@@ -24,9 +24,29 @@ pub struct Config {
     /// Where the made-up link keys and passkeys begin: the same number gives
     /// the same ones
     pub seed: u64,
+    /// None: BR/EDR only
+    pub le: Option<LeConfig>,
     /// Commands (opcodes) this controller does not have: not listed, and
     /// answered as unknown
     pub without_commands: Vec<u16>,
+}
+
+/// The LE side of a dual-mode controller
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeConfig {
+    /// Bytes of data in an LE packet from the host, and how many packets the
+    /// controller buffers for LE alone. None: LE uses the buffers of BR/EDR.
+    pub buffers: Option<(u16, u8)>,
+    /// Extended advertising and scanning, as from version 5.0 on
+    pub extended_advertising: bool,
+    /// The level at which others hear it, in dBm
+    pub rssi: i8,
+}
+
+impl Default for LeConfig {
+    fn default() -> LeConfig {
+        LeConfig { buffers: Some((251, 8)), extended_advertising: true, rssi: -55 }
+    }
 }
 
 /// The LMP features the controllers have (bits of page 0, Core Vol 2 Part C
@@ -61,7 +81,17 @@ impl Config {
             link_quality: 255,
             rssi: 0,
             seed: 0,
+            le: None,
             without_commands: Vec::new(),
         }
+    }
+
+    /// Whether the controller lists a command and carries it out
+    pub(crate) fn has_command(&self, opcode: u16) -> bool {
+        let extended = self.le.as_ref().is_some_and(|le| le.extended_advertising);
+        commands::info(opcode).is_some()
+            && !self.without_commands.contains(&opcode)
+            && (self.le.is_some() || !commands::is_le(opcode))
+            && (extended || !commands::is_extended_advertising(opcode))
     }
 }

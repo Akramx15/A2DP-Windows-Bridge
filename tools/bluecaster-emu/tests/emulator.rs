@@ -159,3 +159,42 @@ fn a_token_is_asked_for() {
     assert_eq!(client.say(&json!({"id": 0, "cmd": "auth", "token": "a-token-for-tests"}))["ok"], true);
     assert_eq!(client.say(&json!({"id": 1, "cmd": "controllers"}))["result"][0]["host"], false);
 }
+
+#[test]
+fn le_hosts_connect_and_a_rule_ends_it() {
+    // The option is for the controller before it, not for the one after it
+    let emulator = start(&["--controller", "0", "00:A2:D0:00:00:03", "--le", "--controller", "0", "00:A2:D0:00:00:04"]);
+    // Ports are in the order of the controllers, the control channel's last
+    let mut control = Control(BufReader::new(connect(emulator.ports.last().unwrap())));
+    let controllers = control.say(&json!({"id": 1, "cmd": "controllers"}));
+    let idle = json!({"advertising": false, "scanning": false, "connecting": false, "links": []});
+    assert_eq!((&controllers["result"][2]["le"], &controllers["result"][3]["le"]), (&idle, &Value::Null));
+    drop(emulator);
+
+    let emulator = start(&["--le", "--le-buffers", "27", "4", "--controller", "0", "00:A2:D0:00:00:03", "--le-legacy"]);
+    let mut control = Control(BufReader::new(connect(emulator.ports.last().unwrap())));
+    control.say(&json!({"id": 1, "cmd": "subscribe"}));
+    let (mut central, mut keyboard) = (connect(&emulator.ports[1]), connect(&emulator.ports[2]));
+    control.event("host_connected");
+    control.event("host_connected");
+    for host in [&mut central, &mut keyboard] {
+        // Every event
+        host.write_all(&[1, 0x01, 0x0C, 8, 255, 255, 255, 255, 255, 255, 255, 255]).unwrap();
+        event(host);
+    }
+    central.write_all(&[1, 0x02, 0x20, 0]).unwrap();
+    assert_eq!(event(&mut central).1[3..], [0, 27, 0, 4]);
+    let rule = json!({"id": 2, "cmd": "install", "controller": 2, "kind": "le_connection_lost",
+                      "after": 0.05, "reason": "0x3E", "times": 1});
+    assert_eq!(control.say(&rule)["ok"], true);
+    // LE Set Advertising Enable, and LE Create Connection
+    keyboard.write_all(&[1, 0x0A, 0x20, 1, 1]).unwrap();
+    assert_eq!(event(&mut keyboard).1[3], 0);
+    let create = [0x60, 0, 0x30, 0, 0, 0, 3, 0, 0, 0xD0, 0xA2, 0, 0, 24, 0, 40, 0, 0, 0, 100, 0, 0, 0, 0, 0];
+    central.write_all(&[&[1, 0x0D, 0x20, 25][..], &create].concat()).unwrap();
+    assert_eq!(event(&mut central).0, 0x0F);
+    assert_eq!(event(&mut central).1[..5], [1, 0, 1, 0, 0]);
+    assert_eq!(control.event("le_connected")["role"], "peripheral");
+    assert_eq!(control.event("le_disconnected")["reason"], 0x3E);
+    assert_eq!(event(&mut central), (0x05, vec![0, 1, 0, 0x3E]));
+}

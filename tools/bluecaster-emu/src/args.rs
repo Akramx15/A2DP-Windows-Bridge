@@ -1,17 +1,22 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 
-use bt_virtual_controller::BdAddr;
+use bt_virtual_controller::{BdAddr, LeConfig};
 
 pub const USAGE: &str = "\
-bluecaster-emu --controller PORT ADDRESS [--capture FILE] [--secure-connections] [--controller ...]
+bluecaster-emu --controller PORT ADDRESS [--capture FILE] [--secure-connections]
+               [--le | --le-legacy] [--le-buffers BYTES PACKETS] [--controller ...]
                [--control [HOST:]PORT] [--token TOKEN]
 
-  --controller PORT ADDRESS  a virtual adapter with this Bluetooth address, served on 127.0.0.1:PORT (0: any free port)
-  --capture FILE             writes the HCI traffic of the adapter before it to a .pklg file, with addresses and keys
-  --secure-connections       the adapter before it supports Secure Connections
-  --control [HOST:]PORT      serves the control channel there (0: any free port)
-  --token TOKEN              what a control client has to know (or BLUECASTER_EMU_TOKEN); needed for any HOST but this PC
+  --controller PORT ADDRESS   a virtual adapter with this Bluetooth address, served on 127.0.0.1:PORT (0: any free port)
+  --capture FILE              writes the preceding adapter's HCI traffic to a .pklg file, including addresses and keys
+  --secure-connections        the preceding adapter supports Secure Connections on BR/EDR
+  --le                        the preceding adapter also supports Bluetooth LE, including extended advertising
+  --le-legacy                 like --le, but without extended advertising
+  --le-buffers BYTES PACKETS  the preceding adapter's buffers for LE data (0 0: shared with BR/EDR; default: 251 8)
+  --control [HOST:]PORT       serves the control channel at this address (0: any free port)
+  --token TOKEN               the token control clients must send (or set BLUECASTER_EMU_TOKEN); required unless HOST is
+                              this PC
 
 Prints READY and the ports in use once hosts can connect.";
 
@@ -31,6 +36,7 @@ pub struct Controller {
     pub address: BdAddr,
     pub capture: Option<PathBuf>,
     pub secure_connections: bool,
+    pub le: Option<LeConfig>,
 }
 
 /// None: the usage was asked for
@@ -45,17 +51,28 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
                 let (port, address) = (value()?, value()?);
                 let port = port.parse().map_err(|_| format!("{port}: not a port"))?;
                 let address = address.parse()?;
-                parsed.controllers.push(Controller { port, address, capture: None, secure_connections: false });
+                parsed.controllers.push(Controller {
+                    port,
+                    address,
+                    capture: None,
+                    secure_connections: false,
+                    le: None,
+                });
             }
             "--control" => parsed.control = Some(control_address(&value()?)?),
             "--token" => parsed.token = Some(value()?),
-            "--capture" | "--secure-connections" => {
-                let path = if arg == "--capture" { Some(value()?.into()) } else { None };
+            "--capture" | "--secure-connections" | "--le" | "--le-legacy" | "--le-buffers" => {
                 let last =
                     parsed.controllers.last_mut().ok_or_else(|| format!("{arg} belongs after a --controller"))?;
-                match path {
-                    Some(path) => last.capture = Some(path),
-                    None => last.secure_connections = true,
+                match arg.as_str() {
+                    "--capture" => last.capture = Some(value()?.into()),
+                    "--secure-connections" => last.secure_connections = true,
+                    "--le" => _ = last.le.get_or_insert_default(),
+                    "--le-legacy" => last.le.get_or_insert_default().extended_advertising = false,
+                    _ => {
+                        let (bytes, packets) = (value()?, value()?);
+                        last.le.get_or_insert_default().buffers = le_buffers(&bytes, &packets)?;
+                    }
                 }
             }
             _ => return Err(format!("{arg}: unknown argument")),
@@ -72,6 +89,16 @@ pub fn parse(args: impl Iterator<Item = String>) -> Result<Option<Args>, String>
             Err(format!("a control channel on {} needs a token (--token or {TOKEN_VARIABLE})", address.ip()))
         }
         _ => Ok(Some(parsed)),
+    }
+}
+
+/// None: shared with BR/EDR
+fn le_buffers(bytes: &str, packets: &str) -> Result<Option<(u16, u8)>, String> {
+    match (bytes.parse(), packets.parse()) {
+        (Ok(0), Ok(0)) => Ok(None),
+        // The shortest an LE controller may have (Core Vol 4 Part E, 7.8.2)
+        (Ok(bytes), Ok(packets)) if bytes >= 27 && packets > 0 => Ok(Some((bytes, packets))),
+        _ => Err(format!("--le-buffers {bytes} {packets}: 27 bytes and 1 packet at least, or 0 0")),
     }
 }
 
@@ -102,6 +129,21 @@ mod tests {
         assert_eq!(args.controllers[1].capture, Some("b.pklg".into()));
         assert!(args.controllers[1].secure_connections);
         assert_eq!(args.control, Some("127.0.0.1:9100".parse().unwrap()));
+    }
+
+    #[test]
+    fn le_is_asked_for() {
+        let le = |options: &str| {
+            let args = of(&format!("--controller 0 00:A2:D0:00:00:01 {options}"))?.unwrap();
+            Ok::<_, String>(args.controllers[0].le.clone())
+        };
+        assert_eq!(le(""), Ok(None));
+        assert_eq!(le("--le"), Ok(Some(LeConfig::default())));
+        let legacy = LeConfig { extended_advertising: false, buffers: Some((27, 4)), ..LeConfig::default() };
+        assert_eq!(le("--le-legacy --le-buffers 27 4"), Ok(Some(legacy)));
+        assert_eq!(le("--le --le-buffers 0 0").unwrap().unwrap().buffers, None);
+        assert!(le("--le-buffers 26 1").is_err());
+        assert!(le("--le-buffers 27").is_err());
     }
 
     #[test]

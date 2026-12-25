@@ -19,6 +19,22 @@ impl BdAddr {
     }
 }
 
+/// An address of LE: `random` tells the two kinds apart, the same number can
+/// be both
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LeAddr {
+    pub addr: BdAddr,
+    pub random: bool,
+}
+
+impl LeAddr {
+    /// A private address that who has the key can resolve (Core Vol 6 Part
+    /// B, 1.3.2.2)
+    pub fn is_resolvable(&self) -> bool {
+        self.random && self.addr.0[0] >> 6 == 1
+    }
+}
+
 impl fmt::Display for BdAddr {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let [a, b, c, d, e, g] = self.0;

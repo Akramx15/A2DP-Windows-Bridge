@@ -2,7 +2,9 @@
 
 use std::time::Duration;
 
-use bt_virtual_controller::{ControllerId, Counters, Fault, FaultId, Link, LinkState, Mode, Note, Role, Rule, What};
+use bt_virtual_controller::{
+    Controller, ControllerId, Counters, Fault, FaultId, LeLinkState, Link, LinkState, Mode, Note, Role, Rule, What,
+};
 use serde_json::{Value, json};
 
 use crate::control::Message;
@@ -133,6 +135,14 @@ fn fault(a: &mut Arguments<'_>) -> Result<Fault, String> {
             peer: a.optional("peer", "an address", address)?,
             peer_encrypts_after: a.time("peer_encrypts_after")?,
         },
+        "late_le_event" => Fault::LateLeEvent { subevent: a.number("subevent")?, by: a.needed_time("by")? },
+        "le_connects_unheard" => Fault::LeConnectsUnheard,
+        "le_connection_lost" => Fault::LeConnectionLost { after: a.needed_time("after")?, reason: a.number("reason")? },
+        "le_encryption_fails" => Fault::LeEncryptionFails {
+            reason: a.number("reason")?,
+            ends_link: a.optional("ends_link", "true or false", Value::as_bool)?.unwrap_or(false),
+        },
+        "le_update_refused" => Fault::LeUpdateRefused { status: a.number("status")? },
         "hang" => Fault::Hang {
             lasts: a.needed_time("lasts")?,
             ends_links: a.optional("ends_links", "true or false", Value::as_bool)?.unwrap_or(false),
@@ -162,7 +172,34 @@ fn controller(link: &Link, id: ControllerId) -> Value {
         "discoverable": discoverable,
         "connectable": connectable,
         "links": c.links().map(|l| link_json(&l)).collect::<Vec<_>>(),
+        "le": le(c),
         "counters": counters(c.counters()),
+    })
+}
+
+/// null: the controller has no LE
+fn le(controller: &Controller) -> Value {
+    let Some(activity) = controller.le_activity() else { return Value::Null };
+    json!({
+        "advertising": activity.advertising,
+        "scanning": activity.scanning,
+        "connecting": activity.connecting,
+        "links": controller.le_links().map(|l| le_link_json(&l)).collect::<Vec<_>>(),
+    })
+}
+
+fn le_link_json(link: &LeLinkState) -> Value {
+    json!({
+        "peer": link.peer.to_string(),
+        "address": link.address.addr.to_string(),
+        "random_address": link.address.random,
+        "handle": link.handle,
+        "role": role(link.role),
+        "interval": link.parameters.interval,
+        "latency": link.parameters.latency,
+        "timeout": link.parameters.timeout,
+        "encrypted": link.encrypted,
+        "buffers_used": link.buffers_used,
     })
 }
 
@@ -206,13 +243,18 @@ pub fn note(note: &Note) -> Value {
         What::PageFailed { peer, status } | What::Authenticated { peer, status } => {
             json!({"peer": peer.to_string(), "status": status})
         }
-        What::Connected { peer, handle, role: r } => {
+        What::Connected { peer, handle, role: r } | What::LeConnected { peer, handle, role: r } => {
             json!({"peer": peer.to_string(), "handle": handle, "role": role(*r)})
         }
-        What::Disconnected { peer, handle, reason } => {
+        What::Disconnected { peer, handle, reason } | What::LeDisconnected { peer, handle, reason } => {
             json!({"peer": peer.to_string(), "handle": handle, "reason": reason})
         }
-        What::Encryption { peer, on } => json!({"peer": peer.to_string(), "on": on}),
+        What::Encryption { peer, on } | What::LeEncryption { peer, on } => {
+            json!({"peer": peer.to_string(), "on": on})
+        }
+        What::LeParameters { peer, parameters: p } => {
+            json!({"peer": peer.to_string(), "interval": p.interval, "latency": p.latency, "timeout": p.timeout})
+        }
         What::RoleChanged { peer, role: r } => json!({"peer": peer.to_string(), "role": role(*r)}),
         What::Fault { id, name } => json!({"fault": id.0, "kind": name}),
         What::HostMistake(what) => json!({"what": what}),
@@ -254,6 +296,11 @@ mod tests {
             json!({"kind": "pages_unanswered", "reported_after": 1, "lasts": 8}),
             json!({"kind": "authentication_collision", "peer": "00:A2:D0:00:00:02"}),
             json!({"kind": "encryption_collision", "peer_encrypts_after": 0.3}),
+            json!({"kind": "late_le_event", "subevent": 1, "by": 0.2}),
+            json!({"kind": "le_connects_unheard", "times": 2}),
+            json!({"kind": "le_connection_lost", "after": 0.05, "reason": "0x3E"}),
+            json!({"kind": "le_encryption_fails", "reason": 6, "ends_link": true}),
+            json!({"kind": "le_update_refused", "status": "0x3B"}),
             json!({"kind": "hang", "lasts": 5, "ends_links": true}),
         ];
         for mut rule in rules {
@@ -289,6 +336,6 @@ mod tests {
         let state = say(&mut link(), json!({"cmd": "controllers"})).unwrap();
         assert_eq!(state[1]["address"], "00:A2:D0:00:00:02");
         assert_eq!(state[1]["host"], false);
-        assert_eq!(state[1]["links"], json!([]));
+        assert_eq!((&state[1]["links"], &state[1]["le"]), (&json!([]), &Value::Null));
     }
 }
