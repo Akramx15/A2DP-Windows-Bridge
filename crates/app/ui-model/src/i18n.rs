@@ -396,7 +396,9 @@ mod tests {
             for (code, _) in LANGUAGES {
                 let text = resolve(code).dict.get(key).cloned().unwrap_or_default();
                 assert!(!text.is_empty(), "{code}: {key} is missing");
-                assert!(!text.contains("Windows") && !text.contains("WinUSB"), "{code}: {key} names Windows");
+                for name in ["Windows", "WinUSB", "Zadig"] {
+                    assert!(!text.contains(name), "{code}: {key} names {name}");
+                }
             }
         }
     }
