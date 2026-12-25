@@ -156,7 +156,7 @@ pub fn source_options(
         }
     };
     let mut options =
-        vec![plain(Source::Tone, "receiver.source_tone"), plain(Source::Loopback, "receiver.source_system")];
+        vec![plain(Source::Tone, "receiver.source_tone"), plain(Source::Loopback, "receiver.source_loopback")];
     if received || *chosen == Source::Received {
         options.push(plain(Source::Received, "capture.bluetooth"));
     }

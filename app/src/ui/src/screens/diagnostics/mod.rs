@@ -481,7 +481,7 @@ impl Diagnostics {
                     .on_click(cx.listener(move |this, _, _, cx| this.report(b.clone(), cx))),
             )
             .child(
-                ui::button("bundle-reveal", t("ui.diag.show_in_explorer"), ButtonKind::Subtle)
+                ui::button("bundle-reveal", t("ui.dev.measure_show"), ButtonKind::Subtle)
                     .icon(icon(IconName::FolderOpen))
                     .on_click(move |_, _, cx| host::reveal_path(&path, cx)),
             )
@@ -540,7 +540,7 @@ impl Diagnostics {
                 // protected folder: the user gets it in a diagnostic bundle
                 .when(!service, |d| {
                     d.child(
-                        ui::button("capture-reveal", t("ui.diag.show_in_explorer"), ButtonKind::Subtle)
+                        ui::button("capture-reveal", t("ui.dev.measure_show"), ButtonKind::Subtle)
                             .icon(icon(IconName::FolderOpen))
                             .on_click(move |_, _, cx| host::reveal_path(&reveal, cx)),
                     )
