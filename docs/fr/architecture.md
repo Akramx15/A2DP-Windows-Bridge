@@ -158,7 +158,7 @@ Sur ce chemin, le pilote Bluetooth du noyau garde l'adaptateur et charge son fir
 
 Dans `bluecaster-core`, `adapter_way` répertorie chaque adaptateur physique une seule fois et décide comment l'ouvrir. L'ID d'instance permet de rapprocher un contrôleur du noyau de son périphérique USB. Un contrôleur intégré qui n'est pas relié en USB ne peut utiliser que le pilote du noyau.
 
-- **Automatique** : BlueCaster ouvre l'adaptateur directement s'il a accès au périphérique USB et sait mettre la puce en route. Sinon, BlueCaster passe par le pilote du noyau.
+- **Automatique** : BlueCaster ouvre l'adaptateur directement s'il a accès au périphérique USB et que la puce n'a pas besoin de firmware. Si la puce a besoin d'un firmware, BlueCaster passe par le pilote du noyau, qui l'a déjà chargé. Les chargeurs de BlueCaster n'ont pas encore été testés sur du matériel réel. Si un seul chemin fonctionne, BlueCaster utilise celui-ci.
 - **Imposé** : Le paramètre `adapter_way` (`direct` ou `system`) ou l'option `--adapter-way` impose un chemin. `--hci-socket hci0` ignore ce choix et ouvre ce contrôleur par le pilote du noyau.
 - **Aucun chemin utilisable** : La liste des adaptateurs en affiche la raison, et le démarrage d'un flux échoue avec le même message.
 - **Rebranchement** : BlueCaster refait ce choix à chaque démarrage de la pile. L'adaptateur est mémorisé par son ID d'instance, car le noyau peut attribuer un autre numéro au contrôleur.

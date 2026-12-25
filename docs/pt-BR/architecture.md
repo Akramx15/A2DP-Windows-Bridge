@@ -158,7 +158,7 @@ Neste caminho, o driver Bluetooth do kernel mantém o adaptador e carrega o firm
 
 O `adapter_way`, no `bluecaster-core`, lista cada adaptador físico uma única vez e decide como abri-lo. Ele associa um controlador do kernel ao dispositivo USB correspondente pela ID da instância. Um controlador integrado que não está no USB só pode usar o driver do kernel.
 
-- **Automático**: O BlueCaster abre o adaptador diretamente se tiver acesso ao dispositivo USB e conseguir inicializar o chip. Caso contrário, usa o driver do kernel.
+- **Automático**: O BlueCaster abre o adaptador diretamente se tiver acesso ao dispositivo USB e o chip não precisar de firmware. Se o chip precisar de firmware, o BlueCaster usa o driver do kernel, que já carregou o firmware. Os carregadores do próprio BlueCaster ainda não foram testados em hardware real. Se apenas um caminho funcionar, o BlueCaster usa esse caminho.
 - **Forçado**: A configuração `adapter_way` (`direct` ou `system`) ou a opção `--adapter-way` seleciona um dos caminhos. `--hci-socket hci0` dispensa essa escolha e abre esse controlador pelo driver do kernel.
 - **Nenhum caminho funciona**: A lista de adaptadores mostra o motivo, e iniciar uma transmissão falha com a mesma mensagem.
 - **Reconexão do adaptador**: O BlueCaster refaz a escolha sempre que a pilha é iniciada. Ele identifica o adaptador pela ID da instância, porque o kernel pode dar outro número ao controlador.

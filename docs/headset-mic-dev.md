@@ -547,7 +547,7 @@ fn carries_sco(&self) -> bool { true }
 
 `TransportSource::carries_sco` answers the same before anything is opened:
 false for a controller of the Linux kernel's driver, the shared radio and a
-USB link without isochronous transfers (macOS).
+USB link without isochronous transfers.
 
 - USB is an H2 transport **only when the stack offers voice**:
   `UsbTransport::with_sco(HostConfig::voice)` (bt-host `backend()`).
@@ -794,8 +794,18 @@ stays silent until it is switched off or the whole adapter fails.
     so BTstack's buffer is freed);
   - `sco_ready()` is false, so bt-host gives up the audio connection at
     Established instead of letting it stall without send tokens.
-- **Linux** (`usb_link/usbfs/isoch.rs`): the same thread and rules, with the
-  isochronous transfers of the vendored nusb (`nusb::isoch`).
+- **Linux and macOS** (`usb_link/nusb_isoch.rs`): the same thread and rules,
+  with the isochronous transfers of the vendored nusb (`nusb::isoch`).
+- **macOS** (not tested with an adapter yet):
+  - IOKit starts each transfer on a given bus frame. The first transfer is
+    scheduled 4 frames ahead, or up to 32 if IOKit reports that 4 is too
+    late. Each later transfer starts right after the previous one.
+  - IOKit selects an alternate setting even when the bus lacks the bandwidth
+    for it. The pipes of that setting then have a packet size of 0, and the
+    transport does not start voice.
+  - High speed adapters need a bInterval of 1. Apple does not document how
+    packets map to microframes for other values, so the transport offers no
+    voice on those adapters.
 - **Packet counts**:
   - high speed adapters: one packet per 2^(bInterval-1) microframes, rounded
     to whole 1 ms frames (bInterval 1: 24 packets per 3 ms read);
