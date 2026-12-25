@@ -1911,6 +1911,7 @@ fn firmware_source(
     let mut s = ipc::FirmwareSource {
         available: p.available,
         folder: p.folder,
+        system: p.system,
         files: p.files.clone(),
         package: p.package.clone(),
         version: p.version.clone(),

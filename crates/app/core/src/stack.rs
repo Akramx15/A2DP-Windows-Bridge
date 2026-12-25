@@ -137,7 +137,7 @@ fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
         host.realtek_driver_chip.and_then(|(vid, pid)| realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()))
     {
         // Without that driver, some of its chips have files elsewhere
-        return Some(if !firmware_pick::has_windows_drivers() && realtek_common::table::serves(chip) {
+        return Some(if firmware_pick::realtek_without_driver(chip).is_some() {
             ChipFirmware::Realtek(realtek_common::Files::default())
         } else {
             ChipFirmware::RealtekDriver { chip, file }
