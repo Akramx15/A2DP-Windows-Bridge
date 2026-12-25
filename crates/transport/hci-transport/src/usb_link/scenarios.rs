@@ -423,7 +423,7 @@ fn shared_radio_opens_its_adapter_through_the_link<H: Harness>() {
     wait_logged(&state, "command [03, 0c, 00]");
 }
 
-/// As on macOS: voice was asked for, but interface 1 is left alone and
+/// Voice was asked for, but interface 1 is left alone and
 /// never reported ready, and everything else works
 #[test]
 fn a_link_without_isochronous_streams_offers_no_sco() {
