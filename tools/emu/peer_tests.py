@@ -263,7 +263,10 @@ def run_share(rt, args, case, out, port):
     finally:
         for client in clients.values():
             client.close()
-        for p in filter(None, [core, *procs]):
+        if core:
+            core.kill()     # off Windows, a running --scan would outlast terminate()
+            core.wait(10)
+        for p in procs:
             p.terminate()
             p.wait(10)
     text = rt.read_text(log_path) if core else ''
