@@ -106,6 +106,9 @@ commands! {
     READ_SECURE_CONNECTIONS_HOST_SUPPORT 0x0C79 Some((32, 2)), Complete;
     WRITE_SECURE_CONNECTIONS_HOST_SUPPORT 0x0C7A Some((32, 3)), Complete;
 
+    READ_LE_HOST_SUPPORT 0x0C6C Some((24, 5)), Complete;
+    WRITE_LE_HOST_SUPPORT 0x0C6D Some((24, 6)), Complete;
+
     READ_LOCAL_VERSION 0x1001 Some((14, 3)), Complete;
     READ_LOCAL_SUPPORTED_COMMANDS 0x1002 None, Complete;
     READ_LOCAL_SUPPORTED_FEATURES 0x1003 Some((14, 5)), Complete;
@@ -120,6 +123,80 @@ commands! {
     READ_AFH_CHANNEL_MAP 0x1406 Some((15, 6)), Complete;
     READ_CLOCK 0x1407 Some((15, 7)), Complete;
     READ_ENCRYPTION_KEY_SIZE 0x1408 Some((20, 4)), Complete;
+
+    LE_SET_EVENT_MASK 0x2001 Some((25, 0)), Complete;
+    LE_READ_BUFFER_SIZE 0x2002 Some((25, 1)), Complete;
+    LE_READ_LOCAL_FEATURES 0x2003 Some((25, 2)), Complete;
+    LE_SET_RANDOM_ADDRESS 0x2005 Some((25, 4)), Complete;
+    LE_SET_ADVERTISING_PARAMETERS 0x2006 Some((25, 5)), Complete;
+    LE_READ_ADVERTISING_TX_POWER 0x2007 Some((25, 6)), Complete;
+    LE_SET_ADVERTISING_DATA 0x2008 Some((25, 7)), Complete;
+    LE_SET_SCAN_RESPONSE_DATA 0x2009 Some((26, 0)), Complete;
+    LE_SET_ADVERTISING_ENABLE 0x200A Some((26, 1)), Complete;
+    LE_SET_SCAN_PARAMETERS 0x200B Some((26, 2)), Complete;
+    LE_SET_SCAN_ENABLE 0x200C Some((26, 3)), Complete;
+    LE_CREATE_CONNECTION 0x200D Some((26, 4)), Status;
+    LE_CREATE_CONNECTION_CANCEL 0x200E Some((26, 5)), Complete;
+    LE_READ_ACCEPT_LIST_SIZE 0x200F Some((26, 6)), Complete;
+    LE_CLEAR_ACCEPT_LIST 0x2010 Some((26, 7)), Complete;
+    LE_ADD_TO_ACCEPT_LIST 0x2011 Some((27, 0)), Complete;
+    LE_REMOVE_FROM_ACCEPT_LIST 0x2012 Some((27, 1)), Complete;
+    LE_CONNECTION_UPDATE 0x2013 Some((27, 2)), Status;
+    LE_SET_HOST_CHANNEL_CLASSIFICATION 0x2014 Some((27, 3)), Complete;
+    LE_READ_CHANNEL_MAP 0x2015 Some((27, 4)), Complete;
+    LE_READ_REMOTE_FEATURES 0x2016 Some((27, 5)), Status;
+    LE_ENCRYPT 0x2017 Some((27, 6)), Complete;
+    LE_RAND 0x2018 Some((27, 7)), Complete;
+    LE_ENABLE_ENCRYPTION 0x2019 Some((28, 0)), Status;
+    LE_LONG_TERM_KEY_REPLY 0x201A Some((28, 1)), Complete;
+    LE_LONG_TERM_KEY_NEGATIVE_REPLY 0x201B Some((28, 2)), Complete;
+    LE_READ_SUPPORTED_STATES 0x201C Some((28, 3)), Complete;
+    LE_CONNECTION_PARAMETER_REPLY 0x2020 Some((33, 4)), Complete;
+    LE_CONNECTION_PARAMETER_NEGATIVE_REPLY 0x2021 Some((33, 5)), Complete;
+    LE_SET_DATA_LENGTH 0x2022 Some((33, 6)), Complete;
+    LE_READ_SUGGESTED_DATA_LENGTH 0x2023 Some((33, 7)), Complete;
+    LE_WRITE_SUGGESTED_DATA_LENGTH 0x2024 Some((34, 0)), Complete;
+    LE_ADD_TO_RESOLVING_LIST 0x2027 Some((34, 3)), Complete;
+    LE_REMOVE_FROM_RESOLVING_LIST 0x2028 Some((34, 4)), Complete;
+    LE_CLEAR_RESOLVING_LIST 0x2029 Some((34, 5)), Complete;
+    LE_READ_RESOLVING_LIST_SIZE 0x202A Some((34, 6)), Complete;
+    LE_READ_PEER_RESOLVABLE_ADDRESS 0x202B Some((34, 7)), Complete;
+    LE_READ_LOCAL_RESOLVABLE_ADDRESS 0x202C Some((35, 0)), Complete;
+    LE_SET_ADDRESS_RESOLUTION_ENABLE 0x202D Some((35, 1)), Complete;
+    LE_SET_RESOLVABLE_ADDRESS_TIMEOUT 0x202E Some((35, 2)), Complete;
+    LE_READ_MAXIMUM_DATA_LENGTH 0x202F Some((35, 3)), Complete;
+    LE_READ_PHY 0x2030 Some((35, 4)), Complete;
+    LE_SET_DEFAULT_PHY 0x2031 Some((35, 5)), Complete;
+    LE_SET_PHY 0x2032 Some((35, 6)), Status;
+    LE_SET_ADVERTISING_SET_RANDOM_ADDRESS 0x2035 Some((36, 1)), Complete;
+    LE_SET_EXTENDED_ADVERTISING_PARAMETERS 0x2036 Some((36, 2)), Complete;
+    LE_SET_EXTENDED_ADVERTISING_DATA 0x2037 Some((36, 3)), Complete;
+    LE_SET_EXTENDED_SCAN_RESPONSE_DATA 0x2038 Some((36, 4)), Complete;
+    LE_SET_EXTENDED_ADVERTISING_ENABLE 0x2039 Some((36, 5)), Complete;
+    LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH 0x203A Some((36, 6)), Complete;
+    LE_READ_NUMBER_OF_ADVERTISING_SETS 0x203B Some((36, 7)), Complete;
+    LE_REMOVE_ADVERTISING_SET 0x203C Some((37, 0)), Complete;
+    LE_CLEAR_ADVERTISING_SETS 0x203D Some((37, 1)), Complete;
+    LE_SET_EXTENDED_SCAN_PARAMETERS 0x2041 Some((37, 5)), Complete;
+    LE_SET_EXTENDED_SCAN_ENABLE 0x2042 Some((37, 6)), Complete;
+    LE_EXTENDED_CREATE_CONNECTION 0x2043 Some((37, 7)), Status;
+    LE_SET_PRIVACY_MODE 0x204E Some((39, 2)), Complete;
+}
+
+/// Commands of LE, and those that turn it on
+pub fn is_le(opcode: u16) -> bool {
+    opcode >> 10 == 0x08 || matches!(opcode, READ_LE_HOST_SUPPORT | WRITE_LE_HOST_SUPPORT)
+}
+
+/// The commands extended advertising came with (version 5.0)
+pub fn is_extended_advertising(opcode: u16) -> bool {
+    matches!(opcode, LE_SET_ADVERTISING_SET_RANDOM_ADDRESS..=LE_EXTENDED_CREATE_CONNECTION)
+}
+
+/// Those they replace. Between two resets, a host uses one kind or the
+/// other (Core Vol 4 Part E, 3.1.1).
+pub fn is_legacy_advertising(opcode: u16) -> bool {
+    matches!(opcode, LE_SET_ADVERTISING_PARAMETERS..=LE_CREATE_CONNECTION)
 }
 
 /// What is known of a command

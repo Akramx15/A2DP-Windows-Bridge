@@ -1,4 +1,4 @@
-use crate::{BdAddr, ControllerId, FaultId, Role, Time};
+use crate::{BdAddr, ControllerId, FaultId, LeParameters, Role, Time};
 
 /// Something that happened at a controller
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +47,25 @@ pub enum What {
         peer: BdAddr,
         role: Role,
     },
+    LeConnected {
+        peer: BdAddr,
+        handle: u16,
+        role: Role,
+    },
+    LeDisconnected {
+        peer: BdAddr,
+        handle: u16,
+        reason: u8,
+    },
+    LeEncryption {
+        peer: BdAddr,
+        on: bool,
+    },
+    /// An LE connection has these parameters now
+    LeParameters {
+        peer: BdAddr,
+        parameters: LeParameters,
+    },
     /// A rule was used
     Fault {
         id: FaultId,
@@ -68,6 +87,10 @@ impl What {
             What::Authenticated { .. } => "authenticated",
             What::Encryption { .. } => "encryption",
             What::RoleChanged { .. } => "role_changed",
+            What::LeConnected { .. } => "le_connected",
+            What::LeDisconnected { .. } => "le_disconnected",
+            What::LeEncryption { .. } => "le_encryption",
+            What::LeParameters { .. } => "le_parameters",
             What::Fault { .. } => "fault",
             What::HostMistake(_) => "host_mistake",
         }

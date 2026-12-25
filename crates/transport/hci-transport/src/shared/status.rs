@@ -93,3 +93,6 @@ impl SharedRadioStatus {
 
 /// Called when the shared radio's state changes (on the thread that saw it)
 pub type SharedRadioHook = Arc<dyn Fn(&SharedRadioStatus) + Send + Sync>;
+
+/// The addresses ("XX:XX:XX:XX:XX:XX") of this host's audio devices
+pub type AudioDevices = Arc<dyn Fn() -> Vec<String> + Send + Sync>;

@@ -168,14 +168,19 @@ def advertising_data(name=NAME):
 
 
 async def main(args):
-    link = LeLocalLink()
-    transport = await open_transport(f'tcp-server:127.0.0.1:{args.port}')
-    bluecaster_controller = AcceptListController(
-        'BlueCaster', host_source=transport.source, host_sink=transport.sink, link=link,
-        public_address=BLUECASTER_ADDRESS)
-    bluecaster_controller.lmp_features = DUAL_MODE_FEATURES
-    device_controller = LeEmuController('HIDLE', link=link, public_address=args.address)
-    host = Host(device_controller, AsyncPipeSink(device_controller))
+    if args.rust_controller:
+        # Both controllers are in bluecaster-emu; this is the device's
+        transport = await open_transport(f'tcp-client:127.0.0.1:{args.rust_controller}')
+        host = Host(transport.source, transport.sink)
+    else:
+        link = LeLocalLink()
+        transport = await open_transport(f'tcp-server:127.0.0.1:{args.port}')
+        bluecaster_controller = AcceptListController(
+            'BlueCaster', host_source=transport.source, host_sink=transport.sink, link=link,
+            public_address=BLUECASTER_ADDRESS)
+        bluecaster_controller.lmp_features = DUAL_MODE_FEATURES
+        device_controller = LeEmuController('HIDLE', link=link, public_address=args.address)
+        host = Host(device_controller, AsyncPipeSink(device_controller))
     if args.capture:
         host.snooper = PacketLoggerSnooper(args.capture)
     device = Device(name=NAME, address=args.address, host=host)
@@ -300,6 +305,9 @@ async def main(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--port', type=int, default=9001, help='TCP port for BlueCaster (H4)')
+    parser.add_argument('--rust-controller', type=int, metavar='PORT',
+                        help='use the controller bluecaster-emu serves there; BlueCaster connects to --port, another one '
+                             'of the same program')
     parser.add_argument('--capture', help='PacketLogger capture of the device HCI traffic')
     parser.add_argument('--log-level', default='WARNING')
     parser.add_argument('--address', default=HID_LE_ADDRESS, help='the device public address (default %(default)s)')

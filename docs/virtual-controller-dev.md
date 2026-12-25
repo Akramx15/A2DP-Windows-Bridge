@@ -13,8 +13,8 @@ adapters in the same process can reach each other over a virtual link. Tests use
 them to run BlueCaster without Bluetooth hardware, on Windows, Linux and macOS.
 
 This is the first step toward replacing the Python emulator in `tools/emu`.
-The Python peers are still in use, and most tests still run in Python. So far, only BR/EDR
-(classic Bluetooth) is implemented.
+The Python peers are still in use, and most tests still run in Python. The
+controllers support BR/EDR (classic Bluetooth) and, on request, Bluetooth LE.
 
 | Part | Contents |
 |---|---|
@@ -29,14 +29,21 @@ mistake in the emulator. The program uses `bt-hci`, but only to write captures.
 
 ```
 cargo run -p bluecaster-emu -- \
-    --controller 9001 00:A2:D0:00:00:01 --capture first.pklg \
-    --controller 9002 00:A2:D0:00:00:04 \
+    --controller 9001 00:A2:D0:00:00:01 --capture first.pklg --le \
+    --controller 9002 00:A2:D0:00:00:04 --le \
     --control 9100
 ```
 
 The program prints `READY` followed by the addresses in use. Port 0 picks a
-free port. `--capture` and `--secure-connections` apply to the preceding
-`--controller`.
+free port. These options apply to the preceding `--controller`:
+
+| Option | Effect |
+|---|---|
+| `--capture FILE` | Writes the adapter's HCI traffic to a file. |
+| `--secure-connections` | The adapter supports Secure Connections on BR/EDR. |
+| `--le` | The adapter also supports Bluetooth LE, including extended advertising. |
+| `--le-legacy` | Like `--le`, but without extended advertising, as on adapters older than Bluetooth 5.0. |
+| `--le-buffers BYTES PACKETS` | Sets the adapter's buffers for LE data. The default is `251 8`. With `0 0`, LE and BR/EDR share the same buffers. |
 
 Connect BlueCaster with `--hci-tcp 127.0.0.1:9001`, or a Bumble host with the
 transport `tcp-client:127.0.0.1:9001`. When a host disconnects, its adapter
@@ -47,11 +54,15 @@ each other on these controllers. The Python tests can use them, too:
 
 ```
 python tools/emu/run_test.py --sink b2b-sbc b2b-opus b2b-aptxhd --rust-controller PATH
+python tools/emu/run_test.py --hid hid-le-connect hid-le-reconnect --rust-controller PATH
+python tools/emu/run_test.py --peer peer-typing-le share-typing share-reconnect share-audio --rust-controller PATH
 python tools/emu/stack_smoke.py --decoder PATH --rust-controller PATH
 ```
 
 `PATH` after `--rust-controller` is the `bluecaster-emu` executable. Without
-that option, the tests use Bumble's controllers as before.
+that option, the tests use Bumble's controllers as before. All `hid-le-*`
+cases accept the option. The `share-*` cases and the cases that check the
+recorded input need a debug build of `bluecaster-core`.
 
 ## Control channel
 
@@ -77,6 +88,10 @@ the first line must be `{"id": 0, "cmd": "auth", "token": "..."}`.
 | `faults` | | The active rules |
 | `subscribe`, `unsubscribe` | | Turns events on or off for this client |
 
+The `le` field in the state of a controller is `null` without LE. Otherwise
+it lists the LE connections and shows whether the controller is advertising,
+scanning or connecting.
+
 `controller` is a number, starting at 0, or a Bluetooth address. Times are in
 seconds. `times` limits how many times a rule applies, and `lasts` limits how
 long the rule stays active.
@@ -92,7 +107,15 @@ long the rule stays active.
 | `pages_unanswered` | `reported_after` (optional) | The controller ignores pages, like headphones that are restarting. |
 | `authentication_collision` | `peer` (optional) | Authentication fails with error 0x2A. |
 | `encryption_collision` | `peer`, `peer_encrypts_after` (both optional) | Encryption fails with error 0x2A. The peer can encrypt the link later. |
+| `late_le_event` | `subevent`, `by` | The same as `late_event`, for one kind of LE event. Example: a connection that succeeds just before the host cancels it. |
+| `le_connects_unheard` | | The controller advertises but misses connection requests, so the other side keeps trying. |
+| `le_connection_lost` | `after`, `reason` | A new LE connection drops after the given time. |
+| `le_encryption_fails` | `reason`, `ends_link` (optional) | LE encryption started by this host fails, or the connection drops instead. |
+| `le_update_refused` | `status` | New LE connection parameters requested by this host are refused. |
 | `hang` | `lasts`, `ends_links` (optional) | The controller neither sends nor receives. |
+
+The faults for commands also work for LE commands. Example: `late_outcome` with
+opcode `0x2019` delays LE encryption.
 
 ## What is modelled
 
@@ -100,29 +123,53 @@ A test in `tools/bt-virtual-controller/tests` covers each of these:
 
 | Area | Tests |
 |---|---|
-| The startup sequences of both stacks, settings, event mask, unknown and malformed commands | `init.rs` |
+| The startup sequences of both stacks and of Bumble's LE host, settings, event mask, unknown and malformed commands | `init.rs` |
 | Inquiry, remote names, paging, crossed pages, accept, reject, cancel and timeouts | `connection.rs` |
 | Data in both directions, role switch, sniff mode, link policy, supervision timeout, link quality, remote features and version | `connection.rs` |
 | Just Works, numeric comparison, passkey entry, link keys, encryption and key size, Secure Connections | `security.rs` |
-| Every fault, full buffers and flushing | `faults.rs` |
+| Every BR/EDR fault, full buffers and flushing | `faults.rs` |
+| LE advertising and scanning, legacy and extended: every advertising type, scan responses, data in several reports, duplicate filter, accept list, time limits | `le_advertising.rs` |
+| LE connections: every combination of advertising and initiating commands, accept list, cancel, connection parameters, data length, PHYs, separate and shared buffers, both transports at once | `le_connection.rs` |
+| Private addresses that the controller creates and resolves, network and device privacy | `le_connection.rs` |
+| LE encryption with the right key, a wrong key and no key, and every LE fault | `le_faults.rs` |
+
+A host must not mix legacy and extended advertising commands between two
+resets. The controllers reject whichever kind comes second with "Command
+Disallowed", as some real adapters do.
 
 ## What is simplified or missing
 
 - **Cryptography.** The controllers make up link keys and compare them
-  directly. Data is not encrypted.
+  directly. LE keys come from the hosts and are compared as well. Data is not
+  encrypted. Only LE Encrypt and private addresses use real AES.
 - **Radio.** There is no packet loss, no bandwidth limit and no air time. A
   buffer is free as soon as the peer has the packet. Sniff mode changes the
   reported mode, but not the timing.
+- **LE timing.** A scanning controller hears every advertisement, whatever its
+  scan window. Advertisements are sent exactly at the shortest interval the
+  host allows. New connection parameters, data lengths and PHYs apply at once.
+  They do not affect data speed.
+- **LE channels.** The channel map is stored and reported, but has no effect.
+- **LE connections per pair.** Two controllers can have only one LE connection
+  with each other, in addition to their BR/EDR connection.
 - **Lost links.** When a host disconnects or sends a reset, its peers lose the
   link at once. Real peers notice only at the supervision timeout.
 - **Crossed pages.** When both sides page each other, the page from the higher
   address always wins. In reality, chance decides.
-- **Not implemented:** LE, SCO, eSCO, ISO, PIN pairing, out-of-band pairing,
+- **Not implemented:** SCO, eSCO, ISO, PIN pairing, out-of-band pairing,
   QoS, stored link keys, flow control from controller to host, and vendor
-  commands. Unknown commands get Command Complete with "Unknown HCI Command".
+  commands.
+- **Not implemented in LE:** periodic advertising, the coded PHY, anonymous
+  advertising, scans that repeat periodically, the extended scanner filter
+  policies, and the controller commands for P-256 keys. The controllers do not
+  report these features as supported, and they reject parameters that request
+  them.
 
-To add LE, SCO or ISO, add its messages in `message.rs`, a module for its
-commands in `controller/`, and its packet type in `Link::from_host`.
+Unknown commands get Command Complete with "Unknown HCI Command".
+
+To add SCO, ISO or periodic advertising, add its messages in `message.rs` and
+a module for its commands in `controller/` or `controller/le/`. SCO and ISO
+also need their packet types in `Link::from_host`.
 
 ## Plan for replacing Python
 
@@ -135,7 +182,7 @@ checks.
 3. Peers for keyboards, mice, gamepads and Object Push.
 4. A2DP peers: headphones, phones and earbuds with vendor protocols.
 5. SCO in the controllers, and hands-free peers.
-6. LE in the controllers: pairing, cross-transport keys, a GATT server and
-   hearing aids.
+6. LE peers: pairing, cross-transport keys, a GATT server and hearing aids.
+   The controllers already support LE.
 7. ISO in the controllers: LE Audio and Auracast.
 8. The remaining cases, then the removal of the Python code.
