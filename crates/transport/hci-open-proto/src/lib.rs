@@ -3,9 +3,11 @@
 //! two can be of different versions, so the first argument is [`PROTOCOL`].
 //!
 //! - Call: `bluecaster-hci-open <PROTOCOL> <hciN>`, with one end of a Unix
-//!   socket pair as its standard input.
+//!   socket pair as its standard input. [`VIRTUAL`] in place of the
+//!   controller asks for the node that makes a virtual one.
 //! - Answer over that socket: one message of one line ([`Answer`]). With
-//!   [`Answer::Opened`] comes one descriptor: the controller's HCI socket.
+//!   [`Answer::Opened`] comes one descriptor: the controller's HCI socket, or
+//!   the open node.
 //! - Exit code: 0 after `Opened`, else 1.
 
 #![forbid(unsafe_code)]
@@ -15,6 +17,11 @@ pub const PROTOCOL: u32 = 1;
 
 /// The helper's file name
 pub const PROGRAM: &str = "bluecaster-hci-open";
+
+/// In place of a controller's name: the node of virtual controllers. A
+/// helper older than this word answers [`Refusal::BadName`], so
+/// [`PROTOCOL`] stays: everything else works with such a helper.
+pub const VIRTUAL: &str = "virtual";
 
 /// Longest answer line, with its line end
 pub const MAX_ANSWER: usize = 64;
@@ -30,18 +37,31 @@ pub fn controller_index(name: &str) -> Option<u16> {
     digits.parse().ok()
 }
 
-/// The helper's arguments, without the program's name
+/// What the helper is asked to open
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Request {
+    /// The controller of this index
+    Controller(u16),
+    /// The node of virtual controllers
+    Virtual,
+}
+
+/// The helper's arguments, without the program's name. `controller`: its
+/// name, or [`VIRTUAL`]
 pub fn arguments(controller: &str) -> [String; 2] {
     [PROTOCOL.to_string(), controller.to_owned()]
 }
 
-/// The controller index of such arguments
-pub fn parse_arguments<S: AsRef<str>>(arguments: &[S]) -> Result<u16, Refusal> {
+/// What such arguments ask for
+pub fn parse_arguments<S: AsRef<str>>(arguments: &[S]) -> Result<Request, Refusal> {
     let [version, controller] = arguments else { return Err(Refusal::Protocol) };
     if version.as_ref() != PROTOCOL.to_string() {
         return Err(Refusal::Protocol);
     }
-    controller_index(controller.as_ref()).ok_or(Refusal::BadName)
+    if controller.as_ref() == VIRTUAL {
+        return Ok(Request::Virtual);
+    }
+    controller_index(controller.as_ref()).map(Request::Controller).ok_or(Refusal::BadName)
 }
 
 /// Why the helper did not open the controller
@@ -51,7 +71,7 @@ pub enum Refusal {
     Permission,
     /// The controller is on, or another program has it
     Busy,
-    /// No such controller
+    /// No such controller, or no node of virtual ones
     Missing,
     /// Bluetooth is blocked (airplane mode)
     Blocked,
@@ -133,7 +153,9 @@ mod tests {
 
     #[test]
     fn arguments_are_the_version_and_the_name() {
-        assert_eq!(parse_arguments(&arguments("hci3")), Ok(3));
+        assert_eq!(parse_arguments(&arguments("hci3")), Ok(Request::Controller(3)));
+        assert_eq!(parse_arguments(&arguments(VIRTUAL)), Ok(Request::Virtual));
+        assert_eq!(controller_index(VIRTUAL), None);
         assert_eq!(parse_arguments(&["1", "eth0"]), Err(Refusal::BadName));
         for bad in [&["2", "hci0"][..], &["01", "hci0"], &["hci0"], &["1", "hci0", "x"], &[]] {
             assert_eq!(parse_arguments(bad), Err(Refusal::Protocol), "{bad:?}");

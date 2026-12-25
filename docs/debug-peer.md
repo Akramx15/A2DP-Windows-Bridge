@@ -77,7 +77,9 @@ To try things by hand:
 
 This setup does not affect Windows on your PC. BlueCaster offers the virtual
 controller only to the stand-in and never attaches it to Windows.
-`--shared-radio-emu` works only in debug builds and requires `--hci-tcp`. With a
+`--shared-radio-emu` works only in debug builds and requires `--hci-tcp`. On Linux,
+`--shared-radio-emu system` gives the virtual controller to the system itself
+(see [the sharing note](shared-radio-dev.md#linux)). With a
 real adapter, still only Windows' driver can use the virtual controller.
 
 ### The broker's log

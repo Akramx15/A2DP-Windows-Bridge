@@ -21,9 +21,11 @@ pub enum TransportConfig {
     /// Classic audio and BLE peripherals of Windows' on the same USB
     /// adapter (experimental): the stack's host opens the adapter with a
     /// broker in front, and gives Windows a virtual controller over USB/IP.
-    /// Windows only: elsewhere its backend refuses to open.
+    /// On Linux, the system gets one of the kernel's virtual controllers.
+    /// Elsewhere its backend refuses to open.
     SharedRadio {
-        /// The adapter, "VID:PID"
+        /// The adapter, "VID:PID"; Linux: also its instance ID, or the
+        /// controller of the system's own driver ("hci0")
         adapter: String,
         /// The peripherals Windows may connect to, "XX:XX:XX:XX:XX:XX"
         peers: Vec<String>,
@@ -60,8 +62,9 @@ pub struct EmulatedShare {
     pub adapter: String,
     /// The peripherals the stand-in for Windows may connect to
     pub peers: Vec<String>,
-    /// The loopback port the virtual controller is served on (USB/IP)
-    pub port: u16,
+    /// The loopback port the virtual controller is served on (USB/IP).
+    /// None: the system gets it, as with a real adapter
+    pub port: Option<u16>,
     /// Where the broker's trace goes
     pub trace: Option<std::path::PathBuf>,
 }
@@ -202,7 +205,12 @@ mod tests {
             fn deliver(&self, _: u8, _: &[u8]) {}
         }
         let own_driver = UsbSelector { link: LinkMethod::Driver, ..Default::default() };
-        for t in [shared("8087:0032"), transport(TransportConfig::Usb(own_driver))] {
+        let mut refused = vec![transport(TransportConfig::Usb(own_driver))];
+        // Linux has a virtual controller of its own
+        if cfg!(not(target_os = "linux")) {
+            refused.push(shared("8087:0032"));
+        }
+        for t in refused {
             let upstream = bt_hci::Upstream::for_test(std::sync::Arc::new(Nowhere));
             let e = t.backend(UsbNeeds::default()).open(upstream).unwrap_err();
             assert!(e.contains("not supported on this system"), "{e}");

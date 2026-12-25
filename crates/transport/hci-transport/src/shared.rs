@@ -8,9 +8,11 @@
 //! virtual controller this process serves over USB/IP ([`usbip`]), which
 //! usbip-win2's client attaches for Windows' inbox driver. What the broker
 //! does not pass to the adapter, the virtual controller answers itself
-//! ([`vhci`]). All of it builds on every OS. Only Windows can be handed the
-//! virtual controller ([`presenter`]); elsewhere just the emulator's shared
-//! radio opens. Whether Windows attached is told as [`SharedRadioStatus`] (the
+//! ([`vhci`]). All of it builds on every OS. Windows and Linux can be handed
+//! the virtual controller ([`presenter`]); elsewhere just the emulator's
+//! shared radio opens. On Linux the adapter may also be one the system's own
+//! driver runs ([`crate::hci_socket`]), and what is called Windows here is
+//! Linux' own Bluetooth stack. Whether Windows attached is told as [`SharedRadioStatus`] (the
 //! Adapter screen and Diagnostics > Sharing).
 mod broker;
 mod presenter;
@@ -29,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use bt_hci::{ControlRequest, HciBackend, Upstream, UpstreamTap, UsbDescriptors};
 
+use crate::hci_socket::{HciSocketTransport, is_controller_name};
 #[cfg(debug_assertions)]
 use crate::source::EmulatedShare;
 use crate::usb::{UsbSelector, usb_backend};
@@ -108,6 +111,16 @@ impl Samples {
 
 /// Opens the adapter the selector names, through its link
 pub type AdapterOpener = Box<dyn FnMut(UsbSelector) -> Box<dyn HciBackend> + Send>;
+
+/// Opens a USB adapter through its link, or a controller of the system's
+/// driver ("hci0") through that driver
+fn adapter_opener(adapter: &str) -> AdapterOpener {
+    if is_controller_name(adapter) {
+        let name = adapter.to_owned();
+        return Box::new(move |_| Box::new(HciSocketTransport::new(name.clone())));
+    }
+    Box::new(|selector| usb_backend(selector, false))
+}
 
 /// Where the broker's packets go
 struct Wires {
@@ -208,7 +221,8 @@ impl UpstreamTap for Tap {
 }
 
 pub struct SharedRadio {
-    /// The adapter, "VID:PID"
+    /// The adapter, "VID:PID"; Linux: also its instance ID, or the system's
+    /// controller ("hci0")
     adapter: String,
     /// The LE peripherals Windows may connect to, "XX:XX:XX:XX:XX:XX"
     peers: Vec<String>,
@@ -242,7 +256,7 @@ impl SharedRadio {
             mediatek: Vec::new(),
             link: LinkMethod::WinUsb,
             // As the plain USB transport: no SCO over interface 1
-            opener: Box::new(|selector| usb_backend(selector, false)),
+            opener: adapter_opener(adapter),
             presenter: Some(presenter::system()),
             #[cfg(debug_assertions)]
             trace: None,
@@ -256,13 +270,16 @@ impl SharedRadio {
     /// The shared radio of the emulator tests: the adapter is a controller
     /// over TCP, and a stand-in for Windows attaches the virtual controller.
     /// The system itself never gets it (on Windows, usbip.exe is not run),
-    /// so this one works on every OS.
+    /// so this one works on every OS. Without a port, it is the system that
+    /// gets it, as with a real adapter.
     #[cfg(debug_assertions)]
     pub fn emulated(share: &EmulatedShare, on_status: Option<SharedRadioHook>) -> Self {
         let controller = share.controller.clone();
         let mut radio = Self::new(&share.adapter, &share.peers, on_status);
         radio.opener = Box::new(move |_| Box::new(crate::TcpH4::new(controller.clone())));
-        radio.presenter = Some(Box::new(presenter::Emulator { port: share.port }));
+        if let Some(port) = share.port {
+            radio.presenter = Some(Box::new(presenter::Emulator { port }));
+        }
         radio.trace.clone_from(&share.trace);
         radio
     }
@@ -380,6 +397,11 @@ impl HciBackend for SharedRadio {
         lock(self.core.as_ref()?).wires.usb.as_mut()?.usb_descriptors()
     }
 
+    /// The adapter's: the system's driver takes less than a controller may
+    fn max_acl_payload(&self) -> Option<u16> {
+        lock(self.core.as_ref()?).wires.usb.as_ref()?.max_acl_payload()
+    }
+
     /// Closes the adapter and lets Windows' virtual controller go (Windows
     /// sees it unplugged)
     fn close(&mut self) {
@@ -419,7 +441,11 @@ impl HciBackend for SharedRadio {
 impl SharedRadio {
     /// The adapter, with the broker in front of BTstack
     fn open_adapter(&mut self, upstream: &Upstream, status: &Arc<StatusCell>) -> Result<Arc<Mutex<Core>>, String> {
-        let mut selector = UsbSelector::from_arg(&self.adapter)?;
+        let mut selector = if is_controller_name(&self.adapter) {
+            UsbSelector::default()
+        } else {
+            UsbSelector::from_arg(&self.adapter)?
+        };
         selector.mediatek = self.mediatek.clone();
         selector.link = self.link;
         let broker = Broker::new(&self.peers, Box::new(Instant::now));
@@ -527,8 +553,12 @@ fn run_radio(
     for m in rx {
         let done = match m {
             ToRadio::Stop => break,
-            ToRadio::Attached(stream) => {
-                radio.attach(stream);
+            m @ (ToRadio::Attached(_) | ToRadio::Taken(_)) => {
+                match m {
+                    ToRadio::Attached(stream) => radio.attach(stream),
+                    ToRadio::Taken(link) => radio.attach_link(link),
+                    _ => {}
+                }
                 status.update(|s| {
                     if s.state == SharedRadioState::Waiting {
                         s.state = SharedRadioState::Attached;
@@ -674,7 +704,7 @@ mod tests {
             controller: String::new(),
             adapter: "1209:0001".into(),
             peers: vec!["00:A2:D0:00:00:20".into()],
-            port,
+            port: Some(port),
             trace: None,
         };
         let (told, states) = mpsc::channel();

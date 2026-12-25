@@ -33,6 +33,8 @@ const CMD_SUBMIT: u32 = 1;
 const CMD_UNLINK: u32 = 2;
 const RET_SUBMIT: u32 = 3;
 const RET_UNLINK: u32 = 4;
+/// Not one of USB/IP's: a whole packet ([`Urb::whole`])
+const WHOLE_PACKET: u32 = 0;
 /// -EPIPE (stall), -ECONNRESET (unlinked)
 const STALL: i32 = -32;
 const UNLINKED: i32 = -104;
@@ -116,6 +118,24 @@ pub(crate) struct Urb {
     pub received: Instant,
 }
 
+impl Urb {
+    /// A whole H4 packet of the system's, from a presenter without USB
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    pub(crate) fn whole(h4: &[u8]) -> Self {
+        Self {
+            command: WHOLE_PACKET,
+            seq: 0,
+            direction: 0,
+            ep: 0,
+            length: 0,
+            setup: [0; 8],
+            unlink: 0,
+            payload: h4.to_vec(),
+            received: Instant::now(),
+        }
+    }
+}
+
 fn be32(b: &[u8], at: usize) -> u32 {
     u32::from_be_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
 }
@@ -159,10 +179,17 @@ impl Conn for TcpStream {
     }
 }
 
+/// Where whole H4 packets go: a system that takes the controller without USB
+pub(crate) trait PacketLink: Send {
+    fn send(&mut self, h4: &[u8]) -> io::Result<()>;
+}
+
 /// The attached device: Windows' queued reads, the packets waiting for
 /// them, and the controller that answers Windows itself
 pub(crate) struct Radio<W: Conn> {
     out: Option<W>,
+    /// In place of `out`, for a system without USB
+    link: Option<Box<dyn PacketLink>>,
     /// Reads of the interrupt (events) and bulk (ACL) IN endpoints: (seq,
     /// length)
     pending: [VecDeque<(u32, usize)>; 2],
@@ -172,7 +199,13 @@ pub(crate) struct Radio<W: Conn> {
 
 impl<W: Conn> Default for Radio<W> {
     fn default() -> Self {
-        Self { out: None, pending: Default::default(), packets: Default::default(), vc: VirtualController::default() }
+        Self {
+            out: None,
+            link: None,
+            pending: Default::default(),
+            packets: Default::default(),
+            vc: VirtualController::default(),
+        }
     }
 }
 
@@ -193,8 +226,18 @@ impl<W: Conn> Radio<W> {
         self.vc.bd_addr = bd_addr;
     }
 
+    /// [`Radio::attach`] for a system without USB
+    pub(crate) fn attach_link(&mut self, link: Box<dyn PacketLink>) {
+        self.close();
+        let bd_addr = self.vc.bd_addr;
+        *self = Self { link: Some(link), ..Self::default() };
+        self.vc.bd_addr = bd_addr;
+        // The only system taken without USB
+        self.vc.linux = true;
+    }
+
     pub(crate) fn attached(&self) -> bool {
-        self.out.is_some()
+        self.out.is_some() || self.link.is_some()
     }
 
     /// Lets the connection go (Windows sees the device unplugged)
@@ -202,6 +245,7 @@ impl<W: Conn> Radio<W> {
         if let Some(mut out) = self.out.take() {
             out.close();
         }
+        self.link = None;
         self.pending = Default::default();
         self.packets = Default::default();
     }
@@ -229,6 +273,9 @@ impl<W: Conn> Radio<W> {
 
     /// An H4 packet for Windows (an event, ACL)
     pub(crate) fn deliver(&mut self, h4: &[u8]) -> io::Result<()> {
+        if let Some(link) = &mut self.link {
+            return link.send(h4);
+        }
         if self.out.is_none() || h4.len() < 2 {
             return Ok(());
         }
@@ -266,6 +313,9 @@ impl<W: Conn> Radio<W> {
     /// A request of Windows': Some(an H4 command or ACL packet) for the
     /// controller
     pub(crate) fn urb(&mut self, u: &Urb) -> io::Result<Option<Vec<u8>>> {
+        if u.command == WHOLE_PACKET {
+            return Ok(Some(u.payload.clone()));
+        }
         if u.command == CMD_UNLINK {
             let mut cancelled = false;
             for q in &mut self.pending {
@@ -372,6 +422,9 @@ impl<W: Conn> Radio<W> {
 pub(crate) enum ToRadio {
     /// Windows imported the device: the connection, for the answers
     Attached(TcpStream),
+    /// A system without USB took the device: whole packets go there
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    Taken(Box<dyn PacketLink>),
     /// The connection ended
     Detached,
     Urb(Urb),

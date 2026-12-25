@@ -2,7 +2,10 @@
 # Installs BlueCaster's helper, for those who built BlueCaster or unpacked an
 # archive. Run it again after every update of BlueCaster.
 #
-#   sudo sh packaging/linux/install-helper.sh [bluecaster-hci-open]
+#   sudo sh packaging/linux/install-helper.sh [--share] [bluecaster-hci-open]
+#
+# --share also lets BlueCaster share the adapter with the system. Read about
+# it in allow-helper.sh first.
 #
 # To remove it: sudo rm -r /usr/local/libexec/bluecaster
 set -e
@@ -11,6 +14,11 @@ to=/usr/local/libexec/bluecaster
 if [ "$(id -u)" != 0 ]; then
     echo "Run this script with sudo." >&2
     exit 1
+fi
+share=
+if [ "${1:-}" = --share ]; then
+    share=--share
+    shift
 fi
 from=${1:-}
 if [ -z "$from" ]; then
@@ -24,7 +32,7 @@ if [ ! -f "$from" ]; then
 fi
 install -d -o root -g root -m 755 "$to"
 install -o root -g root -m 755 "$from" "$to/bluecaster-hci-open"
-if ! sh "$here/allow-helper.sh" "$to/bluecaster-hci-open"; then
+if ! sh "$here/allow-helper.sh" $share "$to/bluecaster-hci-open"; then
     rm -f "$to/bluecaster-hci-open"
     exit 1
 fi
