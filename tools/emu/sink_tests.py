@@ -91,6 +91,7 @@ import time
 
 import emu_phone
 from emu_platform import WINDOWS, ipc_config_dir, remove_config_link
+from rust_controllers import RustControllers
 
 # Sink case -> the codec case of run_test.py whose stream the phone replays,
 # and the start of the codec description BlueCaster reports
@@ -561,8 +562,19 @@ def run_b2b(rt, args, case, out, port):
     codec, expected = B2B_CASES[case]
     port = rt.free_port(port)
     port2 = rt.free_port(port + 1)
-    sink = rt.start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'),
-                         extra=['--second-port', str(port2)])
+    if args.rust_controller:
+        # No headset beside them: nothing connects to it here
+        controllers = RustControllers(args.rust_controller, [(port, '00:A2:D0:00:00:01', None),
+                                                             (port2, '00:A2:D0:00:00:04', None)],
+                                      os.path.join(out, 'controllers.log'))
+        stop_controllers = controllers.stop
+    else:
+        sink = rt.start_sink(port, os.path.join(out, 'sink.pklg'), os.path.join(out, 'sink.log'),
+                             extra=['--second-port', str(port2)])
+
+        def stop_controllers():
+            sink.terminate()
+            sink.wait(10)
     receiver = None
     wav = os.path.join(out, 'sink-out.wav')
     try:
@@ -595,8 +607,7 @@ def run_b2b(rt, args, case, out, port):
     finally:
         if receiver and receiver.poll() is None:
             receiver.kill()
-        sink.terminate()
-        sink.wait(10)
+        stop_controllers()
     failures = [] if rc == 0 else [f'the sending BlueCaster exited with {rc}']
     sender = rt.read_text(os.path.join(out, 'sender.log'))
     if '[Streaming]' not in sender:

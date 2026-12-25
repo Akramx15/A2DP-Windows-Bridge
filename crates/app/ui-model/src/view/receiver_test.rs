@@ -31,7 +31,7 @@ impl Source {
     pub fn label_key(self) -> &'static str {
         match self {
             Source::Tone => "receiver.source_tone",
-            Source::Loopback => "receiver.source_system",
+            Source::Loopback => "receiver.source_loopback",
         }
     }
 }

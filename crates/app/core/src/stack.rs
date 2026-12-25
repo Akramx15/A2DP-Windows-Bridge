@@ -341,7 +341,7 @@ mod tests {
     fn config(transport: TransportConfig) -> StackConfig {
         StackConfig {
             host: HostConfig::new(crate::a2dp_stack::setup()),
-            transport: Transport { config: transport, on_shared_radio: None },
+            transport: Transport { config: transport, on_shared_radio: None, audio_devices: None },
         }
     }
 

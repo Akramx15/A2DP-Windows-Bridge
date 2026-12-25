@@ -21,6 +21,8 @@ pub(crate) struct Trace {
     outputs: usize,
     /// The line is about a packet that came in
     packet: bool,
+    /// What the broker decided by itself
+    decisions: Vec<&'static str>,
 }
 
 impl Trace {
@@ -35,6 +37,7 @@ impl Trace {
         self.line.clear();
         self.outputs = 0;
         self.packet = packet.is_some();
+        self.decisions.clear();
         let _ = write!(self.line, "{{\"ms\":{},\"from\":\"{from}\"", started.elapsed().as_millis());
         if let Some(p) = packet {
             self.line.push(',');
@@ -57,16 +60,26 @@ impl Trace {
         self.line.push('}');
     }
 
+    /// The broker decided this by itself
+    pub(crate) fn decided(&mut self, what: &'static str) {
+        if self.to.is_some() {
+            self.decisions.push(what);
+        }
+    }
+
     /// `answered`: the virtual controller got the packet, and answered it
     /// or not. What the broker does by itself is written only when it sent
     /// something: it looks once a second.
     pub(crate) fn end(&mut self, answered: Option<bool>) {
         let Some((file, _)) = &mut self.to else { return };
-        if self.outputs == 0 && !self.packet {
+        if self.outputs == 0 && !self.packet && self.decisions.is_empty() {
             self.line.clear();
             return;
         }
         self.line.push(']');
+        if !self.decisions.is_empty() {
+            let _ = write!(self.line, ",\"decisions\":{:?}", self.decisions);
+        }
         if let Some(answered) = answered {
             let _ =
                 write!(self.line, ",\"virtual_controller\":\"{}\"", if answered { "answered" } else { "no answer" });
@@ -110,8 +123,25 @@ fn describe(line: &mut String, p: &[u8]) {
                     let _ = write!(line, ",\"opcode\":\"0x{:04x}\"", u16_at(p, 5));
                     status = p.get(3);
                 }
-                0x03 | 0x05 | 0x08 | 0x30 | 0x59 => (status, handle) = (p.get(3), Some(4)),
-                0x13 => handle = Some(4),
+                0x03 | 0x05 | 0x06 | 0x08 | 0x0B | 0x0C | 0x0D | 0x14 | 0x1C | 0x1D | 0x23 | 0x30 | 0x59 => {
+                    (status, handle) = (p.get(3), Some(4));
+                }
+                0x01 | 0x07 | 0x12 | 0x36 => status = p.get(3),
+                0x13 => {
+                    handle = Some(4);
+                    let items = p.get(4..).unwrap_or_default().as_chunks::<4>().0;
+                    let _ = write!(line, ",\"completed\":[");
+                    for (i, c) in items.iter().enumerate() {
+                        let _ = write!(
+                            line,
+                            "{}[{},{}]",
+                            if i > 0 { "," } else { "" },
+                            u16_at(c, 0) & 0x0FFF,
+                            u16_at(c, 2)
+                        );
+                    }
+                    line.push(']');
+                }
                 0x3E => {
                     let _ = write!(line, ",\"subevent\":\"0x{:02x}\"", p[3]);
                     match p[3] {

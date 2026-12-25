@@ -80,6 +80,24 @@ python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewir
 
 Start the program with `target/release/bluecaster-core --cli`. The [setup guide](setup#linux) explains how to set up adapter access and choose what to send.
 
+## Building on macOS {#macos}
+
+The app requires macOS 14.6 or later. Install Xcode's command line tools (`xcode-select --install`) and Rust, then build:
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release -p bluecaster-core-exe -p bluecaster-ui
+```
+
+To package `BlueCaster.app` in a `.dmg`, install cargo-about and run the bundle script:
+
+```bash
+cargo install cargo-about --locked
+sh packaging/macos/build-bundle.sh
+```
+
+The `.dmg` is saved in `target/dist`. `installer/README.md` explains signing and what users see when they first open the app.
+
 ## If You Already Cloned Without `--recursive`
 
 ```bash
@@ -113,6 +131,7 @@ BlueCaster/
 │   └── vendored/           nusb, gpui-pre-windows, accesskit-windows (patched third-party crates)
 ├── Cargo.toml              Cargo workspace
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
+├── packaging/              Linux helper scripts, macOS app bundle script
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
