@@ -190,11 +190,80 @@ Windows is told of four classic buffers of the adapter's own size, up to 1021 by
 - The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
 - Outside the tested configuration: rotating peripheral addresses, LE Audio sharing, and multiple physical adapters with identical USB IDs.
 
+## Linux
+
+On Linux, BlueCaster shares its adapter with the system's own Bluetooth (BlueZ). The system gets a virtual Bluetooth controller, and BlueCaster keeps the real adapter. Your keyboard, mouse or gamepad then stays connected to the system while BlueCaster streams. The rules are the same as on Windows, including those for [classic devices](#classic-devices) and the [known limits](#known-limits).
+
+### How it works
+
+The broker and the virtual controller are the same code as on Windows. Only the last step is different:
+
+- `shared/presenter/linux.rs` opens `/dev/vhci`, the kernel's virtual HCI device. There is no USB/IP on Linux.
+- The kernel creates a controller such as `hci1` and sets it up. The system's Bluetooth service then uses it like any other adapter.
+- BlueCaster opens the device only after it knows the real adapter's address. If nothing is written to an open `/dev/vhci`, the kernel creates a controller after about a second.
+- The virtual controller disappears when BlueCaster closes the device. This also happens if BlueCaster crashes.
+- `linux_hci.rs` leaves virtual controllers out of the adapter list, so BlueCaster never opens its own.
+
+During setup, Linux asks for the number of inquiry access codes, and stops if the controller does not know the command. The virtual controller therefore supports three more commands on Linux (`LINUX_COMMANDS` in `vhci.rs`). Windows still gets the same answers as before.
+
+In the code, logs and traces of the broker, "Windows" means the operating system that uses the virtual controller. On Linux, that is Linux.
+
+### Requirements
+
+- **Kernel modules:** `hci_vhci` for the virtual controller, and `uhid` for LE keyboards and mice. On Ubuntu, both are in the package `linux-modules-extra`. If `/dev/vhci` is missing, run `sudo modprobe hci_vhci`.
+- **Bluetooth service:** BlueZ must be running, and Bluetooth must be turned on. If the service does not use the virtual controller within 15 seconds, BlueCaster shows a message. The audio keeps playing.
+- **Permission:** Only root can open `/dev/vhci`. Install BlueCaster's helper with the option `--share`:
+
+  ```bash
+  sudo sh packaging/linux/install-helper.sh --share
+  ```
+
+{: .warning }
+With `--share`, every user of the computer can use the helper to create virtual Bluetooth controllers. A program could use one to present a fake keyboard to the system. Do not use `--share` on a computer that you share with people you do not trust. Packages must not turn it on by default.
+
+### Supported adapters
+
+| How BlueCaster reaches the adapter | Adapters that can be shared |
+| --- | --- |
+| Through the system's driver | Every adapter that the system can use. The driver has already loaded the firmware |
+| Directly over USB | Only adapters that need no firmware from BlueCaster, such as CSR adapters |
+
+BlueCaster tries the system's driver first. It opens the adapter directly only if that driver is not available, or if you start BlueCaster with `--adapter-way direct`. If the adapter needs firmware and the system's driver is not available, sharing does not start, and BlueCaster shows the reason.
+
+So far, only emulated adapters have been tested.
+
+### Turning on sharing
+
+The BlueCaster window is not available on Linux yet. Add these lines to `settings.json`, then start BlueCaster:
+
+```json
+"debug_mode": true,
+"dev_features": { "peripherals": true },
+"shared_radio_enabled": true,
+"shared_radio_adapter": "0A12:0001",
+"shared_radio_peers": [{ "address": "XX:XX:XX:XX:XX:XX", "name": "Keyboard" }]
+```
+
+`shared_radio_adapter` is the adapter's USB ID or the name of its controller, such as `hci0`. After BlueCaster connects to the headphones, pair the peripherals in the system's Bluetooth settings.
+
+### End-to-end test
+
+`tools/emu/share_linux_test.py` tests sharing with the real kernel and BlueZ. BlueCaster streams SBC to an emulated headset. Meanwhile, BlueZ pairs an emulated LE keyboard through the virtual controller. The test then compares the kernel's input events with the reports that the keyboard sent. Other cases cover a classic keyboard, a keyboard that reconnects, both ways to reach an adapter, a crash, and each missing requirement.
+
+Run the test in a virtual machine with `share_linux_test.sh`, because it starts its own Bluetooth service. This also works in WSL, even though the WSL kernel has no `hci_vhci` or `uhid`. You need root, `/dev/kvm`, QEMU and debug builds of `bluecaster-core` and `bluecaster-hci-open`:
+
+```bash
+cargo build -p bluecaster-core-exe -p bluecaster-hci-open
+sudo env ROOT=/path/to/system BUILD_DIR=/path/to/decoder tools/emu/share_linux_test.sh
+```
+
+`ROOT` is a folder with the files of a Linux system, including its kernel, modules and BlueZ. The default is the running system. You can also use an Ubuntu desktop image without installing it. Mount the image and its three `minimal*.squashfs` layers read-only, then combine the layers with a read-only overlay. The last run used Ubuntu 24.04.4 with kernel 6.17 and BlueZ 5.72.
+
+Several cases also list which commands Linux sent to the virtual controller and whether any of them are unknown.
+
 ## Other operating systems
 
-Sharing works only on Windows. The broker, the virtual controller and the USB/IP server are the same code on every operating system, and their unit tests run on all of them. The emulated setup of the [debug peer](debug-peer.md) also works on Linux, where BlueCaster runs on its own Bluetooth stack instead of BTstack.
-
-What is missing is a way to hand the virtual controller to Linux or macOS. BlueCaster has none yet, so with a real adapter, the shared radio refuses to open there. On Windows, `shared/presenter/windows.rs` does this job with usbip-win2. To support another system, add a `Presenter` for it in `shared/presenter.rs`. BlueCaster's own stack must also learn to share a real adapter: `stack.rs` in the core still refuses that, because the stack does not load the adapter's firmware before sharing starts.
+On macOS, the shared radio refuses to open with a real adapter, because BlueCaster cannot present the virtual controller to macOS yet. The emulated setup of the [debug peer](debug-peer.md) works on every system. To support another system, add a `Presenter` in `shared/presenter.rs`.
 
 ## Build and test
 
