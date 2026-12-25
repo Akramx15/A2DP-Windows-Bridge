@@ -78,8 +78,12 @@ impl PacketClock {
     /// How often a stream's timer has to look, in 100 ns units: three times
     /// per packet, but every 1 to 3.3 ms ([`hold`])
     pub fn look_every(&self) -> u64 {
-        let packet = u64::from(self.packet_bytes) * HNS_PER_SEC as u64 / u64::from(self.bytes_per_sec);
-        (packet / 3).clamp(10_000, 33_000)
+        self.third().clamp(10_000, 33_000)
+    }
+
+    /// A third of a packet, in 100 ns units
+    fn third(&self) -> u64 {
+        u64::from(self.packet_bytes) * HNS_PER_SEC as u64 / u64::from(self.bytes_per_sec) / 3
     }
 
     /// 100 ns units as counter ticks

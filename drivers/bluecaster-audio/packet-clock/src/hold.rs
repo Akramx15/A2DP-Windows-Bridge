@@ -28,11 +28,12 @@ const PATIENCE: u64 = 100;
 const TRUST: u32 = 100;
 
 /// How late a look may be, in 100 ns units: high-resolution timers come up to
-/// a millisecond late on a PC without trouble. For short packets it is less.
+/// a millisecond late on a PC without trouble. Never more than a third of a
+/// packet, so that the programs keep another third.
 const SLACK: u64 = 10_000;
 
 fn slack(clock: &PacketClock) -> u64 {
-    clock.ticks(SLACK.min(clock.look_every() / 2))
+    clock.ticks(SLACK.min(clock.third()))
 }
 
 /// The stream that plays
@@ -277,11 +278,11 @@ mod tests {
         short.run(0);
         let mut hold = Hold::default();
         hold.recorder_starts(short, 0);
-        assert_eq!(hold.time(50 * MS), 15 * MS / 10);
+        assert_eq!(hold.time(50 * MS), 2 * MS);
         hold.recorder_stops(&running());
-        assert_eq!(hold.time(100 * MS), 3 * MS);
+        assert_eq!(hold.time(100 * MS), 4 * MS);
         hold.recorder_stops(&short);
-        assert_eq!(hold.time(200 * MS), 103 * MS);
+        assert_eq!(hold.time(200 * MS), 104 * MS);
     }
 
     #[test]
