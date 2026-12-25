@@ -55,9 +55,11 @@ pub(crate) fn media_backend() -> Box<dyn MediaBackend> {
     Box::new(smtc::WindowsMedia::default())
 }
 
-/// Presses and releases a media key (SendInput)
+/// Sends a media key through Windows' current SMTC session first (works
+/// without `explorer.exe` / under alternative shells), falling back to
+/// `SendInput` (`VK_MEDIA_*`) when no session handles it.
 pub(crate) fn send_media_key(key: Key) -> Result<(), String> {
-    win_sys::media_keys::send(key.into()).map_err(|e| e.to_string())
+    smtc::send_media_key(key)
 }
 
 /// Who records from a capture side. Bound to the thread that opened it (COM).

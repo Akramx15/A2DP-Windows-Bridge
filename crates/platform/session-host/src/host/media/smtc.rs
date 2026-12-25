@@ -591,6 +591,84 @@ fn pin_dll_of<I: windows::core::Interface>(what: &'static str, object: &I) {
     }
 }
 
+/// Sends an AVRCP media key through Windows' current SMTC session first
+/// (works even without `explorer.exe` / with replacement shells), falling
+/// back to `SendInput` (`VK_MEDIA_*`) when no session handles it.
+pub(crate) fn send_media_key(key: super::Key) -> Result<(), String> {
+    use std::sync::{OnceLock, mpsc};
+
+    static TX: OnceLock<Option<mpsc::Sender<super::Key>>> = OnceLock::new();
+    let tx = TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<super::Key>();
+        std::thread::Builder::new()
+            .name("avrcp-smtc".into())
+            .spawn(move || {
+                let _com = win_sys::audio_policy::ComApartment::init_mta()
+                    .map_err(|e| tracing::warn!("AVRCP SMTC: COM: {e}"))
+                    .ok();
+                let mut manager: Option<Manager> = None;
+                let mut tried: Option<Instant> = None;
+                let mut logged_unavailable = false;
+                while let Ok(key) = rx.recv() {
+                    if manager.is_none() && tried.is_none_or(|t| t.elapsed() >= RETRY_MANAGER) {
+                        tried = Some(Instant::now());
+                        pin_factory_dll::<Manager>("session manager factory");
+                        manager = wait_result!(Manager::RequestAsync());
+                        if let Some(m) = &manager {
+                            pin_dll_of("session manager", m);
+                            logged_unavailable = false;
+                        } else if !logged_unavailable {
+                            tracing::debug!("AVRCP SMTC: session manager unavailable; using media keys");
+                            logged_unavailable = true;
+                        }
+                    }
+                    let session = manager.as_ref().and_then(|m| m.GetCurrentSession().ok());
+                    let handled = if let Some(s) = session {
+                        let ok = match key {
+                            super::Key::PlayPause => wait_result!(s.TryTogglePlayPauseAsync()),
+                            super::Key::Stop => wait_result!(s.TryStopAsync()),
+                            super::Key::Next => wait_result!(s.TrySkipNextAsync()),
+                            super::Key::Previous => wait_result!(s.TrySkipPreviousAsync()),
+                        };
+                        match ok {
+                            Some(true) => {
+                                tracing::info!("AVRCP media key {key:?} -> SMTC: done");
+                                true
+                            }
+                            Some(false) => {
+                                tracing::debug!(
+                                    "AVRCP media key {key:?} -> SMTC: refused; falling back to SendInput"
+                                );
+                                false
+                            }
+                            None => {
+                                tracing::debug!(
+                                    "AVRCP media key {key:?} -> SMTC: no answer; falling back to SendInput"
+                                );
+                                false
+                            }
+                        }
+                    } else {
+                        tracing::debug!("AVRCP media key {key:?} -> SMTC: no session; falling back to SendInput");
+                        false
+                    };
+                    if !handled && let Err(e) = win_sys::media_keys::send(key.into()) {
+                        tracing::warn!("media key {key:?}: {e}");
+                    }
+                }
+            })
+            .map_err(|e| tracing::warn!("AVRCP SMTC: cannot start worker thread: {e}"))
+            .ok()
+            .map(|_| tx)
+    });
+    if let Some(tx) = tx
+        && tx.send(key).is_ok()
+    {
+        return Ok(());
+    }
+    win_sys::media_keys::send(key.into()).map_err(|e| e.to_string())
+}
+
 /// Now as a WinRT DateTime (100 ns since 1601-01-01 UTC)
 fn filetime_now() -> i64 {
     const UNIX_TO_1601: i64 = 11_644_473_600 * 10_000_000;
