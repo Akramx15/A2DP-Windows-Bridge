@@ -158,7 +158,7 @@ BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸�
 
 `bluecaster-core` 中的 `adapter_way` 會將每張實體介面卡列出一次，並決定開啟的方式。它以執行個體 ID 判斷 Linux 核心的控制器對應到哪個 USB 裝置。不是接在 USB 上的內建控制器，只能透過 Linux 核心的驅動程式使用。
 
-- **自動**：如果 BlueCaster 有權存取該 USB 裝置，而且能讓晶片開始運作，就會直接開啟介面卡。否則會使用 Linux 核心的驅動程式。
+- **自動**：如果 BlueCaster 有權存取該 USB 裝置，而且晶片不需要韌體，就會直接開啟介面卡。如果晶片需要韌體，則會使用 Linux 核心的驅動程式，因為它已經載入韌體。BlueCaster 本身的載入程式尚未在實際硬體上測試。如果只有一條路徑可用，BlueCaster 就會使用該路徑。
 - **指定**：設定 `adapter_way`（`direct` 或 `system`）或選項 `--adapter-way` 可以指定其中一條路徑。`--hci-socket hci0` 會略過這項選擇，透過 Linux 核心的驅動程式開啟該控制器。
 - **兩條路徑都不可用**：介面卡清單會顯示原因。開始串流時也會失敗，並顯示相同的訊息。
 - **重新插拔**：每次啟動協定堆疊時，BlueCaster 都會重新選擇。BlueCaster 以執行個體 ID 記住介面卡，因為 Linux 核心可能會給控制器不同的編號。

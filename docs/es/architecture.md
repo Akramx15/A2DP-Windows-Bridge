@@ -158,7 +158,7 @@ En esta ruta, el controlador Bluetooth del kernel conserva el adaptador y carga 
 
 `adapter_way`, en `bluecaster-core`, incluye cada adaptador físico una sola vez en la lista y decide cómo abrirlo. Para ello, relaciona cada controlador HCI del kernel con su dispositivo USB mediante el ID de instancia. Un controlador HCI integrado que no está conectado por USB solo puede usar el controlador del kernel.
 
-- **Automática**: BlueCaster abre el adaptador directamente si tiene acceso al dispositivo USB y puede poner en marcha el chip. Si no, usa el controlador del kernel.
+- **Automática**: BlueCaster abre el adaptador directamente si tiene acceso al dispositivo USB y el chip no necesita firmware. Si el chip necesita firmware, BlueCaster usa el controlador del kernel, que ya lo ha cargado. Los cargadores propios de BlueCaster aún no se han probado en hardware real. Si solo funciona una ruta, BlueCaster usa esa.
 - **Forzada**: El ajuste `adapter_way` (`direct` o `system`) o la opción `--adapter-way` seleccionan una ruta. `--hci-socket hci0` omite esta elección y abre ese controlador HCI a través del controlador del kernel.
 - **Ninguna ruta funciona**: La lista de adaptadores muestra el motivo, y la transmisión falla al iniciarse con el mismo mensaje.
 - **Reconexión del adaptador**: BlueCaster vuelve a elegir cada vez que se inicia la pila. BlueCaster recuerda el adaptador por su ID de instancia, porque el kernel puede asignar otro número al controlador HCI.

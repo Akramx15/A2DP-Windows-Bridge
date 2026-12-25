@@ -158,7 +158,7 @@ Bu yolda bağdaştırıcı Linux çekirdeğinin Bluetooth sürücüsünde kalır
 
 `bluecaster-core` içindeki `adapter_way`, her fiziksel bağdaştırıcıyı bir kez listeler ve nasıl açılacağına karar verir. Linux çekirdeğinin denetleyicisini USB cihazıyla örnek kimliğine göre eşleştirir. USB'ye bağlı olmayan yerleşik bir denetleyici yalnızca Linux çekirdeğinin sürücüsünü kullanabilir.
 
-- **Otomatik**: BlueCaster, USB cihazına erişebiliyor ve yongayı çalışır duruma getirebiliyorsa bağdaştırıcıyı doğrudan açar. Aksi durumda Linux çekirdeğinin sürücüsünü kullanır.
+- **Otomatik**: USB cihazına erişilebiliyorsa ve yonga üretici yazılımı gerektirmiyorsa BlueCaster bağdaştırıcıyı doğrudan açar. Yonga üretici yazılımı gerektiriyorsa BlueCaster, bu yazılımı zaten yüklemiş olan Linux çekirdeği sürücüsünü kullanır. BlueCaster'ın kendi yükleyicileri henüz gerçek donanımda test edilmedi. Yalnızca bir yol çalışıyorsa BlueCaster o yolu kullanır.
 - **Zorunlu**: `adapter_way` ayarı (`direct` veya `system`) ya da `--adapter-way` seçeneği tek bir yolu seçer. `--hci-socket hci0` bu seçimi atlar ve belirtilen denetleyiciyi Linux çekirdeğinin sürücüsü üzerinden açar.
 - **İki yol da çalışmıyorsa**: Bağdaştırıcı listesi nedeni gösterir. Akış başlatma da aynı iletiyle başarısız olur.
 - **Yeniden takma**: BlueCaster, yığın her başladığında yolu yeniden seçer. Linux çekirdeği denetleyiciye farklı bir numara verebileceği için bağdaştırıcı, örnek kimliğiyle hatırlanır.
