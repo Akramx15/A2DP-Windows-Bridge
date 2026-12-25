@@ -147,7 +147,13 @@ fn a_kernel_that_ends_the_controller_is_told() {
     let mut b = Bench::new(LONG);
     let mut link = b.made();
     b.kernel = None;
-    assert!(link.send(&[4, 0x0E, 4, 1, 0x03, 0x0C, 0]).is_err());
+    // A program that another test starts has a copy of the kernel's end for a
+    // moment
+    let until = Instant::now() + Duration::from_secs(10);
+    while link.send(&[4, 0x0E, 4, 1, 0x03, 0x0C, 0]).is_ok() {
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(5));
+    }
     let last = b.end().unwrap();
     assert_eq!(last.state, SharedRadioState::Stopped);
     assert!(last.error.unwrap().contains("the virtual controller ended"));
