@@ -363,6 +363,91 @@ pub(crate) fn pick(present: &[Adapter], named: &UsbSelector, chosen: &str) -> Op
     })
 }
 
+/// The shared radio's adapter: how its transport names it, and the pick that
+/// goes with it
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Shared {
+    /// `TransportConfig::SharedRadio::adapter`
+    pub adapter: String,
+    pub pick: Pick,
+}
+
+impl Shared {
+    pub(crate) fn instance_id(&self) -> &str {
+        match &self.pick {
+            Pick::System(p) => &p.instance_id,
+            Pick::Refused { instance_id, .. } => instance_id,
+            Pick::Direct { .. } => &self.adapter,
+        }
+    }
+}
+
+/// The way to the adapter to share (`named`: Settings::shared_radio_adapter,
+/// "VID:PID", an instance ID or "hci0"). None: it is not there, or this
+/// system has no choice of ways; the transport's open then tells.
+pub(crate) fn share(named: &str, filter: bool) -> Option<Shared> {
+    if !CHOICE {
+        return None;
+    }
+    let os = crate::os_hooks::os();
+    let present = crate::adapter::adapters(false, filter);
+    let helper = hci_transport::hci_socket::helper();
+    share_in(named, &present, os, setting(), helper)
+}
+
+/// The system's driver comes first here: it loads the firmware of any chip,
+/// and the shared radio carries no voice, the reason to open an adapter
+/// directly. Directly, only a chip that needs no firmware can be shared.
+fn share_in(named: &str, present: &[Adapter], os: &dyn Os, setting: WaySetting, helper: Helper) -> Option<Shared> {
+    let controllers = os.system_controllers();
+    let named = named.trim();
+    let by_name = controllers.iter().find(|c| c.id == named).map(SystemController::instance_id);
+    let ids = UsbSelector::from_arg(named).ok().and_then(|s| s.vid_pid);
+    let is = |a: &&Adapter| match (&by_name, ids) {
+        (Some(id), _) => a.device.instance_id.eq_ignore_ascii_case(id),
+        (None, Some(ids)) => (a.device.vid, a.device.pid) == ids,
+        (None, None) => a.device.instance_id.eq_ignore_ascii_case(named),
+    };
+    let a = present.iter().filter(is).min_by_key(|a| a.device.in_use())?;
+    let id = &a.device.instance_id;
+    let controller = controllers.iter().find(|c| c.instance_id().eq_ignore_ascii_case(id));
+    let (vid, pid) = (a.device.vid, a.device.pid);
+    let on_usb = vid != 0;
+    let chip = if crate::stack::runs_chip(a.vendor, vid, pid) && !crate::stack::needs_firmware(a.vendor, vid, pid) {
+        Chip::Runs
+    } else {
+        Chip::Unsupported
+    };
+    let usb = on_usb.then(|| Usb { may_open: os.may_open(id), chip, in_use: a.device.in_use() });
+    let facts = Facts { usb, controller, helper };
+    let way = match (setting, usb) {
+        (WaySetting::Direct, Some(usb)) => direct(usb),
+        (WaySetting::Auto, Some(usb)) => match (system(facts), direct(usb)) {
+            (Way::System(name), _) => Way::System(name),
+            (_, Way::Direct) => Way::Direct,
+            // What to do about the system's way helps any chip
+            (refused, _) => refused,
+        },
+        _ => system(facts),
+    };
+    Some(match way {
+        Way::System(controller) => Shared {
+            adapter: controller.clone(),
+            pick: Pick::System(SystemPick { controller, ids: (vid, pid), instance_id: id.clone() }),
+        },
+        Way::Direct => Shared { adapter: id.clone(), pick: Pick::Direct { not: Vec::new() } },
+        Way::Refused(key) => {
+            if chip == Chip::Unsupported && on_usb {
+                tracing::warn!(
+                    target: "shared_radio",
+                    "this adapter needs firmware, so it can be shared only through the system's driver"
+                );
+            }
+            Shared { adapter: named.to_owned(), pick: Pick::Refused { key, instance_id: id.clone() } }
+        }
+    })
+}
+
 /// Whether the refused adapter may get a controller of the system's driver
 /// in a moment: one just plugged in has none yet
 pub(crate) fn may_come(instance_id: &str) -> bool {

@@ -514,8 +514,9 @@ struct Args {
     /// --assist-hci-tcp: the assistants on a second virtual controller
     assist_hci_tcp: Option<String>,
     /// --shared-radio-emu <port>: test switch of debug builds, the shared
-    /// radio of the settings on the emulator's controller (tools/emu)
-    shared_radio_emu: Option<u16>,
+    /// radio of the settings on the emulator's controller (tools/emu).
+    /// Some(None), "system": the system itself gets the virtual controller
+    shared_radio_emu: Option<Option<u16>>,
     /// --shared-radio-trace <file>: with it, what the broker did with each
     /// packet
     shared_radio_trace: Option<PathBuf>,
@@ -948,8 +949,11 @@ fn parse(args: &[String]) -> Result<Args, String> {
                 );
             }
             "--shared-radio-emu" => {
-                a.shared_radio_emu =
-                    Some(value(&mut it, "--shared-radio-emu")?.parse().map_err(|_| "bad --shared-radio-emu")?);
+                let v = value(&mut it, "--shared-radio-emu")?;
+                a.shared_radio_emu = Some(match v.as_str() {
+                    "system" => None,
+                    port => Some(port.parse().map_err(|_| "bad --shared-radio-emu")?),
+                });
             }
             "--shared-radio-trace" => {
                 a.shared_radio_trace = Some(value(&mut it, "--shared-radio-trace")?.into());
@@ -3912,7 +3916,9 @@ mod tests {
         // The shared radio's test route: never without the emulator
         let a =
             parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu 9100 --shared-radio-trace t.jsonl")).unwrap();
-        assert_eq!(a.shared_radio_emu, Some(9100));
+        assert_eq!(a.shared_radio_emu, Some(Some(9100)));
+        let a = parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-emu system")).unwrap();
+        assert_eq!(a.shared_radio_emu, Some(None));
         assert!(parse(&args("--cli --shared-radio-emu 9100")).is_err());
         assert!(parse(&args("--cli --hci-tcp 127.0.0.1:1 --shared-radio-trace t.jsonl")).is_err());
         assert_eq!(parse(&args("--cli --hid-scan 6")).unwrap().hid.scan, Some(6));
