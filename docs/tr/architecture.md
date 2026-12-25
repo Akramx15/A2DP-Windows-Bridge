@@ -76,10 +76,14 @@ flowchart TB
   - Pencere, çekirdeğin durumunun bir anlık görüntüsünü, ardından her değişikliği alır.
   - Pencereyi kapatmak veya pencerenin çökmesi sesi durdurmaz.
   - Kapatma pencereyi yalnızca gizler, bu nedenle pencere bildirim alanından anında yeniden açılır.
-- **Linux ve macOS'ta henüz pencere veya bildirim alanı simgesi yoktur.**
+- **Linux ve macOS'ta çekirdeğin bildirim alanı simgesi yoktur.**
   - `bluecaster-core`, `--cli` olmadan başlatıldığında çalışmaya devam eder ve diğer programlar çekirdeği yuvası üzerinden denetler.
   - Yuvaya yalnızca tek bir çekirdek sahip olabilir. İkinci bir çekirdek başlatılırsa BlueCaster'ın zaten çalıştığını bildirir.
   - `bluecaster-core --quit`, Ctrl+C ve `SIGTERM` akışı durdurur, bağdaştırıcıyı serbest bırakır ve yuvayı kaldırır.
+- **macOS'ta bir pencere ve bir menü çubuğu simgesi vardır.** Linux'ta henüz ikisi de yoktur.
+  - Çalışan bir çekirdek yoksa pencere çekirdeği başlatır.
+  - Menü çubuğu simgesi pencerenin işlemine aittir. Simgenin menüsü bağlantıyı gösterir, pencereyi açar ve BlueCaster'dan çıkar.
+  - Pencere kapatıldığında BlueCaster Dock'ta kalır ve ses devam eder. BlueCaster'dan çıkıldığında çekirdek de sonlanır.
 - **Komut satırı aynı çekirdeği kullanır.** `bluecaster-core.exe --cli`, çekirdeği bildirim alanı ve IPC olmadan çalıştırır. Emülatör testi bu modu kullanır.
 
 ## Aktarım: BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ USB aktarımı, gerçek bağdaştırıcıların v1'de ihtiyaç duyduğu kurtarma
 BlueCaster'ın kendi yığını (`bt-stack-host`) aynı USB aktarımını kullanır. Windows dışındaki tek yığın budur. Windows'ta `BLUECASTER_STACK=rust` ortam değişkeni, geliştirme için bu yığını seçer.
 
 - **Linux**: Aktarım, bağdaştırıcıyı usbfs üzerinden Linux çekirdeğinin Bluetooth sürücüsünden devralır ve kapanırken bağdaştırıcıyı bu sürücüye geri verir. Kulaklık seti mikrofonu izokron transferleri kullanır. BlueCaster ile gelen `nusb` kopyasına bu transferlerin desteği eklenmiştir.
+- **macOS**: Aktarım, bağdaştırıcıya IOKit üzerinden erişir. Kulaklık seti mikrofonu, Linux'ta olduğu gibi izokron transferleri kullanır. Mikrofon henüz bir bağdaştırıcıyla test edilmedi.
 - **Üretici yazılımı**: `bt-stack`, denetleyiciyi kurmadan önce `bt-chips` içindeki yonga yükleyicilerini çalıştırır. `realtek_common` çoğu Realtek yongasını (RTL8761B ve diğerleri) kapsar. `bt-stack`, yükleyicisi olmayan Realtek yongalarını reddeder.
 - **Paket sırası**: Olaylar ve ACL verileri farklı USB uç noktalarından gelir, bu nedenle sırasız gelebilir. `bt-engine`, yeni bir bağlantının verilerini o bağlantıyı bildiren olay gelene kadar bekletir.
 - **LE Audio**: `bt-stack-host` ayrıca LE Audio, Auracast yayınları ve işitme cihazları (ASHA) üzerinden ses çalmayı destekler. Bu bölüm şimdiye kadar yalnızca emülatörle çalıştırıldı. `bt-engine`, bulk kanalından alınan ISO verilerini akış tanıtıcısından (handle) tanır.
@@ -265,7 +270,7 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/transport` | `driver-logic` | BlueCaster'ın kendi USB sürücüsünün Windows'u çağırmadan verdiği kararlar. Böylece bu kararlar sürücü geliştirme seti olmadan test edilebilir. Yalnızca sürücü kullanır |
 | `crates/transport` | `driver-info` | Windows'un bir USB bağdaştırıcısı ve sürücüsü hakkında bildikleri, düz veri olarak: kimlikleri ve durumuyla aygıt, sürücü paketlerinin INF dosyaları, Zadig gibi araçların oluşturduğu paketler, yüklü sürücü. `win-sys` bu verileri okur, `bt-chips` ve çekirdek kullanır |
 | `crates/platform` | `win-sys` | Rust kitaplığı olmayan Win32 API'leri: MMCSS, varsayılan ses cihazı (IPolicyConfig), WLAN API (AFH), güç bildirimleri, Run anahtarı, medya tuşları, kanalın DACL'si, yetki yükseltme, WinUSB sürücü ataması (SetupAPI) ve Windows'un kendi Bluetooth'u (radyoları, eşleştirilmiş cihazları ve bağlantı anahtarları) |
-| `crates/platform` | `mac-sys` | Güvenli bir Rust kitaplığı olmayan macOS API'leri: ses iş parçacıklarının zamanlanması, bir ses cihazının nasıl bağlı olduğu, ses düzeyi, varsayılan cihaz, cihazlar değiştiğinde gelen bildirimler, ortak saat, uyku ve uyanma, güç kaynağı, macOS sürümü, işlemin CPU süresi ve iş parçacıkları. Diğer sistemlerde boştur |
+| `crates/platform` | `mac-sys` | Güvenli bir Rust kitaplığı olmayan macOS API'leri: ses iş parçacıklarının zamanlanması, bir ses cihazının nasıl bağlı olduğu, ses düzeyi, varsayılan cihaz, cihazlar değiştiğinde gelen bildirimler, ortak saat, uyku ve uyanma, güç kaynağı, macOS sürümü, işlemin CPU süresi ve iş parçacıkları, menü çubuğundaki simge. Diğer sistemlerde boştur |
 | `crates/platform` | `os-api` | Çekirdeğin işletim sisteminden ihtiyaç duydukları: her rol için bir trait (şifreli dosyalar, USB bağdaştırıcıları, Windows'un kendi Bluetooth'u, Wi-Fi, güç, sistem bilgileri, işlem, giriş, adlar) ve veri türleri |
 | `crates/platform` | `os-host` | `os-api` trait'lerini uygular: Windows'ta `win-sys`, macOS'ta `mac-sys`, Linux'ta ise Linux çekirdeği ve D-Bus ile |
 | `crates/platform` | `ipc` | Çekirdek ve pencerenin paylaştığı protokol türleri (serde; TypeScript türleri `ts-rs` ile üretilir), iletilerin çerçevelenmesi ve Linux ile macOS için Unix etki alanı yuvası |
@@ -277,7 +282,7 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/app` | `ui-host` | Pencere işleminin arayüz dışı işleri: çekirdeğe bağlantı, uygulama içi güncelleştirmeler (imzalar `minisign-verify` ile denetlenir), hizmet eklentisi, tek örnek denetimi ve günlük. Windows dışında yalnızca bağlantı, tek örnek denetimi ve günlük çalışır |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | BlueCaster'ın değiştirdiği üçüncü taraf crate'ler; crates.io sürümlerinin yerine kullanılır |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: çekirdek, bildirim alanı (`tao` olay döngüsü üzerinde `tray-icon`), IPC sunucusu, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI (`gpui-kit`) üzerine kurulu ekranlar, denetimler ve tema, ayrıca bildirim alanı açılır paneli. Pencere macOS'ta da derlenir, ancak açılır panel orada yoktur. Farklı olan kod `os/windows` ve `os/portable` içindedir |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI (`gpui-kit`) üzerine kurulu ekranlar, denetimler ve tema, ayrıca bildirim alanı açılır paneli. Pencere macOS'ta da derlenir; orada açılır panel yerine menü çubuğu simgesi vardır. Farklı olan kod `os/windows`, `os/macos` ve `os/portable` içindedir |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: yönetici haklarıyla çalışan yardımcı program |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | BlueCaster çekirdeği için bir denetleyiciyi Linux çekirdeğinin Bluetooth sürücüsünden devralan Linux yardımcı programı |
 
@@ -489,6 +494,8 @@ Windows'ta `audio-capture`, Windows Audio Session API'yi kullanır:
   - Sistem geri döngüsü varsayılan çıkış cihazını kaydeder ve varsayılan cihaz değişince yeni cihaza geçer.
   - Sanal cihaz, BlueCaster'ın kendi sanal ses cihazıdır (yalnızca hoparlör). Cihaz, yakalama akışının kendisidir. Bu nedenle yalnızca yakalama sırasında vardır ve sürücü gerektirmez. Aynı amaçlı [Windows sürücüsü](../virtual-audio-driver-dev) geliştirme aşamasındadır.
   - PipeWire sesi istenen örnekleme hızına dönüştürür ve float32 olarak kendi gerçek zamanlı iş parçacığında verir.
+- **macOS'ta** (`src/macos/`) sesi Core Audio üzerinden yakalar (`cpal` crate'i). Tek bir uygulama için kaynak yoktur.
+  - Bir çıkış cihazında çalan sesi bir "process tap" kaydeder. Bunun için macOS 14.6 veya sonrası ve kullanıcının izni gerekir.
 - **Uygulama ses düzeyi** (`audio-devices`): Windows'un ses karıştırıcısı gibi, bir uygulamanın varsayılan çıkıştaki ses düzeyini ve sessize alma durumunu ayarlar.
   - Bir oturumun ses düzeyi geri döngü yakalamasına da uygulanır.
   - Bu kural, çekirdek **Varsayılan cihaz** kaynağıyla akış yaparken o çıkışı sessize aldığında da geçerlidir (`bluecaster-core::mute_output`).

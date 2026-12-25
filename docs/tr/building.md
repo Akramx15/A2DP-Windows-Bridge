@@ -81,6 +81,24 @@ python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewir
 
 Programı `target/release/bluecaster-core --cli` komutuyla başlatın. Bağdaştırıcı erişiminin nasıl ayarlanacağı ve gönderilecek sesin nasıl seçileceği [kurulum kılavuzunda](setup#linux) açıklanır.
 
+## macOS'ta derleme {#macos}
+
+Uygulama macOS 14.6 veya sonrasını gerektirir. Xcode'un komut satırı araçlarını (`xcode-select --install`) ve Rust'ı yükleyin, ardından derleyin:
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release -p bluecaster-core-exe -p bluecaster-ui
+```
+
+`BlueCaster.app`'i bir `.dmg` dosyasında paketlemek için cargo-about'u yükleyin ve paketleme betiğini çalıştırın:
+
+```bash
+cargo install cargo-about --locked
+sh packaging/macos/build-bundle.sh
+```
+
+`.dmg` dosyası `target/dist` içine kaydedilir. `installer/README.md`, imzalamayı ve kullanıcıların uygulamayı ilk açışta ne gördüğünü açıklar.
+
 ## Depoyu `--recursive` olmadan kopyaladıysanız {#if-you-already-cloned-without---recursive}
 
 ```bash
@@ -118,7 +136,7 @@ BlueCaster/
 │   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
 │   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
-├── packaging/              Linux: udev rule and scripts for adapter access
+├── packaging/              Linux: udev rule and scripts for adapter access; macOS: app bundle script
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)

@@ -48,7 +48,7 @@ Jusqu'à la 2.0.x, le canal s'appelait `\\.\pipe\a2dpwb-<user SID>`. BlueCaster 
 
 ### Le socket sous Linux et macOS {#socket}
 
-La prise en charge de Linux et macOS est expérimentale, et il n'y a encore ni fenêtre ni icône de zone de notification. Démarrez le cœur avec `bluecaster-core` et arrêtez-le avec `bluecaster-core --quit`. Le cœur écoute sur un socket de domaine Unix de type flux :
+La prise en charge de Linux et macOS est expérimentale. Sous macOS, la fenêtre démarre le cœur automatiquement. Sous Linux, il n'y a pas encore de fenêtre. Pour exécuter le cœur sans la fenêtre, démarrez-le avec `bluecaster-core` et arrêtez-le avec `bluecaster-core --quit`. Sous macOS, ce programme se trouve dans `BlueCaster.app/Contents/MacOS`. Le cœur écoute sur un socket de domaine Unix de type flux :
 
 | Système | Chemin |
 |:-------|:-----|

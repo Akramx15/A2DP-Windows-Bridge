@@ -76,10 +76,14 @@ flowchart TB
   - 창은 코어 상태의 스냅샷을 받은 뒤 변경 사항을 하나씩 받습니다.
   - 창을 닫거나 창이 비정상 종료되어도 오디오는 멈추지 않습니다.
   - 창을 닫으면 숨겨질 뿐이므로, 트레이에서 다시 열면 바로 표시됩니다.
-- **Linux와 macOS에는 아직 창과 트레이 아이콘이 없습니다.**
+- **Linux와 macOS에서는 코어에 트레이 아이콘이 없습니다.**
   - `bluecaster-core`를 `--cli` 없이 시작하면 계속 실행되며, 다른 프로그램이 소켓을 통해 코어를 제어합니다.
   - 소켓은 코어 하나만 가질 수 있습니다. 코어를 하나 더 시작하면 BlueCaster가 이미 실행 중이라고 표시됩니다.
   - `bluecaster-core --quit`, Ctrl+C, `SIGTERM`은 스트림을 중지하고 어댑터를 반환한 뒤 소켓을 삭제합니다.
+- **macOS에는 창과 메뉴 막대 아이콘이 있습니다.** Linux에는 아직 둘 다 없습니다.
+  - 실행 중인 코어가 없으면 창이 코어를 시작합니다.
+  - 메뉴 막대 아이콘은 창의 프로세스에 속합니다. 아이콘의 메뉴에서 연결 상태를 확인하고, 창을 열고, BlueCaster를 종료할 수 있습니다.
+  - 창을 닫아도 BlueCaster는 Dock에 남아 있고 소리는 계속 재생됩니다. BlueCaster를 종료하면 코어도 종료됩니다.
 - **명령줄도 같은 코어를 사용합니다.** `bluecaster-core.exe --cli`는 트레이와 IPC 없이 코어를 실행합니다. 에뮬레이터 테스트도 이 모드를 씁니다.
 
 ## 전송 계층: BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ USB 전송 계층에는 v1에서 실제 어댑터 때문에 필요했던 복구 
 BlueCaster 자체 스택(`bt-stack-host`)도 같은 USB 전송 계층을 사용합니다. Windows 밖에서는 이 스택만 사용할 수 있습니다. Windows에서는 개발용으로 환경 변수 `BLUECASTER_STACK=rust`를 지정하면 이 스택이 선택됩니다.
 
 - **Linux**: 전송 계층이 usbfs를 통해 커널의 Bluetooth 드라이버에서 어댑터를 넘겨받고, 닫을 때 어댑터를 그 드라이버에 돌려줍니다. 헤드셋 마이크는 등시성 전송을 사용합니다. BlueCaster에 포함된 `nusb` 사본에 등시성 전송 지원이 추가되어 있습니다.
+- **macOS**: 전송 계층이 IOKit을 통해 어댑터에 접근합니다. 헤드셋 마이크는 Linux와 마찬가지로 등시성 전송을 사용합니다. 마이크는 아직 어댑터로 테스트하지 않았습니다.
 - **펌웨어**: `bt-stack`은 컨트롤러를 설정하기 전에 `bt-chips`의 칩 로더를 실행합니다. `realtek_common`이 대부분의 Realtek 칩(RTL8761B 등)을 담당합니다. 로더가 없는 Realtek 칩은 `bt-stack`이 거부합니다.
 - **패킷 순서**: 이벤트와 ACL 데이터는 서로 다른 USB 엔드포인트로 들어오므로 순서가 바뀌어 도착할 수 있습니다. `bt-engine`은 새 링크를 알리는 이벤트가 도착할 때까지 그 링크의 데이터를 보류합니다.
 - **LE Audio**: `bt-stack-host`는 LE Audio, Auracast 브로드캐스트, 보청기(ASHA) 재생도 지원합니다. 이 부분은 아직 에뮬레이터에서만 실행해 보았습니다. `bt-engine`은 벌크 파이프로 수신한 ISO 데이터를 스트림 핸들로 구분합니다.
@@ -265,7 +270,7 @@ flowchart LR
 | `crates/transport` | `driver-logic` | BlueCaster 자체 USB 드라이버가 Windows를 호출하지 않고 내리는 판단. 드라이버 키트 없이 테스트할 수 있음. 드라이버만 사용 |
 | `crates/transport` | `driver-info` | USB 어댑터와 드라이버에 대해 Windows가 가진 정보를 담은 데이터: 장치의 ID와 상태, 드라이버 패키지의 INF, Zadig 같은 도구가 생성한 패키지, 설치된 드라이버. `win-sys`가 읽고 `bt-chips`와 코어가 사용 |
 | `crates/platform` | `win-sys` | Rust 라이브러리가 없는 Win32 API: MMCSS, 기본 오디오 장치(IPolicyConfig), WLAN API(AFH), 전원 알림, Run 키, 미디어 키, 파이프의 DACL, 권한 상승, WinUSB 드라이버 할당(SetupAPI), 그리고 Windows 자체 Bluetooth(무선 장치, 페어링된 장치, 링크 키) |
-| `crates/platform` | `mac-sys` | 안전한 Rust 라이브러리가 없는 macOS API: 오디오 스레드의 스케줄링, 오디오 장치의 연결 방식과 볼륨, 기본 장치, 장치 변경 알림, 공유 클록, 잠자기와 깨우기, 전원 공급원, macOS 버전, 프로세스의 CPU 시간과 스레드. 다른 시스템에서는 비어 있음 |
+| `crates/platform` | `mac-sys` | 안전한 Rust 라이브러리가 없는 macOS API: 오디오 스레드의 스케줄링, 오디오 장치의 연결 방식과 볼륨, 기본 장치, 장치 변경 알림, 공유 클록, 잠자기와 깨우기, 전원 공급원, macOS 버전, 프로세스의 CPU 시간과 스레드, 메뉴 막대 아이콘. 다른 시스템에서는 비어 있음 |
 | `crates/platform` | `os-api` | 코어가 운영 체제에서 필요로 하는 기능: 역할별 트레이트(암호화된 파일, USB 어댑터, Windows 자체 Bluetooth, Wi-Fi, 전원, 시스템 정보, 프로세스, 입력, 이름)와 그 데이터 타입 |
 | `crates/platform` | `os-host` | `os-api`의 트레이트를 구현: Windows에서는 `win-sys`, macOS에서는 `mac-sys`, Linux에서는 커널과 D-Bus 사용 |
 | `crates/platform` | `ipc` | 코어와 창이 공유하는 프로토콜 타입(serde, `ts-rs`로 TypeScript 타입 생성), 메시지 프레이밍, Linux와 macOS용 Unix 도메인 소켓 |
@@ -277,7 +282,7 @@ flowchart LR
 | `crates/app` | `ui-host` | 창 프로세스의 UI 외 작업: 코어 연결, 앱 내 업데이트(`minisign-verify`로 서명 확인), 서비스 추가 기능, 단일 인스턴스 처리, 로그. Windows가 아닌 시스템에서는 코어 연결, 단일 인스턴스 처리, 로그만 동작 |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | BlueCaster가 변경한 서드파티 크레이트. crates.io 버전 대신 사용 |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: 코어, 트레이(`tao` 이벤트 루프 위의 `tray-icon`), IPC 서버, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI(`gpui-kit`)로 만든 화면, 컨트롤, 테마와 트레이 플라이아웃 창. 창은 macOS에서도 빌드되지만 플라이아웃은 없음. 시스템별로 다른 코드는 `os/windows`와 `os/portable`에 있음 |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: GPUI(`gpui-kit`)로 만든 화면, 컨트롤, 테마와 트레이 플라이아웃 창. 창은 macOS에서도 빌드되며, 플라이아웃 대신 메뉴 막대 아이콘이 있음. 시스템별로 다른 코드는 `os/windows`, `os/macos`, `os/portable`에 있음 |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: 관리자 권한으로 실행되는 도우미 |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | 코어를 위해 커널의 Bluetooth 드라이버에서 컨트롤러를 넘겨받는 Linux용 도우미 |
 
@@ -489,6 +494,8 @@ Windows에서는 `audio-capture`가 Windows Audio Session API를 사용합니다
   - 시스템 루프백은 기본 출력 장치를 녹음하고, 기본 장치가 바뀌면 새 장치를 따라갑니다.
   - 가상 장치는 BlueCaster 자체 가상 오디오 장치(스피커만)입니다. 이 장치는 캡처 스트림 자체이므로 캡처하는 동안에만 존재하고 드라이버가 필요 없습니다. 같은 용도의 [Windows 드라이버](../virtual-audio-driver-dev)는 개발 중입니다.
   - PipeWire가 소리를 요청된 샘플링 속도로 변환하고, 자체 실시간 스레드에서 float32로 넘깁니다.
+- **macOS**(`src/macos/`): Core Audio(`cpal` 크레이트)로 캡처합니다. 응용 프로그램 하나만 캡처하는 소스는 없습니다.
+  - 출력 장치에서 재생되는 소리는 프로세스 탭(process tap)으로 녹음합니다. 프로세스 탭에는 macOS 14.6 이상과 사용자의 허용이 필요합니다.
 - **앱 볼륨**(`audio-devices`): Windows 볼륨 믹서처럼 기본 출력에서 앱의 볼륨과 음소거를 설정합니다.
   - 세션 볼륨은 루프백 캡처에도 반영됩니다.
   - System Loopback 스트림 중 코어가 그 출력을 음소거하고 있을 때도 마찬가지입니다(`bluecaster-core::mute_output`).

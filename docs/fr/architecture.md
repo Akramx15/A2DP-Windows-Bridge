@@ -76,10 +76,14 @@ flowchart TB
   - La fenêtre reçoit un instantané de l'état du cœur, puis chaque modification.
   - La fermeture de la fenêtre, ou son plantage, n'arrête pas l'audio.
   - Fermer la fenêtre ne fait que la masquer : la rouvrir depuis la zone de notification est donc instantané.
-- **Sous Linux et macOS, il n'y a encore ni fenêtre ni icône de zone de notification.**
+- **Sous Linux et macOS, le cœur n'a pas d'icône de zone de notification.**
   - Sans `--cli`, `bluecaster-core` reste en cours d'exécution, et d'autres programmes le contrôlent par son socket.
   - Un seul cœur peut détenir le socket. Si vous démarrez un second cœur, il signale que BlueCaster est déjà en cours d'exécution.
   - `bluecaster-core --quit`, Ctrl+C et `SIGTERM` arrêtent le flux, libèrent l'adaptateur et suppriment le socket.
+- **Sous macOS, il y a une fenêtre et une icône dans la barre des menus.** Sous Linux, il n'y a encore ni l'une ni l'autre.
+  - La fenêtre démarre le cœur si aucun n'est en cours d'exécution.
+  - L'icône de la barre des menus appartient au processus de la fenêtre. Son menu affiche la connexion, ouvre la fenêtre et quitte BlueCaster.
+  - Quand la fenêtre est fermée, BlueCaster reste dans le Dock et le son continue. Quitter BlueCaster arrête aussi le cœur.
 - **La ligne de commande utilise le même cœur.** `bluecaster-core.exe --cli` exécute le cœur sans zone de notification ni IPC. Le test avec l'émulateur utilise ce mode.
 
 ## Transport : BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ Le transport USB conserve les étapes de récupération dont les vrais adaptateu
 La pile propre à BlueCaster (`bt-stack-host`) utilise le même transport USB. C'est la seule pile disponible hors de Windows. Sous Windows, la variable d'environnement `BLUECASTER_STACK=rust` sélectionne cette pile pour le développement.
 
 - **Linux** : Le transport reprend l'adaptateur au pilote Bluetooth du noyau via usbfs, et rend l'adaptateur à ce pilote à la fermeture. Le micro du casque utilise des transferts isochrones. La copie de `nusb` incluse dans BlueCaster en ajoute la prise en charge.
+- **macOS** : Le transport accède à l'adaptateur via IOKit. Le micro du casque utilise des transferts isochrones, comme sous Linux. Le micro n'a pas encore été testé avec un adaptateur.
 - **Firmware** : `bt-stack` exécute les chargeurs de puce de `bt-chips` avant de configurer le contrôleur. `realtek_common` couvre la plupart des puces Realtek (RTL8761B et autres). `bt-stack` refuse les puces Realtek qui n'ont pas de chargeur.
 - **Ordre des paquets** : Les événements et les données ACL arrivent sur des endpoints USB différents. Ils peuvent donc arriver dans le désordre. `bt-engine` retient les données d'une nouvelle liaison jusqu'à l'arrivée de l'événement qui annonce cette liaison.
 - **LE Audio** : `bt-stack-host` prend aussi en charge la lecture en LE Audio, les diffusions Auracast et les appareils auditifs (ASHA). Pour l'instant, cette partie n'a fonctionné qu'avec l'émulateur. `bt-engine` reconnaît les données ISO reçues sur le pipe bulk au handle de leur flux.
@@ -265,7 +270,7 @@ Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation
 | `crates/transport` | `driver-logic` | Ce que le pilote USB propre à BlueCaster décide sans appeler Windows, afin de pouvoir le tester sans le kit de développement de pilotes. Seul le pilote l'utilise |
 | `crates/transport` | `driver-info` | Ce que Windows sait d'un adaptateur USB et de son pilote, sous forme de simples données : le périphérique avec ses identifiants et son état, les INF des paquets de pilotes, les paquets générés par un outil comme Zadig, le pilote installé. `win-sys` lit ces données ; `bt-chips` et le cœur les exploitent |
 | `crates/platform` | `win-sys` | API Win32 sans bibliothèque Rust : MMCSS, le périphérique audio par défaut (IPolicyConfig), l'API WLAN (AFH), les notifications d'alimentation, la clé Run, les touches multimédias, la DACL du canal nommé, l'élévation, l'attribution du pilote WinUSB (SetupAPI) et le Bluetooth propre à Windows (ses radios, ses appareils associés et ses clés de liaison) |
-| `crates/platform` | `mac-sys` | API macOS sans bibliothèque Rust sûre : l'ordonnancement des threads audio, le mode de connexion d'un périphérique audio, son volume, le périphérique par défaut, les notifications de changement de périphériques, l'horloge partagée, la veille et la reprise, la source d'alimentation, la version de macOS, ainsi que le temps processeur et les threads du processus. Vide sur les autres systèmes |
+| `crates/platform` | `mac-sys` | API macOS sans bibliothèque Rust sûre : l'ordonnancement des threads audio, le mode de connexion d'un périphérique audio, son volume, le périphérique par défaut, les notifications de changement de périphériques, l'horloge partagée, la veille et la reprise, la source d'alimentation, la version de macOS, le temps processeur et les threads du processus, ainsi que l'icône de la barre des menus. Vide sur les autres systèmes |
 | `crates/platform` | `os-api` | Ce dont le cœur a besoin de la part du système d'exploitation, avec un trait par rôle (fichiers chiffrés, adaptateurs USB, Bluetooth de Windows, Wi-Fi, alimentation, informations système, processus, saisie, noms), et les types de données associés |
 | `crates/platform` | `os-host` | Implémente les traits de `os-api` : avec `win-sys` sous Windows, avec `mac-sys` sous macOS, et avec le noyau et D-Bus sous Linux |
 | `crates/platform` | `ipc` | Les types du protocole partagés par le cœur et la fenêtre (serde ; types TypeScript générés avec `ts-rs`), le découpage des messages en trames, et le socket de domaine Unix pour Linux et macOS |
@@ -277,7 +282,7 @@ Les autres crates obtiennent ce dont elles ont besoin du système d'exploitation
 | `crates/app` | `ui-host` | Le travail du processus de la fenêtre hors interface : la connexion au cœur, les mises à jour depuis l'application (signatures vérifiées avec `minisign-verify`), le module complémentaire de service, la gestion de l'instance unique et le journal. Hors de Windows, seuls la connexion, la gestion de l'instance unique et le journal fonctionnent |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Crates tierces modifiées par BlueCaster, utilisées à la place de leurs versions de crates.io |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe` : cœur, zone de notification (`tray-icon` sur une boucle d'événements `tao`), serveur IPC, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe` : les écrans, les contrôles et le thème, construits sur GPUI (`gpui-kit`), et la fenêtre du volet de la zone de notification. La fenêtre se compile aussi sous macOS, sans le volet ; `os/windows` et `os/portable` contiennent le code qui diffère |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe` : les écrans, les contrôles et le thème, construits sur GPUI (`gpui-kit`), et la fenêtre du volet de la zone de notification. La fenêtre se compile aussi sous macOS, avec une icône dans la barre des menus au lieu du volet ; `os/windows`, `os/macos` et `os/portable` contiennent le code qui diffère |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe` : le programme d'aide exécuté avec élévation |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | Le programme d'aide Linux qui reprend un contrôleur au pilote Bluetooth du noyau pour le cœur |
 
@@ -489,6 +494,8 @@ Sous Windows, `audio-capture` utilise Windows Audio Session API (WASAPI) :
   - Le bouclage système enregistre le périphérique de sortie par défaut et suit le nouveau périphérique quand le périphérique par défaut change.
   - Le périphérique virtuel est le périphérique audio virtuel propre à BlueCaster (haut-parleur uniquement). Ce périphérique est le flux de capture lui-même. Il n'existe donc que pendant une capture et n'a besoin d'aucun pilote. Le [pilote Windows](../virtual-audio-driver-dev) destiné au même usage est en cours de développement.
   - PipeWire convertit le son à la fréquence demandée et fournit du float32 sur son thread temps réel.
+- **Sous macOS** (`src/macos/`), capture via Core Audio (crate `cpal`), sans source limitée à une seule application.
+  - Un « process tap » enregistre ce que joue un périphérique de sortie. Il nécessite macOS 14.6 ou ultérieur et l'autorisation de l'utilisateur.
 - **Volume des applications** (`audio-devices`) : règle le volume et la coupure du son d'une application sur la sortie par défaut, comme le fait le mélangeur de volume de Windows.
   - Le volume d'une session se répercute sur la capture en bouclage.
   - C'est vrai même pendant que le cœur coupe cette sortie lors d'un flux en Bouclage système (`bluecaster-core::mute_output`).

@@ -48,7 +48,7 @@ Hasta la 2.0.x, la canalización se llamaba `\\.\pipe\a2dpwb-<user SID>`. BlueCa
 
 ### El socket en Linux y macOS {#socket}
 
-La compatibilidad con Linux y macOS es experimental, y todavía no hay ventana ni icono de la bandeja. Inicie el núcleo con `bluecaster-core` y deténgalo con `bluecaster-core --quit`. El núcleo escucha en un socket de flujo de dominio Unix:
+La compatibilidad con Linux y macOS es experimental. En macOS, la ventana inicia el núcleo automáticamente. En Linux todavía no hay ventana. Para ejecutar el núcleo sin la ventana, inícielo con `bluecaster-core` y deténgalo con `bluecaster-core --quit`. En macOS, este programa está en `BlueCaster.app/Contents/MacOS`. El núcleo escucha en un socket de flujo de dominio Unix:
 
 | Sistema | Ruta |
 |:-------|:-----|

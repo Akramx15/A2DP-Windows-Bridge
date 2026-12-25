@@ -76,10 +76,14 @@ flowchart TB
   - ウィンドウは、コアの状態のスナップショットを受け取り、その後は変化だけを受け取ります。
   - ウィンドウを閉じても、ウィンドウがクラッシュしても、音は止まりません。
   - 閉じたウィンドウは非表示になるだけなので、トレイからすぐに開き直せます。
-- **Linux と macOS には、まだウィンドウもトレイアイコンもありません。**
+- **Linux と macOS では、コアにトレイアイコンはありません。**
   - `bluecaster-core` を `--cli` なしで起動すると、コアは動き続けます。ほかのプログラムは、ソケットを通してコアを操作します。
   - ソケットを使えるコアは 1 つだけです。2 つ目のコアを起動すると、BlueCaster がすでに実行中であることが表示されます。
   - `bluecaster-core --quit`、Ctrl+C、`SIGTERM` のいずれかで、コアはストリームを停止し、アダプターを解放して、ソケットを削除します。
+- **macOS には、ウィンドウとメニューバーのアイコンがあります。** Linux には、まだどちらもありません。
+  - コアが動いていなければ、ウィンドウがコアを起動します。
+  - メニューバーのアイコンは、ウィンドウのプロセスに属します。アイコンのメニューでは、接続の確認、ウィンドウの表示、BlueCaster の終了ができます。
+  - ウィンドウを閉じても、BlueCaster は Dock に残り、音声は流れ続けます。BlueCaster を終了すると、コアも終了します。
 - **コマンドラインも同じコアを使います。** `bluecaster-core.exe --cli` は、トレイと IPC なしでコアを動かします。エミュレーターテストもこのモードを使います。
 
 ## トランスポート: BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ USB トランスポートには、v1 で実機のアダプターに必要だっ�
 BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トランスポートを使います。Windows 以外では、このスタックだけが使えます。Windows では、開発用に環境変数 `BLUECASTER_STACK=rust` でこのスタックを選べます。
 
 - **Linux**: トランスポートは、usbfs を通してカーネルの Bluetooth ドライバーからアダプターを引き継ぎ、閉じるときにアダプターをそのドライバーへ返します。ヘッドセットマイクにはアイソクロナス転送を使います。この転送への対応は、BlueCaster に同梱の `nusb` に追加しています。
+- **macOS**: トランスポートは、IOKit を通してアダプターにアクセスします。ヘッドセットマイクには、Linux と同じくアイソクロナス転送を使います。マイクは、まだアダプターでテストしていません。
 - **ファームウェア**: `bt-stack` は、コントローラーを設定する前に `bt-chips` のチップローダーを実行します。`realtek_common` は、ほとんどの Realtek チップ（RTL8761B など）に対応しています。ローダーのない Realtek チップは、`bt-stack` が拒否します。
 - **パケットの順序**: イベントと ACL データは別々の USB エンドポイントから届くため、順序が入れ替わることがあります。`bt-engine` は、新しいリンクのデータを、そのリンクを知らせるイベントが届くまで保留します。
 - **LE Audio**: `bt-stack-host` は、LE Audio、Auracast のブロードキャスト、補聴器（ASHA）の再生にも対応しています。この部分は、まだエミュレーターでしか動かしていません。`bt-engine` は、バルクパイプで受信した ISO データをストリームのハンドルで見分けます。
@@ -265,7 +270,7 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/transport` | `driver-logic` | BlueCaster 独自の USB ドライバーが Windows を呼び出さずに行う判断。ドライバーキットなしでテストできる。ドライバーだけが使う |
 | `crates/transport` | `driver-info` | USB アダプターとそのドライバーについて Windows が持つ情報を表すデータ: デバイスの ID と状態、ドライバーパッケージの INF、Zadig などのツールが生成したパッケージ、インストール済みのドライバー。`win-sys` が読み取り、`bt-chips` とコアが使う |
 | `crates/platform` | `win-sys` | Rust のライブラリがない Win32 API: MMCSS、既定のオーディオデバイス（IPolicyConfig）、WLAN API（AFH）、電源通知、Run キー、メディアキー、パイプの DACL、昇格、WinUSB ドライバーの割り当て（SetupAPI）、Windows 自身の Bluetooth（その無線、ペアリング済みのデバイス、リンクキー） |
-| `crates/platform` | `mac-sys` | 安全な Rust のライブラリがない macOS の API: オーディオスレッドのスケジューリング、オーディオデバイスの接続方法と音量、既定のデバイス、デバイスの変更通知、共有クロック、スリープと復帰、電源、macOS のバージョン、プロセスの CPU 時間とスレッド。ほかのシステムでは空 |
+| `crates/platform` | `mac-sys` | 安全な Rust のライブラリがない macOS の API: オーディオスレッドのスケジューリング、オーディオデバイスの接続方法と音量、既定のデバイス、デバイスの変更通知、共有クロック、スリープと復帰、電源、macOS のバージョン、プロセスの CPU 時間とスレッド、メニューバーのアイコン。ほかのシステムでは空 |
 | `crates/platform` | `os-api` | コアが OS から必要とする機能。役割ごとのトレイト（暗号化ファイル、USB アダプター、Windows 自身の Bluetooth、Wi-Fi、電源、システム情報、プロセス、入力、名前）とデータ型 |
 | `crates/platform` | `os-host` | `os-api` のトレイトを実装する。Windows では `win-sys`、macOS では `mac-sys`、Linux ではカーネルと D-Bus を使う |
 | `crates/platform` | `ipc` | コアとウィンドウで共有するプロトコルの型（serde。TypeScript の型は `ts-rs` で生成）、メッセージのフレーム、Linux と macOS 用の Unix ドメインソケット |
@@ -277,7 +282,7 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/app` | `ui-host` | ウィンドウのプロセスの、UI 以外の処理: コアとの接続、アプリ内の更新（署名は `minisign-verify` で確認）、サービスのアドオン、多重起動の防止、ログ。Windows 以外では、コアとの接続、多重起動の防止、ログだけが動く |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | BlueCaster が変更を加えたサードパーティのクレート。crates.io 版の代わりに使う |
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`: コア、トレイ（`tao` のイベントループ上の `tray-icon`）、IPC サーバー、`--cli` |
-| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ。ウィンドウは macOS でもビルドできるが、フライアウトは含まれない。システムごとに異なるコードは `os/windows` と `os/portable` にある |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`: GPUI（`gpui-kit`）で作った画面、コントロール、テーマと、トレイのフライアウトのウィンドウ。ウィンドウは macOS でもビルドでき、フライアウトの代わりにメニューバーのアイコンがある。システムごとに異なるコードは `os/windows`、`os/macos`、`os/portable` にある |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`: 昇格ヘルパー |
 | `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | コアのために、カーネルの Bluetooth ドライバーからコントローラーを引き継ぐ Linux 用ヘルパー |
 
@@ -489,6 +494,8 @@ Windows では、`audio-capture` は Windows Audio Session API（WASAPI）を使
   - システムループバックは既定の出力デバイスの音声を取り込み、既定のデバイスが変わると新しいデバイスに切り替えます。
   - 仮想デバイスは、BlueCaster 独自の仮想オーディオデバイス（スピーカーのみ）です。このデバイスはキャプチャストリームそのものなので、取り込み中にだけ存在し、ドライバーは不要です。同じ目的の [Windows ドライバー](../virtual-audio-driver-dev)は開発中です。
   - PipeWire は音声を要求されたレートに変換し、自身のリアルタイムスレッドで float32 を渡します。
+- **macOS**（`src/macos/`）: `cpal` クレートを使い、Core Audio を通して取り込みます。アプリ単位のソースはありません。
+  - 出力デバイスで再生中の音声は、プロセスタップで取り込みます。プロセスタップには、macOS 14.6 以降とユーザーの許可が必要です。
 - **アプリの音量**（`audio-devices`）: Windows の音量ミキサーと同じように、既定の出力でのアプリの音量とミュートを設定します。
   - セッションの音量は、ループバックのキャプチャに反映されます。
   - システムループバックでの配信中に、コアがその出力をミュートしている間（`bluecaster-core::mute_output`）も同様です。

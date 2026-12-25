@@ -81,6 +81,24 @@ python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewir
 
 `target/release/bluecaster-core --cli`로 프로그램을 시작하세요. 어댑터 접근 설정과 보낼 소리 선택은 [설치 가이드](setup#linux)에서 설명합니다.
 
+## macOS에서 빌드하기 {#macos}
+
+앱을 사용하려면 macOS 14.6 이상이 필요합니다. Xcode의 명령줄 도구(`xcode-select --install`)와 Rust를 설치한 다음 빌드하세요.
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release -p bluecaster-core-exe -p bluecaster-ui
+```
+
+`BlueCaster.app`을 `.dmg`로 패키징하려면 cargo-about을 설치하고 번들 스크립트를 실행하세요.
+
+```bash
+cargo install cargo-about --locked
+sh packaging/macos/build-bundle.sh
+```
+
+`.dmg`는 `target/dist`에 저장됩니다. 서명과 앱을 처음 열 때 사용자에게 표시되는 내용은 `installer/README.md`에 설명되어 있습니다.
+
 ## `--recursive` 없이 이미 클론한 경우 {#if-you-already-cloned-without---recursive}
 
 ```bash
@@ -118,7 +136,7 @@ BlueCaster/
 │   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
 │   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
-├── packaging/              Linux: udev rule and scripts for adapter access
+├── packaging/              Linux: udev rule and scripts for adapter access; macOS: app bundle script
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)

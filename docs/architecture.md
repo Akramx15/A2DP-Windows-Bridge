@@ -75,10 +75,14 @@ flowchart TB
   - The window receives a snapshot of the core's state, then each change.
   - Closing the window, or a window crash, does not stop the audio.
   - Closing only hides the window, so reopening it from the tray is instant.
-- **Linux and macOS have no window or tray icon yet.**
+- **On Linux and macOS, the core has no tray icon.**
   - `bluecaster-core` without `--cli` keeps running, and other programs control the core over its socket.
   - Only one core can own the socket. Starting a second core reports that BlueCaster is already running.
   - `bluecaster-core --quit`, Ctrl+C and `SIGTERM` stop the stream, release the adapter and remove the socket.
+- **macOS has a window and a menu bar item.** Linux has neither yet.
+  - The window starts the core if no core is running.
+  - The menu bar item belongs to the window's process. Its menu shows the connection, opens the window and quits BlueCaster.
+  - Closing the window leaves BlueCaster in the Dock, and the audio continues. Quitting BlueCaster also ends the core.
 - **The command line uses the same core.** `bluecaster-core.exe --cli` runs the core without the tray or IPC. The emulator test uses this mode.
 
 ## Transport: BTstack + WinUSB
@@ -277,7 +281,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/app` | `ui-host` | The window process's non-UI work: the connection to the core, in-app updates (signatures checked with `minisign-verify`), the service add-on, single-instance handling and the log. Off Windows, only the connection, single-instance handling and the log work |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Third-party crates with BlueCaster's changes, used in place of their crates.io versions |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: core, tray (`tray-icon` on a `tao` event loop), IPC server, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window. The window also builds on macOS, without the flyout; `os/windows` and `os/portable` hold the code that differs |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: the screens, controls and theme, built on GPUI (`gpui-kit`), and the tray flyout window. The window also builds on macOS, with a menu bar item instead of the flyout; `os/windows`, `os/macos` and `os/portable` hold the code that differs |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: the elevated helper |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | The Linux helper that takes over a controller from the kernel's Bluetooth driver for the core |
 
@@ -489,6 +493,8 @@ On Windows, `audio-capture` uses the Windows Audio Session API:
   - System loopback records the default output device and follows when the default changes.
   - The virtual device is BlueCaster's own virtual audio device (speaker only). The device is the capture stream itself, so it exists only during a capture and needs no driver. The [Windows driver](virtual-audio-driver-dev) for the same purpose is in development.
   - PipeWire converts the sound to the requested rate, and delivers float32 on its real-time thread.
+- **On macOS** (`src/macos/`), captures through Core Audio (`cpal` crate), without a single-application source.
+  - A process tap records what an output device plays. The tap requires macOS 14.6 or later and the user's permission.
 - **App volume** (`audio-devices`): sets an app's volume and mute on the default output, as Windows' volume mixer does.
   - A session's volume applies to loopback capture.
   - This holds even while the core mutes that output during a System Loopback stream (`bluecaster-core::mute_output`).

@@ -76,10 +76,14 @@ flowchart TB
   - Das Fenster erhält einen Snapshot des Kernzustands und danach jede Änderung.
   - Wird das Fenster geschlossen oder stürzt es ab, läuft der Ton weiter.
   - Beim Schließen wird das Fenster nur ausgeblendet, daher öffnet es sich über den Infobereich sofort wieder.
-- **Unter Linux und macOS gibt es noch kein Fenster und kein Symbol im Infobereich.**
+- **Unter Linux und macOS hat der Kern kein Symbol im Infobereich.**
   - `bluecaster-core` ohne `--cli` läuft dauerhaft, und andere Programme steuern den Kern über seinen Socket.
   - Nur ein Kern kann den Socket belegen. Wird ein zweiter Kern gestartet, meldet er, dass BlueCaster bereits läuft.
   - `bluecaster-core --quit`, Strg+C und `SIGTERM` stoppen den Stream, geben den Adapter frei und entfernen den Socket.
+- **Unter macOS gibt es ein Fenster und ein Symbol in der Menüleiste.** Unter Linux gibt es beides noch nicht.
+  - Das Fenster startet den Kern, wenn noch keiner läuft.
+  - Das Symbol in der Menüleiste gehört zum Prozess des Fensters. Sein Menü zeigt die Verbindung an, öffnet das Fenster und beendet BlueCaster.
+  - Wird das Fenster geschlossen, bleibt BlueCaster im Dock, und der Ton läuft weiter. Wird BlueCaster beendet, endet auch der Kern.
 - **Die Befehlszeile verwendet denselben Kern.** `bluecaster-core.exe --cli` führt den Kern ohne Infobereich und IPC aus. Der Emulatortest läuft auf diese Weise.
 
 ## Transport: BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ Der USB-Transport übernimmt die Wiederherstellungsschritte, die echte Adapter s
 BlueCasters eigener Stack (`bt-stack-host`) nutzt denselben USB-Transport. Außerhalb von Windows gibt es nur diesen Stack. Unter Windows wählt die Umgebungsvariable `BLUECASTER_STACK=rust` diesen Stack für die Entwicklung aus.
 
 - **Linux**: Der Transport übernimmt den Adapter über usbfs vom Bluetooth-Treiber des Kernels und gibt den Adapter beim Schließen an diesen Treiber zurück. Das Headset-Mikrofon nutzt isochrone Übertragungen. Die in BlueCaster enthaltene Kopie von `nusb` ergänzt die Unterstützung dafür.
+- **macOS**: Der Transport greift über IOKit auf den Adapter zu. Das Headset-Mikrofon nutzt wie unter Linux isochrone Übertragungen. Das Mikrofon wurde noch nicht mit einem Adapter getestet.
 - **Firmware**: `bt-stack` führt die Chip-Loader aus `bt-chips` aus, bevor es den Controller einrichtet. `realtek_common` deckt die meisten Realtek-Chips ab (RTL8761B und andere). Realtek-Chips ohne Loader lehnt `bt-stack` ab.
 - **Paketreihenfolge**: Ereignisse und ACL-Daten kommen über verschiedene USB-Endpunkte an und können sich daher überholen. `bt-engine` hält die Daten einer neuen Verbindung zurück, bis das Ereignis eintrifft, das die Verbindung ankündigt.
 - **LE Audio**: `bt-stack-host` gibt auch LE Audio, Auracast-Übertragungen und den Ton für Hörgeräte (ASHA) aus. Dieser Teil lief bisher nur mit dem Emulator. `bt-engine` erkennt empfangene ISO-Daten auf der Bulk-Pipe am Handle ihres Streams.
@@ -265,7 +270,7 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/transport` | `driver-logic` | Was BlueCasters eigener USB-Treiber entscheidet, ohne Windows aufzurufen. So lässt sich diese Logik ohne das Driver Kit testen. Nur der Treiber verwendet das Crate |
 | `crates/transport` | `driver-info` | Was Windows über einen USB-Adapter und seinen Treiber weiß, als reine Daten: das Gerät mit seinen IDs und seinem Status, INF-Dateien von Treiberpaketen, von Werkzeugen wie Zadig erzeugte Pakete, der installierte Treiber. `win-sys` liest die Daten, `bt-chips` und der Kern werten sie aus |
 | `crates/platform` | `win-sys` | Win32-APIs ohne Rust-Bibliothek: MMCSS, das Standard-Audiogerät (IPolicyConfig), die WLAN-API (AFH), Energiebenachrichtigungen, der Run-Schlüssel, Medientasten, die DACL der Pipe, Rechteerhöhung, die WinUSB-Treiberzuweisung (SetupAPI) und das Windows-Bluetooth (seine Funkmodule, gekoppelten Geräte und Link Keys) |
-| `crates/platform` | `mac-sys` | macOS-APIs ohne sichere Rust-Bibliothek: das Scheduling der Audio-Threads, die Anschlussart eines Audiogeräts, seine Lautstärke, das Standardgerät, Benachrichtigungen bei Änderungen an den Geräten, die gemeinsame Uhr, Ruhezustand und Aufwachen, die Stromquelle, die macOS-Version sowie CPU-Zeit und Threads des Prozesses. Auf anderen Systemen leer |
+| `crates/platform` | `mac-sys` | macOS-APIs ohne sichere Rust-Bibliothek: das Scheduling der Audio-Threads, die Anschlussart eines Audiogeräts, seine Lautstärke, das Standardgerät, Benachrichtigungen bei Änderungen an den Geräten, die gemeinsame Uhr, Ruhezustand und Aufwachen, die Stromquelle, die macOS-Version, CPU-Zeit und Threads des Prozesses sowie das Symbol in der Menüleiste. Auf anderen Systemen leer |
 | `crates/platform` | `os-api` | Was der Kern vom Betriebssystem braucht, mit einem Trait pro Aufgabe (verschlüsselte Dateien, USB-Adapter, das Windows-Bluetooth, WLAN, Energie, Systeminformationen, der Prozess, Eingabe, Namen), und die zugehörigen Datentypen |
 | `crates/platform` | `os-host` | Implementiert die Traits von `os-api`: unter Windows mit `win-sys`, unter macOS mit `mac-sys` und unter Linux über den Kernel und D-Bus |
 | `crates/platform` | `ipc` | Die Protokolltypen, die Kern und Fenster gemeinsam nutzen (serde; TypeScript-Typen mit `ts-rs` generiert), das Aufteilen der Nachrichten in Frames und der Unix-Domain-Socket für Linux und macOS |
@@ -277,7 +282,7 @@ Alle anderen Crates bekommen über einen Hook oder einen Trait, was sie vom Betr
 | `crates/app` | `ui-host` | Die Aufgaben des Fensterprozesses ohne Oberfläche: die Verbindung zum Kern, In-App-Updates (Signaturen mit `minisign-verify` geprüft), das Dienst-Add-on, die Einzelinstanz-Prüfung und das Protokoll. Außerhalb von Windows funktionieren nur die Verbindung, die Einzelinstanz-Prüfung und das Protokoll |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Crates von Drittanbietern mit Änderungen von BlueCaster, die ihre Versionen von crates.io ersetzen |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: Kern, Infobereich (`tray-icon` auf einer `tao`-Ereignisschleife), IPC-Server, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: die Seiten, Steuerelemente und das Design, gebaut auf GPUI (`gpui-kit`), sowie das Fenster des Flyouts im Infobereich. Das Fenster lässt sich auch unter macOS bauen, dort ohne Flyout. Der abweichende Code liegt in `os/windows` und `os/portable` |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: die Seiten, Steuerelemente und das Design, gebaut auf GPUI (`gpui-kit`), sowie das Fenster des Flyouts im Infobereich. Das Fenster lässt sich auch unter macOS bauen, dort mit einem Symbol in der Menüleiste statt des Flyouts. Der abweichende Code liegt in `os/windows`, `os/macos` und `os/portable` |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: das Hilfsprogramm mit Administratorrechten |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | Das Linux-Hilfsprogramm, das für den Kern einen Controller vom Bluetooth-Treiber des Kernels übernimmt |
 
@@ -489,6 +494,8 @@ Unter Windows verwendet `audio-capture` die Windows Audio Session API:
   - Der System-Loopback nimmt das Standardausgabegerät auf und wechselt mit, wenn sich das Standardgerät ändert.
   - Das virtuelle Gerät ist BlueCasters eigenes virtuelles Audiogerät (nur Lautsprecher). Das Gerät ist der Aufnahme-Stream selbst. Es existiert daher nur während einer Aufnahme und braucht keinen Treiber. Der [Windows-Treiber](../virtual-audio-driver-dev) für denselben Zweck ist in Entwicklung.
   - PipeWire wandelt den Ton in die angeforderte Abtastrate um und liefert float32 auf seinem Echtzeit-Thread.
+- **Unter macOS** (`src/macos/`): nimmt über Core Audio auf (Crate `cpal`), ohne eine Quelle für eine einzelne Anwendung.
+  - Ein Process Tap nimmt auf, was ein Ausgabegerät wiedergibt. Er setzt macOS 14.6 oder neuer und die Erlaubnis des Benutzers voraus.
 - **Lautstärke pro App** (`audio-devices`): stellt Lautstärke und Stummschaltung einer App auf der Standardausgabe ein, wie der Lautstärkemixer von Windows.
   - Die Lautstärke einer Sitzung wirkt sich auf die Loopback-Aufnahme aus.
   - Das gilt auch, wenn der Kern diese Ausgabe während eines Streams mit System-Loopback stummschaltet (`bluecaster-core::mute_output`).

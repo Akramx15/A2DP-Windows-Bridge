@@ -76,10 +76,14 @@ flowchart TB
   - 視窗會先收到核心狀態的快照，之後再收到每一項變更。
   - 關閉視窗或視窗當機，都不會停止音訊。
   - 關閉視窗只是將視窗隱藏，因此從系統匣重新開啟時會立即出現。
-- **Linux 與 macOS 上目前沒有視窗，也沒有系統匣圖示。**
+- **在 Linux 與 macOS 上，核心沒有系統匣圖示。**
   - 不加 `--cli` 啟動的 `bluecaster-core` 會持續執行，其他程式可以透過核心的 socket 控制核心。
   - 只有一個核心能擁有這個 socket。啟動第二個核心時，會顯示 BlueCaster 已在執行。
   - `bluecaster-core --quit`、Ctrl+C 與 `SIGTERM` 會停止串流、釋放介面卡並移除 socket。
+- **macOS 上有視窗與選單列圖示。** Linux 上目前兩者都沒有。
+  - 如果沒有執行中的核心，視窗會啟動核心。
+  - 選單列圖示屬於視窗的處理程序。圖示的選單可以顯示連線狀態、開啟視窗與結束 BlueCaster。
+  - 關閉視窗後，BlueCaster 會留在 Dock 中，聲音會繼續播放。結束 BlueCaster 時，核心也會一併結束。
 - **命令列使用同一個核心。** `bluecaster-core.exe --cli` 會在沒有系統匣與 IPC 的情況下執行核心。模擬器測試就是使用這個模式。
 
 ## 傳輸：BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ USB 傳輸層保留了 v1 時實際介面卡所需的復原步驟，讓下一個
 BlueCaster 自有的協定堆疊（`bt-stack-host`）使用同一個 USB 傳輸層。在 Windows 以外的系統上，這是唯一的協定堆疊。在 Windows 上，開發時可以用環境變數 `BLUECASTER_STACK=rust` 選用這個協定堆疊。
 
 - **Linux**：傳輸層透過 usbfs 從 Linux 核心的藍牙驅動程式接手介面卡，關閉時再把介面卡交還給該驅動程式。耳機麥克風使用等時傳輸，BlueCaster 內附的 `nusb` 副本加入了對它的支援。
+- **macOS**：傳輸層透過 IOKit 存取介面卡。耳機麥克風與 Linux 上一樣使用等時傳輸。麥克風尚未搭配介面卡測試過。
 - **韌體**：`bt-stack` 會在設定控制器之前執行 `bt-chips` 的晶片載入程式。`realtek_common` 涵蓋大多數 Realtek 晶片（RTL8761B 等）。`bt-stack` 會拒絕沒有載入程式的 Realtek 晶片。
 - **封包順序**：事件與 ACL 資料經由不同的 USB 端點送達，因此送達的順序可能顛倒。`bt-engine` 會先保留新連結的資料，等到宣告該連結的事件送達為止。
 - **LE Audio**：`bt-stack-host` 也支援播放 LE Audio、Auracast 廣播與助聽器（ASHA）音訊。這個部分目前只在模擬器上執行過。`bt-engine` 會依串流控制代碼辨識從 bulk 管道收到的 ISO 資料。
@@ -265,7 +270,7 @@ flowchart LR
 | `crates/transport` | `driver-logic` | BlueCaster 自有 USB 驅動程式中不需呼叫 Windows 就能做出的判斷，因此不用驅動程式套件也能測試。只有該驅動程式使用 |
 | `crates/transport` | `driver-info` | 以純資料表示 Windows 中有關 USB 介面卡及其驅動程式的資訊：裝置的 ID 和狀態、驅動程式套件的 INF、Zadig 等工具產生的套件、已安裝的驅動程式。由 `win-sys` 讀取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 沒有 Rust 程式庫的 Win32 API：MMCSS、預設音訊裝置（IPolicyConfig）、WLAN API（AFH）、電源通知、Run 機碼、媒體鍵、管道的 DACL、提高權限、WinUSB 驅動程式指派（SetupAPI），以及 Windows 本身的藍牙（其無線電、已配對的裝置與連結金鑰） |
-| `crates/platform` | `mac-sys` | 沒有安全 Rust 程式庫的 macOS API：音訊執行緒的排程、音訊裝置的連接方式與音量、預設裝置、裝置變更通知、共用時鐘、睡眠與喚醒、電源來源、macOS 版本，以及處理程序的 CPU 時間與執行緒。在其他系統上為空 |
+| `crates/platform` | `mac-sys` | 沒有安全 Rust 程式庫的 macOS API：音訊執行緒的排程、音訊裝置的連接方式與音量、預設裝置、裝置變更通知、共用時鐘、睡眠與喚醒、電源來源、macOS 版本、處理程序的 CPU 時間與執行緒，以及選單列圖示。在其他系統上為空 |
 | `crates/platform` | `os-api` | 核心需要作業系統提供的功能：每種角色一個 trait（加密檔案、USB 介面卡、Windows 本身的藍牙、Wi-Fi、電源、系統資訊、處理程序、輸入、名稱）及其資料型別 |
 | `crates/platform` | `os-host` | 實作 `os-api` 的 trait：在 Windows 上使用 `win-sys`，在 macOS 上使用 `mac-sys`，在 Linux 上使用 Linux 核心與 D-Bus |
 | `crates/platform` | `ipc` | 核心與視窗共用的通訊協定型別（serde；TypeScript 型別以 `ts-rs` 產生）、訊息的訊框處理，以及供 Linux 與 macOS 使用的 Unix 網域 socket |
@@ -277,7 +282,7 @@ flowchart LR
 | `crates/app` | `ui-host` | 視窗處理程序中與 UI 無關的工作：與核心的連線、應用程式內更新（以 `minisign-verify` 驗證簽章）、服務附加元件、單一執行個體處理與記錄。在 Windows 以外的系統上，只有與核心的連線、單一執行個體處理與記錄可以運作 |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 經 BlueCaster 修改的第三方 crate，用來取代其 crates.io 版本 |
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、系統匣（在 `tao` 事件迴圈上使用 `tray-icon`）、IPC 伺服器、`--cli` |
-| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗。視窗也能在 macOS 上建置，但沒有系統匣視窗；`os/windows` 與 `os/portable` 包含各系統不同的程式碼 |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：以 GPUI（`gpui-kit`）建構的畫面、控制項與佈景主題，以及系統匣視窗。視窗也能在 macOS 上建置，並以選單列圖示取代系統匣視窗；`os/windows`、`os/macos` 與 `os/portable` 包含各系統不同的程式碼 |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提高權限的輔助程式 |
 | `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | Linux 上的輔助程式，替 BlueCaster 的核心從 Linux 核心的藍牙驅動程式接手控制器 |
 
@@ -489,6 +494,8 @@ flowchart TD
   - 系統回送會錄製預設輸出裝置，預設裝置變更時也會跟著切換。
   - 虛擬裝置是 BlueCaster 自有的虛擬音訊裝置（僅喇叭）。這個裝置就是擷取串流本身，因此只在擷取期間存在，也不需要驅動程式。用途相同的 [Windows 驅動程式](../virtual-audio-driver-dev) 正在開發中。
   - PipeWire 會把聲音轉換成要求的取樣率，並在自己的即時執行緒上以 float32 提供。
+- **在 macOS 上**（`src/macos/`）：透過 Core Audio（`cpal` crate）擷取，沒有單一應用程式的音源。
+  - 輸出裝置播放的聲音會透過 process tap 錄製。這需要 macOS 14.6 以上版本，以及使用者的許可。
 - **應用程式音量**（`audio-devices`）：與 Windows 的音量混音程式一樣，設定預設輸出上各應用程式的音量與靜音。
   - 工作階段的音量會套用到回送擷取。
   - 即使核心在系統回送串流期間將該輸出靜音（`bluecaster-core::mute_output`），這一點仍然成立。

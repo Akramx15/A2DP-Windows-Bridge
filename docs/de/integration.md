@@ -48,7 +48,7 @@ Bis 2.0.x hieß die Pipe `\\.\pipe\a2dpwb-<user SID>`. BlueCaster 3.0.0 bedient 
 
 ### Der Socket unter Linux und macOS {#socket}
 
-Die Unterstützung für Linux und macOS ist experimentell. Ein Fenster und ein Symbol im Infobereich gibt es dort noch nicht. Starten Sie den Kern mit `bluecaster-core` und beenden Sie ihn mit `bluecaster-core --quit`. Der Kern wartet auf einem Unix-Domain-Stream-Socket:
+Die Unterstützung für Linux und macOS ist experimentell. Unter macOS startet das Fenster den Kern automatisch. Unter Linux gibt es noch kein Fenster. Um den Kern ohne Fenster auszuführen, starten Sie ihn mit `bluecaster-core` und beenden Sie ihn mit `bluecaster-core --quit`. Unter macOS liegt dieses Programm in `BlueCaster.app/Contents/MacOS`. Der Kern wartet auf einem Unix-Domain-Stream-Socket:
 
 | System | Pfad |
 |:-------|:-----|

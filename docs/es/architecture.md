@@ -76,10 +76,14 @@ flowchart TB
   - La ventana recibe una instantánea del estado del núcleo y después cada cambio.
   - Cerrar la ventana, o que la ventana se bloquee, no detiene el audio.
   - Cerrar la ventana solo la oculta, así que volver a abrirla desde la bandeja es instantáneo.
-- **En Linux y macOS todavía no hay ventana ni icono de la bandeja.**
+- **En Linux y macOS, el núcleo no tiene icono de la bandeja.**
   - `bluecaster-core` sin `--cli` sigue en ejecución, y otros programas controlan el núcleo a través de su socket.
   - Solo un núcleo puede usar el socket. Si se inicia un segundo núcleo, este indica que BlueCaster ya está en ejecución.
   - `bluecaster-core --quit`, Ctrl+C y `SIGTERM` detienen la transmisión, liberan el adaptador y eliminan el socket.
+- **macOS tiene una ventana y un icono en la barra de menús.** Linux todavía no tiene ninguno de los dos.
+  - La ventana inicia el núcleo si no hay ninguno en ejecución.
+  - El icono de la barra de menús pertenece al proceso de la ventana. Su menú muestra la conexión, abre la ventana y cierra BlueCaster por completo.
+  - Al cerrar la ventana, BlueCaster permanece en el Dock y el audio continúa. Al salir de BlueCaster, también termina el núcleo.
 - **La línea de comandos usa el mismo núcleo.** `bluecaster-core.exe --cli` ejecuta el núcleo sin bandeja ni IPC. La prueba con el emulador usa este modo.
 
 ## Transporte: BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ El transporte USB conserva los pasos de recuperación que necesitaron los adapta
 La pila propia de BlueCaster (`bt-stack-host`) usa el mismo transporte USB. Es la única pila fuera de Windows. En Windows, la variable de entorno `BLUECASTER_STACK=rust` selecciona esta pila para el desarrollo.
 
 - **Linux**: El transporte toma el adaptador del controlador Bluetooth del kernel a través de usbfs y, al cerrar, lo devuelve a ese controlador. El micrófono de los auriculares usa transferencias isócronas. La copia de `nusb` incluida en BlueCaster añade compatibilidad con ellas.
+- **macOS**: El transporte accede al adaptador a través de IOKit. El micrófono de los auriculares usa transferencias isócronas, como en Linux. El micrófono aún no se ha probado con un adaptador.
 - **Firmware**: `bt-stack` ejecuta los cargadores de chips de `bt-chips` antes de configurar el controlador HCI. `realtek_common` cubre la mayoría de los chips Realtek (RTL8761B y otros). `bt-stack` rechaza los chips Realtek que no tienen cargador.
 - **Orden de los paquetes**: Los eventos y los datos ACL llegan por endpoints USB distintos, así que pueden llegar desordenados. `bt-engine` retiene los datos de un enlace nuevo hasta que llega el evento que anuncia ese enlace.
 - **LE Audio**: `bt-stack-host` también reproduce LE Audio, transmisiones Auracast y audio para audífonos (ASHA). Por ahora, esta parte solo se ha ejecutado con el emulador. `bt-engine` usa el identificador (handle) de la transmisión para reconocer los datos ISO que llegan por la canalización bulk.
@@ -265,7 +270,7 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/transport` | `driver-logic` | Lo que el controlador USB propio de BlueCaster decide sin llamar a Windows, para poder probarlo sin el kit de controladores. Solo lo usa ese controlador |
 | `crates/transport` | `driver-info` | Lo que Windows sabe de un adaptador USB y de su controlador, como datos simples: el dispositivo con sus identificadores y su estado, los INF de los paquetes de controladores, los paquetes generados por herramientas como Zadig y el controlador instalado. `win-sys` lee los datos; `bt-chips` y el núcleo los utilizan |
 | `crates/platform` | `win-sys` | API de Win32 sin biblioteca de Rust: MMCSS, el dispositivo de audio predeterminado (IPolicyConfig), la API WLAN (AFH), las notificaciones de energía, la clave Run, las teclas multimedia, la DACL de la canalización, la elevación, la asignación del controlador WinUSB (SetupAPI) y el Bluetooth propio de Windows (sus radios, dispositivos emparejados y claves de enlace) |
-| `crates/platform` | `mac-sys` | API de macOS sin una biblioteca segura de Rust: la planificación de los hilos de audio, el tipo de conexión de un dispositivo de audio, su volumen, el dispositivo predeterminado, los avisos cuando cambian los dispositivos, el reloj compartido, la suspensión y la reactivación, la fuente de alimentación, la versión de macOS, y el tiempo de CPU y los hilos del proceso. Vacío en los demás sistemas |
+| `crates/platform` | `mac-sys` | API de macOS sin una biblioteca segura de Rust: la planificación de los hilos de audio, el tipo de conexión de un dispositivo de audio, su volumen, el dispositivo predeterminado, los avisos cuando cambian los dispositivos, el reloj compartido, la suspensión y la reactivación, la fuente de alimentación, la versión de macOS, el tiempo de CPU y los hilos del proceso, y el icono de la barra de menús. Vacío en los demás sistemas |
 | `crates/platform` | `os-api` | Lo que el núcleo necesita del sistema operativo, con un trait por función (archivos cifrados, adaptadores USB, el Bluetooth propio de Windows, Wi-Fi, energía, información del sistema, el proceso, entrada y nombres), y sus tipos de datos |
 | `crates/platform` | `os-host` | Implementa los traits de `os-api`: con `win-sys` en Windows, con `mac-sys` en macOS, y con el kernel y D-Bus en Linux |
 | `crates/platform` | `ipc` | Los tipos del protocolo compartidos por el núcleo y la ventana (serde; tipos de TypeScript generados con `ts-rs`), la delimitación de los mensajes en tramas y el socket de dominio Unix para Linux y macOS |
@@ -277,7 +282,7 @@ Los demás crates obtienen lo que necesitan del sistema operativo mediante un ho
 | `crates/app` | `ui-host` | El trabajo del proceso de la ventana que no es interfaz: la conexión con el núcleo, las actualizaciones desde la aplicación (firmas comprobadas con `minisign-verify`), el complemento de servicio, el control de instancia única y el registro. Fuera de Windows solo funcionan la conexión, el control de instancia única y el registro |
 | `crates/vendored` | `nusb`, `gpui-pre-windows`, `accesskit-windows` | Crates de terceros con cambios de BlueCaster, que sustituyen a sus versiones de crates.io |
 | `app/src` | `bluecaster-core-exe` (`app/src/core`) | `bluecaster-core.exe`: núcleo, bandeja (`tray-icon` sobre un bucle de eventos `tao`), servidor IPC, `--cli` |
-| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: las pantallas, los controles y el tema, creados sobre GPUI (`gpui-kit`), y la ventana del panel desplegable de la bandeja. La ventana también se compila en macOS, sin el panel desplegable; `os/windows` y `os/portable` contienen el código que difiere |
+| `app/src` | `bluecaster-ui` (`app/src/ui`) | `bluecaster.exe`: las pantallas, los controles y el tema, creados sobre GPUI (`gpui-kit`), y la ventana del panel desplegable de la bandeja. La ventana también se compila en macOS, con un icono en la barra de menús en lugar del panel desplegable; `os/windows`, `os/macos` y `os/portable` contienen el código que difiere |
 | `app/src` | `bluecaster-driver` (`app/src/driver`) | `bluecaster-driver.exe`: el auxiliar elevado |
 | `app/src` | `bluecaster-hci-open` (`app/src/hci-open`) | El programa auxiliar de Linux que toma un controlador HCI del controlador Bluetooth del kernel para el núcleo |
 
@@ -489,6 +494,8 @@ En Windows, `audio-capture` usa Windows Audio Session API:
   - El loopback del sistema graba el dispositivo de salida predeterminado y sigue al nuevo dispositivo cuando el predeterminado cambia.
   - El dispositivo virtual es el dispositivo de audio virtual propio de BlueCaster (solo altavoz). El dispositivo es el propio flujo de captura, así que solo existe durante una captura y no necesita controlador. El [controlador de Windows](../virtual-audio-driver-dev) con el mismo fin está en desarrollo.
   - PipeWire convierte el sonido a la frecuencia solicitada y entrega float32 en su hilo de tiempo real.
+- **En macOS** (`src/macos/`), captura a través de Core Audio (crate `cpal`), sin origen de una sola aplicación.
+  - Un «process tap» graba lo que reproduce un dispositivo de salida. Requiere macOS 14.6 o posterior y el permiso del usuario.
 - **Volumen de la aplicación** (`audio-devices`): ajusta el volumen y el silencio de una aplicación en la salida predeterminada, como hace el mezclador de volumen de Windows.
   - El volumen de una sesión se aplica a la captura loopback.
   - Esto se mantiene incluso mientras el núcleo silencia esa salida durante una transmisión con Loopback del sistema (`bluecaster-core::mute_output`).

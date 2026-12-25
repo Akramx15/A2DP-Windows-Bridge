@@ -76,10 +76,14 @@ flowchart TB
   - 窗口先接收核心状态的快照，之后接收每次变更。
   - 关闭窗口或窗口崩溃都不会中断音频。
   - 关闭窗口只是将其隐藏，因此从托盘重新打开会立即显示。
-- **Linux 和 macOS 上还没有窗口和托盘图标。**
+- **在 Linux 和 macOS 上，核心没有托盘图标。**
   - 不带 `--cli` 启动的 `bluecaster-core` 会持续运行，其他程序通过核心的套接字控制核心。
   - 套接字只能由一个核心占用。启动第二个核心时，会提示 BlueCaster 已在运行。
   - `bluecaster-core --quit`、Ctrl+C 和 `SIGTERM` 会停止串流、释放适配器并删除套接字。
+- **macOS 上有窗口和菜单栏图标。** Linux 上目前两者都没有。
+  - 如果没有正在运行的核心，窗口会启动核心。
+  - 菜单栏图标属于窗口的进程。图标的菜单可以显示连接状态、打开窗口和退出 BlueCaster。
+  - 关闭窗口后，BlueCaster 会留在程序坞中，声音继续播放。退出 BlueCaster 时，核心也会结束。
 - **命令行使用同一个核心。** `bluecaster-core.exe --cli` 在没有托盘和 IPC 的情况下运行核心。模拟器测试就是以这种方式运行的。
 
 ## 传输层：BTstack + WinUSB {#transport-btstack--winusb}
@@ -138,6 +142,7 @@ USB 传输层保留了 v1 中真实适配器所需的恢复措施，这样下一
 BlueCaster 自有的协议栈（`bt-stack-host`）使用同一个 USB 传输层。在 Windows 以外的系统上，它是唯一的协议栈。在 Windows 上，开发时可以用环境变量 `BLUECASTER_STACK=rust` 选择这个协议栈。
 
 - **Linux**：传输层通过 usbfs 从内核的蓝牙驱动程序手中接管适配器，关闭时再把适配器交还给该驱动程序。耳机麦克风使用等时传输，BlueCaster 自带的 `nusb` 副本增加了对它的支持。
+- **macOS**：传输层通过 IOKit 访问适配器。与 Linux 上一样，耳机麦克风使用等时传输。麦克风尚未用适配器测试过。
 - **固件**：`bt-stack` 在设置控制器之前运行 `bt-chips` 中的芯片加载程序。`realtek_common` 涵盖大多数 Realtek 芯片（RTL8761B 等）。`bt-stack` 会拒绝没有加载程序的 Realtek 芯片。
 - **数据包顺序**：事件和 ACL 数据经由不同的 USB 端点到达，因此到达顺序可能错乱。`bt-engine` 会暂存新链路的数据，直到通告该链路的事件到达。
 - **LE Audio**：`bt-stack-host` 还支持播放 LE Audio、Auracast 广播和助听器（ASHA）音频。这部分目前只在模拟器上运行过。`bt-engine` 根据流句柄识别从 bulk 管道收到的 ISO 数据。
@@ -265,7 +270,7 @@ flowchart LR
 | `crates/transport` | `driver-logic` | BlueCaster 自有 USB 驱动程序中无需调用 Windows 就能做出的判断，因此不用驱动程序工具包也能测试。只有该驱动程序使用 |
 | `crates/transport` | `driver-info` | 以纯数据表示 Windows 中有关 USB 适配器及其驱动程序的信息：设备的 ID 和状态、驱动程序包的 INF、Zadig 等工具生成的程序包、已安装的驱动程序。由 `win-sys` 读取，供 `bt-chips` 和核心使用 |
 | `crates/platform` | `win-sys` | 没有 Rust 库可用的 Win32 API：MMCSS、默认音频设备（IPolicyConfig）、WLAN API（AFH）、电源通知、Run 注册表项、媒体键、管道的 DACL、权限提升、WinUSB 驱动程序分配（SetupAPI），以及 Windows 自带的蓝牙（其无线电、已配对设备和链接密钥） |
-| `crates/platform` | `mac-sys` | 没有安全的 Rust 库可用的 macOS API：音频线程的调度、音频设备的连接方式及其音量、默认设备、设备变更通知、共享时钟、睡眠和唤醒、电源、macOS 版本，以及进程的 CPU 时间和线程。在其他系统上为空 |
+| `crates/platform` | `mac-sys` | 没有安全的 Rust 库可用的 macOS API：音频线程的调度、音频设备的连接方式及其音量、默认设备、设备变更通知、共享时钟、睡眠和唤醒、电源、macOS 版本、进程的 CPU 时间和线程，以及菜单栏图标。在其他系统上为空 |
 | `crates/platform` | `os-api` | 核心需要操作系统提供的功能：每种角色一个 trait（加密文件、USB 适配器、Windows 自带的蓝牙、Wi-Fi、电源、系统信息、进程、输入、名称）及其数据类型 |
 | `crates/platform` | `os-host` | 实现 `os-api` 的 trait：在 Windows 上使用 `win-sys`，在 macOS 上使用 `mac-sys`，在 Linux 上使用内核和 D-Bus |
 | `crates/platform` | `ipc` | 核心与窗口共享的协议类型（serde；用 `ts-rs` 生成 TypeScript 类型）、消息分帧，以及用于 Linux 和 macOS 的 Unix 域套接字 |
@@ -277,7 +282,7 @@ flowchart LR
 | `crates/app` | `ui-host` | 窗口进程中与界面无关的工作：与核心的连接、应用内更新（用 `minisign-verify` 校验签名）、服务附加组件、单实例处理和日志。在 Windows 以外的系统上，只有与核心的连接、单实例处理和日志可用 |
 | `crates/vendored` | `nusb`、`gpui-pre-windows`、`accesskit-windows` | 经 BlueCaster 修改的第三方 crate，用来替代其 crates.io 版本 |
 | `app/src` | `bluecaster-core-exe`（`app/src/core`） | `bluecaster-core.exe`：核心、托盘（`tao` 事件循环上的 `tray-icon`）、IPC 服务器、`--cli` |
-| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：基于 GPUI（`gpui-kit`）的页面、控件和主题，以及托盘浮出窗口。窗口也可以在 macOS 上构建，但不含浮出窗口；不同系统的代码分别位于 `os/windows` 和 `os/portable` |
+| `app/src` | `bluecaster-ui`（`app/src/ui`） | `bluecaster.exe`：基于 GPUI（`gpui-kit`）的页面、控件和主题，以及托盘浮出窗口。窗口也可以在 macOS 上构建，在那里以菜单栏图标代替浮出窗口；不同系统的代码分别位于 `os/windows`、`os/macos` 和 `os/portable` |
 | `app/src` | `bluecaster-driver`（`app/src/driver`） | `bluecaster-driver.exe`：提升权限运行的辅助程序 |
 | `app/src` | `bluecaster-hci-open`（`app/src/hci-open`） | Linux 上的辅助程序，替核心从内核的蓝牙驱动程序手中接管控制器 |
 
@@ -489,6 +494,8 @@ flowchart TD
   - 系统环回录制默认输出设备，默认设备更改时会跟着切换。
   - 虚拟设备是 BlueCaster 自有的虚拟音频设备（仅扬声器）。这个设备就是捕获流本身，因此只在捕获期间存在，也不需要驱动程序。用途相同的 [Windows 驱动程序](../virtual-audio-driver-dev)正在开发中。
   - PipeWire 把声音转换为所请求的采样率，并在自己的实时线程上以 float32 提供。
+- **在 macOS 上**（`src/macos/`）：通过 Core Audio（`cpal` crate）捕获，没有单个应用的音源。
+  - 输出设备播放的声音通过进程 tap（process tap）录制。这需要 macOS 14.6 或更高版本，以及用户的许可。
 - **应用音量**（`audio-devices`）：像 Windows 的音量合成器一样，在默认输出上设置应用的音量和静音。
   - 会话的音量会作用于环回捕获。
   - 即使在系统环回串流期间核心将该输出静音，也是如此（`bluecaster-core::mute_output`）。

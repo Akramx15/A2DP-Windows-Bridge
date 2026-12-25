@@ -81,6 +81,24 @@ python3 tools/emu/pipewire_session.py cargo test -p audio-capture --test pipewir
 
 Starten Sie das Programm mit `target/release/bluecaster-core --cli`. Die [Einrichtung](setup#linux) erklärt, wie Sie den Zugriff auf den Adapter einrichten und auswählen, was gesendet wird.
 
+## Unter macOS bauen {#macos}
+
+Die App setzt macOS 14.6 oder neuer voraus. Installieren Sie die Befehlszeilenwerkzeuge von Xcode (`xcode-select --install`) und Rust, und bauen Sie dann:
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release -p bluecaster-core-exe -p bluecaster-ui
+```
+
+Um `BlueCaster.app` in eine `.dmg`-Datei zu packen, installieren Sie cargo-about und führen Sie das Bundle-Skript aus:
+
+```bash
+cargo install cargo-about --locked
+sh packaging/macos/build-bundle.sh
+```
+
+Die `.dmg`-Datei wird in `target/dist` gespeichert. `installer/README.md` erklärt die Signierung und was Benutzer beim ersten Öffnen der App sehen.
+
 ## Wenn Sie bereits ohne `--recursive` geklont haben {#if-you-already-cloned-without---recursive}
 
 ```bash
@@ -118,7 +136,7 @@ BlueCaster/
 │   ├── bluecaster-usb/     USB driver for the Bluetooth adapter
 │   └── bluecaster-audio/   Virtual audio cable
 ├── installer/              Release script, Inno Setup script, updater notes (installer/README.md)
-├── packaging/              Linux: udev rule and scripts for adapter access
+├── packaging/              Linux: udev rule and scripts for adapter access; macOS: app bundle script
 ├── compat/                 MSVC compatibility headers for the AOSP code
 ├── docs/                   Documentation (this site)
 ├── extern/                 Third-party C libraries (git submodules)
