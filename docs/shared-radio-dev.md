@@ -27,13 +27,12 @@ flowchart LR
 
 The section is on **Tools > Peripherals**, beside BlueCaster's own keyboards and
 mice. It appears once **Peripherals** is turned on under **Tools > Choose tools**
-and confirmed. Without a usable Intel or MediaTek adapter, the section says so
-instead.
+and confirmed. Without a usable adapter, the section says so instead.
 
 1. Select the adapter.
 2. Scan for the peripherals, or type an address, and add them to the list (up to
    eight).
-3. Turn on **Share LE peripherals with Windows (Intel and MediaTek only)**.
+3. Turn on **Share BLE peripherals with Windows**.
 4. Start a new classic connection and pair the peripherals in Windows Settings.
 
 Windows can have up to three connections at a time, LE and classic combined
@@ -62,11 +61,9 @@ broker matches peripherals by address.
 
 ## Requirements
 
-- **Adapter**: an Intel adapter, or a MediaTek chip that BlueCaster loads firmware
-  into. The shared transport runs only these two firmware loaders before it opens
-  the adapter. On an MT7922 with 3.2.0-beta.1 (2026-12-20 and 2026-12-23, #983),
-  sharing reached **Ready** and LDAC 990 kbps kept playing, but Windows did not
-  accept the radio, so no peripheral could be paired.
+- **Adapter**: any adapter that BlueCaster can play audio through. BlueCaster checks
+  whether the adapter can share each time the adapter starts (see
+  [Which adapters can share](#which-adapters-can-share)).
 - **Driver**: WinUSB, or BlueCaster's own driver while **Developer > Adapters >
   BlueCaster driver** is on (see [the driver method note](driver-method-dev.md)).
 - **usbip-win2**: the signed virtual host controller and its client, in the default
@@ -77,16 +74,16 @@ broker matches peripherals by address.
 
 No other process or runtime takes part, apart from usbip-win2.
 
-- **Opening the adapter.** The Intel or MediaTek firmware loader runs first, on a
-  plain USB transport. The shared transport then reopens the adapter. Both use the
-  link the adapter is bound to (`usb_backend`: WinUSB or BlueCaster's own driver).
+- **Opening the adapter.** The chip is set up first, as for ordinary audio (see
+  [Chip setup](#chip-setup)). The setup and the shared transport use the link the
+  adapter is bound to (`usb_backend`: WinUSB or BlueCaster's own driver).
 - **Broker** (`hci-transport/src/shared/broker.rs`). The broker sits between the
   adapter, the classic audio stack and Windows. Classic audio goes from the stack
   to the adapter on the stack's own thread.
 - **Virtual controller.** For the lifetime of the shared transport, the core serves
   a virtual USB Bluetooth controller (1209:BC03) over USB/IP on an ephemeral
   loopback port (`shared/usbip.rs`). `usbip.exe attach` attaches it once the
-  radio's public address is known.
+  adapter's public address is known and the adapter has passed the sharing check.
 - **Windows' commands.** The virtual controller answers Windows' initialization and
   settings itself (`shared/vhci.rs`, the answers of Bumble's controller it was
   first built on). The broker sends everything that goes to the air to the adapter.
@@ -110,7 +107,7 @@ as `AdapterState::shared_radio`:
 | Waiting for Windows | The virtual controller is not attached yet |
 | Ready | Pair or connect the peripherals in Windows |
 | Connected | |
-| Stopped, with its error | Usually usbip-win2 is missing. Classic audio continues |
+| Stopped, with its error | Usually usbip-win2 is missing, or the adapter cannot share. Classic audio continues |
 
 Once a second, the core also reports:
 
@@ -126,6 +123,76 @@ chart of the 99th percentile.
 | The rules and their tests | `ui-model/src/view/shared_radio.rs` |
 | The Share with Windows section on **Tools > Peripherals** | `ui/src/screens/shared_radio.rs` |
 | **Diagnostics > Sharing** | `ui/src/screens/diagnostics/sharing_panel.rs` |
+
+## Which adapters can share
+
+This does not depend on a list of vendors. BlueCaster runs the same chip setup as for ordinary audio, then checks what the adapter reports.
+
+### Chip setup
+
+`service.rs` in the core fills in the chip settings for the shared adapter as if BlueCaster had that adapter to itself. `bt-host/src/chip_setup.rs` then picks the firmware loader. There are two cases:
+
+- **A loader runs before HCI starts.** The loader opens the adapter directly, on the same link (WinUSB or BlueCaster's driver). When the loader is done, the adapter is closed and the shared transport opens it. If the loader fails, sharing does not start, and the error is the same as for ordinary audio.
+- **The setup is part of HCI initialization.** The shared transport opens the adapter at once, and the setup commands go through the broker.
+
+An adapter that has just restarted with new firmware may be missing from USB for a moment. The shared transport keeps looking for the adapter for up to two seconds, but only if BlueCaster had it open before.
+
+| Adapter family | What runs before sharing | Tested on hardware? |
+|:--|:--|:--|
+| Intel | Intel's firmware loader | Not tested on hardware |
+| MediaTek MT79xx, MT7663 | MediaTek's firmware loader | Only the MT7922, with 3.2.0-beta.1 (2026-12-20 and 2026-12-23, #983). Sharing reached **Ready** and LDAC 990 kbps kept playing, but Windows did not accept the radio, so no peripheral could be paired |
+| Qualcomm QCA61x4, QCA9377, WCN6855, WCN785x | Qualcomm's firmware loader | Not tested on hardware |
+| Qualcomm Atheros AR30xx | The AR30xx firmware loader | Not tested on hardware |
+| Realtek chips with firmware only in Realtek's Windows driver (RTL8852BD, RTL8852BT, RTL8922A) | The loader for those driver files | Not tested on hardware |
+| Other Realtek chips (RTL8761B, RTL8852B and others) | Nothing. The firmware is loaded during HCI initialization, through the broker | Not tested on hardware |
+| Broadcom with a patch in Broadcom's Windows driver | Broadcom's patch loader | Not tested on hardware |
+| Broadcom with a `.hcd` file in the firmware folder | Nothing. The patch is loaded during HCI initialization, through the broker | Not tested on hardware |
+| CSR, Barrot, Actions, Marvell | Nothing. These chips run the firmware already on them | Not tested on hardware |
+
+"Not tested" means that this repository has no record of a sharing test on that family. Nothing has been tested since the setup described here replaced the earlier one.
+
+Workarounds for single chips also apply while sharing:
+
+| Workaround | Where |
+|:--|:--|
+| MediaTek: running USB pipes are not cleared, ISO data uses interface 2 | `usb.rs`, which opens the adapter for the shared transport |
+| No HCI Reset on close while a chip is in its bootloader | `usb.rs` |
+| MediaTek: the ISO setup command after HCI initialization | `on_working` in `bt-host/src/app.rs` |
+| Realtek: the check that the firmware is actually running | `on_working` in `bt-host/src/app.rs` |
+| CSR8510 and ATS2851: commands that they list but do not support | `btstack-sys/src/transport.rs`. This file hides the commands from BlueCaster's stack only. The virtual controller tells Windows its own fixed list of commands |
+| Channel map (AFH) and link policy | `bt-host`, above the transport |
+
+### What the adapter must be able to do
+
+`hci-transport/src/shared/capability.rs` reads the adapter's answers while the stack starts. Windows gets the virtual controller only after the check has passed. Otherwise the section shows one of these reasons, and ordinary audio continues:
+
+| Requirement | Message |
+|:--|:--|
+| Bluetooth LE | This adapter does not support Bluetooth LE, so it cannot share LE peripherals. |
+| A command to connect to an LE device, legacy or extended | This adapter cannot connect to LE peripherals, so it cannot share them. |
+| At least two buffers in the pool that carries LE data | This adapter can hold only one data packet at a time. Sharing requires room for at least two. |
+| The size of that pool is known | This adapter did not report how many data packets it can hold, so it cannot share LE peripherals. |
+
+**The buffer rule.** The pool that carries LE data is the adapter's LE pool, or the BR/EDR pool if the adapter has no LE pool. The broker cannot split a pool with one buffer (see [Data buffers](#data-buffers)), so Windows would get no LE connection.
+
+The check also looks at the BR/EDR pool by itself, for classic devices. If only that pool is too small, LE peripherals are still shared. In that case, Windows cannot connect to classic devices (status 0x0D), and the log says so. If the adapter cannot share LE peripherals, sharing does not start at all, even if classic devices would work.
+
+### Hardware checklist
+
+For each adapter family:
+
+1. Unplug the adapter and plug it in again, so that the chip loses its firmware. Turn sharing on and start classic audio.
+2. Check in the log that the loader finished (or, for Realtek and `.hcd` files, that the firmware is running) before the section shows **Ready**.
+3. Pair an LE mouse or keyboard in Windows. Use it for ten minutes while audio plays. Then send a file to a phone.
+4. Stop and start audio again without unplugging the adapter. The loader should report that the firmware is already running.
+5. Turn sharing off and check that ordinary audio works.
+
+Also check these:
+
+- **Qualcomm, AR30xx, Broadcom and Realtek driver files**: whether the adapter disconnects from USB after its loader runs, and whether the shared transport finds the adapter again.
+- **Realtek RTL8761B and similar**: a cold start, because the whole firmware goes through the broker.
+- **CSR and older Broadcom**: which message appears on an adapter without LE. For adapters with LE, note the buffer counts in the log (`shared_radio`, "the adapter can be shared").
+- **BlueCaster's own driver**: the same steps again, once a signed driver exists.
 
 ## Classic devices
 
@@ -188,6 +255,8 @@ Windows is told of four classic buffers of the adapter's own size, up to 1021 by
 - Sharing starts only when at least one LE peripheral is listed, even if only classic devices are used.
 - Any program on this PC can connect to the USB/IP port and see that a virtual controller is there. Only the usbip-win2 driver can attach the controller. BlueCaster refuses all other programs.
 - The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
+- BTstack repeats its first HCI Reset if the adapter does not answer. While sharing, the repeat waits in the broker behind the first one and never reaches the adapter. An adapter that misses the first command still starts for ordinary audio, but not for sharing.
+- The virtual controller's list of LE features and commands is fixed. An older adapter may refuse a request that Windows makes because of that list. Windows then gets the adapter's error.
 - Outside the tested configuration: rotating peripheral addresses, LE Audio sharing, and multiple physical adapters with identical USB IDs.
 
 ## Other operating systems
