@@ -102,6 +102,7 @@
   "error.firmware_not_in_driver": "请更新 %s 的 Windows 版蓝牙驱动程序，然后重新连接。已安装的版本不包含此适配器的固件。",
   "error.firmware_invalid": "请删除或替换固件文件夹中的 %s，然后重新连接。该文件不是有效的固件。",
   "error.firmware_load_failed": "无法加载适配器的固件。请拔下适配器后重新插入（内置适配器：按住 Shift 键并选择“关机”），然后重试。",
+  "error.firmware_load_failed_system": "无法加载适配器的固件。请拔下适配器后重新插入（内置适配器：将电脑关机后重新开机），然后重试。",
   "error.btstack_no_answer": "蓝牙适配器无响应。请拔下后重新插入（内置适配器：按住 Shift 键并选择“关机”），然后重试。",
   "error.btstack_not_supported": "此系统尚不支持该蓝牙适配器。",
   "error.btstack_crash_stream": "蓝牙意外停止。请重启 BlueCaster。",

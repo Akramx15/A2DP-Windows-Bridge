@@ -102,6 +102,7 @@
   "error.firmware_not_in_driver": "Actualice el controlador Bluetooth de %s para Windows y vuelva a conectar. La versión instalada no incluye firmware para este adaptador.",
   "error.firmware_invalid": "Elimine o reemplace %s en la carpeta de firmware y vuelva a conectar. El archivo no es un firmware válido.",
   "error.firmware_load_failed": "No se pudo cargar el firmware del adaptador. Desconecte el adaptador y vuelva a conectarlo (adaptador integrado: mantenga pulsada Mayús al elegir Apagar). Después, inténtelo de nuevo.",
+  "error.firmware_load_failed_system": "No se pudo cargar el firmware del adaptador. Desconecte el adaptador y vuelva a conectarlo (adaptador integrado: apague el equipo y vuelva a encenderlo). Después, inténtelo de nuevo.",
   "error.btstack_no_answer": "El adaptador Bluetooth no responde. Desconéctelo y vuelva a conectarlo (adaptador integrado: mantenga pulsada Mayús al elegir Apagar) y vuelva a intentarlo.",
   "error.btstack_not_supported": "Este adaptador Bluetooth aún no es compatible con este sistema.",
   "error.btstack_crash_stream": "Bluetooth se detuvo inesperadamente. Reinicie BlueCaster.",

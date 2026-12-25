@@ -102,6 +102,7 @@
   "error.firmware_not_in_driver": "請更新 %s 的 Windows 版藍牙驅動程式，然後重新連線。已安裝的版本不包含此介面卡的韌體。",
   "error.firmware_invalid": "請刪除或取代韌體資料夾中的 %s，然後重新連線。該檔案不是有效的韌體。",
   "error.firmware_load_failed": "無法載入介面卡的韌體。請拔下介面卡後重新插入（內建介面卡：按住 Shift 鍵選擇「關機」），然後再試一次。",
+  "error.firmware_load_failed_system": "無法載入介面卡的韌體。請拔下介面卡後重新插入（內建介面卡：將電腦關機後重新開機），然後再試一次。",
   "error.btstack_no_answer": "藍牙介面卡沒有回應。請拔下後重新插入（內建介面卡：按住 Shift 鍵選擇「關機」），然後再試一次。",
   "error.btstack_not_supported": "此系統尚不支援這個藍牙介面卡。",
   "error.btstack_crash_stream": "藍牙意外停止。請重新啟動 BlueCaster。",

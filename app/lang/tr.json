@@ -102,6 +102,7 @@
   "error.firmware_not_in_driver": "Windows için %s Bluetooth sürücüsünü güncelleştirin, sonra yeniden bağlanın. Yüklü sürümde bu bağdaştırıcı için üretici yazılımı bulunmuyor.",
   "error.firmware_invalid": "Üretici yazılımı klasöründeki %s dosyasını silin veya değiştirin, sonra yeniden bağlanın. Bu dosya geçerli bir üretici yazılımı değil.",
   "error.firmware_load_failed": "Bağdaştırıcının üretici yazılımı yüklenemedi. Bağdaştırıcıyı çıkarıp yeniden takın (yerleşik bağdaştırıcıda Kapat'ı seçerken Shift tuşunu basılı tutun), sonra yeniden deneyin.",
+  "error.firmware_load_failed_system": "Bağdaştırıcının üretici yazılımı yüklenemedi. Bağdaştırıcıyı çıkarıp yeniden takın (yerleşik bağdaştırıcıda bilgisayarı kapatıp yeniden açın), sonra yeniden deneyin.",
   "error.btstack_no_answer": "Bluetooth bağdaştırıcısı yanıt vermiyor. Bağdaştırıcıyı çıkarıp yeniden takın (yerleşik bağdaştırıcıda Kapat'ı seçerken Shift tuşunu basılı tutun), sonra yeniden deneyin.",
   "error.btstack_not_supported": "Bu Bluetooth bağdaştırıcısı bu sistemde henüz desteklenmiyor.",
   "error.btstack_crash_stream": "Bluetooth beklenmedik şekilde durdu. BlueCaster'ı yeniden başlatın.",

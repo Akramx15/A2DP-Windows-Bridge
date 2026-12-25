@@ -102,6 +102,7 @@
   "error.firmware_not_in_driver": "%s의 Windows용 Bluetooth 드라이버를 업데이트한 후 다시 연결하세요. 설치된 버전에는 이 어댑터의 펌웨어가 없습니다.",
   "error.firmware_invalid": "펌웨어 폴더의 %s을(를) 삭제하거나 올바른 파일로 바꾼 후 다시 연결하세요. 이 파일은 올바른 펌웨어가 아닙니다.",
   "error.firmware_load_failed": "어댑터의 펌웨어를 불러오지 못했습니다. 어댑터를 뽑았다가 다시 꽂은 후(내장 어댑터는 Shift 키를 누른 채 시스템 종료) 다시 시도하세요.",
+  "error.firmware_load_failed_system": "어댑터의 펌웨어를 불러오지 못했습니다. 어댑터를 뽑았다가 다시 꽂은 후(내장 어댑터는 컴퓨터를 껐다가 다시 켠 후) 다시 시도하세요.",
   "error.btstack_no_answer": "Bluetooth 어댑터가 응답하지 않습니다. 어댑터를 뽑았다가 다시 꽂은 후(내장 어댑터는 Shift 키를 누른 채 시스템 종료) 다시 시도하세요.",
   "error.btstack_not_supported": "이 Bluetooth 어댑터는 아직 이 시스템에서 지원되지 않습니다.",
   "error.btstack_crash_stream": "Bluetooth가 예기치 않게 중단되었습니다. BlueCaster를 다시 시작하세요.",
