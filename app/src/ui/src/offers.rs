@@ -16,6 +16,9 @@ pub struct Offers {
     pub shortcut_keys: bool,
     /// The headphones' buttons reach the player that plays
     pub media_keys: bool,
+    /// The system's volume follows the audio device's and the other way
+    /// round: only where audio-devices has code for the device volume
+    pub volume_sync: bool,
     /// The system's own volume display, on request
     pub volume_indicator: bool,
     /// An adapter needs a driver of its own (WinUSB), which can be changed;
@@ -29,6 +32,8 @@ pub struct Offers {
     /// Windows' volume mixer and process priorities, and what only a newer
     /// Windows has (a hint that names the version)
     pub windows_tools: bool,
+    /// A voice of the system's that says a speaker's channel
+    pub voice: bool,
 }
 
 impl Offers {
@@ -39,11 +44,13 @@ impl Offers {
         autostart: true,
         shortcut_keys: true,
         media_keys: true,
+        volume_sync: true,
         volume_indicator: true,
         adapter_drivers: true,
         cables: true,
         peripherals: true,
         windows_tools: true,
+        voice: true,
     };
 
     /// None of it: the other systems so far
@@ -54,11 +61,13 @@ impl Offers {
         autostart: false,
         shortcut_keys: false,
         media_keys: false,
+        volume_sync: cfg!(target_os = "macos"),
         volume_indicator: false,
         adapter_drivers: false,
         cables: false,
         peripherals: false,
         windows_tools: false,
+        voice: false,
     };
 
     /// Developer shows the switch `id`
