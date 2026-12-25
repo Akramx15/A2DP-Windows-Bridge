@@ -8,14 +8,15 @@ bluecaster-emu --controller PORT ADDRESS [--capture FILE] [--secure-connections]
                [--le | --le-legacy] [--le-buffers BYTES PACKETS] [--controller ...]
                [--control [HOST:]PORT] [--token TOKEN]
 
-  --controller PORT ADDRESS  a virtual adapter with this Bluetooth address, served on 127.0.0.1:PORT (0: any free port)
-  --capture FILE             writes the HCI traffic of the adapter before it to a .pklg file, with addresses and keys
-  --secure-connections       the adapter before it supports Secure Connections
-  --le                       the adapter before it supports Bluetooth LE, with extended advertising
-  --le-legacy                ... without extended advertising
-  --le-buffers BYTES PACKETS  its buffers for LE data (0 0: shared with BR/EDR; default: 251 8)
-  --control [HOST:]PORT      serves the control channel there (0: any free port)
-  --token TOKEN              what a control client has to know (or BLUECASTER_EMU_TOKEN); needed for any HOST but this PC
+  --controller PORT ADDRESS   a virtual adapter with this Bluetooth address, served on 127.0.0.1:PORT (0: any free port)
+  --capture FILE              writes the preceding adapter's HCI traffic to a .pklg file, including addresses and keys
+  --secure-connections        the preceding adapter supports Secure Connections on BR/EDR
+  --le                        the preceding adapter also supports Bluetooth LE, including extended advertising
+  --le-legacy                 like --le, but without extended advertising
+  --le-buffers BYTES PACKETS  the preceding adapter's buffers for LE data (0 0: shared with BR/EDR; default: 251 8)
+  --control [HOST:]PORT       serves the control channel at this address (0: any free port)
+  --token TOKEN               the token control clients must send (or set BLUECASTER_EMU_TOKEN); required unless HOST is
+                              this PC
 
 Prints READY and the ports in use once hosts can connect.";
 
