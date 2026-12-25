@@ -48,7 +48,7 @@ nav_order: 2.7
 
 ### Linux と macOS のソケット {#socket}
 
-Linux と macOS への対応は実験的なものです。macOS では、ウィンドウがコアを自動的に起動します。Linux には、まだウィンドウがありません。ウィンドウなしでコアを動かすには、`bluecaster-core` で起動し、`bluecaster-core --quit` で終了します。macOS では、このプログラムは `BlueCaster.app/Contents/MacOS` にあります。コアは、Unix ドメインのストリームソケットで待ち受けます。
+Linux と macOS への対応は実験的なもので、Linux にはウィンドウとトレイアイコンがまだありません。コアは `bluecaster-core` で起動し、`bluecaster-core --quit` で終了します。コアは、Unix ドメインのストリームソケットで待ち受けます。
 
 | システム | パス |
 |:-------|:-----|

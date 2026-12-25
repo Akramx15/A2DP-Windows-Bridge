@@ -48,7 +48,7 @@ nav_order: 2.7
 
 ### Linux와 macOS의 소켓 {#socket}
 
-Linux와 macOS 지원은 실험적입니다. macOS에서는 창이 코어를 자동으로 시작합니다. Linux에는 아직 창이 없습니다. 창 없이 코어를 실행하려면 `bluecaster-core`로 시작하고 `bluecaster-core --quit`으로 종료합니다. macOS에서는 이 프로그램이 `BlueCaster.app/Contents/MacOS`에 있습니다. 코어는 다음 경로의 Unix 도메인 스트림 소켓에서 연결을 기다립니다.
+Linux와 macOS 지원은 실험적이며, Linux에는 아직 창과 트레이 아이콘이 없습니다. 코어는 `bluecaster-core`로 시작하고 `bluecaster-core --quit`으로 종료합니다. 코어는 다음 경로의 Unix 도메인 스트림 소켓에서 연결을 기다립니다.
 
 | 시스템 | 경로 |
 |:-------|:-----|

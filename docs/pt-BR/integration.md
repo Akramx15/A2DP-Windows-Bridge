@@ -48,7 +48,7 @@ Até a versão 2.0.x, o pipe se chamava `\\.\pipe\a2dpwb-<user SID>`. O BlueCast
 
 ### O socket no Linux e no macOS {#socket}
 
-O suporte ao Linux e ao macOS é experimental. No macOS, a janela inicia o núcleo automaticamente. No Linux, ainda não há janela. Para executar o núcleo sem a janela, inicie-o com `bluecaster-core` e encerre-o com `bluecaster-core --quit`. No macOS, esse programa fica em `BlueCaster.app/Contents/MacOS`. O núcleo escuta em um socket de domínio Unix do tipo stream:
+O suporte ao Linux e ao macOS é experimental, e no Linux ainda não há janela nem ícone na área de notificação. Inicie o núcleo com `bluecaster-core` e encerre-o com `bluecaster-core --quit`. O núcleo escuta em um socket de domínio Unix do tipo stream:
 
 | Sistema | Caminho |
 |:-------|:-----|

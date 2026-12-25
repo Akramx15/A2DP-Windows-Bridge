@@ -83,21 +83,21 @@ Starten Sie das Programm mit `target/release/bluecaster-core --cli`. Die [Einric
 
 ## Unter macOS bauen {#macos}
 
-Die App setzt macOS 14.6 oder neuer voraus. Installieren Sie die Befehlszeilenwerkzeuge von Xcode (`xcode-select --install`) und Rust, und bauen Sie dann:
+Die App benötigt macOS 14.6 oder neuer. Installieren Sie die Befehlszeilenwerkzeuge von Xcode (`xcode-select --install`) und Rust und bauen Sie dann:
 
 ```bash
 export MACOSX_DEPLOYMENT_TARGET=14.6
 cargo build --release -p bluecaster-core-exe -p bluecaster-ui
 ```
 
-Um `BlueCaster.app` in eine `.dmg`-Datei zu packen, installieren Sie cargo-about und führen Sie das Bundle-Skript aus:
+Um `BlueCaster.app` in eine `.dmg`-Datei zu packen, installieren Sie cargo-about und führen das Bundle-Skript aus:
 
 ```bash
 cargo install cargo-about --locked
 sh packaging/macos/build-bundle.sh
 ```
 
-Die `.dmg`-Datei wird in `target/dist` gespeichert. `installer/README.md` erklärt die Signierung und was Benutzer beim ersten Öffnen der App sehen.
+Die `.dmg`-Datei wird in `target/dist` gespeichert. `installer/README.md` erklärt das Signieren und was Benutzer beim ersten Öffnen der App sehen.
 
 ## Wenn Sie bereits ohne `--recursive` geklont haben {#if-you-already-cloned-without---recursive}
 
@@ -149,6 +149,9 @@ BlueCaster/
 │   └── ssc-enc/            SSC encoder (Samsung Scalable Codec)
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: checks / decodes the media stream in an HCI capture (.pklg)
+    ├── bluecaster-emu/     Virtual Bluetooth adapters for tests without hardware
+    ├── bluecaster-emu-test/ Test runner that replaces emu/run_test.py step by step
+    ├── bt-virtual-controller/ Virtual Bluetooth controllers, the library behind bluecaster-emu
     ├── emu/                End-to-end test against a virtual Bluetooth sink (Python)
     ├── linux_sink/         bluecaster_sink: measuring A2DP receiver on Linux (Python, Bumble)
     ├── nrf5340-hci/        Firmware that turns an nRF5340 DK into an adapter for Auracast
@@ -201,7 +204,7 @@ Das Signieren der In-App-Updates und weitere Details beschreibt `installer/READM
 
 `tools/emu` streamt jeden Codec von BlueCaster an eine virtuelle Bluetooth-Senke auf demselben PC, ganz ohne Adapter oder Kopfhörer.
 
-- Läuft unter Windows, Linux und macOS. Die folgenden Befehle gelten für Windows. Unter Linux und macOS führt die CI nur SBC-Fälle aus.
+- Läuft unter Windows, Linux und macOS. Die folgenden Befehle gelten für Windows. Die CI führt unter Linux nur einige Fälle für SBC und den [Debug Peer](../debug-peer) aus und unter macOS nur einen SBC-Fall.
 - Benötigt **CMake** (in Visual Studio enthalten) für das Decoder-Werkzeug.
 
 ```bash
@@ -266,6 +269,7 @@ Ein Codec gilt als bestanden, wenn alle folgenden Bedingungen erfüllt sind:
 | `--max-packet <bytes>` | Wird an BlueCaster übergeben (maximale Mediapaketgröße, siehe [Verwendung](usage)) |
 | `--bluecaster <exe>` | Der zu testende Kern (Standard `target/release/bluecaster-core.exe`) |
 | `--decoder <exe>` | Das Decoder-Werkzeug (Standard `<build-dir>/a2dp_decode/<config>/bluecaster_decode.exe`) |
+| `--rust-controller <program>` | Die Fälle mit den virtuellen Adaptern dieses `bluecaster-emu` statt mit denen von Bumble ausführen (nur bestimmte Fälle; `-h` listet sie auf) |
 | `--build-dir <dir>`, `--config <cfg>` | Wo das Decoder-Werkzeug gebaut wurde (Standard `build`, `Release`) |
 | `--base-port <port>` | Erster TCP-Port (Standard 9101; LE-Audio-Fälle verwenden +100); ändern, um mehrere Tests gleichzeitig auszuführen |
 | `--out <dir>` | Ausgabeordner (Standard `tools/emu/out`) |
@@ -296,7 +300,7 @@ Die Rust-Crates lädt Cargo herunter. Ihre Versionen sind in `Cargo.lock` festge
 | Bibliothek | Methode | Feste Version | Lizenz |
 |:--------|:-------|:---------------|:--------|
 | BTstack | Git-Submodul | v1.8.3-39-g9edb5d82e | BTstack License (BSD-3-Clause-artig mit einer Klausel gegen kommerzielle Nutzung) |
-| Bluedroid-SBC-Codec | Encoder nach Rust portiert; der Decoder (Tests, Werkzeuge) aus der Kopie in BTstack | wie in BTstack | Apache-2.0 |
+| Bluedroid-SBC-Codec | Encoder nach Rust portiert; der Decoder und der mSBC-Codec des Mikrofons aus der Kopie in BTstack | wie in BTstack | Apache-2.0 |
 | rijndael | in BTstack enthalten (`3rd-party/rijndael`) | wie in BTstack | Gemeinfrei (Public Domain) |
 | liblc3 (lc3-google) | in BTstack enthalten (`3rd-party/lc3-google`) | wie in BTstack | Apache-2.0 |
 | micro-ecc | in BTstack enthalten (`3rd-party/micro-ecc`) | wie in BTstack | BSD-2-Clause |

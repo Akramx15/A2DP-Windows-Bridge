@@ -47,7 +47,7 @@ Through 2.0.x the pipe was named `\\.\pipe\a2dpwb-<user SID>`. BlueCaster 3.0.0 
 
 ### The socket on Linux and macOS {#socket}
 
-Support for Linux and macOS is experimental. On macOS, the window starts the core automatically. Linux has no window yet. To run the core without the window, start it with `bluecaster-core` and stop it with `bluecaster-core --quit`. On macOS, this program is in `BlueCaster.app/Contents/MacOS`. The core listens on a Unix domain stream socket:
+Support for Linux and macOS is experimental, and Linux has no window or tray icon yet. Start the core with `bluecaster-core` and stop it with `bluecaster-core --quit`. The core listens on a Unix domain stream socket:
 
 | System | Path |
 |:-------|:-----|

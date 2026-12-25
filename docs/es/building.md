@@ -136,7 +136,7 @@ BlueCaster/
 │   ├── bluecaster-usb/     Controlador USB para el adaptador Bluetooth
 │   └── bluecaster-audio/   Cable de audio virtual
 ├── installer/              Script de versión, script de Inno Setup, notas del actualizador (installer/README.md)
-├── packaging/              Linux: regla de udev y scripts para el acceso al adaptador; macOS: script del paquete de la aplicación
+├── packaging/              Linux: regla de udev y scripts para el acceso al adaptador; macOS: script para empaquetar la aplicación
 ├── compat/                 Encabezados de compatibilidad MSVC para el código de AOSP
 ├── docs/                   Documentación (este sitio)
 ├── extern/                 Bibliotecas de terceros en C (submódulos de git)
@@ -149,6 +149,9 @@ BlueCaster/
 │   └── ssc-enc/            Codificador SSC (Samsung Scalable Codec)
 └── tools/
     ├── a2dp_decode/        bluecaster_decode: comprueba / decodifica el flujo multimedia de una captura HCI (.pklg)
+    ├── bluecaster-emu/     Adaptadores Bluetooth virtuales para pruebas sin hardware
+    ├── bluecaster-emu-test/ Ejecutor de pruebas que sustituye poco a poco a emu/run_test.py
+    ├── bt-virtual-controller/ Controladores Bluetooth virtuales, la biblioteca que usa bluecaster-emu
     ├── emu/                Prueba de extremo a extremo frente a un receptor Bluetooth virtual (Python)
     ├── linux_sink/         bluecaster_sink: receptor A2DP de medición en Linux (Python, Bumble)
     ├── nrf5340-hci/        Firmware que convierte un nRF5340 DK en un adaptador para Auracast
@@ -201,7 +204,7 @@ El script genera estos archivos en `target/dist`:
 
 `tools/emu` transmite todos los códecs desde BlueCaster a un receptor Bluetooth virtual en el mismo PC, sin adaptador ni auriculares.
 
-- Funciona en Windows, Linux y macOS. Los comandos siguientes son para Windows. En Linux y macOS, la CI solo ejecuta casos de SBC.
+- Funciona en Windows, Linux y macOS. Los comandos siguientes son para Windows. En Linux, la CI solo ejecuta algunos casos de SBC y del [dispositivo de depuración](../debug-peer); en macOS, solo un caso de SBC.
 - Necesita **CMake** (incluido con Visual Studio) para la herramienta de decodificación.
 
 ```bash
@@ -266,6 +269,7 @@ Un códec supera la prueba cuando se cumple todo esto:
 | `--max-packet <bytes>` | Se pasa a BlueCaster (tamaño máximo del paquete multimedia, consulte [Uso](usage)) |
 | `--bluecaster <exe>` | El núcleo que se prueba (predeterminado `target/release/bluecaster-core.exe`) |
 | `--decoder <exe>` | La herramienta de decodificación (predeterminado `<build-dir>/a2dp_decode/<config>/bluecaster_decode.exe`) |
+| `--rust-controller <program>` | Ejecutar los casos con los adaptadores virtuales de este `bluecaster-emu` en lugar de los de Bumble (solo algunos casos; `-h` los enumera) |
 | `--build-dir <dir>`, `--config <cfg>` | Dónde se compiló la herramienta de decodificación (predeterminado `build`, `Release`) |
 | `--base-port <port>` | Primer puerto TCP (predeterminado 9101; los casos de LE Audio usan +100); cámbielo para ejecutar varias pruebas a la vez |
 | `--out <dir>` | Carpeta de salida (predeterminado `tools/emu/out`) |
@@ -296,7 +300,7 @@ Cargo descarga los crates de Rust. Sus versiones están fijadas en `Cargo.lock`,
 | Biblioteca | Método | Versión fijada | Licencia |
 |:--------|:-------|:---------------|:--------|
 | BTstack | submódulo de git | v1.8.3-39-g9edb5d82e | Licencia de BTstack (tipo BSD-3-Clause con una cláusula no comercial) |
-| Códec SBC de Bluedroid | codificador portado a Rust; el decodificador (pruebas, herramientas), de la copia incluida en BTstack | la de BTstack | Apache-2.0 |
+| Códec SBC de Bluedroid | codificador portado a Rust; el decodificador y el códec mSBC del micrófono, de la copia incluida en BTstack | la de BTstack | Apache-2.0 |
 | rijndael | incluido en BTstack (`3rd-party/rijndael`) | la de BTstack | Dominio público |
 | liblc3 (lc3-google) | incluido en BTstack (`3rd-party/lc3-google`) | la de BTstack | Apache-2.0 |
 | micro-ecc | incluido en BTstack (`3rd-party/micro-ecc`) | la de BTstack | BSD-2-Clause |
