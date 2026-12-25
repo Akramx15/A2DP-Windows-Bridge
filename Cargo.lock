@@ -1140,6 +1140,7 @@ dependencies = [
  "hid-types",
  "le-audio",
  "media-queue",
+ "rtrb",
  "test-signal",
  "tracing",
  "tracing-subscriber",

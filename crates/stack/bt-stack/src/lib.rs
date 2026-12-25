@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 
 mod channels;
+mod iso;
 mod le;
 mod loader;
 mod media;
@@ -42,7 +43,9 @@ pub use bt_engine::details::Detail;
 pub use bt_engine::hci::{ControllerInfo, Fault, OPTIONAL_TIMEOUT};
 pub use bt_engine::hfp::{HfpEvent, Refusal};
 pub use bt_engine::inquiry::{InquiryEvent, PagingHint};
+pub use bt_engine::iso::{Advertising, Event as IsoEvent, Iso};
 pub use bt_engine::le::att::{Answer as GattAnswer, Characteristic, NO_ANSWER, Operation, Service, property};
+pub use bt_engine::le::coc::{Event as LeChannelEvent, OpenFailure};
 pub use bt_engine::le::link::ConnectFailure as LeConnectFailure;
 pub use bt_engine::le::{AdvReport, ConnectionParams, CrossFailure, Event as LeEvent, LeAddr, ScanTiming};
 pub use bt_engine::sdp::QueryError;
@@ -53,6 +56,7 @@ pub use bt_engine::{Config, Event, Note, Role};
 pub use bt_proto::BdAddr;
 pub use bt_proto::att::Uuid;
 pub use bt_proto::avrcp::operation;
+pub use bt_proto::hci::iso::{BigParams, CigParams, CisEstablished, CisParams};
 pub use bt_proto::hci::status;
 pub use bt_proto::sdp;
 pub use channels::{Accept, ChannelEnd, ChannelError, ChannelEvent, ChannelSink, Done, next_channel_id};
@@ -228,6 +232,7 @@ enum Message {
     CancelName,
     Channel(channels::Request),
     Le(le::Request),
+    Iso(iso::Request),
     Voice(voice::Request),
     /// This PC as a speaker: the endpoints, the class of device, how long
     /// devices find it. None: not any more.

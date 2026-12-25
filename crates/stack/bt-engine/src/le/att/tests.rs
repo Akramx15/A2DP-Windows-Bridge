@@ -322,3 +322,62 @@ fn any_answer_to_any_request_ends_without_a_panic() {
         }
     }
 }
+
+#[test]
+fn reading_every_attribute_of_a_type() {
+    let read = || begun(64, Operation::ReadByType { start: 1, end: 0x20, uuid: 0x2902 });
+    let mut a = read();
+    assert_eq!(sent(&mut a), [0x08, 1, 0, 0x20, 0, 0x02, 0x29]);
+    a.on_pdu(T0, H, &[0x09, 4, 9, 0, 1, 0, 0x0C, 0, 0, 0]);
+    assert_eq!(sent(&mut a)[1..3], [0x0D, 0]);
+    a.on_pdu(T0, H, &error(0x08, 0x0A));
+    assert_eq!(done(&mut a, 1), Ok(Answer::Values(vec![(9, vec![1, 0]), (0x0C, vec![0, 0])])));
+    // None at all; a server that repeats itself
+    let mut a = read();
+    sent(&mut a);
+    a.on_pdu(T0, H, &error(0x08, 0x0A));
+    assert_eq!(done(&mut a, 1), Err(0x0A));
+    let mut a = read();
+    for _ in 0..2 {
+        sent(&mut a);
+        a.on_pdu(T0, H, &[0x09, 4, 9, 0, 1, 0]);
+    }
+    assert!(matches!(done(&mut a, 1), Ok(Answer::Values(v)) if v.len() == 2));
+}
+
+#[test]
+fn a_server_above_is_asked() {
+    let mut a = att();
+    a.serve(true);
+    let asked = |pdu: &[u8]| Some(Output::Asked { handle: H, pdu: pdu.to_vec() });
+    for pdu in [&[0x0A, 3, 0][..], &[0x52, 3, 0, 1], &[0x1E], &[0x18, 1]] {
+        a.on_pdu(T0, H, pdu);
+        assert_eq!(a.next_output(), asked(pdu));
+    }
+    // Any other command is nobody's
+    a.on_pdu(T0, H, &[0xD2, 3, 0]);
+    assert_eq!(a.next_output(), None);
+    a.on_pdu(T0, H, &[0x02, 64, 0]);
+    assert_eq!(a.next_output(), Some(Output::Mtu { handle: H, mtu: 64 }));
+    assert_eq!(sent(&mut a), [0x03, 5, 2]);
+    a.send_pdu(H, &[0x0B, 7]);
+    assert_eq!(sent(&mut a), [0x0B, 7]);
+    a.send_pdu(H + 1, &[0x0B, 7]);
+    assert_eq!(a.next_output(), None);
+}
+
+#[test]
+fn a_secured_link_agrees_on_the_mtu_first() {
+    let mut a = att();
+    a.on_secured(T0, H);
+    assert_eq!(a.next_output(), None);
+    a.serve(true);
+    a.on_secured(T0, H);
+    assert_eq!(sent(&mut a), [0x02, 5, 2]);
+    a.on_secured(T0, H);
+    a.start(T0, H, 1, Operation::Read { value: 3 });
+    assert_eq!(a.next_output(), None);
+    a.on_pdu(T0, H, &att::mtu_response(64));
+    assert_eq!(a.next_output(), Some(Output::Mtu { handle: H, mtu: 64 }));
+    assert_eq!(sent(&mut a), [0x0A, 3, 0]);
+}

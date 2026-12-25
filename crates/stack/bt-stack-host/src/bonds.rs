@@ -9,6 +9,7 @@
 //! | `AWK` + slot | the classic device the bond came from, and its identity |
 //! | `AWG` + slot | which new bond of that device it is |
 //! | `AWN` 0 | the last number given there |
+//! | `AWS` + slot | what a device subscribed to on this PC: its identity, the GATT database's hash, (value handle, CCC) pairs |
 //!
 //! A classic device gives its LE keys over the link it is paired on (cross-
 //! transport key derivation). When it is asked, and what came of it, is here
@@ -102,6 +103,24 @@ fn decode(v: &[u8]) -> Option<(u32, ImportedLeBond)> {
     Some((u32::from_le_bytes([v[0], v[1], v[2], v[3]]), bond))
 }
 
+/// A GATT database's hash and (value handle, CCC) pairs
+pub type ClientConfigs = ([u8; 16], Vec<(u16, u16)>);
+
+fn encode_configs(identity: &Addr, hash: &[u8; 16], configs: &[(u16, u16)]) -> Vec<u8> {
+    let mut v = [&identity[..], &hash[..]].concat();
+    for (handle, value) in configs {
+        v.extend(handle.to_le_bytes());
+        v.extend(value.to_le_bytes());
+    }
+    v
+}
+
+fn decode_configs(v: &[u8]) -> Option<ClientConfigs> {
+    let (hash, pairs) = v.get(6..)?.split_first_chunk()?;
+    let pair = |p: &[u8; 4]| (u16::from_le_bytes([p[0], p[1]]), u16::from_le_bytes([p[2], p[3]]));
+    Some((*hash, pairs.as_chunks().0.iter().map(pair).collect()))
+}
+
 fn read_u32(v: Option<Vec<u8>>) -> u32 {
     v.and_then(|v| v.first_chunk().copied()).map_or(0, u32::from_le_bytes)
 }
@@ -151,8 +170,12 @@ impl Store {
         slots.filter_map(|i| self.tlv.get(tag(b"BTD", i)).and_then(|v| decode(&v)).map(|(s, b)| (i, s, b))).collect()
     }
 
+    fn client_slot(&mut self, identity: &Addr) -> Option<usize> {
+        (0..MAX_BONDS).find(|&i| self.tlv.get(tag(b"AWS", i)).is_some_and(|v| v.starts_with(identity)))
+    }
+
     fn drop_slot(&mut self, slot: usize) {
-        for name in [b"BTD", b"AWK", b"AWG"] {
+        for name in [b"BTD", b"AWK", b"AWG", b"AWS"] {
             self.tlv.delete(tag(name, slot));
         }
     }
@@ -174,6 +197,8 @@ impl Store {
             self.drop_slot(slot);
         }
         self.tlv.store(tag(b"BTD", slot), &encode(sequence, bond));
+        // A device paired anew subscribes anew
+        self.tlv.delete(tag(b"AWS", slot));
         slot
     }
 
@@ -280,6 +305,27 @@ impl Bonds {
     pub fn key_for(&self, identity: &LeAddr) -> Option<ImportedLeBond> {
         let is = |b: &ImportedLeBond| b.identity_addr == identity.addr && b.identity_addr_type == identity.addr_type;
         self.with(|s| s.bonds().into_iter().map(|b| b.2).find(|b| is(b) && !is_none(&b.ltk)))
+    }
+
+    /// What a bonded device subscribed to in the PC's GATT server, and the
+    /// hash of the database it knew then
+    pub fn client_configs(&self, identity: &LeAddr) -> Option<ClientConfigs> {
+        self.with(|s| {
+            let slot = s.client_slot(&identity.addr)?;
+            decode_configs(&s.tlv.get(tag(b"AWS", slot))?)
+        })
+    }
+
+    /// Nothing is kept of a device without a bond
+    pub fn store_client_configs(&self, identity: &LeAddr, hash: &[u8; 16], configs: &[(u16, u16)]) {
+        self.with(|s| {
+            // The slot of its bond, so that both go together
+            let Some(slot) = s.bonds().iter().find(|b| b.2.identity_addr == identity.addr).map(|b| b.0) else { return };
+            if let Some(old) = s.client_slot(&identity.addr).filter(|&o| o != slot) {
+                s.tlv.delete(tag(b"AWS", old));
+            }
+            s.tlv.store(tag(b"AWS", slot), &encode_configs(&identity.addr, hash, configs));
+        });
     }
 
     /// The identity behind a resolvable private address
@@ -578,6 +624,30 @@ mod tests {
         assert_eq!(b.delete(&id(100).addr).len(), 1);
         assert_eq!(b.restore(&id(0).addr, &[bond(0)]), Some(0));
         assert!(Bonds::default().restore(&id(0).addr, &[]).is_none());
+    }
+
+    #[test]
+    fn what_a_device_subscribed_to_goes_with_its_bond() {
+        let b = bonds();
+        let id = LeAddr { addr: bond(1).identity_addr, addr_type: bond(1).identity_addr_type };
+        let configs = [(8, 2), (17, 1)];
+        b.store_client_configs(&id, &[7; 16], &configs);
+        assert_eq!(b.client_configs(&id), None, "not bonded");
+        b.with(|s| s.add(&bond(2)));
+        b.with(|s| s.add(&bond(1)));
+        b.store_client_configs(&id, &[7; 16], &configs);
+        assert_eq!(b.client_configs(&id), Some(([7; 16], configs.to_vec())));
+        b.store_client_configs(&id, &[8; 16], &[]);
+        assert_eq!(b.client_configs(&id), Some(([8; 16], Vec::new())));
+        // Paired anew: it subscribes anew
+        b.with(|s| s.add(&bond(1)));
+        assert_eq!(b.client_configs(&id), None);
+        b.store_client_configs(&id, &[7; 16], &configs);
+        b.delete(&id.addr);
+        assert_eq!(b.client_configs(&id), None);
+        // Broken values
+        assert_eq!(decode_configs(&[0; 21]), None);
+        assert_eq!(decode_configs(&[0; 25]), Some(([0; 16], Vec::new())));
     }
 
     #[test]

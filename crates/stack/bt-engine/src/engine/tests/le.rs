@@ -261,3 +261,19 @@ fn keys_change_hands_on_a_link_of_secure_connections_only() {
     };
     assert_eq!(data[0], 0x82);
 }
+
+#[test]
+fn iso_data_of_a_bulk_pipe_is_known_by_its_handle() {
+    let mut s = Sim::new();
+    s.e.iso = crate::iso::tests::up();
+    let sdu = |h: u8| [h, 0x20, 6, 0, 1, 0, 2, 0, 7, 8];
+    s.e.handle_acl(T0, &sdu(0x60));
+    // No stream's: kept as data of a link to come
+    s.e.handle_acl(T0, &sdu(0x70));
+    let heard: Vec<_> = std::iter::from_fn(|| s.e.next_event())
+        .filter_map(|e| {
+            if let Event::Iso(crate::iso::Event::Sdu { handle, data, .. }) = e { Some((handle, data)) } else { None }
+        })
+        .collect();
+    assert_eq!(heard, [(0x60, vec![7, 8])]);
+}

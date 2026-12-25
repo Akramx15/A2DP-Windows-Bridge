@@ -51,6 +51,10 @@ impl<'a> Reader<'a> {
         self.array().map(u16::from_be_bytes)
     }
 
+    pub fn u24_le(&mut self) -> Result<u32, ParseError> {
+        self.array().map(|[a, b, c]| u32::from_le_bytes([a, b, c, 0]))
+    }
+
     pub fn u32_le(&mut self) -> Result<u32, ParseError> {
         self.array().map(u32::from_le_bytes)
     }
@@ -69,6 +73,8 @@ pub trait Put {
     fn put_u8(&mut self, v: u8);
     fn put_u16_le(&mut self, v: u16);
     fn put_u16_be(&mut self, v: u16);
+    /// The lower 24 bits
+    fn put_u24_le(&mut self, v: u32);
     fn put_u32_be(&mut self, v: u32);
     fn put_addr(&mut self, v: BdAddr);
 }
@@ -84,6 +90,10 @@ impl Put for Vec<u8> {
 
     fn put_u16_be(&mut self, v: u16) {
         self.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn put_u24_le(&mut self, v: u32) {
+        self.extend_from_slice(&v.to_le_bytes()[..3]);
     }
 
     fn put_u32_be(&mut self, v: u32) {
