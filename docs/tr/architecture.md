@@ -140,6 +140,7 @@ BlueCaster'ın kendi yığını (`bt-stack-host`) aynı USB aktarımını kullan
 - **Linux**: Aktarım, bağdaştırıcıyı usbfs üzerinden Linux çekirdeğinin Bluetooth sürücüsünden devralır ve kapanırken bağdaştırıcıyı bu sürücüye geri verir. Kulaklık seti mikrofonu izokron transferleri kullanır. BlueCaster ile gelen `nusb` kopyasına bu transferlerin desteği eklenmiştir.
 - **Üretici yazılımı**: `bt-stack`, denetleyiciyi kurmadan önce `bt-chips` içindeki yonga yükleyicilerini çalıştırır. `realtek_common` çoğu Realtek yongasını (RTL8761B ve diğerleri) kapsar. `bt-stack`, yükleyicisi olmayan Realtek yongalarını reddeder.
 - **Paket sırası**: Olaylar ve ACL verileri farklı USB uç noktalarından gelir, bu nedenle sırasız gelebilir. `bt-engine`, yeni bir bağlantının verilerini o bağlantıyı bildiren olay gelene kadar bekletir.
+- **LE Audio**: `bt-stack-host` ayrıca LE Audio, Auracast yayınları ve işitme cihazları (ASHA) üzerinden ses çalmayı destekler. Bu bölüm şimdiye kadar yalnızca emülatörle çalıştırıldı. `bt-engine`, bulk kanalından alınan ISO verilerini akış tanıtıcısından (handle) tanır.
 
 ### Çekirdeğin Bluetooth sürücüsü üzerinde BlueCaster'ın kendi yığını (Linux) {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
 
@@ -157,7 +158,7 @@ Bu yolda bağdaştırıcı Linux çekirdeğinin Bluetooth sürücüsünde kalır
 
 `bluecaster-core` içindeki `adapter_way`, her fiziksel bağdaştırıcıyı bir kez listeler ve nasıl açılacağına karar verir. Linux çekirdeğinin denetleyicisini USB cihazıyla örnek kimliğine göre eşleştirir. USB'ye bağlı olmayan yerleşik bir denetleyici yalnızca Linux çekirdeğinin sürücüsünü kullanabilir.
 
-- **Otomatik**: BlueCaster, USB cihazına erişebiliyor ve yongayı çalışır duruma getirebiliyorsa bağdaştırıcıyı doğrudan açar. Aksi durumda Linux çekirdeğinin sürücüsünü kullanır.
+- **Otomatik**: USB cihazına erişilebiliyorsa ve yonga üretici yazılımı gerektirmiyorsa BlueCaster bağdaştırıcıyı doğrudan açar. Yonga üretici yazılımı gerektiriyorsa BlueCaster, bu yazılımı zaten yüklemiş olan Linux çekirdeği sürücüsünü kullanır. BlueCaster'ın kendi yükleyicileri henüz gerçek donanımda test edilmedi. Yalnızca bir yol çalışıyorsa BlueCaster o yolu kullanır.
 - **Zorunlu**: `adapter_way` ayarı (`direct` veya `system`) ya da `--adapter-way` seçeneği tek bir yolu seçer. `--hci-socket hci0` bu seçimi atlar ve belirtilen denetleyiciyi Linux çekirdeğinin sürücüsü üzerinden açar.
 - **İki yol da çalışmıyorsa**: Bağdaştırıcı listesi nedeni gösterir. Akış başlatma da aynı iletiyle başarısız olur.
 - **Yeniden takma**: BlueCaster, yığın her başladığında yolu yeniden seçer. Linux çekirdeği denetleyiciye farklı bir numara verebileceği için bağdaştırıcı, örnek kimliğiyle hatırlanır.
@@ -251,9 +252,9 @@ Diğer crate'ler, işletim sisteminden gerekenleri bir hook veya trait aracılı
 | `crates/stack` | `bt-config` | Yığını başlatmak için gerekenler, yığının kendisi olmadan: `HostConfig`, bağdaştırıcının adı, AFH kanal ilkesi, medya paketlerini atma zaman aşımı |
 | `crates/stack` | `bt-api` | Yığının üstündeki kodun kullandığı, yığından bağımsız API: her rol için bir trait (A2DP akışı, ses düzeyi ve düğmeler, ses bağlantısı, LE Audio, yayınlar, işitme cihazları, klavyeler ve fareler, eşleştirme, cihaz arama, RFCOMM, L2CAP, GATT, SDP), bunların veri türleri ve ham codec bilgisi olarak A2DP akış uç noktaları. Trait'leri `bt-host` (`BtHost`) ve `bt-stack-host` (`StackHost`) uygular |
 | `crates/stack` | `bt-store` | Eşleştirme dosyaları: bağlantı anahtarları, LE bağları, Windows'tan alınan LE anahtarları, koordineli kümeler, GATT önbelleği ve HID tanımlayıcıları. Bu dosyaları çalışan yığın kullanır; yığın durdurulmuşken ise çekirdek değiştirir |
-| `crates/stack` | `bt-stack-host` | `bt-api` arkasında BlueCaster'ın kendi yığını: bağlantı ilkesi, bağlantı anahtarları, olaylar ve günlük satırları. İşitme cihazları, Auracast, LE Audio ile klavye ve fareler henüz uygulanmadı (`src/missing`) |
+| `crates/stack` | `bt-stack-host` | `bt-api` arkasında BlueCaster'ın kendi yığını: bağlantı ilkesi, bağlantı anahtarları, olaylar ve günlük satırları. Klavye ve fareler henüz uygulanmadı (`src/missing`) |
 | `crates/stack` | `bt-stack` | `bt-engine`'i aktarım, HCI yakalama, zamanlayıcılar ve medya kuyruğuyla birlikte kendi iş parçacığında çalıştırır. Önce `bt-chips` içindeki yonga yükleyicilerini çalıştırır |
-| `crates/stack` | `bt-engine` | BlueCaster'ın kendi yığınının G/Ç, iş parçacığı ve saat içermeyen durum makineleri: HCI, ACL bağlantıları, L2CAP, SDP, AVDTP kaynağı, AVRCP, RFCOMM, HFP ve GATT istemcisi ile eşleştirmeyi içeren LE |
+| `crates/stack` | `bt-engine` | BlueCaster'ın kendi yığınının G/Ç, iş parçacığı ve saat içermeyen durum makineleri: HCI, ACL bağlantıları, L2CAP, SDP, AVDTP kaynağı, AVRCP, RFCOMM, HFP ve GATT istemcisi, eşleştirme ve ISO akışlarını içeren LE |
 | `crates/stack` | `bt-proto` | `bt-engine` için Bluetooth paketlerini oluşturur ve ayrıştırır: HCI, L2CAP, SDP, AVDTP, AVRCP, RFCOMM, HFP, ATT, SMP, RTP. Durum tutmaz |
 | `crates/transport` | `bt-hci` | Yığın ile HCI aktarımları arasındaki sözleşme: paketler, USB denetim istekleri, yığına dönüş yolu; HCI yakalama (`.pklg`) |
 | `crates/transport` | `hci-transport` | `nusb` ile (WinUSB, macOS'ta IOKit, Linux'ta usbfs) veya BlueCaster'ın kendi Windows sürücüsü üzerinden USB HCI ("H2"), sanal bir denetleyiciye (`tools/emu`) TCP üzerinden H4 ve Linux'ta `bluecaster-hci-open` programının açtığı ham yuva üzerinden HCI |

@@ -1,6 +1,6 @@
 //! The GATT client (Core Vol 3 Part F and G): one request at a time on each
-//! link, the others wait. This side offers no services of its own: what a
-//! device asks of it is answered with "none".
+//! link, the others wait. What a device asks of this side goes to the server
+//! above ([`Att::serve`]); without one the answer is "none".
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -58,6 +58,12 @@ pub enum Operation {
     Read {
         value: u16,
     },
+    /// Every attribute of a type in a range of handles
+    ReadByType {
+        start: u16,
+        end: u16,
+        uuid: u16,
+    },
     Write {
         value: u16,
         data: Vec<u8>,
@@ -80,6 +86,8 @@ pub enum Operation {
 pub enum Answer {
     Services(Vec<Service>),
     Value(Vec<u8>),
+    /// Handles with their values
+    Values(Vec<(u16, Vec<u8>)>),
     Done,
 }
 
@@ -99,6 +107,17 @@ pub enum Output {
         handle: u16,
         value: u16,
         data: Vec<u8>,
+    },
+    /// The device's client asks this side's server: a request, a write
+    /// without an answer, or the confirmation of an indication
+    Asked {
+        handle: u16,
+        pdu: Vec<u8>,
+    },
+    /// Told to the server as well: how long its answers may be
+    Mtu {
+        handle: u16,
+        mtu: u16,
     },
 }
 
@@ -129,6 +148,7 @@ enum Step {
 enum Work {
     Discover(Discovery),
     Read { value: u16, data: Vec<u8> },
+    ReadByType { next: u16, end: u16, uuid: u16, found: Vec<(u16, Vec<u8>)> },
     Write { value: u16, data: Vec<u8>, sent: usize, failed: Option<u8> },
     Subscribe { value: u16, end: u16, indicate: bool, descriptor: Option<u16> },
 }
@@ -147,6 +167,8 @@ struct Link {
 #[derive(Debug, Default)]
 pub struct Att {
     links: Vec<Link>,
+    /// There is a server above
+    serves: bool,
     out: VecDeque<Output>,
 }
 
@@ -159,6 +181,26 @@ enum Next {
 impl Att {
     pub fn next_output(&mut self) -> Option<Output> {
         self.out.pop_front()
+    }
+
+    /// Whether what devices ask is passed on ([`Output::Asked`])
+    pub fn serve(&mut self, on: bool) {
+        self.serves = on;
+    }
+
+    /// The server's answer, or a value it tells a device
+    pub fn send_pdu(&mut self, handle: u16, pdu: &[u8]) {
+        if self.links.iter().any(|l| l.handle == handle) {
+            self.send(handle, pdu);
+        }
+    }
+
+    fn agree(&mut self, i: usize, theirs: u16) {
+        let l = &mut self.links[i];
+        l.mtu = theirs.clamp(att::DEFAULT_MTU, MTU);
+        if self.serves {
+            self.out.push_back(Output::Mtu { handle: l.handle, mtu: l.mtu });
+        }
     }
 
     pub fn on_link_up(&mut self, handle: u16) {
@@ -204,6 +246,9 @@ impl Att {
             }
             Operation::Discover => Work::Discover(Discovery { next: 1, ..Discovery::default() }),
             Operation::Read { value } => Work::Read { value, data: Vec::new() },
+            Operation::ReadByType { start, end, uuid } => {
+                Work::ReadByType { next: start, end, uuid, found: Vec::new() }
+            }
             Operation::Write { value, data } => Work::Write { value, data, sent: 0, failed: None },
             Operation::Subscribe { value, end, indicate } => Work::Subscribe { value, end, indicate, descriptor: None },
         };
@@ -213,6 +258,18 @@ impl Att {
 
     fn send(&mut self, handle: u16, pdu: &[u8]) {
         self.out.push_back(Output::Frame { handle, frame: frame(att::CID, pdu) });
+    }
+
+    /// The link is secured. With a server above, the device may ask it at
+    /// once: the MTU is agreed on now, not with the first operation.
+    pub fn on_secured(&mut self, now: Time, handle: u16) {
+        let Some(l) = self.links.iter_mut().find(|l| l.handle == handle && !l.mtu_asked) else { return };
+        if self.serves {
+            let request = Request::ExchangeMtu(MTU);
+            l.mtu_asked = true;
+            l.asked = Some((request.opcode(), now + TIMEOUT));
+            self.send(handle, &request.encode());
+        }
     }
 
     /// Sends the next request, if none is under way
@@ -262,9 +319,14 @@ impl Att {
             Ok(Pdu::Request { opcode: 0x02, .. }) => {
                 // The device's client speaks first: its size counts as well
                 if let Some(Ok(mtu)) = pdu.get(1..3).map(<[u8; 2]>::try_from) {
-                    self.links[i].agree(u16::from_le_bytes(mtu));
+                    self.agree(i, u16::from_le_bytes(mtu));
                 }
                 self.send(handle, &att::mtu_response(MTU));
+            }
+            // Write Command, confirmation
+            Ok(Pdu::Request { .. }) if self.serves => self.out.push_back(Output::Asked { handle, pdu: pdu.to_vec() }),
+            Ok(Pdu::Ignored) if self.serves && matches!(pdu.first(), Some(0x52 | 0x1E)) => {
+                self.out.push_back(Output::Asked { handle, pdu: pdu.to_vec() });
             }
             Ok(Pdu::Request { opcode, handle: attribute }) => {
                 let code = match opcode {
@@ -292,7 +354,7 @@ impl Att {
         let l = &mut self.links[i];
         l.asked = None;
         match answer {
-            Pdu::Mtu(mtu) => l.agree(mtu),
+            Pdu::Mtu(mtu) => self.agree(i, mtu),
             // A server that knows no other MTU says so
             Pdu::Error { request: 0x02, .. } => {}
             answer => {
@@ -323,12 +385,6 @@ impl Att {
     }
 }
 
-impl Link {
-    fn agree(&mut self, theirs: u16) {
-        self.mtu = theirs.clamp(att::DEFAULT_MTU, MTU);
-    }
-}
-
 impl Work {
     /// The next request, or the end
     fn next(&mut self, mtu: u16) -> Next {
@@ -337,6 +393,9 @@ impl Work {
             Work::Discover(d) => d.next(),
             Work::Read { value, data } if data.is_empty() => Next::Ask(Request::Read { handle: *value }),
             Work::Read { value, data } => Next::Ask(Request::ReadBlob { handle: *value, offset: data.len() as u16 }),
+            Work::ReadByType { next, end, uuid, .. } => {
+                Next::Ask(Request::ReadByType { start: *next, end: *end, uuid: *uuid })
+            }
             Work::Write { value, data, sent: 0, .. } if data.len() + 3 <= room => {
                 Next::Ask(Request::Write { handle: *value, value: data.clone() })
             }
@@ -376,6 +435,19 @@ impl Work {
             // A server without Read Blob, or a value that just fits
             (Work::Read { data, .. }, Pdu::Error { request: 0x0C, .. }) => {
                 Some(Ok(Answer::Value(std::mem::take(data))))
+            }
+            (Work::ReadByType { next, end, found, .. }, Pdu::Types(list)) => {
+                let last = list.last().map_or(0, |l| l.0);
+                found.extend(list);
+                let more = last >= *next && last < *end && found.len() < MAX_CHARACTERISTICS;
+                *next = last.saturating_add(1);
+                (!more).then(|| Ok(Answer::Values(std::mem::take(found))))
+            }
+            // No more of them
+            (Work::ReadByType { found, .. }, Pdu::Error { code: error::ATTRIBUTE_NOT_FOUND, .. })
+                if !found.is_empty() =>
+            {
+                Some(Ok(Answer::Values(std::mem::take(found))))
             }
             (Work::Write { .. }, Pdu::Written) => Some(Ok(Answer::Done)),
             (Work::Write { failed, .. }, Pdu::Executed) => Some(failed.map_or(Ok(Answer::Done), Err)),

@@ -135,7 +135,7 @@ pub struct Shared {
     /// The headphones' volume: unknown (-1) without AVRCP
     pub volume: Arc<AtomicI32>,
     /// Buttons become media keys
-    pub media_keys: AtomicBool,
+    pub media_keys: Arc<AtomicBool>,
     /// More headphones
     pub outputs: Slots,
     /// This PC as a speaker
@@ -151,7 +151,7 @@ impl Shared {
             scanned: Condvar::new(),
             payload_limit: AtomicU16::new(0),
             volume: Arc::new(AtomicI32::new(-1)),
-            media_keys: AtomicBool::new(true),
+            media_keys: Arc::new(AtomicBool::new(true)),
             outputs: Slots::default(),
             sink: crate::sink::Tool::default(),
         }

@@ -18,6 +18,7 @@ use media_queue::stats::{LinkDetails, LinkMode};
 use crate::bonds::Bonds;
 use crate::keys::Keys;
 use crate::le::Devices;
+use crate::le_audio::LePoster;
 use crate::state::{Addr, Link, Shared, remote_seps};
 
 pub struct Watcher {
@@ -25,6 +26,8 @@ pub struct Watcher {
     keys: Keys,
     bonds: Bonds,
     devices: Arc<Devices>,
+    /// The LE Audio thread, if there is one
+    profiles: Option<LePoster>,
     caps: Arc<dyn CapsObserver>,
 }
 
@@ -34,9 +37,10 @@ impl Watcher {
         keys: Keys,
         bonds: Bonds,
         devices: Arc<Devices>,
+        profiles: Option<LePoster>,
         caps: Arc<dyn CapsObserver>,
     ) -> Watcher {
-        Watcher { shared, keys, bonds, devices, caps }
+        Watcher { shared, keys, bonds, devices, profiles, caps }
     }
 
     fn on_ready(&self, info: &ControllerInfo) {
@@ -346,7 +350,17 @@ impl bt_stack::Observer for Watcher {
         // Whatever the link is for
         match event {
             Event::Le(LeEvent::CrossKeys { addr, result, .. }) => self.bonds.on_cross_keys(addr.0, result),
-            Event::Le(event) => self.devices.on_event(event, &self.bonds),
+            Event::Le(event) => {
+                self.devices.on_event(event, &self.bonds, self.profiles.as_ref());
+                if let Some(profiles) = &self.profiles {
+                    profiles.tell_le(event);
+                }
+            }
+            Event::Iso(event) => {
+                if let Some(profiles) = &self.profiles {
+                    profiles.tell_iso(event);
+                }
+            }
             Event::Encrypted { addr, aes_ccm: false, .. } => {
                 self.bonds.on_encrypted(addr.0, false, false);
             }
@@ -414,6 +428,7 @@ impl bt_stack::Observer for Watcher {
             | Event::KeyCreated { .. }
             | Event::Channel(_)
             | Event::Le(_)
+            | Event::Iso(_)
             | Event::Records { .. } => {}
         }
     }

@@ -26,6 +26,7 @@
 //! | `bonds.rs` | the same for LE keys, and those classic devices give |
 //! | `le.rs` | roles `GattClient` and `LeCentral` |
 //! | `adverts.rs` | what LE devices advertise |
+//! | `le_audio/` | roles `LeUnicast` and `Auracast`, and the profiles around them |
 //! | `sink.rs` | role `SinkTool` |
 //! | `voice.rs` | role `Voice`, and the battery level |
 //! | `afh.rs` | the channels Bluetooth leaves to Wi-Fi |
@@ -44,6 +45,7 @@ mod firmware;
 mod keys;
 mod l2cap;
 mod le;
+mod le_audio;
 mod links;
 mod missing;
 mod outputs;
@@ -72,7 +74,7 @@ use media_queue::LinkStats;
 
 pub use afh::{ChannelChoice, ChannelChooser};
 pub use bonds::BondFiles;
-pub use config::{HostConfig, LeSetup};
+pub use config::{HostConfig, LeAudio, LeSetup};
 pub use firmware::{ChipFirmware, Firmware, firmware_failure};
 
 use bonds::Bonds;
@@ -92,8 +94,11 @@ pub struct StackHost {
     keys: Keys,
     bonds: Bonds,
     devices: Arc<le::Devices>,
+    /// The LE Audio thread; None without `le_audio`
+    profiles: Option<le_audio::Profiles>,
     /// LE devices are asked for, not only classic devices' LE keys
     le_audio: bool,
+    asha: bool,
     /// Windows' LE devices are on the same controller
     shares_radio: bool,
     a2dp: bt_api::A2dpSetup,
@@ -183,20 +188,24 @@ impl StackHost {
         let bare = transport.kind() == TransportKind::Usb && loader.is_none();
         let shares_radio = transport.kind() == TransportKind::SharedRadio;
         let (events, events_out) = mpsc::channel();
-        let shared = Arc::new(Shared::new(events, stats.clone()));
+        let shared = Arc::new(Shared::new(events.clone(), stats.clone()));
         let keys = Keys::new(link_key_file);
-        let le_audio = le.as_ref().is_some_and(|le| le.devices);
+        let le_audio = le.as_ref().is_some_and(|le| le.audio.is_some());
+        let asha = le.as_ref().is_some_and(|le| le.asha);
         if le_audio {
-            tracing::info!("LE Audio: initializing (SM, GATT client)");
+            tracing::info!("LE Audio: initializing (SM, GATT client / server, ISO)");
+        } else if asha {
+            tracing::info!("LE: initializing for hearing aids (SM, GATT client)");
         } else if le.is_some() {
             tracing::info!("LE keys: initializing (SM, bonds)");
         }
         let cross_keys = le.as_ref().is_some_and(|le| le.cross_keys);
-        let bonds = le.map(|le| Bonds::new(le.files, cross_keys)).unwrap_or_default();
+        let (bonds, audio) = le.map(|le| (Bonds::new(le.files, cross_keys), le.audio)).unwrap_or_default();
+        let (inputs, told) = mpsc::channel();
         let devices = Arc::<le::Devices>::default();
         let setup = Setup {
             config: bt_stack::Config {
-                local_name,
+                local_name: local_name.clone(),
                 class_of_device: CLASS_OF_DEVICE,
                 page_timeout: PAGE_TIMEOUT,
                 pair_incoming: false,
@@ -214,7 +223,7 @@ impl StackHost {
             transport,
             usb,
             loader,
-            capture,
+            capture: capture.clone(),
             keys: Box::new(StackKeys { keys: keys.clone(), bonds: bonds.clone() }),
             stats: stats.clone(),
             observer: Box::new(Watcher::new(
@@ -222,6 +231,7 @@ impl StackHost {
                 keys.clone(),
                 bonds.clone(),
                 devices.clone(),
+                (le_audio || asha).then(|| le_audio::LePoster::new(inputs.clone())),
                 a2dp.observer.clone(),
             )),
             tuning,
@@ -240,7 +250,27 @@ impl StackHost {
         }
         shared.update(|s| s.ready = true);
         tracing::info!("HCI ready (took {} ms)", started.elapsed().as_millis());
+        let profiles = (le_audio || asha).then(|| {
+            let start = le_audio::Start {
+                stack: stack.clone(),
+                bonds: bonds.clone(),
+                capture,
+                local_name,
+                media_keys: shared.media_keys.clone(),
+                link_stats: stats.clone(),
+                priority: thread_priority,
+                setup: audio,
+                asha,
+                battery,
+                events,
+            };
+            le_audio::Profiles::start(start, inputs, told).map_err(|e| {
+                tracing::error!("LE Audio: no thread: {e}");
+                InitFailure::Failed
+            })
+        });
         let host = StackHost {
+            profiles: profiles.transpose()?,
             canceller: stack.canceller(),
             afh: channels.map(|c| afh::Worker::start(c, stack.clone(), stats.clone())),
             stack,
@@ -250,6 +280,7 @@ impl StackHost {
             devices,
             voice: voice::Settings::new(voice),
             le_audio,
+            asha,
             shares_radio,
             a2dp,
             stats,
@@ -274,6 +305,9 @@ impl StackHost {
         self.shared.update(|s| s.leaving = true);
         if let Some(afh) = &self.afh {
             afh.stop();
+        }
+        if let Some(p) = &self.profiles {
+            p.end();
         }
         self.stack.stop(lost);
         self.shared.update(|s| s.end_stream());

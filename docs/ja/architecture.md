@@ -140,6 +140,7 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 - **Linux**: トランスポートは、usbfs を通してカーネルの Bluetooth ドライバーからアダプターを引き継ぎ、閉じるときにアダプターをそのドライバーへ返します。ヘッドセットマイクにはアイソクロナス転送を使います。この転送への対応は、BlueCaster に同梱の `nusb` に追加しています。
 - **ファームウェア**: `bt-stack` は、コントローラーを設定する前に `bt-chips` のチップローダーを実行します。`realtek_common` は、ほとんどの Realtek チップ（RTL8761B など）に対応しています。ローダーのない Realtek チップは、`bt-stack` が拒否します。
 - **パケットの順序**: イベントと ACL データは別々の USB エンドポイントから届くため、順序が入れ替わることがあります。`bt-engine` は、新しいリンクのデータを、そのリンクを知らせるイベントが届くまで保留します。
+- **LE Audio**: `bt-stack-host` は、LE Audio、Auracast のブロードキャスト、補聴器（ASHA）の再生にも対応しています。この部分は、まだエミュレーターでしか動かしていません。`bt-engine` は、バルクパイプで受信した ISO データをストリームのハンドルで見分けます。
 
 ### カーネルの Bluetooth ドライバーを通す BlueCaster 独自のスタック（Linux） {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
 
@@ -157,7 +158,7 @@ BlueCaster 独自のスタック（`bt-stack-host`）も、同じ USB トラン�
 
 `bluecaster-core` の `adapter_way` は、物理的なアダプターを 1 台につき 1 回だけ一覧に載せ、アダプターを開く方法を決めます。カーネルのコントローラーと USB デバイスは、インスタンス ID で対応付けます。USB 接続でない内蔵コントローラーでは、カーネルのドライバーしか使えません。
 
-- **自動**: BlueCaster が USB デバイスにアクセスでき、そのチップを起動できる場合は、アダプターを直接開きます。それ以外の場合は、カーネルのドライバーを使います。
+- **自動**: BlueCaster が USB デバイスにアクセスでき、チップにファームウェアが不要な場合は、アダプターを直接開きます。ファームウェアが必要なチップでは、ファームウェアを読み込み済みの、カーネルのドライバーを使います。BlueCaster 自身のローダーは、実機ではまだ確認していません。片方の経路しか使えない場合は、その経路を使います。
 - **固定**: 設定 `adapter_way`（`direct` または `system`）またはオプション `--adapter-way` で、どちらかの経路に固定できます。`--hci-socket hci0` を指定すると、この選択を行わず、カーネルのドライバーを通して指定のコントローラーを開きます。
 - **どちらの経路も使えない場合**: アダプターの一覧に理由が表示されます。ストリームの開始も、同じメッセージで失敗します。
 - **挿し直し**: BlueCaster は、スタックが起動するたびに経路を選び直します。カーネルがコントローラーに別の番号を割り当てることがあるため、アダプターはインスタンス ID で記憶します。
@@ -251,9 +252,9 @@ OS を呼び出すコードは、その機能を受け持つ層に置きます�
 | `crates/stack` | `bt-config` | スタックの起動時に渡す設定（スタック本体は含まない）: `HostConfig`、アダプターの名前、AFH のチャネルポリシー、メディアのフラッシュタイムアウト |
 | `crates/stack` | `bt-api` | スタックの上のコードが使う、スタックに依存しない API。役割ごとの呼び出し（A2DP ストリーム、音量とボタン、音声リンク、LE Audio、ブロードキャスト、補聴器、キーボードとマウス、ペアリング、デバイスの検索、RFCOMM、L2CAP、GATT、SDP）のトレイトと、そのデータ型。生のコーデック情報としての A2DP ストリームエンドポイント。トレイトは `bt-host`（`BtHost`）と `bt-stack-host`（`StackHost`）が実装する |
 | `crates/stack` | `bt-store` | ペアリングのファイル: リンクキー、LE のボンディング情報、Windows から引き継いだ LE のキー、コーディネートセット、GATT キャッシュ、HID ディスクリプター。動作中はスタックが使い、スタックの停止中はコアが変更する |
-| `crates/stack` | `bt-stack-host` | `bt-api` を実装する、BlueCaster 独自のスタックの窓口: 接続ポリシー、リンクキー、イベント、ログの行。補聴器、Auracast、LE Audio、キーボードとマウスは未実装（`src/missing`） |
+| `crates/stack` | `bt-stack-host` | `bt-api` を実装する、BlueCaster 独自のスタックの窓口: 接続ポリシー、リンクキー、イベント、ログの行。キーボードとマウスは未実装（`src/missing`） |
 | `crates/stack` | `bt-stack` | `bt-engine` を専用スレッドで動かし、トランスポート、HCI キャプチャ、タイマー、メディアキューをつなぐ。最初に `bt-chips` のチップローダーを実行する |
-| `crates/stack` | `bt-engine` | BlueCaster 独自のスタックの状態機械。I/O、スレッド、時計は持たない: HCI、ACL リンク、L2CAP、SDP、AVDTP ソース、AVRCP、RFCOMM、HFP、LE（GATT クライアントとペアリングを含む） |
+| `crates/stack` | `bt-engine` | BlueCaster 独自のスタックの状態機械。I/O、スレッド、時計は持たない: HCI、ACL リンク、L2CAP、SDP、AVDTP ソース、AVRCP、RFCOMM、HFP、LE（GATT クライアント、ペアリング、ISO ストリームを含む） |
 | `crates/stack` | `bt-proto` | `bt-engine` のために Bluetooth のパケットを組み立て、解析する: HCI、L2CAP、SDP、AVDTP、AVRCP、RFCOMM、HFP、ATT、SMP、RTP。状態は持たない |
 | `crates/transport` | `bt-hci` | スタックと HCI トランスポートの間の取り決め: パケット、USB のコントロール要求、スタックへ戻る経路。HCI キャプチャ（`.pklg`） |
 | `crates/transport` | `hci-transport` | HCI over USB（"H2"。`nusb` を使用: WinUSB、macOS では IOKit、Linux では usbfs。または BlueCaster 独自の Windows ドライバーを使用）、仮想コントローラー（`tools/emu`）への H4 over TCP、Linux では `bluecaster-hci-open` が開く生のソケット上の HCI |

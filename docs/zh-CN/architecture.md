@@ -140,6 +140,7 @@ BlueCaster 自有的协议栈（`bt-stack-host`）使用同一个 USB 传输层�
 - **Linux**：传输层通过 usbfs 从内核的蓝牙驱动程序手中接管适配器，关闭时再把适配器交还给该驱动程序。耳机麦克风使用等时传输，BlueCaster 自带的 `nusb` 副本增加了对它的支持。
 - **固件**：`bt-stack` 在设置控制器之前运行 `bt-chips` 中的芯片加载程序。`realtek_common` 涵盖大多数 Realtek 芯片（RTL8761B 等）。`bt-stack` 会拒绝没有加载程序的 Realtek 芯片。
 - **数据包顺序**：事件和 ACL 数据经由不同的 USB 端点到达，因此到达顺序可能错乱。`bt-engine` 会暂存新链路的数据，直到通告该链路的事件到达。
+- **LE Audio**：`bt-stack-host` 还支持播放 LE Audio、Auracast 广播和助听器（ASHA）音频。这部分目前只在模拟器上运行过。`bt-engine` 根据流句柄识别从 bulk 管道收到的 ISO 数据。
 
 ### 通过内核的蓝牙驱动程序运行 BlueCaster 自有的协议栈（Linux） {#bluecasters-own-stack-over-the-kernels-bluetooth-driver-linux}
 
@@ -157,7 +158,7 @@ BlueCaster 自有的协议栈（`bt-stack-host`）使用同一个 USB 传输层�
 
 `bluecaster-core` 中的 `adapter_way` 把每个物理适配器只列出一次，并决定如何打开。`adapter_way` 通过实例 ID 把内核的控制器与对应的 USB 设备关联起来。不经由 USB 连接的内置控制器只能使用内核的驱动程序。
 
-- **自动**：如果 BlueCaster 有权访问该 USB 设备，并且能够启动芯片，就直接打开适配器。否则使用内核的驱动程序。
+- **自动**：如果 BlueCaster 有权访问该 USB 设备，并且芯片不需要固件，就直接打开适配器。如果芯片需要固件，则使用内核的驱动程序，因为它已经加载了固件。BlueCaster 自带的加载程序尚未在实际硬件上测试。如果只有一条路径可用，BlueCaster 就使用那条路径。
 - **强制指定**：设置 `adapter_way`（`direct` 或 `system`）或选项 `--adapter-way` 可以指定其中一条路径。`--hci-socket hci0` 会跳过这一选择，通过内核的驱动程序打开指定的控制器。
 - **两条路径都不可用**：适配器列表会显示原因。开始串流时会失败，并显示相同的消息。
 - **重新插拔**：每次启动协议栈时，BlueCaster 都会重新选择。BlueCaster 按实例 ID 记住适配器，因为内核可能会给控制器分配不同的编号。
@@ -251,9 +252,9 @@ flowchart LR
 | `crates/stack` | `bt-config` | 协议栈启动时使用的配置，不含协议栈本身：`HostConfig`、适配器名称、AFH 信道策略、媒体刷新超时 |
 | `crates/stack` | `bt-api` | 供协议栈之上的代码使用、不依赖具体协议栈的 API：按角色划分的调用（A2DP 流、音量和按键、语音链路、LE Audio、广播、助听器、键盘和鼠标、配对、设备搜索、RFCOMM、L2CAP、GATT、SDP）以 trait 形式提供，以及它们的数据类型；还有以原始编解码器信息表示的 A2DP 流端点。这些 trait 由 `bt-host`（`BtHost`）和 `bt-stack-host`（`StackHost`）实现 |
 | `crates/stack` | `bt-store` | 配对文件：链接密钥、LE 绑定、从 Windows 获取的 LE 密钥、协调集、GATT 缓存和 HID 描述符。协议栈在运行期间使用这些文件；协议栈停止时由核心修改 |
-| `crates/stack` | `bt-stack-host` | 以 `bt-api` 为接口的 BlueCaster 自有协议栈：连接策略、链接密钥、事件和日志行。助听器、Auracast、LE Audio 以及键盘和鼠标尚未实现（`src/missing`） |
+| `crates/stack` | `bt-stack-host` | 以 `bt-api` 为接口的 BlueCaster 自有协议栈：连接策略、链接密钥、事件和日志行。键盘和鼠标尚未实现（`src/missing`） |
 | `crates/stack` | `bt-stack` | 在独立线程上运行 `bt-engine`，并负责传输层、HCI 捕获、计时器和媒体队列。首先运行 `bt-chips` 中的芯片加载程序 |
-| `crates/stack` | `bt-engine` | BlueCaster 自有协议栈的状态机，不含 I/O、线程和时钟：HCI、ACL 链路、L2CAP、SDP、AVDTP 源端、AVRCP、RFCOMM、HFP，以及带有 GATT 客户端和配对功能的 LE |
+| `crates/stack` | `bt-engine` | BlueCaster 自有协议栈的状态机，不含 I/O、线程和时钟：HCI、ACL 链路、L2CAP、SDP、AVDTP 源端、AVRCP、RFCOMM、HFP，以及带有 GATT 客户端、配对和 ISO 流功能的 LE |
 | `crates/stack` | `bt-proto` | 为 `bt-engine` 编码和解析蓝牙数据包：HCI、L2CAP、SDP、AVDTP、AVRCP、RFCOMM、HFP、ATT、SMP、RTP。不保存任何状态 |
 | `crates/transport` | `bt-hci` | 协议栈与其 HCI 传输之间的约定：数据包、USB 控制请求、返回协议栈的路径；HCI 捕获（`.pklg`） |
 | `crates/transport` | `hci-transport` | USB 上的 HCI（“H2”），使用 `nusb`（WinUSB、macOS 上的 IOKit、Linux 上的 usbfs）或 BlueCaster 自有的 Windows 驱动程序；通过 TCP 连接虚拟控制器（`tools/emu`）的 H4；在 Linux 上，还可通过 `bluecaster-hci-open` 打开的原始套接字收发 HCI |
