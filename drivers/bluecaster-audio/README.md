@@ -29,8 +29,8 @@ What the driver has today:
 - any number of cables, each with a stereo speaker and a stereo microphone
 - 44.1, 48, 88.2 and 96 kHz at both ends, each with 16-bit, 24-bit in 32-bit
   and 32-bit samples
-- streams that run on the PC's clock. The microphone delivers silence while
-  nothing plays
+- streams that run on the PC's clock. If a program is late, the cable waits
+  for it. The microphone delivers silence while nothing plays
 - a private device per cable that hands the audio to one program directly. The
   contract is in the crate
   [`audio-driver-proto`](../../crates/audio/audio-driver-proto).
@@ -55,15 +55,16 @@ Windows' driver store. Commands that change a cable need an elevated prompt.
 | `remove <number>` | Removes a cable |
 | `rename <number> <name>` | Renames a cable and restarts it |
 | `rate <number> <Hz>\|all` | Limits both ends to one sample rate, or offers all of them again. Restarts the cable and gives it new endpoints |
-| `status <number>` | Shows what plays and records, and whether audio was lost |
+| `status <number>` | Shows what plays and records, whether audio was lost, and how long the cable waited for late programs |
 | `remove-all` | Removes all cables and what Windows recorded about them |
 
 A change to one cable does not interrupt the others. If a program is using the
 cable, a new name or rate only takes effect after Windows restarts.
 
-**After `rate` or a driver update, choose the cable again** in Windows' sound
-settings and in your apps. Windows then treats its speaker and microphone as new
-devices.
+**After `rate` or a driver update, some apps need the cable chosen again.** Windows
+keeps the volume, but gives the speaker and the microphone new IDs. Apps that
+remember the old ID no longer find them. Windows 11 24H2 and newer also have a
+stable ID, which does not change.
 
 Other programs can use the
 same functions through the library `audio-cables`, in `cables/`.
@@ -154,13 +155,21 @@ need someone signed in to the guest, because Windows plays silence until then.
 
 With several cables, set `AUDIO_CHECK_CABLE` to the number of the one to test. To
 run a test on another audio device, set `AUDIO_CHECK_DEVICE` to a part of its
-name. If audio is lost, run `stalls` before you look for a bug in the driver.
+name.
+
+If audio is lost, set `AUDIO_CHECK_STALLS` to `1` and run the test again. The tool
+then watches the PC at the same time, and shows for every loss whether the PC stood
+still just before it.
 
 ## Test results
 
-Windows 11 build 26300.10251 in VMware on 2026-12-24, with the standard checks
-and I/O verification of Driver Verifier on from the first load. Windows used 4
-virtual processors. The driver caused no blue screen and no hang.
+Windows 11 build 26300.10251 in VMware on 2026-12-24 and 25, with the standard checks
+and I/O verification of Driver Verifier on. Windows used 4 virtual processors. The
+driver caused no blue screen. The guest froze several times, also without the
+driver, see [Freezes of the guest](#freezes-of-the-guest).
+
+The current version was tested on 2026-12-25. Results marked with † are from the
+version before, in which the cable did not wait for late programs yet.
 
 Nobody was signed in to the guest. This limits what we know about shared mode;
 see [Not tested](#not-tested).
@@ -171,30 +180,31 @@ see [Not tested](#not-tested).
 |---|---|
 | Speaker and microphone appear | Yes, with the cable's name and 48 kHz as the engine's format |
 | Speaker to microphone, all 12 formats, event-driven and timer-driven, 2 s each | All frames identical |
-| The same with 48 kHz, 24-bit, 60 s, event-driven | All frames identical in one run of four. The others lost audio, see [Lost audio in the VM](#lost-audio-in-the-vm) |
-| 3 ms period, 10 to 20 s | Timer-driven: all frames identical. Event-driven: identical in one run of four |
-| Delay from the program's write to the recording, 10 ms period | Event-driven 10 to 21 ms, timer-driven 103 to 118 ms (medians of the runs) |
-| The same with a 3 ms period, event-driven | 2.6 to 6 ms |
-| Private device and microphone at the same time, timer-driven, 20 s | All frames identical at both ends |
-| Recording at 44.1 kHz while 48 kHz plays | A new recording is refused. One that runs already gets silence, and `status` shows both rates |
-| Record silence, event-driven | 15 s keep pace with the PC's clock. In 20 minutes, 1.07 s was missing, see [Lost audio in the VM](#lost-audio-in-the-vm) |
-| Shared mode, playing and recording, all rate settings | Runs without a glitch. The samples are not compared |
+| The same with 48 kHz, 24-bit, event-driven, 60 s | All frames identical in 5 runs of 5 |
+| The same for one hour | All 172,800,000 frames identical. The cable waited 10.2 s |
+| 3 ms period, event-driven, 20 s | All frames identical in the last 5 runs of 5. Two of the earlier runs lost one packet each, with the host 97 and 98 % busy |
+| Delay from the program's write to the recording, 10 ms period | Event-driven 10 to 20 ms, timer-driven 103 to 118 ms (medians of the runs) |
+| The same with a 3 ms period, event-driven | 3.1 to 5.9 ms |
+| Private device and microphone at the same time, 20 s | All frames identical at both ends, 3 runs of 3. An earlier run lost one packet |
+| Recording at 44.1 kHz while 48 kHz plays † | A new recording is refused. One that runs already gets silence, and `status` shows both rates |
+| Record silence, event-driven, 20 minutes | No packet lost. The recording is 3.5 s shorter than the PC's clock, exactly as long as the cable waited |
+| Shared mode, playing and recording, all rate settings † | Runs without a glitch. The samples are not compared |
 
 ### Several cables
 
 | Test | Result |
 |---|---|
-| 2 and 3 cables with different formats at the same time | All frames identical |
-| 8 cables at the same time, 5 runs of 8 s | All frames identical. A sixth run lost audio on two cables while the test programs were starting |
-| 16 cables at the same time, 8 s | All frames identical |
+| 3 cables with different formats at the same time | All frames identical |
+| 8 cables at the same time, 12 runs of 8 s | All frames identical in all 96 recordings |
+| 16 cables at the same time, 8 s † | All frames identical |
 | Add, rename, limit and remove other cables while one plays for 30 s | The playing cable's frames are all identical |
-| Rename or limit a cable while it plays | It plays on. The tool says that Windows has to restart |
-| Remove a cable while a program uses it | The removal waits until the program is done |
-| Disable a cable while it plays, or while its private device is open | Windows asks for a restart, and the cable plays on |
-| Disable and enable an idle cable | 5 times |
+| Rename or limit a cable while it plays | It plays on. The tool says that Windows has to restart. The new name and rate are there afterwards |
+| Remove a cable while a program uses it † | The removal waits until the program is done |
+| Disable a cable while it plays, or while its private device is open † | Windows asks for a restart, and the cable plays on |
+| Disable and enable an idle cable † | 5 times |
 | Restart Windows | Same numbers, names, rates and endpoint IDs |
-| Update the driver | Same numbers, names and rates, **but new endpoint IDs** |
-| Add 64 cables | All work, including the first and the last at the same time |
+| Update the driver three times, then `rate`, with 4 cables | Same numbers, names, rates, volumes and stable IDs, **but new endpoint IDs** |
+| Add 64 cables † | All work, including the first and the last at the same time |
 | Remove all cables | No device and no endpoint left; the driver unloads |
 
 Adding a cable usually took 0.6 to 0.7 s, and both endpoints were ready after 1.5
@@ -210,21 +220,24 @@ to 2.5 s. The slowest one we noted took 5 s. With 64 cables:
 
 | Test | Result |
 |---|---|
-| Exclusive mode, event-driven, 20 s | 0.05 ppm off the PC's clock, no glitch |
-| Shared mode, event-driven, 20 s | 0.00 ppm, no glitch |
+| Exclusive mode, event-driven, 20 s | No glitch. The stream is behind the PC's clock only by the time the cable waited |
+| Shared mode, event-driven, 10 s | The same |
 | Speaker to the private device, all 12 formats, event-driven and timer-driven, 2 s each | All frames identical |
-| The same with 48 kHz, 24-bit, event-driven, 60 s | All frames identical in an earlier session. In this one, all five runs had gaps |
+| The same with 48 kHz, 24-bit, event-driven, 60 s | All frames identical in 5 runs of 5 |
 | Pause and resume | All frames identical |
 | Delay from the program's write to the reader, event-driven | 0.04 to 0.18 ms (medians of the runs) |
 | Requests with a wrong code or size, second reader | Refused |
-| Program ends with reads pending | No problem, 9 times |
+| Program ends with reads pending | No problem, 5 times |
 | Open, start, stop, reset, close | 15 rounds of every kind of stream |
 
 ### Lost audio in the VM
 
-Event-driven runs of 20 s or more often lost audio in the VM. No sample
-ever had a wrong value. Some arrived too late, and the recording had silence or
-a jump there.
+**Solved, with one limit.** Very rarely, a recording still loses one packet when the
+host is almost fully busy. [Cable time](../../docs/virtual-audio-driver-dev.md#cable-time)
+explains why. Before the change, event-driven runs of 20 s or more often lost audio
+in the VM. No sample ever had
+a wrong value. Some arrived too late, and the recording had silence or a jump
+there.
 
 The VM itself stands still at times. `audio-check stalls` measures this without
 any audio. Each time, all four processors stop together.
@@ -235,12 +248,29 @@ any audio. Each time, all four processors stop together.
 | 70 s, while recording silence | 11 times | 85 ms; the recording lost 12 packets |
 | 70 s, while recording silence, second run | 6 times | 29 ms; the recording lost 4 packets |
 
-An event-driven program has 10 ms for each packet, so it loses audio when the VM
-stops for longer. The stops also happen without the driver. We have not proven
-that they cause every loss. A long run on a real PC has to show that.
+An event-driven program has 10 ms for each packet, so it is late when the VM
+stops for longer. The stops also happen without the driver.
 
-Windows does not tell a recording program about such a loss: the recording is
-just shorter.
+**The cause of the losses:** we compared each loss with the stops just before it.
+In the old version, 349 of 351 losses came within 40 ms after a stop of 3 ms or
+more. Such a stop is close to between 50 and 63 % of all moments anyway, but most
+losses came less than 1 ms after one. The stops were the trigger. The mistake was
+ours: the cable's clock ran on, past audio that was not written or read yet.
+
+| 60 s, exclusive mode, event-driven, host 87 to 100 % busy | Before | Now |
+|---|---|---|
+| `loop` | 300 losses in one run | All frames identical in 5 runs of 5 |
+| `compare` | 9 losses in one run | All frames identical in 5 runs of 5 |
+
+The host was less busy at the end of the 5 runs. The cable waited 0.2 to 2.2 s in
+each run of `loop`.
+
+A part of the old losses came from the test tool. It moved its growing buffer while
+it recorded, and missed about 100 ms each time. It now reserves the memory before
+it starts.
+
+[Cable time](../../docs/virtual-audio-driver-dev.md#cable-time) explains how the
+waiting works, and what it cannot do.
 
 ### Not tested
 
@@ -252,13 +282,13 @@ just shorter.
 - **Protected audio.** The driver sends silence for a stream that Windows marks
   as protected, but we had no such stream.
 - **Sleep and wake-up.**
-- **Runs of several hours.**
+- **Runs of more than an hour.**
 - **Windows 10, ARM64 and a real PC.**
 
-### Two hangs of the guest
+### Freezes of the guest
 
-In earlier sessions, the guest froze twice, without a blue screen or a crash
-dump. It has not happened again since.
+The guest has frozen six times, without a blue screen or a crash dump. **Two of the
+freezes happened without our driver**, so we see VMware on a busy host as the cause.
 
 - **First hang:** the speaker was playing, and Driver Verifier was off. We
   could not reproduce this hang, and its cause is unknown.
@@ -266,9 +296,24 @@ dump. It has not happened again since.
   no longer took interrupts. It had stopped in a page fault of a PowerShell
   process that was just starting. Two others waited for its answer. The test
   program was not running, and our driver was not active on any processor.
+- **Third hang** (2026-12-24): a test was playing and recording. Two processors no
+  longer took interrupts, and two waited for an answer from another one. We paused
+  the VM and let it go on. The guest then worked again, and the test ran to its end.
+- **Fourth hang** (2026-12-25): no test was running, and the driver was loaded.
+  Three processors no longer took interrupts. One of them was waiting for an answer
+  from the others. All four were running PowerShell.
+- **Fifth and sixth hang** (2026-12-25): we removed the driver package and only put
+  the processors under load. The guest froze after 1.5 minutes, and again at the
+  restart that followed. Driver Verifier was still on, but checked no driver. Our
+  driver had been loaded earlier, before the package was removed.
 
-The second hang points to VMware rather than the driver: the host was busy
-both times, and VMware shares it with Hyper-V. This is not proven.
+A pause of the VM ended each of the last four hangs. Our driver was not on any
+processor's stack in the hangs we examined. The host was 81 to 100 % busy in the last
+four, and VMware shares it with Hyper-V. A deadlock inside Windows would not go away
+with a pause.
+
+One gap remains. After a fresh start in which our driver was never loaded, the guest
+did not freeze in 8 minutes, but the host was less busy then.
 
 ## Layout
 
@@ -277,6 +322,7 @@ both times, and VMware shares it with Hyper-V. This is not proven.
 | `src/lib.rs` | `DriverEntry`: registers the driver with WDF and ACX |
 | `src/device.rs` | Device add, hardware prepare and release |
 | `src/endpoint.rs` | The speaker and the microphone: their ACX circuits, pins and formats |
+| `src/interface.rs` | The names under which Windows finds the speaker and the microphone, one pair per cable |
 | `src/stream.rs` | A playing stream: states, position and packet timer |
 | `src/capture.rs` | A recording stream |
 | `src/packets.rs` | The buffers Windows shares with both kinds of stream |
@@ -284,7 +330,7 @@ both times, and VMware shares it with Hyper-V. This is not proven.
 | `src/reader.rs` | The private device and its pending reads |
 | `src/format.rs` | The audio formats and the kernel streaming GUIDs |
 | `src/acx.rs`, `src/wdf.rs` | ACX and WDF helpers for Rust |
-| `packet-clock/` | Clock and packet arithmetic, and the inside of a cable; needs no WDK |
+| `packet-clock/` | Clock and packet arithmetic, the inside of a cable, and cable time (`hold.rs`); needs no WDK |
 | `cables/` | The library `audio-cables` and the tool `audio-cable` |
 | `audio-check/` | The test tool for the VM; an ordinary Windows program |
 | `build.rs`, `acx-bindings.h` | The bindings described below |
