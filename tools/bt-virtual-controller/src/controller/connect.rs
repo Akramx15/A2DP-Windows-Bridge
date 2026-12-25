@@ -7,7 +7,7 @@ use super::acl::AclLink;
 use super::{Controller, Role, SLOT, Timer};
 use crate::codes::{error, event};
 use crate::commands as cmd;
-use crate::message::Outgoing;
+use crate::message::{Ll, Outgoing};
 use crate::wire::{Params, Reader};
 use crate::{BdAddr, Fault, Lmp, Paging, Time, What};
 
@@ -79,6 +79,11 @@ impl Controller {
             }
             cmd::DISCONNECT => {
                 let (handle, reason) = (r.handle()?, r.u8()?);
+                if let Some(peer) = self.le_peer_of(handle) {
+                    self.status(opcode, error::SUCCESS);
+                    self.send(peer, Ll::Terminate { reason });
+                    return Some(());
+                }
                 if let Some(peer) = self.peer_or_refuse(opcode, handle) {
                     self.status(opcode, error::SUCCESS);
                     // Over once the peer took it; a peer that hangs never does
@@ -231,7 +236,7 @@ impl Controller {
     }
 
     fn connected(&mut self, peer: BdAddr, role: Role, switch: bool, opened_by_peer: bool) {
-        let handle = (1..).find(|&h| self.peer_of(h).is_none()).expect("a handle is free");
+        let handle = self.free_handle();
         let role = if switch { role.other() } else { role };
         let policy = self.settings.link_policy();
         self.links.insert(peer, AclLink::new(peer, handle, role, policy, opened_by_peer));

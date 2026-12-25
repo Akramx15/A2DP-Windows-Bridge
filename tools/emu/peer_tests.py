@@ -38,10 +38,12 @@ import threading
 
 from peer import keys, scenario
 from peer.client import PeerClient, PeerError
+from rust_controllers import RustControllers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCENARIOS = os.path.join(HERE, 'peer', 'scenarios')
 PEER_ADDRESS = '00:A2:D0:00:00:20'
+BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'
 HID_LEDS = 5
 RECORD_FILE = '<record-file>'
 # case: (scenario, seconds the core runs, its options); None: no core
@@ -66,6 +68,8 @@ SHARE_CASES = {
     'share-audio': ('share-typing', True),
     'share-gaps': ('share-gaps', False),
 }
+# Those that also run on the controllers of bluecaster-emu (--rust-controller)
+RUST_CONTROLLER_CASES = ['peer-typing-le', 'share-typing', 'share-reconnect', 'share-audio']
 SHARE_SECONDS = 180     # at most: the core is stopped once the scenario ended
 HEADSET_ADDRESS = '00:A2:D0:00:00:02'
 STATIC_ADDRESS = 'F0:A2:D0:00:00:21'
@@ -86,6 +90,28 @@ def start_peer(rt, out, name, port, *extra):
     except BaseException:
         proc.kill()
         raise
+
+
+def start_controllers(args, out, port, *others):
+    """bluecaster-emu with the controller for BlueCaster on `port` and one for
+    the debug peer, then the others"""
+    return RustControllers(args.rust_controller, [(port, BLUECASTER_ADDRESS, None, '--le'),
+                                                  (0, PEER_ADDRESS, None, '--le'), *others],
+                           os.path.join(out, 'controllers.log'))
+
+
+def start_device(rt, args, out, name, port):
+    """A debug peer, and the controller for BlueCaster on `port`: the process,
+    its client and the Rust controllers, if they are used"""
+    if not args.rust_controller:
+        return *start_peer(rt, out, name, port), None
+    controllers = start_controllers(args, out, port)
+    try:
+        proc, client = start_peer(rt, out, name, port, '--transport', f'tcp-client:127.0.0.1:{controllers.ports[1]}')
+    except BaseException:
+        controllers.stop()
+        raise
+    return proc, client, controllers
 
 
 def run_unit(rt, args, out, port):
@@ -159,17 +185,22 @@ def run_share(rt, args, case, out, port):
     env = dict(os.environ, BLUECASTER_CONFIG_DIR=config, BLUECASTER_LOG='debug')
     tap = rt.free_port(port + 40)
     log_path = os.path.join(out, 'bluecaster.log')
-    procs, clients, failures, detail, core = [], {}, [], 'no reports', None
+    procs, clients, failures, detail, core, controllers = [], {}, [], 'no reports', None, None
     try:
         if audio:
-            beside = rt.free_port(port + 60)
+            if args.rust_controller:
+                controllers = start_controllers(args, out, port, (0, HEADSET_ADDRESS, None))
+                beside, headset = controllers.ports[1:]
+                options = ['--rust-controller', str(headset), '--rust-control', str(controllers.control)]
+            else:
+                beside = rt.free_port(port + 60)
+                options = ['--dual-mode', '--le-link', '--second-port', str(beside)]
             procs.append(rt.start_sink(port, os.path.join(out, 'headset.pklg'), os.path.join(out, 'headset.log'),
-                                       extra=['--codecs', 'sbc', '--dual-mode', '--le-link', '--second-port',
-                                              str(beside)]))
+                                       extra=['--codecs', 'sbc', *options]))
             proc, clients['device'] = start_peer(rt, out, 'device', port, '--transport', f'tcp-client:127.0.0.1:{beside}')
             job = ['-d', HEADSET_ADDRESS, '-c', 'sbc', '--test-tone', '--duration', str(SHARE_SECONDS)]
         else:
-            proc, clients['device'] = start_peer(rt, out, 'device', port)
+            proc, clients['device'], controllers = start_device(rt, args, out, 'device', port)
             job = ['--scan', str(SHARE_SECONDS)]
         procs.append(proc)
         os.makedirs(config)
@@ -218,6 +249,8 @@ def run_share(rt, args, case, out, port):
         for p in procs:
             p.terminate()
             p.wait(10)
+        if controllers:
+            controllers.stop()
     text = rt.read_text(log_path) if core else ''
     if NO_SHARE in text:
         return ['needs a debug build of bluecaster-core (--bluecaster)'], 'release build'
@@ -250,7 +283,7 @@ def run_core_case(rt, args, case, out, port):
     name, seconds, options = CASES[case]
     record_file = os.path.join(out, 'record.txt') if RECORD_FILE in options else None
     options = [record_file if o == RECORD_FILE else o for o in options]
-    proc, client = start_peer(rt, out, 'peer', port)
+    proc, client, controllers = start_device(rt, args, out, 'peer', port)
     result = {}
 
     def core():
@@ -277,6 +310,8 @@ def run_core_case(rt, args, case, out, port):
         client.close()
         proc.terminate()
         proc.wait(10)
+        if controllers:
+            controllers.stop()
     text = result['text']
     with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8') as f:
         f.write(text)

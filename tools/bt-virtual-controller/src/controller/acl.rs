@@ -87,19 +87,24 @@ impl Controller {
         let Some(data) = r.bytes(length.into()) else { return };
         let (handle, boundary) = (head & 0x0FFF, (head >> 12) as u8 & 3);
         self.counters.acl_from_host += 1;
-        let used: usize = self.links.values().map(|l| l.waiting.len()).sum();
-        if used >= self.config.acl_packets.into() || length > self.config.acl_length {
+        let le_peer = self.le_peer_of(handle);
+        let Some(peer) = le_peer.or_else(|| self.peer_of(handle)) else {
+            // Sent before the host heard of the disconnection
+            self.counters.acl_dropped += 1;
+            return;
+        };
+        let (used, longest, packets) = self.buffers(le_peer.is_some());
+        if used >= packets || length > longest {
             self.counters.acl_dropped += 1;
             self.mistake("more ACL data than the controller has buffers for");
             // Link type ACL
             self.event(event::DATA_BUFFER_OVERFLOW, Params::new().u8(1));
             return;
         }
-        let Some(peer) = self.peer_of(handle) else {
-            // Sent before the host heard of the disconnection
-            self.counters.acl_dropped += 1;
+        if le_peer.is_some() {
+            self.on_le_acl_from_host(peer, boundary != CONTINUES, data);
             return;
-        };
+        }
         let (sequence, since) = (self.next_count(), self.now);
         let link = self.links.get_mut(&peer).expect("found above");
         let first = boundary != CONTINUES;
@@ -114,10 +119,26 @@ impl Controller {
         self.send(peer, Message::Acl(AclFrame { sequence, first, data: data.to_vec() }));
     }
 
+    /// The buffers a transport uses: how many are taken, the bytes in one,
+    /// and how many there are
+    fn buffers(&self, le: bool) -> (usize, u16, usize) {
+        let classic = self.links.values().map(|l| l.waiting.len()).sum::<usize>();
+        let own = self.config.le.as_ref().and_then(|c| c.buffers);
+        match own {
+            Some((length, packets)) if le => (self.le.buffers_used(), length, packets.into()),
+            Some(_) => (classic, self.config.acl_length, self.config.acl_packets.into()),
+            None => (classic + self.le.buffers_used(), self.config.acl_length, self.config.acl_packets.into()),
+        }
+    }
+
     pub(super) fn on_frame(&mut self, from: BdAddr, frame: AclFrame) {
         self.send(from, Message::AclTaken { sequence: frame.sequence });
+        self.frame_to_host(self.links[&from].handle, &frame);
+    }
+
+    pub(super) fn frame_to_host(&mut self, handle: u16, frame: &AclFrame) {
         let boundary = if frame.first { FIRST_FLUSHABLE } else { CONTINUES };
-        let head = self.links[&from].handle | u16::from(boundary) << 12;
+        let head = handle | u16::from(boundary) << 12;
         self.counters.acl_to_host += 1;
         let packet = Params::new().u8(h4::ACL).u16(head).u16(frame.data.len() as u16).bytes(&frame.data);
         self.to_host.push_back(packet.0);
@@ -131,7 +152,7 @@ impl Controller {
         self.completed(handle, count);
     }
 
-    fn completed(&mut self, handle: u16, count: usize) {
+    pub(super) fn completed(&mut self, handle: u16, count: usize) {
         if count > 0 {
             self.counters.acl_completed += count as u64;
             let params = Params::new().u8(1).u16(handle).u16(count as u16);

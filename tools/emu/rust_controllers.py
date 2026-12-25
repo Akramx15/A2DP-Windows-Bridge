@@ -13,10 +13,11 @@ class RustControllers:
     control channel's"""
 
     def __init__(self, program, controllers, log_path):
-        """controllers: (TCP port or 0 for any, address, capture file or None)"""
+        """controllers: (TCP port or 0 for any, address, capture file or None,
+        more options of the controller such as '--le')"""
         command = [program, '--control', '0']
-        for port, address, capture in controllers:
-            command += ['--controller', str(port), address] + (['--capture', capture] if capture else [])
+        for port, address, capture, *options in controllers:
+            command += ['--controller', str(port), address] + (['--capture', capture] if capture else []) + options
         with open(log_path, 'w', encoding='utf-8') as log:
             self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log, text=True, encoding='utf-8')
         # Ends the wait for a line that does not come

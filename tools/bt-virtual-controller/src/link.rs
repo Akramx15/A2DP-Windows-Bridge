@@ -195,6 +195,7 @@ impl Link {
             self.set_time(at.max(self.now));
             match due {
                 Due::LinkLost(a, b) => self.lose_link(a, b),
+                Due::LeLinkLost(a, b) => self.lose_le_link(a, b),
                 Due::HangEnds(i) => self.end_hang(i),
                 Due::Timer(i) => self.controllers[i].on_timeout(),
             }
@@ -223,14 +224,17 @@ impl Link {
     fn links_to_lose(&self) -> impl Iterator<Item = (Time, Due)> {
         self.hangs.iter().flat_map(move |hang| {
             self.controllers.iter().enumerate().flat_map(move |(i, controller)| {
-                controller.links().filter_map(move |link| {
-                    let peer = self.find(link.peer)?;
+                let classic = controller.links().map(|l| (l.peer, controller.supervision_timeout(l.peer), false));
+                let le = controller.le_links().map(|l| (l.peer, Some(l.parameters.supervision()), true));
+                classic.chain(le).filter_map(move |(peer, supervision, is_le)| {
+                    let peer = self.find(peer)?;
                     if i != hang.who && peer != hang.who {
                         return None;
                     }
-                    let lost = controller.supervision_timeout(link.peer).map(|t| hang.since + t);
+                    let lost = supervision.map(|t| hang.since + t);
                     let ended = hang.ends_links.then_some(hang.until);
-                    Some((lost.into_iter().chain(ended).min()?, Due::LinkLost(i, peer)))
+                    let due = if is_le { Due::LeLinkLost(i, peer) } else { Due::LinkLost(i, peer) };
+                    Some((lost.into_iter().chain(ended).min()?, due))
                 })
             })
         })
@@ -240,6 +244,12 @@ impl Link {
         let (first, second) = (self.controllers[a].address(), self.controllers[b].address());
         self.controllers[a].lose_link(second);
         self.controllers[b].lose_link(first);
+    }
+
+    fn lose_le_link(&mut self, a: usize, b: usize) {
+        let (first, second) = (self.controllers[a].address(), self.controllers[b].address());
+        self.controllers[a].lose_le_link(second);
+        self.controllers[b].lose_le_link(first);
     }
 
     fn end_hang(&mut self, i: usize) {
@@ -276,9 +286,8 @@ impl Link {
                 let gone = matches!(&e.message, Message::Acl(f) if sequences.contains(&f.sequence));
                 e.from == own && e.to == Some(to) && gone
             }),
-            Outgoing::Forget { peer } => {
-                self.drop_held(|e| (e.from, e.to) == (own, Some(peer)) || (e.from, e.to) == (peer, Some(own)))
-            }
+            Outgoing::Forget { peer } => self.drop_held(|e| e.is_between(own, peer) && !e.message.is_of_le_link()),
+            Outgoing::ForgetLe { peer } => self.drop_held(|e| e.is_between(own, peer) && e.message.is_of_le_link()),
         }
     }
 
@@ -294,12 +303,14 @@ impl Link {
         let from = self.find(envelope.from);
         if let Some(hang) = self.hangs.iter_mut().find(|h| h.who == to || Some(h.who) == from) {
             // Baseband packets of a link are sent again until they arrive;
-            // a page is not heard
+            // a page or an advertisement is not heard
             let unheard = matches!(
                 envelope.message,
                 Message::Inquiry { .. }
                     | Message::InquiryAnswer(_)
                     | Message::Paging(Paging::Request { .. } | Paging::NameRequest)
+                    | Message::Advertisement(_)
+                    | Message::Advertising(_)
             );
             if !unheard {
                 hang.held.push(envelope);
@@ -312,6 +323,7 @@ impl Link {
 
 enum Due {
     LinkLost(usize, usize),
+    LeLinkLost(usize, usize),
     HangEnds(usize),
     Timer(usize),
 }

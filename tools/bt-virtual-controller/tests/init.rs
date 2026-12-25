@@ -4,7 +4,7 @@ mod common;
 
 use bt_virtual_controller::codes::{error, event};
 use bt_virtual_controller::commands::*;
-use bt_virtual_controller::{ControllerId, HostError};
+use bt_virtual_controller::{ControllerId, HostError, LeConfig};
 use common::*;
 
 /// Runs a sequence: every command has to succeed, and the state to be there
@@ -81,6 +81,133 @@ fn btstack_comes_up() {
     assert_eq!(net.link.controllers()[A].scans(), (true, true));
 }
 
+fn dual_mode() -> Net {
+    Net::bare(1, |c| c.le = Some(LeConfig::default()))
+}
+
+#[test]
+fn the_rust_stack_brings_up_le() {
+    bring_up(
+        &mut dual_mode(),
+        &[
+            (0x0C03, vec![]),
+            (0x1001, vec![]),
+            (0x1002, vec![]),
+            (0x1003, vec![]),
+            (0x1009, vec![]),
+            (0x1005, vec![]),
+            (0x0C01, 0x203F_DFFF_FFFF_FFFFu64.to_le_bytes().to_vec()),
+            (0x0C6D, vec![1, 0]),
+            (0x2001, 0x1237u64.to_le_bytes().to_vec()),
+            (0x2003, vec![]),
+            (0x2002, vec![]),
+        ],
+    );
+}
+
+#[test]
+fn btstack_brings_up_le() {
+    let mut net = dual_mode();
+    bring_up(
+        &mut net,
+        &[
+            (0x0C03, vec![]),
+            (0x1002, vec![]),
+            (0x2002, vec![]),
+            (0x0C6D, vec![1, 0]),
+            (0x2001, vec![0xFF, 0xFD, 0xFF, 0xFF, 0x07, 0xFC, 0x7F, 0]),
+            (0x202F, vec![]),
+            (0x2024, vec![0xFB, 0, 0x48, 8]),
+            (0x200F, vec![]),
+            (0x203A, vec![]),
+            (0x202D, vec![1]),
+            (0x202A, vec![]),
+            (0x2029, vec![]),
+            // Its own key, for whom it does not know
+            (0x2027, [vec![0; 7], vec![0; 16], vec![7; 16]].concat()),
+            (0x2041, vec![0, 0, 1, 1, 0x60, 0, 0x30, 0]),
+            (0x2042, vec![1, 0, 0, 0, 0, 0]),
+        ],
+    );
+}
+
+#[test]
+fn bumble_brings_up_le() {
+    let mut net = dual_mode();
+    let mut set = set_parameters(0, 0x13, A);
+    // A random address of its own
+    set[10] = 1;
+    bring_up(
+        &mut net,
+        &[
+            (0x0C03, vec![]),
+            (0x1002, vec![]),
+            (0x1001, vec![]),
+            (0x2003, vec![]),
+            (0x0C01, vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F]),
+            (0x2001, vec![0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0]),
+            (0x1005, vec![]),
+            (0x2002, vec![]),
+            (0x2023, vec![]),
+            (0x2024, vec![0xFB, 0, 0x48, 8]),
+            (0x203B, vec![]),
+            (0x203A, vec![]),
+            (0x1009, vec![]),
+            (0x0C6D, vec![1, 0]),
+            (0x2005, vec![1, 2, 3, 4, 5, 0xC6]),
+            (0x2036, set),
+            (0x2035, vec![0, 1, 2, 3, 4, 5, 0xC6]),
+            (0x2037, vec![0, 3, 1, 3, 2, 1, 6]),
+            (0x2038, vec![0, 3, 1, 0]),
+            (0x2039, vec![1, 1, 0, 0, 0, 0]),
+        ],
+    );
+}
+
+#[test]
+fn it_tells_what_le_it_has() {
+    let mut net = dual_mode();
+    // LE, and both transports at once; the host turns it on
+    let features = net.done(A, READ_LOCAL_SUPPORTED_FEATURES, &[]);
+    assert_eq!((features[4] >> 6 & 1, features[6] >> 1 & 1), (1, 1));
+    assert_eq!(net.done(A, READ_LOCAL_EXTENDED_FEATURES, &[1])[2], 0);
+    net.done(A, WRITE_LE_HOST_SUPPORT, &[1, 1]);
+    assert_eq!(net.done(A, READ_LE_HOST_SUPPORT, &[]), [1, 1]);
+    assert_eq!(net.done(A, READ_LOCAL_EXTENDED_FEATURES, &[1])[2], 0b110);
+
+    assert_eq!(net.done(A, LE_READ_BUFFER_SIZE, &[]), [251, 0, 8]);
+    // Extended advertising is bit 12
+    assert_eq!(net.done(A, LE_READ_LOCAL_FEATURES, &[])[..2], [0b0110_1011, 0b0001_0001]);
+    let sizes = [LE_READ_ACCEPT_LIST_SIZE, LE_READ_RESOLVING_LIST_SIZE, LE_READ_NUMBER_OF_ADVERTISING_SETS];
+    assert_eq!(sizes.map(|c| net.done(A, c, &[])[0]), [16, 16, 4]);
+    assert_eq!(net.done(A, LE_READ_MAXIMUM_ADVERTISING_DATA_LENGTH, &[]), 1650u16.to_le_bytes());
+    assert_eq!(net.done(A, LE_READ_MAXIMUM_DATA_LENGTH, &[]), [251, 0, 0x48, 8, 251, 0, 0x48, 8]);
+    assert_eq!(net.done(A, LE_READ_SUPPORTED_STATES, &[]), [255, 255, 255, 255, 255, 3, 0, 0]);
+    assert_eq!(net.done(A, LE_READ_ADVERTISING_TX_POWER, &[]), [0]);
+    assert_eq!(net.done(A, LE_READ_SUGGESTED_DATA_LENGTH, &[]), [27, 0, 0x48, 1]);
+}
+
+#[test]
+fn an_older_controller_has_no_extended_advertising() {
+    let mut net = Net::le_legacy(1);
+    let listed = net.done(A, READ_LOCAL_SUPPORTED_COMMANDS, &[]);
+    // From Set Advertising Set Random Address to Extended Create Connection
+    assert_eq!((listed[36] & 0xFE, listed[37]), (0, 0));
+    assert_eq!(net.done(A, LE_READ_LOCAL_FEATURES, &[])[1] & 1 << 4, 0);
+    assert_eq!(net.result(A, LE_SET_EXTENDED_SCAN_ENABLE, &[0; 6]), [error::UNKNOWN_COMMAND]);
+}
+
+/// FIPS 197, appendix B, the other way round as HCI has it
+#[test]
+fn it_encrypts_a_block() {
+    let block = |n: u128| n.to_le_bytes();
+    let (key, plain) = (0x2B7E_1516_28AE_D2A6_ABF7_1588_09CF_4F3C, 0x3243_F6A8_885A_308D_3131_98A2_E037_0734);
+    let mut net = dual_mode();
+    let result = net.done(A, LE_ENCRYPT, &[block(key), block(plain)].concat());
+    assert_eq!(result, block(0x3925_841D_02DC_09FB_DC11_8597_196A_0B32));
+    assert_ne!(net.done(A, LE_RAND, &[]), net.done(A, LE_RAND, &[]));
+}
+
 #[test]
 fn it_tells_what_it_is() {
     let mut net = Net::bare(1, |_| {});
@@ -103,7 +230,10 @@ fn it_tells_what_it_is() {
 
 #[test]
 fn every_command_it_lists_is_carried_out() {
-    let mut net = Net::bare(1, |c| c.secure_connections = true);
+    let mut net = Net::bare(1, |c| {
+        c.secure_connections = true;
+        c.le = Some(LeConfig::default());
+    });
     let listed = net.done(A, READ_LOCAL_SUPPORTED_COMMANDS, &[]);
     assert_eq!(listed.len(), 64);
     for info in ALL {
@@ -133,7 +263,7 @@ fn every_command_it_lists_is_carried_out() {
 #[test]
 fn an_unknown_command_is_answered() {
     let mut net = Net::bare(1, |c| c.without_commands = vec![READ_RSSI]);
-    // LE Set Event Mask, a vendor command, and one left out
+    // LE Set Event Mask without LE, a vendor command, and one left out
     for opcode in [0x2001, 0xFC20, READ_RSSI] {
         assert_eq!(net.result(A, opcode, &[0; 8]), [error::UNKNOWN_COMMAND]);
     }
