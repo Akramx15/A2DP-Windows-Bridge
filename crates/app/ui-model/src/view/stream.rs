@@ -868,7 +868,7 @@ const FIRMWARE_ERRORS: [&str; 4] = [
 /// Errors with a cause on the user's side (the device off or out of range,
 /// pairing, the adapter's setup, a choice the profile lacks): their fix is
 /// the answer, a bug report would only say "it does not connect"
-const USER_SIDE_ERRORS: [&str; 52] = [
+const USER_SIDE_ERRORS: [&str; 53] = [
     "error.pairings_locked",
     "error.le_audio_pairing_refused",
     "error.firmware_missing",
@@ -884,6 +884,7 @@ const USER_SIDE_ERRORS: [&str; 52] = [
     "error.btstack_init",
     "error.btstack_no_answer",
     "error.btstack_not_supported",
+    "error.shared_needs_system_driver",
     "error.codec_not_supported",
     "error.codec_adaptive_only",
     "error.codec_sep_in_use",

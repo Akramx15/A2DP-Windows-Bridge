@@ -275,9 +275,10 @@ fn a_shared_adapter_goes_through_the_systems_driver_first() {
     assert_eq!(share("8087:0032", true, auto, missing), is("8087:0032", "error.adapter_helper_missing"));
     // The setting forces a way
     assert_eq!(share("0A12:0001", true, WaySetting::Direct, ready), is(CSR, "direct"));
-    assert_eq!(share("8087:0032", true, WaySetting::Direct, ready), is("8087:0032", "error.btstack_not_supported"));
+    assert_eq!(share("8087:0032", true, WaySetting::Direct, ready), is("8087:0032", NEEDS_SYSTEM_DRIVER));
     assert_eq!(share("0A12:0001", true, WaySetting::System, missing), is("0A12:0001", "error.adapter_helper_missing"));
     assert_eq!(share("0A12:0001", false, WaySetting::System, ready), is("0A12:0001", "error.btstack_not_supported"));
+    assert_eq!(share("8087:0032", false, auto, ready), is("8087:0032", NEEDS_SYSTEM_DRIVER));
     // Not there
     assert_eq!(share("1234:5678", true, auto, ready), None);
 }

@@ -101,6 +101,8 @@ struct Usb {
 }
 
 const NO_ACCESS: Way = Way::Refused("error.adapter_no_access");
+/// The adapter to share needs firmware, which only the system's driver loads
+pub(crate) const NEEDS_SYSTEM_DRIVER: &str = "error.shared_needs_system_driver";
 const NOT_SUPPORTED: Way = Way::Refused("error.btstack_not_supported");
 const IN_USE: Way = Way::Refused("error.adapter_in_use");
 
@@ -436,13 +438,9 @@ fn share_in(named: &str, present: &[Adapter], os: &dyn Os, setting: WaySetting, 
             pick: Pick::System(SystemPick { controller, ids: (vid, pid), instance_id: id.clone() }),
         },
         Way::Direct => Shared { adapter: id.clone(), pick: Pick::Direct { not: Vec::new() } },
-        Way::Refused(key) => {
-            if chip == Chip::Unsupported && on_usb {
-                tracing::warn!(
-                    target: "shared_radio",
-                    "this adapter needs firmware, so it can be shared only through the system's driver"
-                );
-            }
+        way @ Way::Refused(key) => {
+            let key =
+                if on_usb && chip == Chip::Unsupported && way == NOT_SUPPORTED { NEEDS_SYSTEM_DRIVER } else { key };
             Shared { adapter: named.to_owned(), pick: Pick::Refused { key, instance_id: id.clone() } }
         }
     })
