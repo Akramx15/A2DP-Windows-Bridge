@@ -66,8 +66,8 @@ keeps the volume, but gives the speaker and the microphone new IDs. Apps that
 remember the old ID no longer find them. Windows 11 24H2 and newer also have a
 stable ID, which does not change.
 
-Other programs can use the
-same functions through the library `audio-cables`, in `cables/`.
+Other programs can use the same functions through the library `audio-cables`,
+in `cables/`.
 
 ## Before you load it: read this
 

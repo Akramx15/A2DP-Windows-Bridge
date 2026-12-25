@@ -198,7 +198,7 @@ fn all_settings(s: &Settings, cx: &gpui_kit::App) -> Vec<gpui_kit::Div> {
             ui::toggle(
                 "volume-sync",
                 t("capture.volume_sync"),
-                Some(t("capture.volume_sync_hint").into()),
+                None,
                 s.volume_sync,
                 false,
                 |v, _, cx| {

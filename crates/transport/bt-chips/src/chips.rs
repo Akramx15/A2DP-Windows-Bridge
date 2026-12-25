@@ -365,8 +365,9 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // MT7922, MT7925) and 26.40.3.69 (MT7925, MT6639 = MT7927; it ships
     // firmware for those two only, so its OEM IDs are one of them). The
     // loader reads the chip ID itself and refuses another chip before
-    // sending anything. The MT7925 (0E8D:7925, #86) and an MT7921
-    // (13D3:3606, PR #432) have been seen; the MT7927 has not (untested).
+    // sending anything. Users' reports: the MT7925 (0E8D:7925, #86), the
+    // MT7922 (0489:E0D8, #674; 0E8D:0616, #983) and the MT7921 (13D3:3606,
+    // PR #432) work. The MT7927, MT7920 and MT7902 are untested.
     // The MT7663's (crate::mediatek's mt7663, untested) come from MediaTek's
     // MT7663 drivers 1.2.7.71 to 1.1034.0.320: 0E8D:7663, 04CA:3801,
     // 13D3:3550 and 13D3:3560 (also in its MT7921 driver 1.3.12).

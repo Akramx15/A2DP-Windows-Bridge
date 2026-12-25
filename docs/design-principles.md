@@ -8,7 +8,7 @@ english_only: true
 # Design principles
 {: .no_toc }
 
-This page explains how BlueCaster's code should be structured, and why. [Architecture](architecture) describes what exists today. This page is the reference for decisions: where new code goes, what a crate may depend on, and what the audio path may do.
+These principles decide where new code goes, what a crate may depend on, and what the audio path may do. [Architecture](architecture) describes what exists today.
 
 Each rule here is either checked by a tool or marked as a goal. "Planned later" in a heading or "Not built yet" in the text marks a design that is agreed on but is not in the code yet.
 
@@ -69,8 +69,8 @@ A seam is a trait that one layer calls and another layer implements. BlueCaster 
 |:--|:--|:--|:--|
 | The encoder and the codec negotiation | `codec-api`, `a2dp-caps` | `codec`, `pipeline`, the core | The `codec-*` crates |
 | A connected device (RFCOMM, L2CAP, GATT, SDP) | `link-api` | `vendor-control` and other profile code | `bt-host` |
-| The Bluetooth stack, by role | `bt-api` | The core | `bt-host` |
-| The transport to the adapter | `bt-hci` (`TransportSource`) | `bt-host` | `hci-transport` |
+| The Bluetooth stack, by role | `bt-api` | The core | `bt-host` (BTstack, Windows), `bt-stack-host` (BlueCaster's own stack, Linux and macOS) |
+| The transport to the adapter | `bt-hci` (`TransportSource`) | `bt-host`, `bt-stack` | `hci-transport` |
 | The operating system, by role | `os-api` | The core | `os-host` |
 
 Rules for a seam:
@@ -138,6 +138,13 @@ For an intended change, regenerate the pinned files with `UPDATE_GOLDEN=1` and r
 
 Every mode uses the same chain, whether the mode is a single pair of headphones, one output per ear, several speakers or a broadcast. The mode only decides which stages are active.
 
+```mermaid
+flowchart LR
+    cap["Capture"] --> spa["Spatial slot"] --> map["Output<br>mapping"] --> fan["Fan-out"]
+    fan --> o1["Output 1:<br>calibration, slot,<br>encoder, transport"]
+    fan --> o2["Output 2:<br>calibration, slot,<br>encoder, transport"]
+```
+
 1. **Capture**: the source PCM, in the source's channel layout.
 2. **Spatial slot**: runs once, before the fan-out. The matrix is the built-in module.
 3. **Output mapping**: which channels make up each output, with gain, alignment delay and polarity.
@@ -161,7 +168,7 @@ The shared part works on PCM, not on encoded frames. Outputs usually differ in c
 | Per-output slot | The trait is in `chain-api` | Trait only: no stream runs a module in this slot |
 | Stream description shared with LE Audio | `le-stream` | Built |
 
-Not built yet: the code differs from the design in three places.
+The code still differs from the design in three places:
 
 - **Several headphones over A2DP run the spatial slot once per output**, not once before the fan-out. In that mode the fan-out runs on the capture thread, so moving the slot needs a design decision first.
 - **The per-output calibration is not a separate stage.** The output equalizers, the crossover, the subwoofer limiter and the stereo width still run inside `spatial-matrix`, in their original order.

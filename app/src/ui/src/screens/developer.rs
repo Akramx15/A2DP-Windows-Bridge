@@ -285,9 +285,7 @@ impl Row {
             Row::Switch(f, _) => [Some(f.label), f.hint].into_iter().flatten().map(str::to_owned).collect(),
             Row::Num(_, label, hint, _) => [Some(*label), *hint].into_iter().flatten().map(str::to_owned).collect(),
             Row::LogAlways => {
-                ["ui.dev.log_always", "ui.dev.log_always_hint", "ui.dev.log_always_debug", "ui.dev.log_always_trace"]
-                    .map(str::to_owned)
-                    .into()
+                ["ui.dev.log_always", "ui.dev.log_always_debug", "ui.dev.log_always_trace"].map(str::to_owned).into()
             }
             Row::Mark => ["ui.dev.mark_note", "ui.dev.mark_hint", "ui.dev.mark_add"].map(str::to_owned).into(),
             Row::AssumeSupported => vec!["ui.dev.assume_supported".to_owned()],
@@ -724,16 +722,7 @@ impl Developer {
             });
         let groups: Vec<Div> =
             feature_groups().iter().flat_map(|g| self.cards(Place::Features(g.title), true, snap, cx)).collect();
-        tab_panel()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(theme::S4)
-                    .child(div().flex_1().min_w_0().child(ui::hint(t("ui.dev.features_hint"), cx)))
-                    .child(div().flex_none().child(reset)),
-            )
-            .children(groups)
+        tab_panel().child(div().flex().justify_end().child(reset)).children(groups)
     }
 
     // ---- Tools ----
@@ -764,10 +753,7 @@ impl Developer {
             cx.listener(|this, tool: &Option<Tool>, window, cx| this.select_tool(*tool, window, cx)),
         );
         let Some(shown) = shown else {
-            return tab_panel()
-                .child(div().flex().child(pick))
-                .child(ui::hint(t("ui.dev.features_hint"), cx))
-                .children(self.cards(Place::Tools, false, snap, cx));
+            return tab_panel().child(div().flex().child(pick)).children(self.cards(Place::Tools, false, snap, cx));
         };
         let part: AnyElement = match shown {
             // Peripherals: BlueCaster's own keyboards and mice, then Windows'
@@ -1023,7 +1009,7 @@ impl Developer {
             .gap(theme::S3)
             .child(ui::field(
                 t("ui.dev.log_always"),
-                Some(t("ui.dev.log_always_hint").into()),
+                None,
                 None,
                 ui::select("dev-log-always", &l.always_verbose, levels, false, |v, _, cx| {
                     let v = *v;

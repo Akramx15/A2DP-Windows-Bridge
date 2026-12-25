@@ -451,7 +451,7 @@ impl Diagnostics {
             .on_click(cx.listener(|this, _, window, cx| this.ask_bundle(window, cx)));
         ui::section(t("ui.diag.report"), None, cx)
             .child(ui::field(t("ui.diag.verbose"), Some(verbose_help(verbose.as_ref()).into()), None, select, cx))
-            .child(ui::field(t("ui.diag.bundle_title"), Some(t("ui.diag.bundle_tip").into()), None, bundle_button, cx))
+            .child(ui::field(t("ui.diag.bundle_title"), None, None, bundle_button, cx))
             .when_some(saved, |d, b| d.child(self.bundle_saved(b, cx)))
     }
 
