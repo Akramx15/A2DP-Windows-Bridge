@@ -385,7 +385,7 @@ cargo test -p bt-chips
 
 6. `crates/stack/bt-host/src/lib.rs`：
    - 在 `crates/stack/bt-config/src/lib.rs` 中，加入一個類似 `intel_loader` 的 `HostConfig` 欄位，並在 `HostConfig::new` 中設定預設值。在 `bt-host` 中，把這個欄位加入 `BtHost::launch` 的解構與除錯記錄行。
-   - 在 `BtHost::launch` 中加入分支：安裝傳輸層並呼叫應用程式的啟動函式，以取代 `setup_hci_and_power_on`。只有使用實際的介面卡時才進入這個分支（`&& !virtual_controller`，與 Intel 相同）：模擬器的控制器並非真正的晶片。
+   - 在 `crates/stack/bt-host/src/chip_setup.rs` 的 `FirmwareLoader` 和 `firmware_loader()` 中加入這個載入程式，並在 `start_firmware_loader`（`app.rs`）中啟動。這樣，播放一般音訊或與 Windows 共用時都會執行載入程式。模擬器的控制器並非真正的晶片，因此不會執行載入程式。
    - 每次啟動只會執行一個載入程式。如果兩個廠商的旗標都已設定（兩張介面卡都使用 WinUSB），會由前面的分支優先，因此測試時請只讓您的介面卡使用 WinUSB。
 7. 啟動函式，每個協定堆疊各一個：
    - `crates/stack/bt-host/src/app.rs`：一個類似 `start_mediatek_loader` 的 `start_<vendor>_loader`（在列出載入程式的 `use crate::{...}` 這一行加入 `<vendor>`）。這個函式會把 `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` 交給載入程式，並呼叫 `start_loader`。

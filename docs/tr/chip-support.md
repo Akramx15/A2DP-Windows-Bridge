@@ -385,7 +385,7 @@ Bunu Intel'in yaptığı gibi yapın (kodda `intel_loader` arayın):
 
 6. `crates/stack/bt-host/src/lib.rs`:
    - `crates/stack/bt-config/src/lib.rs` dosyasına `intel_loader` gibi bir `HostConfig` alanı ekleyin ve varsayılan değerini `HostConfig::new` içinde verin. `bt-host` içinde alanı `BtHost::launch` işlevindeki ayrıştırmaya ve hata ayıklama satırına ekleyin.
-   - `BtHost::launch` içine, aktarımı kuran ve `setup_hci_and_power_on` yerine uygulamanın başlatma işlevini çağıran dalı ekleyin. Dala yalnızca gerçek bir bağdaştırıcı için girin (Intel'deki gibi `&& !virtual_controller`): öykünücünün denetleyicisi gerçek bir yonga değildir.
+   - Yükleyiciyi `crates/stack/bt-host/src/chip_setup.rs` içindeki `FirmwareLoader` ve `firmware_loader()` öğelerine ekleyin ve `start_firmware_loader` (`app.rs`) içinde başlatın. Böylece yükleyici hem normal ses çalınırken hem de Windows ile paylaşım sırasında çalışır. Gerçek bir yonga olmayan öykünücü denetleyicisinde ise hiç çalışmaz.
    - Her başlangıçta yalnızca bir yükleyici çalışır. İki üreticinin bayrakları ayarlıysa (iki bağdaştırıcı da WinUSB kullanıyorsa) ilk dal kazanır. Bu nedenle test sırasında yalnızca sizin bağdaştırıcınız WinUSB kullanmalıdır.
 7. Her yığın için bir başlatma işlevi:
    - `crates/stack/bt-host/src/app.rs`: `start_mediatek_loader` gibi bir `start_<vendor>_loader` (yükleyicileri listeleyen `use crate::{...}` satırına `<vendor>` ekleyin). Bu işlev yükleyiciye `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` verir ve `start_loader` işlevini çağırır.

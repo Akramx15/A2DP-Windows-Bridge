@@ -385,7 +385,7 @@ cargo test -p bt-chips
 
 6. `crates/stack/bt-host/src/lib.rs`：
    - 在 `crates/stack/bt-config/src/lib.rs` 中添加一个类似 `intel_loader` 的 `HostConfig` 字段，并在 `HostConfig::new` 中设置默认值。在 `bt-host` 中，把该字段加入 `BtHost::launch` 的解构和调试行。
-   - 在 `BtHost::launch` 中添加分支：安装传输层并调用应用的启动函数，代替 `setup_hci_and_power_on`。只有真实的适配器才进入该分支（`&& !virtual_controller`，与 Intel 相同）：模拟器的控制器不是真实芯片。
+   - 在 `crates/stack/bt-host/src/chip_setup.rs` 的 `FirmwareLoader` 和 `firmware_loader()` 中加入该加载程序，并在 `start_firmware_loader`（`app.rs`）中启动它。这样，播放普通音频或与 Windows 共享时都会运行加载程序。模拟器的控制器不是真实芯片，因此不会运行加载程序。
    - 每次启动只运行一个加载程序。如果两个厂商的标志都被设置（两个适配器都使用 WinUSB），先出现的分支生效，因此测试时请只让你的适配器使用 WinUSB。
 7. 启动函数，每个协议栈各一个：
    - `crates/stack/bt-host/src/app.rs`：一个类似 `start_mediatek_loader` 的 `start_<vendor>_loader`（在列出加载程序的 `use crate::{...}` 行中加入 `<vendor>`）。它把 `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` 交给加载程序，并调用 `start_loader`。
