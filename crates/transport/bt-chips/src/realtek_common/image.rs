@@ -73,6 +73,11 @@ pub fn project_id(file: &[u8]) -> Result<u8, &'static str> {
     }
 }
 
+/// Whether a firmware file is for the chip of this project
+pub fn check_project(file: &[u8], project: u8) -> Result<(), &'static str> {
+    if project_id(file)? == project { Ok(()) } else { Err("another chip's firmware (project ID)") }
+}
+
 /// A patch of a "Realtech" file
 #[derive(Debug, PartialEq, Eq)]
 struct Patch<'a> {
@@ -118,9 +123,7 @@ fn select(parts: &[Part], rom_version: u8, key_id: u8) -> Result<Vec<&Part>, &'s
 /// The image in a firmware file for the chip of this project, ROM version
 /// and key ID (0: a chip that takes unsigned images)
 pub fn image(file: &[u8], project: u8, rom_version: u8, key_id: u8) -> Result<Vec<u8>, &'static str> {
-    if project_id(file)? != project {
-        return Err("another chip's firmware (project ID)");
-    }
+    check_project(file, project)?;
     let image = if file.starts_with(REALTECH) {
         if key_id != 0 {
             return Err("not signed, and this chip takes signed firmware only");
@@ -173,7 +176,7 @@ pub fn check_config(file: &[u8]) -> Result<(), &'static str> {
 
 /// Test files
 #[cfg(test)]
-pub(super) mod build {
+pub(crate) mod build {
     use super::*;
 
     pub fn tail(file: &mut Vec<u8>, project: u8) {

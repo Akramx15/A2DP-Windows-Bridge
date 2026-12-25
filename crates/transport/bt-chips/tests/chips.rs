@@ -200,7 +200,10 @@ fn firmware_presence_and_scan() {
     let tmp = TempDir::new("scan");
     let dir = &tmp.0;
     let firmware = realtek_firmware(b"RTBTCore", 30_000);
-    std::fs::write(dir.join("rtl8761bu_fw.bin"), &firmware).unwrap();
+    // One that every loader takes: a patch, the end mark, project 14
+    let mut rtl8761b = b"Realtech\0\0\0\0\x01\0\x02\0\x04\0\x16\0\0\0code".to_vec();
+    rtl8761b.extend([0xFF, 14, 1, 0, 0x51, 0x04, 0xFD, 0x77]);
+    std::fs::write(dir.join("rtl8761bu_fw.bin"), &rtl8761b).unwrap();
     std::fs::write(dir.join("rtl8761bu_config.bin"), b"").unwrap(); // empty config is fine
     std::fs::write(dir.join("RTL8723BU_FW.BIN"), &firmware).unwrap(); // unknown chip, other case
     std::fs::write(dir.join("rtl8822bu_fw.bin"), b"<!DOCTYPE html>").unwrap(); // a saved web page
@@ -217,9 +220,11 @@ fn firmware_presence_and_scan() {
         firmware_check(dir, 0xB82C, ""),
         Some(FirmwareCheck { present: false, invalid_file: Some("rtl8822bu_fw.bin".into()) })
     );
+    // Not on Windows, the firmware is looked into further: it has no patch
+    let invalid = if cfg!(windows) { "rtl8821cu_config.bin" } else { "rtl8821cu_fw.bin" };
     assert_eq!(
         firmware_check(dir, 0xC821, ""),
-        Some(FirmwareCheck { present: false, invalid_file: Some("rtl8821cu_config.bin".into()) })
+        Some(FirmwareCheck { present: false, invalid_file: Some(invalid.into()) })
     );
     // Missing is not invalid
     let missing = FirmwareCheck { present: false, invalid_file: None };

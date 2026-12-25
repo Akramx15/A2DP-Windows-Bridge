@@ -429,26 +429,32 @@ fn the_check_before_the_start_finds_what_the_loader_takes() {
     let ids = [("RTL8922A", 0xB892), ("RTL8852BT", 0xB86A)];
     for (name, pid) in ids {
         let chip = table::named(name).unwrap();
-        let there = |family: &firmware_pick::Family, dir: &Path| {
-            firmware_pick::preflight_in(family, dir, None, None, (0x0BDA, pid)).available
-        };
-        // As the adapter's screen asks; on Windows, its driver's file counts
-        let family = firmware_pick::family(crate::chips::ChipVendor::Realtek, 0x0BDA, pid, &[]).unwrap();
+        let realtek = crate::chips::ChipVendor::Realtek;
+        // On Windows, its driver's file counts
         assert_eq!(firmware_pick::realtek_without_driver(name), (!cfg!(windows)).then_some(chip));
-        assert_eq!(family.src.sub, if cfg!(windows) { "realtek" } else { "rtl_bt" });
+        assert_eq!(firmware_pick::family(realtek, 0x0BDA, pid, &[]).is_some(), cfg!(windows));
         for (i, file) in chip.firmware.iter().enumerate() {
-            let dir = root.join(format!("{name}-{i}"));
             for sub in ["", "rtl_bt", "realtek"] {
-                let _ = std::fs::remove_dir_all(&dir);
+                // A folder each: what was found is kept for a while
+                let dir = root.join(format!("{name}-{i}-{sub}"));
                 std::fs::create_dir_all(dir.join(sub)).unwrap();
                 std::fs::write(dir.join(sub).join(file), core(chip.project, &[(1, &[(1, 1, 0, &[1; 8])])])).unwrap();
                 let taken = firmware_pick::pick(&dir, None, None, None, &SOURCE, file).data.is_some();
                 assert_eq!(taken, sub != "realtek", "{sub}/{file}");
-                assert_eq!(there(&super::family(chip), &dir), taken, "{sub}/{file}");
+                let found = preflight(Some(chip), &Files::default(), &dir, None);
+                assert_eq!((found.available, found.folder), (taken, taken), "{sub}/{file}");
+                // As the adapter's screen asks
                 if !cfg!(windows) {
-                    assert_eq!(there(&family, &dir), taken, "{sub}/{file}");
+                    let asked = firmware_pick::preflight(realtek, 0x0BDA, pid, &dir, &[]).unwrap();
+                    assert_eq!(asked.available, taken, "{sub}/{file}");
                 }
             }
+            // Another chip's file under this name
+            let dir = root.join(format!("{name}-{i}-other"));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(file), core(1, &[(1, &[(1, 1, 0, &[1; 8])])])).unwrap();
+            let found = preflight(Some(chip), &Files::default(), &dir, None);
+            assert!(!found.available && found.rejected[0].why.contains("project ID"), "{}", found.summary());
         }
     }
     let _ = std::fs::remove_dir_all(&root);
