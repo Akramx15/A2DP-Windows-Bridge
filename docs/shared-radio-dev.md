@@ -25,6 +25,12 @@ Known limits:
 - Any program on this PC can connect to the USB/IP port and see that a virtual controller is there. Only the usbip-win2 driver can attach the controller. BlueCaster refuses all other programs.
 - The virtual controller is attached to Windows once per stack start. After Windows detaches it (`usbip detach`), sharing resumes only at the next stack start.
 
+## Other operating systems
+
+Sharing works only on Windows. The broker, the virtual controller and the USB/IP server are the same code on every operating system, and their unit tests run on all of them. The emulated setup of the [debug peer](debug-peer.md) also works on Linux, where BlueCaster runs on its own Bluetooth stack instead of BTstack.
+
+What is missing is a way to hand the virtual controller to Linux or macOS. BlueCaster has none yet, so with a real adapter, the shared radio refuses to open there. On Windows, `shared/presenter/windows.rs` does this job with usbip-win2. To support another system, add a `Presenter` for it in `shared/presenter.rs`. BlueCaster's own stack must also learn to share a real adapter: `stack.rs` in the core still refuses that, because the stack does not load the adapter's firmware before sharing starts.
+
 ## Build and test
 
 To test sharing without hardware, use the [debug peer](debug-peer.md). It plays both the LE keyboard or mouse and Windows, and shows where the broker sent each packet. The page also explains what sharing does not support yet.
