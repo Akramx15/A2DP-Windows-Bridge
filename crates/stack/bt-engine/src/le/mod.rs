@@ -8,6 +8,7 @@
 //! [`Event`] tells how it went.
 
 pub mod att;
+pub mod coc;
 pub mod link;
 pub mod scan;
 
@@ -15,6 +16,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use bt_proto::BdAddr;
+use bt_proto::hci::le::opcode;
 use bt_proto::hci::{Command, Event as HciEvent, LeEvent};
 use bt_proto::l2cap::{frame, parse_frame};
 use bt_proto::smp::BR_EDR_CHANNEL_BIT;
@@ -23,6 +25,7 @@ use bt_proto::{att as att_pdu, smp as smp_pdu};
 use crate::Time;
 use crate::smp::{self, Bond, Key, Smp, Transport};
 use att::{Answer, Att, Operation};
+use coc::Coc;
 use link::{ConnectFailure, LeLinks};
 use scan::Scanner;
 
@@ -85,6 +88,18 @@ pub enum Event {
         value: u16,
         data: Vec<u8>,
     },
+    /// The device asks this side's GATT server ([`Le::serve`]): a whole PDU
+    Asked {
+        handle: u16,
+        pdu: Vec<u8>,
+    },
+    /// What the two agreed on, for that server
+    Mtu {
+        handle: u16,
+        mtu: u16,
+    },
+    /// Of the credit based channels
+    Channel(coc::Event),
     /// The LE keys of a device paired over BR/EDR
     CrossKeys {
         addr: BdAddr,
@@ -149,6 +164,7 @@ pub struct Le {
     scanner: Scanner,
     att: Att,
     smp: Smp,
+    coc: Coc,
     cross: Vec<Cross>,
     /// LE pairing also gives a BR/EDR link key
     cross_keys: bool,
@@ -163,6 +179,7 @@ impl Le {
             scanner: Scanner::default(),
             att: Att::default(),
             smp: Smp::new(random),
+            coc: Coc::default(),
             cross: Vec::new(),
             cross_keys: false,
             out: VecDeque::new(),
@@ -234,6 +251,54 @@ impl Le {
 
     pub fn gatt(&mut self, now: Time, handle: u16, id: u32, operation: Operation) {
         self.att.start(now, handle, id, operation);
+    }
+
+    /// Whether there is a GATT server above: [`Event::Asked`] tells what
+    /// devices ask it, and [`Le::send_att`] takes its answers
+    pub fn serve(&mut self, on: bool) {
+        self.att.serve(on);
+    }
+
+    pub fn send_att(&mut self, handle: u16, pdu: &[u8]) {
+        self.att.send_pdu(handle, pdu);
+    }
+
+    /// Asks for what a steady stream of audio wants: these parameters with
+    /// connection events of this length (0.625 ms), the 2M PHY and data
+    /// packets this long. Each may be refused: the link goes on as it is.
+    pub fn prepare_stream(&mut self, handle: u16, params: ConnectionParams, event_len: u16, octets: u16) {
+        let fields = |f: &[u16]| f.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+        let ConnectionParams { interval_min, interval_max, latency, timeout } = params;
+        let update = fields(&[handle, interval_min, interval_max, latency, timeout, event_len, event_len]);
+        // Both directions on 2M, no wish for a coding
+        let phy = [&handle.to_le_bytes()[..], &[0, 2, 2, 0, 0]].concat();
+        // On air at 1M: preamble, address, header, MIC and CRC beside it
+        let length = fields(&[handle, octets, (octets + 14) * 8]);
+        for (opcode, params) in
+            [(opcode::CONNECTION_UPDATE, update), (opcode::SET_PHY, phy), (opcode::SET_DATA_LENGTH, length)]
+        {
+            self.out.push_back(Output::Command(Command::Raw { opcode, params }));
+        }
+    }
+
+    /// Asks for a channel on `psm`: [`Event::Channel`] tells of it by `key`
+    pub fn open_channel(&mut self, now: Time, key: u16, handle: u16, psm: u16) {
+        let up = self.links.has(handle);
+        self.coc.open(now, key, handle, psm, up);
+    }
+
+    /// See [`Coc::send`]
+    pub fn send_on(&mut self, key: u16, sdu: &[u8]) -> bool {
+        self.coc.send(key, sdu)
+    }
+
+    pub fn close_channel(&mut self, now: Time, key: u16) {
+        self.coc.close(now, key);
+    }
+
+    /// The channels' next frame, on a link `ready` says has room
+    pub fn next_data(&mut self, ready: impl Fn(u16) -> bool) -> Option<(u16, Vec<u8>)> {
+        self.coc.next_data(ready)
     }
 
     /// Asks the device of a BR/EDR link, encrypted with Secure Connections
@@ -315,16 +380,21 @@ impl Le {
         let Ok((cid, payload)) = parse_frame(frame) else { return };
         match cid {
             att_pdu::CID => self.att.on_pdu(now, handle, payload),
-            CID_SIGNALING => self.links.on_signal(handle, payload),
+            CID_SIGNALING => {
+                if !self.coc.on_signal(now, handle, payload) {
+                    self.links.on_signal(handle, payload);
+                }
+            }
             // A central is asked for security, not for a pairing
             smp_pdu::CID => self.smp.on_message(now, handle, payload, None),
-            _ => {}
+            _ => self.coc.on_data(handle, cid),
         }
     }
 
     pub fn next_timeout(&self) -> Option<Time> {
         let listing = self.cross.iter().filter_map(|c| c.listing);
-        let all = [self.links.next_timeout(), self.att.next_timeout(), self.smp.next_timeout()];
+        let all =
+            [self.links.next_timeout(), self.att.next_timeout(), self.smp.next_timeout(), self.coc.next_timeout()];
         all.into_iter().flatten().chain(listing).min()
     }
 
@@ -332,6 +402,7 @@ impl Le {
         self.links.on_timeout(now);
         self.att.on_timeout(now);
         self.smp.on_timeout(now);
+        self.coc.on_timeout(now);
         while let Some(c) = self.cross.iter().find(|c| c.listing.is_some_and(|t| t <= now)) {
             self.cross_ended(c.handle, false, Err(CrossFailure::Pairing(smp::Failure::Timeout)));
         }
@@ -355,6 +426,11 @@ impl Le {
                     scan::Output::Command(c) => Output::Command(c),
                     scan::Output::Failed(status) => Output::Event(Event::ScanFailed(status)),
                 });
+            } else if let Some(o) = self.coc.next_output() {
+                self.out.push_back(match o {
+                    coc::Output::Frame { handle, frame } => Output::Frame { handle, frame },
+                    coc::Output::Event(e) => Output::Event(Event::Channel(e)),
+                });
             } else {
                 let o = self.att.next_output()?;
                 self.on_att(o);
@@ -375,6 +451,7 @@ impl Le {
             link::Output::Down { handle, reason } => {
                 self.att.on_link_down(handle);
                 self.smp.on_link_down(handle, reason);
+                self.coc.on_link_down(handle);
                 self.out.push_back(Output::Down { handle });
                 // Behind what the end of the link ends
                 while let Some(o) = self.smp.next_output() {
@@ -389,6 +466,9 @@ impl Le {
                 if self.smp.is_pairing(handle) {
                     self.smp.on_encrypted(now, handle, result);
                 } else {
+                    if result.is_ok() {
+                        self.att.on_secured(now, handle);
+                    }
                     self.event(Event::Encrypted { handle, result });
                 }
             }
@@ -406,6 +486,8 @@ impl Le {
             att::Output::Frame { handle, frame } => Output::Frame { handle, frame },
             att::Output::Done { id, result } => Output::Event(Event::Gatt { id, result }),
             att::Output::Value { handle, value, data } => Output::Event(Event::Value { handle, value, data }),
+            att::Output::Asked { handle, pdu } => Output::Event(Event::Asked { handle, pdu }),
+            att::Output::Mtu { handle, mtu } => Output::Event(Event::Mtu { handle, mtu }),
         });
     }
 
@@ -418,6 +500,9 @@ impl Le {
                 if self.cross.iter().any(|c| c.handle == handle) {
                     self.cross_ended(handle, by_device, result.map_err(CrossFailure::Pairing));
                 } else {
+                    if result.is_ok() {
+                        self.att.on_secured(now, handle);
+                    }
                     self.event(Event::Paired { handle, result });
                 }
             }

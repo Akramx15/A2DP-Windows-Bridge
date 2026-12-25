@@ -2,7 +2,8 @@
 //! for a device looked for. The rules are bt-host's, learnt from users'
 //! devices; the issue numbers say which.
 
-use bt_api::{LeAddr, LeAdvertType, LeScanResult, NearbyLe};
+use bt_api::asha::UUID_SERVICE_ASHA;
+use bt_api::{HearingAidAdvert, LeAddr, LeAdvertType, LeScanResult, NearbyLe};
 use bt_stack::AdvReport;
 use le_audio::defs::{UUID_SERVICE_ASCS, UUID_SERVICE_CAS, UUID_SERVICE_GMAS, UUID_SERVICE_PACS, UUID_SERVICE_TMAS};
 
@@ -122,6 +123,13 @@ fn take_data(e: &mut LeScanResult, r: &AdvReport) {
     }
 }
 
+/// The ASHA service data: version, capabilities, the first four bytes of
+/// the HiSyncId
+fn hearing_aid(data: &[u8]) -> Option<HearingAidAdvert> {
+    let [_version, caps, set @ ..] = data else { return None };
+    Some(HearingAidAdvert { right: caps & 0x01 != 0, binaural: caps & 0x02 != 0, set: *set.first_chunk()? })
+}
+
 fn has_audio_service(e: &LeScanResult) -> bool {
     let audio = [UUID_SERVICE_ASCS, UUID_SERVICE_PACS, UUID_SERVICE_TMAS, UUID_SERVICE_GMAS];
     e.uuids16.iter().any(|u| audio.contains(u))
@@ -144,6 +152,9 @@ fn parse(e: &mut LeScanResult, data: &[u8]) {
                 add(e, service);
                 // Announcement type 1: targeted, the device wants a link
                 let targeted = v.get(2) == Some(&1);
+                if service == UUID_SERVICE_ASHA {
+                    e.hearing_aid = hearing_aid(&v[2..]).or(e.hearing_aid);
+                }
                 match (service, u16_at(v, 3)) {
                     (UUID_SERVICE_ASCS, Some(contexts)) => (e.targeted, e.ascs_sink_contexts) = (targeted, contexts),
                     (UUID_SERVICE_CAS, _) => e.targeted |= targeted,
@@ -195,6 +206,11 @@ pub fn find(
     let usable = |e: &&LeScanResult| e.connectable && !avoid.contains(&e.addr.addr);
     let told = |e: &&LeScanResult| !e.name.is_empty() || !e.scan_rsp.is_empty() || e.le_audio;
     found.iter().filter(is).filter(usable).filter(told).max_by_key(|e| rank(e)).cloned()
+}
+
+/// A connectable hearing aid that advertises this, whatever its address
+pub fn find_hearing_aid(found: &[LeScanResult], advert: HearingAidAdvert) -> Option<LeScanResult> {
+    found.iter().find(|e| e.connectable && e.hearing_aid == Some(advert)).cloned()
 }
 
 #[cfg(test)]
@@ -275,6 +291,21 @@ mod tests {
         assert_eq!(at(&[7; 6], Some(id), &[]), Some(2));
         assert_eq!(at(&[7; 6], None, &[]), None);
         assert_eq!(at(&found[2].addr.addr, None, &[]), Some(3));
+    }
+
+    #[test]
+    fn a_hearing_aid_is_known_by_its_service_data() {
+        // Flags, the ASHA service data (version 1, right of a pair), a name
+        let ad = [2, 0x01, 0x06, 9, 0x16, 0xF0, 0xFD, 1, 0x03, 0xA2, 0xD0, 0, 1, 3, 0x09, b'B', b'C'];
+        let aid = HearingAidAdvert { right: true, binaural: true, set: [0xA2, 0xD0, 0, 1] };
+        let found = listed(&[report(1, &[2, 9, b'X']), report(2, &ad)]);
+        assert_eq!((found[0].hearing_aid, found[1].hearing_aid), (None, Some(aid)));
+        assert_eq!(find_hearing_aid(&found, aid).map(|e| e.addr), Some(found[1].addr));
+        assert!(find_hearing_aid(&found, HearingAidAdvert { right: false, ..aid }).is_none());
+        // Too short for the HiSyncId, cut, without anything
+        for ad in [&[6, 0x16, 0xF0, 0xFD, 1, 0, 9][..], &[9, 0x16, 0xF0, 0xFD, 1], &[3, 0x16, 0xF0, 0xFD]] {
+            assert_eq!(listed(&[report(1, ad)])[0].hearing_aid, None);
+        }
     }
 
     #[test]

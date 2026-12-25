@@ -22,6 +22,7 @@ use crate::details::{self, Detail, Details};
 use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
 use crate::hfp::{self, Hfp, HfpEvent, Refusal, ScoPath};
 use crate::inquiry::{Inquiry, InquiryEvent, PagingHint};
+use crate::iso::{self, Iso};
 use crate::l2cap::{self, ChannelEvent, Client, L2cap};
 use crate::le::att::Operation;
 use crate::le::{self, ConnectionParams, CrossFailure, Le, LeAddr, ScanTiming};
@@ -179,6 +180,8 @@ pub enum Event {
         result: Result<Vec<Record>, QueryError>,
     },
     Le(le::Event),
+    /// Isochronous channels
+    Iso(iso::Event),
     /// The voice link and the battery level
     Hfp {
         addr: BdAddr,
@@ -189,7 +192,7 @@ pub enum Event {
 }
 
 /// The host stack. After each call: send what [`Engine::next_command`] and
-/// [`Engine::next_acl`] give, read [`Engine::next_event`], and call
+/// [`Engine::next_acl`] and [`Engine::next_iso`] give, read [`Engine::next_event`], and call
 /// [`Engine::handle_timeout`] at [`Engine::next_timeout`].
 #[derive(Debug)]
 pub struct Engine {
@@ -210,6 +213,7 @@ pub struct Engine {
     details: Details,
     app: App,
     le: Le,
+    iso: Iso,
     hfp: Hfp,
     sink: Sink,
     flushed: u64,
@@ -258,6 +262,7 @@ impl Engine {
             details: Details::default(),
             app,
             le: Le::new(config.random),
+            iso: Iso::default(),
             hfp: Hfp::new(config.battery, config.voice),
             sink: Sink::default(),
             flushed: 0,
@@ -667,10 +672,50 @@ impl Engine {
         self.settle(now);
     }
 
+    /// The credit based channels, and [`Le::prepare_stream`]
+    pub fn le_channels<R>(&mut self, now: Time, f: impl FnOnce(&mut Le) -> R) -> R {
+        let result = f(&mut self.le);
+        self.settle(now);
+        result
+    }
+
     /// A GATT operation: [`le::Event::Gatt`] with `id` ends it
     pub fn le_gatt(&mut self, now: Time, handle: u16, id: u32, operation: Operation) {
         self.le.gatt(now, handle, id, operation);
         self.settle(now);
+    }
+
+    /// See [`Le::serve`]
+    pub fn le_serve(&mut self, on: bool) {
+        self.le.serve(on);
+    }
+
+    /// See [`Le::send_att`]
+    pub fn le_send_att(&mut self, now: Time, handle: u16, pdu: &[u8]) {
+        self.le.send_att(handle, pdu);
+        self.settle(now);
+    }
+
+    /// The isochronous channels do `f`: [`Event::Iso`] tells what came of it
+    pub fn iso<R>(&mut self, now: Time, f: impl FnOnce(&mut Iso) -> R) -> R {
+        let result = f(&mut self.iso);
+        self.settle(now);
+        result
+    }
+
+    /// A received ISO data packet
+    pub fn handle_iso(&mut self, now: Time, packet: &[u8]) {
+        self.iso.on_data(packet);
+        self.settle(now);
+    }
+
+    pub fn has_iso(&self) -> bool {
+        self.iso.has_packet()
+    }
+
+    /// The next ISO data packet for the controller, which has room for it
+    pub fn next_iso(&mut self) -> Option<Vec<u8>> {
+        self.iso.next_packet()
     }
 
     /// Whether pairing on one transport gives keys for the other. Told to
@@ -735,6 +780,7 @@ impl Engine {
                 for (handle, packets) in completed {
                     self.core.tx.on_completed(handle, packets);
                     self.hfp.on_completed(handle, packets);
+                    self.iso.on_completed(handle, packets);
                 }
             }
             HciEvent::FlushOccurred { .. } => self.flushed += 1,
@@ -743,6 +789,7 @@ impl Engine {
             }
             HciEvent::RemoteVersion { .. } | HciEvent::RemoteFeatures { .. } | HciEvent::ModeChange { .. } => {
                 self.details.on_event(&event);
+                self.iso.on_event(now, &event);
             }
             HciEvent::ConnectionRequest { addr, link_type: link_type @ (LinkType::Sco | LinkType::Esco), .. } => {
                 self.hfp.on_request(now, addr, link_type);
@@ -759,6 +806,7 @@ impl Engine {
                 }
                 self.core.links.on_event(now, &event);
                 if self.config.le {
+                    self.iso.on_event(now, &event);
                     self.le.on_event(now, event);
                 }
             }
@@ -772,6 +820,10 @@ impl Engine {
             return;
         };
         let Some((_, rx)) = self.rx.iter_mut().find(|r| r.0 == header.handle) else {
+            // USB's bulk pipe has both kinds of data and no word on which
+            if self.iso.has(header.handle) {
+                return self.handle_iso(now, packet);
+            }
             self.expire_early(now);
             let stale = self.ended.iter().any(|e| e.0 == header.handle);
             if !stale && self.early.len() < EARLY_PACKETS {
@@ -831,6 +883,7 @@ impl Engine {
             self.hfp.next_timeout(),
             self.sink.next_timeout(),
             self.le.next_timeout(),
+            self.iso.next_timeout(),
             self.early.front().map(|e| e.0 + EARLY_TIMEOUT),
         ];
         all.into_iter().flatten().min()
@@ -852,6 +905,7 @@ impl Engine {
             self.sink_visible(false);
         }
         self.le.on_timeout(now);
+        self.iso.on_timeout(now);
         self.settle(now);
     }
 
@@ -878,7 +932,7 @@ impl Engine {
 
     /// Packets nobody could read
     pub fn malformed(&self) -> u64 {
-        self.malformed
+        self.malformed + self.iso.malformed()
     }
 
     // ---- from module to module ----
@@ -893,6 +947,13 @@ impl Engine {
                 self.on_l2cap(now, o);
             } else if let Some(o) = self.le.next_output(now) {
                 self.on_le(now, o);
+            } else if let Some((handle, frame)) = self.le.next_data(|h| self.core.tx.control_waiting(h) < 2) {
+                self.core.tx.queue(handle, frame, Class::Control);
+            } else if let Some(o) = self.iso.next_output() {
+                match o {
+                    iso::Output::Command(c) => self.hci.send(c),
+                    iso::Output::Event(e) => self.events.push_back(Event::Iso(e)),
+                }
             } else if let Some(answer) = self.core.sdp.next_answer() {
                 match answer.asker {
                     Client::A2dp => self.a2dp.on_sdp(now, &mut self.core, answer),
@@ -982,6 +1043,7 @@ impl Engine {
             le::Output::Down { handle } => {
                 self.core.tx.link_down(handle);
                 self.close_rx(now, handle);
+                self.iso.on_link_down(now, handle);
             }
             le::Output::AskChannels { handle } => self.core.l2cap.ask_fixed_channels(handle),
             le::Output::Event(e) => self.events.push_back(Event::Le(e)),
@@ -1074,6 +1136,8 @@ impl Engine {
                     let len = le.acl_len.min(self.max_acl_payload.unwrap_or(u16::MAX));
                     self.core.tx.set_le_buffers(len, le.acl_packets);
                 }
+                let (iso_len, iso_packets) = info.le.as_ref().map_or((0, 0), |le| (le.iso_len, le.iso_packets));
+                self.iso.on_ready(iso_len, iso_packets);
                 let extended = info.commands.extended_advertising();
                 self.le.on_ready(info.addr.unwrap_or(BdAddr([0; 6])), extended);
                 self.events.push_back(Event::Ready(info));
@@ -1085,6 +1149,7 @@ impl Engine {
                 self.details.on_answered(&command, &params);
                 self.core.links.on_answered(now, &command, &params);
                 self.hfp.on_answered(&command);
+                self.iso.on_answered(&command, &params);
             }
             hci::Output::Refused(command, status) => {
                 if let Command::SwitchRole { addr, .. } = command {
@@ -1095,6 +1160,7 @@ impl Engine {
                 self.core.links.on_refused(now, &command, status);
                 self.hfp.on_refused(now, &command, status);
                 self.le.on_refused(&command, status);
+                self.iso.on_refused(now, &command, status);
             }
             hci::Output::Unanswered(command) => self.details.on_refused(&command, None),
         }

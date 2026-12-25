@@ -30,6 +30,10 @@ pub enum LeError {
     LinkDown(u8),
 }
 
+/// Takes the end of a GATT operation, on the stack's thread: it must not
+/// wait
+pub type OnGatt = Box<dyn FnOnce(Result<Answer, u8>) + Send>;
+
 type Connected = Sender<Result<(u16, u16), ConnectFailure>>;
 
 pub enum Request {
@@ -42,8 +46,14 @@ pub enum Request {
     Pair { handle: u16, reply: Sender<Result<Bond, smp::Failure>> },
     RefuseSecurity { handle: u16 },
     Update { handle: u16, params: ConnectionParams, reply: Sender<Result<u16, LeError>> },
-    Gatt { id: u32, handle: u16, operation: Operation, reply: Sender<Result<Answer, u8>> },
+    Gatt { id: u32, handle: u16, operation: Operation, reply: OnGatt },
     CrossKeys(bool),
+    Serve(bool),
+    SendAtt { handle: u16, pdu: Vec<u8> },
+    Prepare { handle: u16, params: ConnectionParams, event_len: u16, octets: u16 },
+    OpenChannel { key: u16, handle: u16, psm: u16 },
+    SendOn { key: u16, sdu: Vec<u8> },
+    CloseChannel { key: u16 },
 }
 
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
@@ -130,9 +140,55 @@ impl Stack {
     /// code
     pub fn le_gatt(&self, handle: u16, operation: Operation, within: Duration) -> Result<Answer, u8> {
         let (reply, result) = mpsc::channel();
-        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-        self.post_le(Request::Gatt { id, handle, operation, reply });
+        self.le_gatt_then(handle, operation, move |r| {
+            let _ = reply.send(r);
+        });
         result.recv_timeout(within).unwrap_or(Err(att::NO_ANSWER))
+    }
+
+    /// The same without waiting: `then` is told on the stack's thread, and
+    /// never if the stack ends first
+    pub fn le_gatt_then(
+        &self,
+        handle: u16,
+        operation: Operation,
+        then: impl FnOnce(Result<Answer, u8>) + Send + 'static,
+    ) {
+        let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        self.post_le(Request::Gatt { id, handle, operation, reply: Box::new(then) });
+    }
+
+    /// Whether this side has a GATT server: the observer is told what
+    /// devices ask it ([`Event::Asked`]), and answers with
+    /// [`Stack::le_send_att`]
+    pub fn le_serve(&self, on: bool) {
+        self.post_le(Request::Serve(on));
+    }
+
+    pub fn le_send_att(&self, handle: u16, pdu: Vec<u8>) {
+        self.post_le(Request::SendAtt { handle, pdu });
+    }
+
+    /// Asks for a link fit for a steady stream of audio: these parameters
+    /// with connection events of this length (0.625 ms), the 2M PHY and data
+    /// packets this long. [`Event::Interval`] tells of the parameters.
+    pub fn le_prepare_stream(&self, handle: u16, params: ConnectionParams, event_len: u16, octets: u16) {
+        self.post_le(Request::Prepare { handle, params, event_len, octets });
+    }
+
+    /// Asks for a credit based channel to send on: [`Event::Channel`] tells
+    /// of it by `key`, which no other one has
+    pub fn le_open_channel(&self, key: u16, handle: u16, psm: u16) {
+        self.post_le(Request::OpenChannel { key, handle, psm });
+    }
+
+    /// One SDU, after the last one was told as sent
+    pub fn le_send_on(&self, key: u16, sdu: Vec<u8>) {
+        self.post_le(Request::SendOn { key, sdu });
+    }
+
+    pub fn le_close_channel(&self, key: u16) {
+        self.post_le(Request::CloseChannel { key });
     }
 
     /// Whether pairing gives keys for both transports
@@ -154,7 +210,7 @@ enum Waiter {
 pub struct Le {
     connecting: Vec<Connected>,
     waiters: Vec<(u16, Waiter)>,
-    gatt: Vec<(u32, Sender<Result<Answer, u8>>)>,
+    gatt: Vec<(u32, OnGatt)>,
 }
 
 impl Le {
@@ -204,6 +260,20 @@ impl Le {
                 engine.le_gatt(now, handle, id, operation);
             }
             Request::CrossKeys(on) => engine.set_cross_keys(on),
+            Request::Serve(on) => engine.le_serve(on),
+            Request::SendAtt { handle, pdu } => engine.le_send_att(now, handle, &pdu),
+            Request::Prepare { handle, params, event_len, octets } => {
+                engine.le_channels(now, |le| le.prepare_stream(handle, params, event_len, octets));
+            }
+            Request::OpenChannel { key, handle, psm } => {
+                engine.le_channels(now, |le| le.open_channel(now, key, handle, psm));
+            }
+            Request::SendOn { key, sdu } => {
+                if !engine.le_channels(now, |le| le.send_on(key, &sdu)) {
+                    tracing::debug!("LE channel {key}: an SDU was not taken");
+                }
+            }
+            Request::CloseChannel { key } => engine.le_channels(now, |le| le.close_channel(now, key)),
         }
     }
 
@@ -251,7 +321,7 @@ impl Le {
             }
             Event::Gatt { id, result } => {
                 if let Some(i) = self.gatt.iter().position(|g| g.0 == *id) {
-                    let _ = self.gatt.remove(i).1.send(result.clone());
+                    (self.gatt.remove(i).1)(result.clone());
                 }
             }
             Event::Disconnected { handle, reason } => {
@@ -268,6 +338,9 @@ impl Le {
             | Event::ScanFailed(_)
             | Event::SecurityAsked { .. }
             | Event::Value { .. }
+            | Event::Asked { .. }
+            | Event::Mtu { .. }
+            | Event::Channel(_)
             | Event::CrossKeys { .. } => {}
         }
     }

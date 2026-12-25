@@ -25,7 +25,7 @@ use bt_chips::{broadcom, chips, firmware_pick, realtek_btnic, realtek_common};
 use bt_config::HostConfig;
 use bt_config::afh::ControllerHistory;
 use bt_hci::UsbNeeds;
-use bt_stack_host::{BondFiles, ChannelChoice, ChannelChooser, ChipFirmware, Firmware, LeSetup, StackHost};
+use bt_stack_host::{BondFiles, ChannelChoice, ChannelChooser, ChipFirmware, Firmware, LeAudio, LeSetup, StackHost};
 use hci_transport::{Transport, TransportConfig};
 use media_queue::LinkStats;
 
@@ -200,13 +200,20 @@ fn firmware(host: &HostConfig, transport: &TransportConfig) -> Option<Firmware> 
 }
 
 /// LE Audio's devices, or only the LE keys of classic devices
-fn le_setup(host: &HostConfig) -> Option<LeSetup> {
+fn le_setup(host: &mut HostConfig) -> Option<LeSetup> {
     let files = match (&host.le_audio, &host.le_keys) {
         (Some(le), _) => BondFiles { bonds: le.bonds_file.clone(), imported: le.imported_bonds_file.clone() },
         (None, Some(k)) => BondFiles { bonds: Some(k.bonds_file.clone()), imported: k.imported_bonds_file.clone() },
+        (None, None) if host.asha => BondFiles::default(),
         (None, None) => return None,
     };
-    Some(LeSetup { files, devices: host.le_audio.is_some(), cross_keys: CTKD.load(Ordering::Relaxed) })
+    let audio = host.le_audio.take().map(|le| LeAudio {
+        bond_dir: le.bond_dir,
+        media: le.media,
+        ccp_sim: le.ccp_sim,
+        ccp_console: le.ccp_console,
+    });
+    Some(LeSetup { files, audio, asha: host.asha, cross_keys: CTKD.load(Ordering::Relaxed) })
 }
 
 fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>, InitFailure> {
@@ -214,9 +221,9 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
         tracing::error!("this Bluetooth adapter is not supported by BlueCaster's own stack yet: {why}");
         return Err(InitFailure::NotSupported);
     }
-    let StackConfig { host, transport } = config;
+    let StackConfig { mut host, transport } = config;
     let firmware = firmware(&host, &transport.config);
-    let le = le_setup(&host);
+    let le = le_setup(&mut host);
     // The adapter of a loader opens whatever class it names
     let usb = UsbNeeds {
         sco: host.voice,
