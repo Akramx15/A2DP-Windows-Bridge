@@ -33,6 +33,7 @@ import tempfile
 import threading
 import time
 import traceback
+from collections import Counter
 
 import run_test
 from emu_usbip import CLASS_DIR, UsbAdapter, controllers
@@ -46,10 +47,10 @@ BLUETOOTHD = ['/usr/libexec/bluetooth/bluetoothd', '/usr/lib/bluetooth/bluetooth
 VIRTUAL = '/sys/devices/virtual/bluetooth/'
 CAPABILITIES = {'share': 'cap_net_admin,cap_dac_override+ep', 'plain': 'cap_net_admin+ep'}
 TEXT = {
-    'node': 'Linux has no virtual Bluetooth controllers',
+    'node': 'Virtual Bluetooth controllers are not available',
     'permission': 'BlueCaster is not allowed to share the adapter yet',
     'helper': "Sharing needs BlueCaster's helper program",
-    'service': 'Linux does not use the shared adapter',
+    'service': 'Linux is not using the shared adapter',
 }
 
 # linux/input-event-codes.h, by PS/2 scan code where the two differ
@@ -287,10 +288,10 @@ class Bench:
             self.core.kill()
             return self.core.wait()
 
-    def pair(self, name):
+    def pair(self, name, role='hogp'):
         """The system finds, pairs and connects the keyboard; its input devices"""
         before, address = InputReader.devices(), self.address
-        self.peer.do('start_role', role='hogp')
+        self.peer.do('start_role', role=role)
         self.tool = tool = Tool(os.path.join(self.out, 'bluetoothctl.log'))
         # The service has taken it, and turned it on
         if not self.until(lambda: tool.ask('show', r'Powered: yes', 2), 30, 'a powered controller in bluetoothctl'):
@@ -355,13 +356,16 @@ class Bench:
     def commands(self):
         """What the system asked of the virtual controller, and what it does not know"""
         path = os.path.join(self.user_dir, 'broker.jsonl')
-        asked, unknown = set(), set()
+        asked, answered, unknown = Counter(), Counter(), set()
         for line in run_test.read_text(path).splitlines():
             entry = json.loads(line)
             if entry['from'] == 'windows' and entry.get('kind') == 'command':
-                asked.add(entry['opcode'])
-                self.check(entry['out'], f'no answer to {entry["opcode"]}')
-                unknown |= {entry['opcode'] for o in entry['out'] if o.get('status') in (1, '0x01')}
+                asked[entry['opcode']] += 1
+            for o in entry['out']:
+                if o['to'] == 'windows' and o.get('event') in ('0x0e', '0x0f'):
+                    answered[o['opcode']] += 1
+                    unknown |= {o['opcode']} if o.get('status') == '0x01' else set()
+        self.check(not asked - answered, f'commands without an answer: {dict(asked - answered)}')
         self.notes.append(f'{len(asked)} different commands, unknown to the virtual controller: '
                           f'{sorted(unknown) or "none"}')
 
@@ -397,6 +401,37 @@ def typing(b):
         rc = b.stop()
         b.notes.append(f'the core stopped with {rc}')
         b.gone(name, 'stopped')
+        b.commands()
+        b.audio()
+
+
+def classic(b):
+    """The same with a classic keyboard and mouse"""
+    b.start()
+    name = b.controller()
+    if name and b.streaming():
+        paired = b.pair(name, 'hid')
+        if paired is not None:
+            b.types(paired)
+        b.stop()
+        b.commands()
+        b.audio()
+
+
+def reconnect(b):
+    """The LE keyboard is switched off and on again: BlueZ connects it by itself, and it types"""
+    b.start()
+    name = b.controller()
+    if name and b.streaming():
+        before = b.pair(name)
+        if before is not None:
+            seen = len([e for e in b.peer.do('log')['entries'] if e['kind'] == 'ready'])
+            b.peer.do('drop')
+            if b.until(lambda: len([e for e in b.peer.do('log')['entries'] if e['kind'] == 'ready']) > seen, 40,
+                       'the keyboard is back'):
+                time.sleep(3)
+                b.types(before)
+        b.stop()
         b.commands()
         b.audio()
 
@@ -486,6 +521,8 @@ CASES = {
     'typing': (typing, 'share', True),
     'system': (lambda b: plugged_in(b, 'system'), 'share', True),
     'direct': (lambda b: plugged_in(b, 'direct'), 'share', True),
+    'classic': (classic, 'share', True),
+    'reconnect': (reconnect, 'share', True),
     'killed': (killed, 'share', True),
     'no-service': (no_service, 'share', False),
     'no-node': (no_node, 'share', False),
@@ -514,7 +551,7 @@ def main():
     for f in (args.bluecaster, args.helper, args.decoder):
         if not os.path.isfile(f):
             sys.exit(f'{f} is missing')
-    for module in ('hci_vhci', 'uhid', 'hid_generic', 'btusb', 'vhci_hcd'):
+    for module in ('hci_vhci', 'uhid', 'hid_generic', 'hidp', 'btusb', 'vhci_hcd'):
         r = subprocess.run(['modprobe', module], capture_output=True, text=True)
         if r.returncode:
             print(f'{module}: {r.stderr.strip()}')

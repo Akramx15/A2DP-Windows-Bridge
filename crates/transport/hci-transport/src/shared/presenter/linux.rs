@@ -53,15 +53,15 @@ const READ_BUFFER: usize = 8192;
 const OP_WRITE_LOCAL_NAME: [u8; 2] = [0x13, 0x0C];
 
 // These may run long: only the user can do what they ask for
-const NO_NODE: &str = "Linux has no virtual Bluetooth controllers (/dev/vhci). Run \"sudo modprobe hci_vhci\". If that \
-                       module is missing, install your distribution's extra kernel modules (Ubuntu: \
-                       linux-modules-extra).";
+const NO_NODE: &str = "Virtual Bluetooth controllers are not available on this system (/dev/vhci is missing). Run \
+                       \"sudo modprobe hci_vhci\". If the module is not found, install your distribution's extra \
+                       kernel modules (Ubuntu: linux-modules-extra).";
 const NO_HELPER: &str = "Sharing needs BlueCaster's helper program. In the BlueCaster folder, run \"sudo sh \
                          packaging/linux/install-helper.sh --share\".";
 const NOT_ALLOWED: &str = "BlueCaster is not allowed to share the adapter yet. In the BlueCaster folder, run \"sudo sh \
                            packaging/linux/install-helper.sh --share\".";
-const NO_SERVICE: &str = "Linux does not use the shared adapter. Check that its Bluetooth service is running (\"systemctl \
-                          status bluetooth\") and that Bluetooth is turned on.";
+const NO_SERVICE: &str = "Linux is not using the shared adapter. Check that the Bluetooth service is running \
+                          (\"systemctl status bluetooth\") and that Bluetooth is turned on.";
 
 type OpenNode = Box<dyn FnOnce() -> Result<OwnedFd, String> + Send>;
 
