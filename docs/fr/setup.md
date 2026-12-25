@@ -162,7 +162,7 @@ Utilisez le Gestionnaire de périphériques (clic droit sur **Démarrer**) si l'
 
 ## Étape 3 : trouver votre casque {#headphones}
 
-Mettez le casque en mode d'association, puis cliquez sur **Rechercher** dans **Périphériques audio**. La recherche dure 30 secondes. Dans l'assistant, la recherche continue jusqu'à ce qu'un appareil se connecte.
+Mettez le casque en mode d'association, puis cliquez sur **Ajouter un appareil > Rechercher** dans **Périphériques audio**. La recherche dure 30 secondes. Dans l'assistant, la recherche continue jusqu'à ce qu'un appareil se connecte.
 
 ### Saisir l'adresse à la main {#entering-the-address-by-hand}
 
@@ -299,7 +299,7 @@ Sous Linux, vous n'avez aucun pilote à installer. BlueCaster peut utiliser un a
 
 Commencez par le pilote du système, qui fonctionne avec le plus grand nombre d'adaptateurs. Si vous préparez les deux façons, BlueCaster utilise l'adaptateur directement quand c'est possible. Sinon, BlueCaster passe par le pilote du système.
 
-Aucune des deux façons ne prend encore en charge LE Audio.
+La prise en charge de LE Audio sous Linux est récente et n'a pas encore été testée avec de vrais adaptateurs.
 
 {: .warning }
 Tant que BlueCaster utilise un adaptateur, le Bluetooth du système ne peut pas utiliser cet adaptateur. Les claviers, souris et autres appareils connectés via cet adaptateur sont déconnectés.

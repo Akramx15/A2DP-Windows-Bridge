@@ -162,7 +162,7 @@ Use el Administrador de dispositivos (clic derecho en **Inicio**) si el adaptado
 
 ## Paso 3: Encontrar los auriculares {#headphones}
 
-Ponga los auriculares en modo de emparejamiento y pulse **Buscar dispositivos** en **Dispositivos de audio**. La búsqueda dura 30 segundos. En el asistente, la búsqueda continúa hasta que se conecta un dispositivo.
+Ponga los auriculares en modo de emparejamiento y pulse **Añadir un dispositivo > Buscar dispositivos** en **Dispositivos de audio**. La búsqueda dura 30 segundos. En el asistente, la búsqueda continúa hasta que se conecta un dispositivo.
 
 ### Escribir la dirección a mano {#entering-the-address-by-hand}
 
@@ -299,7 +299,7 @@ En Linux no hace falta instalar ningún controlador. BlueCaster puede usar un ad
 
 Empiece por el controlador del sistema, que funciona con la mayoría de los adaptadores. Si prepara las dos formas, BlueCaster usa el adaptador directamente cuando es posible. Si no, usa el controlador del sistema.
 
-Ninguna de las dos formas admite LE Audio todavía.
+La compatibilidad con LE Audio en Linux es nueva y aún no se ha probado con adaptadores reales.
 
 {: .warning }
 Mientras BlueCaster usa un adaptador, el Bluetooth del sistema no puede usar ese adaptador. Los teclados, ratones y demás dispositivos conectados a través de ese adaptador se desconectan.

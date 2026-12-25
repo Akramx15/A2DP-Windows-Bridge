@@ -162,7 +162,7 @@ Verwenden Sie den Geräte-Manager (Rechtsklick auf **Start**), wenn der Adapter 
 
 ## Schritt 3: Kopfhörer finden {#headphones}
 
-Versetzen Sie die Kopfhörer in den Kopplungsmodus und klicken Sie unter **Audiogeräte** auf **Geräte suchen**. Die Suche läuft 30 Sekunden lang. Im Assistenten läuft die Suche, bis ein Gerät verbunden ist.
+Versetzen Sie die Kopfhörer in den Kopplungsmodus und klicken Sie unter **Audiogeräte** auf **Gerät hinzufügen > Geräte suchen**. Die Suche läuft 30 Sekunden lang. Im Assistenten läuft die Suche, bis ein Gerät verbunden ist.
 
 ### Die Adresse von Hand eingeben {#entering-the-address-by-hand}
 
@@ -299,7 +299,7 @@ Unter Linux müssen Sie keinen Treiber installieren. BlueCaster kann einen Adapt
 
 Beginnen Sie mit dem Treiber des Systems, denn er funktioniert mit den meisten Adaptern. Haben Sie beides eingerichtet, verwendet BlueCaster den Adapter nach Möglichkeit direkt und sonst über den Treiber des Systems.
 
-Keine der beiden Arten unterstützt bisher LE Audio.
+Die Unterstützung für LE Audio unter Linux ist neu und wurde noch nicht mit echten Adaptern getestet.
 
 {: .warning }
 Solange BlueCaster einen Adapter verwendet, kann das Bluetooth des Systems diesen Adapter nicht nutzen. Tastaturen, Mäuse und andere Geräte, die über diesen Adapter verbunden sind, werden getrennt.

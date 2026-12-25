@@ -162,7 +162,7 @@ Use o Gerenciador de Dispositivos (clique com o botão direito em **Iniciar**) s
 
 ## Etapa 3: Encontrar seus fones de ouvido {#headphones}
 
-Coloque os fones no modo de pareamento e clique em **Buscar dispositivos** em **Dispositivos de áudio**. A busca dura 30 segundos. No assistente, a busca continua até que um dispositivo se conecte.
+Coloque os fones no modo de pareamento e clique em **Adicionar um dispositivo > Buscar dispositivos** em **Dispositivos de áudio**. A busca dura 30 segundos. No assistente, a busca continua até que um dispositivo se conecte.
 
 ### Digitar o endereço manualmente {#entering-the-address-by-hand}
 
@@ -299,7 +299,7 @@ No Linux, você não precisa instalar nenhum driver. O BlueCaster pode usar um a
 
 Comece pelo driver do sistema, que funciona com a maioria dos adaptadores. Se você preparar as duas maneiras, o BlueCaster usa o adaptador diretamente quando possível. Caso contrário, ele usa o driver do sistema.
 
-Nenhuma das duas maneiras oferece suporte ao LE Audio por enquanto.
+O suporte ao LE Audio no Linux é novo e ainda não foi testado com adaptadores reais.
 
 {: .warning }
 Enquanto o BlueCaster usa um adaptador, o Bluetooth do próprio sistema não pode usar esse adaptador. Teclados, mouses e outros dispositivos conectados por esse adaptador são desconectados.

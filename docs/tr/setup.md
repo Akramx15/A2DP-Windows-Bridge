@@ -162,7 +162,7 @@ Bağdaştırıcı BlueCaster'ın listesinde yoksa veya **Bağdaştırıcılar** 
 
 ## Adım 3: Kulaklığınızı bulun {#headphones}
 
-Kulaklığı eşleştirme moduna alın, ardından **Ses cihazları** ekranında **Cihazları tara** düğmesine basın. Tarama 30 saniye sürer. Sihirbazda tarama, bir cihaz bağlanana kadar devam eder.
+Kulaklığı eşleştirme moduna alın, ardından **Ses cihazları** ekranında **Cihaz ekle > Cihazları tara** düğmesine basın. Tarama 30 saniye sürer. Sihirbazda tarama, bir cihaz bağlanana kadar devam eder.
 
 ### Adresi el ile girme {#entering-the-address-by-hand}
 
@@ -299,7 +299,7 @@ Linux'ta sürücü yüklemeniz gerekmez. BlueCaster bir bağdaştırıcıyı iki
 
 En çok bağdaştırıcıyla çalışan sistem sürücüsüyle başlayın. İki yolu da kurarsanız BlueCaster mümkün olduğunda bağdaştırıcıyı doğrudan kullanır. Mümkün değilse sistemin sürücüsünü kullanır.
 
-İki yol da henüz LE Audio'yu desteklemiyor.
+Linux'ta LE Audio desteği yenidir ve henüz gerçek bağdaştırıcılarla test edilmedi.
 
 {: .warning }
 BlueCaster bir bağdaştırıcıyı kullanırken sistemin kendi Bluetooth'u o bağdaştırıcıyı kullanamaz. O bağdaştırıcı üzerinden bağlı klavyelerin, farelerin ve diğer cihazların bağlantısı kesilir.

@@ -161,7 +161,7 @@ Use Device Manager (right-click **Start**) if the adapter is missing from BlueCa
 
 ## Step 3: Find Your Headphones {#headphones}
 
-Put the headphones into pairing mode, then press **Scan Devices** on **Audio Devices**. The scan runs for 30 seconds. In the wizard, the scan continues until a device connects.
+Put the headphones into pairing mode, then press **Add a device > Scan Devices** on **Audio Devices**. The scan runs for 30 seconds. In the wizard, the scan continues until a device connects.
 
 ### Entering the address by hand {#entering-the-address-by-hand}
 
@@ -298,7 +298,7 @@ You do not need to install a driver on Linux. BlueCaster can use an adapter in t
 
 Start with the system's driver, which works with the most adapters. If you set up both, BlueCaster uses the adapter directly when possible. Otherwise, BlueCaster uses the system's driver.
 
-Neither way supports LE Audio yet.
+LE Audio support on Linux is new and has not been tested with real adapters yet.
 
 {: .warning }
 While BlueCaster is using an adapter, the system's own Bluetooth cannot use that adapter. Keyboards, mice and other devices connected through that adapter are disconnected.
