@@ -78,6 +78,12 @@ pub trait HciBackend: Send {
     fn is_h2(&self) -> bool {
         false
     }
+    /// Whether this way to the controller carries SCO data at all. Told by an
+    /// open backend: over USB it takes the adapter's isochronous interface.
+    /// Before that, [`TransportSource::carries_sco`] says what is known.
+    fn carries_sco(&self) -> bool {
+        true
+    }
     /// The stack's SCO configuration (H2 only): the voice setting (bit 0x0020:
     /// 16-bit samples) and the number of SCO connections (0: none left).
     /// The USB backend starts or stops its isochronous pipes here.

@@ -442,6 +442,9 @@ pub struct FirmwareSource {
     pub available: bool,
     /// From the firmware folder (else the vendor's Windows driver)
     pub folder: bool,
+    /// That folder is the system's own, not BlueCaster's (Linux)
+    #[serde(default)]
+    pub system: bool,
     /// The firmware file names found
     pub files: Vec<String>,
     /// The driver package's INF and version, when from the driver

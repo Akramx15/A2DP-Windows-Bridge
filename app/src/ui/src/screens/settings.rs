@@ -29,7 +29,7 @@ use crate::ui::{self, BannerKind, ButtonKind, Choice, IconName, icon};
 /// The theme, here and on the setup's last step
 pub fn theme_choice(settings: &CoreSettings, cx: &App) -> gpui_kit::Div {
     let choices = vec![
-        Choice::new("system".to_owned(), t("settings.theme_system")),
+        Choice::new("system".to_owned(), t("settings.theme_follow")),
         Choice::new("light".to_owned(), t("settings.theme_light")),
         Choice::new("dark".to_owned(), t("settings.theme_dark")),
     ];

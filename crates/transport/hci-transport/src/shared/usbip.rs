@@ -7,16 +7,15 @@
 //! interface is there because BTHUSB selects one of its alternates even for
 //! LE; it carries nothing.
 //!
-//! Only usbip-win2's driver may import the device: it connects from kernel
-//! mode, so its socket belongs to System. A program of any user that
-//! connects to the port itself is refused, so it never becomes Windows'
-//! controller and never sees Windows' HCI traffic.
+//! With a real adapter, only usbip-win2's driver may import the device
+//! (`presenter::windows`): it connects from kernel mode, so its socket
+//! belongs to System. A program of any user that connects to the port itself
+//! is refused, so it never becomes Windows' controller and never sees
+//! Windows' HCI traffic.
 
 use std::collections::VecDeque;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::path::PathBuf;
-use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Sender;
@@ -25,9 +24,8 @@ use std::time::{Duration, Instant};
 
 use super::VIRTUAL_CONTROLLER_USB_ID;
 use super::vhci::VirtualController;
-use win_sys::tcp_owner::{self, SYSTEM_PID};
 
-const BUSID: &str = "1-1";
+pub(super) const BUSID: &str = "1-1";
 const VERSION: u16 = 0x0111;
 const OP_REQ_DEVLIST: u16 = 0x8005;
 const OP_REQ_IMPORT: u16 = 0x8003;
@@ -40,8 +38,6 @@ const STALL: i32 = -32;
 const UNLINKED: i32 = -104;
 /// Reads Windows keeps queued, packets waiting for its reads, at most
 const QUEUE_MAX: usize = 128;
-/// usbip.exe has this long to attach
-const ATTACH_TIMEOUT: Duration = Duration::from_secs(15);
 
 const STRINGS: [&str; 4] = ["", "BlueCaster local development", "BlueCaster Shared Bluetooth", "BCST0001"];
 
@@ -241,11 +237,14 @@ impl<W: Conn> Radio<W> {
             2 => 1,
             _ => return Ok(()),
         };
+        // Only what a search finds (inquiry results, advertising reports) can
+        // be dropped when Windows is busy: early, so other events have room
+        let found =
+            h4[0] == 4 && (matches!(h4[1], 0x02 | 0x22 | 0x2F) || h4[1] == 0x3E && matches!(h4.get(3), Some(2 | 13)));
+        if found && self.packets[i].len() >= QUEUE_MAX / 2 {
+            return Ok(());
+        }
         if self.packets[i].len() >= QUEUE_MAX {
-            // Only advertising reports can be dropped when Windows is busy
-            if h4.len() > 3 && h4[1] == 0x3E && matches!(h4[3], 2 | 13) {
-                return Ok(());
-            }
             return Err(io::Error::other("Windows stopped reading the controller"));
         }
         self.packets[i].push_back(h4[1..].to_vec());
@@ -385,37 +384,16 @@ pub(crate) enum ToRadio {
     Stop,
 }
 
-/// Who may import our devices: usbip-win2's driver, whose socket belongs
-/// to System. usbip.exe only asks the driver to attach; it never connects
-/// itself, so its PID is never the owner.
-pub(crate) const IMPORTERS: &[u32] = &[SYSTEM_PID];
+/// Tells whether the program at the other end may import the device
+pub(crate) type Importers = fn(&TcpStream) -> bool;
 
-/// Whether a connection may import a device, by the process that owns its
-/// client end: one of `allowed`. An owner not found (None) is refused.
-pub(crate) fn may_import(owner: Option<u32>, allowed: &[u32]) -> bool {
-    owner.is_some_and(|pid| allowed.contains(&pid))
-}
-
-/// The process that owns the client end of a connection our loopback
-/// server accepted (None: unknown)
-pub(crate) fn client_owner(s: &TcpStream) -> Option<u32> {
-    tcp_owner::loopback_client_pid(s.local_addr().ok()?.port(), s.peer_addr().ok()?.port())
-}
-
-/// Says who may import the device, by the process that owns the client end
-pub(crate) type Importers = fn(Option<u32>) -> bool;
-
-/// The device of a real adapter: Windows' driver alone
-pub(crate) fn windows_imports(owner: Option<u32>) -> bool {
-    may_import(owner, IMPORTERS)
-}
-
-/// The device of an emulated controller (debug builds): the emulator's
-/// stand-in for Windows is an ordinary program, and no HCI traffic of
-/// Windows' is there to protect
-#[cfg(debug_assertions)]
-pub(crate) fn emulator_imports(_owner: Option<u32>) -> bool {
-    true
+/// The server's socket on this loopback port (0: a free one), and its port
+pub(crate) fn listen(port: u16) -> Result<(TcpListener, u16), String> {
+    let failed = |e: io::Error| format!("USB/IP server: {e}");
+    let listener = TcpListener::bind(("127.0.0.1", port)).map_err(failed)?;
+    let port = listener.local_addr().map_err(failed)?.port();
+    listener.set_nonblocking(true).map_err(failed)?;
+    Ok((listener, port))
 }
 
 /// Accepts usbip-win2's connections until `stop`: the device list, and
@@ -428,8 +406,8 @@ pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<Ato
             Ok((stream, _)) => {
                 let (radio, attached, refused) = (radio.clone(), attached.clone(), refused.clone());
                 thread::spawn(move || {
-                    let owner = client_owner(&stream);
-                    if let Err(e) = connection(stream, &radio, &attached, move || importers(owner), &refused) {
+                    let may_import = importers(&stream);
+                    if let Err(e) = connection(stream, &radio, &attached, may_import, &refused) {
                         tracing::debug!(target: "shared_radio", "USB/IP connection: {e}");
                     }
                 });
@@ -444,12 +422,12 @@ pub(crate) fn serve(listener: TcpListener, radio: Sender<ToRadio>, stop: Arc<Ato
 }
 
 /// One connection: `may_import` tells whether the process that opened it may
-/// import (an import asks), `refused` counts the imports refused
+/// import, `refused` counts the imports refused
 fn connection(
     mut s: TcpStream,
     radio: &Sender<ToRadio>,
     attached: &AtomicBool,
-    may_import: impl FnOnce() -> bool,
+    may_import: bool,
     refused: &AtomicU32,
 ) -> io::Result<()> {
     s.set_nonblocking(false)?;
@@ -478,7 +456,7 @@ fn connection(
             let mut r = Vec::new();
             r.extend_from_slice(&VERSION.to_be_bytes());
             r.extend_from_slice(&3u16.to_be_bytes());
-            if &bus[..end] == BUSID.as_bytes() && !may_import() {
+            if &bus[..end] == BUSID.as_bytes() && !may_import {
                 let n = refused.fetch_add(1, Ordering::Relaxed) + 1;
                 tracing::warn!(target: "shared_radio", "Refused an import of the virtual controller by another program ({n} so far)");
                 r.extend_from_slice(&1u32.to_be_bytes());
@@ -507,72 +485,6 @@ fn connection(
         }
         _ => Ok(()),
     }
-}
-
-/// usbip-win2's client, in its default installation directory
-pub(crate) fn usbip_exe() -> Result<PathBuf, String> {
-    let base = std::env::var_os("ProgramW6432").or_else(|| std::env::var_os("ProgramFiles")).unwrap_or_default();
-    let exe = PathBuf::from(base).join("USBip").join("usbip.exe");
-    if exe.is_file() {
-        Ok(exe)
-    } else {
-        Err("shared radio requires the signed usbip-win2 controller and USBip client".into())
-    }
-}
-
-/// Once `ready` (the adapter's address is known: Windows reads it at once),
-/// has usbip.exe attach the device for Windows
-pub(crate) fn attach(exe: PathBuf, port: u16, ready: impl Fn() -> bool, stop: &AtomicBool) -> Result<(), String> {
-    attach_bus(exe, port, BUSID, ready, stop)
-}
-
-/// Same as [`attach`], for another exported bus id
-pub(crate) fn attach_bus(
-    exe: PathBuf,
-    port: u16,
-    busid: &str,
-    ready: impl Fn() -> bool,
-    stop: &AtomicBool,
-) -> Result<(), String> {
-    while !ready() {
-        if stop.load(Ordering::Acquire) {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(50));
-    }
-    let mut command = Command::new(exe);
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(super::CREATE_NO_WINDOW);
-    }
-    let mut child = command
-        .args(["-t", &port.to_string(), "attach", "-r", "127.0.0.1", "-b", busid])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("USB/IP attach failed: {e}"))?;
-    let deadline = Instant::now() + ATTACH_TIMEOUT;
-    let code = loop {
-        if let Some(code) = child.try_wait().map_err(|e| format!("USB/IP attach failed: {e}"))? {
-            break code;
-        }
-        if stop.load(Ordering::Acquire) || Instant::now() > deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return if stop.load(Ordering::Acquire) { Ok(()) } else { Err("USB/IP attach timed out".into()) };
-        }
-        thread::sleep(Duration::from_millis(50));
-    };
-    if code.success() {
-        return Ok(());
-    }
-    let mut error = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_string(&mut error);
-    }
-    Err(format!("USB/IP attach failed: {}", error.trim()))
 }
 
 #[cfg(test)]
@@ -714,37 +626,33 @@ mod tests {
     #[test]
     fn a_full_event_queue() {
         let mut r = radio();
+        // Advertising reports and inquiry results are dropped, and leave
+        // room for other events
         for _ in 0..QUEUE_MAX {
+            r.deliver(&[4, 0x3E, 2, 2, 0]).unwrap();
+            r.deliver(&[4, 0x2F, 2, 1, 0]).unwrap();
+        }
+        assert_eq!(r.packets[0].len(), QUEUE_MAX / 2);
+        for _ in QUEUE_MAX / 2..QUEUE_MAX {
             r.deliver(&[4, 0x0E, 4, 1, 0, 0, 0]).unwrap();
         }
-        // Advertising reports are dropped, other events end the connection
-        assert!(r.deliver(&[4, 0x3E, 2, 2, 0]).is_ok());
+        // Too many of those end the connection
         assert!(r.deliver(&[4, 0x0E, 4, 1, 0, 0, 0]).is_err());
         r.close();
         assert!(!r.attached());
     }
 
-    #[test]
-    fn only_the_driver_may_import() {
-        assert!(may_import(Some(SYSTEM_PID), IMPORTERS));
-        assert!(!may_import(Some(std::process::id()), IMPORTERS));
-        assert!(!may_import(Some(0), IMPORTERS));
-        assert!(!may_import(None, IMPORTERS));
-        assert!(may_import(Some(7), &[SYSTEM_PID, 7]));
-        assert!(!may_import(Some(7), &[]));
-    }
-
     /// An import of `bus` on a loopback connection of this process's own,
-    /// with the client's owner as `owner` says: the reply's status, and
-    /// what the radio thread was told first
-    fn import(bus: &str, owner: Option<u32>, refused: &AtomicU32) -> (u32, Option<ToRadio>) {
+    /// by a program that may do so or not: the reply's status, and what the
+    /// radio thread was told first
+    fn import(bus: &str, may_import: bool, refused: &AtomicU32) -> (u32, Option<ToRadio>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let attached = AtomicBool::new(false);
         let status = thread::scope(|scope| {
-            let served = scope.spawn(|| connection(server, &tx, &attached, || windows_imports(owner), refused));
+            let served = scope.spawn(|| connection(server, &tx, &attached, may_import, refused));
             let mut request = Vec::new();
             request.extend_from_slice(&VERSION.to_be_bytes());
             request.extend_from_slice(&OP_REQ_IMPORT.to_be_bytes());
@@ -767,22 +675,21 @@ mod tests {
     #[test]
     fn imports_by_other_programs_are_refused() {
         let refused = AtomicU32::new(0);
-        let (status, told) = import(BUSID, Some(std::process::id()), &refused);
-        assert_eq!(status, 1);
-        assert!(told.is_none());
-        let (status, told) = import(BUSID, None, &refused);
-        assert_eq!((status, told.is_none()), (1, true));
+        for _ in 0..2 {
+            let (status, told) = import(BUSID, false, &refused);
+            assert_eq!((status, told.is_none()), (1, true));
+        }
         assert_eq!(refused.load(Ordering::Relaxed), 2);
         // Another bus is no import of the controller: refused as before,
         // not counted
-        let (status, _) = import("2-1", Some(std::process::id()), &refused);
+        let (status, _) = import("2-1", false, &refused);
         assert_eq!((status, refused.load(Ordering::Relaxed)), (1, 2));
     }
 
     #[test]
-    fn the_driver_imports() {
+    fn a_program_that_may_import() {
         let refused = AtomicU32::new(0);
-        let (status, told) = import(BUSID, Some(SYSTEM_PID), &refused);
+        let (status, told) = import(BUSID, true, &refused);
         assert_eq!(status, 0);
         assert!(matches!(told, Some(ToRadio::Attached(_))));
         assert_eq!(refused.load(Ordering::Relaxed), 0);

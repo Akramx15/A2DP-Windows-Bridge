@@ -16,6 +16,8 @@ use bt_proto::l2cap::{CID_SIGNALING, Parsed, Signal, frame, parse_frame, parse_s
 use bt_proto::sdp::{Element, Pdu};
 
 use super::earbud::{self, Earbud};
+use super::headset::{self, Headset};
+use super::usb::ToPc;
 
 pub const HEADPHONES: [u8; 6] = [0, 0xA2, 0xD0, 0, 0, 2];
 pub const ADAPTER: [u8; 6] = [0xE0, 0, 0, 0, 0, 1];
@@ -64,10 +66,25 @@ pub struct Behaviour {
     pub holds_credits: bool,
     /// The headphones answer when asked how loud they are
     pub tells_volume: bool,
+    /// The adapter is shared with Windows
+    pub shared: bool,
     /// The controller has LE
     pub le: bool,
     /// ... and takes SCO packets
     pub sco: bool,
+    /// The headphones have a microphone, with these codecs (AT+BAC)
+    pub codecs: Option<&'static str>,
+    /// How the next audio connections end; without any left: they come up
+    pub esco: VecDeque<u8>,
+    /// The transport takes SCO packets like USB: 20 of them ahead, and it
+    /// says when there is room again
+    pub is_h2: bool,
+    /// Its pipes for them do not start, or stop
+    pub no_pipes: bool,
+    /// Each turn of the stack takes at least this long
+    pub slow_turn: Duration,
+    /// ... and each voice packet
+    pub slow_voice: Duration,
     /// Inquiries go on until they are cancelled
     pub endless_inquiry: bool,
 }
@@ -83,7 +100,8 @@ struct Channel {
 pub struct World {
     pub how: Behaviour,
     pub earbud: Earbud,
-    up: Option<Upstream>,
+    pub headset: Headset,
+    pub up: Option<ToPc>,
     link: bool,
     channels: Vec<Channel>,
     rx: Vec<u8>,
@@ -134,7 +152,7 @@ impl Fake {
 
 impl TransportSource for Fake {
     fn kind(&self) -> TransportKind {
-        TransportKind::Tcp
+        if self.world().how.shared { TransportKind::SharedRadio } else { TransportKind::Tcp }
     }
 
     fn backend(&self, _needs: UsbNeeds) -> Box<dyn HciBackend> {
@@ -147,8 +165,25 @@ impl HciBackend for Fake {
         self.world().how.is_async
     }
 
+    fn is_h2(&self) -> bool {
+        self.world().how.is_h2
+    }
+
+    fn set_sco_config(&mut self, voice_setting: u16, connections: u8) {
+        self.world().set_pipes((connections > 0).then_some(voice_setting));
+    }
+
+    fn sco_ready(&self) -> bool {
+        let slow = self.world().how.slow_turn;
+        std::thread::sleep(slow);
+        self.world().pipes_run()
+    }
+
     fn can_send(&mut self, packet_type: u8) -> bool {
         let w = self.world();
+        if packet_type == 3 && w.how.is_h2 {
+            return w.has_sco_room();
+        }
         !w.busy && !(packet_type == 2 && w.how.no_data_room)
     }
 
@@ -165,7 +200,7 @@ impl HciBackend for Fake {
             });
             w.late = Some(late);
         }
-        w.up = Some(upstream);
+        w.up = Some(ToPc::Direct(upstream));
         w.open = !w.how.closed;
         if w.open { Ok(()) } else { Err("no such adapter".into()) }
     }
@@ -179,6 +214,13 @@ impl HciBackend for Fake {
     fn send(&mut self, packet_type: u8, packet: &[u8]) -> bool {
         let mut w = self.world();
         if w.how.dead {
+            return true;
+        }
+        if packet_type == 3 && w.how.is_h2 {
+            w.on_sco_queued(packet);
+            let slow = w.how.slow_voice;
+            drop(w);
+            std::thread::sleep(slow);
             return true;
         }
         if !w.how.is_async {
@@ -197,7 +239,7 @@ impl HciBackend for Fake {
             }
             w.busy = false;
             if !w.how.sent_is_lost {
-                w.up.as_ref().expect("not open").packet_sent();
+                w.pc().packet_sent();
             }
             if !first {
                 w.on_packet(packet_type, &packet);
@@ -213,12 +255,17 @@ fn wire() -> Vec<u8> {
 }
 
 impl World {
-    fn on_packet(&mut self, packet_type: u8, packet: &[u8]) {
+    pub(super) fn on_packet(&mut self, packet_type: u8, packet: &[u8]) {
         match packet_type {
             1 => self.on_command(u16::from_le_bytes([packet[0], packet[1]]), &packet[3..]),
             2 => self.on_acl(packet),
+            3 => self.on_sco(packet),
             _ => panic!("packet type {packet_type}"),
         }
+    }
+
+    pub(super) fn pc(&self) -> &ToPc {
+        self.up.as_ref().expect("not open")
     }
 
     /// Reports the packets held back completed, and all from now on
@@ -255,7 +302,7 @@ impl World {
 
     /// The adapter is pulled out
     pub fn unplug(&mut self) {
-        self.up.as_ref().expect("not open").fail("unplugged");
+        self.pc().fail("unplugged");
     }
 
     pub fn has_link(&self) -> bool {
@@ -268,7 +315,7 @@ impl World {
         let packet = [&[code, params.len() as u8][..], params].concat();
         match &self.late {
             Some(late) => drop(late.send(packet)),
-            None => self.up.as_ref().expect("not open").deliver(4, &packet),
+            None => self.pc().deliver(4, &packet),
         }
     }
 
@@ -280,6 +327,10 @@ impl World {
     pub(super) fn status(&mut self, opcode: u16) {
         let [a, b] = opcode.to_le_bytes();
         self.event(0x0F, &[0, 1, a, b]);
+    }
+
+    pub(super) fn is_busy(&self) -> bool {
+        self.busy
     }
 
     fn authenticated(&mut self, status: u8) {
@@ -319,6 +370,7 @@ impl World {
                 self.link_up();
             }
             op if op >> 10 == 8 => self.on_le_command(op, params),
+            0x0428 | 0x0406 if self.on_audio_command(opcode, params) => {}
             0x0406 if params[0] == earbud::HANDLE as u8 => self.on_earbud_link(opcode, params[2]),
             // Disconnect
             0x0406 => {
@@ -382,7 +434,12 @@ impl World {
                 self.event(0x07, &[&[0][..], &wire(), b"Fake\0"].concat());
             }
             0x1408 => self.complete(opcode, &[0, HANDLE as u8, 0, self.how.key_size]),
-            0x1001 => self.complete(opcode, &[0, 9, 1, 0, 9, 0x5D, 0, 0x61, 0x87]),
+            // A Realtek adapter, over USB with its firmware loaded: without
+            // it is refused there
+            0x1001 => {
+                let version = if matches!(self.pc(), ToPc::Usb(_)) { [0x34, 0x12] } else { [0x61, 0x87] };
+                self.complete(opcode, &[&[0, 9, 1, 0, 9, 0x5D, 0][..], &version].concat());
+            }
             // Read Encryption Key Size, and LE Audio's isochronous channels
             0x1002 => {
                 let mut commands = [0; 64];
@@ -392,7 +449,9 @@ impl World {
             }
             0x1003 => {
                 let le = if self.how.le { 0x40 } else { 0 };
-                self.complete(opcode, &[0, 0, 0, 0, 0, le, 0, 0x48, 0]);
+                // Transparent SCO data, eSCO
+                let (transparent, esco) = if self.how.sco { (0x08, 0x80) } else { (0, 0) };
+                self.complete(opcode, &[0, 0, 0, transparent, esco, le, 0, 0x48, 0]);
             }
             0x1009 => {
                 let own: Vec<u8> = ADAPTER.iter().rev().copied().collect();
@@ -443,6 +502,7 @@ impl World {
         match self.channels.iter().position(|c| c.own == cid) {
             Some(i) if self.channels[i].psm == SDP => self.on_sdp(payload),
             Some(i) if Some(i) == first => self.on_avdtp(payload),
+            Some(i) if self.channels[i].psm == headset::RFCOMM => self.on_rfcomm(payload),
             Some(i) if self.channels[i].psm == AVCTP => self.on_avrcp(payload),
             // A maker's own service: sends back what it gets
             Some(i) if self.channels[i].psm == VENDOR => self.send(self.channels[i].pc, payload),
@@ -454,14 +514,14 @@ impl World {
         }
     }
 
-    fn send(&mut self, cid: u16, payload: &[u8]) {
+    pub(super) fn send(&mut self, cid: u16, payload: &[u8]) {
         self.send_to(HANDLE, cid, payload);
     }
 
     pub(super) fn send_to(&mut self, handle: u16, cid: u16, payload: &[u8]) {
         let f = frame(cid, payload);
         let header = AclHeader { handle, boundary: Boundary::FirstFlushable }.to_bytes(f.len() as u16);
-        self.up.as_ref().expect("not open").deliver(2, &[&header[..], &f].concat());
+        self.pc().deliver(2, &[&header[..], &f].concat());
     }
 
     fn signal(&mut self, id: u8, s: Signal) {
@@ -529,14 +589,14 @@ impl World {
         self.signal(0x66, Signal::ConnectionRequest { psm, scid });
     }
 
-    fn channel_to(&self, psm: u16) -> u16 {
+    pub(super) fn channel_to(&self, psm: u16) -> u16 {
         self.channels.iter().find(|c| c.psm == psm).expect("no such channel").pc
     }
 
-    /// Lists an audio sink, with nothing said of it
+    /// Lists an audio sink, with nothing said of it, or the microphone
     fn on_sdp(&mut self, payload: &[u8]) {
         let (transaction, _) = Pdu::parse(payload).unwrap();
-        let record = Element::Sequence(vec![Element::U16(4), Element::Sequence(vec![])]);
+        let record = Element::Sequence(vec![Element::U16(4), self.headset_protocols(payload)]);
         let part = Element::Sequence(vec![record]).to_bytes();
         let answer = Pdu::ServiceSearchAttributeResponse { part, continuation: vec![] };
         self.send(self.channel_to(SDP), &answer.encode(transaction));

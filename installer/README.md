@@ -91,6 +91,67 @@ The beta channel reads the newest 100 releases (3.0.0-beta.2 and older: 20). Del
 (`gh release delete <tag> --cleanup-tag`) before they push the betas out of the newest 20, or old
 beta copies stop finding the next beta.
 
+## macOS
+
+`packaging/macos/build-bundle.sh` assembles `BlueCaster.app` and packs it into
+`target/dist/BlueCaster-<ver>-macos-<arch>.dmg`. The script runs only on a Mac. It needs Xcode's
+command line tools, Rust, the submodules and cargo-about.
+
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release --locked -p bluecaster-core-exe -p bluecaster-ui
+sh packaging/macos/build-bundle.sh
+```
+
+To build one app for both Apple silicon and Intel, build for both targets and pass both folders:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for t in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked --target $t -p bluecaster-core-exe -p bluecaster-ui
+done
+sh packaging/macos/build-bundle.sh --bin-dir target/aarch64-apple-darwin/release --bin-dir target/x86_64-apple-darwin/release
+```
+
+The `macos` workflow (**Actions > macos > Run workflow**) also builds a `.dmg` for each
+architecture and attaches them to the run as `BlueCaster-macos-arm64` and `BlueCaster-macos-x64`.
+
+- **macOS version**: the app requires macOS 14.6, the first version that lets BlueCaster capture the
+  Mac's sound. `LSMinimumSystemVersion` in `packaging/macos/Info.plist.in` sets this. Use the same
+  number for `MACOSX_DEPLOYMENT_TARGET`.
+- **Version numbers**: macOS accepts only numbers. Version `3.2.0-beta.1.alpha.2` appears as `3.2.0`
+  with the build number `30200.1.2` (release, beta, alpha). A stable release uses `999` as its beta
+  number, so newer versions always have a higher build number. The `.dmg` name has the full version.
+- **Updates**: in-app updates work only on Windows. Mac users download the new `.dmg`.
+
+### What the ad-hoc signature means for users
+
+By default, the script signs the app without an Apple certificate (an ad-hoc signature).
+
+- **First start**: macOS blocks a downloaded copy. The user opens the app once and closes the
+  message, then goes to **System Settings > Privacy & Security** and clicks **Open Anyway**. On
+  macOS 14, the user can also Control-click the app and choose **Open**.
+- **After an update**: macOS treats each build as a different app. macOS asks again whether BlueCaster
+  may use its Keychain key for pairing data; **Always Allow** lasts until the next update. macOS may
+  also ask again for permission to record system audio and use the microphone.
+
+### Signing with a Developer ID
+
+A Developer ID certificate (paid Apple Developer Program) and Apple's notarization remove both
+problems. The app opens after the usual "downloaded from the Internet" question, and permissions
+carry over to new versions. These steps have not been tested with BlueCaster yet:
+
+```bash
+sh packaging/macos/build-bundle.sh --identity "Developer ID Application: <name> (<team ID>)"
+xcrun notarytool store-credentials <profile>   # once: saves the notarization login
+xcrun notarytool submit target/dist/BlueCaster-<ver>-macos-<arch>.dmg --keychain-profile <profile> --wait
+xcrun stapler staple target/dist/BlueCaster-<ver>-macos-<arch>.dmg
+```
+
+With `--identity`, the script turns on the hardened runtime, which notarization requires, and adds
+`packaging/macos/entitlements.plist`. That file allows audio input. USB access needs no entitlement
+because the app does not run in Apple's App Sandbox.
+
 ## Updater signing keys
 
 The installer is signed with the updater's minisign key pair. The app has the public key built

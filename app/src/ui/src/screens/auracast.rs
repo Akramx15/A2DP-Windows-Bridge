@@ -1362,7 +1362,9 @@ impl Auracast {
                         .items_center()
                         .gap(theme::S3)
                         .child(
-                            div().flex_none().child(crate::ui::classic_speakers::say_button("classic", i, true, st.on)),
+                            div()
+                                .flex_none()
+                                .child(crate::ui::classic_speakers::say_button("classic", i, true, st.on, cx)),
                         )
                         .child(ui::muted(t("ui.dev.classic_same_device"), cx));
                 }
@@ -1375,7 +1377,9 @@ impl Auracast {
                     .flex()
                     .items_center()
                     .gap(theme::S3)
-                    .child(div().flex_none().child(crate::ui::classic_speakers::say_button("classic", i, true, st.on)))
+                    .child(
+                        div().flex_none().child(crate::ui::classic_speakers::say_button("classic", i, true, st.on, cx)),
+                    )
                     .child(picker)
                     .child(codec)
                     .when_some(state, |d, (status, button)| {

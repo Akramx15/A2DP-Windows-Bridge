@@ -541,7 +541,13 @@ fn is_h2(&self) -> bool { false }
 /// SCO data can flow now (USB: interface 1 claimed and its pipes run);
 /// read when an audio connection comes up, after set_sco_config
 fn sco_ready(&self) -> bool { true }
+/// Whether SCO data can go this way at all, whatever the adapter has
+fn carries_sco(&self) -> bool { true }
 ```
+
+`TransportSource::carries_sco` answers the same before anything is opened:
+false for a controller of the Linux kernel's driver, the shared radio and a
+USB link without isochronous transfers (macOS).
 
 - USB is an H2 transport **only when the stack offers voice**:
   `UsbTransport::with_sco(HostConfig::voice)` (bt-host `backend()`).
@@ -568,6 +574,43 @@ fn sco_ready(&self) -> bool { true }
   though `hfp_ag_create_sdp_record_with_codecs` tests the HF's codec
   negotiation bit (7) instead of the AG's (9). shim.c adds bit 7 only to the
   features it passes to the record builder.
+
+### BlueCaster's own stack (`bt-stack/src/sco.rs`)
+
+`bt-stack` uses the same `HciBackend` contract. `bt-engine` is told one of
+three paths (`ScoPath`):
+
+- **Buffers** (TCP): packets of up to 60 bytes, paced by the controller's
+  Number Of Completed Packets.
+- **Isochronous** (`is_h2()`): packets of 3 ms, 48 bytes for CVSD and 24 for
+  mSBC / LC3-SWB. The transport sets the pace, so Write Synchronous Flow
+  Control Enable is not sent.
+- **None** (`carries_sco()` is false): `voice_check` answers
+  `Refused(NO_SCO_PATH)`.
+
+On an isochronous path:
+
+- Each AudioUp calls `set_sco_config(voice setting, 1)` and then reads
+  `sco_ready()`. If that is false, the audio connection is closed and the
+  core gets `Failed { status: NO_SCO_PATH }`. The same happens when the pipes
+  stop during a call. Every end calls `set_sco_config(_, 0)`.
+- A voice packet goes out whenever `can_send(HCI_SCO_DATA_PACKET)` allows it,
+  even while a command or ACL packet is on its way. The order is commands,
+  voice, ACL data.
+- One turn of the stack thread sends at most 4 voice packets, and takes the
+  waiting messages of the voice link together. On a PC that is too busy, voice
+  then loses packets, but nothing else is held up.
+- The voice setting of mSBC and LC3-SWB is 0x0043 (8-bit), which selects
+  alternate setting 1.
+- The audio connection is requested once the controller has sent the `OK` to
+  `AT+BCS` (or after 200 ms), because a command overtakes ACL data.
+- If no link comes up for mSBC or LC3-SWB, CVSD is negotiated next.
+
+The Broadcom command that routes SCO over HCI is not sent.
+
+Tests: `bt-stack-host/src/tests/voice.rs` runs whole calls, also over
+`UsbTransport` on its in-memory adapter. `tools/emu/usb_voice_test.py` runs
+the emulator's voice cases over usbfs on Linux.
 
 ## HFP audio (crate `bt-host`)
 
@@ -751,6 +794,8 @@ stays silent until it is switched off or the whole adapter fails.
     so BTstack's buffer is freed);
   - `sco_ready()` is false, so bt-host gives up the audio connection at
     Established instead of letting it stall without send tokens.
+- **Linux** (`usb_link/usbfs/isoch.rs`): the same thread and rules, with the
+  isochronous transfers of the vendored nusb (`nusb::isoch`).
 - **Packet counts**:
   - high speed adapters: one packet per 2^(bInterval-1) microframes, rounded
     to whole 1 ms frames (bInterval 1: 24 packets per 3 ms read);

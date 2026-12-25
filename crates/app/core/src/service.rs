@@ -1543,7 +1543,11 @@ impl Inner {
         }));
         // The Adapters screen shows the shared radio's state
         let mut on_shared_radio: Option<hci_transport::shared::SharedRadioHook> = None;
+        let mut audio_devices: Option<hci_transport::shared::AudioDevices> = None;
         if transport.is_shared_radio() {
+            // The saved audio devices are never Windows' (one link key each)
+            let dir = self.opts.config_dir.clone();
+            audio_devices = Some(Arc::new(move || crate::devices::load(&dir).into_iter().map(|d| d.address).collect()));
             let events = Mutex::new(self.events.lock().unwrap_or_else(|e| e.into_inner()).clone());
             on_shared_radio = Some(Arc::new(move |s| {
                 let _ = events.lock().unwrap_or_else(|e| e.into_inner()).send(ServiceEvent::SharedRadio(s.clone()));
@@ -1564,7 +1568,7 @@ impl Inner {
             c.le_audio.is_some(),
             cli
         );
-        StackConfig { host: c, transport: Transport { config: transport, on_shared_radio } }
+        StackConfig { host: c, transport: Transport { config: transport, on_shared_radio, audio_devices } }
     }
 
     /// The adapter to start on and the way to it, where there are two

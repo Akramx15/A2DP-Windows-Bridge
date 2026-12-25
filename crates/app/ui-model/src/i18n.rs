@@ -1,5 +1,9 @@
 //! Translations: the flat JSON files of app/lang (shared with the core), all
 //! built in. A key missing from a language shows the English text, as in v1.
+//!
+//! A text that names Windows can have a second one for the other systems,
+//! under its key with [`SYSTEM_SUFFIX`]: the lookup takes that one there. The
+//! suffix is for these pairs only.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
@@ -139,9 +143,19 @@ macro_rules! num_arg {
 }
 num_arg!(i8, i16, i32, i64, isize, u8, u16, u32, u64, usize, f32, f64);
 
+/// Ends the key of a text shown in place of its pair's outside Windows
+const SYSTEM_SUFFIX: &str = "_system";
+
+/// The text of `key` in `dict`, else in English: outside Windows the one for
+/// the other systems first
+fn lookup<'a>(dict: &'a Dict, key: &str, windows: bool) -> Option<&'a String> {
+    let text = |key: &str| dict.get(key).or_else(|| ENGLISH.get(key));
+    if windows { text(key) } else { text(&format!("{key}{SYSTEM_SUFFIX}")).or_else(|| text(key)) }
+}
+
 fn template(key: &str) -> String {
     let cur = CURRENT.read().unwrap_or_else(|e| e.into_inner());
-    cur.dict.get(key).or_else(|| ENGLISH.get(key)).cloned().unwrap_or_else(|| key.to_owned())
+    lookup(&cur.dict, key, cfg!(windows)).cloned().unwrap_or_else(|| key.to_owned())
 }
 
 /// The text of `key` in the current language. Shown as it is, as v1 did:
@@ -349,6 +363,55 @@ mod tests {
         assert_ne!(text("de", "connection.connect"), "");
         assert_eq!(resolve("xx").code, "en");
         assert_eq!(text("xx", "ui.nav.home"), "Home");
+    }
+
+    #[test]
+    fn the_other_systems_have_texts_of_their_own() {
+        let text = |code: &str, key: &str, windows: bool| lookup(&resolve(code).dict, key, windows).cloned().unwrap();
+        let key = "capture.volume_sync";
+        assert_eq!(text("en", key, true), "Windows Volume Sync");
+        assert_eq!(text("en", key, false), "System Volume Sync");
+        assert!(text("ja", key, true).contains("Windows"));
+        assert!(!text("ja", key, false).contains("Windows"));
+        // One text for every system
+        for windows in [true, false] {
+            assert_eq!(text("en", "settings.theme", windows), "Theme");
+            assert_eq!(text("en", "receiver.source", windows), "Source");
+        }
+        // This system's
+        assert_eq!(t(key), text("en", key, cfg!(windows)));
+        assert_eq!(lookup(&ENGLISH, "no.such.key", false), None);
+    }
+
+    /// `text` says "PC", which a Mac is not called, as a word of its own: also
+    /// beside Japanese or Korean letters
+    fn says_pc(text: &str) -> bool {
+        text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "PC" | "PCs"))
+    }
+
+    /// The suffix is the lookup's: a key that ends in it for another reason
+    /// would replace the text of the key before it
+    #[test]
+    fn every_system_text_pairs_with_one_that_names_windows_or_a_pc() {
+        let pairs: Vec<&String> = ENGLISH.keys().filter(|k| k.ends_with(SYSTEM_SUFFIX)).collect();
+        assert!(!pairs.is_empty());
+        for key in pairs {
+            let base = key.strip_suffix(SYSTEM_SUFFIX).unwrap();
+            let windows = ENGLISH.get(base).unwrap_or_else(|| panic!("{key} has no {base}"));
+            assert!(
+                windows.contains("Windows") || windows.contains("WinUSB") || says_pc(windows),
+                "{base} names neither Windows nor a PC"
+            );
+            for (code, _) in LANGUAGES {
+                let text = resolve(code).dict.get(key).cloned().unwrap_or_default();
+                assert!(!text.is_empty(), "{code}: {key} is missing");
+                for name in ["Windows", "WinUSB", "Zadig"] {
+                    assert!(!text.contains(name), "{code}: {key} names {name}");
+                }
+                // "PC" in Russian and Ukrainian, and in Japanese
+                assert!(!says_pc(&text) && !text.contains("ПК") && !text.contains("パソコン"), "{code}: {key} says PC");
+            }
+        }
     }
 
     #[test]

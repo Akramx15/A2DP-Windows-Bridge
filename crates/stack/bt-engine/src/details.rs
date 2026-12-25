@@ -4,7 +4,8 @@
 //! there are, one it does not answer never.
 //!
 //! Also here, as they go with the stream: no sniff mode while it plays, and
-//! the central's role for a stream that follows the link's clock.
+//! the central's role for a stream that follows the link's clock; and with
+//! the voice link, after which the link gets its packet types again.
 
 use std::collections::VecDeque;
 use std::time::Duration;
@@ -13,6 +14,7 @@ use bt_proto::hci::{Command, Event, Role, opcode, status};
 
 use crate::Time;
 use crate::hci::Commands;
+use crate::link::PACKET_TYPES;
 
 /// One round of readings; the channel map and the others take turns
 const POLL: Duration = Duration::from_millis(2500);
@@ -70,7 +72,8 @@ pub enum Output {
 }
 
 /// The commands sent here, and their bits in Read Local Supported Commands
-const COMMANDS: [(u16, usize, u8); 9] = [
+const COMMANDS: [(u16, usize, u8); 10] = [
+    (opcode::CHANGE_CONNECTION_PACKET_TYPE, 1, 6),
     (opcode::READ_REMOTE_SUPPORTED_FEATURES, 2, 5),
     (opcode::READ_REMOTE_VERSION, 2, 7),
     (opcode::WRITE_LINK_POLICY_SETTINGS, 5, 2),
@@ -98,6 +101,8 @@ struct Link {
     /// The central's role was asked for: until when
     central_asked: Option<Time>,
     sniff_off: bool,
+    /// A voice link is up beside it
+    voice: bool,
 }
 
 #[derive(Debug, Default)]
@@ -155,6 +160,7 @@ impl Details {
             clock_wanted: false,
             central_asked: None,
             sniff_off: false,
+            voice: false,
         });
     }
 
@@ -185,6 +191,26 @@ impl Details {
         }
         let policy = if plays { self.policy & !POLICY_SNIFF } else { self.policy };
         self.send(opcode::WRITE_LINK_POLICY_SETTINGS, handle, &policy.to_le_bytes());
+    }
+
+    /// A voice link to the device is up: sniff as the headphones like it
+    pub fn on_voice(&mut self, handle: u16) {
+        if let Some(l) = self.link(handle) {
+            l.voice = true;
+            self.on_stream(handle, false);
+        }
+    }
+
+    /// It ended. Some controllers leave the link with fewer packet types
+    /// than before, and slow (#86): all are allowed again. With a stream to
+    /// `resume`, sniff is off already while that starts.
+    pub fn on_voice_ended(&mut self, handle: u16, resume: bool) {
+        if self.link(handle).is_some_and(|l| std::mem::take(&mut l.voice)) {
+            self.send(opcode::CHANGE_CONNECTION_PACKET_TYPE, handle, &PACKET_TYPES.to_le_bytes());
+            if resume {
+                self.on_stream(handle, true);
+            }
+        }
     }
 
     fn read_clock(&mut self, handle: u16) {
@@ -375,6 +401,30 @@ mod tests {
         d.on_link_down(H);
         assert_eq!(d.next_timeout(), None);
         assert_eq!(answer(&mut d, 0x1403, &[1]), None);
+    }
+
+    #[test]
+    fn a_link_is_put_right_after_a_voice_link() {
+        let mut d = details();
+        d.on_voice_ended(H, true);
+        assert_eq!(opcodes(&mut d), [], "there was none");
+        d.on_stream(H, true);
+        d.on_stream(H, false);
+        sent(&mut d);
+        d.on_voice(H);
+        assert_eq!(opcodes(&mut d), []);
+        d.on_voice_ended(H, true);
+        let commands: Vec<_> = sent(&mut d).iter().map(Command::encode).collect();
+        assert_eq!(commands, [vec![0x0F, 0x04, 4, 0x0B, 0, 0x18, 0xCC], vec![0x0D, 0x08, 4, 0x0B, 0, 1, 0]]);
+        // The stream did not come back before the next one
+        d.on_voice(H);
+        assert_eq!(opcodes(&mut d), [0x080D]);
+        d.on_voice_ended(H, false);
+        assert_eq!(opcodes(&mut d), [0x040F]);
+        d.on_voice(H);
+        d.on_link_down(H);
+        d.on_voice_ended(H, true);
+        assert_eq!(opcodes(&mut d), []);
     }
 
     #[test]

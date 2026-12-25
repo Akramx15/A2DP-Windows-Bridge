@@ -136,7 +136,7 @@ The USB transport keeps the recovery steps that real adapters needed in v1, so t
 
 BlueCaster's own stack (`bt-stack-host`) uses the same USB transport. It is the only stack outside Windows. On Windows, the environment variable `BLUECASTER_STACK=rust` selects this stack for development.
 
-- **Linux**: The transport takes the adapter over from the kernel's Bluetooth driver through usbfs, and returns the adapter to that driver on close. It does not support isochronous transfers, so the headset microphone does not work.
+- **Linux**: The transport takes the adapter over from the kernel's Bluetooth driver through usbfs, and returns the adapter to that driver on close. The headset microphone uses isochronous transfers. BlueCaster's copy of `nusb` adds support for them.
 - **Firmware**: `bt-stack` runs the chip loaders of `bt-chips` before it sets up the controller. `realtek_common` covers most Realtek chips (RTL8761B and others). `bt-stack` refuses Realtek chips that have no loader.
 - **Packet order**: Events and ACL data arrive on different USB endpoints, so they can arrive out of order. `bt-engine` holds data for a new link until the event that announces the link arrives.
 
@@ -150,7 +150,7 @@ On this path, the kernel's Bluetooth driver keeps the adapter and loads its firm
 - **Not supported**: Voice links. The kernel accepts the packets but does not send them to the adapter.
 - **Return**: When the socket closes, even after a crash, the kernel gives the controller back to the system, turned off. On a normal exit, BlueCaster resets the controller first. After a crash, connected headphones stay connected until the controller is turned on again.
 
-`tools/emu/hci_socket_test.py` tests this path with a virtual USB adapter in the kernel.
+`tools/emu/hci_socket_test.py` tests this path with a virtual USB adapter in the kernel. `tools/emu/usb_voice_test.py` uses the same virtual adapter to test voice links over usbfs.
 
 ### Choosing between the two paths (Linux)
 
@@ -263,7 +263,7 @@ Every other crate takes what it needs from the operating system through a hook o
 | `crates/transport` | `driver-logic` | What BlueCaster's own USB driver decides without calling Windows, so it can be tested without the driver kit. Only the driver uses it |
 | `crates/transport` | `driver-info` | What Windows says about a USB adapter and its driver, as plain data: the device with its IDs and status, driver package INFs, packages that a tool such as Zadig generated, the installed driver. `win-sys` reads it; `bt-chips` and the core use it |
 | `crates/platform` | `win-sys` | Win32 APIs without a Rust library: MMCSS, the default audio device (IPolicyConfig), the WLAN API (AFH), power notifications, the Run key, media keys, the pipe's DACL, elevation, the WinUSB driver assignment (SetupAPI), and Windows' own Bluetooth (its radios, paired devices and link keys) |
-| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, notifications when the devices change, the shared clock, sleep and wake, the power source, the macOS version, and the CPU time and threads of the process. Empty on other systems |
+| `crates/platform` | `mac-sys` | macOS APIs without a safe Rust library: the scheduling of the audio threads, how an audio device is connected, its volume, the default device, notifications when the devices change, the shared clock, sleep and wake, the power source, the macOS version, the CPU time and threads of the process, and the item in the menu bar. Empty on other systems |
 | `crates/platform` | `os-api` | What the core needs from the operating system, as one trait per role (encrypted files, USB adapters, Windows' own Bluetooth, Wi-Fi, power, system information, the process, input, names), and their data types |
 | `crates/platform` | `os-host` | Implements the `os-api` traits: with `win-sys` on Windows, `mac-sys` on macOS, and the kernel and D-Bus on Linux |
 | `crates/platform` | `ipc` | The protocol types shared by core and window (serde; TypeScript types generated with `ts-rs`), the message framing, and the Unix domain socket for Linux and macOS |

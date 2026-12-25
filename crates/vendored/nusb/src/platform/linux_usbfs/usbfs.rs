@@ -179,7 +179,7 @@ pub fn reset<Fd: AsFd>(fd: Fd) -> io::Result<()> {
 }
 
 const USBDEVFS_URB_SHORT_NOT_OK: c_uint = 0x01;
-const USBDEVFS_URB_ISO_ASAP: c_uint = 0x02;
+pub const USBDEVFS_URB_ISO_ASAP: c_uint = 0x02;
 const USBDEVFS_URB_BULK_CONTINUATION: c_uint = 0x04;
 const USBDEVFS_URB_ZERO_PACKET: c_uint = 0x40;
 const USBDEVFS_URB_NO_INTERRUPT: c_uint = 0x80;
@@ -205,6 +205,16 @@ pub struct Urb {
     pub signr: c_uint,
     pub usercontext: *mut c_void,
     // + variable size array of iso_packet_desc
+}
+
+/// BlueCaster patch (see SOURCE.txt): one packet of an isochronous URB,
+/// `usbdevfs_iso_packet_desc`
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct IsoPacketDesc {
+    pub length: c_uint,
+    pub actual_length: c_uint,
+    pub status: c_uint,
 }
 
 pub struct Transfer<const OPCODE: Opcode, Input> {

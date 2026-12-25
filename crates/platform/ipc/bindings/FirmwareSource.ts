@@ -15,6 +15,10 @@ available: boolean,
  */
 folder: boolean, 
 /**
+ * That folder is the system's own, not BlueCaster's (Linux)
+ */
+system: boolean, 
+/**
  * The firmware file names found
  */
 files: Array<string>, 
