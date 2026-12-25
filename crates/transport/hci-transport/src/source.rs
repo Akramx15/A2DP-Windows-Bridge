@@ -3,7 +3,8 @@
 
 use bt_hci::{HciBackend, TransportKind, TransportSource, UsbNeeds};
 
-use crate::shared::{SharedRadio, SharedRadioHook};
+use crate::shared::{AudioDevices, SharedRadio, SharedRadioHook};
+use crate::usb::link_carries_sco;
 use crate::{HciSocketTransport, LinkMethod, TcpH4, UsbSelector, usb_backend};
 
 /// How to reach the controller
@@ -71,6 +72,9 @@ pub struct Transport {
     /// Told where the shared radio is ([`TransportConfig::SharedRadio`]),
     /// for the Adapters screen
     pub on_shared_radio: Option<SharedRadioHook>,
+    /// This host's audio devices: Windows cannot connect to them through the
+    /// shared radio
+    pub audio_devices: Option<AudioDevices>,
 }
 
 /// The config alone, as the log has always shown it
@@ -98,13 +102,15 @@ impl TransportSource for Transport {
             TransportConfig::SystemController(name) => Box::new(HciSocketTransport::new(name.clone())),
             TransportConfig::SharedRadio { adapter, peers, link } => Box::new(
                 SharedRadio::new(adapter, peers, self.on_shared_radio.clone())
+                    .with_audio_devices(self.audio_devices.clone())
                     .with_mediatek(needs.mediatek)
                     .with_link(*link),
             ),
             #[cfg(debug_assertions)]
-            TransportConfig::EmulatedShare(share) => {
-                Box::new(SharedRadio::emulated(share, self.on_shared_radio.clone()))
-            }
+            TransportConfig::EmulatedShare(share) => Box::new(
+                SharedRadio::emulated(share, self.on_shared_radio.clone())
+                    .with_audio_devices(self.audio_devices.clone()),
+            ),
             TransportConfig::Usb(sel) => {
                 let mut sel = sel.clone();
                 sel.known.extend(needs.known);
@@ -113,6 +119,18 @@ impl TransportSource for Transport {
                 sel.mediatek.extend(needs.mediatek);
                 usb_backend(sel, needs.sco)
             }
+        }
+    }
+
+    fn carries_sco(&self) -> bool {
+        match &self.config {
+            TransportConfig::Usb(sel) => link_carries_sco(sel.link),
+            TransportConfig::Tcp(_) => true,
+            // The system's driver keeps SCO data to itself, and the shared
+            // radio leaves the isochronous interface alone
+            TransportConfig::SystemController(_) | TransportConfig::SharedRadio { .. } => false,
+            #[cfg(debug_assertions)]
+            TransportConfig::EmulatedShare(_) => false,
         }
     }
 
@@ -141,7 +159,7 @@ mod tests {
     use super::*;
 
     fn transport(config: TransportConfig) -> Transport {
-        Transport { config, on_shared_radio: None }
+        Transport { config, on_shared_radio: None, audio_devices: None }
     }
 
     fn shared(adapter: &str) -> Transport {
@@ -159,6 +177,20 @@ mod tests {
         assert_eq!(radio.shared_adapter(), Some((0x8087, 0x0032)));
         assert_eq!(radio.shared_selector().unwrap().link, LinkMethod::Driver);
         assert_eq!(shared("nonsense").shared_adapter(), None);
+    }
+
+    #[test]
+    fn where_the_headset_microphone_works() {
+        assert!(transport(TransportConfig::Tcp("127.0.0.1:1".into())).carries_sco());
+        assert!(!transport(TransportConfig::SystemController("hci0".into())).carries_sco());
+        assert!(!shared("8087:0032").carries_sco());
+        let usb = |link| transport(TransportConfig::Usb(UsbSelector { link, ..Default::default() }));
+        assert_eq!(usb(LinkMethod::WinUsb).carries_sco(), cfg!(any(windows, target_os = "linux")));
+        assert_eq!(usb(LinkMethod::Driver).carries_sco(), cfg!(windows));
+        // The backends agree, as far as they can tell unopened
+        for kind in [TransportConfig::SystemController("hci0".into()), TransportConfig::Usb(Default::default())] {
+            assert!(!transport(kind).backend(UsbNeeds { sco: true, ..Default::default() }).carries_sco());
+        }
     }
 
     /// Neither exists there: each says so when it is opened

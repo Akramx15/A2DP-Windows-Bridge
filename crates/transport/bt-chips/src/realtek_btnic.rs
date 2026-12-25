@@ -1,6 +1,7 @@
 //! Realtek chips whose firmware only Realtek's Windows driver has: the
-//! RTL8852BD (0BDA:B853, issue #374), the RTL8922A and the RTL8852BT, all
-//! untested on hardware
+//! RTL8852BD (0BDA:B853, issue #374), the RTL8922A and the RTL8852BT. The
+//! RTL8922A (0BDA:D922) works in users' reports (#662, #686); the other two
+//! are untested on hardware
 //!
 //! BTstack's Realtek download knows none of them: the RTL8852BD's ROM
 //! (ROM version 3) is not in rtl8852bu_fw.bin, and BTstack's table has no

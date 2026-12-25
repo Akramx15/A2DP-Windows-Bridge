@@ -7,6 +7,9 @@
 //! between the two never drifts: it is set once, when a recorder meets a
 //! playing stream, and stays.
 //!
+//! All times here are the cable's own ([`Cable::hold`]): it stands still
+//! while the cable waits for a late program.
+//!
 //! The samples are never resampled. A recorder with another sample rate than
 //! the player gets silence. One with other sample sizes gets the same values
 //! in its own containers; only a recorder with fewer bits loses the lowest.
@@ -14,6 +17,7 @@
 use audio_driver_proto::Format;
 
 use crate::PacketClock;
+use crate::hold::Hold;
 
 /// How far a recorder stays behind the player, in frames: the two clocks
 /// round to whole frames at different moments, so one can be a frame ahead
@@ -151,6 +155,8 @@ impl Player {
 /// What connects the two ends of one cable. Every cable has its own.
 #[derive(Debug, Default)]
 pub struct Cable {
+    /// The time both ends count
+    pub hold: Hold,
     ring: Ring,
     player: Option<Player>,
     /// Recording streams that run
@@ -182,6 +188,7 @@ impl Cable {
     /// all the same, the recorders hear the newer one.
     pub fn start(&mut self, player: Player) {
         self.ring.begin(player.format, player.ahead());
+        self.hold.player_starts(player.clock);
         self.player = Some(player);
     }
 
@@ -192,6 +199,9 @@ impl Cable {
             player.written = player.written.max(written);
             player.ended = ended;
             player.protected = protected;
+            if player.buffer == Buffer::Announced {
+                self.hold.wrote(player.written, ended);
+            }
         }
     }
 
@@ -208,6 +218,7 @@ impl Cable {
             return None;
         }
         self.advance(now, memory, source);
+        self.hold.player_stops();
         self.player.take().map(|p| p.copied)
     }
 
@@ -331,11 +342,13 @@ impl Recorder {
             self.clock.run(now);
             self.run = None;
             cable.recorder_starts(self.format);
+            cable.hold.recorder_starts(self.clock, self.completed);
         }
     }
 
     pub fn stop(&mut self, now: u64, cable: &mut Cable) {
         if self.clock.running() {
+            cable.hold.recorder_stops(&self.clock);
             self.clock.pause(now);
             cable.recorder_stops();
         }
@@ -424,12 +437,13 @@ impl Recorder {
     /// The packet that ended by `now` and was not reported yet, and when it
     /// ended. After a stall this is the newest one. Call [`Self::fill`] with
     /// the same `now` first.
-    pub fn complete(&mut self, now: u64) -> Option<(u64, u64)> {
+    pub fn complete(&mut self, now: u64, cable: &mut Cable) -> Option<(u64, u64)> {
         let current = self.clock.packet(now);
         if !self.clock.running() || current <= self.completed {
             return None;
         }
         self.completed = current;
+        cable.hold.reported(&self.clock, current);
         Some((current - 1, self.clock.packet_start(current).unwrap_or(now)))
     }
 

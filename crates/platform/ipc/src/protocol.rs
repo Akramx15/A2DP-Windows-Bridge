@@ -442,6 +442,9 @@ pub struct FirmwareSource {
     pub available: bool,
     /// From the firmware folder (else the vendor's Windows driver)
     pub folder: bool,
+    /// That folder is the system's own, not BlueCaster's (Linux)
+    #[serde(default)]
+    pub system: bool,
     /// The firmware file names found
     pub files: Vec<String>,
     /// The driver package's INF and version, when from the driver
@@ -1449,6 +1452,14 @@ pub struct EqPoint {
 #[serde(default)]
 pub struct MediaEq {
     pub enabled: bool,
+    pub bands: Vec<EqPoint>,
+}
+
+/// A named curve of the playback EQ, for any device
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize, TS)]
+#[serde(default)]
+pub struct EqPreset {
+    pub name: String,
     pub bands: Vec<EqPoint>,
 }
 
@@ -4228,6 +4239,19 @@ pub enum Method {
     /// Nothing happens for another profile or no stream.
     #[serde(rename = "media_eq.preview")]
     MediaEqPreview { name: String, eq: MediaEq },
+    /// -> Vec<EqPreset>: the playback EQ's saved presets, one list for every
+    /// device. A client applies one by saving its points in a profile's
+    /// media_eq (profile.save), which a stream takes in place.
+    #[serde(rename = "media_eq.presets")]
+    MediaEqPresets,
+    /// -> Vec<EqPreset>: `bands` saved as the preset `name`, in place of one
+    /// of that name. Error media_eq.preset_save_failed (also for no name, a
+    /// name over 64 characters or no points)
+    #[serde(rename = "media_eq.preset_save")]
+    MediaEqPresetSave { name: String, bands: Vec<EqPoint> },
+    /// -> Vec<EqPreset>: without the preset `name`
+    #[serde(rename = "media_eq.preset_delete")]
+    MediaEqPresetDelete { name: String },
     /// The running microphone of the profile `name` with this processing,
     /// without saving it (a call codec's Bypass); None: what is saved for
     /// the voice link as it is now. Nothing happens for another profile or

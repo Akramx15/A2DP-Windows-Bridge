@@ -4,6 +4,8 @@
 #
 #   KERNEL=<bzImage> tools/emu/hci_socket_test.sh [case ...]
 #
+# SCRIPT=usb_voice_test.py runs that test there instead.
+#
 # It needs, on the machine that runs it:
 #   - root, /dev/kvm and qemu-system-x86_64 (package qemu-system-x86);
 #   - KERNEL, a kernel with virtio-pci, 9p and tmpfs built in, whose modules
@@ -24,6 +26,7 @@ venv=${BLUECASTER_EMU_VENV:-$repo/tools/emu/.venv}
 build=${BUILD_DIR:-$repo/build}
 out=${OUT:-$repo/tools/emu/out/hci-socket}
 port=${BASE_PORT:-9101}
+script=${SCRIPT:-hci_socket_test.py}
 [ "$(id -u)" = 0 ] || { echo "hci_socket_test.sh needs root" >&2; exit 1; }
 
 work=$(mktemp -d)
@@ -43,11 +46,11 @@ mkdir /run/t /run/out
 mount -t 9p -o trans=virtio,version=9p2000.L out9p /run/out
 ip link set lo up
 run() {
-    "\$BLUECASTER_EMU_VENV/bin/python" '$repo/tools/emu/hci_socket_test.py' --build-dir '$build' \\
+    "\$BLUECASTER_EMU_VENV/bin/python" '$repo/tools/emu/$script' --build-dir '$build' \\
         --out /run/out --base-port $port "\$@" 2>&1 || echo failed >> /run/out/failed
 }
 run $*
-if [ -z '$*' ]; then
+if [ -z '$*' ] && [ '$script' = hci_socket_test.py ]; then
     mount -t tmpfs local /usr/local
     sh '$repo/packaging/linux/install-helper.sh' "\$CARGO_TARGET_DIR/release/bluecaster-hci-open" 2>&1 \\
         || echo failed >> /run/out/failed

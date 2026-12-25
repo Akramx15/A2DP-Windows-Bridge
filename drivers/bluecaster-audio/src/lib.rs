@@ -9,6 +9,7 @@
 //! Modules:
 //! - [`device`]: device add, hardware prepare and release
 //! - [`endpoint`]: the speaker and the microphone: circuits, pins, new streams
+//! - [`interface`]: how Windows tells the ends of all cables apart
 //! - [`stream`]: a playing stream: states, position and packet timer
 //! - [`capture`]: a recording stream
 //! - [`packets`]: the buffers Windows shares with both
@@ -39,6 +40,7 @@ mod capture;
 mod device;
 mod endpoint;
 mod format;
+mod interface;
 mod packets;
 mod reader;
 mod stream;

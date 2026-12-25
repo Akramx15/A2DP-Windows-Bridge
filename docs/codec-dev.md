@@ -7,14 +7,13 @@ english_only: true
 
 # Adding an A2DP codec - developer note
 
-This page shows how to add an A2DP codec to BlueCaster.
 Work through the steps in order. Steps 1, 5 and 9 apply only to some codecs.
 
 SSC (`crates/codecs/codec-ssc`) is a good crate to copy: it has one codec, no options and a small negotiation.
 LHDC V5 (`crates/codecs/codec-lhdcv5`) shows a codec with an option.
 
 {: .note }
-This page covers codecs for classic Bluetooth (A2DP). LE Audio codecs do not use the `Codec` trait. See the [LE Audio note](le-audio-dev).
+LE Audio codecs do not use the `Codec` trait. See the [LE Audio note](le-audio-dev).
 
 ## Where things go
 

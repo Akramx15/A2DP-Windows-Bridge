@@ -2,7 +2,9 @@
 
 mod earbud;
 mod fake;
+mod headset;
 mod le;
+mod usb;
 mod voice;
 
 use std::path::PathBuf;

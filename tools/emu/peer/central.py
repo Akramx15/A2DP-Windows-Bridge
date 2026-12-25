@@ -1,15 +1,18 @@
-"""The PC's side of an LE keyboard or mouse: what Windows does with one, done
-by the stand-in for Windows (docs/debug-peer.md). Finds the device, connects,
-pairs, reads its HID service and records every report that arrives.
+"""The PC's side of a keyboard or mouse, LE or classic: what Windows does with
+one, done by the stand-in for Windows (docs/debug-peer.md). Finds the device,
+connects, pairs, opens its HID service or channels and records every report
+that arrives.
 
 A mix-in of device.DebugPeer: each cmd_ method is a command.
 """
 
 import asyncio
+import contextlib
 import json
 import os
 
 from bumble import hci
+from bumble import hid as bumble_hid
 from bumble.core import BT_LE_TRANSPORT, AdvertisingData
 from bumble.device import Peer
 from bumble.gatt import (
@@ -50,12 +53,13 @@ def summary(entries):
         if e.get('virtual_controller') == 'no answer':
             count(unanswered, name(e))
     return {'packets': len(entries), 'ways': ways, 'events': events, 'unanswered': unanswered,
-            'refused': refused}
+            'unanswered_count': sum(unanswered.values()), 'refused': refused}
 
 
 class Central:
     outputs = None      # address -> the Output Report characteristic (lights)
     trace = None        # the broker's trace file
+    hid_host = None     # the HID channels to a classic keyboard
 
     def _le_link(self, address):
         c = next((c for c in self.device.connections.values() if c.transport == BT_LE_TRANSPORT
@@ -86,6 +90,45 @@ class Central:
         finally:
             self.device.remove_listener('advertisement', seen)
         return {'devices': [{'address': a, **d} for a, d in sorted(found.items())]}
+
+    async def cmd_inquire(self, seconds=5):
+        """Lists the classic devices that answer an inquiry"""
+        found = {}
+
+        def seen(address, class_of_device, data, rssi):
+            found[address.to_string(False)] = {'class_of_device': f'0x{class_of_device:06x}', 'rssi': rssi,
+                                               'name': data.get(AdvertisingData.COMPLETE_LOCAL_NAME)}
+        self.device.on('inquiry_result', seen)
+        try:
+            await self.device.start_discovery()
+            await asyncio.sleep(seconds)
+            # None runs at this moment when one just ended: not an error
+            with contextlib.suppress(hci.HCI_Error):
+                await self.device.stop_discovery()
+        finally:
+            self.device.remove_listener('inquiry_result', seen)
+        return {'devices': [{'address': a, **d} for a, d in sorted(found.items())]}
+
+    async def cmd_open_classic_hid(self, address, connect_timeout=20):
+        """Connects to a classic keyboard or mouse, pairs, and opens its HID channels"""
+        connection, _ = await self._connect(address, connect_timeout)
+        try:
+            await self._encrypt(connection)
+        except Exception as e:
+            raise CommandError(f'pairing failed ({str(e) or type(e).__name__})') from None
+        name = await asyncio.wait_for(self.device.request_remote_name(connection), 10)
+        if self.hid_host is None:
+            self.hid_host = bumble_hid.Host(self.device)
+            self.hid_host.on(bumble_hid.HID.EVENT_INTERRUPT_DATA, self._classic_report)
+        self.hid_host.connection = connection
+        await asyncio.wait_for(self.hid_host.connect_control_channel(), 10)
+        await asyncio.wait_for(self.hid_host.connect_interrupt_channel(), 10)
+        return {'encrypted': bool(connection.is_encrypted), 'name': name}
+
+    def _classic_report(self, pdu):
+        if pdu[0] == 0xA1:      # DATA | Input
+            self.record.event('input_report', 'received', address=self.hid_host.connection.link_address,
+                              hex=bytes(pdu[1:]).hex(' '))
 
     async def cmd_le_connect(self, address, accept_list=False, address_type='public', connect_timeout=20):
         """Connects to an LE device, directly or, as Windows waits for a paired one, through the accept list"""

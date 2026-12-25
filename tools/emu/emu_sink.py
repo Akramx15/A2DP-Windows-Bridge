@@ -17,6 +17,8 @@ Prints "READY" once BlueCaster can connect; stops on SIGTERM / Ctrl+C.
 
 import argparse
 import asyncio
+import dataclasses
+import json
 import logging
 import struct
 import time
@@ -109,6 +111,53 @@ def strip_names(eir):
             out += eir[i:i + 1 + length]
         i += 1 + length
     return out
+
+
+class RustControllerHost(Host):
+    """The sink's host on a controller of bluecaster-emu (--rust-controller),
+    which has no LE yet: Bumble sends some LE commands all the same."""
+
+    LE_COMMANDS = 0x08  # opcode group
+
+    async def send_sync_command(self, command, response_timeout=None):
+        if command.op_code >> 10 == self.LE_COMMANDS:
+            return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+        return await super().send_sync_command(command, response_timeout)
+
+    async def write_default_link_policy(self, settings):
+        # Bumble does not know the command. Declared only here: a declared
+        # command changes what Bumble's own controller sees.
+        @hci.HCI_SyncCommand.sync_command(hci.HCI_StatusReturnParameters)
+        @dataclasses.dataclass
+        class HCI_Write_Default_Link_Policy_Settings_Command(hci.HCI_SyncCommand[hci.HCI_StatusReturnParameters]):
+            settings: int = dataclasses.field(metadata=hci.metadata(2))
+        await self.send_sync_command(HCI_Write_Default_Link_Policy_Settings_Command(settings))
+
+
+async def refuse_first_page(control_port, page):
+    """--crossed-page with --rust-controller: the PC's controller refuses its
+    first page, and `page` is called at that moment"""
+    reader, writer = await asyncio.open_connection('127.0.0.1', control_port)
+    for command in ({'id': 1, 'cmd': 'subscribe'},
+                    {'id': 2, 'cmd': 'install', 'controller': BLUECASTER_ADDRESS, 'kind': 'refused',
+                     'opcode': hci.HCI_CREATE_CONNECTION_COMMAND,
+                     'status': hci.HCI_ErrorCode.CONNECTION_ALREADY_EXISTS_ERROR, 'times': 1}):
+        writer.write(json.dumps(command).encode() + b'\n')
+
+    async def next_message(wanted):
+        while True:
+            message = json.loads(await reader.readline())
+            if message.get('ok') is False:
+                raise RuntimeError(f"bluecaster-emu: {message['error']}")
+            if wanted(message):
+                return
+
+    async def page_on_fault():
+        await next_message(lambda m: m.get('event') == 'fault')
+        writer.close()
+        page()
+    await next_message(lambda m: m.get('id') == 2)
+    return asyncio.ensure_future(page_on_fault())
 
 
 class EmuController(Controller):
@@ -480,11 +529,14 @@ class EmuController(Controller):
         loop = asyncio.get_running_loop()
         end = loop.time() + length
         await asyncio.sleep(min(self.INQUIRY_FIRST_ANSWER, length))
-        while loop.time() < end:
+        left = end - loop.time()
+        # (A sleep may end a little early: not again for what is left then)
+        while left > 0.05:
             for peer in list(self.link.controllers):
                 if peer is not self and isinstance(peer, EmuController) and peer.classic_scan_enable & 0x01:
                     self.send_hci_packet(self.inquiry_result(peer))
-            await asyncio.sleep(max(0.0, min(self.INQUIRY_REPEAT, end - loop.time())))
+            await asyncio.sleep(min(self.INQUIRY_REPEAT, left))
+            left = end - loop.time()
         self.inquiry_task = None
         self.send_hci_packet(hci.HCI_Inquiry_Complete_Event(status=hci.HCI_ErrorCode.SUCCESS))
 
@@ -1783,15 +1835,19 @@ async def main(args):
         # its public one), as for the LE Audio sinks
         from le_audio.controller import LeLocalLink
         link = LeLocalLink()
-    transport = await open_transport(f'tcp-server:127.0.0.1:{args.port}')
+    if args.rust_controller:
+        # BlueCaster's controller is there too: the one made below has no host
+        transport = await open_transport(f'tcp-client:127.0.0.1:{args.rust_controller}')
+    else:
+        transport = await open_transport(f'tcp-server:127.0.0.1:{args.port}')
     controller_class = EmuController
     if args.hfp:
         from hfp_audio import HfpEmuController  # SCO between the controllers
         controller_class = HfpEmuController
     bluecaster_controller = controller_class(
         'BlueCaster',
-        host_source=transport.source,
-        host_sink=transport.sink,
+        host_source=None if args.rust_controller else transport.source,
+        host_sink=None if args.rust_controller else transport.sink,
         link=link,
         public_address=BLUECASTER_ADDRESS,
     )
@@ -1830,10 +1886,15 @@ async def main(args):
         from hfp_audio import VOICE_LMP_FEATURES
         bluecaster_controller.lmp_features |= VOICE_LMP_FEATURES
     sink_controller.eir_name = not args.no_eir_name
-    host = Host(sink_controller, AsyncPipeSink(sink_controller))
+    if args.rust_controller:
+        host = RustControllerHost(transport.source, transport.sink)
+    else:
+        host = Host(sink_controller, AsyncPipeSink(sink_controller))
     if args.capture:
         host.snooper = PacketLoggerSnooper(args.capture)
     device = Device(name=args.name, address=args.sink_address, host=host)
+    if args.rust_controller:
+        device.le_enabled = False
     device.emu_controller = sink_controller  # restart_headphones
     device.classic_enabled = True
     device.class_of_device = 0x240404  # Audio / Video, wearable headset
@@ -1943,6 +2004,11 @@ async def main(args):
         bluecaster_controller.aes_ccm = sink_controller.aes_ccm = True
         bluecaster_controller.link_key_request = True
         bluecaster_controller.expected_link_key = lambda: sink_link_key['key']
+        if args.rust_controller:
+            # There the sink's host is asked for the key, as a real one
+            async def link_key_of_the_sink(_address):
+                return sink_link_key['key']
+            host.link_key_provider = link_key_of_the_sink
     if args.opens_a2dp_during_sdp:
         # The PC's first SDP request (its connect asks for the A2DP record)
         # is answered, and the sink opens A2DP itself at once; the close of
@@ -1984,6 +2050,10 @@ async def main(args):
     if args.le_audio_gatt:
         add_le_audio_gatt(device, args.name, args.le_audio_gatt == 'on')
     await device.power_on()
+    if args.rust_controller:
+        # Role switch and sniff mode allowed, as headphones have it. Bumble's
+        # controller does not ask.
+        await host.write_default_link_policy(0x0005)
     # SMP over BR/EDR (Bumble serves it by default): with --ctkd as from
     # --ctkd-from's connection on (none before, as a device without it),
     # answering nothing with --ctkd-silent
@@ -2405,7 +2475,13 @@ async def main(args):
             await asyncio.sleep(0.01)
             await device.connect(BLUECASTER_ADDRESS, transport=BT_BR_EDR_TRANSPORT)
             print('paged the PC', flush=True)
-        bluecaster_controller.crossed_page = lambda: asyncio.ensure_future(page_the_pc())
+
+        def page_now():
+            asyncio.ensure_future(page_the_pc())
+        if args.rust_controller:
+            await refuse_first_page(args.rust_control, page_now)
+        else:
+            bluecaster_controller.crossed_page = page_now
     if args.asha:
         # A hearing aid beside the A2DP sink (bimodal): its lines start
         # with 'asha:' (emu_asha.py)
@@ -2439,6 +2515,11 @@ async def main(args):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--port', type=int, default=9001, help='TCP port for BlueCaster (H4)')
+    parser.add_argument('--rust-controller', type=int, metavar='PORT',
+                        help='use the bluecaster-emu controller at this TCP port instead of Bumble\'s (classic only: '
+                             'the cases of stack_smoke.py)')
+    parser.add_argument('--rust-control', type=int, metavar='PORT',
+                        help='with --rust-controller: the control channel of bluecaster-emu')
     parser.add_argument('--capture', help='PacketLogger capture of the sink HCI traffic')
     parser.add_argument('--phone', metavar='REPLAY',
                         help='a phone streaming this replay (emu_phone.py) to the A2DP sink tool of BlueCaster')

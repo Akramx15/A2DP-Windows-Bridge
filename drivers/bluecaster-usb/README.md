@@ -12,6 +12,8 @@
 > service downloaded the Realtek firmware through the driver, and six voice
 > links closed under Driver Verifier with every pending transfer cancelled.
 > The driver has not been tried on a high-speed adapter or a physical PC yet.
+> The changes of 2026-12-24 (the `driver-logic` crate, protocol 1.2) build, but
+> have not been loaded in the VM yet.
 
 BlueCasterUsb is a Windows kernel-mode driver (KMDF, written in Rust with
 Microsoft's [windows-drivers-rs](https://github.com/microsoft/windows-drivers-rs))
@@ -183,9 +185,9 @@ package agree on these, kept in `driver_proto` (`SERVICE_NAME`,
 
 The steps:
 
-1. Stage the package once: `DiInstallDriverW` (what `pnputil /add-driver`
-   does). Windows copies it into the driver store as `oemNN.inf`;
-   `SetupGetInfDriverStoreLocationW` gives its path.
+1. Find the package's INF in the `driver` folder beside
+   `bluecaster-driver.exe`. No separate staging is needed: Windows copies the
+   package into the driver store as `oemNN.inf` when step 3 installs it.
 2. Open the chosen device by instance ID, point its install parameters at
    that one INF (`DI_ENUMSINGLEINF` + `DriverPath`, plus
    `DI_FLAGSEX_ALLOWEXCLUDEDDRVS`), build the **class** driver list
@@ -419,9 +421,9 @@ rest need a high-speed adapter, a physical PC or the app.
     its own, and disabling the device with a handle open only asks for a
     restart. `CYCLE_PORT` covered the surprise-removal path instead. On
     2026-12-21, with Driver Verifier on, the host lost the adapter's hub
-    while the service held the adapter open. The pending reads failed with
-    Win32 57 and then 1167. The driver unloaded with no Verifier stop. No
-    voice link was up at the time. When the adapter came back, the core
+    while the service held the adapter open (see "Adapter lost with Driver
+    Verifier" under [Headphones](#headphones)). No voice link was up at the
+    time. When the adapter came back, the core
     found it only at its next 5-minute check, 79 s after Windows had
     registered it. Since then the core asks Windows to notify it when an
     adapter arrives or leaves, on both the driver and WinUSB

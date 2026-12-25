@@ -287,6 +287,7 @@ import le_audio_tests.auracast
 import pipewire_session
 from emu_platform import (WINDOWS, decoder_path, exe, ipc_config_dir, needs_windows, remove_config_link, socket_path,
                           venv_python)
+from rust_controllers import RustControllers
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(os.path.dirname(HERE))
@@ -3382,8 +3383,9 @@ def start_voice_agent_killer(log_path, delay):
     return thread
 
 
-def run_voice_case(args, case, port):
-    """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>"""
+def run_voice_case(args, case, port, plug_in=None):
+    """bluecaster-core --headset-mic against emu_sink.py --hfp <codec>. `plug_in`: called with the sink's
+    port, the core's arguments for another way to its controller (usb_voice_test.py)"""
     codec, rate = VOICE_CASES[case]
     hf_case = case.split('-')[0]
     reopen = case.endswith('-reopen')
@@ -3420,7 +3422,10 @@ def run_voice_case(args, case, port):
         sink_extra += ['--link-policy-delay', str(REOPEN_LINK_POLICY_DELAY)]
     sink = start_sink(port, sink_capture, os.path.join(out, 'sink.log'), extra=sink_extra)
     try:
-        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'), BLUECASTER_LOG='debug')
+        transport = plug_in(port) if plug_in else ['--hci-tcp', f'127.0.0.1:{port}']
+        env = dict(os.environ, BLUECASTER_CONFIG_DIR=os.path.join(out, 'config'),
+                   # nusb logs every transfer, on the threads that keep the audio's pace
+                   BLUECASTER_LOG='debug,nusb=info' if plug_in else 'debug')
         if agent or pc_link:
             env['BLUECASTER_INSTANCE'] = f'emu-voice-{case}-{port}'  # its own agent pipe
         if pc_link:
@@ -3430,7 +3435,7 @@ def run_voice_case(args, case, port):
         with open(os.path.join(out, 'bluecaster.log'), 'w', encoding='utf-8', errors='replace') as log:
             try:
                 rc = subprocess.run(
-                    [args.bluecaster, '--cli', '--hci-tcp', f'127.0.0.1:{port}', '-d', SINK_ADDRESS, '-c', 'sbc']
+                    [args.bluecaster, '--cli'] + transport + ['-d', SINK_ADDRESS, '-c', 'sbc']
                     + source + ['--duration', str(duration), '--hci-capture-keep', 'audio', '--hci-capture', src_capture]
                     + headset + ['--mic-output', mic_wav],
                     stdout=log, stderr=subprocess.STDOUT, env=env, timeout=duration + 90).returncode
@@ -4017,6 +4022,7 @@ def run_hid_case(args, case, port, out=None, config=None):
 
 
 HID_LE_ADDRESS = '00:A2:D0:00:00:05'
+BLUECASTER_ADDRESS = '00:A2:D0:00:00:01'     # its controller's, as in emu_sink.py
 HID_LE_OTHER_ADDRESS = '00:A2:D0:00:00:0A'
 HID_LE_SECONDS = 16
 # case: (emu_hid_le.py options, bluecaster-core options)
@@ -4107,8 +4113,19 @@ def run_core(args, out, port, mode, emu_args, seconds, settings=None):
     port = free_port(port)
     emu_log = os.path.join(out, 'hid.log')
     emu_args, passkey_file = with_passkey_file(emu_args, out)
-    emu = start_sink(port, os.path.join(out, 'hid.pklg'), emu_log, script='emu_hid_le.py',
-                     extra=['--address', HID_LE_ADDRESS] + emu_args)
+    controllers = None
+    if args.rust_controller:
+        controllers = RustControllers(args.rust_controller, [(port, BLUECASTER_ADDRESS, None, '--le'),
+                                                             (0, HID_LE_ADDRESS, None, '--le')],
+                                      os.path.join(out, 'controllers.log'))
+        emu_args = emu_args + ['--rust-controller', str(controllers.ports[1])]
+    try:
+        emu = start_sink(port, os.path.join(out, 'hid.pklg'), emu_log, script='emu_hid_le.py',
+                         extra=['--address', HID_LE_ADDRESS] + emu_args)
+    except RuntimeError:
+        if controllers:
+            controllers.stop()
+        raise
     # {rpa}: the first private address the device advertises with
     rpa = re.search(r'\brpa=(\S+)', emu.ready_line)
     mode = [m.replace('{rpa}', rpa.group(1) if rpa else '') for m in mode]
@@ -4122,6 +4139,8 @@ def run_core(args, out, port, mode, emu_args, seconds, settings=None):
     finally:
         emu.terminate()
         emu.wait(10)
+        if controllers:
+            controllers.stop()
     return rc, text, read_text(emu_log)
 
 
@@ -4415,12 +4434,23 @@ def main():
     parser.add_argument('--bluecaster', help='BlueCaster core executable to test '
                                              f'(default: target/release/{exe("bluecaster-core")})')
     parser.add_argument('--decoder', help='bluecaster_decode executable (default: <build-dir>/a2dp_decode/<config>)')
+    parser.add_argument('--rust-controller', metavar='PROGRAM',
+                        help='run the cases on the controllers of this bluecaster-emu instead of Bumble\'s: '
+                             '--sink b2b-*, --hid hid-le-*, --peer '
+                             + ' '.join(peer_tests.RUST_CONTROLLER_CASES))
     parser.add_argument('--out', default=os.path.join(HERE, 'out'))
     parser.add_argument('--base-port', type=int, default=BASE_PORT,
                         help='first TCP port (LE Audio cases use +100); change it to run several tests at once')
     parser.add_argument('--jobs', '-j', type=int, default=1,
                         help='cases to run at a time (default: %(default)s; keyboard and mouse cases: always 1)')
     args = parser.parse_args()
+    if args.rust_controller:
+        sinks = args.sink and all(c in sink_tests.B2B_CASES for c in args.sink)
+        keyboards = args.hid and all(c.startswith('hid-le-') for c in args.hid)
+        peers = args.peer and all(c in peer_tests.RUST_CONTROLLER_CASES for c in args.peer)
+        if not (sinks or keyboards or peers):
+            parser.error('--rust-controller runs only the cases --sink ' + ' '.join(sink_tests.B2B_CASES)
+                         + ', --hid hid-le-* and --peer ' + ' '.join(peer_tests.RUST_CONTROLLER_CASES))
     args.bluecaster = args.bluecaster or os.path.join(REPO, 'target', args.config.lower(), exe('bluecaster-core'))
     args.decoder = args.decoder or decoder_path(args.build_dir, args.config)
     for path, hint in ((VENV_PYTHON, 'run: python tools/emu/setup_env.py'),

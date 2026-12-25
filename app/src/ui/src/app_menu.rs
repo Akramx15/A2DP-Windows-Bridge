@@ -4,8 +4,9 @@
 //! Closing the window ends nothing: BlueCaster stays in the Dock, the stream
 //! goes on, and a click on the Dock icon opens the window again. Quit ends
 //! the window's process and the core, as Exit in the tray menu does on
-//! Windows. The core has no icon of its own here, so a core left behind
-//! would stream with nothing on the screen that says so. Quit in the Dock's
+//! Windows. The item in the menu bar (os/macos/status_item.rs) is the
+//! window process's and goes with it, so a core left behind would stream
+//! with nothing on the screen that says so. Quit in the Dock's
 //! menu and a logout end the process without the menu's action, so the core
 //! is also told as the process ends ([`install`]).
 
@@ -48,7 +49,8 @@ fn end_core(cx: &mut App) -> Task<()> {
     })
 }
 
-fn quit(cx: &mut App) {
+/// Ends the core, then this process
+pub fn quit(cx: &mut App) {
     let ended = end_core(cx);
     cx.spawn(async move |cx: &mut AsyncApp| {
         let _ = ended.with_timeout(ANSWER_WAIT, cx.background_executor()).await;

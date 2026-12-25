@@ -5,11 +5,10 @@
 //! Arguments: `--flyout` opens the tray flyout instead of the main window
 //! (the core starts the UI this way when the tray icon is clicked);
 //! `--quick-settings` opens it above Quick Settings, which just opened.
-//! Both open the main window on the other systems, which have no tray icon
-//! yet.
+//! Both open the main window on the other systems, which have no flyout.
 //!
 //! What needs the operating system is in os/windows/, and has a twin in
-//! os/portable/ for the other systems.
+//! os/portable/ for the other systems. What only macOS has is in os/macos/.
 
 #![forbid(unsafe_code)]
 // No console window in release builds
@@ -34,6 +33,9 @@ mod shot;
 #[cfg(all(test, not(windows)))]
 #[path = "os/portable/socket_test.rs"]
 mod socket_test;
+#[cfg(target_os = "macos")]
+#[path = "os/macos/status_item.rs"]
+mod status_item;
 #[cfg_attr(windows, path = "os/windows/system.rs")]
 #[cfg_attr(not(windows), path = "os/portable/system.rs")]
 mod system;
@@ -132,6 +134,8 @@ fn main() {
         if host::offers(cx).menu_bar {
             app_menu::install(cx);
         }
+        #[cfg(target_os = "macos")]
+        status_item::install(cx);
 
         // A picture without a route is one of Home
         if let Some(route) = demo::route().or_else(|| demo::hidden().then(String::new)) {

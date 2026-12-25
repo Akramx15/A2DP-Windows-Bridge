@@ -13,7 +13,7 @@ use audio_driver_proto::Status;
 use packet_clock::cable::{self, Player, Recorder};
 use wdk_sys::{_POOL_TYPE, NTSTATUS, PVOID, WDFDEVICE, WDFMEMORY, WDFSPINLOCK, call_unsafe_wdf_function_binding};
 
-use crate::packets::POOL_TAG;
+use crate::packets::{self, POOL_TAG, now};
 use crate::wdf::{attributes_parent, check, locked};
 
 /// The audio on its way through the cable: 85 ms of the largest format. The
@@ -98,6 +98,23 @@ impl Cable {
         unsafe { locked(self.lock, || f(&mut *self.state.get())) }
     }
 
+    /// The cable's time, which every clock of its streams counts. It stands
+    /// still while the cable waits (packet-clock, `hold`).
+    pub fn time(&self) -> u64 {
+        // The counter is read under the lock, so that the time never goes back
+        self.locked(|state| state.cable.hold.time(now()))
+    }
+
+    /// Whether the time stands still for a late program
+    pub fn waits(&self) -> bool {
+        self.locked(|state| state.cable.hold.waits())
+    }
+
+    /// The performance counter at a time of the cable that is not long ago
+    pub fn counter(&self, time: u64) -> u64 {
+        time + self.locked(|state| state.cable.hold.held())
+    }
+
     /// A stream plays from now on; its packets stay valid until stop().
     pub fn start(&self, player: Player, packets: [*const u8; 2]) {
         self.locked(|state| {
@@ -163,6 +180,14 @@ impl Cable {
         });
     }
 
+    /// packet-clock's `Recorder::complete`, with the end as a counter value
+    pub fn complete(&self, recorder: &mut Recorder, now: u64) -> Option<(u64, u64)> {
+        self.locked(|state| {
+            let (packet, time) = recorder.complete(now, &mut state.cable)?;
+            Some((packet, time + state.cable.hold.held()))
+        })
+    }
+
     pub fn status(&self, reader: bool) -> Status {
         self.locked(|state| Status {
             speaker: state.cable.playing(),
@@ -170,6 +195,7 @@ impl Cable {
             reader,
             missed: state.cable.missed,
             lost: state.cable.lost,
+            held_ms: u32::try_from(state.cable.hold.held() / (packets::frequency() / 1000)).unwrap_or(u32::MAX),
         })
     }
 }

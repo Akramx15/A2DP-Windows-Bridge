@@ -12,8 +12,8 @@
 //!   (`BlueCasterUsb`), through the IOCTLs of the driver-proto crate
 //! - `iokit::IoKitLink`: the adapter on macOS, through `nusb`; no
 //!   isochronous pipes, so no SCO
-//! - `usbfs::UsbFsLink`: the adapter on Linux, through `nusb`; the same
-//!   limits
+//! - `usbfs::UsbFsLink`: the adapter on Linux, through `nusb`, whose copy
+//!   here has isochronous transfers for it
 //!
 //! The first two are Windows only. [`OsLink`] is the one through nusb on
 //! the OS this is built for; an OS without one gets `absent`'s, which
@@ -45,10 +45,10 @@ pub mod absent;
 pub mod cycle;
 #[cfg(windows)]
 pub mod driver;
-// The scenarios run on the driver link too, so they and their fakes stay on
-// Windows
-#[cfg(all(test, windows))]
-pub(crate) mod fake;
+#[cfg(any(test, feature = "test-util"))]
+pub mod fake;
+// The scenarios run on the driver link too, so they stay on Windows, and its
+// fake with them
 #[cfg(all(test, windows))]
 mod fake_driver;
 #[cfg(target_os = "macos")]

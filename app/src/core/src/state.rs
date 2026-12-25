@@ -11,6 +11,7 @@ use bluecaster_core::adapter_watch::{AdapterChange, AdapterWatcher};
 use bluecaster_core::adapter_way::{Way, WaySetting};
 use bluecaster_core::default_input::{DefaultInput, Want as InputWant};
 use bluecaster_core::diag::AudioRates;
+use bluecaster_core::eq_presets;
 use bluecaster_core::matrix_mix::{self, Target};
 use bluecaster_core::media_eq::{self, MediaEq};
 use bluecaster_core::paths;
@@ -1910,6 +1911,7 @@ fn firmware_source(
     let mut s = ipc::FirmwareSource {
         available: p.available,
         folder: p.folder,
+        system: p.system,
         files: p.files.clone(),
         package: p.package.clone(),
         version: p.version.clone(),
@@ -7955,6 +7957,25 @@ impl CoreState {
                 }
                 Ok(Value::Null)
             }
+            Method::MediaEqPresets => {
+                let presets = eq_presets::list(&self.config_dir()).unwrap_or_else(|e| {
+                    tracing::warn!("EQ presets: not read: {e}");
+                    Vec::new()
+                });
+                Ok(json(&presets))
+            }
+            Method::MediaEqPresetSave { name, bands } => {
+                eq_presets::save_preset(&self.config_dir(), &name, &bands).map(|p| json(&p)).map_err(|e| {
+                    tracing::warn!("EQ presets: not saved: {e}");
+                    err("media_eq.preset_save_failed", "error.settings_save")
+                })
+            }
+            Method::MediaEqPresetDelete { name } => {
+                eq_presets::delete_preset(&self.config_dir(), &name).map(|p| json(&p)).map_err(|e| {
+                    tracing::warn!("EQ presets: not deleted: {e}");
+                    err("media_eq.preset_save_failed", "error.settings_save")
+                })
+            }
             Method::ProfileDelete { name } => {
                 let mut list = profiles::load(&self.config_dir());
                 list.retain(|p| p.name != name);
@@ -12249,6 +12270,46 @@ mod tests {
         assert!(saved.media_eq.enabled && saved.mic_muted);
         assert_eq!(state.snapshot().1.profiles[0].media_eq.bands.len(), 10);
         assert_eq!(profiles_events(&mut events), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The EQ presets by their requests; applying one, the way the window
+    /// does it (profile.save with its points), keeps a stream going
+    #[test]
+    fn eq_presets_are_saved_and_apply_in_place() {
+        crate::os::install();
+        let dir = std::env::temp_dir().join(format!("bluecaster-state-eq-presets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(paths::devices_dir(&dir)).unwrap();
+        let p = tool_test_profile();
+        profiles::save(&dir, &[merge_profile(None, &p)]).unwrap();
+        let state = state_in(&dir);
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let call = |m: Method| rt.block_on(state.handle(m));
+        let list = |v: Value| serde_json::from_value::<Vec<ipc::EqPreset>>(v).unwrap();
+
+        assert!(list(call(Method::MediaEqPresets).unwrap()).is_empty());
+        let e = call(Method::MediaEqPresetSave { name: " ".into(), bands: Vec::new() }).unwrap_err();
+        assert_eq!((e.code.as_str(), e.message.key.as_str()), ("media_eq.preset_save_failed", "error.settings_save"));
+        let bands = vec![ipc::EqPoint { frequency: 120.0, gain: 3.5, q: 0.9, band_type: ipc::EqBandType::LowShelf }];
+        let saved = list(call(Method::MediaEqPresetSave { name: "Music".into(), bands: bands.clone() }).unwrap());
+        assert_eq!(saved, [ipc::EqPreset { name: "Music".into(), bands: bands.clone() }]);
+        // Another core on the same folder (a restart) has it
+        let again = state_in(&dir);
+        assert_eq!(list(rt.block_on(again.handle(Method::MediaEqPresets)).unwrap()), saved);
+
+        let before = profiles::load(&dir)[0].clone();
+        let eq = ipc::MediaEq { enabled: true, bands: saved[0].bands.clone() };
+        let shown = state.snapshot().1.profiles[0].clone();
+        let applied = Profile { media_eq: eq.clone(), ..shown };
+        call(Method::ProfileSave { profile: Box::new(applied), original_name: Some("WH".into()) }).unwrap();
+        let after = profiles::load(&dir)[0].clone();
+        assert_eq!(after.media_eq.to_ipc(), eq);
+        assert!(before.only_media_eq_differs(&after));
+
+        assert!(list(call(Method::MediaEqPresetDelete { name: "Music".into() }).unwrap()).is_empty());
+        // The device keeps the curve
+        assert_eq!(profiles::load(&dir)[0].media_eq.to_ipc(), eq);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
