@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "Firmware des Treibers verwenden",
   "ui.adapter.firmware_from_wifi": "Aus dem WLAN-Treiber",
   "ui.adapter.firmware_from_folder": "Aus dem Firmware-Ordner",
+  "ui.adapter.firmware_from_system_folder": "Aus dem Firmware-Ordner des Systems",
   "ui.adapter.firmware_optional": "Optional",
   "ui.adapter.firmware_not_needed": "Nicht nötig",
   "ui.adapter.firmware_loaded": "Geladen",

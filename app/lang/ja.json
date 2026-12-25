@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "ドライバーのファームウェアを使う",
   "ui.adapter.firmware_from_wifi": "Wi-Fi ドライバーから",
   "ui.adapter.firmware_from_folder": "ファームウェアフォルダーから",
+  "ui.adapter.firmware_from_system_folder": "システムのファームウェアフォルダーから",
   "ui.adapter.firmware_optional": "任意",
   "ui.adapter.firmware_not_needed": "不要",
   "ui.adapter.firmware_loaded": "読み込み済み",

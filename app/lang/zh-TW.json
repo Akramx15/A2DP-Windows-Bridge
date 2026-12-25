@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "使用驅動程式的韌體",
   "ui.adapter.firmware_from_wifi": "來自 Wi-Fi 驅動程式",
   "ui.adapter.firmware_from_folder": "來自韌體資料夾",
+  "ui.adapter.firmware_from_system_folder": "來自系統的韌體資料夾",
   "ui.adapter.firmware_optional": "選用",
   "ui.adapter.firmware_not_needed": "不需要",
   "ui.adapter.firmware_loaded": "已載入",

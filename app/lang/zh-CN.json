@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "使用驱动程序的固件",
   "ui.adapter.firmware_from_wifi": "来自 Wi-Fi 驱动程序",
   "ui.adapter.firmware_from_folder": "来自固件文件夹",
+  "ui.adapter.firmware_from_system_folder": "来自系统的固件文件夹",
   "ui.adapter.firmware_optional": "可选",
   "ui.adapter.firmware_not_needed": "不需要",
   "ui.adapter.firmware_loaded": "已加载",

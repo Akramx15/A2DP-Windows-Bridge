@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "Usar el firmware del controlador",
   "ui.adapter.firmware_from_wifi": "Del controlador Wi-Fi",
   "ui.adapter.firmware_from_folder": "De la carpeta de firmware",
+  "ui.adapter.firmware_from_system_folder": "De la carpeta de firmware del sistema",
   "ui.adapter.firmware_optional": "Opcional",
   "ui.adapter.firmware_not_needed": "No necesario",
   "ui.adapter.firmware_loaded": "Cargado",

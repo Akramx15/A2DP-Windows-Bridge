@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "Sürücünün üretici yazılımını kullan",
   "ui.adapter.firmware_from_wifi": "Wi-Fi sürücüsünden",
   "ui.adapter.firmware_from_folder": "Üretici yazılımı klasöründen",
+  "ui.adapter.firmware_from_system_folder": "Sistemin üretici yazılımı klasöründen",
   "ui.adapter.firmware_optional": "İsteğe bağlı",
   "ui.adapter.firmware_not_needed": "Gerekmiyor",
   "ui.adapter.firmware_loaded": "Yüklendi",

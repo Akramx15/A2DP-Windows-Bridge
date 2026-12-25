@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "Використовувати мікропрограму драйвера",
   "ui.adapter.firmware_from_wifi": "З драйвера Wi-Fi",
   "ui.adapter.firmware_from_folder": "З папки мікропрограм",
+  "ui.adapter.firmware_from_system_folder": "Із системної папки мікропрограм",
   "ui.adapter.firmware_optional": "Необов'язково",
   "ui.adapter.firmware_not_needed": "Не потрібно",
   "ui.adapter.firmware_loaded": "Завантажено",

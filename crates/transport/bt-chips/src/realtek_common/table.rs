@@ -220,9 +220,9 @@ pub fn rom_chip(v: &Version) -> Option<&'static Chip> {
     })
 }
 
-/// This loader serves the chip of that name
-pub fn serves(name: &str) -> bool {
-    CHIPS.iter().any(|c| c.name == name)
+/// The chip of that name, if this loader serves it
+pub fn named(name: &str) -> Option<&'static Chip> {
+    CHIPS.iter().find(|c| c.name == name)
 }
 
 /// The Realtek USB IDs beside `chips::OEM_TABLE`: VID, PID, firmware file
@@ -425,6 +425,6 @@ mod tests {
         // Runs the firmware in its flash
         assert_eq!(not_served(0x0B05, 0x1D70), None);
         assert_eq!(not_served(0x2357, 0x0604), None);
-        assert!(serves("RTL8922A") && !serves("RTL8852BD"));
+        assert!(named("RTL8922A").is_some() && named("RTL8852BD").is_none());
     }
 }

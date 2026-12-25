@@ -1711,6 +1711,7 @@
   "ui.adapter.driver_firmware": "드라이버 펌웨어 사용",
   "ui.adapter.firmware_from_wifi": "Wi-Fi 드라이버에서",
   "ui.adapter.firmware_from_folder": "펌웨어 폴더에서",
+  "ui.adapter.firmware_from_system_folder": "시스템 펌웨어 폴더에서",
   "ui.adapter.firmware_optional": "선택 사항",
   "ui.adapter.firmware_not_needed": "필요 없음",
   "ui.adapter.firmware_loaded": "로드됨",
