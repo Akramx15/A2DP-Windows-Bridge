@@ -228,7 +228,14 @@ fn firmware_presence_and_scan() {
     );
     // Missing is not invalid
     let missing = FirmwareCheck { present: false, invalid_file: None };
-    assert_eq!(firmware_check(dir, 0, "RTL8723BU"), Some(missing.clone())); // no config
+    // macOS finds RTL8723BU_FW.BIN under this name, whatever its case, and
+    // looks into it; elsewhere there is no such file (Windows: no config)
+    let other_case = if cfg!(target_os = "macos") {
+        FirmwareCheck { present: false, invalid_file: Some("RTL8723BU_fw.bin".into()) }
+    } else {
+        missing.clone()
+    };
+    assert_eq!(firmware_check(dir, 0, "RTL8723BU"), Some(other_case));
     assert_eq!(firmware_check(dir, 0xD723, ""), Some(missing));
     assert_eq!(firmware_check(dir, 0, ""), None);
     assert_eq!(firmware_present(dir, 0x8771, ""), Some(true));
