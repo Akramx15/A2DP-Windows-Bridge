@@ -265,6 +265,7 @@ jobs:
         run: >
           tools/emu/.venv/bin/python tools/emu/run_test.py
           --peer share-typing share-reconnect share-audio share-gaps
+          share-classic-keyboard share-classic-push share-classic-audio
           --bluecaster target/debug/bluecaster-core
           --out emu-out-peer
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

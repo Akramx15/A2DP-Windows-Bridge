@@ -38,7 +38,8 @@ use broker::{Broker, Io};
 pub(crate) use presenter::windows::{IMPORTERS, attach_bus, client_owner, may_import, usbip_exe};
 use presenter::{Presenter, Session};
 pub use status::{
-    SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit, VIRTUAL_CONTROLLER_USB_ID,
+    AudioDevices, SharedPeerLink, SharedRadioHook, SharedRadioState, SharedRadioStatus, Transit,
+    VIRTUAL_CONTROLLER_USB_ID,
 };
 use trace::Trace;
 use usbip::{Radio, ToRadio};
@@ -162,6 +163,10 @@ impl Io for Wires {
         self.addressed.store(true, Ordering::Release);
     }
 
+    fn decided(&mut self, what: &'static str) {
+        self.trace.decided(what);
+    }
+
     fn links_changed(&mut self, any: bool) {
         self.status.update(|s| {
             if any {
@@ -208,6 +213,8 @@ pub struct SharedRadio {
     /// The LE peripherals Windows may connect to, "XX:XX:XX:XX:XX:XX"
     peers: Vec<String>,
     on_status: Option<SharedRadioHook>,
+    /// This host's audio devices ([`Self::with_audio_devices`])
+    audio_devices: Option<AudioDevices>,
     /// MediaTek modules under their maker's VID ([`UsbSelector::mediatek`])
     mediatek: Vec<(u16, u16)>,
     /// How the adapter is reached ([`UsbSelector::link`])
@@ -231,6 +238,7 @@ impl SharedRadio {
             adapter: adapter.into(),
             peers: peers.to_vec(),
             on_status,
+            audio_devices: None,
             mediatek: Vec::new(),
             link: LinkMethod::WinUsb,
             // As the plain USB transport: no SCO over interface 1
@@ -263,6 +271,12 @@ impl SharedRadio {
     /// MediaTek path for them (ISO data, endpoint clears)
     pub fn with_mediatek(mut self, ids: Vec<(u16, u16)>) -> Self {
         self.mediatek = ids;
+        self
+    }
+
+    /// The devices Windows may not connect to, asked for each time it tries
+    pub fn with_audio_devices(mut self, devices: Option<AudioDevices>) -> Self {
+        self.audio_devices = devices;
         self
     }
 
@@ -449,8 +463,8 @@ impl SharedRadio {
     }
 
     fn run_radio_thread(&mut self, rx: Receiver<ToRadio>, core: &Arc<Mutex<Core>>, status: &Arc<StatusCell>) {
-        let (core, status) = (Arc::downgrade(core), status.clone());
-        self.threads.push(thread::spawn(move || run_radio(rx, core, status)));
+        let (core, status, devices) = (Arc::downgrade(core), status.clone(), self.audio_devices.clone());
+        self.threads.push(thread::spawn(move || run_radio(rx, core, status, devices)));
     }
 
     /// The broker's trace: the emulator's when it asks for one, else off
@@ -498,7 +512,12 @@ impl SharedRadio {
 
 /// Windows' virtual controller, until the radio closes: Windows' requests,
 /// and what the broker has for Windows
-fn run_radio(rx: Receiver<ToRadio>, core: Weak<Mutex<Core>>, status: Arc<StatusCell>) {
+fn run_radio(
+    rx: Receiver<ToRadio>,
+    core: Weak<Mutex<Core>>,
+    status: Arc<StatusCell>,
+    audio_devices: Option<AudioDevices>,
+) {
     let mut radio: Radio<std::net::TcpStream> = Radio::default();
     for m in rx {
         let done = match m {
@@ -531,8 +550,13 @@ fn run_radio(rx: Receiver<ToRadio>, core: Weak<Mutex<Core>>, status: Arc<StatusC
             ToRadio::Urb(u) => match radio.urb(&u) {
                 Ok(Some(p)) => {
                     let Some(core) = core.upgrade() else { break };
+                    // Asked outside the lock, which audio needs: it reads a file
+                    let devices = audio_devices.as_ref().filter(|_| broker::is_page(&p)).map(|f| f());
                     let answers = {
                         let mut c = lock(&core);
+                        if let Some(devices) = &devices {
+                            c.broker.set_audio_devices(devices);
+                        }
                         let Core { broker, wires, guest, .. } = &mut *c;
                         wires.trace.begin("windows", Some(&p));
                         if broker.guest_packet(wires, &p) {
