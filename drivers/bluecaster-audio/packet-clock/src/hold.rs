@@ -83,8 +83,9 @@ impl Hold {
             && counter.saturating_sub(self.held) > self.last + step
         {
             self.held = counter.saturating_sub(self.last + step);
-            // The late program had no time to come either
-            self.waiting = self.waiting.map(|since| since + quiet);
+            // The late program had no time to come either. The step still
+            // counts, so that the wait ends even if every look is late.
+            self.waiting = self.waiting.map(|since| since + quiet.saturating_sub(step));
         }
         let unreported = self.recording.as_ref().and_then(|c| Some(c.packet_start(self.reported + 1)? + slack(c)));
         if let Some(limit) = unreported.filter(|limit| counter.saturating_sub(self.held) > *limit) {
@@ -260,6 +261,19 @@ mod tests {
         assert_eq!(hold.time(500 * MS), 10 * MS - 1);
         assert_eq!(ask(&mut hold, 501, 580), 10 * MS - 1);
         assert!(hold.waits());
+    }
+
+    /// With 3 ms packets, a step is 2 ms: a timer set to 1 ms that is a
+    /// little more than 1 ms late every time comes after it
+    #[test]
+    fn looks_that_are_always_late_still_end_the_wait() {
+        let mut short = PacketClock::new(FREQ, 48_000, 8, 144 * 8).unwrap();
+        short.run(0);
+        let mut hold = Hold::default();
+        hold.player_starts(short);
+        hold.wrote(144 * 8, false);
+        let last = (1..=100).map(|n| hold.time(n * 21_000)).last().unwrap();
+        assert!(last > 3 * MS && !hold.waits(), "{last}");
     }
 
     #[test]

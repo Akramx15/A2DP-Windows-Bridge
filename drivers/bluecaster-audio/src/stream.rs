@@ -341,18 +341,19 @@ unsafe extern "C" fn evt_assign_drm_content(stream: ACXSTREAM, _content: ULONG, 
 unsafe extern "C" fn evt_run(stream: ACXSTREAM) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
     let stream = unsafe { of(stream) };
-    // The same instant for both, so that no frame is played in between
-    let now = stream.cable().time();
     let started = stream.with(|state| {
-        let Some(clock) = &mut state.clock else { return STATUS_INVALID_DEVICE_STATE };
+        let Some(clock) = &mut state.clock else { return Err(STATUS_INVALID_DEVICE_STATE) };
+        // Under the lock, where nothing interrupts this thread: a stream that
+        // starts in the past could set the cable's time back
+        let now = stream.cable().time();
         clock.run(now);
         let clock = *clock;
         stream.play_to_cable(state, clock, now);
         stream.arm(state, now);
-        STATUS_SUCCESS
+        Ok(now)
     });
-    stream.follow(now);
-    started
+    // The same instant, so that no frame is played in between
+    status(started.map(|now| stream.follow(now)))
 }
 
 unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
