@@ -162,7 +162,7 @@ Bağdaştırıcı BlueCaster'ın listesinde yoksa veya **Bağdaştırıcılar** 
 
 ## Adım 3: Kulaklığınızı bulun {#headphones}
 
-Kulaklığı eşleştirme moduna alın, ardından **Ses cihazları** ekranında **Cihazları tara** düğmesine basın. Tarama 30 saniye sürer. Sihirbazda tarama, bir cihaz bağlanana kadar devam eder.
+Kulaklığı eşleştirme moduna alın, ardından **Ses cihazları** ekranında **Cihaz ekle > Cihazları tara** düğmesine basın. Tarama 30 saniye sürer. Sihirbazda tarama, bir cihaz bağlanana kadar devam eder.
 
 ### Adresi el ile girme {#entering-the-address-by-hand}
 

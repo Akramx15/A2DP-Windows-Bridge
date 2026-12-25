@@ -162,7 +162,7 @@ Use el Administrador de dispositivos (clic derecho en **Inicio**) si el adaptado
 
 ## Paso 3: Encontrar los auriculares {#headphones}
 
-Ponga los auriculares en modo de emparejamiento y pulse **Buscar dispositivos** en **Dispositivos de audio**. La búsqueda dura 30 segundos. En el asistente, la búsqueda continúa hasta que se conecta un dispositivo.
+Ponga los auriculares en modo de emparejamiento y pulse **Añadir un dispositivo > Buscar dispositivos** en **Dispositivos de audio**. La búsqueda dura 30 segundos. En el asistente, la búsqueda continúa hasta que se conecta un dispositivo.
 
 ### Escribir la dirección a mano {#entering-the-address-by-hand}
 

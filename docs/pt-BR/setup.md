@@ -162,7 +162,7 @@ Use o Gerenciador de Dispositivos (clique com o botão direito em **Iniciar**) s
 
 ## Etapa 3: Encontrar seus fones de ouvido {#headphones}
 
-Coloque os fones no modo de pareamento e clique em **Buscar dispositivos** em **Dispositivos de áudio**. A busca dura 30 segundos. No assistente, a busca continua até que um dispositivo se conecte.
+Coloque os fones no modo de pareamento e clique em **Adicionar um dispositivo > Buscar dispositivos** em **Dispositivos de áudio**. A busca dura 30 segundos. No assistente, a busca continua até que um dispositivo se conecte.
 
 ### Digitar o endereço manualmente {#entering-the-address-by-hand}
 

@@ -66,8 +66,9 @@ flowchart LR
 ```
 
 {: .note }
-BlueCaster has no audio driver. Without a signed kernel driver, rendering to
-a virtual cable is the only option.
+BlueCaster does not use an audio driver of its own yet. Its
+[virtual audio cable driver](virtual-audio-driver-dev) is not signed, so
+rendering to another virtual cable is the only option for now.
 
 ## Settings and IPC (crate `ipc`, core `state.rs`, UI)
 
@@ -80,6 +81,7 @@ Per device, in `Profile` (`crates/platform/ipc/src/protocol.rs`), all with
 | `mic_device_id` | `String` | Render endpoint id that receives the microphone. Empty = none chosen (headset mode stays off and the UI says so). |
 | `mic_device_name` | `String` | Friendly name, for display when the device is missing. |
 | `mic_muted` | `bool` | Muted from the chip: no voice link, as with `"off"`, but `headset_mic` is kept for unmuting (`Profile::headset_mic_mode` reads Off). Choosing a mode under Input Source (Audio Devices) unmutes. |
+| `mic_default_input` | `bool` | The recording side of the microphone output is Windows' default input while the device is connected. On by default. |
 
 ### `VoiceStatus`
 
@@ -88,7 +90,7 @@ In `StreamStatus`: `voice: Option<VoiceStatus>`
 
 ```rust
 pub struct VoiceStatus {
-    /// "cvsd" | "msbc" | "lc3_swb" | "lc3"
+    /// "cvsd" | "msbc" | "lc3_swb" | "lc3" | "le" (Game Mode's microphone)
     pub codec: String,
     /// "hfp" | "le"
     pub link: String,
@@ -96,6 +98,9 @@ pub struct VoiceStatus {
     pub rate: u32,
     /// Microphone output device in use (id), empty for a WAV file
     pub mic_device_id: String,
+    /// LC3 frame duration of an LE Audio microphone in us (7500 / 10000);
+    /// 0 for the classic call link
+    pub frame_us: u32,
 }
 ```
 
@@ -187,8 +192,8 @@ In all 12 language files. Hints stay under 120 characters.
 
 | Key | Text |
 |-----|------|
-| `ui.headset_mic` | "Headset microphone" |
-| `ui.mic_output` | "Microphone output" |
+| `capture.input_source` | "Input Source" |
+| `ui.mic_output` | "Microphone for apps" |
 | `ui.headset_mic_quality` | The quality warning: "Playback quality may drop while the microphone is open." |
 | `ui.headset_mic_no_output` | No output device chosen |
 | `status.voice_codec` | "Voice: %s" |
@@ -639,7 +644,7 @@ impl BtHost {
 }
 pub trait VoiceTx: Send { fn fill(&mut self, out: &mut [u8]); }
 pub trait VoiceRx: Send { fn packet(&mut self, payload: &[u8], status: u8); }
-pub enum HostError { NotEnabled, NotConnected, Busy, Refused(u8), NoAnswer }
+pub enum HostError { NotEnabled, NotConnected, Busy, Settling, Refused(u8), NoAnswer }
 ```
 
 `voice_start` fails with:
@@ -649,6 +654,7 @@ pub enum HostError { NotEnabled, NotConnected, Busy, Refused(u8), NoAnswer }
 | `NotConnected` | Until the service level connection is up (callers retry) |
 | `NotEnabled` | Without `HostConfig::voice` |
 | `Busy` | While the headphones' own audio connection is open |
+| `Settling` | While the service level connection is too new, or the headphones are still sending commands (callers retry) |
 | `Refused(0xFF)` (`NO_SCO_PATH`) | The controller cannot carry SCO over the transport (see [below](#the-sco-path-is-checked-before-btstack-sizes-a-packet)) |
 
 - `VoiceTx::fill` gets `sco_packet_length - 3` bytes on every SCO
@@ -1328,18 +1334,24 @@ Still open, in this order:
 Each device's Input Source on Audio Devices (`ui/input_source.rs`, issue #86
 round 35; previously on Codecs):
 
-- **Mode**: a `Segmented` Off / Auto / On on the right of its label saves
-  `headset_mic` (and `mic_muted: false`).
-- **Picker**: always shown below (disabled for Off), so switching does not
+- **Mode**: a segmented control (Off / Auto / On) beside the picker saves
+  `headset_mic` (and `mic_muted: false`). Choosing Off for a device on Auto
+  or On mutes the microphone and keeps the saved mode.
+- **Picker**: always shown (disabled for Off), so switching does not
   shift the layout.
   - It names each render endpoint by its paired capture endpoint
     (`AudioDevice.capture_name`, `audio_policy::paired_capture_sides`: "CABLE
     Output").
-  - It lists only virtual endpoints with a capture side (not the 16-ch cable
-    outside developer mode).
-  - It disables the output source's own device, to prevent a loop.
-- A classic device without a profile shows Auto with VB-CABLE. This is what
-  the core's `default_mic_output` assigns to a new profile.
+  - It lists only virtual endpoints with a capture side. The 16-ch cable and
+    the output source's own device are left out, unless one of them is already
+    chosen.
+  - With "Show every audio device in the source lists" on (developer mode), it
+    lists every output.
+  - If it lists the output source's own device, that entry is disabled to
+    prevent a loop.
+- A classic device without a profile shows Auto with VB-CABLE, or with the
+  Hi-Fi Cable if VB-CABLE is missing or is the output source. This is what the
+  core's `default_mic_output` assigns to a new profile.
 
 ### The mute chip
 
@@ -1347,10 +1359,11 @@ Home's device card and the flyout's state line (`headset_chip` in
 `ui/stream.rs`):
 
 - **When shown**: a mute toggle for a profile with `mic_device_id` and Auto /
-  On.
+  On, while its device is connected or connecting.
 - **Look**: an icon only, at a fixed size (round 35: its text made the card
   jump). Accent outline, or `IconName::MicOff` while muted.
-- **Click**: saves `mic_muted`.
+- **Click**: saves `mic_muted`. A right-click opens the microphone
+  adjustments.
 - **States**:
   - dashed while Auto has no voice link (`waiting`);
   - `linked` while `StreamStatus.voice` is up for that profile. Its tooltip
@@ -1510,7 +1523,7 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
     period.
 - `Service::start` applies the request's own (`StreamRequest.mic_processing`
   from `Profile::to_request`).
-- CLI: `--mic-gain <dB>`, `--mic-noise-suppression`.
+- CLI: `--mic-gain <dB>`, `--mic-noise-suppression`, `--mic-compressor <0-100>`.
 
 ### Where it runs
 
@@ -1552,9 +1565,11 @@ Easy-MIC-Booster (same author, MIT OR Apache-2.0).
 
 ### UI, emulator and open points
 
-- **UI**: `ui/mic_processing.rs` under Input Source while it is not Off. Gain,
-  Noise suppression (+ Strength), Noise gate (left end: Off). Sliders save
-  when let go.
+- **UI**: the "Microphone adjustments" dialog (`ui/mic_processing.rs`), opened
+  from a row under Input Source. The row is disabled while the mode is Off. The
+  dialog has one switch for everything and four sliders: Gain, Noise
+  suppression, Noise gate and Compressor (left end: Off, except for Gain).
+  Sliders save when let go.
 - **Emulator**: `run_test.py --voice msbc-gain` (`--mic-gain 6`: mic.wav's
   tone 6 dB louder). With `--mic-noise-suppression`, the steady 1.5 kHz test
   tone is removed (as noise), so no case checks it.

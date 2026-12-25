@@ -162,7 +162,7 @@ Verwenden Sie den Geräte-Manager (Rechtsklick auf **Start**), wenn der Adapter 
 
 ## Schritt 3: Kopfhörer finden {#headphones}
 
-Versetzen Sie die Kopfhörer in den Kopplungsmodus und klicken Sie unter **Audiogeräte** auf **Geräte suchen**. Die Suche läuft 30 Sekunden lang. Im Assistenten läuft die Suche, bis ein Gerät verbunden ist.
+Versetzen Sie die Kopfhörer in den Kopplungsmodus und klicken Sie unter **Audiogeräte** auf **Gerät hinzufügen > Geräte suchen**. Die Suche läuft 30 Sekunden lang. Im Assistenten läuft die Suche, bis ein Gerät verbunden ist.
 
 ### Die Adresse von Hand eingeben {#entering-the-address-by-hand}
 

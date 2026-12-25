@@ -162,7 +162,7 @@ Utilisez le Gestionnaire de périphériques (clic droit sur **Démarrer**) si l'
 
 ## Étape 3 : trouver votre casque {#headphones}
 
-Mettez le casque en mode d'association, puis cliquez sur **Rechercher** dans **Périphériques audio**. La recherche dure 30 secondes. Dans l'assistant, la recherche continue jusqu'à ce qu'un appareil se connecte.
+Mettez le casque en mode d'association, puis cliquez sur **Ajouter un appareil > Rechercher** dans **Périphériques audio**. La recherche dure 30 secondes. Dans l'assistant, la recherche continue jusqu'à ce qu'un appareil se connecte.
 
 ### Saisir l'adresse à la main {#entering-the-address-by-hand}
 

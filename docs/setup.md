@@ -161,7 +161,7 @@ Use Device Manager (right-click **Start**) if the adapter is missing from BlueCa
 
 ## Step 3: Find Your Headphones {#headphones}
 
-Put the headphones into pairing mode, then press **Scan Devices** on **Audio Devices**. The scan runs for 30 seconds. In the wizard, the scan continues until a device connects.
+Put the headphones into pairing mode, then press **Add a device > Scan Devices** on **Audio Devices**. The scan runs for 30 seconds. In the wizard, the scan continues until a device connects.
 
 ### Entering the address by hand {#entering-the-address-by-hand}
 
