@@ -61,10 +61,10 @@ Windows' driver store. Commands that change a cable need an elevated prompt.
 A change to one cable does not interrupt the others. If a program is using the
 cable, a new name or rate only takes effect after Windows restarts.
 
-**After `rate` or a driver update, some apps need the cable chosen again.** Windows
-keeps the volume, but gives the speaker and the microphone new IDs. Apps that
-remember the old ID no longer find them. Windows 11 24H2 and newer also have a
-stable ID, which does not change.
+**After `rate` or a driver update, you may need to choose the cable again in some
+apps.** Windows keeps the volume, but gives the speaker and the microphone new IDs.
+Apps that remember the old IDs no longer find the devices. Windows 11 24H2 and newer
+also have a stable ID, which does not change.
 
 Other programs can use the same functions through the library `audio-cables`,
 in `cables/`.
@@ -151,25 +151,26 @@ need someone signed in to the guest, because Windows plays silence until then.
 | `abandon` | Exits with reads pending |
 | `meter <seconds>` | Shows the loudest sample any program plays |
 | `cycle <times>` | Opens, starts, stops, resets and closes streams of every kind |
-| `stalls <seconds>` | Shows how often the PC itself stands still. Needs no audio device |
+| `stalls <seconds>` | Shows how often the PC itself stalls. Needs no audio device |
 
 With several cables, set `AUDIO_CHECK_CABLE` to the number of the one to test. To
 run a test on another audio device, set `AUDIO_CHECK_DEVICE` to a part of its
 name.
 
 If audio is lost, set `AUDIO_CHECK_STALLS` to `1` and run the test again. The tool
-then watches the PC at the same time, and shows for every loss whether the PC stood
-still just before it.
+then also watches the PC, and shows whether the PC stalled just before each loss.
 
 ## Test results
 
 Windows 11 build 26300.10251 in VMware on 2026-12-24 and 25, with the standard checks
 and I/O verification of Driver Verifier on. Windows used 4 virtual processors. The
-driver caused no blue screen. The guest froze several times, also without the
-driver, see [Freezes of the guest](#freezes-of-the-guest).
+driver caused no blue screen. The guest froze several times, even without the
+driver. See [Freezes of the guest](#freezes-of-the-guest).
 
-The current version was tested on 2026-12-25. Results marked with † are from the
-version before, in which the cable did not wait for late programs yet.
+**The newest driver change has not run in the VM yet.** Commit `5c0b35143` changes when
+a wait ends and when a playing stream starts. The results are from the version just
+before it, tested on 2026-12-25. Results marked with † are even older, from before
+the cable waited for late programs.
 
 Nobody was signed in to the guest. This limits what we know about shared mode;
 see [Not tested](#not-tested).
@@ -181,13 +182,14 @@ see [Not tested](#not-tested).
 | Speaker and microphone appear | Yes, with the cable's name and 48 kHz as the engine's format |
 | Speaker to microphone, all 12 formats, event-driven and timer-driven, 2 s each | All frames identical |
 | The same with 48 kHz, 24-bit, event-driven, 60 s | All frames identical in 5 runs of 5 |
-| The same for one hour | All 172,800,000 frames identical. The cable waited 10.2 s |
+| The same for one hour | All 172,800,000 frames identical. The cable waited 10.2 s. The host was mostly idle |
+| Three hours, 48 kHz, 16-bit, event-driven, host 67 % busy on average | **Failed:** the recording lost 30 packets of 10 ms in 19 places. The cable waited 181 s |
 | 3 ms period, event-driven, 20 s | All frames identical in the last 5 runs of 5. Two of the earlier runs lost one packet each, with the host 97 and 98 % busy |
 | Delay from the program's write to the recording, 10 ms period | Event-driven 10 to 20 ms, timer-driven 103 to 118 ms (medians of the runs) |
 | The same with a 3 ms period, event-driven | 3.1 to 5.9 ms |
 | Private device and microphone at the same time, 20 s | All frames identical at both ends, 3 runs of 3. An earlier run lost one packet |
-| Recording at 44.1 kHz while 48 kHz plays † | A new recording is refused. One that runs already gets silence, and `status` shows both rates |
-| Record silence, event-driven, 20 minutes | No packet lost. The recording is 3.5 s shorter than the PC's clock, exactly as long as the cable waited |
+| Recording at 44.1 kHz while 48 kHz plays † | A new recording is refused. A recording that is already running gets silence, and `status` shows both rates |
+| Record silence, event-driven, 20 minutes | No packet lost. The recording is 3.5 s shorter than the time on the PC's clock, exactly the time the cable waited |
 | Shared mode, playing and recording, all rate settings † | Runs without a glitch. The samples are not compared |
 
 ### Several cables
@@ -198,9 +200,9 @@ see [Not tested](#not-tested).
 | 8 cables at the same time, 12 runs of 8 s | All frames identical in all 96 recordings |
 | 16 cables at the same time, 8 s † | All frames identical |
 | Add, rename, limit and remove other cables while one plays for 30 s | The playing cable's frames are all identical |
-| Rename or limit a cable while it plays | It plays on. The tool says that Windows has to restart. The new name and rate are there afterwards |
+| Rename or limit a cable while it plays | The cable keeps playing. The tool says that Windows has to restart. The new name and rate apply after the restart |
 | Remove a cable while a program uses it † | The removal waits until the program is done |
-| Disable a cable while it plays, or while its private device is open † | Windows asks for a restart, and the cable plays on |
+| Disable a cable while it plays, or while its private device is open † | Windows asks for a restart, and the cable keeps playing |
 | Disable and enable an idle cable † | 5 times |
 | Restart Windows | Same numbers, names, rates and endpoint IDs |
 | Update the driver three times, then `rate`, with 4 cables | Same numbers, names, rates, volumes and stable IDs, **but new endpoint IDs** |
@@ -220,7 +222,7 @@ to 2.5 s. The slowest one we noted took 5 s. With 64 cables:
 
 | Test | Result |
 |---|---|
-| Exclusive mode, event-driven, 20 s | No glitch. The stream is behind the PC's clock only by the time the cable waited |
+| Exclusive mode, event-driven, 20 s | No glitch. The stream lags the PC's clock only by the time the cable waited |
 | Shared mode, event-driven, 10 s | The same |
 | Speaker to the private device, all 12 formats, event-driven and timer-driven, 2 s each | All frames identical |
 | The same with 48 kHz, 24-bit, event-driven, 60 s | All frames identical in 5 runs of 5 |
@@ -232,14 +234,15 @@ to 2.5 s. The slowest one we noted took 5 s. With 64 cables:
 
 ### Lost audio in the VM
 
-**Solved, with one limit.** Very rarely, a recording still loses one packet when the
-host is almost fully busy. [Cable time](../../docs/virtual-audio-driver-dev.md#cable-time)
-explains why. Before the change, event-driven runs of 20 s or more often lost audio
-in the VM. No sample ever had
-a wrong value. Some arrived too late, and the recording had silence or a jump
-there.
+**Lost audio is now much rarer, but still happens on a busy host.** A recording
+program that is late while the rest of the PC runs normally still loses packets. In
+three hours on a busy host, the loss was 0.3 s of audio. An hour on an idle host
+lost nothing. [Cable time](../../docs/virtual-audio-driver-dev.md#cable-time)
+explains why. Before the cable could wait, event-driven runs of 20 s or more often
+lost audio in the VM. No sample ever had a wrong value. Some samples arrived too
+late, and the recording had silence or a jump there.
 
-The VM itself stands still at times. `audio-check stalls` measures this without
+The VM itself stalls at times. `audio-check stalls` measures this without
 any audio. Each time, all four processors stop together.
 
 | `stalls` | 10 ms or more | Longest |
@@ -248,14 +251,15 @@ any audio. Each time, all four processors stop together.
 | 70 s, while recording silence | 11 times | 85 ms; the recording lost 12 packets |
 | 70 s, while recording silence, second run | 6 times | 29 ms; the recording lost 4 packets |
 
-An event-driven program has 10 ms for each packet, so it is late when the VM
-stops for longer. The stops also happen without the driver.
+An event-driven program has 10 ms for each packet, so the program is late when the
+VM stalls for longer. The VM also stalls without the driver.
 
-**The cause of the losses:** we compared each loss with the stops just before it.
-In the old version, 349 of 351 losses came within 40 ms after a stop of 3 ms or
-more. Such a stop is close to between 50 and 63 % of all moments anyway, but most
-losses came less than 1 ms after one. The stops were the trigger. The mistake was
-ours: the cable's clock ran on, past audio that was not written or read yet.
+**The cause of the losses:** we compared each loss with the stalls just before it.
+In the old version, 349 of 351 losses came within 40 ms after a stall of 3 ms or
+more. Between 50 and 63 % of all moments fall within 40 ms of such a stall anyway.
+However, most losses came less than 1 ms after a stall. The stalls were the trigger.
+The mistake was ours: the cable's clock kept running past audio that was not written
+or read yet.
 
 | 60 s, exclusive mode, event-driven, host 87 to 100 % busy | Before | Now |
 |---|---|---|
@@ -265,12 +269,12 @@ ours: the cable's clock ran on, past audio that was not written or read yet.
 The host was less busy at the end of the 5 runs. The cable waited 0.2 to 2.2 s in
 each run of `loop`.
 
-A part of the old losses came from the test tool. It moved its growing buffer while
-it recorded, and missed about 100 ms each time. It now reserves the memory before
-it starts.
+Some of the old losses came from the test tool. The tool moved its growing buffer
+during recording, and missed about 100 ms each time. The tool now reserves the
+memory before recording starts.
 
 [Cable time](../../docs/virtual-audio-driver-dev.md#cable-time) explains how the
-waiting works, and what it cannot do.
+waiting works, and what waiting cannot fix.
 
 ### Not tested
 
@@ -281,14 +285,15 @@ waiting works, and what it cannot do.
   cables. Both need someone signed in.
 - **Protected audio.** The driver sends silence for a stream that Windows marks
   as protected, but we had no such stream.
-- **Sleep and wake-up.**
-- **Runs of more than an hour.**
+- **Sleep and wake-up on a real PC.** One attempt in the VM showed no crash, but the
+  test programs gave up. The [checklist](../../docs/virtual-audio-driver-dev.md#vm-checklist)
+  says why the VM is not suitable.
 - **Windows 10, ARM64 and a real PC.**
 
 ### Freezes of the guest
 
 The guest has frozen six times, without a blue screen or a crash dump. **Two of the
-freezes happened without our driver**, so we see VMware on a busy host as the cause.
+hangs happened without our driver**, so we see VMware on a busy host as the cause.
 
 - **First hang:** the speaker was playing, and Driver Verifier was off. We
   could not reproduce this hang, and its cause is unknown.
@@ -298,7 +303,7 @@ freezes happened without our driver**, so we see VMware on a busy host as the ca
   program was not running, and our driver was not active on any processor.
 - **Third hang** (2026-12-24): a test was playing and recording. Two processors no
   longer took interrupts, and two waited for an answer from another one. We paused
-  the VM and let it go on. The guest then worked again, and the test ran to its end.
+  and resumed the VM. The guest then worked again, and the test ran to its end.
 - **Fourth hang** (2026-12-25): no test was running, and the driver was loaded.
   Three processors no longer took interrupts. One of them was waiting for an answer
   from the others. All four were running PowerShell.
@@ -307,13 +312,18 @@ freezes happened without our driver**, so we see VMware on a busy host as the ca
   restart that followed. Driver Verifier was still on, but checked no driver. Our
   driver had been loaded earlier, before the package was removed.
 
-A pause of the VM ended each of the last four hangs. Our driver was not on any
-processor's stack in the hangs we examined. The host was 81 to 100 % busy in the last
-four, and VMware shares it with Hyper-V. A deadlock inside Windows would not go away
-with a pause.
+Pausing the VM ended each of the last four hangs. Our driver was not on any
+processor's stack in the hangs we examined. The host was 81 to 100 % busy during the
+last four, and VMware shares the host with Hyper-V. Pausing the VM would not clear a
+deadlock inside Windows.
 
 One gap remains. After a fresh start in which our driver was never loaded, the guest
 did not freeze in 8 minutes, but the host was less busy then.
+
+### Memory
+
+The driver's own memory (pool tag `BCau`) stayed at 8 blocks and 524,288 bytes with
+8 cables, in runs of 20 minutes, one hour and three hours.
 
 ## Layout
 
@@ -330,7 +340,7 @@ did not freeze in 8 minutes, but the host was less busy then.
 | `src/reader.rs` | The private device and its pending reads |
 | `src/format.rs` | The audio formats and the kernel streaming GUIDs |
 | `src/acx.rs`, `src/wdf.rs` | ACX and WDF helpers for Rust |
-| `packet-clock/` | Clock and packet arithmetic, the inside of a cable, and cable time (`hold.rs`); needs no WDK |
+| `packet-clock/` | Clock and packet arithmetic, a cable's internals, and cable time (`hold.rs`); needs no WDK |
 | `cables/` | The library `audio-cables` and the tool `audio-cable` |
 | `audio-check/` | The test tool for the VM; an ordinary Windows program |
 | `build.rs`, `acx-bindings.h` | The bindings described below |
