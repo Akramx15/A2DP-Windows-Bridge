@@ -28,6 +28,8 @@ HINT_KEY = re.compile(r"^tooltip\.|[._](?:help|hint|tip|tooltip)$")
 HINT_LIMIT = 120
 LONG_HINTS = {
     "tooltip.codec_fallback_help": 188,
+    # Its pair for the other systems: "computers" for "PCs"
+    "tooltip.codec_fallback_help_system": 190,
 }
 
 

@@ -38,7 +38,7 @@ const KEY_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(25);
 
 /// All packet types with 1, 3 and 5 slots, EDR included (its bits forbid)
-const PACKET_TYPES: u16 = 0xCC18;
+pub(crate) const PACKET_TYPES: u16 = 0xCC18;
 /// A shorter encryption key can be guessed: a device in between may have
 /// talked both ends into it (KNOB). The least the Security Manager accepts
 /// as well.

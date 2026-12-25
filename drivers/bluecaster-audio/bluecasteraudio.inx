@@ -59,52 +59,10 @@ KmdfService = BlueCasterAudio, BlueCasterAudio_WdfSection
 [BlueCasterAudio_WdfSection]
 KmdfLibraryVersion = $KMDFVERSION$
 
-; ---- Audio interfaces ----
-
-; The reference strings are the circuits' names in src/endpoint.rs
-[BlueCasterAudio_Install.NT.Interfaces]
-AddInterface = %KSCATEGORY_AUDIO%,    %KSNAME_Speaker%, BlueCasterAudio_Speaker
-AddInterface = %KSCATEGORY_RENDER%,   %KSNAME_Speaker%, BlueCasterAudio_Speaker
-AddInterface = %KSCATEGORY_REALTIME%, %KSNAME_Speaker%, BlueCasterAudio_Speaker
-AddInterface = %KSCATEGORY_AUDIO%,    %KSNAME_Microphone%, BlueCasterAudio_Microphone
-AddInterface = %KSCATEGORY_CAPTURE%,  %KSNAME_Microphone%, BlueCasterAudio_Microphone
-AddInterface = %KSCATEGORY_REALTIME%, %KSNAME_Microphone%, BlueCasterAudio_Microphone
-
-[BlueCasterAudio_Speaker]
-AddReg = BlueCasterAudio_Speaker_AddReg
-
-[BlueCasterAudio_Speaker_AddReg]
-HKR,,CLSID,,%KSPROXY_CLSID%
-HKR,,FriendlyName,,%SpeakerName%
-; Event-driven streams, for every kind of endpoint of this interface
-HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
-HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
-
-[BlueCasterAudio_Microphone]
-AddReg = BlueCasterAudio_Microphone_AddReg
-
-[BlueCasterAudio_Microphone_AddReg]
-HKR,,CLSID,,%KSPROXY_CLSID%
-HKR,,FriendlyName,,%MicrophoneName%
-HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
-HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+; The driver registers the audio interfaces itself (src/interface.rs)
 
 [Strings]
-KSNAME_Speaker    = "Speaker0"
-KSNAME_Microphone = "Microphone0"
-
-KSPROXY_CLSID       = "{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
-KSCATEGORY_AUDIO    = "{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
-KSCATEGORY_RENDER   = "{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
-KSCATEGORY_CAPTURE  = "{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
-KSCATEGORY_REALTIME = "{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
-KSNODETYPE_ANY      = "{00000000-0000-0000-0000-000000000000}"
-PKEY_AudioEndpoint_Association               = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
-PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
-
 ProviderName = "BlueCaster"
 DiskName     = "BlueCaster Audio Driver Disk"
 DeviceDesc   = "BlueCaster"
 ServiceDesc  = "BlueCaster virtual audio device driver"
-SpeakerName  = "BlueCaster speaker"
-MicrophoneName = "BlueCaster microphone"

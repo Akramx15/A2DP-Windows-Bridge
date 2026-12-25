@@ -271,6 +271,7 @@ impl Capture {
     pub fn open(source: &Source, options: &CaptureOptions) -> Result<Capture, CaptureError> {
         if let Some(agent) = remote::agent().filter(|_| !opens_here(source, remote::generated_in_agent())) {
             let (format, channel_mask, channel) = agent.open(source, options)?;
+            remote::check_format(format)?;
             return Ok(Capture { format, channel_mask, backend: Some(Backend::Remote(channel)) });
         }
         Capture::open_local(source, options)

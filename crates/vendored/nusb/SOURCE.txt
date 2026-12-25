@@ -43,6 +43,15 @@ Changed:
   0.2.8 does not wrap. Its OVERLAPPED structures set the low bit of hEvent,
   so nusb's thread-pool completion callback never sees them.
 
-To update: copy the new release the same way and apply both changes again
-(or drop the vendored copy once nusb has isochronous transfers or exposes
-the handle).
+- src/isoch.rs and src/platform/linux_usbfs/device/isoch.rs (new),
+  src/lib.rs, src/device.rs (Interface::isoch_endpoint), and in
+  src/platform/linux_usbfs mod.rs, device.rs, transfer.rs and usbfs.rs:
+  isochronous transfers on Linux and Android (nusb::isoch), which nusb 0.2.8
+  does not have. A transfer's URB is allocated with room for its packet
+  descriptors behind it; submitting, reaping and cancelling are nusb's own.
+  hci-transport uses it for the SCO pipes of a Bluetooth adapter
+  (usb_link::usbfs::isoch).
+
+To update: copy the new release the same way and apply these changes again
+(or drop the vendored copy once nusb has isochronous transfers and what else
+is listed here).

@@ -1524,7 +1524,7 @@ impl HostApp {
         let Some(ev) = event_type(p) else { return };
         // Events from the controller (not BTstack's own 0x60..0xFE)
         if ev < 0x60 || ev == HCI_EVENT_VENDOR_SPECIFIC {
-            self.shared.update(|s| s.controller_events += 1);
+            self.shared.count_controller_event();
         }
         if ev == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS && self.streaming {
             let now = Instant::now();
@@ -1543,7 +1543,7 @@ impl HostApp {
         }
         if ev == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS {
             tracing::trace!("HCI completed packets: {:02X?}", p.get(2..));
-            for (handle, n) in completed_counts(p) {
+            for (handle, n) in btstack_sys::events::completed_packets(p) {
                 *self.completed_by_handle.entry(handle).or_default() += u64::from(n);
             }
         }
@@ -3519,17 +3519,6 @@ fn find_bcm_hcd(dir: &Path, adapters: &[(u16, u16)]) -> Option<PathBuf> {
     None
 }
 
-/// (handle, count) pairs of a Number Of Completed Packets event
-fn completed_counts(p: &[u8]) -> Vec<(u16, u16)> {
-    let n = p.get(2).copied().unwrap_or(0) as usize;
-    (0..n)
-        .filter_map(|i| {
-            let at = 3 + 4 * i;
-            Some((le16(p, at)? & 0x0FFF, le16(p, at + 2)?))
-        })
-        .collect()
-}
-
 /// The button of an AVRCP pass-through operation; None for one that has
 /// no name in the IPC (numbers, channels, menus)
 fn avrcp_button(op: u8) -> Option<Button> {
@@ -3570,8 +3559,8 @@ fn return_bytes(bytes: &[u8], local_address: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        ConnectFailure, avrcp_button, completed_counts, key_turned_down, missing_loader_warning, remove_alias,
-        return_bytes, signaling_failure,
+        ConnectFailure, avrcp_button, key_turned_down, missing_loader_warning, remove_alias, return_bytes,
+        signaling_failure,
     };
     use crate::Button;
     use btstack_sys::consts::*;
@@ -3741,7 +3730,11 @@ mod tests {
     #[test]
     fn counts_completed_packets_by_handle() {
         let p = [0x13, 9, 2, 0x00, 0x04, 1, 0, 0x00, 0x22, 3, 0];
-        assert_eq!(completed_counts(&p), vec![(0x0400, 1), (0x0200, 3)]);
+        let counts = |p: &[u8]| btstack_sys::events::completed_packets(p).collect::<Vec<_>>();
+        assert_eq!(counts(&p), [(0x0400, 1), (0x0200, 3)]);
+        // More entries announced than sent, or none at all: what is there
+        assert_eq!(counts(&p[..9]), [(0x0400, 1)]);
+        assert_eq!(counts(&p[..2]), []);
     }
 
     #[test]

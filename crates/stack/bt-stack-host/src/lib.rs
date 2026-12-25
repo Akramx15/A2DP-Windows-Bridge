@@ -99,6 +99,8 @@ pub struct StackHost {
     /// LE devices are asked for, not only classic devices' LE keys
     le_audio: bool,
     asha: bool,
+    /// Windows' LE devices are on the same controller
+    shares_radio: bool,
     a2dp: bt_api::A2dpSetup,
     voice: voice::Settings,
     stats: Arc<LinkStats>,
@@ -122,6 +124,7 @@ fn tuning() -> Tuning {
         controller_media_max: m::controller_media_max(),
         packet_dump: m::packet_dump(),
         media_flush_off: m::media_flush_off(),
+        keep_bitrate_on_slow_link: m::keep_bitrate_on_slow_link(),
     }
 }
 
@@ -183,6 +186,7 @@ impl StackHost {
         let loader = firmware::setup(firmware);
         // An adapter that got no firmware from here
         let bare = transport.kind() == TransportKind::Usb && loader.is_none();
+        let shares_radio = transport.kind() == TransportKind::SharedRadio;
         let (events, events_out) = mpsc::channel();
         let shared = Arc::new(Shared::new(events.clone(), stats.clone()));
         let keys = Keys::new(link_key_file);
@@ -211,7 +215,7 @@ impl StackHost {
                     .iter()
                     .map(|e| LocalEndpoint { codec_type: e.codec_type, info: e.caps.clone() })
                     .collect(),
-                le: bonds.is_on(),
+                le: bonds.is_on() || shares_radio,
                 battery,
                 voice,
                 random: bt_stack::random,
@@ -277,6 +281,7 @@ impl StackHost {
             voice: voice::Settings::new(voice),
             le_audio,
             asha,
+            shares_radio,
             a2dp,
             stats,
             events: Mutex::new(Some(events_out)),
@@ -289,6 +294,9 @@ impl StackHost {
             hid_counters: Arc::default(),
         };
         bt_api::A2dpSource::set_media_payload_limit(&host, media_payload_limit);
+        if shares_radio {
+            host.scan_for_windows();
+        }
         Ok(host)
     }
 

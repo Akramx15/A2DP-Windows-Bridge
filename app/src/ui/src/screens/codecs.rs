@@ -1866,34 +1866,16 @@ impl DeviceCodecs {
                     .children(tabs)
                     .children(hide)
                     .when(!card.no_bit_rate, |d| {
-                        d.child(ui::field(
-                            t("connection.quality"),
-                            Some(t("tooltip.quality").into()),
-                            None,
-                            value_box(kbps, cx),
-                            cx,
-                        ))
+                        d.child(ui::field(t("connection.quality"), None, None, value_box(kbps, cx), cx))
                     })
-                    .child(ui::field(
-                        t("connection.sample_rate"),
-                        Some(t("tooltip.sample_rate").into()),
-                        None,
-                        rate_control,
-                        cx,
-                    ))
+                    .child(ui::field(t("connection.sample_rate"), None, None, rate_control, cx))
                     // LC3 and the call codecs carry 16-bit samples
-                    .child(ui::field(
-                        t("connection.bit_depth"),
-                        Some(t("tooltip.bit_depth").into()),
-                        None,
-                        value_box(t("bitdepth.16"), cx),
-                        cx,
-                    ))
+                    .child(ui::field(t("connection.bit_depth"), None, None, value_box(t("bitdepth.16"), cx), cx))
                     // The call link and the microphone are one channel
                     .when(mono, |d| {
                         d.child(ui::field(
                             t("ui.diag.cd_channel_mode"),
-                            Some(t("tooltip.channel_mode").into()),
+                            None,
                             None,
                             value_box(t("ui.diag.cd_mode.mono"), cx),
                             cx,

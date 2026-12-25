@@ -1,12 +1,14 @@
 //! One physical controller shared by this host (classic audio) and Windows
-//! (BLE central, through its virtual controller).
+//! (through its virtual controller).
 //!
 //! The virtual controller answers Windows' initialization itself; the
-//! broker gets the rest of Windows' commands and data. Only the selected
-//! peripherals can be connected, at most [`MAX_LINKS`] at a time. Physical
-//! ACL handles never overlap because one controller allocates them; every
-//! event and data packet is routed to this host or to Windows by its
-//! handle. Commands to the controller go one at a time, whoever sent them.
+//! broker gets the rest of Windows' commands and data. Windows connects to
+//! the selected LE peripherals, and to any classic device that is not this
+//! host's ([`classic`]), at most [`MAX_LINKS`] at a time. Physical ACL
+//! handles never overlap because one controller allocates them; every event
+//! and data packet is routed to this host or to Windows by its handle, or by
+//! its address while there is no handle. Commands to the controller go one
+//! at a time, whoever sent them. Its data buffers are split ([`credits`]).
 //!
 //! Packets are H4: the packet type first.
 
@@ -14,8 +16,13 @@ use std::collections::{HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use super::SharedPeerLink;
+use classic::{Classic, Owner};
+use credits::Credits;
 
-/// Windows-owned LE links at a time: each takes airtime from classic audio
+mod classic;
+mod credits;
+
+/// Windows' links at a time, LE and classic: each takes airtime from audio
 pub(crate) const MAX_LINKS: usize = 3;
 /// An accept-list connection goes to the selected peripheral that advertised
 /// last; another one advertising while that one has been quiet this long
@@ -32,7 +39,6 @@ const EVENT: u8 = 4;
 
 const OP_DISCONNECT: u16 = 0x0406;
 const OP_CREATE_CONNECTION: u16 = 0x0405;
-const OP_ACCEPT_SYNC: u16 = 0x0419;
 const OP_RESET: u16 = 0x0C03;
 const OP_READ_BUFFER_SIZE: u16 = 0x1005;
 const OP_LE_READ_BUFFER_SIZE: u16 = 0x2002;
@@ -52,15 +58,24 @@ const OP_LE_EXT_CREATE: u16 = 0x2043;
 
 /// Commands whose first argument is a connection handle: this host's are
 /// refused on Windows' links, Windows' are let through only on them
-pub(crate) const LINK_COMMANDS: [u16; 16] = [
-    0x0406, 0x041D, 0x0C2D, 0x1405, 0x1408, 0x1403, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022,
+pub(crate) const LINK_COMMANDS: [u16; 30] = [
+    0x0406, 0x040F, 0x0411, 0x0413, 0x041B, 0x041C, 0x041D, 0x041F, 0x0803, 0x0804, 0x0807, 0x0809, 0x080C, 0x080D,
+    0x0C2D, 0x0C36, 0x0C37, 0x1403, 0x1405, 0x1408, 0x2013, 0x2016, 0x2019, 0x201A, 0x201B, 0x2020, 0x2021, 0x2022,
     0x2030, 0x2032,
 ];
 /// Of those, the ones answered with Command Status
-const ASYNC_COMMANDS: [u16; 6] = [0x0406, 0x041D, 0x2013, 0x2016, 0x2019, 0x2032];
+const ASYNC_COMMANDS: [u16; 15] = [
+    0x0406, 0x040F, 0x0411, 0x0413, 0x041B, 0x041C, 0x041D, 0x041F, 0x0803, 0x0804, 0x0807, 0x2013, 0x2016, 0x2019,
+    0x2032,
+];
 
 fn is_create(op: u16) -> bool {
     op == OP_LE_CREATE || op == OP_LE_EXT_CREATE
+}
+
+/// Create Connection: a classic page
+pub(crate) fn is_page(packet: &[u8]) -> bool {
+    packet.first() == Some(&CMD) && u16_at(packet, 1) == OP_CREATE_CONNECTION
 }
 
 /// Little-endian u16 at `pos`, 0 past the end
@@ -141,6 +156,8 @@ pub(crate) trait Io {
     fn bd_addr(&mut self, _addr: [u8; 6]) {}
     /// A Windows link came up (true), or the last one ended (false)
     fn links_changed(&mut self, _any: bool) {}
+    /// What the broker decided by itself, for the trace: never an address
+    fn decided(&mut self, _what: &'static str) {}
 }
 
 /// A selected peripheral: what the radio saw of it, and its link to Windows
@@ -206,6 +223,9 @@ enum Origin {
     Internal,
     /// A connection the broker made for Windows to another peripheral
     Retarget,
+    /// A classic operation Windows waits for: it had its Command Status
+    /// when the broker took it
+    Air,
 }
 
 /// A Windows connection as sent to the controller
@@ -223,7 +243,8 @@ pub(crate) struct Broker {
     clock: Clock,
     cmdq: VecDeque<(Origin, Vec<u8>)>,
     inflight: Option<(Origin, u16)>,
-    credits: u8,
+    /// Commands the controller takes now
+    slots: u8,
     /// The peer a Windows connection is being made to
     pub connecting: Option<usize>,
     create: Option<Create>,
@@ -240,6 +261,8 @@ pub(crate) struct Broker {
     create_alias: Option<u16>,
     guest_le_mask: u64,
     accept_list: HashSet<[u8; 6]>,
+    classic: Classic,
+    credits: Credits,
 }
 
 impl Broker {
@@ -257,7 +280,7 @@ impl Broker {
             clock,
             cmdq: VecDeque::new(),
             inflight: None,
-            credits: 1,
+            slots: 1,
             connecting: None,
             create: None,
             create_started: None,
@@ -270,19 +293,42 @@ impl Broker {
             create_alias: None,
             guest_le_mask: 0,
             accept_list: HashSet::new(),
+            classic: Classic::default(),
+            credits: Credits::default(),
         }
     }
 
     // ---- the Windows links -------------------------------------------
 
-    /// The peer whose Windows link `handle` is
+    /// This host's audio devices: Windows cannot connect to them
+    pub(crate) fn set_audio_devices(&mut self, devices: &[String]) {
+        self.classic.set_devices(devices);
+    }
+
+    /// The peer whose Windows LE link `handle` is
     fn link(&self, handle: u16) -> Option<usize> {
         let handle = handle & 0x0FFF;
         self.peers.iter().position(|p| p.handle == Some(handle))
     }
 
     fn links(&self) -> usize {
-        self.peers.iter().filter(|p| p.handle.is_some()).count()
+        self.peers.iter().filter(|p| p.handle.is_some()).count() + self.classic.links()
+    }
+
+    /// Of [`MAX_LINKS`]: Windows' links, and the classic ones it waits for
+    fn taken(&self) -> usize {
+        self.links() + self.classic.pages()
+    }
+
+    /// The link is Windows'
+    fn of_windows(&self, handle: u16) -> bool {
+        self.link(handle).is_some() || self.classic.owner(handle) == Some(Owner::Windows)
+    }
+
+    /// The link is not this host's: Windows', or being ended after Windows
+    /// left
+    fn not_ours(&self, handle: u16) -> bool {
+        self.link(handle).is_some() || matches!(self.classic.owner(handle), Some(Owner::Windows | Owner::Nobody))
     }
 
     pub(crate) fn any_link(&self) -> bool {
@@ -335,12 +381,12 @@ impl Broker {
     }
 
     fn pump(&mut self, io: &mut dyn Io) {
-        if self.inflight.is_some() || self.credits == 0 {
+        if self.inflight.is_some() || self.slots == 0 {
             return;
         }
         let Some((origin, packet)) = self.cmdq.pop_front() else { return };
         self.inflight = Some((origin, u16_at(&packet, 1)));
-        self.credits -= 1;
+        self.slots -= 1;
         io.physical(&packet);
     }
 
@@ -350,7 +396,7 @@ impl Broker {
         match packet.first() {
             Some(&CMD) => {
                 let op = u16_at(packet, 1);
-                if LINK_COMMANDS.contains(&op) && self.link(u16_at(packet, 4)).is_some() {
+                if LINK_COMMANDS.contains(&op) && self.not_ours(u16_at(packet, 4)) {
                     io.primary(&if ASYNC_COMMANDS.contains(&op) { status_event(op, 0x02) } else { complete(op, 0x02) });
                     return false;
                 }
@@ -365,8 +411,10 @@ impl Broker {
                             let [lo, hi] = h.to_le_bytes();
                             io.guest(&[EVENT, 0x05, 4, 0, lo, hi, 0x16]);
                             self.peers[i].link_down();
+                            self.credits.link_down(h);
                         }
                     }
+                    self.classic_reset(io);
                     if had_links {
                         io.links_changed(false);
                     }
@@ -374,14 +422,22 @@ impl Broker {
                     self.create = None;
                     self.retarget = None;
                 }
-                self.queue(io, Origin::Primary, packet.to_vec());
+                if packet.len() < 4 {
+                    self.queue(io, Origin::Primary, packet.to_vec());
+                } else if let Some(packet) = self.classic_primary(io, op, packet) {
+                    self.queue(io, Origin::Primary, packet);
+                }
+                self.classic_step(io);
                 false
             }
             Some(2 | 3 | 5) => {
-                if self.link(u16_at(packet, 1)).is_some() {
+                if self.not_ours(u16_at(packet, 1)) {
                     return false;
                 }
                 io.physical(packet);
+                if packet[0] == ACL {
+                    self.classic.audio((self.clock)(), packet.len());
+                }
                 true
             }
             _ => false,
@@ -422,11 +478,16 @@ impl Broker {
     /// controller answers it
     pub(crate) fn guest_packet(&mut self, io: &mut dyn Io, packet: &[u8]) -> bool {
         if packet.first() == Some(&ACL) {
-            if let Some(i) = self.link(u16_at(packet, 1)) {
-                io.physical(packet);
+            let handle = u16_at(packet, 1) & 0x0FFF;
+            let peer = self.link(handle);
+            if let Some(i) = peer {
                 let p = &mut self.peers[i];
                 p.tx_packets += 1;
                 p.tx_bytes += packet.len().saturating_sub(5) as u64;
+            }
+            if self.of_windows(handle) {
+                self.credits.push(peer.is_some(), handle, packet);
+                self.send_guest_data(io);
             }
             return true;
         }
@@ -436,12 +497,6 @@ impl Broker {
         let op = u16_at(packet, 1);
         let p = &packet[4..];
         match op {
-            // BR/EDR belongs to the audio host. Windows may page old
-            // paired devices as soon as it recognizes the real address.
-            OP_CREATE_CONNECTION | OP_ACCEPT_SYNC => {
-                io.guest(&status_event(op, 0x0C));
-                return true;
-            }
             OP_RESET => {
                 self.guest_closed(io);
                 // As a controller after a reset: Windows sets these again
@@ -489,21 +544,34 @@ impl Broker {
         }
         if LINK_COMMANDS.contains(&op) {
             tracing::debug!(target: "shared_radio", "Windows link command {op:04x}");
-            if p.len() < 2 || self.link(u16_at(p, 0)).is_none() {
+            if p.len() < 2 || !self.of_windows(u16_at(p, 0)) {
                 self.deny(io, op, 0x02);
             } else {
                 self.queue(io, Origin::Guest, packet.to_vec());
             }
             return true;
         }
-        false
+        self.classic_command(io, op, packet)
+    }
+
+    /// Windows' data goes to the controller as far as its share of the
+    /// buffers allows
+    fn send_guest_data(&mut self, io: &mut dyn Io) {
+        while let Some(packet) = self.credits.next() {
+            io.physical(&packet);
+        }
     }
 
     /// Windows' LE Create Connection (legacy or extended), rewritten to one
     /// selected peripheral and to the controller's scan family
     fn guest_create(&mut self, io: &mut dyn Io, op: u16, p: &[u8]) {
-        if self.connecting.is_some() || self.links() >= MAX_LINKS || !self.audio_ready {
+        if self.connecting.is_some() || self.taken() >= MAX_LINKS || !self.audio_ready {
             self.deny(io, op, 0x0C);
+            return;
+        }
+        if !self.credits.room(true) {
+            // Connection Rejected due to Limited Resources
+            self.deny(io, op, 0x0D);
             return;
         }
         // Both forms are rewritten to a single explicit peer. Never inherit
@@ -675,6 +743,7 @@ impl Broker {
             let [lo, hi] = h.to_le_bytes();
             self.queue(io, Origin::Internal, cmd(OP_DISCONNECT, &[lo, hi, 0x13]));
         }
+        self.classic_guest_closed(io);
     }
 
     // ---- what Diagnostics shows ----------------------------------------
@@ -682,6 +751,7 @@ impl Broker {
     /// Now and then (once a second): read the links' RSSI
     pub(crate) fn tick(&mut self, io: &mut dyn Io) {
         let now = (self.clock)();
+        self.classic_step(io);
         for i in 0..self.peers.len() {
             let Some(h) = self.peers[i].handle else { continue };
             let due = self.peers[i].rssi_asked.is_none_or(|t| now.saturating_duration_since(t) >= RSSI_EVERY);
@@ -738,6 +808,13 @@ impl Broker {
 
     /// A packet from the controller
     pub(crate) fn on_packet(&mut self, io: &mut dyn Io, packet: &[u8]) {
+        self.route(io, packet);
+        if packet.first() == Some(&EVENT) {
+            self.classic_step(io);
+        }
+    }
+
+    fn route(&mut self, io: &mut dyn Io, packet: &[u8]) {
         if packet.first() == Some(&ACL) {
             match self.link(u16_at(packet, 1)) {
                 Some(i) => {
@@ -746,7 +823,11 @@ impl Broker {
                     p.rx_bytes += packet.len().saturating_sub(5) as u64;
                     io.guest(packet);
                 }
-                None => io.primary(packet),
+                None => match self.classic.owner(u16_at(packet, 1)) {
+                    Some(Owner::Windows) => io.guest(packet),
+                    Some(Owner::Nobody) => {}
+                    Some(Owner::BlueCaster) | None => io.primary(packet),
+                },
             }
             return;
         }
@@ -761,7 +842,12 @@ impl Broker {
         if ev == 0x13 && packet.len() >= 4 && packet.len() == 4 + packet[3] as usize * 4 {
             let items: Vec<(u16, u16)> =
                 packet[4..].as_chunks::<4>().0.iter().map(|c| (u16_at(c, 0), u16_at(c, 2))).collect();
-            let (guest, primary): (Vec<_>, Vec<_>) = items.into_iter().partition(|(h, _)| self.link(*h).is_some());
+            let (mut guest, primary): (Vec<_>, Vec<_>) = items.into_iter().partition(|(h, _)| self.not_ours(*h));
+            for &(h, n) in &guest {
+                self.credits.completed(h & 0x0FFF, n);
+            }
+            self.send_guest_data(io);
+            guest.retain(|(h, _)| self.of_windows(*h));
             if !guest.is_empty() {
                 io.guest(&completed(&guest));
             }
@@ -790,11 +876,17 @@ impl Broker {
                     target: "shared_radio",
                     "Windows LE connection to {} ended, reason 0x{:02x}",
                     address_text(&self.peers[i].raw),
-                    packet[6]
+                    // None in an event cut short
+                    packet.get(6).copied().unwrap_or(0)
                 );
                 self.peers[i].link_down();
+                self.credits.link_down(u16_at(packet, 4) & 0x0FFF);
+                self.send_guest_data(io);
                 io.links_changed(self.any_link());
             }
+            return;
+        }
+        if self.classic_event(io, packet) {
             return;
         }
         io.primary(packet);
@@ -805,7 +897,7 @@ impl Broker {
     fn command_answer(&mut self, io: &mut dyn Io, packet: &[u8]) -> bool {
         let complete_ev = packet[1] == 0x0E;
         let op = u16_at(packet, if complete_ev { 4 } else { 5 });
-        self.credits = packet[if complete_ev { 3 } else { 4 }];
+        self.slots = packet[if complete_ev { 3 } else { 4 }];
         let Some((origin, inflight_op)) = self.inflight else { return false };
         if inflight_op != op {
             return false;
@@ -831,6 +923,7 @@ impl Broker {
         } else if origin == Origin::Internal && status != 0 {
             tracing::warn!(target: "shared_radio", "controller management command {op:04x} returned {status:02x}");
         }
+        self.classic_answer(io, origin, op, status);
         if origin == Origin::Guest && is_create(op) && status != 0 {
             tracing::info!(target: "shared_radio", "LE connection command refused with 0x{status:02x}");
             self.connecting = None;
@@ -849,26 +942,23 @@ impl Broker {
             io.bd_addr(addr);
         }
         if origin == Origin::Primary && op == OP_READ_BUFFER_SIZE && status == 0 && packet.len() >= 14 {
-            // One physical ACL buffer is kept for Windows (Intel shares its
-            // BR/EDR pool with LE when LE buffers = 0)
-            let count = u16_at(packet, 10);
-            if count >= 2 {
-                let mut p = out.into_owned();
-                p[10..12].copy_from_slice(&(count - 1).to_le_bytes());
-                out = p.into();
-            }
+            // Windows' share of the ACL buffers is kept for it (Intel shares
+            // its BR/EDR pool with LE when LE buffers = 0)
+            let count = self.credits.adapter(u16_at(packet, 7), u16_at(packet, 10));
+            let mut p = out.into_owned();
+            p[10..12].copy_from_slice(&count.to_le_bytes());
+            out = p.into();
         }
         if origin == Origin::Primary
             && (op == OP_LE_READ_BUFFER_SIZE || op == OP_LE_READ_BUFFER_SIZE_V2)
             && status == 0
             && packet.len() >= 10
-            && packet[9] >= 2
         {
             // The same with a pool of LE buffers of its own (MediaTek):
             // Windows' LE data goes there. 0 (Intel): LE shares the BR/EDR
-            // pool, which has one kept already
+            // pool, which has some kept already
             let mut p = out.into_owned();
-            p[9] -= 1;
+            p[9] = self.credits.adapter_le(p[9]);
             out = p.into();
         }
         match origin {
@@ -1000,12 +1090,13 @@ mod tests {
     const OTHER: &str = "01:23:45:67:89:CD";
 
     #[derive(Default)]
-    struct Sinks {
-        phy: Vec<Vec<u8>>,
-        primary: Vec<Vec<u8>>,
-        guest: Vec<Vec<u8>>,
+    pub(super) struct Sinks {
+        pub phy: Vec<Vec<u8>>,
+        pub primary: Vec<Vec<u8>>,
+        pub guest: Vec<Vec<u8>>,
         adverts: Vec<Vec<u8>>,
-        changes: Vec<bool>,
+        pub changes: Vec<bool>,
+        pub decisions: Vec<&'static str>,
     }
 
     impl Io for Sinks {
@@ -1024,16 +1115,19 @@ mod tests {
         fn links_changed(&mut self, any: bool) {
             self.changes.push(any);
         }
+        fn decided(&mut self, what: &'static str) {
+            self.decisions.push(what);
+        }
     }
 
-    struct Rig {
-        b: Broker,
-        io: Sinks,
+    pub(super) struct Rig {
+        pub b: Broker,
+        pub io: Sinks,
         now: Arc<Mutex<Instant>>,
     }
 
     impl Rig {
-        fn new(peers: &[&str]) -> Rig {
+        pub fn new(peers: &[&str]) -> Rig {
             let now = Arc::new(Mutex::new(Instant::now()));
             let clock = now.clone();
             let peers: Vec<String> = peers.iter().map(|s| s.to_string()).collect();
@@ -1041,16 +1135,16 @@ mod tests {
             b.audio_ready = true;
             Rig { b, io: Sinks::default(), now }
         }
-        fn advance(&self, ms: u64) {
+        pub fn advance(&self, ms: u64) {
             *self.now.lock().unwrap() += Duration::from_millis(ms);
         }
-        fn guest(&mut self, p: &[u8]) -> bool {
+        pub fn guest(&mut self, p: &[u8]) -> bool {
             self.b.guest_packet(&mut self.io, p)
         }
-        fn primary(&mut self, p: &[u8]) -> bool {
+        pub fn primary(&mut self, p: &[u8]) -> bool {
             self.b.primary_packet(&mut self.io, p)
         }
-        fn controller(&mut self, p: &[u8]) {
+        pub fn controller(&mut self, p: &[u8]) {
             self.b.on_packet(&mut self.io, p);
         }
         fn seen(&mut self, i: usize, address_type: u8, rssi: i8) {
@@ -1183,12 +1277,12 @@ mod tests {
     }
 
     #[test]
-    fn this_hosts_buffers_leave_one_for_windows() {
+    fn this_hosts_buffers_leave_windows_its_share() {
         let mut r = one_peer();
         r.primary(&cmd(OP_READ_BUFFER_SIZE, &[]));
         // ACL length 1021, SCO 64, 8 ACL buffers, 2 SCO
         r.controller(&[EVENT, 0x0E, 11, 1, 0x05, 0x10, 0, 0xFD, 0x03, 64, 8, 0, 2, 0]);
-        assert_eq!(u16_at(r.io.primary.last().unwrap(), 10), 7);
+        assert_eq!(u16_at(r.io.primary.last().unwrap(), 10), 6);
     }
 
     #[test]
@@ -1271,6 +1365,54 @@ mod tests {
         assert_eq!(r.b.peers[0].handle, None);
         assert_eq!(r.b.peers[1].handle, Some(0x41));
         assert_eq!(r.io.changes.last(), Some(&true));
+    }
+
+    /// Takes every log line, as the app's log: what a line shows is only
+    /// read when something takes it
+    struct AllLogged;
+
+    impl tracing::Subscriber for AllLogged {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+        fn event(&self, _: &tracing::Event<'_>) {}
+        fn enter(&self, _: &tracing::span::Id) {}
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn a_disconnection_without_its_reason_is_not_read_past_its_end() {
+        let mut r = one_peer();
+        r.b.peers[0].handle = Some(0x40);
+        tracing::subscriber::with_default(AllLogged, || r.controller(&[EVENT, 5, 3, 0, 0x40, 0]));
+        assert_eq!(r.b.peers[0].handle, None);
+        assert_eq!(r.io.guest, vec![vec![EVENT, 5, 3, 0, 0x40, 0]]);
+        assert_eq!(r.io.changes, vec![false]);
+    }
+
+    /// Any event cut anywhere, with a link and a connection being made
+    #[test]
+    fn cut_events_do_not_panic() {
+        let _logged = tracing::subscriber::set_default(AllLogged);
+        for code in 0..=0xFFu8 {
+            for sub in [0u8, 1, 2, 3, 4, 5, 6, 7, 10, 12, 13, 20, 0x40] {
+                for len in 0..40usize {
+                    let mut r = one_peer();
+                    r.b.peers[0].handle = Some(0x40);
+                    r.b.connecting = Some(0);
+                    let mut p = vec![EVENT, code, len as u8, sub, 0x40, 0x00, 0x40];
+                    p.resize(3 + len.max(4), 0x40);
+                    p.truncate(3 + len);
+                    r.controller(&p);
+                    r.b.advertising(&mut r.io, &p);
+                }
+            }
+        }
     }
 
     /// Windows reads the transmit power of its own links only

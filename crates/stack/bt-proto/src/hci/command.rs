@@ -54,6 +54,7 @@ pub mod opcode {
     pub const WRITE_INQUIRY_MODE: u16 = 0x0C45;
 
     // About one link: the handle comes first
+    pub const CHANGE_CONNECTION_PACKET_TYPE: u16 = 0x040F;
     pub const READ_REMOTE_SUPPORTED_FEATURES: u16 = 0x041B;
     pub const READ_REMOTE_VERSION: u16 = 0x041D;
     pub const WRITE_LINK_POLICY_SETTINGS: u16 = 0x080D;

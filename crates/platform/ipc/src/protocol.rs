@@ -442,6 +442,9 @@ pub struct FirmwareSource {
     pub available: bool,
     /// From the firmware folder (else the vendor's Windows driver)
     pub folder: bool,
+    /// That folder is the system's own, not BlueCaster's (Linux)
+    #[serde(default)]
+    pub system: bool,
     /// The firmware file names found
     pub files: Vec<String>,
     /// The driver package's INF and version, when from the driver
@@ -6464,6 +6467,21 @@ pub enum ServerMessage {
         result: Option<serde_json::Value>,
         error: Option<ErrorInfo>,
     },
+}
+
+/// [`ServerMessage::Event`] around an event that is only borrowed: the same
+/// JSON, without a copy of the event for every client
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename = "event")]
+pub struct EventMessage<'a> {
+    rev: u64,
+    event: &'a Event,
+}
+
+impl<'a> EventMessage<'a> {
+    pub fn new(rev: u64, event: &'a Event) -> EventMessage<'a> {
+        EventMessage { rev, event }
+    }
 }
 
 /// Profile.hearing_aid_volume of a profile saved without it

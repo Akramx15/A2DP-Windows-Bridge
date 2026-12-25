@@ -430,12 +430,15 @@ pub fn adapter_firmware_tag(
     FirmwareTag::new("ui.adapter.firmware_choose_chip", TagStatus::Warn)
 }
 
-/// Where another vendor's firmware was found before the start: from the
-/// folder, from the vendor's driver, or not found (red once the adapter is
+/// Where another vendor's firmware was found before the start: from
+/// BlueCaster's folder or the system's, from the vendor's driver, or not found (red once the adapter is
 /// on WinUSB, amber before, as a missing Realtek file); None when nothing
 /// was checked or the chip works without it
 pub fn source_tag(a: &AdapterFirmware) -> Option<FirmwareTag> {
     let s = a.source.as_ref()?;
+    if s.available && s.system {
+        return Some(FirmwareTag::new("ui.adapter.firmware_from_system_folder", TagStatus::Good));
+    }
     if s.available && s.folder {
         return Some(FirmwareTag::new("ui.adapter.firmware_from_folder", TagStatus::Good));
     }
@@ -507,6 +510,11 @@ mod tests {
         assert_eq!(
             tag(&mediatek(Some(found(true)), DriverKind::Winusb)),
             ("ui.adapter.firmware_from_folder", TagStatus::Good)
+        );
+        let system = FirmwareSource { system: true, ..found(true) };
+        assert_eq!(
+            tag(&mediatek(Some(system), DriverKind::Winusb)),
+            ("ui.adapter.firmware_from_system_folder", TagStatus::Good)
         );
         // Not there: red on WinUSB, amber before; a broken folder file named
         let none = FirmwareSource::default();

@@ -791,7 +791,6 @@ impl Adapter {
                                 winusb_dialog(target.clone(), WinusbMode::Restore, |_, _| {}, window, cx)
                             }),
                     )
-                    .child(ui::hint(t("ui.adapter.restore_short"), cx))
                 } else {
                     // One BlueCaster cannot use keeps its driver (issue #86)
                     d.child(

@@ -78,6 +78,38 @@ const ANALYSIS_FITTED: [[f32; TAPS_FITTED]; 4] = [
     [0.000000000e+00, 5.674457312e-01, -1.449310416e-01, -4.253086516e+00, 1.942444488e+01, -2.638126075e+00, -6.204833520e+01, 1.171599633e+02, -8.854128198e+01, -3.251574612e+01, 2.353901008e+02, -2.181412113e+02, -3.807318984e+01, 6.177452223e+02, -1.200763831e+03, 1.340326047e+03, -8.199822660e+02, -2.500802973e+02, 1.339425644e+03, -1.904830878e+03, 1.717008038e+03, -1.035966480e+03, 2.439029244e+02, 1.683866048e+02, -2.582303401e+02, 8.867946591e+01, 1.003850369e+02, -1.446145446e+02, 1.026366553e+02, -1.915400759e+01, -2.338980969e+01, 1.276207828e+01, -1.037032852e+00, 1.574965032e-01, 4.482280077e-01, 0.000000000e+00],
 ];
 
+static ANALYSIS_BY_TAP: [[f32; 4]; TAPS] = by_tap(&ANALYSIS);
+static ANALYSIS_FITTED_BY_TAP: [[f32; 4]; TAPS_FITTED] = by_tap(&ANALYSIS_FITTED);
+
+/// A filter table by band turned into one by tap
+const fn by_tap<const BANDS: usize, const TAPS: usize>(bands: &[[f32; TAPS]; BANDS]) -> [[f32; BANDS]; TAPS] {
+    let mut out = [[0f32; BANDS]; TAPS];
+    let mut t = 0;
+    while t < TAPS {
+        let mut k = 0;
+        while k < BANDS {
+            out[t][k] = bands[k][t];
+            k += 1;
+        }
+        t += 1;
+    }
+    out
+}
+
+/// The bands' values at the last sample of `x`: per band the sum over t of
+/// h[t][band] * x[newest - t]. All bands go through the taps together, which
+/// the compiler can vectorise. Each band's sum must keep its order, t = 0
+/// first: another order rounds differently and changes the frames.
+fn filter<const BANDS: usize, const TAPS: usize>(h: &[[f32; BANDS]; TAPS], x: &[f32]) -> [f32; BANDS] {
+    let mut acc = [0f32; BANDS];
+    for (h, &x) in h.iter().zip(x[x.len() - TAPS..].iter().rev()) {
+        for (a, &h) in acc.iter_mut().zip(h) {
+            *a += h * x;
+        }
+    }
+    acc
+}
+
 /// The slice level of the allocation: bands whose need is at
 /// least two above it get need - level bits to start with
 fn slice_level(pool: i32, need: &[i32; 8], maxb: &[i32; 8], top: i32) -> i32 {
@@ -241,10 +273,8 @@ impl Encoder {
         for (n, row) in out.iter_mut().enumerate() {
             // the newest sample of value n: x[4n + 3]
             let newest = TAPS - 1 + 4 * n + 3;
-            for (k, v) in row.iter_mut().enumerate() {
-                let h: &[f32] = if fitted { &ANALYSIS_FITTED[k] } else { &ANALYSIS[k] };
-                *v = h.iter().enumerate().map(|(t, &h)| h * buf[newest - t]).sum();
-            }
+            let x = &buf[..=newest];
+            *row = if fitted { filter(&ANALYSIS_FITTED_BY_TAP, x) } else { filter(&ANALYSIS_BY_TAP, x) };
         }
         self.hist[ch].copy_from_slice(&buf[BLOCK_SAMPLES..]);
         out
@@ -329,6 +359,30 @@ pub fn silence_frame(blocks: usize) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bands side by side give the same bits as each band's sum alone
+    #[test]
+    fn the_filters_equal_the_sums_band_by_band() {
+        fn check<const BANDS: usize, const TAPS: usize>(bands: &[[f32; TAPS]; BANDS]) {
+            let mut n = 1u32;
+            let x: Vec<f32> = (0..TAPS + 500)
+                .map(|_| {
+                    n = n.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    n as i32 as f32 / 2f32.powi(31)
+                })
+                .collect();
+            let h = by_tap(bands);
+            for newest in TAPS - 1..x.len() {
+                let alone: [f32; BANDS] = std::array::from_fn(|k| {
+                    bands[k].iter().enumerate().fold(0f32, |sum, (t, &h)| sum + h * x[newest - t])
+                });
+                assert_eq!(filter(&h, &x[..=newest]).map(f32::to_bits), alone.map(f32::to_bits));
+            }
+        }
+        check(&ANALYSIS);
+        check(&ANALYSIS_FITTED);
+        check(mono::bank());
+    }
 
     /// (scale factors, widths) from the Python reference (alloc6)
     #[rustfmt::skip]

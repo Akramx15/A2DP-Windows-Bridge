@@ -13,12 +13,14 @@
 #![forbid(unsafe_code)]
 
 mod channels;
+mod esco_watch;
 mod iso;
 mod le;
 mod loader;
 mod media;
 mod playback;
 mod run;
+mod sco;
 #[cfg(test)]
 mod tests;
 mod voice;
@@ -41,7 +43,7 @@ pub use bt_engine::avrcp::AvrcpEvent;
 pub use bt_engine::channels::{End, Target};
 pub use bt_engine::details::Detail;
 pub use bt_engine::hci::{ControllerInfo, Fault, OPTIONAL_TIMEOUT};
-pub use bt_engine::hfp::{HfpEvent, Refusal};
+pub use bt_engine::hfp::{HfpEvent, NO_SCO_PATH, Refusal};
 pub use bt_engine::inquiry::{InquiryEvent, PagingHint};
 pub use bt_engine::iso::{Advertising, Event as IsoEvent, Iso};
 pub use bt_engine::le::att::{Answer as GattAnswer, Characteristic, NO_ANSWER, Operation, Service, property};
@@ -109,6 +111,8 @@ pub struct Tuning {
     /// The controller keeps audio it could not send in time, on links that
     /// come up from now on ([`Config::media_flush`])
     pub media_flush_off: bool,
+    /// The bit rate stays as it is on a link that is slow after a voice link
+    pub keep_bitrate_on_slow_link: bool,
 }
 
 /// What a stack is started from

@@ -155,3 +155,80 @@ jobs:
         with:
           name: ui-smoke-macos-${{ matrix.arch }}
           path: ui-smoke-out
+
+  # BlueCaster.app in a .dmg (packaging/macos/build-bundle.sh), with an ad-hoc
+  # signature. The checks run on the app inside the finished .dmg
+  bundle:
+    name: App bundle (macOS ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+          - arch: x64
+            runner: macos-15-intel
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      # LSMinimumSystemVersion in packaging/macos/Info.plist.in
+      MACOSX_DEPLOYMENT_TARGET: "14.6"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+      - name: Rust
+        run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Tags of extern/opus
+        run: git -C extern/opus fetch --depth 1 --tags origin
+      - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
+        with:
+          tool: cargo-about@0.8.2
+      - name: bluecaster and bluecaster-core
+        run: cargo build --release --locked -p bluecaster-core-exe -p bluecaster-ui
+      - name: build-bundle.sh
+        run: sh packaging/macos/build-bundle.sh --out dmg
+      - name: Open the .dmg
+        run: |
+          mkdir "$RUNNER_TEMP/mnt"
+          hdiutil attach dmg/*.dmg -readonly -nobrowse -mountpoint "$RUNNER_TEMP/mnt"
+          echo "APP=$RUNNER_TEMP/mnt/BlueCaster.app" >> "$GITHUB_ENV"
+      - name: Info.plist and the signature
+        run: |
+          plutil -lint "$APP/Contents/Info.plist"
+          plutil -p "$APP/Contents/Info.plist"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          codesign --display --verbose=2 "$APP"
+          codesign --display --verbose=2 "$APP/Contents/MacOS/bluecaster-core"
+      - name: Files, libraries and size
+        run: |
+          find "$APP" -exec ls -ld {} +
+          test -f "$APP/Contents/MacOS/licenses/README.txt"
+          for name in bluecaster bluecaster-core; do
+            otool -L "$APP/Contents/MacOS/$name"
+            vtool -show-build "$APP/Contents/MacOS/$name"
+          done
+          du -sh "$APP" dmg/*.dmg
+      - name: The core starts
+        run: |
+          version=$(sed -n '/^\[workspace\.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          test "$("$APP/Contents/MacOS/bluecaster-core" --version)" = "bluecaster-core $version"
+          "$APP/Contents/MacOS/bluecaster-core" --help > help.txt
+          test -s help.txt
+      - name: The window starts and stays open
+        env:
+          BLUECASTER_INSTANCE: bundle
+        run: |
+          export BLUECASTER_CONFIG_DIR="$RUNNER_TEMP/config"
+          "$APP/Contents/MacOS/bluecaster" &
+          sleep 15
+          # The window starts the core that is beside it in the app
+          pgrep -f "$APP/Contents/MacOS/bluecaster-core"
+          kill $!
+          "$APP/Contents/MacOS/bluecaster-core" --quit || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BlueCaster-macos-${{ matrix.arch }}
+          path: dmg/*.dmg
+          if-no-files-found: error

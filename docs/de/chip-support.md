@@ -12,17 +12,19 @@ BlueCaster steuert den Bluetooth-Adapter direkt (WinUSB). BlueCaster muss daher 
 | Hersteller | Unterstützt | Noch nicht auf der Hardware getestet | Noch kein Loader |
 |:--|:--|:--|:--|
 | Intel, Broadcom, CSR | Alle | | |
-| Realtek | Alle anderen | | RTL8922D |
-| MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Die übrigen (älteren) MediaTek-Chips |
-| Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
+| Realtek | Alle anderen | RTL8852BD, RTL8852BT | RTL8922D |
+| MediaTek | MT7925, MT7922, MT7921 | MT7927, MT7920, MT7902, MT7663 | MT7935 und ältere Chips wie MT7630 und MT7650 |
+| Qualcomm | WCN785x (FastConnect 7800) | QCA61x4, QCA9377, WCN6855, AR30xx | QCA6290 |
+| Barrot | Dongles mit Bluetooth 5.3 bis 6.0 | 33FA:0013, 33FA:0014 | |
+| Marvell, Actions | | 88W8897, ATS2851 | |
 
-Die „nicht getesteten“ Chips haben einen Loader, aber niemand hat ihn bisher an einem echten Adapter ausprobiert.
+Chips von CSR, Barrot und Actions brauchen keinen Loader, weil sie aus dem ROM laufen. Bei Marvell-Chips lädt der WLAN-Treiber die Firmware.
 
-Die Chips ohne Loader funktionieren noch nicht, weil noch niemand einen geschrieben hat. Für einen weiteren MediaTek-Chip können Sie auf dem MT79xx-Loader in `crates/transport/bt-chips/src/mediatek.rs` aufbauen.
+Für einen weiteren MediaTek-Chip können Sie auf dem MT79xx-Loader in `crates/transport/bt-chips/src/mediatek.rs` aufbauen.
 
 ### Realtek-Chips unter Linux {#realtek-chips-on-linux}
 
-Unter Linux lädt BlueCaster die Realtek-Firmware mit einem anderen Loader. Dieser Loader wurde noch nicht an einem echten Adapter getestet.
+Unter Linux lädt BlueCaster die Realtek-Firmware mit einem anderen Loader (`realtek_common` in `bt-chips`). Dieser Loader wurde noch nicht an einem echten Adapter getestet.
 
 | | Realtek-Chips |
 |:--|:--|
@@ -33,9 +35,7 @@ Die meisten Distributionen liefern die Firmware-Dateien in `/lib/firmware/rtl_bt
 
 Endet ein Dateiname auf `.zst` oder `.xz`, entpacken Sie die Datei nach `~/.config/bluecaster/firmware`.
 
-### Einen Loader hinzufügen
-
-Diese Seite erklärt, wie Sie einen Loader hinzufügen.
+### Einen Loader hinzufügen {#adding-a-loader}
 
 - Sie brauchen einen Adapter mit dem Chip, den Sie unterstützen möchten. Die Maintainer haben keinen.
 - Auch ohne selbst Code zu schreiben, können Sie helfen: Die Schritte 1 und 2 liefern den Bericht, den ein Entwickler braucht.
@@ -51,13 +51,13 @@ Das Konzept dahinter und die offenen Punkte stehen in der [Entwicklernotiz](../c
 
 ---
 
-## Was Sie brauchen
+## Was Sie brauchen {#what-you-need}
 
 - Den Adapter, angeschlossen an einen PC mit Windows 10 / 11
 - BlueCaster 2.0.2 oder neuer (für die folgenden Schritte genügt die App)
 - Um den Loader zu schreiben: eine Build-Umgebung wie unter [Bauen](building) beschrieben sowie [USBPcap](https://desowin.org/usbpcap/) mit [Wireshark](https://www.wireshark.org/), um mitzuschneiden, was der Windows-Treiber tut
 
-## Schritt 1: Den Adapter an BlueCaster übergeben
+## Schritt 1: Den Adapter an BlueCaster übergeben {#step-1-give-the-adapter-to-bluecaster}
 
 1. **Einstellungen > Erweitert > Entwicklermodus**: einschalten
 2. **Adapter**: Klicken Sie auf der Karte des Adapters auf **Durch WinUSB-Treiber ersetzen** (Windows fragt nach Administratorrechten). Bei einem Chip, den BlueCaster noch nicht verwenden kann, ist diese Schaltfläche nur im Entwicklermodus aktiv.
@@ -66,15 +66,12 @@ Das Konzept dahinter und die offenen Punkte stehen in der [Entwicklernotiz](../c
 {: .warning }
 Solange der Adapter WinUSB verwendet, kann das Windows-Bluetooth den Adapter nicht nutzen. Ist dieser Chip das einzige Bluetooth eines Notebooks, funktionieren über Windows verbundene Tastaturen, Mäuse und Headsets nicht mehr. Um sie zurückzubekommen, klicken Sie auf derselben Karte auf **Originaltreiber wiederherstellen**.
 
-## Schritt 2: Auslesen, was der Chip meldet (Chip-Abfrage)
+## Schritt 2: Auslesen, was der Chip meldet (Chip-Abfrage) {#step-2-read-what-the-chip-says-chip-probe}
 
-Die Chip-Abfrage speichert einen Bericht darüber, was der Chip über sich selbst meldet.
+1. Klicken Sie auf der Karte des Adapters im Bereich **Firmware** auf **Chip-Infos lesen**. Während die Abfrage läuft, hält der Bluetooth-Stack kurz an.
+2. Der Explorer zeigt den Bericht: `probe-<date>_<time>.json` in `logs\probe\` im Einstellungsordner (`%APPDATA%\BlueCaster`). Die 10 neuesten Berichte werden aufbewahrt.
 
-1. Klicken Sie auf der Karte des Adapters im Bereich **Firmware** auf **Chip-Infos lesen**.
-2. Während die Abfrage läuft, hält der Bluetooth-Stack kurz an.
-3. Der Explorer zeigt den Bericht: `probe-<date>_<time>.json` in `logs\probe\` im Einstellungsordner (`%APPDATA%\BlueCaster`). Die 10 neuesten Berichte werden aufbewahrt.
-
-### Was die Abfrage liest
+### Was die Abfrage liest {#what-the-probe-reads}
 
 Die Abfrage liest nur. Sie sendet weder HCI Reset noch Herstellerbefehle.
 
@@ -93,7 +90,7 @@ Der Bericht hält außerdem fest:
 - jedes Event, das der Chip unaufgefordert gesendet hat
 - jede Anfrage ohne Antwort. Dass ein Chip vor dem Laden der Firmware gar nicht antwortet, ist bereits ein Befund.
 
-### Über die Befehlszeile
+### Über die Befehlszeile {#from-the-command-line}
 
 Verwenden Sie die VID:PID oder Instanz-ID des Adapters (die Adapterkarte zeigt beide an):
 
@@ -103,7 +100,7 @@ Verwenden Sie die VID:PID oder Instanz-ID des Adapters (die Adapterkarte zeigt b
 
 Beenden Sie BlueCaster vorher über den Infobereich. Nur ein Programm kann den Adapter gleichzeitig nutzen.
 
-### Einen Bericht senden
+### Einen Bericht senden {#sending-a-report}
 
 Nach **Chip-Infos lesen** zeigt die Karte des Adapters die gelesenen Daten und eine Schaltfläche **Auf GitHub melden**.
 
@@ -112,11 +109,10 @@ Nach **Chip-Infos lesen** zeigt die Karte des Adapters die gelesenen Daten und e
 
 Ist der Bericht für das Issue zu lang, bleibt das Feld **Probe report** leer, und der Explorer zeigt stattdessen die Datei. Ziehen Sie die Datei in dieses Feld; ohne sie erstellt GitHub das Issue nicht.
 
-- Die Berichte liegen in `%APPDATA%\BlueCaster\logs\probe`. Der neueste hat das jüngste Datum im Namen.
 - Ein Bericht enthält die Bluetooth-Adresse und den Namen des Adapters. Über Ihre Kopfhörer enthält er nichts.
 - Ein **Diagnosepaket** (Seite **Diagnose**) mit eingeschlossenen HCI-Mitschnitten enthält die Abfrageberichte ebenfalls, unter `probe/`.
 
-## Schritt 3: Mitschneiden, was der Windows-Treiber tut
+## Schritt 3: Mitschneiden, was der Windows-Treiber tut {#step-3-record-what-windows-driver-does}
 
 Eine Abfrage zeigt den Zustand des Chips, aber nicht, wie man ihn ändert. Das weiß der Windows-Treiber des Herstellers. Schneiden Sie einmal mit, was der Treiber tut, und der Loader kann dieselben Schritte wiederholen.
 
@@ -129,7 +125,7 @@ Eine Abfrage zeigt den Zustand des Chips, aber nicht, wie man ihn ändert. Das w
 4. Beenden Sie die Aufzeichnung, sobald der Adapter in den Bluetooth-Einstellungen von Windows erscheint.
 5. Suchen Sie unter den ersten Paketen den Gerätedeskriptor des Adapters (seine VID:PID). Filtern Sie nach seiner Adresse (`usb.bus_id == <bus> && usb.device_address == <address>`) und speichern Sie die Aufzeichnung.
 
-### Worauf Sie achten sollten
+### Worauf Sie achten sollten {#what-to-look-for}
 
 In dieser Reihenfolge:
 
@@ -155,17 +151,17 @@ Bevor Sie einen Loader schreiben, probieren Sie den mitgeschnittenen Ablauf mit 
 - Wer den Adapter nicht hat, kann ein Skript schreiben und an jemanden schicken, der ihn hat.
 - Das Ergebnis kommt als Bericht zurück, ganz ohne neuen Build.
 
-### Ein Skript ausführen
+### Ein Skript ausführen {#running-a-script}
 
 1. Öffnen Sie im Entwicklermodus **Tools > Tools auswählen** und schalten Sie **Chip-Tools und nicht unterstützte Adapter** ein. Öffnen Sie dann **Tools > Chip**.
 2. Wählen Sie den Adapter (mit WinUSB).
 3. Geben Sie das Skript ein oder öffnen Sie eine Datei.
-4. Klicken Sie auf **Ausführen**. Die Antwort auf jede Zeile erscheint darunter.
+4. Klicken Sie auf **Ausführen**.
 5. **Bericht anzeigen** öffnet `script-<date>_<time>.json` in `logs\probe\`. Der Bericht enthält auch das Skript.
 
 Über die Befehlszeile: `bluecaster-core --cli -u <adapter> --script <file>`.
 
-### Skriptzeilen
+### Skriptzeilen {#script-lines}
 
 ```text
 # eine Anfrage pro Zeile; Zahlen sind hexadezimal (0x optional), außer bei wait, timeout= und chunk=
@@ -189,7 +185,7 @@ upload-bulk patch.bin fc09 01      # dasselbe über die Bulk-OUT-Pipe
 - Das Skript hält bei der ersten fehlgeschlagenen Zeile an (keine Antwort, ein Fehler, eine fehlende Datei) und nennt sie.
 - Events, die zu keiner Zeile gehören, stehen ebenfalls im Bericht.
 
-### Sicherheit
+### Sicherheit {#safety}
 
 - **Laufen ohne Rückfrage**: nur Anfragen, die bekanntermaßen nur lesen. Das sind die Standard-HCI-Lesebefehle (informative und Statusparameter, Read Local Name, die LE-Lesebefehle), Standard-USB-Deskriptoranfragen, `wait`, `expect` und `bootloader`.
 - **Laufen nur, wenn Sie es erlauben**: ein Skript mit einer anderen Zeile. Klicken Sie unter der Liste dieser Zeilen auf **Ausführen erlauben**, oder verwenden Sie `--allow-writes` in der Befehlszeile.
@@ -197,24 +193,39 @@ upload-bulk patch.bin fc09 01      # dasselbe über die Bulk-OUT-Pipe
 - Der Bootloader-Modus ist von Anfang an eingeschaltet. Beim Schließen des Adapters danach sendet BlueCaster daher kein HCI Reset.
 - In den RAM eines Chips geladene Firmware ist nach erneutem Einstecken wieder weg.
 
-## Schritt 4: Den Loader schreiben
+## Schritt 4: Den Loader schreiben {#step-4-write-the-loader}
 
-Ab hier sind Pfade relativ zum Wurzelverzeichnis des Repositorys. Vier Crates sind wichtig:
+Ab hier sind Pfade relativ zum Wurzelverzeichnis des Repositorys. Diese Crates sind wichtig:
 
 | Crate (Paket) | Ordner | Inhalt |
 |:--|:--|:--|
 | `bt-chips` | `crates/transport/bt-chips` | Inbetriebnahme der Chips: Loader, die Abfrage, Chip-Erkennung |
-| `bt-host` | `crates/stack/bt-host` | Der Bluetooth-Host: führt einen Loader auf dem Thread des Stacks aus |
+| `bt-config` | `crates/stack/bt-config` | `HostConfig`. Diese Konfiguration sagt einem Stack, welchen Loader er ausführen soll |
+| `bt-host` | `crates/stack/bt-host` | Der Bluetooth-Host unter Windows (BTstack): führt einen Loader auf dem Thread des Stacks aus |
+| `bt-stack-host` | `crates/stack/bt-stack-host` | Der Bluetooth-Host unter Linux und macOS (BlueCasters eigener Stack): führt dieselben Loader aus |
 | `bluecaster-core` (Bibliothek) | `crates/app/core` | Einstellungen und Adapter: welcher Loader läuft |
-| `bluecaster-core-exe` | `app/src/core` | Das Dienstprogramm (`bluecaster-core.exe`): die Anfragen des Fensters, Hinweise zu Adaptern |
+| `bluecaster-core-exe` | `app/src/core` | Das Kernprogramm (`bluecaster-core.exe`): die Anfragen des Fensters, Hinweise zu Adaptern |
 
 Die letzten beiden haben „core“ im Namen. `cargo -p` erwartet die oben genannten Paketnamen.
 
 Ein Loader ist ein Zustandsautomat ohne eigene I/O:
 
-- Der Loader erhält die Events des Controllers, die Ergebnisse seiner USB-Anfragen und seinen Timer.
-- Der Loader gibt **Aktionen** zurück, die die App ausführt.
-- So lässt sich der Loader ohne den Chip testen, und Details zu USB und Threading bleiben außen vor.
+```mermaid
+sequenceDiagram
+    participant L as Loader
+    participant A as App
+    participant C as Chip
+    A->>L: start()
+    loop Bis Done
+        L-->>A: Aktionen<br>(Command, UsbControl, Timer)
+        A->>C: HCI-Befehl oder USB-Anfrage
+        C-->>A: Event oder USB-Ergebnis
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+So lässt sich der Loader ohne den Chip testen, und Details zu USB und Threading bleiben außen vor.
 
 1. Kopieren Sie `crates/transport/bt-chips/src/bringup/sample.rs` nach `crates/transport/bt-chips/src/<vendor>.rs` (zum Beispiel `mediatek.rs`). Das Beispiel ist ein vollständiger Loader für einen erfundenen Chip, samt Tests.
 2. Fügen Sie `pub mod <vendor>;` in `crates/transport/bt-chips/src/lib.rs` ein, alphabetisch bei den anderen Modulen. Fügen Sie danach `<vendor>` in die Liste `pub use bt_chips::{...}` in `crates/stack/bt-host/src/lib.rs` ein. Der übrige Code erreicht das Modul über diese Liste als `bt_host::<vendor>`.
@@ -222,7 +233,7 @@ Ein Loader ist ein Zustandsautomat ohne eigene I/O:
 4. Ersetzen Sie alles, was das Beispiel als „made up“ markiert, durch das, was die Schritte 2 und 3 gezeigt haben: die Versionsprüfung, die USB-Anfrage, den Dateinamen, den Download-Befehl und wie er bestätigt wird, und wie die Firmware gestartet wird.
 5. Schreiben Sie den Modulkommentar am Anfang neu: was der Chip braucht, die Schritte in ihrer Reihenfolge und woher jede Angabe stammt (Ihre Aufzeichnung des Windows-Treibers, Herstellerdokumentation, Abfrageberichte). Nennen Sie nicht den Quellcode anderer Treiber als Quelle eines Schritts.
 
-### Die Schnittstelle
+### Die Schnittstelle {#the-interface}
 
 Alles steht in `crates/transport/bt-chips/src/bringup.rs`.
 
@@ -257,16 +268,19 @@ Hilfsfunktionen, damit ein Loader keine Bytes von Hand zerlegen muss:
   - `Vendor(params)` (Event 0xFF)
   - `Other { code, params }` (jeder andere Code, auch ein eigener des Herstellers wie 0xE4)
 
-**Firmwaredateien**: Der Loader erhält einen `FileReader` und fragt ihn nach einem **Dateinamen ohne Ordner** (`"BT_RAM_CODE_MT7961_1_2_hdr.bin"`). Die App sucht an zwei Stellen, so wie linux-firmware die Dateien anordnet:
+**Firmwaredateien**: Der Loader erhält einen `FileReader` und fragt ihn nach einem **Dateinamen ohne Ordner** (`"BT_RAM_CODE_MT7961_1_2_hdr.bin"`). `firmware_pick` in `bt-chips` sucht an diesen Stellen, in dieser Reihenfolge:
 
-- im Firmware-Ordner (`%APPDATA%\BlueCaster\firmware`)
-- in dessen Unterordner für den Hersteller (`firmware\mediatek\`). Schritt 6 legt diesen Unterordner fest.
+1. im Firmware-Ordner (`%APPDATA%\BlueCaster\firmware`), dann in dessen Unterordner für den Hersteller (`firmware\mediatek\`)
+2. im Windows-Treiber des Herstellers, falls installiert
+3. unter Linux in `/lib/firmware`
 
-### Muster
+Die Konstante `SOURCE` Ihres Loaders (eine `firmware_pick::Source`) nennt den Unterordner und die Dateien des Treibers und prüft jede Datei. Ein Beispiel ist `SOURCE` in `mediatek.rs`.
+
+### Muster {#patterns}
 
 Das Beispiel zeigt alle diese Muster. Lassen Sie weg, was Ihr Chip nicht braucht.
 
-#### Bestätigungen
+#### Bestätigungen {#acknowledgments}
 
 - **Ein Befehl, eine Bestätigung**: senden, den Timer starten und im Wartezustand nur die Bestätigung dieses Opcodes annehmen. Das ist ein Command Complete oder, bei einem Befehl, dessen Ergebnis später kommt, ein Command Status mit Status 0. Alles andere wird ignoriert, damit eine verspätete Antwort den Loader nicht weiterschaltet.
 - **Bestätigung durch ein Hersteller-Event**: Manche Chips beantworten jeden Firmwareteil mit einem eigenen Event statt mit einem Command Complete.
@@ -276,12 +290,12 @@ Das Beispiel zeigt alle diese Muster. Lassen Sie weg, was Ihr Chip nicht braucht
 - **Ein Befehl mit zwei Antworten** (eine Bestätigung, dann ein Hersteller-Event wie „Firmware gestartet“): zwei Zustände, der zweite mit eigenem Timer. So machen es `Launching` und `Starting` im Beispiel. Enthält das Event einen Ergebniscode, beendet ein Fehlercode den Loader mit `Rejected(code)`.
 - **Ein Fehlerstatus** in einem Command Complete oder Command Status beendet den Loader mit `Command { opcode, status }`.
 
-#### Dateien
+#### Dateien {#files}
 
 - **Mehrere Dateien** (ein Patch, dann eine Konfiguration): Alle laden und prüfen, bevor irgendetwas gesendet wird, und in ihrer Reihenfolge senden. Die letzte in `Loaded { firmware, .. }` nennen; die anderen nennen die Protokollzeilen.
 - **Die Datei zuerst prüfen**: die ganze Datei zerlegen und prüfen, bevor etwas davon gesendet wird (`BadFile` mit dem Grund), und genau die fehlende Datei nennen.
 
-#### Timing und Zustand
+#### Timing und Zustand {#timing-and-state}
 
 - **Eine bewusste Pause** (der Treiber wartet 100 ms vor dem nächsten Schritt): ein eigener Zustand für die Pause und `Timer(100)`. In diesem Zustand sendet `on_timeout` den nächsten Schritt, statt fehlzuschlagen. In den Tests zählt `SimRun::timeouts` auch solche Pausen.
 - **Bootloader-Modus**: `Bootloader(true)` vor dem ersten Befehl senden, noch vor der Versionsprüfung.
@@ -291,12 +305,12 @@ Das Beispiel zeigt alle diese Muster. Lassen Sie weg, was Ihr Chip nicht braucht
 - **Läuft bereits**: Zeigen Version oder Register, dass die Betriebsfirmware läuft, sofort mit `AlreadyRunning` beenden. Der Adapter behält seine Firmware, bis er keinen Strom mehr hat, und ein zweiter Download kann fehlschlagen.
 - **Nur Ihr Chip**: Deckt der Loader nur einige Chips eines Herstellers ab, prüfen Sie vor dem Senden, ob der Adapter dazugehört. Verwenden Sie das eigene Chip-ID-Register des Chips oder die USB-IDs mit `ControlRequest::device_descriptor()`. Andernfalls mit `Unsupported` beenden.
 
-#### Protokoll und Grenzen
+#### Protokoll und Grenzen {#logging-and-limits}
 
 - **Protokollieren** Sie, was Sie vom Chip erfahren, auf Stufe `info` (Chip-ID, ROM-Version, die gewählte Datei). Genau diese Zeilen zeigen später die Berichte.
 - Schreiben Sie nie in den Flash- oder OTP-Speicher des Chips, und lesen Sie Dateien nur über den `FileReader`.
 
-## Schritt 5: Gegen einen simulierten Controller testen
+## Schritt 5: Gegen einen simulierten Controller testen {#step-5-test-it-against-a-simulated-controller}
 
 Die Tests verwenden `crates/transport/bt-chips/src/bringup/sim.rs`.
 
@@ -326,16 +340,17 @@ Bytes aus Ihrer Aufzeichnung sind die besten Testdaten. Ausführen mit:
 cargo test -p bt-chips
 ```
 
-## Schritt 6: In die App einbinden
+## Schritt 6: In die App einbinden {#step-6-hook-it-into-the-app}
 
-Hier stehen alle Dateien, die Sie ändern müssen, für einen Hersteller, der bereits als nicht unterstützt geführt wird (MediaTek, Qualcomm), oder für einen neuen.
+Diese Dateien müssen Sie ändern, egal ob Sie weitere Chips eines bereits bekannten Herstellers (MediaTek, Qualcomm) oder einen neuen Hersteller hinzufügen.
 
 - Bei einem neuen Hersteller zeigt der Compiler die `match`-Ausdrücke, die seine Variante brauchen.
-- Alles Übrige, darunter alle Änderungen für einen bereits geführten Hersteller, finden Sie nur in dieser Liste.
+- Alles Übrige finden Sie nur in dieser Liste.
+- Funktioniert der vorhandene Loader des Herstellers auch mit dem neuen Chip, genügen die Schritte unter [Erkennung](#detection) und [Dokumentation](#docs).
 
-### Ein Chip oder der ganze Hersteller?
+### Ein Chip oder der ganze Hersteller? {#one-chip-or-the-whole-vendor}
 
-Ein Loader deckt meist nur einige Chips eines Herstellers ab (den MT7921, aber nicht den MT7925). Dann dürfen nur diese Chips den Status „nicht unterstützt“ verlieren:
+Ein Loader deckt meist nur einige Chips eines Herstellers ab (den MT7925, aber nicht den MT7935). Dann dürfen nur diese Chips den Status „nicht unterstützt“ verlieren:
 
 - Tragen Sie ihre VID:PIDs in `LOADER_CHIPS` in `crates/transport/bt-chips/src/chips.rs` ein und lassen Sie den Hersteller in `listed_chips_only()`.
 - `chips::chip_supported(vendor, vid, pid)` und `chip_support_tag()` antworten dann pro Adapter.
@@ -346,7 +361,7 @@ Nehmen Sie einen Hersteller nur dann aus `listed_chips_only()`, wenn der Loader 
 {: .note }
 Behalten Sie die Zeilenenden jeder Datei bei: Manche Quelldateien verwenden CRLF, andere LF. Manche Editoren und `sed -i` in Git Bash ändern sie unbemerkt, und `cargo fmt` stellt sie nicht wieder her. `git diff --stat` macht das sichtbar: Bei einer Datei, die Sie nur an wenigen Stellen geändert haben, zählt dann jede Zeile als geändert. Wandeln Sie die Datei dann vor dem Commit zurück (zum Beispiel mit dem Zeilenende-Schalter in der Statusleiste von VS Code).
 
-### Erkennung
+### Erkennung {#detection}
 
 In `crates/transport/bt-chips/src/chips.rs`:
 
@@ -359,49 +374,50 @@ In `crates/transport/bt-chips/src/chips.rs`:
 4. `company_name()`: die Company ID der Bluetooth SIG aus Read Local Version, falls sie noch fehlt.
 5. Tests: `crates/transport/bt-chips/tests/chips.rs` (die VID:PIDs und das Etikett).
 
-### Den Adapter öffnen
+### Den Adapter öffnen {#opening-the-adapter}
 
 - Geräte der Bluetooth-Klasse (Klasse E0/01/01) werden ohne Änderungen geöffnet.
 - Ein Chip, der in seinem ROM eine Herstellerklasse (FF) meldet, braucht zusätzlich seine VID:PIDs in `BUILTIN_VENDOR_CLASS` in `crates/app/core/src/adapter.rs`. Die Zeile `usb.interfaces` im Abfragebericht zeigt die Klasse.
 
-### Den Loader starten
+### Den Loader starten {#starting-the-loader}
 
 Gehen Sie wie bei Intel vor (suchen Sie nach `intel_loader`):
 
 6. `crates/stack/bt-host/src/lib.rs`:
-   - Fügen Sie ein `HostConfig`-Feld wie `intel_loader` hinzu, mit Standardwert in `HostConfig::new`, der Destrukturierung in `BtHost::launch` und der Debug-Zeile.
-   - Fügen Sie in `BtHost::launch` den Zweig hinzu, der den Transport einrichtet und statt `setup_hci_and_power_on` die Startfunktion der App aufruft. Nehmen Sie den Zweig nur, wenn nicht über H4 verbunden ist (`&& !tcp`, wie bei Intel): Der Controller des Emulators ist kein echter Chip.
+   - Fügen Sie in `crates/stack/bt-config/src/lib.rs` ein `HostConfig`-Feld wie `intel_loader` hinzu, mit Standardwert in `HostConfig::new`. Ergänzen Sie das Feld in `bt-host` in der Destrukturierung in `BtHost::launch` und in der Debug-Zeile.
+   - Fügen Sie in `BtHost::launch` den Zweig hinzu, der den Transport einrichtet und statt `setup_hci_and_power_on` die Startfunktion der App aufruft. Der Zweig darf nur bei einem echten Adapter greifen (`&& !virtual_controller`, wie bei Intel): Der Controller des Emulators ist kein echter Chip.
    - Pro Start läuft nur ein Loader. Sind die Flags zweier Hersteller gesetzt (beide Adapter auf WinUSB), gewinnt der erste Zweig. Testen Sie daher nur mit Ihrem Adapter auf WinUSB.
-7. `crates/stack/bt-host/src/app.rs`: ein `start_<vendor>_loader` wie `start_intel_loader` (tragen Sie `<vendor>` in die Zeile `use crate::{...}` mit den Loadern ein). Es übergibt dem Loader `read_firmware_file(&dir, "<vendor>", name)` (der Name des Unterordners wie in linux-firmware) und ruft `start_loader` auf.
+7. Die Startfunktion, eine für jeden Stack:
+   - `crates/stack/bt-host/src/app.rs`: ein `start_<vendor>_loader` wie `start_mediatek_loader` (tragen Sie `<vendor>` in die Zeile `use crate::{...}` mit den Loadern ein). Die Funktion übergibt dem Loader `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` und ruft `start_loader` auf.
+   - `crates/stack/bt-stack-host/src/firmware.rs`: eine Variante von `ChipFirmware` und ihr Zweig in `Firmware::loader`. `chip_firmware()` in `crates/app/core/src/stack.rs` wählt die Variante anhand des neuen Felds in `HostConfig`.
+   - `family()` in `crates/transport/bt-chips/src/firmware_pick.rs`: ein Zweig, damit die Seite Adapter anzeigt, ob die Firmware vorhanden ist.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Setzen Sie das Feld, wenn ein Adapter des Herstellers mit `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` auf WinUSB und nicht in Gebrauch ist (wie `config.intel_loader`, mit Intels Protokollmeldung „in use by another program“ für die anderen).
-   - Nehmen Sie das Feld dort in die Debug-Zeile `adapter:` auf.
+   - Nehmen Sie das Feld in `firmware_adapter()` und in die Debug-Zeile `adapter:` auf.
    - Die Warnung „firmware loading for this chip is not implemented“ darunter richtet sich bereits nach `chip_supported`.
 9. `crates/app/core/src/service.rs`, `host_config()`: das Feld in die Debug-Zeile aufnehmen.
 
-### Was das Fenster zeigt
+### Was das Fenster zeigt {#what-the-window-shows}
 
-10. `app/src/core/src/state.rs`, `vendor_note()`: ein Zweig mit einem neuen Schlüssel `firmware.vendor_<vendor>`, herausgelöst aus dem Zweig `MediaTek | Qualcomm`, und sein Test.
+10. `app/src/core/src/state.rs`, `vendor_note()`: ein Zweig mit einem neuen Schlüssel `firmware.vendor_<vendor>` und sein Test.
     - Vor diesem Zweig antwortet die Funktion für Chips, die `chip_supported` ablehnt, mit `firmware.vendor_unsupported`. So behalten die anderen Chips des Herstellers diesen Hinweis.
     - Die Seite Adapter bietet WinUSB jedem Adapter an, dessen Hinweis nicht `firmware.vendor_unsupported` ist.
 11. `app/lang/*.json` (alle 12 Sprachen, dieselbe Zeile in jeder): der neue Schlüssel, wie der von Intel („Intel adapter. …“).
     - Wo der Text eine Schaltfläche oder einen Ordner nennt, verwenden Sie die Wörter der jeweiligen Sprache aus derselben Datei (die Schaltfläche des Firmware-Ordners ist `firmware.open_folder`).
-    - Ganzer Hersteller: seinen Namen aus `firmware.vendor_unsupported` entfernen.
-    - Einige Chips: den Namen dort stehen lassen, da die anderen Chips des Herstellers diesen Text weiterhin zeigen.
 12. `crates/app/ui-model/src/links.rs`: die Firmware-Seite des Herstellers (in `LINKS`, `firmware_url()` und `vendor_firmware_url()`, wie Intels Ordner in linux-firmware), damit die Seite Adapter zeigt, woher die Dateien kommen. Fügen Sie Tests in derselben Datei hinzu.
     - Die Seite Adapter zeigt den Link nur für Adapter, deren Hinweis nicht `firmware.vendor_unsupported` ist. Die anderen Chips des Herstellers bekommen ihn also nicht.
 
-### Dokumentation
+### Dokumentation {#docs}
 
-13. Die Chiptabelle in `docs/setup.md` und `docs/*/setup.md` (alle Sprachen): eine Zeile wie die von Intel.
+13. Die Tabelle unter [Empfohlene Adapter](setup#adapters) in `docs/setup.md` und `docs/*/setup.md` (alle Sprachen): eine Zeile wie die von MediaTek.
     - Die Zeile nennt die abgedeckten Chips, die Firmwaredateien und wohin sie gehören: der Firmware-Ordner (`%APPDATA%\BlueCaster\firmware`) oder sein Unterordner `<vendor>`.
     - Nennen Sie die Schaltflächen des Fensters so, wie die jeweilige `app/lang/*.json` sie hat: `ui.nav.adapter` für die Seite Adapter, `firmware.open_folder` für die Schaltfläche, die diesen Ordner öffnet.
-    - Ganzer Hersteller: aus der Zeile „Not supported“ entfernen. Einige Chips: den Hersteller dort lassen und die weiterhin nicht unterstützten Chips nennen.
-    - Ergänzen Sie den Hersteller im Satz am Anfang des Abschnitts Firmware („Intel-, MediaTek-MT79xx-, Qualcomm- und Broadcom-Adapter benötigen eventuell eigene Firmwaredateien“).
+    - Entfernen Sie die Chips aus der Zeile „Not supported“.
+    - Bei einem neuen Hersteller ergänzen Sie auch eine Zeile in der Etiketten-Tabelle unter [Andere Hersteller](setup#other-vendors).
 14. [Geprüfte Hardware](hardware) (`docs/hardware.md`), sobald jemand den Adapter verwendet hat.
-15. Die Einleitung dieser Seite (`docs/chip-support.md`, alle Sprachen), die die Hersteller ohne Loader nennt (einige Chips: „the other <vendor> chips“).
+15. Die Tabelle am Anfang dieser Seite (`docs/chip-support.md`, alle Sprachen).
 
-## Schritt 7: Am Adapter ausprobieren
+## Schritt 7: Am Adapter ausprobieren {#step-7-try-it-on-the-adapter}
 
 1. Bauen Sie im Wurzelverzeichnis des Repositorys: `cargo build --release -p bluecaster-core-exe`.
 2. Beenden Sie die installierte App (über ihr Symbol im Infobereich).
@@ -423,7 +439,7 @@ Testen Sie dann mit dem Fenster:
 - Prüfen Sie, ob der Adapter nach **Bluetooth neu starten** und nach erneutem Einstecken wieder läuft.
 - Während der Adapter startet, zeigt die Seite **Adapter** den Zustand des Loaders unter dem Bluetooth-Status an („wird geladen 42 %“ oder einen Fehlschlag). Im Entwicklermodus bleibt der Zustand sichtbar, wenn der Adapter bereit ist, mit Ihren `step()`-Namen und dem Ergebnis.
 
-## Schritt 8: Den Pull Request eröffnen
+## Schritt 8: Den Pull Request eröffnen {#step-8-open-the-pull-request}
 
 Führen Sie vorher diese Prüfungen im Wurzelverzeichnis des Repositorys aus (die Einrichtung steht unter [Bauen](building)). `cargo test` prüft auch Ihre Änderung an `links.rs` aus Schritt 6 (Punkt 12).
 
@@ -434,11 +450,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 python tools/check_lang.py
 ```
 
-`pwsh ./build.ps1 -Test` führt alles aus.
+`pwsh ./build.ps1 -Test` baut BlueCaster und führt alle diese Prüfungen aus.
 
 - Clippy prüft auch Namen: Eine `State`-Variante namens `PatchState` scheitert an `enum_variant_names`. Nennen Sie sie `Patch`.
 - `check_lang.py` meldet eventuell „long hints left“, die schon vor Ihrer Änderung da waren. Beheben müssen Sie nur Fehler und fehlende Schlüssel.
-- An einigen anderen Stellen werden MediaTek oder Qualcomm nebenbei als nicht unterstützt erwähnt (Tests der UI, Kommentare in `view/adapter.rs` und `probe.rs`, die Auswahl „Not Realtek“). Diese Stellen bleiben unverändert.
+- Die Tests des Fensters verwenden erfundene, nicht unterstützte Adapter von MediaTek und Qualcomm. Lassen Sie diese unverändert.
 
 Im Pull Request:
 

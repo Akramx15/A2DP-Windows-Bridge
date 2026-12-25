@@ -14,6 +14,7 @@
 //! bits of a sample may differ ([`BOUND`]); without one, no bit does. What
 //! was exactly 0 stays exactly 0.
 
+mod bench;
 mod reference;
 
 use std::sync::{Arc, Mutex};

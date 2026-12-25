@@ -92,6 +92,7 @@ pub fn align(files: &[Vec<Sdu>], interval_us: u32, frame_len: usize) -> Result<V
     if end <= start {
         return Err("the channels' captures do not overlap in time".into());
     }
+    // No step is later than `end`
     let steps = ((end - start) / interval_us) as usize + 1;
     let half = interval_us / 2;
     let mut channels = Vec::with_capacity(frames.len());
@@ -102,7 +103,7 @@ pub fn align(files: &[Vec<Sdu>], interval_us: u32, frame_len: usize) -> Result<V
         let mut last = f[0].1.clone();
         for k in 0..steps {
             let t = start + k as u32 * interval_us;
-            while i < f.len() && f[i].0 + half < t {
+            while i < f.len() && f[i].0.saturating_add(half) < t {
                 i += 1;
             }
             let frame = match f.get(i).filter(|(stamp, _)| stamp.abs_diff(t) <= half) {
@@ -186,6 +187,18 @@ mod tests {
         let rep = align(&[l], 6250, 4).unwrap();
         let firsts: Vec<u8> = rep.channels[0].iter().map(|f| f[0]).collect();
         assert_eq!(firsts, [1, 2, 3, 2, 5]);
+    }
+
+    #[test]
+    fn stamps_at_the_end_of_their_range_are_aligned() {
+        let end = u32::MAX;
+        let l = parse_sdus(&file(&[(end - 12500, 1, 4), (end - 6250, 2, 4), (end, 3, 4)])).unwrap();
+        // Ends early, so that the last step looks at a frame past it
+        let r = parse_sdus(&file(&[(end - 12500, 11, 4), (end - 6000, 12, 4)])).unwrap();
+        let rep = align(&[l.clone(), r], 6250, 4).unwrap();
+        assert_eq!(rep.channels[0].iter().map(|f| f[0]).collect::<Vec<_>>(), [1, 2]);
+        let rep = align(&[l], 6250, 4).unwrap();
+        assert_eq!(rep.channels[0].iter().map(|f| f[0]).collect::<Vec<_>>(), [1, 2, 3]);
     }
 
     #[test]
