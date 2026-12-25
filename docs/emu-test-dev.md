@@ -84,7 +84,7 @@ BLUECASTER_EMU_TEST_ARGS="--bluecaster PATH --controllers PATH --decoder PATH" \
 | Default (`--codecs`) | 199 | 197, suite `codecs` | Python (`emu_sink.py`) |
 | `--sink b2b-*` | 3 | 3, suite `b2b` | `bluecaster-emu` and a second BlueCaster, no Python |
 | Other `--sink` cases | 32 | – | |
-| `--peer` | 10 | 10, suite `peer` | Python (`debug_peer.py`) |
+| `--peer` | 13 | 10, suite `peer` | Python (`debug_peer.py`) |
 | `--le-audio` | 73 | – | |
 | `--link` | 40 | – | |
 | `--hid` | 25 | – | |
@@ -94,6 +94,8 @@ BLUECASTER_EMU_TEST_ARGS="--bluecaster PATH --controllers PATH --decoder PATH" \
 | `--asha` | 7 | – | |
 | `--le-pairing` | 6 | – | |
 | `--scan` | 3 | – | |
+
+The three `share-classic-*` cases of `--peer` have not been ported yet.
 
 `sbc-system-sound` and `sbc-own-device` are listed but always skipped. They play
 audio through PipeWire on Linux, which the runner does not support yet.

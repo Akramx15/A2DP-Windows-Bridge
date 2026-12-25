@@ -23,6 +23,8 @@ const LIGHTS: &str = "5";
 const SHARE_SECONDS: &str = "180";
 /// Audio packets that must go out beside the keyboard and mouse
 const MIN_MEDIA: usize = 100;
+/// The longest time without one of them
+const MAX_AUDIO_GAP_MS: u64 = 1000;
 /// ACL packets above this length carry audio
 const MEDIA_LENGTH: u64 = 300;
 /// What a release build says to the options for tests
@@ -337,7 +339,8 @@ fn share(stage: &Stage, port: u16, scenario: &str, audio: bool) -> Result<Outcom
         outcome.failures.push(exited(exit));
     }
     device.close();
-    core.stop();
+    // Not asked to end: that would log more states after the stream's
+    core.kill();
     programs.iter_mut().for_each(Running::stop);
     let text = read_text(&stage.out.join("bluecaster.log"));
     if text.contains(NO_SHARE) {
@@ -346,7 +349,35 @@ fn share(stage: &Stage, port: u16, scenario: &str, audio: bool) -> Result<Outcom
     if text.contains("panicked at") {
         outcome.failures.push("BlueCaster panicked (see bluecaster.log)".to_string());
     }
+    if audio {
+        outcome.failures.extend(stream_ran_through(&text));
+    }
     Ok(outcome)
+}
+
+/// The stream to the headset started once and never ended
+fn stream_ran_through(log: &str) -> Option<String> {
+    let states: Vec<_> = regex(r"(?m)^\[(\w+)\]").captures_iter(log).map(|c| c[1].to_string()).collect();
+    let starts = states.iter().filter(|s| *s == "Streaming").count();
+    let right = starts == 1 && states.last().is_some_and(|s| s == "Streaming");
+    (!right).then(|| format!("the stream did not run through: {states:?}"))
+}
+
+/// Enough audio packets in the broker's trace, and no long time without one:
+/// what to report, and the failures
+fn judge_audio(trace: &Value) -> (String, Vec<String>) {
+    let is_media = |e: &&Value| e["kind"] == "acl" && e["length"].as_u64().is_some_and(|l| l > MEDIA_LENGTH);
+    let times: Vec<_> = entries(trace).iter().filter(is_media).map(|e| e["ms"].as_u64().unwrap_or_default()).collect();
+    let media = times.len();
+    let gap = times.windows(2).map(|t| t[1].saturating_sub(t[0])).max().unwrap_or_default();
+    let mut failures = Vec::new();
+    if media < MIN_MEDIA {
+        failures.push(format!("only {media} audio packets went out meanwhile"));
+    }
+    if gap > MAX_AUDIO_GAP_MS {
+        failures.push(format!("no audio packet went out for {gap} ms"));
+    }
+    (format!("{media} audio packets meanwhile, at most {gap} ms apart"), failures)
 }
 
 /// Every report the device sends must arrive at the stand-in for Windows, as
@@ -371,12 +402,9 @@ fn share_input(
     }
     if audio {
         let trace = count(json!({"since": started, "source": "bluecaster"}))?;
-        let is_media = |e: &&Value| e["kind"] == "acl" && e["length"].as_u64().is_some_and(|l| l > MEDIA_LENGTH);
-        let media = entries(&trace).iter().filter(is_media).count();
-        outcome.detail += &format!(", {media} audio packets meanwhile");
-        if media < MIN_MEDIA {
-            outcome.failures.push(format!("only {media} audio packets went out meanwhile"));
-        }
+        let (detail, failures) = judge_audio(&trace);
+        outcome.detail += &format!(", {detail}");
+        outcome.failures.extend(failures);
     }
     Ok(())
 }
@@ -402,5 +430,26 @@ mod tests {
             ["the record differs from input 2 on: [], expected [\"key 0x1e up\"]"]
         );
         assert_eq!(judged("", ""), ["no \"hid final:\" line (see bluecaster.log)"]);
+    }
+
+    #[test]
+    fn a_stream_that_stops_or_starts_again_fails() {
+        assert_eq!(stream_ran_through("[Connecting] x\n[Streaming] y\nno [Idle] state\n"), None);
+        for log in ["", "[Streaming]\n[Idle]\n", "[Streaming]\n[Connecting]\n[Streaming]\n"] {
+            assert!(stream_ran_through(log).is_some(), "{log}");
+        }
+    }
+
+    #[test]
+    fn audio_packets_that_are_few_or_far_apart_fail() {
+        let judged = |count: u64, pause: u64| {
+            let packet = |i| json!({"kind": "acl", "length": 600, "ms": i * 20 + if i > 50 { pause } else { 0 }});
+            let mut packets: Vec<_> = (0..count).map(packet).collect();
+            packets.insert(60, json!({"kind": "acl", "length": 20, "ms": 1200}));
+            judge_audio(&json!({"entries": packets})).1
+        };
+        assert_eq!(judged(100, 980), Vec::<String>::new());
+        assert_eq!(judged(99, 0), ["only 99 audio packets went out meanwhile"]);
+        assert_eq!(judged(100, 981), ["no audio packet went out for 1001 ms"]);
     }
 }

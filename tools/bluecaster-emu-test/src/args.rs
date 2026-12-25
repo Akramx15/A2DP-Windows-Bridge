@@ -72,7 +72,9 @@ fn decoder(repository: &Path) -> PathBuf {
 
 fn python(emu: &Path) -> PathBuf {
     let environment = std::env::var_os("BLUECASTER_EMU_VENV").filter(|v| !v.is_empty());
-    let environment = environment.map_or_else(|| emu.join(".venv"), PathBuf::from);
+    // Absolute, as `path` below
+    let environment = environment.map(|v| std::path::absolute(&v).unwrap_or(v.into()));
+    let environment = environment.unwrap_or_else(|| emu.join(".venv"));
     if cfg!(windows) { environment.join("Scripts").join("python.exe") } else { environment.join("bin").join("python") }
 }
 

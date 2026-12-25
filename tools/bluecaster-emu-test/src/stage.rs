@@ -42,7 +42,13 @@ impl<'a> Stage<'a> {
     pub fn new(options: &'a Options, folder: &str, console: &'a Console) -> Result<Stage<'a>, String> {
         let out = options.out.join(folder);
         let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+        let failed = |e| format!("{}: {e}", out.display());
+        std::fs::create_dir_all(&out).map_err(failed)?;
+        // A file another program has open stays: the checks would take it for
+        // one of this run
+        if std::fs::read_dir(&out).map_err(failed)?.next().is_some() {
+            return Err(format!("{}: cannot be emptied, a file in it may be open", out.display()));
+        }
         Stage::over(options, out, console)
     }
 
@@ -269,6 +275,26 @@ fn settle(stage: &Stage, started: &mut Started, outcome: &mut Outcome) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows does not remove a file that is open without shared deletion
+    #[cfg(windows)]
+    #[test]
+    fn files_of_an_earlier_run_are_not_judged() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let out = std::env::temp_dir().join(format!("bc-emu-test-stale-{}", std::process::id()));
+        let options = Options { out: out.clone(), ..Options::default() };
+        let new = || Stage::new(&options, "case", &Console::buffered()).map(|_| ());
+        assert_eq!(new(), Ok(()));
+        let file = out.join("case").join("sink-out.wav");
+        std::fs::write(&file, "old").expect("written");
+        let open = std::fs::OpenOptions::new().read(true).share_mode(1).open(&file).expect("open");
+        assert!(new().is_err_and(|e| e.contains("cannot be emptied")));
+        drop(open);
+        assert_eq!(new(), Ok(()));
+        assert!(!file.exists());
+        std::fs::remove_dir_all(&out).expect("removed");
+    }
 
     #[test]
     fn placeholders_are_filled_in() {
