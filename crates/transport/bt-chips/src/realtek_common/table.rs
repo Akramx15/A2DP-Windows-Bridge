@@ -225,6 +225,11 @@ pub fn named(name: &str) -> Option<&'static Chip> {
     CHIPS.iter().find(|c| c.name == name)
 }
 
+/// The chip whose firmware may have this file name
+pub fn of_file(name: &str) -> Option<&'static Chip> {
+    CHIPS.iter().find(|c| c.firmware.contains(&name))
+}
+
 /// The Realtek USB IDs beside `chips::OEM_TABLE`: VID, PID, firmware file
 /// stem as `chips::REALTEK_CHIPS` names it. For recognising and naming an
 /// adapter only: some IDs are used for two chips, so the loader goes by what
@@ -388,6 +393,7 @@ mod tests {
             assert_eq!(rom_chip(&Version { hci_version: 0x0E, ..v }), None, "{}", c.name);
             assert!(CHIPS[i + 1..].iter().all(|o| o.project != c.project && o.name != c.name), "{}", c.name);
             assert!(!c.firmware.is_empty() && !c.config.is_empty() && c.project != 0);
+            assert!(c.firmware.iter().all(|f| of_file(f) == Some(c)), "{}", c.name);
         }
         assert_eq!(Version::parse(&[10, 0x0B, 0, 10, 0x5D, 0, 0x61]), None);
     }

@@ -100,6 +100,7 @@
   "error.firmware_not_in_driver": "%s の Windows 用 Bluetooth ドライバーを更新してから、もう一度接続してください。インストールされているバージョンには、このアダプターのファームウェアが含まれていません。",
   "error.firmware_invalid": "ファームウェアフォルダーの %s を削除するか正しいファイルに置き換えてから、もう一度接続してください。このファイルは有効なファームウェアではありません。",
   "error.firmware_load_failed": "アダプターのファームウェアを読み込めませんでした。アダプターを抜いて挿し直してから（内蔵アダプターの場合は Shift キーを押しながら「シャットダウン」を選択）、もう一度お試しください。",
+  "error.firmware_load_failed_system": "アダプターのファームウェアを読み込めませんでした。アダプターを抜いて挿し直してから（内蔵アダプターの場合はコンピューターの電源を入れ直してから）、もう一度お試しください。",
   "error.btstack_no_answer": "Bluetooth アダプターが応答しません。抜いて挿し直してから（内蔵アダプターの場合は Shift キーを押しながら「シャットダウン」を選択）、もう一度お試しください。",
   "error.btstack_not_supported": "このシステムは、この Bluetooth アダプターにまだ対応していません。",
   "error.btstack_crash_stream": "Bluetooth が突然停止しました。BlueCaster を再起動してください。",

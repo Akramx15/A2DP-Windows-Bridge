@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use bt_chips::chips::{self, ChipVendor};
 use bt_chips::firmware_pick;
-use bt_chips::realtek_common;
 use driver_info::node::DevNodeStatus;
 use driver_info::usb::UsbDevice;
 use driver_info::{DriverInfo, DriverKind};
@@ -192,15 +191,8 @@ fn firmware_there(a: &Adapter, dir: &Path) -> bool {
         return p.available || p.optional;
     }
     let built_in = chips::realtek_other_chip(vid, pid).is_some_and(|c| c.built_in_firmware);
-    match a.realtek_pid.filter(|_| !built_in).and_then(|p| chips::firmware_files(p, "")) {
-        Some((file, _)) => {
-            // Under any name the loader takes for the same chip
-            let chip = realtek_common::table::CHIPS.iter().find(|c| c.firmware.contains(&file.as_str()));
-            let names = chip.map_or_else(|| vec![file.as_str()], |c| c.firmware.to_vec());
-            names.iter().any(|n| firmware_pick::is_there(dir, realtek_common::SOURCE, n))
-        }
-        None => true,
-    }
+    let chip = a.realtek_pid.filter(|_| !built_in);
+    chip.and_then(|p| chips::firmware_present(dir, p, "")).unwrap_or(true)
 }
 
 /// Gives each adapter its way, and adds the controllers of the system's

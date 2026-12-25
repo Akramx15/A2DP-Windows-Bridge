@@ -375,6 +375,12 @@ mod tests {
         assert_eq!(text("en", key, false), "System Volume Sync");
         assert!(text("ja", key, true).contains("Windows"));
         assert!(!text("ja", key, false).contains("Windows"));
+        // Shift with Shut down does something on Windows only
+        assert!(text("en", "error.firmware_load_failed", true).contains("Shift"));
+        for (code, _) in LANGUAGES {
+            let other = text(code, "error.firmware_load_failed", false);
+            assert!(!["Shift", "Umschalt", "Mayús", "Maj "].iter().any(|k| other.contains(k)), "{code}");
+        }
         // One text for every system
         for windows in [true, false] {
             assert_eq!(text("en", "settings.theme", windows), "Theme");
@@ -391,6 +397,10 @@ mod tests {
         text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "PC" | "PCs"))
     }
 
+    /// Texts with steps for Windows only that do not name it: Shift with Shut
+    /// down skips its fast startup
+    const WINDOWS_ADVICE: [&str; 1] = ["error.firmware_load_failed"];
+
     /// The suffix is the lookup's: a key that ends in it for another reason
     /// would replace the text of the key before it
     #[test]
@@ -401,7 +411,10 @@ mod tests {
             let base = key.strip_suffix(SYSTEM_SUFFIX).unwrap();
             let windows = ENGLISH.get(base).unwrap_or_else(|| panic!("{key} has no {base}"));
             assert!(
-                windows.contains("Windows") || windows.contains("WinUSB") || says_pc(windows),
+                windows.contains("Windows")
+                    || windows.contains("WinUSB")
+                    || says_pc(windows)
+                    || WINDOWS_ADVICE.contains(&base),
                 "{base} names neither Windows nor a PC"
             );
             for (code, _) in LANGUAGES {
