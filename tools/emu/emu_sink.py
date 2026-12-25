@@ -540,11 +540,14 @@ class EmuController(Controller):
         loop = asyncio.get_running_loop()
         end = loop.time() + length
         await asyncio.sleep(min(self.INQUIRY_FIRST_ANSWER, length))
-        while loop.time() < end:
+        left = end - loop.time()
+        # (A sleep may end a little early: not again for what is left then)
+        while left > 0.05:
             for peer in list(self.link.controllers):
                 if peer is not self and isinstance(peer, EmuController) and peer.classic_scan_enable & 0x01:
                     self.send_hci_packet(self.inquiry_result(peer))
-            await asyncio.sleep(max(0.0, min(self.INQUIRY_REPEAT, end - loop.time())))
+            await asyncio.sleep(min(self.INQUIRY_REPEAT, left))
+            left = end - loop.time()
         self.inquiry_task = None
         self.send_hci_packet(hci.HCI_Inquiry_Complete_Event(status=hci.HCI_ErrorCode.SUCCESS))
 

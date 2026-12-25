@@ -55,7 +55,7 @@ for USB audio interfaces and does not help with Bluetooth headphones.
 
 ## Licence
 
-This section separates facts from our reading. It is not legal advice.
+This is not legal advice.
 
 **Facts** (Steinberg's SDK 2.3.4 of October 2025):
 
@@ -154,9 +154,8 @@ instrument live over Bluetooth will still feel late.
 1. **Licence:** a separate GPLv3 DLL, or an agreement with Steinberg? We suggest
    the GPLv3 DLL, after a lawyer or Steinberg confirmed the separation.
 2. **Order:** ASIO first, because it needs no signature, or the cable first,
-   because it works with every program? We suggest testing the cable in the
-   VM first, as it is written, and then starting ASIO while signing is
-   sorted out.
+   because it works with every program? The cable has run in the VM since
+   2026-12-24. We suggest starting ASIO now, while signing is sorted out.
 
 ## Sources
 

@@ -712,7 +712,6 @@ fn ask_backup(window: &mut Window, cx: &mut App) {
                 .flex()
                 .flex_col()
                 .gap(theme::S3)
-                .child(div().child(t("ui.settings.backup_text")))
                 .child(
                     div()
                         .flex()

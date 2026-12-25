@@ -420,6 +420,40 @@ fn the_folder_and_its_subfolder() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The check before the start finds each file the loader takes for a chip
+/// that Realtek's Windows driver has too, and none it does not take
+#[test]
+fn the_check_before_the_start_finds_what_the_loader_takes() {
+    let root = std::env::temp_dir().join(format!("bc-rtk-common-pre-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let ids = [("RTL8922A", 0xB892), ("RTL8852BT", 0xB86A)];
+    for (name, pid) in ids {
+        let chip = table::named(name).unwrap();
+        let there = |family: &firmware_pick::Family, dir: &Path| {
+            firmware_pick::preflight_in(family, dir, None, None, (0x0BDA, pid)).available
+        };
+        // As the adapter's screen asks; on Windows, its driver's file counts
+        let family = firmware_pick::family(crate::chips::ChipVendor::Realtek, 0x0BDA, pid, &[]).unwrap();
+        assert_eq!(firmware_pick::realtek_without_driver(name), (!cfg!(windows)).then_some(chip));
+        assert_eq!(family.src.sub, if cfg!(windows) { "realtek" } else { "rtl_bt" });
+        for (i, file) in chip.firmware.iter().enumerate() {
+            let dir = root.join(format!("{name}-{i}"));
+            for sub in ["", "rtl_bt", "realtek"] {
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir_all(dir.join(sub)).unwrap();
+                std::fs::write(dir.join(sub).join(file), core(chip.project, &[(1, &[(1, 1, 0, &[1; 8])])])).unwrap();
+                let taken = firmware_pick::pick(&dir, None, None, None, &SOURCE, file).data.is_some();
+                assert_eq!(taken, sub != "realtek", "{sub}/{file}");
+                assert_eq!(there(&super::family(chip), &dir), taken, "{sub}/{file}");
+                if !cfg!(windows) {
+                    assert_eq!(there(&family, &dir), taken, "{sub}/{file}");
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// Real firmware files on this PC: `BLUECASTER_RTK_FILES` lists them, `;`
 /// between, each as project:path
 #[test]

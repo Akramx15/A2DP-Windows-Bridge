@@ -383,20 +383,33 @@ mod tests {
         assert_eq!(lookup(&ENGLISH, "no.such.key", false), None);
     }
 
+    /// `text` says "PC", which a Mac is not called, as a word of its own: also
+    /// beside Japanese or Korean letters
+    fn says_pc(text: &str) -> bool {
+        text.split(|c: char| !c.is_ascii_alphanumeric()).any(|w| matches!(w, "PC" | "PCs"))
+    }
+
     /// The suffix is the lookup's: a key that ends in it for another reason
     /// would replace the text of the key before it
     #[test]
-    fn every_system_text_pairs_with_one_that_names_windows() {
+    fn every_system_text_pairs_with_one_that_names_windows_or_a_pc() {
         let pairs: Vec<&String> = ENGLISH.keys().filter(|k| k.ends_with(SYSTEM_SUFFIX)).collect();
         assert!(!pairs.is_empty());
         for key in pairs {
             let base = key.strip_suffix(SYSTEM_SUFFIX).unwrap();
             let windows = ENGLISH.get(base).unwrap_or_else(|| panic!("{key} has no {base}"));
-            assert!(windows.contains("Windows") || windows.contains("WinUSB"), "{base} does not name Windows");
+            assert!(
+                windows.contains("Windows") || windows.contains("WinUSB") || says_pc(windows),
+                "{base} names neither Windows nor a PC"
+            );
             for (code, _) in LANGUAGES {
                 let text = resolve(code).dict.get(key).cloned().unwrap_or_default();
                 assert!(!text.is_empty(), "{code}: {key} is missing");
-                assert!(!text.contains("Windows") && !text.contains("WinUSB"), "{code}: {key} names Windows");
+                for name in ["Windows", "WinUSB", "Zadig"] {
+                    assert!(!text.contains(name), "{code}: {key} names {name}");
+                }
+                // "PC" in Russian and Ukrainian, and in Japanese
+                assert!(!says_pc(&text) && !text.contains("ПК") && !text.contains("パソコン"), "{code}: {key} says PC");
             }
         }
     }

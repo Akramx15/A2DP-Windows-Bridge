@@ -1,6 +1,6 @@
 //! The Linux link: nusb's usbfs backend for control, bulk and interrupt
-//! transfers. No isochronous transfers (nusb has none), so no SCO audio, and
-//! no control transfers to reserved recipients.
+//! transfers, and the isochronous ones ([`isoch`]) our copy of nusb adds for
+//! SCO audio. No control transfers to reserved recipients.
 //!
 //! The adapter normally belongs to the system's own Bluetooth: a claim takes
 //! the interface from the kernel's driver, and closing gives it back. A
@@ -15,11 +15,12 @@ use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDesc
 use nusb::transfer::{Bulk, ControlIn, ControlOut, In, Interrupt, Out, TransferError};
 use nusb::{Device, DeviceInfo, Endpoint, Interface, MaybeFuture, Speed};
 
-use super::absent::Never;
 use super::{
     FoundDevice, LinkDevice, LinkError, LinkInterface, LinkMethod, NOT_SUPPORTED, PipeInfo, UsbLink, Win32Error,
 };
 use crate::usb::{OpenRefusal, UsbCandidate};
+
+mod isoch;
 
 /// errno EPERM and EACCES
 const NOT_ALLOWED: [u32; 2] = [1, 13];
@@ -61,10 +62,6 @@ impl UsbLink for UsbFsLink {
     /// No driver to assign: a claim takes the interface from the one it has
     fn accepts(&self, _candidate: &UsbCandidate) -> bool {
         true
-    }
-
-    fn isochronous(&self) -> bool {
-        false
     }
 
     fn claim_hint(&self, refusal: OpenRefusal) -> String {
@@ -141,8 +138,8 @@ impl LinkInterface for Interface {
     type InterruptOut = Endpoint<Interrupt, Out>;
     type BulkIn = Endpoint<Bulk, In>;
     type BulkOut = Endpoint<Bulk, Out>;
-    type IsochIn = Never;
-    type IsochOut = Never;
+    type IsochIn = isoch::IsochIn;
+    type IsochOut = isoch::IsochOut;
 
     fn descriptors(&self) -> Vec<InterfaceDescriptor<'_>> {
         Interface::descriptors(self).collect()
@@ -185,16 +182,23 @@ impl LinkInterface for Interface {
         Err(NOT_SUPPORTED)
     }
 
+    /// The descriptors say it all
     fn isoch_pipes(&self, _alt: u8) -> Result<Vec<PipeInfo>, Win32Error> {
-        Err(NOT_SUPPORTED)
+        Ok(Vec::new())
     }
 
-    fn isoch_in(&self, _: u8, _: usize, _: usize, _: usize) -> Result<Never, Win32Error> {
-        Err(NOT_SUPPORTED)
+    fn isoch_in(
+        &self,
+        pipe: u8,
+        transfers: usize,
+        packets: usize,
+        packet_len: usize,
+    ) -> Result<isoch::IsochIn, Win32Error> {
+        isoch::IsochIn::open(self, pipe, transfers, packets, packet_len)
     }
 
-    fn isoch_out(&self, _: u8, _: usize, _: usize) -> Result<Never, Win32Error> {
-        Err(NOT_SUPPORTED)
+    fn isoch_out(&self, pipe: u8, slots: usize, _slot_len: usize) -> Result<isoch::IsochOut, Win32Error> {
+        isoch::IsochOut::open(self, pipe, slots)
     }
 }
 

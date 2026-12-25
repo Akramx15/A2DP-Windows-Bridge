@@ -35,10 +35,8 @@ the default. Add `-Driver audio` to a command to work on the
    **Enable secure boot** cleared (VM Settings > Options > Advanced). Install
    Windows with a local administrator account, then VMware Tools.
 
-   Windows 11 setup needs a TPM, and VMware encrypts every VM that has
-   one. `vmrun` cannot open an encrypted VM without its password, so remove
-   the TPM and the encryption once Windows is installed (see
-   [Encrypted VM](#encrypted-vm)).
+   Windows 11 setup needs a TPM. Remove the TPM and VMware's encryption once
+   Windows is installed (see [Encrypted VM](#encrypted-vm)).
 
 3. **Pass the test adapter through.** Shut the VM down and add these lines to
    its `.vmx` file, with the adapter's IDs from Device Manager:

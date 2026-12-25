@@ -335,6 +335,11 @@ impl A2dp {
         self.sending(addr).is_some_and(|(handle, _)| core.tx.media_ready(handle))
     }
 
+    /// There is a stream to the device, playing or not
+    pub fn has_stream(&self, addr: BdAddr) -> bool {
+        self.peers.iter().any(|p| p.addr == addr && p.media.is_some())
+    }
+
     /// The link and the media channel of a stream that plays
     fn sending(&self, addr: BdAddr) -> Option<(u16, u16)> {
         let p = self.peers.iter().find(|p| p.addr == addr && p.after_media.is_none())?;

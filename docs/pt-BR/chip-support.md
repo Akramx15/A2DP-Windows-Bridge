@@ -12,17 +12,19 @@ O BlueCaster controla o adaptador Bluetooth diretamente (WinUSB). Por isso, o Bl
 | Fabricante | Compatíveis | Ainda não testados no hardware | Ainda sem carregador |
 |:--|:--|:--|:--|
 | Intel, Broadcom, CSR | Todos | | |
-| Realtek | Todos os outros | | RTL8922D |
-| MediaTek | MT7925, MT7921 | MT7927, MT7922, MT7902, MT7663 | Os demais chips da MediaTek (os mais antigos) |
-| Qualcomm | | QCA61x4, QCA9377, WCN6855, WCN785x, AR30xx | QCA6290 |
+| Realtek | Todos os outros | RTL8852BD, RTL8852BT | RTL8922D |
+| MediaTek | MT7925, MT7922, MT7921 | MT7927, MT7920, MT7902, MT7663 | MT7935 e chips mais antigos, como MT7630 e MT7650 |
+| Qualcomm | WCN785x (FastConnect 7800) | QCA61x4, QCA9377, WCN6855, AR30xx | QCA6290 |
+| Barrot | Adaptadores USB com Bluetooth 5.3 a 6.0 | 33FA:0013, 33FA:0014 | |
+| Marvell, Actions | | 88W8897, ATS2851 | |
 
-Os chips "não testados" têm um carregador, mas o carregador ainda não foi testado em um adaptador real.
+Os chips da CSR, da Barrot e da Actions não precisam de carregador, porque são executados a partir da ROM. Nos chips da Marvell, o driver de Wi-Fi carrega o firmware.
 
-Os chips sem carregador ainda não funcionam, porque ninguém escreveu um carregador para eles. Para outro chip da MediaTek, comece pelo carregador dos MT79xx em `crates/transport/bt-chips/src/mediatek.rs`.
+Para outro chip da MediaTek, comece pelo carregador dos MT79xx em `crates/transport/bt-chips/src/mediatek.rs`.
 
 ### Chips Realtek no Linux {#realtek-chips-on-linux}
 
-No Linux, o BlueCaster carrega o firmware da Realtek com outro carregador. Esse carregador ainda não foi testado em um adaptador real.
+No Linux, o BlueCaster carrega o firmware da Realtek com outro carregador (`realtek_common`, no `bt-chips`). Esse carregador ainda não foi testado em um adaptador real.
 
 | | Chips Realtek |
 |:--|:--|
@@ -34,8 +36,6 @@ A maioria das distribuições inclui os arquivos de firmware em `/lib/firmware/r
 Se o nome de um arquivo terminar em `.zst` ou `.xz`, descompacte o arquivo em `~/.config/bluecaster/firmware`.
 
 ### Adicionar um carregador {#adding-a-loader}
-
-Esta página explica como adicionar um carregador.
 
 - Você precisa de um adaptador com o chip que quer adicionar. Os mantenedores não têm um.
 - Mesmo sem escrever código, você pode ajudar: as etapas 1 e 2 geram o relatório de que um colaborador precisa.
@@ -68,11 +68,8 @@ Enquanto o adaptador usa o WinUSB, o Bluetooth do próprio Windows não consegue
 
 ## Etapa 2: Ler o que o chip informa (sondagem do chip) {#step-2-read-what-the-chip-says-chip-probe}
 
-A sondagem do chip salva um relatório com o que o chip informa sobre si mesmo.
-
-1. Na seção **Firmware** do cartão do adaptador, clique em **Ler informações do chip**.
-2. A pilha Bluetooth para por um momento enquanto a sondagem é executada.
-3. O Explorador de Arquivos abre o relatório: `probe-<date>_<time>.json` em `logs\probe\` na pasta de configurações (`%APPDATA%\BlueCaster`). O BlueCaster mantém os 10 relatórios mais recentes.
+1. Na seção **Firmware** do cartão do adaptador, clique em **Ler informações do chip**. A pilha Bluetooth para por um momento enquanto a sondagem é executada.
+2. O Explorador de Arquivos abre o relatório: `probe-<date>_<time>.json` em `logs\probe\` na pasta de configurações (`%APPDATA%\BlueCaster`). O BlueCaster mantém os 10 relatórios mais recentes.
 
 ### O que a sondagem lê {#what-the-probe-reads}
 
@@ -112,7 +109,6 @@ Depois de **Ler informações do chip**, o cartão do adaptador mostra o que foi
 
 Se o relatório for longo demais para a issue, o campo **Probe report** fica vazio e o Explorador de Arquivos mostra o arquivo. Arraste o arquivo para esse campo; o GitHub não cria a issue sem ele.
 
-- Os relatórios ficam em `%APPDATA%\BlueCaster\logs\probe`. O mais recente tem a data mais nova no nome.
 - O relatório contém o endereço Bluetooth e o nome do adaptador, mas nada sobre os seus fones de ouvido.
 - Um **Pacote de diagnóstico** (tela **Diagnóstico**) com as capturas HCI incluídas também contém os relatórios de sondagem, em `probe/`.
 
@@ -160,7 +156,7 @@ Antes de escrever um carregador, teste a sequência capturada no adaptador com u
 1. No modo de desenvolvedor, abra **Ferramentas > Escolher ferramentas** e ative **Ferramentas do chip e adaptadores incompatíveis**. Em seguida, abra **Ferramentas > Chip**.
 2. Escolha o adaptador (no WinUSB).
 3. Digite o script ou abra um arquivo.
-4. Clique em **Executar**. A resposta de cada linha aparece abaixo.
+4. Clique em **Executar**.
 5. **Exibir relatório** abre `script-<date>_<time>.json` em `logs\probe\`. O relatório inclui o script.
 
 Pela linha de comando: `bluecaster-core --cli -u <adapter> --script <file>`.
@@ -199,22 +195,37 @@ upload-bulk patch.bin fc09 01      # o mesmo pelo pipe bulk OUT
 
 ## Etapa 4: Escrever o carregador {#step-4-write-the-loader}
 
-Daqui em diante, os caminhos são relativos à raiz do repositório. Quatro crates são importantes:
+Daqui em diante, os caminhos são relativos à raiz do repositório. Estes crates são importantes:
 
 | Crate (pacote) | Pasta | O que contém |
 |:--|:--|:--|
 | `bt-chips` | `crates/transport/bt-chips` | A inicialização dos chips: carregadores, a sondagem, a detecção de chips |
-| `bt-host` | `crates/stack/bt-host` | O host Bluetooth: executa um carregador na thread da pilha |
+| `bt-config` | `crates/stack/bt-config` | `HostConfig`, que informa a uma pilha qual carregador executar |
+| `bt-host` | `crates/stack/bt-host` | O host Bluetooth no Windows (BTstack): executa um carregador na thread da pilha |
+| `bt-stack-host` | `crates/stack/bt-stack-host` | O host Bluetooth no Linux e no macOS (a pilha própria do BlueCaster): executa os mesmos carregadores |
 | `bluecaster-core` (biblioteca) | `crates/app/core` | Configurações e adaptadores: qual carregador é executado |
-| `bluecaster-core-exe` | `app/src/core` | O executável do serviço (`bluecaster-core.exe`): as solicitações da janela, as notas dos adaptadores |
+| `bluecaster-core-exe` | `app/src/core` | O programa do núcleo (`bluecaster-core.exe`): as solicitações da janela, as notas dos adaptadores |
 
 Os dois últimos têm "core" no nome. O `cargo -p` aceita os nomes de pacote acima.
 
 Um carregador é uma máquina de estados sem E/S própria:
 
-- O carregador recebe os eventos do controlador Bluetooth, os resultados das próprias solicitações USB e o disparo do próprio temporizador.
-- O carregador retorna **ações** que o aplicativo executa.
-- Assim, o carregador pode ser testado sem o chip, e os detalhes de USB e de threads ficam fora dele.
+```mermaid
+sequenceDiagram
+    participant L as Carregador
+    participant A as Aplicativo
+    participant C as Chip
+    A->>L: start()
+    loop Até Done
+        L-->>A: Ações<br>(Command, UsbControl, Timer)
+        A->>C: Comando HCI ou solicitação USB
+        C-->>A: Evento ou resultado USB
+        A->>L: on_event / on_control / on_timeout
+    end
+    L-->>A: Done (Ok / Err)
+```
+
+Assim, o carregador pode ser testado sem o chip, e os detalhes de USB e de threads ficam fora dele.
 
 1. Copie `crates/transport/bt-chips/src/bringup/sample.rs` para `crates/transport/bt-chips/src/<vendor>.rs` (por exemplo, `mediatek.rs`). O exemplo é um carregador completo para um chip fictício, com os testes dele.
 2. Adicione `pub mod <vendor>;` a `crates/transport/bt-chips/src/lib.rs`, em ordem alfabética com os outros módulos. Depois, adicione `<vendor>` à lista `pub use bt_chips::{...}` em `crates/stack/bt-host/src/lib.rs`. O restante do código acessa o módulo por essa lista, como `bt_host::<vendor>`.
@@ -257,10 +268,13 @@ Funções auxiliares, para que o carregador não precise interpretar bytes manua
   - `Vendor(params)` (evento 0xFF)
   - `Other { code, params }` (qualquer outro código, inclusive um próprio do fabricante, como 0xE4)
 
-**Arquivos de firmware**: o carregador recebe um `FileReader` e pede a ele um arquivo pelo **nome, sem pasta** (`"BT_RAM_CODE_MT7961_1_2_hdr.bin"`). O aplicativo procura em dois lugares, como o linux-firmware os organiza:
+**Arquivos de firmware**: o carregador recebe um `FileReader` e pede a ele um arquivo pelo **nome, sem pasta** (`"BT_RAM_CODE_MT7961_1_2_hdr.bin"`). O `firmware_pick`, no `bt-chips`, procura nestes lugares, nesta ordem:
 
-- a pasta de firmware (`%APPDATA%\BlueCaster\firmware`)
-- a subpasta do fabricante dentro dela (`firmware\mediatek\`). A etapa 6 define essa subpasta.
+1. a pasta de firmware (`%APPDATA%\BlueCaster\firmware`) e depois a subpasta do fabricante dentro dela (`firmware\mediatek\`)
+2. o driver do fabricante para Windows, se estiver instalado
+3. no Linux, `/lib/firmware`
+
+O `SOURCE` do seu carregador (um `firmware_pick::Source`) indica a subpasta e os arquivos do driver, e verifica cada arquivo. Veja `SOURCE` em `mediatek.rs`.
 
 ### Padrões {#patterns}
 
@@ -328,14 +342,15 @@ cargo test -p bt-chips
 
 ## Etapa 6: Integrar ao aplicativo {#step-6-hook-it-into-the-app}
 
-Estes são todos os arquivos a alterar, tanto para um fabricante já listado como não compatível (MediaTek, Qualcomm) quanto para um novo.
+Estes são os arquivos a alterar, tanto para mais chips de um fabricante que o BlueCaster já conhece (MediaTek, Qualcomm) quanto para um fabricante novo.
 
 - Para um fabricante novo, o compilador aponta os `match` que precisam da nova variante.
-- Para todo o resto, incluindo todas as alterações de um fabricante já listado, só esta lista ajuda.
+- Para todo o resto, só esta lista ajuda.
+- Se o carregador existente do fabricante também funcionar com o novo chip, siga apenas as etapas de [Detecção](#detection) e [Documentação](#docs).
 
 ### Um chip ou o fabricante inteiro? {#one-chip-or-the-whole-vendor}
 
-Um carregador geralmente cobre apenas alguns chips de um fabricante (o MT7921, mas não o MT7925). Nesse caso, só esses chips podem deixar de ser "unsupported":
+Um carregador geralmente cobre apenas alguns chips de um fabricante (o MT7925, mas não o MT7935). Nesse caso, só esses chips podem deixar de ser "unsupported":
 
 - Liste os VID:PIDs deles em `LOADER_CHIPS` em `crates/transport/bt-chips/src/chips.rs` e deixe o fabricante em `listed_chips_only()`.
 - `chips::chip_supported(vendor, vid, pid)` e `chip_support_tag()` passam então a responder por adaptador.
@@ -369,37 +384,38 @@ Em `crates/transport/bt-chips/src/chips.rs`:
 Siga o modelo da Intel (procure por `intel_loader`):
 
 6. `crates/stack/bt-host/src/lib.rs`:
-   - Adicione um campo em `HostConfig` como `intel_loader`, com o valor padrão em `HostConfig::new`, a desestruturação em `BtHost::launch` e a linha de depuração.
-   - Adicione a ramificação em `BtHost::launch` que instala o transporte e chama a função de inicialização do aplicativo em vez de `setup_hci_and_power_on`. Use a ramificação somente quando não estiver em H4 (`&& !tcp`, como a da Intel): o controlador do emulador não é um chip real.
+   - Adicione um campo em `HostConfig` como `intel_loader` em `crates/stack/bt-config/src/lib.rs`, com o valor padrão em `HostConfig::new`. No `bt-host`, adicione o campo à desestruturação em `BtHost::launch` e à linha de depuração.
+   - Adicione a ramificação em `BtHost::launch` que instala o transporte e chama a função de inicialização do aplicativo em vez de `setup_hci_and_power_on`. Use a ramificação somente para um adaptador real (`&& !virtual_controller`, como a da Intel): o controlador do emulador não é um chip real.
    - Só um carregador é executado por inicialização. Quando os sinalizadores de dois fabricantes estão definidos (os dois adaptadores com WinUSB), a primeira ramificação prevalece, então teste apenas com o seu adaptador no WinUSB.
-7. `crates/stack/bt-host/src/app.rs`: uma função `start_<vendor>_loader` como `start_intel_loader` (adicione `<vendor>` à linha `use crate::{...}` que lista os carregadores). Essa função passa ao carregador `read_firmware_file(&dir, "<vendor>", name)` (o nome da subpasta como no linux-firmware) e chama `start_loader`.
+7. A função de inicialização, uma para cada pilha:
+   - `crates/stack/bt-host/src/app.rs`: uma função `start_<vendor>_loader` como `start_mediatek_loader` (adicione `<vendor>` à linha `use crate::{...}` que lista os carregadores). Essa função passa ao carregador `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` e chama `start_loader`.
+   - `crates/stack/bt-stack-host/src/firmware.rs`: uma variante de `ChipFirmware` e o braço dela em `Firmware::loader`. A função `chip_firmware()`, em `crates/app/core/src/stack.rs`, escolhe a variante com base no novo campo de `HostConfig`.
+   - `family()` em `crates/transport/bt-chips/src/firmware_pick.rs`: um braço, para que a tela Adaptadores mostre se o firmware está disponível.
 8. `crates/app/core/src/adapter.rs`, `configure()`:
    - Defina o campo quando um adaptador do fabricante com `chips::chip_supported(a.vendor, a.device.vid, a.device.pid)` estiver no WinUSB e não estiver em uso (como `config.intel_loader`, com o registro "in use by another program" da Intel para os demais).
-   - Adicione o campo à linha de depuração `adapter:` dessa função.
+   - Adicione o campo a `firmware_adapter()` e à linha de depuração `adapter:`.
    - O aviso "firmware loading for this chip is not implemented" logo abaixo já segue `chip_supported`.
 9. `crates/app/core/src/service.rs`, `host_config()`: adicione o campo à linha de depuração.
 
 ### O que a janela mostra {#what-the-window-shows}
 
-10. `app/src/core/src/state.rs`, `vendor_note()`: um braço com uma nova chave `firmware.vendor_<vendor>`, retirado do braço `MediaTek | Qualcomm`, e o teste correspondente.
+10. `app/src/core/src/state.rs`, `vendor_note()`: um braço com uma nova chave `firmware.vendor_<vendor>`, e o teste correspondente.
     - Antes desse braço, a função retorna `firmware.vendor_unsupported` para os chips que `chip_supported` rejeita, então os demais chips do fabricante mantêm essa nota.
     - A tela **Adaptadores** oferece o WinUSB a todo adaptador cuja nota não seja `firmware.vendor_unsupported`.
 11. `app/lang/*.json` (todos os 12 idiomas, na mesma linha em cada um): a nova chave, como a da Intel ("Intel adapter. …").
     - Onde o texto citar um botão ou uma pasta, use as palavras desse idioma no mesmo arquivo (o botão da pasta de firmware é `firmware.open_folder`).
-    - O fabricante inteiro: remova o nome dele de `firmware.vendor_unsupported`.
-    - Alguns chips: deixe o nome ali, porque os demais chips do fabricante continuam mostrando esse texto.
 12. `crates/app/ui-model/src/links.rs`: a página de firmware do fabricante (em `LINKS`, `firmware_url()` e `vendor_firmware_url()`, como a pasta da Intel no linux-firmware), para que a tela **Adaptadores** mostre onde obter os arquivos. Adicione testes no mesmo arquivo.
     - A tela **Adaptadores** mostra a página apenas para adaptadores cuja nota não seja `firmware.vendor_unsupported`, então os demais chips do fabricante não a recebem.
 
 ### Documentação {#docs}
 
-13. A tabela de chips em `docs/setup.md` e `docs/*/setup.md` (todos os idiomas): adicione uma linha como a da Intel.
+13. A tabela em [Adaptadores recomendados](setup#adapters), em `docs/setup.md` e `docs/*/setup.md` (todos os idiomas): adicione uma linha como a da MediaTek.
     - A linha cita os chips que cobre, os arquivos de firmware e onde eles devem ficar: a pasta de firmware (`%APPDATA%\BlueCaster\firmware`) ou a subpasta `<vendor>` dela.
     - Cite os botões da janela como estão no `app/lang/*.json` de cada idioma: `ui.nav.adapter` para a tela Adaptadores, `firmware.open_folder` para o botão que abre essa pasta.
-    - O fabricante inteiro: remova-o da linha "Not supported". Alguns chips: mantenha o fabricante ali e cite os chips que continuam sem suporte.
-    - Adicione o fabricante à frase no início da seção Firmware ("Os adaptadores Intel, MediaTek MT79xx, Qualcomm e Broadcom podem precisar de arquivos de firmware próprios").
+    - Retire os chips da linha "Not supported".
+    - Para um fabricante novo, adicione também uma linha à tabela de etiquetas em [Outros fabricantes](setup#other-vendors).
 14. [Hardware verificado](hardware) (`docs/hardware.md`), assim que alguém tiver usado o adaptador.
-15. A introdução desta página (`docs/chip-support.md`, todos os idiomas), que cita os fabricantes sem carregador (alguns chips: "the other <vendor> chips").
+15. A tabela no início desta página (`docs/chip-support.md`, todos os idiomas).
 
 ## Etapa 7: Testar no adaptador {#step-7-try-it-on-the-adapter}
 
@@ -434,11 +450,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 python tools/check_lang.py
 ```
 
-O `pwsh ./build.ps1 -Test` executa tudo.
+O `pwsh ./build.ps1 -Test` compila o BlueCaster e executa todas essas verificações.
 
 - O Clippy também verifica nomes: uma variante de `State` chamada `PatchState` falha em `enum_variant_names`; chame-a de `Patch`.
 - O `check_lang.py` pode informar "long hints left" que já existiam antes da sua alteração. Só os erros e as chaves ausentes são de sua responsabilidade.
-- Outros lugares mencionam de passagem a MediaTek ou a Qualcomm como não compatíveis (os testes da interface, comentários em `view/adapter.rs` e `probe.rs`, a opção "Não Realtek"). Deixe-os como estão.
+- Os testes da janela usam adaptadores fictícios da MediaTek e da Qualcomm sem suporte. Deixe-os como estão.
 
 No pull request:
 

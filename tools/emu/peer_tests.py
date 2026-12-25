@@ -22,6 +22,13 @@ two debug peers against each other.
   - share-reconnect: a mouse with a random static address is switched off,
     and connects again through the accept list with the keys of its pairing
   - share-audio: share-typing while BlueCaster streams to a headset
+  - share-classic-keyboard: the stand-in finds the classic keyboard and mouse
+    with an inquiry, pairs and connects; every report arrives as it was sent
+  - share-classic-push: the stand-in sends files to a classic device. They
+    arrive whole and in reasonable time, and Windows never has more packets
+    in the adapter than its share of the buffers
+  - share-classic-audio: a file and the classic keyboard while BlueCaster
+    streams to a headset. Windows' connection to the headset is refused
   - share-gaps: what the broker does not pass yet. Passes while that is so.
     Also checks that the virtual controller answers every command
     The share cases need a debug build (--shared-radio-emu)
@@ -59,6 +66,9 @@ CASES = {
     'share-typing': (None, 0, ['--shared-radio-emu']),
     'share-reconnect': (None, 0, ['--shared-radio-emu']),
     'share-audio': (None, 0, ['--shared-radio-emu']),
+    'share-classic-keyboard': (None, 0, ['--shared-radio-emu']),
+    'share-classic-push': (None, 0, ['--shared-radio-emu']),
+    'share-classic-audio': (None, 0, ['--shared-radio-emu']),
     'share-gaps': (None, 0, ['--shared-radio-emu']),
 }
 # case: (scenario, beside a stream to a headset)
@@ -66,6 +76,9 @@ SHARE_CASES = {
     'share-typing': ('share-typing', False),
     'share-reconnect': ('share-reconnect', False),
     'share-audio': ('share-typing', True),
+    'share-classic-keyboard': ('share-classic-keyboard', False),
+    'share-classic-push': ('share-classic-push', False),
+    'share-classic-audio': ('share-classic-audio', True),
     'share-gaps': ('share-gaps', False),
 }
 # Those that also run on the controllers of bluecaster-emu (--rust-controller)
@@ -73,6 +86,10 @@ RUST_CONTROLLER_CASES = ['peer-typing-le', 'share-typing', 'share-reconnect', 's
 SHARE_SECONDS = 180     # at most: the core is stopped once the scenario ended
 HEADSET_ADDRESS = '00:A2:D0:00:00:02'
 STATIC_ADDRESS = 'F0:A2:D0:00:00:21'
+# Of the emulated adapter's 8 buffers (broker/credits.rs)
+WINDOWS_SHARE = 2
+PUSH_BYTES_PER_SECOND = 30_000
+MAX_AUDIO_GAP_MS = 1000
 NO_RECORD = 'is a test switch of debug builds'
 NO_SHARE = '--shared-radio-emu needs a debug build'
 # A report that releases everything, per report ID
@@ -178,6 +195,30 @@ def run_dry_run(rt, args, out, port):
     return failures, f'input {line.group(1).strip()}' if line else 'no HID host'
 
 
+def check_pushes(files):
+    """Files the stand-in sent: at no less than a slow classic link's speed"""
+    slow = [f for f in files if f['seconds'] > 5 + f['size'] / PUSH_BYTES_PER_SECOND]
+    return [f'{f["size"]} bytes took {f["seconds"]} s' for f in slow]
+
+
+def most_at_adapter(entries):
+    """The most data packets of Windows' that were in the adapter at a time"""
+    at_adapter, most = {}, 0
+    for e in entries:
+        for handle, count in e.get('completed', []):
+            if handle in at_adapter:
+                at_adapter[handle] -= count
+        if e.get('event') == '0x05':
+            at_adapter.pop(e.get('handle'), None)
+        if e['from'] == 'bluecaster':
+            continue
+        for out in e['out']:
+            if out['to'] == 'controller' and out['kind'] == 'acl':
+                at_adapter[out['handle']] = at_adapter.get(out['handle'], 0) + 1
+                most = max(most, sum(at_adapter.values()))
+    return most
+
+
 def run_share(rt, args, case, out, port):
     """device <-> emulated controller <-> bluecaster-core <-> virtual controller <-> stand-in for Windows"""
     name, audio = SHARE_CASES[case]
@@ -230,12 +271,22 @@ def run_share(rt, args, case, out, port):
             if got != sent:
                 at = next((i for i, (g, w) in enumerate(zip(got, sent)) if g != w), min(len(got), len(sent)))
                 failures.append(f'report {at + 1} on: {got[at:at + 3]}, sent {sent[at:at + 3]}')
+            files = clients['windows'].do('log', kind='file_sent')['entries']
+            failures += check_pushes(files)
+            if files:
+                most = most_at_adapter(clients['windows'].do('broker')['entries'])
+                detail += f', files in {" + ".join(str(f["seconds"]) for f in files)} s, {most} packets at a time'
+                if not 1 <= most <= WINDOWS_SHARE:
+                    failures.append(f'{most} data packets of Windows in the adapter, its share is {WINDOWS_SHARE}')
             if audio:
                 entries = clients['windows'].do('broker', since=started, source='bluecaster')['entries']
-                media = sum(e['kind'] == 'acl' and e['length'] > 300 for e in entries)
-                detail += f', {media} audio packets meanwhile'
-                if media < 100:
-                    failures.append(f'only {media} audio packets went out meanwhile')
+                media = [e['ms'] for e in entries if e['kind'] == 'acl' and e['length'] > 300]
+                gap = max((b - a for a, b in zip(media, media[1:])), default=0)
+                detail += f', {len(media)} audio packets meanwhile, at most {gap} ms apart'
+                if len(media) < 100:
+                    failures.append(f'only {len(media)} audio packets went out meanwhile')
+                if gap > MAX_AUDIO_GAP_MS:
+                    failures.append(f'no audio packet went out for {gap} ms')
         except (scenario.ScenarioError, PeerError, RuntimeError, OSError) as e:
             failures.append(str(e))
         if core.poll() is not None:
@@ -256,6 +307,10 @@ def run_share(rt, args, case, out, port):
         return ['needs a debug build of bluecaster-core (--bluecaster)'], 'release build'
     if 'panicked at' in text:
         failures.append('BlueCaster panicked (see bluecaster.log)')
+    if audio:
+        states = re.findall(r'^\[(\w+)\]', text, re.M)
+        if states.count('Streaming') != 1 or states[-1] != 'Streaming':
+            failures.append(f'the stream did not run through: {states}')
     return failures, detail
 
 

@@ -40,6 +40,13 @@ pub trait TransportSource: std::fmt::Debug + Send {
     /// [`HciBackend::open`] does that.
     fn backend(&self, needs: UsbNeeds) -> Box<dyn HciBackend>;
 
+    /// Whether SCO data, the headset microphone's, can go this way. Known
+    /// before anything is opened; the adapter itself may still have no way
+    /// for it ([`HciBackend::carries_sco`]).
+    fn carries_sco(&self) -> bool {
+        matches!(self.kind(), TransportKind::Usb | TransportKind::Tcp)
+    }
+
     /// VID:PID of the adapter behind a shared radio; None: not one, or it
     /// is not named by its USB ID
     fn shared_adapter(&self) -> Option<(u16, u16)> {
