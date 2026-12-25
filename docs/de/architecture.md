@@ -158,7 +158,7 @@ Auf diesem Weg behält der Bluetooth-Treiber des Kernels den Adapter und lädt d
 
 `adapter_way` in `bluecaster-core` führt jeden physischen Adapter einmal auf und entscheidet, wie BlueCaster ihn öffnet. Einen Controller des Kernels ordnet das Modul anhand der Instanz-ID dem zugehörigen USB-Gerät zu. Ein eingebauter Controller, der nicht über USB angebunden ist, funktioniert nur mit dem Treiber des Kernels.
 
-- **Automatisch**: BlueCaster öffnet den Adapter direkt, wenn der Zugriff auf das USB-Gerät erlaubt ist und BlueCaster den Chip in Betrieb nehmen kann. Andernfalls verwendet BlueCaster den Treiber des Kernels.
+- **Automatisch**: BlueCaster öffnet den Adapter direkt, wenn der Zugriff auf das USB-Gerät erlaubt ist und der Chip keine Firmware braucht. Braucht der Chip Firmware, verwendet BlueCaster den Treiber des Kernels, der sie bereits geladen hat. Die eigenen Loader von BlueCaster wurden noch nicht mit echter Hardware getestet. Funktioniert nur ein Weg, verwendet BlueCaster diesen.
 - **Erzwungen**: Die Einstellung `adapter_way` (`direct` oder `system`) oder die Option `--adapter-way` legt einen Weg fest. `--hci-socket hci0` überspringt diese Wahl und öffnet den angegebenen Controller über den Treiber des Kernels.
 - **Kein Weg funktioniert**: Die Adapterliste nennt den Grund, und der Start eines Streams schlägt mit derselben Meldung fehl.
 - **Erneutes Einstecken**: BlueCaster wählt bei jedem Start des Stacks neu. BlueCaster merkt sich den Adapter anhand der Instanz-ID, weil der Kernel dem Controller eine andere Nummer geben kann.

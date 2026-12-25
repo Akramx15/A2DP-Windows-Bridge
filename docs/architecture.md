@@ -157,7 +157,7 @@ On this path, the kernel's Bluetooth driver keeps the adapter and loads its firm
 
 `adapter_way` in `bluecaster-core` lists each physical adapter once and decides how to open it. It matches a kernel controller to its USB device by instance ID. A built-in controller that is not on USB can only use the kernel's driver.
 
-- **Automatic**: BlueCaster opens the adapter directly if it has access to the USB device and can bring up the chip. Otherwise, it uses the kernel's driver.
+- **Automatic**: BlueCaster opens the adapter directly if the USB device is accessible and the chip needs no firmware. If the chip needs firmware, BlueCaster uses the kernel's driver, which has already loaded the firmware. BlueCaster's own loaders have not been tested on real hardware yet. If only one path works, BlueCaster uses that path.
 - **Forced**: The setting `adapter_way` (`direct` or `system`) or the option `--adapter-way` selects one path. `--hci-socket hci0` skips this choice and opens that controller through the kernel's driver.
 - **Neither path works**: The adapter list shows the reason, and starting a stream fails with the same message.
 - **Replug**: BlueCaster chooses again whenever the stack starts. It remembers the adapter by instance ID, because the kernel may give the controller a different number.
