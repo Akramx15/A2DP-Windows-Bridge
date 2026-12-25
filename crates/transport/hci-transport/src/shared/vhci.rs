@@ -3,24 +3,35 @@
 //! controller with one ACL buffer; what goes to the air the broker sends to
 //! the adapter.
 //!
-//! Its answers are those of the Python worker it replaced (Bumble 0.0.236's
-//! controller with winvhci's Windows shims, which Windows was seen to bring
-//! up), byte for byte: the tests below hold them, recorded from it. Bumble
-//! leaves some commands unanswered; so does this, and logs them. The one
-//! exception is Inquiry, which Windows sends about once a minute. Left
-//! unanswered, it timed out in BthUsb, and Windows then took the radio as
-//! not working (#983). It now finds nothing at once.
+//! Its answers started as those of the Python worker it replaced (Bumble
+//! 0.0.236's controller with winvhci's Windows shims, which Windows was seen
+//! to bring up): the tests below hold them, recorded from it. Bumble left
+//! some commands unanswered, and a host waits for its command timeout then.
+//! Inquiry, which Windows sends about once a minute, timed out in BthUsb,
+//! and Windows took the radio as not working (#983). So every command gets
+//! an answer: a command this controller does not have gets Unknown HCI
+//! Command, and what the supported commands list is answered, here or by the
+//! broker.
 
 use std::collections::HashSet;
+
+use aes::Aes128;
+use aes::cipher::{BlockEncrypt, KeyInit};
 
 use super::broker::{complete_with, status_event, u16_at};
 
 /// HCI 5.0, revision 0, LMP 5.0, company 0xFFFF, subversion 0
 const LOCAL_VERSION: [u8; 8] = [0x09, 0x00, 0x00, 0x09, 0xFF, 0xFF, 0x00, 0x00];
-/// Supported commands (64 octets): Bumble's, with winvhci's additions
+/// Supported commands (64 octets): Bumble's, with winvhci's additions, less
+/// those neither this controller nor the broker carries out (Read LMP
+/// Handle, LE Set Host Channel Classification, the LE receiver and
+/// transmitter tests), plus Read / Write Inquiry Scan Type, which the
+/// interlaced inquiry scan feature calls for, and the classic commands the
+/// broker carries out ([`super::broker`]: inquiry, connections, pairing,
+/// link policy). None for incoming classic connections or voice yet
 const SUPPORTED_COMMANDS: [u8; 64] = [
-    0x20, 0x00, 0x80, 0x03, 0x00, 0xC0, 0x00, 0xA9, 0x2A, 0x0A, 0xF4, 0x00, 0x80, 0x02, 0xE8, 0x22, 0x00, 0x42, 0x01,
-    0x00, 0x00, 0x00, 0x04, 0x00, 0x60, 0xF7, 0xFF, 0xFF, 0x7F, 0x00, 0x00, 0x00, 0x38, 0xF0, 0xF9, 0xFF, 0x01, 0x00,
+    0xB3, 0xFC, 0xF9, 0x01, 0xCC, 0xC7, 0x00, 0xA9, 0x2A, 0x0A, 0xF4, 0x03, 0xB0, 0x02, 0xE8, 0x32, 0x00, 0x42, 0x81,
+    0x8F, 0x18, 0x00, 0x04, 0x00, 0x60, 0xF7, 0xFF, 0xF7, 0x0F, 0x00, 0x00, 0x00, 0x38, 0xF0, 0xF9, 0x7F, 0x00, 0x00,
     0x80, 0x04, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
@@ -36,25 +47,44 @@ const HOST_LE: u8 = 0x02;
 const LE_FEATURES: [u8; 8] = [0xFF, 0x79, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00];
 /// LE supported states (Windows gives up LE at Bumble's own)
 const LE_STATES: [u8; 8] = [0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x03, 0x00];
-/// ACL: 27 bytes, one buffer, BR/EDR and LE (the broker keeps one of the
-/// adapter's for Windows)
+/// ACL: 27 bytes, one buffer. For LE always; for BR/EDR only until the broker
+/// knows the adapter's buffers, and then answers Read Buffer Size itself
 const ACL_LENGTH: u16 = 27;
 const ACL_BUFFERS: u16 = 1;
 /// ISO (LE Read Buffer Size v2)
 const ISO_LENGTH: u16 = 960;
 const ISO_BUFFERS: u8 = 64;
+/// Entries of the filter accept list and of the resolving list
+const LIST_SIZE: u8 = 8;
 
 /// Commands answered with success and nothing else
 const SETTERS: &[u16] = &[
-    0x0C01, 0x0C03, 0x0C16, 0x0C18, 0x0C1A, 0x0C1C, 0x0C1E, 0x0C20, 0x0C24, 0x0C26, 0x0C31, 0x0C33, 0x0C45, 0x0C47,
-    0x0C52, 0x0C63, 0x0C7A, 0x2001, 0x2005, 0x2006, 0x2008, 0x2009, 0x200A, 0x200B, 0x200E, 0x2010, 0x2011, 0x2012,
-    0x2027, 0x2029, 0x202D, 0x202E, 0x2031, 0x2035, 0x2039, 0x203C, 0x203D, 0x2041, 0x204E, 0x2074,
+    0x0C01, 0x0C16, 0x0C18, 0x0C1A, 0x0C1C, 0x0C1E, 0x0C20, 0x0C24, 0x0C26, 0x0C31, 0x0C33, 0x0C45, 0x0C47, 0x0C52,
+    0x0C63, 0x0C7A, 0x2001, 0x2005, 0x2006, 0x2008, 0x2009, 0x200A, 0x200B, 0x200E, 0x2010, 0x2011, 0x2012, 0x202D,
+    0x202E, 0x2031, 0x2035, 0x2039, 0x203C, 0x203D, 0x2041, 0x204E, 0x2074,
 ];
-/// Commands Bumble knows the answer of but has no handler for: Unknown HCI
-/// Command, no other parameters
-const UNKNOWN: &[u16] = &[0x0402, 0x080F, 0x0C05, 0x0C0D, 0x0C12, 0x0C1B, 0x0C25, 0x0C38, 0x0C39, 0x0C46, 0x100B];
+/// Commands the Core Specification answers with Command Status (their
+/// result comes in a later event); every other one gets Command Complete.
+/// Link Control, Link Policy, Controller & Baseband, LE Controller
+const STATUS_COMMANDS: &[u16] = &[
+    0x0401, 0x0405, 0x0406, 0x0407, 0x0409, 0x040A, 0x040F, 0x0411, 0x0413, 0x0415, 0x0417, 0x0419, 0x041B, 0x041C,
+    0x041D, 0x041F, 0x0428, 0x0429, 0x042A, 0x0435, 0x0436, 0x0437, 0x0438, 0x0439, 0x043A, 0x043C, 0x043D, 0x043E,
+    0x043F, 0x0443, 0x0801, 0x0803, 0x0804, 0x0805, 0x0806, 0x0807, 0x080B, 0x0810, 0x0C53, 0x0C5F, 0x200D, 0x2013,
+    0x2016, 0x2019, 0x2025, 0x2026, 0x2032, 0x2043, 0x2044, 0x205E, 0x2064, 0x2066, 0x2068, 0x2069, 0x206A, 0x206B,
+    0x206D, 0x2077, 0x207E, 0x2085, 0x2088, 0x208A, 0x208C, 0x208E, 0x2090, 0x2091, 0x2094, 0x2096, 0x209D, 0x20A1,
+];
+
+/// HCI error codes
+const UNKNOWN_COMMAND: u8 = 0x01;
+const UNKNOWN_CONNECTION: u8 = 0x02;
+const MEMORY_FULL: u8 = 0x07;
+const INVALID_PARAMETERS: u8 = 0x12;
 
 const OP_INQUIRY: u16 = 0x0401;
+const OP_RESET: u16 = 0x0C03;
+/// Tells of buffers Windows freed: the Core Specification has it answered
+/// only when its parameters are wrong
+const OP_HOST_COMPLETED_PACKETS: u16 = 0x0C35;
 const OP_SCAN_ENABLE: u16 = 0x200C;
 const OP_EXT_SCAN_ENABLE: u16 = 0x2042;
 
@@ -65,6 +95,11 @@ pub(crate) struct VirtualController {
     /// LMP features page 1 (host bits)
     host_features: u8,
     sync_flow_control: bool,
+    /// Standard (0) or interlaced (1)
+    inquiry_scan_type: u8,
+    /// Peer identities (address type, address). Nothing is resolved with
+    /// them: the shared peripherals keep their addresses
+    resolving_list: Vec<[u8; 7]>,
     suggested_tx: (u16, u16),
     /// Windows scans: the selected peripherals' advertisements go to it
     pub scanning: bool,
@@ -73,8 +108,8 @@ pub(crate) struct VirtualController {
     /// The adapter's public address (Read BD_ADDR), once known
     pub bd_addr: Option<[u8; 6]>,
     rand: u64,
-    /// Opcodes left unanswered so far: each is logged at info once
-    unanswered: HashSet<u16>,
+    /// Unknown opcodes so far: each is logged at info once
+    unknown: HashSet<u16>,
 }
 
 impl Default for VirtualController {
@@ -85,19 +120,21 @@ impl Default for VirtualController {
             local_name: b"Bumble".to_vec(),
             host_features: 0,
             sync_flow_control: false,
+            inquiry_scan_type: 0,
+            resolving_list: Vec::new(),
             suggested_tx: (27, 328),
             scanning: false,
             extended_scan: false,
             bd_addr: None,
             rand: seed | 1,
-            unanswered: HashSet::new(),
+            unknown: HashSet::new(),
         }
     }
 }
 
 impl VirtualController {
     /// Windows' command (H4, the broker left it): the events that answer
-    /// it, in order; none for the ones Bumble leaves unanswered
+    /// it, in order; none only for Host Number Of Completed Packets
     pub(crate) fn command(&mut self, packet: &[u8]) -> Vec<Vec<u8>> {
         if packet.len() < 4 {
             return Vec::new();
@@ -105,16 +142,21 @@ impl VirtualController {
         let op = u16_at(packet, 1);
         let p = &packet[4..];
         let ret: Vec<u8> = match op {
-            // Inquiry: started, and complete with no device found (shared
-            // peripherals are LE only)
+            // Inquiry while the broker cannot start one (this host is just
+            // starting): complete at once, with no device found
             OP_INQUIRY => return vec![status_event(op, 0), vec![4, 0x01, 1, 0]],
+            OP_HOST_COMPLETED_PACKETS => return Vec::new(),
+            OP_RESET => {
+                self.inquiry_scan_type = 0;
+                self.resolving_list.clear();
+                vec![0]
+            }
             _ if SETTERS.contains(&op) => vec![0],
             OP_SCAN_ENABLE | OP_EXT_SCAN_ENABLE => {
                 self.scanning = p.first().is_some_and(|&e| e != 0);
                 self.extended_scan = op == OP_EXT_SCAN_ENABLE;
                 vec![0]
             }
-            _ if UNKNOWN.contains(&op) => vec![0x01],
             // Write Local Name
             0x0C13 => {
                 let end = p.iter().position(|&b| b == 0).unwrap_or(p.len());
@@ -136,6 +178,15 @@ impl VirtualController {
                 self.sync_flow_control = p.first().is_some_and(|&e| e != 0);
                 vec![0]
             }
+            // Inquiry Scan Type
+            0x0C42 => vec![0, self.inquiry_scan_type],
+            0x0C43 => match p {
+                &[kind @ 0..=1] => {
+                    self.inquiry_scan_type = kind;
+                    vec![0]
+                }
+                _ => vec![INVALID_PARAMETERS],
+            },
             // Simple Pairing Mode
             0x0C55 => vec![0, u8::from(self.host_features & HOST_SSP != 0)],
             0x0C56 => {
@@ -189,9 +240,14 @@ impl VirtualController {
             // LE Read Advertising Physical Channel Tx Power
             0x2007 => vec![0, 0],
             // LE Read Filter Accept List Size, Resolving List Size
-            0x200F | 0x202A => vec![0, 8],
+            0x200F | 0x202A => vec![0, LIST_SIZE],
             // LE Read Channel Map: all 37 data channels
             0x2015 => [&[0], handle(p).as_slice(), &[0xFF, 0xFF, 0xFF, 0xFF, 0x1F]].concat(),
+            // LE Encrypt: key and plaintext, least significant octet first
+            0x2017 => match encrypt(p) {
+                Some(data) => [&[0][..], &data].concat(),
+                None => vec![INVALID_PARAMETERS],
+            },
             // LE Rand
             0x2018 => [&[0][..], &self.next_rand().to_le_bytes()].concat(),
             0x201C => [&[0][..], &LE_STATES].concat(),
@@ -203,6 +259,16 @@ impl VirtualController {
                 }
                 vec![0]
             }
+            // LE Add Device To, Remove Device From, Clear Resolving List
+            0x2027 => vec![self.add_resolving(p)],
+            0x2028 => vec![self.remove_resolving(p)],
+            0x2029 => {
+                self.resolving_list.clear();
+                vec![0]
+            }
+            // LE Read Peer / Local Resolvable Address: none is ever in use
+            // here, which the Core Specification answers with this error
+            0x202B | 0x202C => [&[UNKNOWN_CONNECTION][..], &[0; 6]].concat(),
             // LE Read Maximum Data Length: 27 / 10000 µs both ways
             0x202F => vec![0, 0x1B, 0x00, 0x10, 0x27, 0x1B, 0x00, 0x10, 0x27],
             // LE Read PHY: 1M both ways
@@ -216,12 +282,15 @@ impl VirtualController {
             // LE Read Transmit Power
             0x204B => vec![0, 0, 0],
             _ => {
-                if self.unanswered.insert(op) {
-                    tracing::info!(target: "shared_radio", "Windows command {op:04x} left unanswered");
+                if self.unknown.insert(op) {
+                    tracing::info!(target: "shared_radio", "Windows command {op:04x} is not supported");
                 } else {
-                    tracing::debug!(target: "shared_radio", "Windows command {op:04x} left unanswered");
+                    tracing::debug!(target: "shared_radio", "Windows command {op:04x} is not supported");
                 }
-                return Vec::new();
+                if STATUS_COMMANDS.contains(&op) {
+                    return vec![status_event(op, UNKNOWN_COMMAND)];
+                }
+                vec![UNKNOWN_COMMAND]
             }
         };
         vec![complete_with(op, &ret)]
@@ -235,6 +304,29 @@ impl VirtualController {
         }
     }
 
+    /// Identity address type, identity address, then both IRKs
+    fn add_resolving(&mut self, p: &[u8]) -> u8 {
+        let Some(&identity) = p.first_chunk::<7>().filter(|_| p.len() == 39) else { return INVALID_PARAMETERS };
+        if !self.resolving_list.contains(&identity) {
+            if self.resolving_list.len() >= usize::from(LIST_SIZE) {
+                return MEMORY_FULL;
+            }
+            self.resolving_list.push(identity);
+        }
+        0
+    }
+
+    fn remove_resolving(&mut self, p: &[u8]) -> u8 {
+        let Ok(identity) = <[u8; 7]>::try_from(p) else { return INVALID_PARAMETERS };
+        match self.resolving_list.iter().position(|i| *i == identity) {
+            Some(at) => {
+                self.resolving_list.remove(at);
+                0
+            }
+            None => UNKNOWN_CONNECTION,
+        }
+    }
+
     /// xorshift64*: LE Rand needs no more (Windows takes its keys from its
     /// own generator)
     fn next_rand(&mut self) -> u64 {
@@ -245,6 +337,20 @@ impl VirtualController {
         self.rand = x;
         x.wrapping_mul(0x2545_F491_4F6C_DD1D)
     }
+}
+
+/// AES-128 of LE Encrypt's parameters: HCI has the octets in the reverse of
+/// the cipher's order
+fn encrypt(p: &[u8]) -> Option<[u8; 16]> {
+    let mut p = <[u8; 32]>::try_from(p).ok()?;
+    p[..16].reverse();
+    p[16..].reverse();
+    let (key, data) = p.split_at(16);
+    let mut block = aes::Block::clone_from_slice(data);
+    Aes128::new_from_slice(key).ok()?.encrypt_block(&mut block);
+    let mut out: [u8; 16] = block.into();
+    out.reverse();
+    Some(out)
 }
 
 fn handle(p: &[u8]) -> [u8; 2] {
@@ -324,6 +430,7 @@ pub(crate) fn advertising_report(event: &[u8], extended: bool) -> Option<Vec<u8>
 
 #[cfg(test)]
 mod tests {
+    use super::super::broker::{Broker, Io};
     use super::*;
 
     fn hex(s: &str) -> Vec<u8> {
@@ -340,14 +447,15 @@ mod tests {
 
     /// (opcode, parameters, return parameters) as Bumble's controller
     /// answered them (recorded from Bumble 0.0.236 + winvhci, in this
-    /// order: some of them change what later ones answer)
+    /// order: some of them change what later ones answer). The supported
+    /// commands are this controller's own
     const RECORDED: &[(u16, &str, &str)] = &[
         (0x0C03, "", "00"),
         (0x1001, "", "0009000009ffff0000"),
         (
             0x1002,
             "",
-            "002000800300c000a92a0af4008002e822004201000000040060f7ffff7f00000038f0f9ff01008004002000000000000000000000000000000000000000000000",
+            "00b3fcf901ccc700a92a0af403b002e8320042818f1800040060f7fff70f00000038f0f97f00008004002000000000000000000000000000000000000000000000",
         ),
         (0x1003, "", "00bffecffedbff7b87"),
         (0x1004, "00", "000003bffecffedbff7b87"),
@@ -447,28 +555,262 @@ mod tests {
         (0x0C14, "", "00426c75654361737465722074657374"),
     ];
 
-    /// Left unanswered by Bumble's controller
-    const UNANSWERED: &[(u16, &str)] = &[
-        (0x0C17, ""),
-        (0x0C19, ""),
-        (0x0C1D, ""),
-        (0x0C2D, "000000"),
-        (0x0C44, ""),
-        (0x0C51, ""),
-        (0x0C79, ""),
-        (0x080E, ""),
-        (0x2014, "ffffffff1f"),
-        (0x2017, ""),
-        (0x201D, "00"),
-        (0x201F, ""),
-        (0x2025, ""),
-        (0x2026, ""),
-        (0x2028, ""),
-        (0x202B, ""),
-        (0x202C, ""),
-        (0x204A, ""),
-        (0xFC01, ""),
+    /// The commands the bitmap lists: (octet, bit, opcode), by the Core
+    /// Specification's table of supported commands
+    const ADVERTISED: &[(usize, u8, u16)] = &[
+        (0, 0, 0x0401),
+        (0, 1, 0x0402),
+        (0, 4, 0x0405),
+        (0, 5, 0x0406),
+        (0, 7, 0x0408),
+        (1, 2, 0x040B),
+        (1, 3, 0x040C),
+        (1, 4, 0x040D),
+        (1, 5, 0x040E),
+        (1, 6, 0x040F),
+        (1, 7, 0x0411),
+        (2, 0, 0x0413),
+        (2, 3, 0x0419),
+        (2, 4, 0x041A),
+        (2, 5, 0x041B),
+        (2, 6, 0x041C),
+        (2, 7, 0x041D),
+        (3, 0, 0x041F),
+        (4, 2, 0x0803),
+        (4, 3, 0x0804),
+        (4, 6, 0x0807),
+        (4, 7, 0x0809),
+        (5, 0, 0x080B),
+        (5, 1, 0x080C),
+        (5, 2, 0x080D),
+        (5, 6, 0x0C01),
+        (5, 7, 0x0C03),
+        (7, 0, 0x0C13),
+        (7, 3, 0x0C16),
+        (7, 5, 0x0C18),
+        (7, 7, 0x0C1A),
+        (8, 1, 0x0C1C),
+        (8, 3, 0x0C1E),
+        (8, 5, 0x0C20),
+        (9, 1, 0x0C24),
+        (9, 3, 0x0C26),
+        (10, 2, 0x0C2D),
+        (10, 4, 0x0C2F),
+        (10, 5, 0x0C31),
+        (10, 6, 0x0C33),
+        (10, 7, 0x0C35),
+        (11, 0, 0x0C36),
+        (11, 1, 0x0C37),
+        (12, 4, 0x0C42),
+        (12, 5, 0x0C43),
+        (12, 7, 0x0C45),
+        (13, 1, 0x0C47),
+        (14, 3, 0x1001),
+        (14, 5, 0x1003),
+        (14, 6, 0x1004),
+        (14, 7, 0x1005),
+        (15, 1, 0x1009),
+        (15, 4, 0x1403),
+        (15, 5, 0x1405),
+        (17, 1, 0x0C52),
+        (17, 6, 0x0C56),
+        (18, 0, 0x0C58),
+        (18, 7, 0x042B),
+        (19, 0, 0x042C),
+        (19, 1, 0x042D),
+        (19, 2, 0x042E),
+        (19, 3, 0x042F),
+        (19, 7, 0x0433),
+        (20, 3, 0x0434),
+        (20, 4, 0x1408),
+        (22, 2, 0x0C63),
+        (24, 5, 0x0C6C),
+        (24, 6, 0x0C6D),
+        (25, 0, 0x2001),
+        (25, 1, 0x2002),
+        (25, 2, 0x2003),
+        (25, 4, 0x2005),
+        (25, 5, 0x2006),
+        (25, 6, 0x2007),
+        (25, 7, 0x2008),
+        (26, 0, 0x2009),
+        (26, 1, 0x200A),
+        (26, 2, 0x200B),
+        (26, 3, 0x200C),
+        (26, 4, 0x200D),
+        (26, 5, 0x200E),
+        (26, 6, 0x200F),
+        (26, 7, 0x2010),
+        (27, 0, 0x2011),
+        (27, 1, 0x2012),
+        (27, 2, 0x2013),
+        (27, 4, 0x2015),
+        (27, 5, 0x2016),
+        (27, 6, 0x2017),
+        (27, 7, 0x2018),
+        (28, 0, 0x2019),
+        (28, 1, 0x201A),
+        (28, 2, 0x201B),
+        (28, 3, 0x201C),
+        (32, 3, 0x0C7A),
+        (32, 4, 0x0C7B),
+        (32, 5, 0x0C7C),
+        (33, 4, 0x2020),
+        (33, 5, 0x2021),
+        (33, 6, 0x2022),
+        (33, 7, 0x2023),
+        (34, 0, 0x2024),
+        (34, 3, 0x2027),
+        (34, 4, 0x2028),
+        (34, 5, 0x2029),
+        (34, 6, 0x202A),
+        (34, 7, 0x202B),
+        (35, 0, 0x202C),
+        (35, 1, 0x202D),
+        (35, 2, 0x202E),
+        (35, 3, 0x202F),
+        (35, 4, 0x2030),
+        (35, 5, 0x2031),
+        (35, 6, 0x2032),
+        (38, 7, 0x204B),
+        (39, 2, 0x204E),
+        (41, 5, 0x2060),
     ];
+    /// Carried out, but not listed as supported (as Bumble had it, which
+    /// Windows was seen to work with), and Read Local Supported Commands,
+    /// which has no bit
+    const UNLISTED: &[u16] = &[
+        0x0C14, 0x0C23, 0x0C2E, 0x0C55, 0x1002, 0x2035, 0x2036, 0x2039, 0x203A, 0x203B, 0x203C, 0x203D, 0x2041, 0x2042,
+        0x2043, 0x2074,
+    ];
+
+    /// What Windows gets, and whether the adapter got something
+    #[derive(Default)]
+    struct Sinks {
+        guest: Vec<Vec<u8>>,
+        physical: usize,
+    }
+
+    impl Io for Sinks {
+        fn physical(&mut self, _: &[u8]) {
+            self.physical += 1;
+        }
+        fn primary(&mut self, _: &[u8]) {}
+        fn guest(&mut self, p: &[u8]) {
+            self.guest.push(p.to_vec());
+        }
+    }
+
+    /// What Windows gets for a command, without a link: from the broker, or
+    /// from the virtual controller for what the broker leaves
+    fn windows_sends(op: u16) -> Vec<Vec<u8>> {
+        let mut broker = Broker::new(&[], Box::new(std::time::Instant::now));
+        let mut io = Sinks::default();
+        let packet = cmd(op, "");
+        if !broker.guest_packet(&mut io, &packet) {
+            io.guest = VirtualController::default().command(&packet);
+        }
+        assert_eq!(io.physical, 0, "{op:04x}");
+        io.guest
+    }
+
+    /// The status of the one answer to a command
+    fn status(op: u16, events: &[Vec<u8>]) -> u8 {
+        let [lo, hi] = op.to_le_bytes();
+        let status = match events[0][..] {
+            [4, 0x0E, _, 1, l, h, status, ..] if (l, h) == (lo, hi) && !STATUS_COMMANDS.contains(&op) => status,
+            [4, 0x0F, 4, status, 1, l, h] if (l, h) == (lo, hi) && STATUS_COMMANDS.contains(&op) => status,
+            _ => panic!("{op:04x}: {:02x?}", events[0]),
+        };
+        assert_eq!(events.len(), 1, "{op:04x}");
+        status
+    }
+
+    #[test]
+    fn the_bitmap_lists_these_commands() {
+        let mut bitmap = [0u8; 64];
+        for &(octet, bit, _) in ADVERTISED {
+            bitmap[octet] |= 1 << bit;
+        }
+        assert_eq!(bitmap, SUPPORTED_COMMANDS);
+    }
+
+    #[test]
+    fn listed_commands_are_known() {
+        for &(_, _, op) in ADVERTISED {
+            let events = windows_sends(op);
+            if op == OP_HOST_COMPLETED_PACKETS {
+                assert!(events.is_empty());
+            } else {
+                assert_ne!(status(op, &events), UNKNOWN_COMMAND, "{op:04x}");
+            }
+        }
+        for &op in UNLISTED {
+            assert_ne!(status(op, &windows_sends(op)), UNKNOWN_COMMAND, "{op:04x}");
+        }
+    }
+
+    #[test]
+    fn every_other_command_is_unknown() {
+        for op in 0..=u16::MAX {
+            if !UNLISTED.contains(&op) && !ADVERTISED.iter().any(|a| a.2 == op) {
+                assert_eq!(status(op, &windows_sends(op)), UNKNOWN_COMMAND, "{op:04x}");
+            }
+        }
+    }
+
+    #[test]
+    fn unknown_commands_get_the_answer_of_their_kind() {
+        let mut c = VirtualController::default();
+        // LE Set Host Channel Classification; LE Read Local P-256 Public Key
+        assert_eq!(c.command(&cmd(0x2014, "ffffffff1f")), vec![hex("04 0e 04 01 14 20 01")]);
+        assert_eq!(c.command(&cmd(0x2025, "")), vec![hex("04 0f 04 01 01 25 20")]);
+        assert_eq!(c.command(&cmd(0xFC01, "")), vec![hex("04 0e 04 01 01 fc 01")]);
+    }
+
+    /// FIPS-197, appendix C.1, in HCI's octet order
+    #[test]
+    fn le_encrypt() {
+        let mut c = VirtualController::default();
+        let key = "0f0e0d0c0b0a09080706050403020100";
+        let plain = "ffeeddccbbaa99887766554433221100";
+        let want = hex("00 5ac5b47080b7cdd830047b6ad8e0c469");
+        assert_eq!(c.command(&cmd(0x2017, &format!("{key}{plain}"))), vec![complete_with(0x2017, &want)]);
+        assert_eq!(c.command(&cmd(0x2017, key)), vec![complete_with(0x2017, &[0x12])]);
+    }
+
+    #[test]
+    fn resolving_list() {
+        let mut c = VirtualController::default();
+        let mut send = |op, params: &str| c.command(&cmd(op, params))[0][6];
+        let irks = "00".repeat(32);
+        let device = |n: u8| format!("00{n:02x}bbccddeeff");
+        for n in 0..LIST_SIZE {
+            assert_eq!(send(0x2027, &(device(n) + &irks)), 0);
+        }
+        assert_eq!(send(0x2027, &(device(0) + &irks)), 0);
+        assert_eq!(send(0x2027, &(device(8) + &irks)), MEMORY_FULL);
+        assert_eq!(send(0x2028, &device(3)), 0);
+        assert_eq!(send(0x2028, &device(3)), UNKNOWN_CONNECTION);
+        assert_eq!(send(0x2027, &(device(8) + &irks)), 0);
+        assert_eq!(send(0x202B, &device(8)), UNKNOWN_CONNECTION);
+        assert_eq!(send(0x202C, &device(8)), UNKNOWN_CONNECTION);
+        assert_eq!(send(0x2029, ""), 0);
+        assert_eq!(send(0x2028, &device(8)), UNKNOWN_CONNECTION);
+        assert_eq!(send(0x2027, &(device(1) + &irks)), 0);
+        assert_eq!(send(OP_RESET, ""), 0);
+        assert_eq!(send(0x2028, &device(1)), UNKNOWN_CONNECTION);
+    }
+
+    #[test]
+    fn inquiry_scan_type() {
+        let mut c = VirtualController::default();
+        assert_eq!(c.command(&cmd(0x0C43, "01")), vec![complete_with(0x0C43, &[0])]);
+        assert_eq!(c.command(&cmd(0x0C42, "")), vec![complete_with(0x0C42, &[0, 1])]);
+        assert_eq!(c.command(&cmd(0x0C43, "02")), vec![complete_with(0x0C43, &[0x12])]);
+        c.command(&cmd(OP_RESET, ""));
+        assert_eq!(c.command(&cmd(0x0C42, "")), vec![complete_with(0x0C42, &[0, 0])]);
+    }
 
     #[test]
     fn answers_as_recorded() {
@@ -480,14 +822,6 @@ mod tests {
                 want.resize(249, 0);
             }
             assert_eq!(c.command(&cmd(op, params)), vec![complete_with(op, &want)], "{op:04x} {params}");
-        }
-    }
-
-    #[test]
-    fn leaves_what_bumble_left() {
-        let mut c = VirtualController::default();
-        for &(op, params) in UNANSWERED {
-            assert!(c.command(&cmd(op, params)).is_empty(), "{op:04x}");
         }
     }
 

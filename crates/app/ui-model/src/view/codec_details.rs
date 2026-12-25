@@ -302,7 +302,6 @@ pub fn codec_details_view(info: &StreamInfo, d: &CodecDetails) -> CodecDetailsVi
     if no_device {
         hints.push(t("ui.diag.cd_no_device"));
     }
-    hints.push(t("ui.diag.cd_help"));
     CodecDetailsView { title: t("ui.diag.cd_title"), codec: info.codec.clone(), rows, sections, hints }
 }
 

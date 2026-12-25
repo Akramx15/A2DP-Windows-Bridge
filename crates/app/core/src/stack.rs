@@ -137,7 +137,7 @@ fn chip_firmware(host: &HostConfig) -> Option<ChipFirmware> {
         host.realtek_driver_chip.and_then(|(vid, pid)| realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware()))
     {
         // Without that driver, some of its chips have files elsewhere
-        return Some(if !firmware_pick::has_windows_drivers() && realtek_common::table::serves(chip) {
+        return Some(if firmware_pick::realtek_without_driver(chip).is_some() {
             ChipFirmware::Realtek(realtek_common::Files::default())
         } else {
             ChipFirmware::RealtekDriver { chip, file }
@@ -183,9 +183,9 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
     let StackConfig { host, transport } = config;
     let firmware = firmware(&host, &transport.config);
     let le = le_setup(&host);
-    // No voice over USB yet. The adapter of a loader opens whatever class it names.
+    // The adapter of a loader opens whatever class it names
     let usb = UsbNeeds {
-        sco: false,
+        sco: host.voice,
         known: host.firmware_adapter.into_iter().chain(host.realtek_adapter).collect(),
         mediatek: chips::mediatek_usb_ids().collect(),
     };
@@ -341,7 +341,7 @@ mod tests {
     fn config(transport: TransportConfig) -> StackConfig {
         StackConfig {
             host: HostConfig::new(crate::a2dp_stack::setup()),
-            transport: Transport { config: transport, on_shared_radio: None },
+            transport: Transport { config: transport, on_shared_radio: None, audio_devices: None },
         }
     }
 

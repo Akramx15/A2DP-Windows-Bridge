@@ -30,7 +30,8 @@ bt-proto.workspace = true
 # examples/host_smoke.rs: SBC over the virtual controller of tools/emu
 a2dp-caps.workspace = true
 codec-sbc.workspace = true
-hci-transport.workspace = true
+# tests/usb_voice.rs: the voice link over an in-memory USB adapter
+hci-transport = { workspace = true, features = ["test-util"] }
 test-signal.workspace = true
 tracing-subscriber.workspace = true
 

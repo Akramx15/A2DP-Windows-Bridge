@@ -21,6 +21,13 @@ dispatch2 = { version = "0.3.1", default-features = false, features = ["std"] }
 # with, in the versions nusb uses
 io-kit-sys = "0.5"
 core-foundation = "0.10"
+# status_item.rs: the item in the menu bar, its image and its menu
+objc2 = "0.6"
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSData", "NSGeometry", "NSString", "objc2-core-foundation"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = [
+    "std", "objc2-core-foundation", "NSBitmapImageRep", "NSButton", "NSControl", "NSImage", "NSImageRep", "NSMenu",
+    "NSMenuItem", "NSResponder", "NSStatusBar", "NSStatusBarButton", "NSStatusItem", "NSView",
+] }
 
 [lints]
 workspace = true

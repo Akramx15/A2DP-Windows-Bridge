@@ -124,7 +124,7 @@ pub fn feature_groups() -> Vec<FeatureGroup> {
             items: vec![switch(
                 "dev-include-alphas",
                 "ui.dev.include_alphas",
-                Some("ui.dev.include_alphas_hint"),
+                None,
                 |s| s.include_alphas,
                 |s, v| s.include_alphas = v,
             )],

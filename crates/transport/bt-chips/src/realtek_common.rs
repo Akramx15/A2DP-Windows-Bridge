@@ -471,5 +471,15 @@ pub const SOURCE: firmware_pick::Source = firmware_pick::Source {
     extra: firmware_pick::no_extra,
 };
 
+/// The firmware of a chip before it starts: a file under any of the names
+/// the loader takes for it
+pub fn family(chip: &'static Chip) -> firmware_pick::Family {
+    firmware_pick::Family {
+        src: SOURCE,
+        wants: Box::new(|f| chip.firmware.iter().any(|n| n.eq_ignore_ascii_case(f))),
+        optional: false,
+    }
+}
+
 #[cfg(test)]
 mod tests;

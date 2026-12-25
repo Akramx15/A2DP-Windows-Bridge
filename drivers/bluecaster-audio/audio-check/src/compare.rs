@@ -8,6 +8,7 @@ use std::sync::mpsc::Sender;
 use audio_driver_proto::{FLAG_END, FLAG_PROTECTED};
 
 use crate::reader::{Device, Packet, Recorder};
+use crate::stalls::Watch;
 use crate::wasapi::{self, Capture, Format, Options, Render, now};
 use crate::{Outcome, at};
 
@@ -110,10 +111,13 @@ struct Played {
 /// `headroom`: how many bits below full scale the pattern stays.
 /// `pause`: stop halfway for a moment and go on without a reset.
 pub fn compare(options: &Options, seconds: u32, headroom: u32, pause: bool) -> Outcome {
+    let (watch, begin) = (Watch::wanted(), now());
     let recorder = Recorder::start(16)?;
     let played = play_pattern(options, seconds, headroom, pause)?;
     let packets = recorder.finish()?;
-    examine(&packets, &played.writes, played.total, played.valid, played.bits)
+    let mut losses = Vec::new();
+    let result = examine(&packets, &played, &mut losses);
+    watch.map_or(Ok(()), |w| w.explain(&losses, begin)).and(result)
 }
 
 /// The cable: what another app records from the microphone, in the same mode
@@ -121,6 +125,7 @@ pub fn compare(options: &Options, seconds: u32, headroom: u32, pause: bool) -> O
 ///
 /// `reader`: another program reads the private device meanwhile.
 pub fn through_the_cable(options: &Options, seconds: u32, headroom: u32, reader: bool) -> Outcome {
+    let (watch, begin) = (Watch::wanted(), now());
     let reader = reader.then(|| Recorder::start(16)).transpose()?;
     // The driver's own counters, where this process may ask for them
     let counters = || Device::open().and_then(|d| d.status()).ok();
@@ -128,7 +133,7 @@ pub fn through_the_cable(options: &Options, seconds: u32, headroom: u32, reader:
     let stop = Arc::new(AtomicBool::new(false));
     let (started, ready) = std::sync::mpsc::channel();
     let (on_stop, on_options) = (stop.clone(), *options);
-    let thread = std::thread::spawn(move || record(&on_options, &on_stop, &started));
+    let thread = std::thread::spawn(move || record(&on_options, seconds, &on_stop, &started));
     let played = match ready.recv() {
         Ok(()) => play_pattern(options, seconds, headroom, false),
         // record() returned early and says why
@@ -139,18 +144,24 @@ pub fn through_the_cable(options: &Options, seconds: u32, headroom: u32, reader:
     if let (Some(before), Some(after)) = (before, counters()) {
         let (missed, lost) = (after.missed - before.missed, after.lost - before.lost);
         println!("the driver counted {missed} frames written too late and {lost} lost");
+        println!("the cable waited {} ms for late programs", after.held_ms - before.held_ms);
     }
     let played = played?;
-    let read = reader
-        .map_or(Ok(()), |reader| examine(&reader.finish()?, &played.writes, played.total, played.valid, played.bits));
-    examine_recording(&recorded, &played, &options.format).and(read)
+    let read = reader.map_or(Ok(()), |reader| examine(&reader.finish()?, &played, &mut Vec::new()));
+    let mut losses = Vec::new();
+    let result = examine_recording(&recorded, &played, &options.format, &mut losses).and(read);
+    watch.map_or(Ok(()), |w| w.explain(&losses, begin)).and(result)
 }
 
 /// Records without playing anything: how loud it is, and whether the
 /// recording keeps the pace of the PC's clock
 pub fn record_only(options: &Options, seconds: u64) -> Outcome {
+    let watch = Watch::wanted();
+    let held = || Device::open().and_then(|d| d.status()).map_or(0, |s| s.held_ms);
+    let held_before = held();
     let stream = at("opening the recording", Capture::open(&wasapi::microphone()?, options))?;
     at("start of the recording", stream.start())?;
+    let (mut due, mut skipped, mut losses) = (None, 0, Vec::new());
     let (begin, mut frames, mut breaks, mut loud) = (now(), 0, 0, 0u64);
     let (mut first, mut last) = (None, (0, 0));
     let mut wakes = Vec::new();
@@ -160,7 +171,12 @@ pub fn record_only(options: &Options, seconds: u64) -> Outcome {
         }
         let time = now();
         wakes.push(time);
-        let read = stream.read(|audio, lost| {
+        let read = stream.read(|audio, lost, place| {
+            if due.is_some_and(|due| due != place) {
+                skipped += place.wrapping_sub(due.unwrap_or(place)).cast_signed();
+                losses.push(time);
+            }
+            due = Some(place + (audio.len() / options.format.block()) as u64);
             breaks += usize::from(lost && frames > 0);
             frames += (audio.len() / options.format.block()) as u64;
             loud += audio.chunks_exact(options.format.block()).filter(|f| f.iter().any(|&b| b != 0)).count() as u64;
@@ -175,13 +191,17 @@ pub fn record_only(options: &Options, seconds: u64) -> Outcome {
     let (took, recorded) =
         ((last.0 - first.0) as f64 / 1e7, (last.1 - first.1) as f64 / f64::from(options.format.rate));
     println!("recorded {recorded:.4} s of audio in {took:.4} s, {:+.1} ms off", (recorded - took) * 1000.0);
+    let waited = f64::from(held() - held_before) / 1000.0;
+    println!("the cable waited {:.0} ms for late programs", waited * 1000.0);
     // A program that comes a whole period late has lost a packet
     println!("wake-ups: {}, {}", wakes.len(), crate::gaps(&wakes));
     let mean = (took * 1e7 / wakes.len() as f64) as u64;
     let late: Vec<u64> = wakes.windows(2).map(|w| w[1] - w[0]).filter(|gap| *gap > mean * 3 / 2).collect();
     println!("late wake-ups: {}, {:.1} ms in all", late.len(), late.iter().map(|g| g - mean).sum::<u64>() as f64 / 1e4);
     println!("frames that are not silent: {loud} of {frames}; breaks Windows reported: {breaks}");
-    if (recorded - took).abs() > 0.05 || breaks > 0 {
+    println!("frames skipped by their numbers: {skipped}, in {} places", losses.len());
+    watch.map_or(Ok(()), |w| w.explain(&losses, begin))?;
+    if (recorded + waited - took).abs() > 0.05 || breaks > 0 || skipped != 0 {
         return Err("the recording does not keep its pace".into());
     }
     println!("PASS");
@@ -198,17 +218,23 @@ struct Recorded {
     breaks: usize,
 }
 
-fn record(options: &Options, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
+/// `seconds`: how long the pattern is
+fn record(options: &Options, seconds: u32, stop: &AtomicBool, started: &Sender<()>) -> Result<Recorded, String> {
+    at("priority", wasapi::init())?;
     let stream = at("opening the recording", Capture::open(&wasapi::microphone()?, options))?;
+    // Moving a growing buffer takes longer than a few packets, and those
+    // would be lost. The cable may wait, so there is room for more.
+    let room = (seconds as usize * 3 / 2 + 10) * options.format.rate as usize * options.format.block();
+    let mut recorded =
+        Recorded { audio: Vec::with_capacity(room), arrivals: Vec::with_capacity(room / 1024), breaks: 0 };
     at("start of the recording", stream.start())?;
     let _ = started.send(());
-    let mut recorded = Recorded::default();
     while !stop.load(Ordering::Acquire) {
         if !stream.wait() {
             return Err("no event for the recording for a second".into());
         }
         let time = now();
-        let read = stream.read(|audio, lost| {
+        let read = stream.read(|audio, lost, _| {
             // The first piece always counts as a break
             recorded.breaks += usize::from(lost && !recorded.arrivals.is_empty());
             recorded.arrivals.push((recorded.audio.len(), time));
@@ -219,7 +245,8 @@ fn record(options: &Options, stop: &AtomicBool, started: &Sender<()>) -> Result<
     Ok(recorded)
 }
 
-fn examine_recording(recorded: &Recorded, played: &Played, format: &Format) -> Outcome {
+/// `losses`: gets the times at which something wrong arrived
+fn examine_recording(recorded: &Recorded, played: &Played, format: &Format, losses: &mut Vec<u64>) -> Outcome {
     let block = format.block();
     let want = |n| pattern(n, played.bits);
     let frames: Vec<[i32; 2]> = recorded.audio.chunks_exact(block).map(|f| read(f, format, played.valid)).collect();
@@ -228,16 +255,25 @@ fn examine_recording(recorded: &Recorded, played: &Played, format: &Format) -> O
     let pattern = &frames[first..];
     let compared = pattern.len().min(played.total as usize);
     let mut wrong = Differences::default();
-    (0..compared).for_each(|n| wrong.add(pattern[n], n as u32, played.bits));
+    let arrived = |frame: usize| {
+        let piece = recorded.arrivals.partition_point(|a| a.0 <= frame * block).checked_sub(1)?;
+        Some(recorded.arrivals[piece].1)
+    };
+    for (n, frame) in pattern[..compared].iter().enumerate() {
+        let before = (wrong.silent, wrong.jumps, wrong.changed);
+        wrong.add(*frame, n as u32, played.bits);
+        if (wrong.silent, wrong.jumps, wrong.changed) != before {
+            losses.extend(arrived(first + n));
+        }
+    }
     if let Some(n) = (0..compared).find(|&n| pattern[n] != want(n as u32)) {
         println!("first difference: frame {n} is {:X?}, not {:X?}", pattern[n], want(n as u32));
     }
     // From the write that contains a frame to the arrival of the piece that
     // contains it
     let delay = played.writes.iter().filter_map(|&(frame, written)| {
-        let byte = (first + frame as usize) * block;
-        let piece = recorded.arrivals.partition_point(|a| a.0 <= byte).checked_sub(1)?;
-        (byte < recorded.audio.len()).then(|| recorded.arrivals[piece].1.saturating_sub(written))
+        let frame = first + frame as usize;
+        (frame * block < recorded.audio.len()).then(|| arrived(frame).map(|at| at.saturating_sub(written)))?
     });
     println!("write to recording: {} (median / 99 % / largest)", spread(delay.collect()));
     println!("breaks Windows reported: {}", recorded.breaks);
@@ -278,7 +314,7 @@ fn play_pattern(options: &Options, seconds: u32, headroom: u32, mut pause: bool)
     let bits = u32::from(valid) - headroom;
     let total = options.format.rate * seconds;
     let mut next = 0;
-    let mut writes: Vec<(u32, u64)> = Vec::new();
+    let mut writes: Vec<(u32, u64)> = Vec::with_capacity(seconds as usize * 1000);
     let mut write = |frames: u32| {
         let first = next;
         let result = stream.write(frames, |data| {
@@ -324,7 +360,10 @@ fn play_pattern(options: &Options, seconds: u32, headroom: u32, mut pause: bool)
     Ok(Played { writes, total, valid, bits })
 }
 
-fn examine(packets: &[Packet], writes: &[(u32, u64)], total: u32, valid: u16, bits: u32) -> Outcome {
+/// `losses`: gets the times at which something wrong arrived
+fn examine(packets: &[Packet], played: &Played, losses: &mut Vec<u64>) -> Outcome {
+    let Played { writes, total, valid, bits } = played;
+    let (total, valid, bits) = (*total, *valid, *bits);
     let first = packets.first().ok_or("the driver handed out nothing")?;
     let f = first.header.format;
     println!(
@@ -361,6 +400,7 @@ fn examine(packets: &[Packet], writes: &[(u32, u64)], total: u32, valid: u16, bi
                 println!("first gap: position {} where {expected} was due", h.position);
             }
             gaps += 1;
+            losses.push(packet.arrived);
             // Go on comparing behind the gap
             n = n.map(|n| n.wrapping_add(h.position.wrapping_sub(expected) as u32));
         }
@@ -391,7 +431,11 @@ fn examine(packets: &[Packet], writes: &[(u32, u64)], total: u32, valid: u16, bi
             if got != want(at) && wrong.total() == 0 {
                 println!("first difference: frame {at} is {got:X?}, not {:X?} (read at {})", want(at), h.position);
             }
+            let before = (wrong.silent, wrong.jumps, wrong.changed);
             wrong.add(got.map(|v| v >> shift), at, bits);
+            if (wrong.silent, wrong.jumps, wrong.changed) != before {
+                losses.push(packet.arrived);
+            }
             n = Some(at + 1);
         }
     }
@@ -473,23 +517,23 @@ mod tests {
             let valid = if format.float { 24 } else { format.valid };
             let played = Played { writes: vec![(0, 0), (480, 0)], total: 4000, valid, bits: u32::from(valid) - 2 };
             let good = || recording(&format, valid, played.bits, played.total);
-            assert_eq!(examine_recording(&good(), &played, &format), Ok(()));
+            assert_eq!(examine_recording(&good(), &played, &format, &mut Vec::new()), Ok(()));
 
             let mut changed = good();
             changed.audio[(1000 + 2000) * format.block() + 1] ^= 0x10;
-            assert!(examine_recording(&changed, &played, &format).is_err());
+            assert!(examine_recording(&changed, &played, &format, &mut Vec::new()).is_err());
 
             let mut lost = good();
             lost.audio.drain(3000 * format.block()..3001 * format.block());
-            assert!(examine_recording(&lost, &played, &format).is_err());
+            assert!(examine_recording(&lost, &played, &format, &mut Vec::new()).is_err());
 
             let mut short = good();
             short.audio.truncate(3000 * format.block());
-            assert!(examine_recording(&short, &played, &format).is_err());
+            assert!(examine_recording(&short, &played, &format, &mut Vec::new()).is_err());
 
             let mut broken = good();
             broken.breaks = 1;
-            assert!(examine_recording(&broken, &played, &format).is_err());
+            assert!(examine_recording(&broken, &played, &format, &mut Vec::new()).is_err());
         }
     }
 

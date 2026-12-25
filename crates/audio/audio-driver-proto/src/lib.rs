@@ -58,8 +58,9 @@ pub const INTERFACE_GUID: (u32, u16, u16, [u8; 8]) =
 pub const MAGIC: u32 = u32::from_le_bytes(*b"BCAD");
 /// Changes when a layout or a meaning changes: app and driver must agree
 pub const PROTOCOL_MAJOR: u16 = 1;
-/// Grows when IOCTLs or capability bits are added
-pub const PROTOCOL_MINOR: u16 = 1;
+/// Grows when IOCTLs, capability bits or fields are added. 1.2 added
+/// [`Status::held_ms`].
+pub const PROTOCOL_MINOR: u16 = 2;
 
 /// [`VersionInfo::capabilities`]: [`ioctl::READ`]
 pub const CAP_READ: u64 = 1 << 0;
@@ -335,7 +336,7 @@ mod tests {
         assert_eq!(b[16..24], [0x24, 0x23, 0x22, 0x21, 2, 0, 0, 0]);
         assert_eq!(b[24..], [0x80, 0xBB, 0, 0, 2, 0, 32, 0, 24, 0, 0, 0, 8, 0, 0, 0]);
         let v = VersionInfo::current([1, 2, 3, 0]).to_bytes();
-        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 1, 0, 1, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
+        assert_eq!(v[..16], [b'B', b'C', b'A', b'D', 1, 0, 2, 0, 1, 0, 2, 0, 3, 0, 0, 0]);
     }
 
     #[test]

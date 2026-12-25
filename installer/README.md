@@ -20,12 +20,35 @@ Output (`target/dist`):
 
 Attach all of them to the GitHub release `v<ver>` (`gh release create v<ver> ... --prerelease` for a
 pre-release). The version comes from `version` in `Cargo.toml` (`[workspace.package]`), and
-the tag must be `v` + that version.
+the tag must be `v` + that version. After changing the version, run
+`cargo update --workspace --offline`, because the release script and CI build with `--locked`.
+
+Prerequisites:
+
+- Rust via rustup. The first build installs the Rust version and the x64 and ARM64 targets set in `rust-toolchain.toml`.
+- The submodules (`git submodule update --init --recursive`).
+- cargo-about (`cargo install cargo-about`).
+- Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`). The script looks
+  for Inno Setup in its default folders, on PATH and in `$env:ISCC`.
+
+Build from a clean checkout of the release commit. `licenses\README.txt` in the package names the
+commit and notes any local changes.
 
 ### Building on GitHub Actions
 
 The `release` workflow (`.github/workflows/release.yml`) builds the same files on GitHub, except
 the `.sig` files and `latest.json`. The updater's private key stays on the release machine.
+
+```mermaid
+flowchart LR
+    subgraph gha["GitHub Actions"]
+        prog["Step Programs"] --> sign["Code signing<br>(optional)"] --> pack["Step Package"]
+    end
+    subgraph rel["Release machine"]
+        upd["Step Updater:<br>.sig files, latest.json"]
+    end
+    pack -->|"gh run download"| upd --> gh["GitHub release"]
+```
 
 1. In **Actions > release > Run workflow**, pick the release branch. Each architecture runs
    `build-release.ps1 -Step Programs`, then `-Step Package`. A code signing service fits between
@@ -68,20 +91,66 @@ The beta channel reads the newest 100 releases (3.0.0-beta.2 and older: 20). Del
 (`gh release delete <tag> --cleanup-tag`) before they push the betas out of the newest 20, or old
 beta copies stop finding the next beta.
 
-Prerequisites:
+## macOS
 
-- Rust via rustup. The first build installs the Rust version and the x64 and ARM64 targets set in `rust-toolchain.toml`.
-- The submodules (`git submodule update --init --recursive`).
-- cargo-about (`cargo install cargo-about`).
-- Inno Setup 7.1.0 (`winget install JRSoftware.InnoSetup.7 --version 7.1.0`). The script looks
-  for Inno Setup in its default folders, on PATH and in `$env:ISCC`.
+`packaging/macos/build-bundle.sh` assembles `BlueCaster.app` and packs it into
+`target/dist/BlueCaster-<ver>-macos-<arch>.dmg`. The script runs only on a Mac. It needs Xcode's
+command line tools, Rust, the submodules and cargo-about.
 
-Node.js, pnpm and WebView2 are no longer needed. The window (`bluecaster.exe`, package
-`bluecaster-ui`) is a Rust program, built by the same `cargo build` as the core and the driver
-helper.
+```bash
+export MACOSX_DEPLOYMENT_TARGET=14.6
+cargo build --release --locked -p bluecaster-core-exe -p bluecaster-ui
+sh packaging/macos/build-bundle.sh
+```
 
-Build from a clean checkout of the release commit. `licenses\README.txt` in the package names the
-commit and notes any local changes.
+To build one app for both Apple silicon and Intel, build for both targets and pass both folders:
+
+```bash
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+for t in aarch64-apple-darwin x86_64-apple-darwin; do
+  cargo build --release --locked --target $t -p bluecaster-core-exe -p bluecaster-ui
+done
+sh packaging/macos/build-bundle.sh --bin-dir target/aarch64-apple-darwin/release --bin-dir target/x86_64-apple-darwin/release
+```
+
+The `macos` workflow (**Actions > macos > Run workflow**) also builds a `.dmg` for each
+architecture and attaches them to the run as `BlueCaster-macos-arm64` and `BlueCaster-macos-x64`.
+
+- **macOS version**: the app requires macOS 14.6, the first version that lets BlueCaster capture the
+  Mac's sound. `LSMinimumSystemVersion` in `packaging/macos/Info.plist.in` sets this. Use the same
+  number for `MACOSX_DEPLOYMENT_TARGET`.
+- **Version numbers**: macOS accepts only numbers. Version `3.2.0-beta.1.alpha.2` appears as `3.2.0`
+  with the build number `30200.1.2` (release, beta, alpha). A stable release uses `999` as its beta
+  number, so newer versions always have a higher build number. The `.dmg` name has the full version.
+- **Updates**: in-app updates work only on Windows. Mac users download the new `.dmg`.
+
+### What the ad-hoc signature means for users
+
+By default, the script signs the app without an Apple certificate (an ad-hoc signature).
+
+- **First start**: macOS blocks a downloaded copy. The user opens the app once and closes the
+  message, then goes to **System Settings > Privacy & Security** and clicks **Open Anyway**. On
+  macOS 14, the user can also Control-click the app and choose **Open**.
+- **After an update**: macOS treats each build as a different app. macOS asks again whether BlueCaster
+  may use its Keychain key for pairing data; **Always Allow** lasts until the next update. macOS may
+  also ask again for permission to record system audio and use the microphone.
+
+### Signing with a Developer ID
+
+A Developer ID certificate (paid Apple Developer Program) and Apple's notarization remove both
+problems. The app opens after the usual "downloaded from the Internet" question, and permissions
+carry over to new versions. These steps have not been tested with BlueCaster yet:
+
+```bash
+sh packaging/macos/build-bundle.sh --identity "Developer ID Application: <name> (<team ID>)"
+xcrun notarytool store-credentials <profile>   # once: saves the notarization login
+xcrun notarytool submit target/dist/BlueCaster-<ver>-macos-<arch>.dmg --keychain-profile <profile> --wait
+xcrun stapler staple target/dist/BlueCaster-<ver>-macos-<arch>.dmg
+```
+
+With `--identity`, the script turns on the hardened runtime, which notarization requires, and adds
+`packaging/macos/entitlements.plist`. That file allows audio input. USB access needs no entitlement
+because the app does not run in Apple's App Sandbox.
 
 ## Updater signing keys
 
@@ -133,8 +202,7 @@ cargo run -p sign-update -- verify --app-version 3.0.5 target\dist\BlueCaster-3.
 `verify` takes the public key from `BLUECASTER_UPDATER_PUBKEY`, or from `--pubkey <path or
 content>`.
 
-A new key pair is only needed if the old one is lost. Every installed copy then needs a manual
-reinstall. To make one:
+A new key pair is only needed if the old one is lost. To make one:
 
 ```powershell
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = '<new password>'
@@ -189,7 +257,7 @@ $env:BLUECASTER_SIGN_TIMESTAMP_URL = '<RFC 3161 time-stamp server of the certifi
 The script signs the three programs with `signtool` (Windows SDK, or `$env:SIGNTOOL`) before it
 builds the zip and the installer. It then checks that each program is valid, signed by that
 certificate and time-stamped. Without `BLUECASTER_SIGN_THUMBPRINT` it warns and builds unsigned
-programs, as releases up to 3.0.3 were. The installer itself and its uninstaller stay unsigned.
+programs, as all releases up to 3.2.0-beta.1.alpha.1 were. The installer itself and its uninstaller stay unsigned.
 
 ### Release check for the add-on
 
@@ -199,8 +267,8 @@ keyboard and a USB mouse. The detailed steps are in [docs/hid-host-dev.md](../do
 
 - [ ] **Signatures**: in the zip, the three programs show the same signer under **Properties >
       Digital Signatures**, with a time stamp.
-- [ ] **Add**: install the previous release, add the service (developer mode, **Developer >
-      Bluetooth keyboards and mice > Add**). One UAC prompt; `sc qc BlueCaster` names
+- [ ] **Add**: install the previous release, add the service (developer mode, **Tools >
+      Peripherals > Bluetooth keyboards and mice > Add**). One UAC prompt; `sc qc BlueCaster` names
       `Program Files\BlueCaster Service\bluecaster-core.exe`.
 - [ ] **Update from the previous version**: run the new setup. It asks for no administrator
       rights, the service keeps running, and the window says that the service needs an update.
@@ -251,8 +319,25 @@ package is missing.
 
 ## How updates find a release
 
+```mermaid
+sequenceDiagram
+    participant G as GitHub
+    participant C as Core
+    participant W as Window
+    participant S as Setup
+    C->>G: Check for a release, once a day
+    C->>W: Release and manifest URL
+    Note over W: The user clicks "Update now"
+    W->>G: Download the manifest and the installer
+    W->>W: Check the signature
+    W->>C: app.quit_for_update
+    W->>S: Start, then exit
+    S->>W: Start again
+    W->>C: Start
+```
+
 - The resident core checks GitHub once a day (`crates/app/core/src/update.rs`): the latest release,
-  or with "include pre-releases" the highest version of the last 20 releases. It reports the
+  or with "include pre-releases" the highest version of the last 100 releases. It reports the
   release with its manifest URL, `https://github.com/SeiyaFunaokaJP/BlueCaster/releases/download/<tag>/latest.json`.
 - Every release carries its own `latest.json`, so a pre-release's manifest is separate from the
   stable one's and only reaches the pre-release channel. `x64` and `ARM64` are two platforms of the
@@ -413,11 +498,14 @@ folder as the installed copy. The portable copy's update check only opens the re
 
 ## First release with the GPUI window: update test
 
+The GPUI window first shipped in 3.0.5-beta.1 (2026-11-26). No result of this test is recorded.
+Copies of 3.0.4 and earlier can still update to a current release, so the procedure stays here.
+
 3.0.4 and earlier have the Tauri window. They check a new installer with tauri-plugin-updater
 2.14, which runs the same signature check as the new window (`verify_signature` in
 `crates/app/ui-host/src/update.rs` follows the plugin's). The tests of `tools/sign-update`
-check its signatures against that code. Before the first GPUI release, test the step from 3.0.4
-once anyway, as in step 6 of the 3.0.0 runbook below:
+check its signatures against that code. To test the update from 3.0.4 on a
+real installation, follow these steps (as in step 6 of the 3.0.0 runbook below):
 
 1. Create a release under a tag that is not a version, for example `upgrade-test-<ver>`, with
    `--prerelease --latest=false`. Upload the setups, the `.sig` files and a copy of `latest.json`
@@ -444,6 +532,10 @@ target\release\bluecaster-core.exe --quit
 ```
 
 ## 3.0.0, the rename release: runbook
+
+Done, and kept as a record: 3.0.0-beta.1 came out on 2026-11-07, and the stable release followed as
+3.0.1 on 2026-11-17. There is no stable 3.0.0. The paths and versions below date from
+that time.
 
 What the old app does with a v3 release (read from 2.0.x's `update.rs` and the Tauri updater):
 

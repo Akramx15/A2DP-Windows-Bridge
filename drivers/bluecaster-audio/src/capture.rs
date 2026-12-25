@@ -22,12 +22,8 @@ use crate::acx::{
 };
 use crate::cable::Cable;
 use crate::device;
-use crate::packets::{self, FOLLOW_EVERY, MAX_PACKET_BYTES, now};
+use crate::packets::{self, MAX_PACKET_BYTES, WAITING_EVERY, now};
 use crate::wdf::{self, attributes_with, context, locked, status};
-
-/// How often a stream collects audio at least, in 100 ns units, however long
-/// its packets are: well below what the cable's memory holds
-const COLLECT_EVERY: u64 = 100_000;
 
 struct CaptureContext {
     /// Guards `state`
@@ -85,10 +81,11 @@ impl CaptureContext {
     /// collect audio; nothing while the stream is paused. Called under the
     /// lock, so that a pause either comes first or stops this timer.
     fn arm(&self, state: &State, now: u64) {
-        let Some(wait) = state.recorder.as_ref().and_then(|r| r.clock().until_packet_end(now)) else { return };
-        let most = if state.packets[1].is_null() { FOLLOW_EVERY } else { COLLECT_EVERY };
+        let next = |r: &Recorder| Some(r.clock().until_packet_end(now)?.min(r.clock().look_every()));
+        let Some(wait) = state.recorder.as_ref().and_then(next) else { return };
+        let wait = if self.cable().waits() { WAITING_EVERY } else { wait };
         // SAFETY: the timer lives as long as the stream; at DISPATCH_LEVEL.
-        unsafe { packets::set_timer(self.timer, wait.min(most)) };
+        unsafe { packets::set_timer(self.timer, wait) };
     }
 }
 
@@ -185,7 +182,7 @@ unsafe extern "C" fn evt_run(stream: ACXSTREAM) -> NTSTATUS {
     let stream = unsafe { of(stream) };
     stream.with(|state| {
         let Some(recorder) = &mut state.recorder else { return STATUS_INVALID_DEVICE_STATE };
-        let now = now();
+        let now = stream.cable().time();
         stream.cable().start_recorder(recorder, now);
         stream.arm(state, now);
         STATUS_SUCCESS
@@ -196,7 +193,7 @@ unsafe extern "C" fn evt_pause(stream: ACXSTREAM) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
     let stream = unsafe { of(stream) };
     stream.with(|state| {
-        let now = now();
+        let now = stream.cable().time();
         stream.fill(state, now);
         if let Some(recorder) = &mut state.recorder {
             stream.cable().stop_recorder(recorder, now);
@@ -216,16 +213,16 @@ unsafe extern "C" fn evt_timer(timer: WDFTIMER) {
     // SAFETY: the timer is deleted before its parent.
     let stream = unsafe { of(handle) };
     let ended = stream.with(|state| {
-        let now = now();
+        let now = stream.cable().time();
         stream.fill(state, now);
-        state.recorder.as_mut()?.complete(now)
+        stream.cable().complete(state.recorder.as_mut()?, now)
     });
     if let Some((packet, time)) = ended {
         // SAFETY: the stream is live; allowed at DISPATCH_LEVEL. A failure
         // means the stream is being torn down.
         let _ = unsafe { acx_call!(AcxRtStreamNotifyPacketComplete(handle, packet, time)) };
     }
-    stream.with(|state| stream.arm(state, now()));
+    stream.with(|state| stream.arm(state, stream.cable().time()));
 }
 
 // ---- Position ----
@@ -247,7 +244,11 @@ unsafe extern "C" fn evt_get_capture_packet(
     more: *mut BOOLEAN,
 ) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
-    let last = unsafe { of(stream) }.with(|state| state.recorder.as_ref()?.last_packet(now()));
+    let stream = unsafe { of(stream) };
+    let last = stream.with(|state| {
+        let (number, time) = state.recorder.as_ref()?.last_packet(stream.cable().time())?;
+        Some((number, stream.cable().counter(time)))
+    });
     let Some((number, time)) = last else { return STATUS_DEVICE_NOT_READY };
     // SAFETY: ACX passes valid pointers. Packet numbers wrap at 32 bits.
     unsafe {
@@ -260,7 +261,9 @@ unsafe extern "C" fn evt_get_capture_packet(
 
 unsafe extern "C" fn evt_get_current_packet(stream: ACXSTREAM, packet: *mut ULONG) -> NTSTATUS {
     // SAFETY: the stream comes from ACX.
-    let current = unsafe { of(stream) }.with(|state| state.recorder.as_ref().map_or(0, |r| r.clock().packet(now())));
+    let stream = unsafe { of(stream) };
+    let time = stream.cable().time();
+    let current = stream.with(|state| state.recorder.as_ref().map_or(0, |r| r.clock().packet(time)));
     // SAFETY: ACX passes a valid pointer. Packet numbers wrap at 32 bits.
     unsafe { packet.write(current as ULONG) };
     STATUS_SUCCESS
@@ -270,10 +273,10 @@ unsafe extern "C" fn evt_get_presentation_position(stream: ACXSTREAM, blocks: *m
     // SAFETY: the stream comes from ACX.
     let stream = unsafe { of(stream) };
     let (position, time) = stream.with(|state| {
-        let now = now();
+        let time = stream.cable().time();
         // A client without events reads the buffer up to this position
-        stream.fill(state, now);
-        (state.recorder.as_ref().map_or(0, |r| r.clock().frames(now)), now)
+        stream.fill(state, time);
+        (state.recorder.as_ref().map_or(0, |r| r.clock().frames(time)), now())
     });
     // SAFETY: ACX passes valid pointers.
     unsafe {
@@ -317,7 +320,7 @@ unsafe extern "C" fn evt_free_packets(stream: ACXSTREAM, packets: PACX_RTPACKET,
         // ACX pauses a stream first; if not, the cable must still not count
         // this recorder for ever
         if let Some(recorder) = &mut state.recorder {
-            stream.cable().stop_recorder(recorder, now());
+            stream.cable().stop_recorder(recorder, stream.cable().time());
         }
         *state = State { recorder: None, packets: [null_mut(); 2] };
     });

@@ -34,6 +34,10 @@ pub const CHANNEL: u8 = 1;
 const SETUP_TIMEOUT: Duration = Duration::from_secs(10);
 /// The headphones take a codec
 const OFFER_TIMEOUT: Duration = Duration::from_secs(5);
+/// They get the answer to that before the audio connection: a command
+/// overtakes data on its way to the controller, and headphones that see the
+/// connection first take it for one with CVSD
+const ANSWER_TIMEOUT: Duration = Duration::from_millis(200);
 /// One try of an audio connection. The controller gives up before.
 const AUDIO_TIMEOUT: Duration = Duration::from_secs(10);
 /// ... and its end
@@ -49,9 +53,33 @@ const AHEAD: u16 = 4;
 /// The most data of a packet: what one eSCO packet carries in 7.5 ms
 const MAX_PACKET: u8 = 60;
 
+/// 16-bit samples, which the controller encodes
 const VOICE_CVSD: u16 = 0x0060;
-/// The codec's own frames
-const VOICE_TRANSPARENT: u16 = 0x0063;
+/// The codec's own frames, in bytes: over USB the sample size decides how
+/// much room the voice link gets there
+const VOICE_TRANSPARENT: u16 = 0x0043;
+
+/// What a USB transport takes at a time, 3 ms: 16-bit samples, and a codec's
+/// frames
+const USB_CVSD: u8 = 48;
+const USB_WIDE: u8 = 24;
+
+/// The status of [`HfpEvent::AudioFailed`] when no data can go over the
+/// audio connection. No HCI status.
+pub const NO_SCO_PATH: u8 = 0xFF;
+
+/// How the transport carries SCO data
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ScoPath {
+    /// Like other data, into the controller's buffers
+    #[default]
+    Buffers,
+    /// Over USB's isochronous pipes, 3 ms a packet. The transport says when
+    /// it takes the next one.
+    Isochronous,
+    /// Not at all
+    None,
+}
 
 const EV3_AND_2EV3: u16 = ty::EV3 | ty::NO_3EV3 | ty::NO_2EV5 | ty::NO_3EV5;
 
@@ -136,9 +164,10 @@ pub enum HfpEvent {
         handle: u16,
         link: SyncLink,
         packet_types: u16,
+        voice_setting: u16,
         packet_len: usize,
     },
-    /// HCI status
+    /// HCI status, or [`NO_SCO_PATH`]
     AudioFailed(u8),
     AudioReleased,
 }
@@ -169,6 +198,11 @@ enum Audio {
     Offered {
         deadline: Time,
     },
+    /// They took it, the answer is on its way
+    Agreed {
+        codec: u8,
+        deadline: Time,
+    },
     Connecting {
         codec: u8,
         params: SyncParams,
@@ -177,6 +211,10 @@ enum Audio {
         deadline: Time,
         /// It was given up meanwhile
         unwanted: bool,
+    },
+    /// No link for the codec came up: CVSD is offered instead
+    Fallback {
+        at: Time,
     },
     Up {
         handle: u16,
@@ -189,7 +227,19 @@ enum Audio {
     Closing {
         handle: u16,
         deadline: Time,
+        /// It is closed because no data goes over it
+        failed: Option<u8>,
     },
+}
+
+impl Audio {
+    /// What the application is told once it is closed
+    fn end(&self) -> HfpEvent {
+        match self {
+            Audio::Closing { failed: Some(status), .. } => HfpEvent::AudioFailed(*status),
+            _ => HfpEvent::AudioReleased,
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -212,8 +262,7 @@ pub struct Hfp {
     on: bool,
     /// ... and audio connections
     voice: bool,
-    /// The transport carries SCO data
-    path: bool,
+    path: ScoPath,
     /// The controller's buffers for it
     sco_len: u8,
     sco_packets: u16,
@@ -228,24 +277,39 @@ pub struct Hfp {
 
 impl Hfp {
     pub fn new(on: bool, voice: bool) -> Hfp {
-        Hfp { on: on || voice, voice, path: true, ..Hfp::default() }
+        Hfp { on: on || voice, voice, ..Hfp::default() }
     }
 
-    /// Whether the transport carries SCO data; it does unless told
-    pub fn set_path(&mut self, path: bool) {
+    /// How the transport carries SCO data; into buffers unless told
+    pub fn set_path(&mut self, path: ScoPath) {
         self.path = path;
     }
 
     /// The controller is set up
     pub fn on_ready(&mut self, sco_len: u8, sco_packets: u16, wide: bool) {
         (self.sco_len, self.sco_packets, self.wide) = (sco_len, sco_packets, wide);
-        if self.voice && self.has_path() {
+        // Over USB the pace is the transport's
+        if self.voice && self.has_path() && self.path == ScoPath::Buffers {
             self.command(Command::WriteSynchronousFlowControlEnable { on: true });
         }
     }
 
     fn has_path(&self) -> bool {
-        self.path && self.sco_len > 0 && self.sco_packets > 0
+        self.packet_len(codec::MSBC).is_some()
+    }
+
+    /// The data of one packet; None: the controller or the transport cannot
+    /// carry the codec
+    fn packet_len(&self, codec: u8) -> Option<usize> {
+        let len = match self.path {
+            ScoPath::Buffers => self.sco_len.min(MAX_PACKET),
+            ScoPath::Isochronous if codec == codec::CVSD => USB_CVSD,
+            ScoPath::Isochronous => USB_WIDE,
+            ScoPath::None => return None,
+        };
+        // Those counted for USB say nothing: some controllers have 0
+        let fits = self.sco_len >= len.max(1) && (self.sco_packets > 0 || self.path == ScoPath::Isochronous);
+        fits.then_some(len.into())
     }
 
     pub fn next_output(&mut self) -> Option<Output> {
@@ -376,7 +440,7 @@ impl Hfp {
         }
         // One still being made is closed as it comes up
         if p.audio != Audio::None {
-            self.tell(p.addr, HfpEvent::AudioReleased);
+            self.tell(p.addr, p.audio.end());
         }
         if p.state == State::Up {
             self.tell(p.addr, HfpEvent::Released);
@@ -397,7 +461,7 @@ impl Hfp {
             if let Some(p) = &mut self.peer
                 && let Audio::Up { handle, .. } = p.audio
             {
-                p.audio = Audio::Closing { handle, deadline: Time::ZERO };
+                p.audio = Audio::Closing { handle, deadline: Time::ZERO, failed: None };
             }
             if self.peer.as_ref().is_some_and(|p| p.state == State::Up) {
                 self.gone();
@@ -432,7 +496,7 @@ impl Hfp {
                 ag::Output::OpenAudio => {}
                 ag::Output::Agreed(codec) => {
                     if matches!(p.audio, Audio::Offered { .. }) {
-                        self.connect_audio(now, codec);
+                        p.audio = Audio::Agreed { codec, deadline: now + ANSWER_TIMEOUT };
                     }
                 }
                 ag::Output::CodecsChanged => self.offer(now),
@@ -489,6 +553,18 @@ impl Hfp {
         p.audio = Audio::Offered { deadline: now + OFFER_TIMEOUT };
     }
 
+    /// The link whose data has to be sent before the audio connection is
+    /// made: [`Hfp::on_all_sent`] then
+    pub fn waits_for_data(&self) -> Option<u16> {
+        self.peer.as_ref().filter(|p| matches!(p.audio, Audio::Agreed { .. })).map(|p| p.handle)
+    }
+
+    pub fn on_all_sent(&mut self, now: Time) {
+        if let Some(Audio::Agreed { codec, .. }) = self.peer.as_ref().map(|p| &p.audio) {
+            self.connect_audio(now, *codec);
+        }
+    }
+
     fn connect_audio(&mut self, now: Time, codec: u8) {
         let Some(p) = &mut self.peer else { return };
         let sets = match codec {
@@ -517,19 +593,28 @@ impl Hfp {
                 p.ag.withdraw();
                 self.audio_ended(HfpEvent::AudioReleased);
             }
+            Audio::Agreed { .. } | Audio::Fallback { .. } => self.audio_ended(HfpEvent::AudioReleased),
             Audio::Connecting { unwanted, .. } => *unwanted = true,
             Audio::Up { handle, .. } => {
                 let handle = *handle;
-                self.close_audio(now, handle);
+                self.close_audio(now, handle, None);
             }
-            Audio::Closing { .. } => {}
+            Audio::Closing { failed, .. } => *failed = None,
         }
         true
     }
 
-    fn close_audio(&mut self, now: Time, handle: u16) {
+    /// Closes an audio connection that carries no data:
+    /// [`HfpEvent::AudioFailed`] follows
+    pub fn give_up_audio(&mut self, now: Time, status: u8) {
+        if let Some(Audio::Up { handle, .. }) = self.peer.as_ref().map(|p| &p.audio) {
+            self.close_audio(now, *handle, Some(status));
+        }
+    }
+
+    fn close_audio(&mut self, now: Time, handle: u16, failed: Option<u8>) {
         if let Some(p) = &mut self.peer {
-            p.audio = Audio::Closing { handle, deadline: now + CLOSE_TIMEOUT };
+            p.audio = Audio::Closing { handle, deadline: now + CLOSE_TIMEOUT, failed };
         }
         self.command(Command::Disconnect { handle, reason: status::REMOTE_USER_TERMINATED });
     }
@@ -574,21 +659,23 @@ impl Hfp {
 
     pub fn on_complete(&mut self, now: Time, status: u8, handle: u16, addr: BdAddr, link: SyncLink) {
         let connecting = match self.peer.as_ref().filter(|p| p.addr == addr).map(|p| &p.audio) {
-            Some(Audio::Connecting { codec, params, unwanted, .. }) => Some((*codec, params.packet_types, *unwanted)),
+            Some(Audio::Connecting { codec, params, unwanted, .. }) => Some((*codec, *params, *unwanted)),
             _ => None,
         };
         if status != status::SUCCESS {
             return self.audio_failed(now, addr, status);
         }
         match connecting {
-            Some((codec, packet_types, false)) => {
-                let packet_len = usize::from(self.sco_len.min(MAX_PACKET));
+            Some((codec, SyncParams { packet_types, voice_setting, .. }, false)) => {
+                let Some(packet_len) = self.packet_len(codec) else {
+                    return self.close_audio(now, handle, Some(NO_SCO_PATH));
+                };
                 if let Some(p) = &mut self.peer {
                     p.audio = Audio::Up { handle, packet_len, waiting: 0, due: 2 };
                 }
-                self.tell(addr, HfpEvent::AudioUp { codec, handle, link, packet_types, packet_len });
+                self.tell(addr, HfpEvent::AudioUp { codec, handle, link, packet_types, voice_setting, packet_len });
             }
-            Some(_) => self.close_audio(now, handle),
+            Some(_) => self.close_audio(now, handle, None),
             // Nobody waits for it any more
             None => self.command(Command::Disconnect { handle, reason: status::REMOTE_USER_TERMINATED }),
         }
@@ -599,6 +686,10 @@ impl Hfp {
         let Audio::Connecting { codec, left, unwanted, .. } = p.audio else { return };
         if unwanted {
             self.audio_ended(HfpEvent::AudioReleased);
+        } else if left.is_empty() && codec != codec::CVSD {
+            if let Some(p) = &mut self.peer {
+                p.audio = Audio::Fallback { at: now };
+            }
         } else if left.is_empty() {
             self.audio_ended(HfpEvent::AudioFailed(status));
         } else {
@@ -610,8 +701,8 @@ impl Hfp {
     pub fn on_disconnected(&mut self, handle: u16) {
         let ours =
             |a: &Audio| matches!(a, Audio::Up { handle: h, .. } | Audio::Closing { handle: h, .. } if *h == handle);
-        if self.peer.as_ref().is_some_and(|p| ours(&p.audio)) {
-            self.audio_ended(HfpEvent::AudioReleased);
+        if let Some(p) = self.peer.as_ref().filter(|p| ours(&p.audio)) {
+            self.audio_ended(p.audio.end());
         }
     }
 
@@ -657,12 +748,19 @@ impl Hfp {
         }
     }
 
-    /// How much data the next packet takes, if one is due
+    /// How much data the next packet takes, if one is due. Over USB one
+    /// always is, as far as the engine knows.
     pub fn room(&self) -> Option<usize> {
         let Some(Audio::Up { packet_len, waiting, due, .. }) = self.peer.as_ref().map(|p| &p.audio) else {
             return None;
         };
-        let due = if self.counted { *waiting < AHEAD.min(self.sco_packets) } else { *due > 0 };
+        let due = if self.path == ScoPath::Isochronous {
+            true
+        } else if self.counted {
+            *waiting < AHEAD.min(self.sco_packets)
+        } else {
+            *due > 0
+        };
         due.then_some(*packet_len)
     }
 
@@ -685,9 +783,11 @@ impl Hfp {
         let p = self.peer.as_ref()?;
         let setup = if let State::Setup { deadline } = p.state { Some(deadline) } else { None };
         let audio = match p.audio {
-            Audio::Offered { deadline } | Audio::Connecting { deadline, .. } | Audio::Closing { deadline, .. } => {
-                Some(deadline)
-            }
+            Audio::Offered { deadline }
+            | Audio::Agreed { deadline, .. }
+            | Audio::Connecting { deadline, .. }
+            | Audio::Closing { deadline, .. } => Some(deadline),
+            Audio::Fallback { at } => Some(at),
             Audio::None | Audio::Up { .. } => None,
         };
         setup.into_iter().chain(audio).min()
@@ -709,12 +809,21 @@ impl Hfp {
                 p.ag.withdraw();
                 self.audio_ended(HfpEvent::AudioFailed(status::CONNECTION_TIMEOUT));
             }
+            Audio::Agreed { deadline, .. } if deadline <= now => self.on_all_sent(now),
+            Audio::Fallback { at } if at <= now => {
+                p.max_codec = codec::CVSD;
+                self.offer(now);
+                self.run(now, core, app);
+            }
             // If it still comes up, it is closed
             Audio::Connecting { deadline, unwanted, .. } if deadline <= now => {
                 let failed = HfpEvent::AudioFailed(status::CONNECTION_TIMEOUT);
                 self.audio_ended(if unwanted { HfpEvent::AudioReleased } else { failed });
             }
-            Audio::Closing { deadline, .. } if deadline <= now => self.audio_ended(HfpEvent::AudioReleased),
+            Audio::Closing { deadline, .. } if deadline <= now => {
+                let end = p.audio.end();
+                self.audio_ended(end);
+            }
             _ => {}
         }
     }

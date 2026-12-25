@@ -20,7 +20,7 @@ use crate::avrcp::{self, Avrcp, AvrcpEvent};
 use crate::channels::{self, AppEvent, Target};
 use crate::details::{self, Detail, Details};
 use crate::hci::{self, ControllerInfo, Fault, Hci, Setup};
-use crate::hfp::{self, Hfp, HfpEvent, Refusal};
+use crate::hfp::{self, Hfp, HfpEvent, Refusal, ScoPath};
 use crate::inquiry::{Inquiry, InquiryEvent, PagingHint};
 use crate::l2cap::{self, ChannelEvent, Client, L2cap};
 use crate::le::att::Operation;
@@ -541,9 +541,8 @@ impl Engine {
 
     // ---- the voice link ----
 
-    /// Whether the transport carries SCO data, told before
-    /// [`Engine::start`]
-    pub fn set_sco_path(&mut self, path: bool) {
+    /// How the transport carries SCO data, told before [`Engine::start`]
+    pub fn set_sco_path(&mut self, path: ScoPath) {
         self.hfp.set_path(path);
     }
 
@@ -565,6 +564,13 @@ impl Engine {
         let stops = self.hfp.stop_audio(now);
         self.settle(now);
         stops
+    }
+
+    /// Closes a voice link that is up because no data goes over it:
+    /// [`HfpEvent::AudioFailed`] with `status` follows
+    pub fn give_up_audio(&mut self, now: Time, status: u8) {
+        self.hfp.give_up_audio(now, status);
+        self.settle(now);
     }
 
     /// How loud the headphones play the voice link, 0 to 15
@@ -898,8 +904,13 @@ impl Engine {
             } else if let Some(output) = self.hfp.next_output() {
                 match output {
                     hfp::Output::Command(c) => self.hci.send(c),
-                    hfp::Output::Event { addr, event } => self.events.push_back(Event::Hfp { addr, event }),
+                    hfp::Output::Event { addr, event } => {
+                        self.beside_voice(addr, &event);
+                        self.events.push_back(Event::Hfp { addr, event });
+                    }
                 }
+            } else if self.hfp.waits_for_data().is_some_and(|h| self.core.tx.all_sent(h)) {
+                self.hfp.on_all_sent(now);
             } else if let Some((addr, event)) = self.avrcp.next_event() {
                 self.events.push_back(Event::Avrcp { addr, event });
             } else if let Some(event) = self.sink.next_event().or_else(|| self.avrcp.next_source_event()) {
@@ -987,6 +998,18 @@ impl Engine {
         self.rx.retain(|r| r.0 != handle);
         self.ended.retain(|e| e.0 != handle);
         self.ended.push((handle, now + STALE_TIME));
+    }
+
+    /// What goes along with the voice link
+    fn beside_voice(&mut self, addr: BdAddr, event: &HfpEvent) {
+        let Some(handle) = self.core.links.handle(addr) else { return };
+        match event {
+            HfpEvent::AudioUp { .. } => self.details.on_voice(handle),
+            HfpEvent::AudioReleased | HfpEvent::AudioFailed(_) => {
+                self.details.on_voice_ended(handle, self.a2dp.has_stream(addr));
+            }
+            _ => {}
+        }
     }
 
     /// What goes along with the A2DP connection and its stream

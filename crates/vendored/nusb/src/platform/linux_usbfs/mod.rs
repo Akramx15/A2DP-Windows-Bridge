@@ -24,6 +24,7 @@ mod device;
 pub(crate) use device::LinuxDevice as Device;
 pub(crate) use device::LinuxEndpoint as Endpoint;
 pub(crate) use device::LinuxInterface as Interface;
+pub(crate) use device::{isoch_is_disconnected, LinuxIsochEndpoint as IsochEndpoint};
 
 use crate::transfer::TransferError;
 use crate::ErrorKind;

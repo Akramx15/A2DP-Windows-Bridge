@@ -161,7 +161,7 @@ impl Voice {
 
     pub fn on_event(&mut self, now: Time, engine: &mut Engine, event: &HfpEvent) {
         match event {
-            HfpEvent::AudioUp { codec, handle, link, packet_types, packet_len } => {
+            HfpEvent::AudioUp { codec, handle, link, packet_types, packet_len, .. } => {
                 (self.up, self.sent, self.errors, self.received) = (true, 0, 0, 0);
                 tracing::info!(
                     "HFP: audio connection established, codec {} ({codec}), SCO handle 0x{handle:04x}, packet types 0x{packet_types:04x}, air rx {} / tx {} bytes, HCI packet {packet_len} bytes",
@@ -192,6 +192,10 @@ impl Voice {
             }
             _ => {}
         }
+    }
+
+    pub fn is_up(&self) -> bool {
+        self.up
     }
 
     /// The link is gone, and so is its data

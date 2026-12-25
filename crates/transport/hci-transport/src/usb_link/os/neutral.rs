@@ -1,18 +1,29 @@
 //! win-sys' `usb_isoch` types without Windows, as far as the transport uses
-//! them. No link here has isochronous streams yet, so the only event in use
-//! is the SCO thread's own; the waiting is written for any number of them.
+//! them. The usbfs link has isochronous streams, the IOKit link none: there
+//! the only event in use is the SCO thread's own.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-/// An error code. The name is Windows'; here it only ever is
-/// [`NOT_SUPPORTED`].
+/// An error code. The name and the numbers are Windows': [`NOT_SUPPORTED`],
+/// and on Linux [`DEVICE_GONE`] and what [`errno_code`] gives.
 pub type Win32Error = u32;
 
 /// The link has no such transfer on this OS (the number of Windows'
 /// ERROR_NOT_SUPPORTED)
 pub const NOT_SUPPORTED: Win32Error = 50;
+
+/// The device is gone (Windows' ERROR_DEVICE_NOT_CONNECTED)
+#[cfg(target_os = "linux")]
+pub const DEVICE_GONE: Win32Error = 1167;
+
+/// Any other errno: 10000 more, to be no Windows code by accident (EINVAL is
+/// 22, which there says that the device is gone)
+#[cfg(target_os = "linux")]
+pub fn errno_code(errno: u32) -> Win32Error {
+    errno + 10_000
+}
 
 /// A pipe of an alternate setting (win-sys' PipeInfo)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

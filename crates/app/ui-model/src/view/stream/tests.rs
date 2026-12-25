@@ -656,3 +656,18 @@ fn earbuds_show_each_bud_and_their_noise_control() {
     b.case = level(30, false);
     assert!(bud_parts(&s).is_empty());
 }
+
+#[test]
+fn a_tray_menu_names_the_device_while_it_is_connected() {
+    let mut snap = snapshot();
+    assert_eq!(tray_status(Some(&snap)), "Connected (WH-1000XM5)");
+    // A broadcast goes to no device
+    snap.stream.broadcast = Some("BlueCaster".into());
+    snap.stream.message = msg("status.broadcasting", &[]);
+    assert_eq!(tray_status(Some(&snap)), "Broadcasting");
+    snap.stream = StreamStatus { state: StreamState::Connecting, ..StreamStatus::default() };
+    assert_eq!(tray_status(Some(&snap)), "Connecting...");
+    snap.stream = StreamStatus::default();
+    assert_eq!(tray_status(Some(&snap)), "Disconnected");
+    assert_eq!(tray_status(None), "Disconnected");
+}

@@ -51,6 +51,9 @@ use crate::{
     DeviceInfo, Error, ErrorKind, Speed,
 };
 
+mod isoch;
+pub(crate) use isoch::{is_disconnected as isoch_is_disconnected, LinuxIsochEndpoint};
+
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct TimeoutEntry {
     deadline: Instant,

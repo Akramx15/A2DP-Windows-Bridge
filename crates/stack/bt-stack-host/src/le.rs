@@ -32,6 +32,8 @@ const SCAN: ScanTiming = ScanTiming { interval: 0x60, window: 0x30 };
 const FULL_SCAN: ScanTiming = ScanTiming { interval: 0x30, window: 0x30 };
 /// 20 ms every 200 ms: a stream plays on
 const QUIET_SCAN: ScanTiming = ScanTiming { interval: 0x140, window: 0x20 };
+/// The shared radio's: 10 ms every 160 ms leave the radio to classic audio
+const SHARED_SCAN: ScanTiming = ScanTiming { interval: 0x100, window: 0x10 };
 /// 10 to 30 ms, supervision timeout 5 s
 const LINK: ConnectionParams = ConnectionParams { interval_min: 8, interval_max: 24, latency: 0, timeout: 500 };
 
@@ -451,6 +453,13 @@ impl Setup<'_> {
 }
 
 impl StackHost {
+    /// The shared radio: Windows' scans see what this one hears (the broker
+    /// passes on the listed peripherals' advertisements)
+    pub(crate) fn scan_for_windows(&self) {
+        self.stack.le_scan(true, SHARED_SCAN);
+        tracing::info!("shared radio: observing LE advertisements during classic audio");
+    }
+
     fn le_works(&self) -> bool {
         self.le_audio && self.shared.update(|s| s.ready && !s.stalled)
     }
@@ -539,9 +548,16 @@ impl StackHost {
         if self.shared.update(|s| s.stalled) || self.devices.update(|s| s.scanning) {
             return None;
         }
-        self.scan_starts(true, FULL_SCAN, true);
+        if self.shares_radio {
+            // The shared radio's scan runs already, and goes on
+            self.devices.update(|s| (s.survey, s.scanning) = (Some(Vec::new()), true));
+        } else {
+            self.scan_starts(true, FULL_SCAN, true);
+        }
         self.le_wait(Duration::from_secs(seconds.clamp(2, 30).into()), || self.scan_stopped_le().then_some(()));
-        self.stack.le_stop_scan();
+        if !self.shares_radio {
+            self.stack.le_stop_scan();
+        }
         let mut found = self.devices.update(|s| {
             s.scanning = false;
             s.survey.take().unwrap_or_default()

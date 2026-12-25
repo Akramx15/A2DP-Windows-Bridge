@@ -1,4 +1,5 @@
 use std::{
+    alloc::{alloc_zeroed, dealloc, handle_alloc_error, Layout},
     mem::{self, ManuallyDrop},
     ptr::{addr_of_mut, null_mut},
     slice,
@@ -18,8 +19,8 @@ use crate::{
 use super::{
     errno_to_transfer_error,
     usbfs::{
-        Urb, USBDEVFS_URB_TYPE_BULK, USBDEVFS_URB_TYPE_CONTROL, USBDEVFS_URB_TYPE_INTERRUPT,
-        USBDEVFS_URB_TYPE_ISO,
+        IsoPacketDesc, Urb, USBDEVFS_URB_ISO_ASAP, USBDEVFS_URB_TYPE_BULK,
+        USBDEVFS_URB_TYPE_CONTROL, USBDEVFS_URB_TYPE_INTERRUPT, USBDEVFS_URB_TYPE_ISO,
     },
 };
 
@@ -31,6 +32,9 @@ use super::{
 /// `iso_packet_desc` array.
 pub struct TransferData {
     urb: *mut Urb,
+    /// BlueCaster patch: how many `IsoPacketDesc` were allocated after the
+    /// URB
+    iso_capacity: usize,
     capacity: u32,
     allocator: Allocator,
     pub(crate) deadline: Option<Instant>,
@@ -41,6 +45,21 @@ unsafe impl Sync for TransferData {}
 
 impl TransferData {
     pub(super) fn new(endpoint: u8, ep_type: TransferType) -> TransferData {
+        Self::with_iso_packets(endpoint, ep_type, 0)
+    }
+
+    /// The URB with room for `packets` packet descriptors after it, and
+    /// where they start
+    fn urb_layout(packets: usize) -> (Layout, usize) {
+        let descs = Layout::array::<IsoPacketDesc>(packets).expect("too many packets");
+        Layout::new::<Urb>().extend(descs).expect("too many packets")
+    }
+
+    pub(super) fn with_iso_packets(
+        endpoint: u8,
+        ep_type: TransferType,
+        iso_capacity: usize,
+    ) -> TransferData {
         let ep_type = match ep_type {
             TransferType::Control => USBDEVFS_URB_TYPE_CONTROL,
             TransferType::Interrupt => USBDEVFS_URB_TYPE_INTERRUPT,
@@ -50,8 +69,15 @@ impl TransferData {
 
         let mut empty = ManuallyDrop::new(Vec::new());
 
-        TransferData {
-            urb: Box::into_raw(Box::new(Urb {
+        let (layout, _) = Self::urb_layout(iso_capacity);
+        // SAFETY: the layout is not empty, as `Urb` is not. Zeros are valid
+        // descriptors, and the `Urb` is written before it is used.
+        let urb = unsafe {
+            let urb = alloc_zeroed(layout).cast::<Urb>();
+            if urb.is_null() {
+                handle_alloc_error(layout);
+            }
+            urb.write(Urb {
                 ep_type,
                 endpoint,
                 status: 0,
@@ -64,7 +90,13 @@ impl TransferData {
                 error_count: 0,
                 signr: 0,
                 usercontext: null_mut(),
-            })),
+            });
+            urb
+        };
+
+        TransferData {
+            urb,
+            iso_capacity,
             capacity: 0,
             allocator: Allocator::Default,
             deadline: None,
@@ -130,6 +162,55 @@ impl TransferData {
         }
     }
 
+    pub(super) fn iso_capacity(&self) -> usize {
+        self.iso_capacity
+    }
+
+    /// The packet descriptors in use
+    pub(super) fn iso_packets(&self) -> &[IsoPacketDesc] {
+        let n = (self.urb().number_of_packets_or_stream_id as usize).min(self.iso_capacity);
+        // SAFETY: the descriptors were allocated with the URB, zeroed, and
+        // nothing else accesses them while the transfer is idle
+        unsafe {
+            let first = self.urb.cast::<u8>().add(Self::urb_layout(self.iso_capacity).1);
+            slice::from_raw_parts(first.cast(), n)
+        }
+    }
+
+    /// Sets up an isochronous transfer: `buffer` holds the packets one after
+    /// the other, `lengths` the room of each. As soon as possible, which is
+    /// right after the endpoint's transfers in flight.
+    pub(super) fn set_iso(&mut self, buffer: Vec<u8>, lengths: &[usize]) {
+        assert!(lengths.len() <= self.iso_capacity);
+        let total = lengths.iter().try_fold(0usize, |sum, n| sum.checked_add(*n));
+        assert_eq!(total, Some(buffer.len()));
+        self.set_buffer(Buffer::from(buffer));
+        let urb = self.urb_mut();
+        urb.flags = USBDEVFS_URB_ISO_ASAP;
+        urb.status = 0;
+        urb.error_count = 0;
+        urb.number_of_packets_or_stream_id = lengths.len() as u32;
+        let (first, urb) = (Self::urb_layout(self.iso_capacity).1, self.urb.cast::<u8>());
+        for (i, length) in lengths.iter().enumerate() {
+            let desc = IsoPacketDesc {
+                length: *length as u32,
+                ..Default::default()
+            };
+            // SAFETY: i is below the capacity allocated after the URB
+            unsafe { urb.add(first).cast::<IsoPacketDesc>().add(i).write(desc) };
+        }
+    }
+
+    /// The buffer of [`Self::set_iso`] back, in its full length: packets may
+    /// be short anywhere in it
+    pub(super) fn take_iso_buffer(&mut self) -> Vec<u8> {
+        let len = self.urb().buffer_length as u32;
+        let mut buffer = self.take_completion().buffer;
+        // SAFETY: `set_iso` was given this many initialized bytes
+        buffer.len = len;
+        buffer.into_vec()
+    }
+
     #[inline]
     pub(super) fn urb(&self) -> &Urb {
         unsafe { &*self.urb }
@@ -182,7 +263,7 @@ impl Drop for TransferData {
     fn drop(&mut self) {
         unsafe {
             drop(self.take_completion());
-            drop(Box::from_raw(self.urb));
+            dealloc(self.urb.cast(), Self::urb_layout(self.iso_capacity).0);
         }
     }
 }

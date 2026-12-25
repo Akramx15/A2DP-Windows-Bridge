@@ -25,15 +25,19 @@ on a real adapter or a second PC yet.
 
 ## Testing Share with Windows
 
-```
-device  <->  emulated adapter  <->  BlueCaster (broker)  <->  virtual controller  <->  stand-in for Windows
+```mermaid
+flowchart LR
+    dev["Device<br>(debug peer)"] <--> ad["Emulated<br>adapter"]
+    ad <--> core["BlueCaster<br>(broker)"]
+    core <--> vc["Virtual<br>controller"]
+    vc <--> win["Stand-in for Windows<br>(debug peer)"]
 ```
 
 Set up the Python environment once with `python tools/emu/setup_env.py`. You
 also need a debug build of `bluecaster-core`. Then run the tests:
 
 ```
-python tools/emu/run_test.py --peer share-typing share-reconnect share-audio share-gaps --bluecaster <debug bluecaster-core.exe>
+python tools/emu/run_test.py --peer share-typing share-classic-keyboard share-classic-push share-classic-audio share-gaps --bluecaster <debug bluecaster-core.exe>
 ```
 
 To try things by hand:
@@ -90,6 +94,10 @@ python tools/emu/peer_scenario.py --connect 127.0.0.1:9022 --command '{"cmd": "b
 | `out` | What the broker sent in response, and to whom |
 | `virtual_controller` | The packet stopped at the virtual controller, which `answered` or gave `no answer` |
 
+An entry can also have `decisions`: what the broker decided on its own, such as
+shortening a search. In data confirmations, `completed` lists each handle and
+the number of packets sent on it.
+
 The reply also includes the number of packets per direction, refused commands
 and unanswered commands. The log contains command and event codes, handles,
 status codes and lengths, but never addresses, keys or packet contents.
@@ -105,43 +113,52 @@ status codes and lengths, but never addresses, keys or packet contents.
 - After being switched off, a device reconnects through the accept list with the
   keys from its first pairing.
 - Devices with a public or a static random address work.
-- All of this also works while BlueCaster streams SBC to a headset.
+- The stand-in finds a classic keyboard and mouse with an inquiry, pairs with it
+  and receives every report unchanged. It can connect again after the link
+  drops.
+- The stand-in sends files of up to 400 kB to a classic device, and they arrive
+  unchanged. The stand-in never uses more than its share of the adapter's buffers.
+- LE input, classic input and file transfers also work while BlueCaster streams
+  SBC to a headset. The stream does not restart.
+- The stand-in cannot connect to the headset that BlueCaster uses. It gets status
+  0x0F, and the stream continues.
 
-The basic LE path through the broker therefore works. If a listed LE mouse fails
+The basic path through the broker therefore works. If a device fails
 on a real PC, first check what the emulation leaves out: Windows' own Bluetooth
 driver, usbip-win2, the adapter's firmware and radio timing.
 
 ### What does not work, and why
 
-`share-gaps` checks the first three limitations. The test passes while all three
-exist and fails once one of them is fixed.
+`share-gaps` checks the first two limitations. The test passes while both exist
+and fails once one of them is fixed.
 
-1. **Classic keyboards, mice and file transfer.** The broker shares only LE.
-   - The broker refuses Windows' Create Connection (0x0405) with status 0x0C.
-   - The virtual controller answers Inquiry with "nothing found".
-   - When a classic device connects, the connection goes to BlueCaster.
-     BlueCaster accepts the link and then refuses the keyboard's channel.
-     Windows is never notified.
-
-   To share classic devices, the broker must assign each one an owner and route
-   its connection events there. The broker must also pass on Windows' commands
-   for pairing, authentication and encryption, and combine both sides' page scan
-   and inquiry scan settings.
+1. **Incoming classic connections.** Windows can connect to a classic device,
+   but the device cannot connect to Windows. When a classic device connects,
+   the connection goes to BlueCaster. BlueCaster accepts the link and then
+   refuses the keyboard's channel. Windows is never notified. The
+   [developer note](shared-radio-dev.md#classic-devices) lists what is missing.
 2. **LE devices with a changing private address.** The broker recognizes devices
    by address, so it drops advertisements from these devices. To recognize them,
    the broker needs the identity key from their pairing. Only Windows has that
    key.
-3. **Commands without an answer.** The virtual controller never answers some
-   commands. A host that sends one waits until the command times out. An
-   unanswered Inquiry caused #983.
-   - Listed as supported, but not answered: 0x041F, 0x0420, 0x0C2D, 0x2014,
-     0x2017, 0x201D, 0x201E, 0x201F, 0x2028, 0x202B, 0x202C, 0x2033 and 0x2034.
-   - Not listed, but implied by the feature "interlaced inquiry scan": 0x0C43.
+3. **New LE devices.** Windows sees only the LE devices on BlueCaster's list, so
+   it cannot find new ones. Classic devices don't need to be on the list.
+4. **Voice.** The broker carries no voice links (SCO).
 
-   We don't know whether Windows sends any of them. If it does, BlueCaster's log
-   says `left unanswered`.
-4. **New devices.** Windows sees only the devices on BlueCaster's list, so it
-   cannot find a new one.
+### Commands the virtual controller does not support
+
+A host that gets no answer waits until the command times out. An unanswered
+Inquiry caused #983. The virtual controller therefore answers every command, and
+`share-gaps` checks some of these answers. The one exception is Host Number Of
+Completed Packets (0x0C35), which the Bluetooth specification leaves unanswered.
+
+- Commands the controller does not support get the error Unknown HCI Command
+  (0x01). BlueCaster's log then says `is not supported`.
+- The list of supported commands no longer includes 0x0420, 0x2014, 0x201D,
+  0x201E, 0x201F, 0x2033 and 0x2034. They used to be listed, but were never
+  answered.
+
+We don't know whether Windows sends any unsupported commands.
 
 ## Testing BlueCaster's own keyboard and mouse support
 
@@ -226,6 +243,8 @@ send `drop` while the peer is typing a long text.
 | `log` | `since`, `dir`, `kind`, `limit` | Returns everything the peer sent, received and noticed |
 | `received` | `since` | Returns only what the peer received |
 | `scan` | `seconds`, `legacy` | Lists the LE devices nearby |
+| `inquire` | `seconds` | Lists the classic devices nearby |
+| `open_classic_hid` | `address`, `connect_timeout` | Connects to a classic keyboard or mouse, pairs with it and receives its input |
 | `le_connect` | `address`, `address_type`, `accept_list`, `connect_timeout` | Connects to an LE device. With `accept_list`, waits for the device as Windows waits for a paired one. |
 | `pair`, `encrypt` | `address` | Pairs with an LE device, or encrypts the link with the keys of an earlier pairing |
 | `open_hid` | `address` | Reads the description of an LE keyboard or mouse and turns on its reports |
@@ -384,7 +403,10 @@ python tools/emu/run_test.py --peer
 | `share-typing` | A keyboard and mouse reach the stand-in for Windows, report by report | a debug build |
 | `share-reconnect` | A device is switched off and reconnects | a debug build |
 | `share-audio` | `share-typing` while BlueCaster streams to a headset | a debug build |
-| `share-gaps` | What Share with Windows does not support yet | a debug build |
+| `share-classic-keyboard` | The stand-in finds, pairs and uses a classic keyboard and mouse, report by report | a debug build |
+| `share-classic-push` | Files from the stand-in arrive unchanged, in reasonable time and within Windows' share of the buffers | a debug build |
+| `share-classic-audio` | Both classic tests while BlueCaster streams to a headset. The stand-in cannot connect to the headset. | a debug build |
+| `share-gaps` | The known gaps in Share with Windows, and whether commands get an answer | a debug build |
 | `peer-dry-run` | With `--hci-tcp`, the settings cannot send input to Windows | BlueCaster |
 
 For the exact comparison, `--hid-helper-record-file` writes the input to a file

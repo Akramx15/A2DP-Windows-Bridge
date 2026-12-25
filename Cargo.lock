@@ -972,6 +972,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "bluecaster-emu"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "bt-hci",
+ "bt-virtual-controller",
+ "serde_json",
+]
+
+[[package]]
+name = "bluecaster-emu-test"
+version = "3.2.0-beta.1.alpha.1"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "bluecaster-hci-open"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
@@ -988,6 +1005,7 @@ dependencies = [
  "embed-resource",
  "gpui-kit",
  "ipc",
+ "mac-sys",
  "os-api",
  "os-host",
  "raw-window-handle",
@@ -1154,6 +1172,10 @@ dependencies = [
  "tracing",
  "win-sys",
 ]
+
+[[package]]
+name = "bt-virtual-controller"
+version = "3.2.0-beta.1.alpha.1"
 
 [[package]]
 name = "btstack-sys"
@@ -4486,6 +4508,7 @@ dependencies = [
 name = "hci-transport"
 version = "3.2.0-beta.1.alpha.1"
 dependencies = [
+ "aes",
  "bt-hci",
  "driver-logic",
  "driver-proto",
@@ -5675,8 +5698,11 @@ dependencies = [
  "io-kit-sys",
  "libc",
  "mach2 0.6.0",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-audio",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
