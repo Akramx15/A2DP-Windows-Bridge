@@ -5,7 +5,8 @@
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Offers {
-    /// The core's tray icon: a window can go there, and comes back from it
+    /// The core's tray icon: a window can go there, and comes back from it.
+    /// The item in macOS' menu bar is none: there the window goes to the Dock
     pub tray: bool,
     /// The application has a menu bar and stays in the Dock without a window
     /// until the user quits it
