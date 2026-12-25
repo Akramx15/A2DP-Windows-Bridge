@@ -33,6 +33,8 @@ mod linux;
 #[cfg(not(target_os = "linux"))]
 pub use absent::{SystemOpener, helper};
 #[cfg(target_os = "linux")]
+pub(crate) use linux::open_virtual_node;
+#[cfg(target_os = "linux")]
 pub use linux::{SystemOpener, helper};
 
 /// The most data the socket takes in one ACL packet (measured: one byte more

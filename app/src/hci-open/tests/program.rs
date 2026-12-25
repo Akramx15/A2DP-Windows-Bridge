@@ -33,6 +33,17 @@ fn it_answers_with_one_line() {
     assert_eq!(code, Some(1));
 }
 
+/// Where this user may open the node, or it is not there: an answer either way
+#[test]
+fn it_answers_for_a_virtual_controller() {
+    let (answer, code) = run(&["1", "virtual"]);
+    match answer {
+        Some(Answer::Opened) => assert_eq!(code, Some(0)),
+        Some(Answer::Refused(Refusal::Missing | Refusal::Permission)) => assert_eq!(code, Some(1)),
+        other => panic!("{other:?}"),
+    }
+}
+
 #[test]
 fn it_runs_only_on_a_socket() {
     let out = Command::new(PROGRAM).args(["1", "hci999"]).stdin(Stdio::null()).output().unwrap();
