@@ -299,8 +299,8 @@ impl Writer {
         header[8..12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         header[16..24].copy_from_slice(&lost.to_le_bytes());
         self.link.copy_in(self.pos, &header);
-        self.link.copy_in(self.pos + RECORD_HEADER as u64, payload);
-        self.pos += need;
+        self.link.copy_in(self.pos.wrapping_add(RECORD_HEADER as u64), payload);
+        self.pos = self.pos.wrapping_add(need);
         self.link.shm.word(W_WRITE).store(self.pos, Ordering::Release);
         self.link.stat(Stat::WriterRecords).fetch_add(1, Ordering::Relaxed);
         self.link.wake();
@@ -313,8 +313,12 @@ impl Writer {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Corrupt;
 
-/// The reading end (one per channel). Holds a buffer of the ring's size,
-/// allocated once.
+/// The reader's buffer at the start: 20 ms of 192 kHz 8-channel 32-bit. It
+/// grows (to the ring's size at most) for a longer record only.
+const READ_BUFFER: usize = 128 << 10;
+
+/// The reading end (one per channel). Its buffer is allocated once, unless a
+/// record is unusually long ([`READ_BUFFER`]).
 #[derive(Debug)]
 pub struct Reader {
     link: Arc<Link>,
@@ -325,7 +329,7 @@ pub struct Reader {
 impl Reader {
     pub fn new(link: Arc<Link>) -> Reader {
         let pos = link.shm.word(W_READ).load(Ordering::Relaxed);
-        let buf = vec![0; link.capacity()];
+        let buf = vec![0; link.capacity().min(READ_BUFFER)];
         Reader { link, pos, buf }
     }
 
@@ -344,12 +348,12 @@ impl Reader {
         let parsed = if avail >= RECORD_HEADER as u64 && avail <= self.link.capacity {
             self.link.copy_out(self.pos, &mut header);
             let word = |i: usize| u32::from_le_bytes(header[i..i + 4].try_into().expect("4 bytes"));
-            let len = word(8) as usize;
-            Kind::from_u32(word(0)).filter(|_| (RECORD_HEADER + len) as u64 <= avail).map(|kind| Record {
+            let len = word(8);
+            Kind::from_u32(word(0)).filter(|_| RECORD_HEADER as u64 + u64::from(len) <= avail).map(|kind| Record {
                 kind,
                 frames: word(4),
                 lost: u64::from_le_bytes(header[16..24].try_into().expect("8 bytes")),
-                len,
+                len: len as usize,
             })
         } else {
             None
@@ -359,8 +363,14 @@ impl Reader {
             self.link.shm.word(W_READ).store(self.pos, Ordering::Release);
             return Err(Corrupt);
         };
-        self.link.copy_out(self.pos + RECORD_HEADER as u64, &mut self.buf[..record.len]);
-        self.pos += (RECORD_HEADER + record.len) as u64;
+        // At most the ring's size (checked against `avail` above)
+        if self.buf.len() < record.len {
+            self.buf.resize(record.len, 0);
+        }
+        // The other process may have set the positions to anything: wrapping,
+        // as everywhere they are calculated with
+        self.link.copy_out(self.pos.wrapping_add(RECORD_HEADER as u64), &mut self.buf[..record.len]);
+        self.pos = self.pos.wrapping_add((RECORD_HEADER + record.len) as u64);
         self.link.shm.word(W_READ).store(self.pos, Ordering::Release);
         self.link.stat(Stat::ReaderRecords).fetch_add(1, Ordering::Relaxed);
         Ok(Some(record))
@@ -588,6 +598,53 @@ mod tests {
         assert_eq!(r.pop(), Ok(None));
         assert!(w.push(Kind::Silence, 5, 0, &[]));
         assert_eq!(r.pop().unwrap().unwrap().frames, 5);
+    }
+
+    #[test]
+    fn positions_the_other_side_made_up_do_no_harm() {
+        let (_w, mut r) = pair(4096);
+        let link = r.link().clone();
+        let write = |pos: u64| link.shm.word(W_WRITE).store(pos, Ordering::Release);
+        // Far ahead: skipped, and the reader stands just below the end of
+        // the counter
+        write(u64::MAX - 10);
+        assert_eq!(r.pop(), Err(Corrupt));
+        // A record that crosses it
+        let mut header = [0u8; RECORD_HEADER];
+        header[0] = Kind::Audio as u8;
+        header[8] = 4;
+        link.copy_in(u64::MAX - 10, &header);
+        write((u64::MAX - 10).wrapping_add(RECORD_HEADER as u64 + 4));
+        assert_eq!(r.pop().map(|r| r.map(|r| r.len)), Ok(Some(4)));
+        assert_eq!(r.pop(), Ok(None));
+        // Behind the reader, and a length beyond what was written
+        write(0);
+        assert_eq!(r.pop(), Err(Corrupt));
+        header[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+        link.copy_in(0, &header);
+        write(100);
+        assert_eq!(r.pop(), Err(Corrupt));
+        // The writer, with a read position that is made up
+        let mut w = Writer::new(link.clone());
+        link.shm.word(W_READ).store(u64::MAX, Ordering::Release);
+        assert!(w.push(Kind::Audio, 1, 0, &[1; 4]));
+        link.shm.word(W_READ).store(5000, Ordering::Release);
+        assert!(!w.push(Kind::Audio, 1, 0, &[1; 4]));
+    }
+
+    #[test]
+    fn the_readers_buffer_grows_for_a_long_record_only() {
+        let (mut w, mut r) = pair(1 << 20);
+        for _ in 0..20 {
+            // 20 ms of 192 kHz, 8 channels, 32-bit
+            assert!(w.push(Kind::Audio, 3840, 0, &vec![1; 3840 * 32]));
+            r.pop().unwrap().unwrap();
+        }
+        assert_eq!(r.buf.capacity(), READ_BUFFER);
+        let long: Vec<u8> = (0..700_000u32).map(|i| i as u8).collect();
+        assert!(w.push(Kind::Audio, 1, 0, &long));
+        let record = r.pop().unwrap().unwrap();
+        assert!(r.payload(&record) == long);
     }
 
     #[test]

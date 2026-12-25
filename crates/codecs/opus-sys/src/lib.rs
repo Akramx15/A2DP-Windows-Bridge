@@ -123,6 +123,32 @@ pub fn version() -> String {
     unsafe { std::ffi::CStr::from_ptr(ffi::opus_get_version_string()) }.to_string_lossy().into_owned()
 }
 
+/// An encoder setting that takes one integer ([`OpusEnc::set`]). An enum,
+/// not the request number: libopus tells a SET request from a GET only by
+/// the number, and writes through the argument of a GET
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Setting {
+    /// Bits per second
+    Bitrate,
+    /// 1: variable bit rate
+    Vbr,
+    /// 1: constrained variable bit rate
+    VbrConstraint,
+    /// 0 to 10
+    Complexity,
+}
+
+impl Setting {
+    fn request(self) -> i32 {
+        match self {
+            Setting::Bitrate => ffi::OPUS_SET_BITRATE_REQUEST,
+            Setting::Vbr => ffi::OPUS_SET_VBR_REQUEST,
+            Setting::VbrConstraint => ffi::OPUS_SET_VBR_CONSTRAINT_REQUEST,
+            Setting::Complexity => ffi::OPUS_SET_COMPLEXITY_REQUEST,
+        }
+    }
+}
+
 /// An Opus encoder state (opus_encoder_create)
 pub struct OpusEnc {
     st: NonNull<ffi::OpusEncoder>,
@@ -151,25 +177,25 @@ impl OpusEnc {
         self.st.as_ptr()
     }
 
-    /// A SET request with one `opus_int32` argument
-    pub fn set(&mut self, request: i32, value: i32) -> Result<(), Error> {
-        // SAFETY: the state is valid; every SET request libopus knows takes
-        // exactly one opus_int32 (unknown requests return OPUS_UNIMPLEMENTED
-        // without reading the argument)
-        check(unsafe { ffi::opus_encoder_ctl(self.ptr(), request, value) }).map(|_| ())
+    /// Changes one setting; a value libopus does not take is an error
+    pub fn set(&mut self, setting: Setting, value: i32) -> Result<(), Error> {
+        // SAFETY: the state is valid; every request of `Setting` is a SET
+        // that takes exactly one opus_int32
+        check(unsafe { ffi::opus_encoder_ctl(self.ptr(), setting.request(), value) }).map(|_| ())
     }
 
-    /// A GET request with one `opus_int32 *` argument
-    pub fn get(&self, request: i32) -> Result<i32, Error> {
+    /// A GET request with one `opus_int32 *` argument. Private: with any
+    /// other request libopus would take the pointer for something else
+    fn get(&self, request: i32) -> Result<i32, Error> {
         let mut value: i32 = 0;
-        // SAFETY: the state is valid; GET requests write one opus_int32
-        // through the pointer, a local
+        // SAFETY: the state is valid; the GET requests passed below write
+        // one opus_int32 through the pointer, a local
         check(unsafe { ffi::opus_encoder_ctl(self.ptr(), request, &mut value as *mut i32) })?;
         Ok(value)
     }
 
     pub fn set_bitrate(&mut self, bps: i32) -> Result<(), Error> {
-        self.set(ffi::OPUS_SET_BITRATE_REQUEST, bps)
+        self.set(Setting::Bitrate, bps)
     }
 
     pub fn bitrate(&self) -> Result<i32, Error> {
@@ -291,7 +317,7 @@ mod tests {
         let mut enc = OpusEnc::new(48000, 2, OPUS_APPLICATION_AUDIO).unwrap();
         enc.set_bitrate(256_000).unwrap();
         assert_eq!(enc.bitrate(), Ok(256_000));
-        assert!(enc.set(OPUS_SET_COMPLEXITY_REQUEST, 11).is_err());
+        assert!(enc.set(Setting::Complexity, 11).is_err());
         assert!(enc.lookahead().unwrap() > 0);
         let mut dec = OpusDec::new(48000, 2).unwrap();
 

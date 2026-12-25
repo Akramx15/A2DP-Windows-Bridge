@@ -21,6 +21,16 @@ static FRIENDLY_NAME: DEVPROPKEY = DEVPROPKEY {
     },
     pid: 14,
 };
+/// DEVPKEY_Device_InstanceId (devpkey.h)
+static INSTANCE_ID: DEVPROPKEY = DEVPROPKEY {
+    fmtid: GUID {
+        Data1: 0x78C3_4FC8,
+        Data2: 0x104A,
+        Data3: 0x4ACA,
+        Data4: [0x9E, 0xA4, 0x52, 0x4D, 0x52, 0x99, 0x6E, 0x57],
+    },
+    pid: 256,
+};
 /// devpropdef.h
 const DEVPROP_TYPE_STRING: ULONG = 0x12;
 /// wdm.h: the property is still there after a restart
@@ -152,6 +162,39 @@ pub unsafe fn hardware_key_number(device: WDFDEVICE, name: &'static [u16]) -> Op
     // SAFETY: guaranteed by the caller.
     let bytes = unsafe { hardware_key_value(device, name, REG_DWORD, &mut value)? };
     (bytes == 4).then(|| u32::from(value[0]) | u32::from(value[1]) << 16)
+}
+
+/// The device's instance ID, if it is ASCII and fits into `buffer`.
+///
+/// # Safety
+/// `device` is live, at PASSIVE_LEVEL.
+pub unsafe fn instance_id(device: WDFDEVICE, buffer: &mut [u8; 80]) -> Option<&str> {
+    let mut property = WDF_DEVICE_PROPERTY_DATA {
+        Size: size_of::<WDF_DEVICE_PROPERTY_DATA>() as ULONG,
+        PropertyKey: &INSTANCE_ID,
+        // LOCALE_NEUTRAL
+        Lcid: 0,
+        Flags: 0,
+    };
+    let (mut wide, mut bytes, mut ty) = ([0u16; 80], 0, 0);
+    // SAFETY: all pointers are valid for the call, `wide` for the size given.
+    check(unsafe {
+        call_unsafe_wdf_function_binding!(
+            WdfDeviceQueryPropertyEx,
+            device,
+            &mut property,
+            size_of_val(&wide) as ULONG,
+            wide.as_mut_ptr().cast(),
+            &mut bytes,
+            &mut ty
+        )
+    })
+    .ok()?;
+    let length = wide.iter().position(|&c| c == 0).unwrap_or(wide.len());
+    for (to, from) in buffer.iter_mut().zip(&wide[..length]) {
+        *to = u8::try_from(*from).ok().filter(u8::is_ascii)?;
+    }
+    core::str::from_utf8(&buffer[..length]).ok()
 }
 
 /// Gives the device the name in its hardware key, where Windows' lists and

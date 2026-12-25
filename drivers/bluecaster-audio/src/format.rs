@@ -12,6 +12,7 @@ use crate::acx::{
 
 /// The last eight bytes most kernel streaming GUIDs share
 const KS_NODE: [u8; 8] = [0xA3, 0xCC, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96];
+const KS_DIRECTION: [u8; 8] = [0xA3, 0xB9, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96];
 const MEDIA_SUBTYPE: [u8; 8] = [0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71];
 
 const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> GUID {
@@ -21,6 +22,10 @@ const fn guid(data1: u32, data2: u16, data3: u16, data4: [u8; 8]) -> GUID {
 // The headers define these with DEFINE_GUIDSTRUCT, which bindgen does not
 // turn into values (ksmedia.h)
 pub static KSCATEGORY_AUDIO: GUID = guid(0x6994_AD04, 0x93EF, 0x11D0, KS_NODE);
+pub static KSCATEGORY_RENDER: GUID = guid(0x65E8_773E, 0x8F56, 0x11D0, KS_DIRECTION);
+pub static KSCATEGORY_CAPTURE: GUID = guid(0x65E8_773D, 0x8F56, 0x11D0, KS_DIRECTION);
+pub static KSCATEGORY_REALTIME: GUID =
+    guid(0xEB11_5FFC, 0x10C8, 0x4964, [0x83, 0x1D, 0x6D, 0xCB, 0x02, 0xE6, 0xF2, 0x3F]);
 pub static KSNODETYPE_SPEAKER: GUID =
     guid(0xDFF2_1CE1, 0xF70F, 0x11D0, [0xB9, 0x17, 0x00, 0xA0, 0xC9, 0x22, 0x31, 0x96]);
 pub static KSNODETYPE_MICROPHONE: GUID =

@@ -12,6 +12,7 @@ use wdk_sys::{
 use crate::acx::{ACX_DEVICE_CONFIG, ACXCIRCUIT, acx_call, device_init_config};
 use crate::cable::Cable;
 use crate::endpoint::{self, End};
+use crate::interface;
 use crate::reader::{self, Reader};
 use crate::wdf::{assign_name, attributes_with, check, context, hardware_key_number, status, utf16};
 
@@ -84,10 +85,15 @@ unsafe fn add_device(mut init: PWDFDEVICE_INIT) -> Result<(), NTSTATUS> {
         // the device
         assign_name(device, &CABLE_NAME);
         let rate = hardware_key_number(device, &SAMPLE_RATE);
+        let names = interface::names(device);
+        interface::describe(device, &names)?;
         let context = DeviceContext {
             reader: Reader::new(device)?,
             cable: Cable::new(device)?,
-            circuits: [endpoint::create(device, End::Speaker, rate)?, endpoint::create(device, End::Microphone, rate)?],
+            circuits: [
+                endpoint::create(device, End::Speaker, &names[0], rate)?,
+                endpoint::create(device, End::Microphone, &names[1], rate)?,
+            ],
         };
         device_context(device.cast()).write(context);
         reader::create_device(device)

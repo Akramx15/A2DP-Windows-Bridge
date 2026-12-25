@@ -1,11 +1,13 @@
 use std::io::IoSlice;
 use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::process::ExitCode;
 use std::time::Duration;
 
-use hci_open_proto::{Answer, Refusal, parse_arguments};
+use hci_open_proto::{Answer, Refusal, Request, parse_arguments};
 use hci_socket_sys::{Error, HciSocket};
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use rustix::net::sockopt::socket_domain;
 use rustix::net::{AddressFamily, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
 use rustix::thread::{CapabilitySet, CapabilitySets, set_capabilities};
@@ -14,6 +16,10 @@ use rustix::thread::{CapabilitySet, CapabilitySets, set_capabilities};
 /// the two calls: they are tried so often, over about a second
 const ATTEMPTS: u32 = 5;
 const PAUSE: Duration = Duration::from_millis(250);
+/// The kernel's node of virtual Bluetooth controllers (module hci_vhci):
+/// each open file of it can become one controller, which is gone when the
+/// file closes
+const VIRTUAL_NODE: &str = "/dev/vhci";
 
 pub fn main() -> ExitCode {
     let stdin = std::io::stdin();
@@ -33,10 +39,39 @@ pub fn main() -> ExitCode {
     if send(stdin.as_fd(), answer, socket) && opened.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
-fn open(index: u16) -> Result<HciSocket, Refusal> {
+fn open(request: Request) -> Result<Opened, Refusal> {
+    let index = match request {
+        Request::Controller(index) => index,
+        Request::Virtual => return open_node(VIRTUAL_NODE).map(Opened::Node),
+    };
     let socket = HciSocket::open().map_err(refusal)?;
     take(|| socket.bring_down(index), || socket.bind_user_channel(index), || std::thread::sleep(PAUSE))?;
-    Ok(socket)
+    Ok(Opened::Controller(socket))
+}
+
+/// What the core gets
+enum Opened {
+    Controller(HciSocket),
+    Node(OwnedFd),
+}
+
+impl AsFd for Opened {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        match self {
+            Opened::Controller(socket) => socket.as_fd(),
+            Opened::Node(node) => node.as_fd(),
+        }
+    }
+}
+
+/// Opens the node and writes nothing to it: the core makes the controller
+fn open_node(path: &str) -> Result<OwnedFd, Refusal> {
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY;
+    rustix::fs::open(path, flags, Mode::empty()).map_err(|e| match e {
+        // No node, or one whose module is not there
+        Errno::NOENT | Errno::NODEV | Errno::NXIO => Refusal::Missing,
+        e => refusal(e.into()),
+    })
 }
 
 /// Off, then bound, until nobody was faster
@@ -119,6 +154,14 @@ mod tests {
         assert_eq!(taken(&[busy], &[busy]), (Err(Refusal::Busy), [5, 5, 4]));
         // Off already, whatever the system calls that
         assert_eq!(taken(&[Err(Error::Other(114))], &[Ok(())]), (Ok(()), [1, 1, 0]));
+    }
+
+    #[test]
+    fn a_node_that_does_not_open_is_told() {
+        assert_eq!(open_node("/dev/bluecaster-no-such-node").err(), Some(Refusal::Missing));
+        assert!(open_node("/dev/null").is_ok());
+        // A folder is no node
+        assert_eq!(open_node("/dev").err(), Some(Refusal::Other(Errno::ISDIR.raw_os_error())));
     }
 
     #[test]

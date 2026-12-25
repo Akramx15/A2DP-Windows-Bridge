@@ -320,6 +320,17 @@ class EmuController(Controller):
             return_parameters=hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.UNKNOWN_HCI_COMMAND_ERROR),
         ))
 
+    # Linux' own Bluetooth stack, in front of this controller (emu_usbip.py),
+    # does not set a dual-mode one up without these three
+    def on_hci_read_number_of_supported_iac_command(self, _command):
+        return hci.HCI_Read_Number_Of_Supported_IAC_ReturnParameters(hci.HCI_SUCCESS, 1)
+
+    def on_hci_read_current_iac_lap_command(self, _command):
+        return hci.HCI_Read_Current_IAC_LAP_ReturnParameters(hci.HCI_SUCCESS, 1, bytes([0x33, 0x8B, 0x9E]))
+
+    def on_hci_write_connection_accept_timeout_command(self, _command):
+        return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)
+
     def on_hci_write_class_of_device_command(self, command):
         self.class_of_device = command.class_of_device
         return hci.HCI_StatusReturnParameters(hci.HCI_ErrorCode.SUCCESS)

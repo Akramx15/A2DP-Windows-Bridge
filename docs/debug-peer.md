@@ -25,8 +25,12 @@ on a real adapter or a second PC yet.
 
 ## Testing Share with Windows
 
-```
-device  <->  emulated adapter  <->  BlueCaster (broker)  <->  virtual controller  <->  stand-in for Windows
+```mermaid
+flowchart LR
+    dev["Device<br>(debug peer)"] <--> ad["Emulated<br>adapter"]
+    ad <--> core["BlueCaster<br>(broker)"]
+    core <--> vc["Virtual<br>controller"]
+    vc <--> win["Stand-in for Windows<br>(debug peer)"]
 ```
 
 Set up the Python environment once with `python tools/emu/setup_env.py`. You
@@ -73,7 +77,9 @@ To try things by hand:
 
 This setup does not affect Windows on your PC. BlueCaster offers the virtual
 controller only to the stand-in and never attaches it to Windows.
-`--shared-radio-emu` works only in debug builds and requires `--hci-tcp`. With a
+`--shared-radio-emu` works only in debug builds and requires `--hci-tcp`. On Linux,
+`--shared-radio-emu system` gives the virtual controller to the system itself
+(see [the sharing note](shared-radio-dev.md#linux)). With a
 real adapter, still only Windows' driver can use the virtual controller.
 
 ### The broker's log

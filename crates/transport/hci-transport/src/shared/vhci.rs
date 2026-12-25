@@ -35,6 +35,17 @@ const SUPPORTED_COMMANDS: [u8; 64] = [
     0x80, 0x04, 0x00, 0x20, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
 ];
+/// Commands only Linux gets, with their octet and bit in the supported
+/// commands: its setup ends when one of them has no proper answer. Windows
+/// keeps the controller it was seen to bring up.
+const LINUX_COMMANDS: &[(u16, usize, u8)] = &[
+    // Read Number Of Supported IAC, Read / Write Current IAC LAP
+    (OP_READ_IAC_COUNT, 11, 2),
+    (OP_READ_IAC, 11, 3),
+    (OP_WRITE_IAC, 11, 4),
+];
+/// The general inquiry access code's LAP, 0x9E8B33
+const GENERAL_INQUIRY: [u8; 3] = [0x33, 0x8B, 0x9E];
 /// LMP features, page 0: a commodity dual-mode adapter's (BthPort stops at
 /// an LE-only controller)
 const LMP_FEATURES: [u8; 8] = [0xBF, 0xFE, 0xCF, 0xFE, 0xDB, 0xFF, 0x7B, 0x87];
@@ -85,11 +96,16 @@ const OP_RESET: u16 = 0x0C03;
 /// Tells of buffers Windows freed: the Core Specification has it answered
 /// only when its parameters are wrong
 const OP_HOST_COMPLETED_PACKETS: u16 = 0x0C35;
+const OP_READ_IAC_COUNT: u16 = 0x0C38;
+const OP_READ_IAC: u16 = 0x0C39;
+const OP_WRITE_IAC: u16 = 0x0C3A;
 const OP_SCAN_ENABLE: u16 = 0x200C;
 const OP_EXT_SCAN_ENABLE: u16 = 0x2042;
 
 #[derive(Debug, Clone)]
 pub(crate) struct VirtualController {
+    /// It is Linux' ([`LINUX_COMMANDS`])
+    pub linux: bool,
     /// Write Local Name, up to its first NUL
     local_name: Vec<u8>,
     /// LMP features page 1 (host bits)
@@ -117,6 +133,7 @@ impl Default for VirtualController {
         let seed =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0x5EED, |d| d.as_nanos() as u64);
         Self {
+            linux: false,
             local_name: b"Bumble".to_vec(),
             host_features: 0,
             sync_flow_control: false,
@@ -152,6 +169,11 @@ impl VirtualController {
                 vec![0]
             }
             _ if SETTERS.contains(&op) => vec![0],
+            // One access code at a time. Nothing answers an inquiry, so
+            // which one stays without effect
+            OP_READ_IAC_COUNT if self.linux => vec![0, 1],
+            OP_READ_IAC if self.linux => [&[0, 1][..], &GENERAL_INQUIRY].concat(),
+            OP_WRITE_IAC if self.linux => vec![0],
             OP_SCAN_ENABLE | OP_EXT_SCAN_ENABLE => {
                 self.scanning = p.first().is_some_and(|&e| e != 0);
                 self.extended_scan = op == OP_EXT_SCAN_ENABLE;
@@ -205,7 +227,7 @@ impl VirtualController {
             0x0C7B => [&[0], handle(p).as_slice(), &[0xB8, 0x0B]].concat(),
             0x0C7C => [&[0][..], handle(p).as_slice()].concat(),
             0x1001 => [&[0][..], &LOCAL_VERSION].concat(),
-            0x1002 => [&[0][..], &SUPPORTED_COMMANDS].concat(),
+            0x1002 => [&[0][..], &self.supported_commands()].concat(),
             0x1003 => [&[0][..], &LMP_FEATURES].concat(),
             0x1004 => {
                 let page = p.first().copied().unwrap_or(0);
@@ -294,6 +316,14 @@ impl VirtualController {
             }
         };
         vec![complete_with(op, &ret)]
+    }
+
+    fn supported_commands(&self) -> [u8; 64] {
+        let mut listed = SUPPORTED_COMMANDS;
+        for &(_, octet, bit) in LINUX_COMMANDS.iter().filter(|_| self.linux) {
+            listed[octet] |= 1 << bit;
+        }
+        listed
     }
 
     fn host_bit(&mut self, bit: u8, on: bool) {
@@ -777,6 +807,30 @@ mod tests {
         let want = hex("00 5ac5b47080b7cdd830047b6ad8e0c469");
         assert_eq!(c.command(&cmd(0x2017, &format!("{key}{plain}"))), vec![complete_with(0x2017, &want)]);
         assert_eq!(c.command(&cmd(0x2017, key)), vec![complete_with(0x2017, &[0x12])]);
+    }
+
+    /// What its setup needs, and Windows' controller stays without
+    #[test]
+    fn linux_gets_commands_of_its_own() {
+        let mut windows = VirtualController::default();
+        let mut linux = VirtualController { linux: true, ..Default::default() };
+        let ask = |vc: &mut VirtualController, op: u16, p: &[u8]| {
+            let mut packet = vec![1, op as u8, (op >> 8) as u8, p.len() as u8];
+            packet.extend_from_slice(p);
+            vc.command(&packet).remove(0)[6..].to_vec()
+        };
+        let general = GENERAL_INQUIRY;
+        let write = [&[1][..], &general].concat();
+        assert_eq!(ask(&mut linux, OP_READ_IAC_COUNT, &[]), [0, 1]);
+        assert_eq!(ask(&mut linux, OP_READ_IAC, &[]), [&[0, 1][..], &general].concat());
+        assert_eq!(ask(&mut linux, OP_WRITE_IAC, &write), [0]);
+        let (ours, theirs) = (ask(&mut linux, 0x1002, &[]), ask(&mut windows, 0x1002, &[]));
+        for &(op, octet, bit) in LINUX_COMMANDS {
+            assert_eq!(ask(&mut windows, op, &write), [UNKNOWN_COMMAND]);
+            assert_eq!((ours[1 + octet] >> bit & 1, theirs[1 + octet] >> bit & 1), (1, 0), "{op:04x}");
+        }
+        let differ: u32 = ours.iter().zip(&theirs).map(|(a, b)| (a ^ b).count_ones()).sum();
+        assert_eq!(differ as usize, LINUX_COMMANDS.len());
     }
 
     #[test]

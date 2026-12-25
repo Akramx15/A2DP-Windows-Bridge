@@ -300,12 +300,13 @@ fn system_controller_key(failure: HciSocketFailure, blocked: bool) -> Option<&'s
 }
 
 /// Every message these rules give
-pub const KEYS: [&str; 24] = [
+pub const KEYS: [&str; 25] = [
     NO_ACCESS,
     "error.adapter_permission",
     "error.adapter_system_busy",
     "error.adapter_blocked",
     "error.adapter_helper_missing",
+    crate::adapter_way::NEEDS_SYSTEM_DRIVER,
     "error.adapter_wrong_node",
     "error.adapter_generated_package",
     "error.adapter_disabled",

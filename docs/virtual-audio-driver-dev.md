@@ -21,9 +21,10 @@ Status:
   exclusive mode, the samples arrive unchanged in all 12 formats. The
   [driver's README](https://github.com/SeiyaFunaokaJP/BlueCaster/blob/develop-v3.x/drivers/bluecaster-audio/README.md#test-results)
   lists the test results.
-- **Long event-driven runs often lose audio in the VM.** The VM stands still for
-  10 ms or more several times a minute, also without the driver. A long run on a
-  real PC has to show that nothing else loses audio.
+- **An hour of audio arrives complete in the VM**, although the VM often stalls for
+  a few milliseconds. The cable [waits](#cable-time) when the VM stalls. A
+  three-hour run on a busy host lost 0.3 s of audio in total. How much the cable
+  waits and loses on a real PC is still untested.
 - **The samples in shared mode are not compared yet.** That needs someone signed
   in to the VM.
 - **Windows 10, ARM64 and real PCs are untested.** Statements below about
@@ -115,6 +116,10 @@ without WDK calls is in the crate `packet-clock`, module `cable`.
 rate. The distance between them is set when a recording meets a playing
 stream, and then stays. Nothing drifts, so nothing has to be resampled.
 
+**The clock can wait.** A sound card's clock never stops, so a late program
+loses audio. A cable has no hardware clock. Instead, [cable time](#cable-time)
+pauses until the program has caught up.
+
 **Silence.** The microphone's clock always runs. While nothing plays, apps
 record silence at the normal pace.
 
@@ -144,13 +149,13 @@ ends keep the last rate until someone changes it in the sound settings.
 
 **Copy-protected audio** is recorded as silence, as on the private device.
 
-**The microphone and the private device work at the same time.** A program can read the private device while
-others record from the microphone. The private device delivers audio when
-an app writes it, the microphone when it plays.
+**The microphone and the private device work at the same time.** The private device
+delivers audio when an app writes it. The microphone delivers audio at playback
+time.
 
 ### Delay through the cable
 
-This is the arithmetic. `P` is the period.
+Calculated, with `P` as the period:
 
 | Player | From the app's write to the recorded packet |
 |---|---|
@@ -163,6 +168,40 @@ the test program fills a large buffer.
 
 In shared mode, the audio engine adds its own buffers on both sides. We have not
 measured that yet.
+
+### Cable time
+
+Both ends count cable time: the performance counter, minus the time the cable
+has waited. The code is in `packet-clock`, module `hold`.
+
+| When | What cable time does |
+|---|---|
+| The PC stalled, so a stream's timer fires late: by more than 1 ms, or a third of a packet if that is shorter | Continues as if the timer had been only that late |
+| The playing program has not written the next packet | Stops before that packet, for up to 100 ms |
+| A recorded packet has ended, but the driver has not reported it yet | Continues for at most the same 1 ms |
+
+A program that is still late after 100 ms gets no more time. Silence then replaces
+the program's audio, as before. The cable waits for the program again after the
+program has written 100 packets.
+
+**Why this is right for a cable:** the audio arrives late instead of never. Both
+ends wait together, so the delay between them does not grow.
+
+**What waiting costs:** while the cable waits, its streams run slower than the PC's
+clock. They do not catch up later. A video player that times its picture by the PC's
+clock has to adjust, as it does for any sound card. On a PC that never stalls, the
+cable never waits. In the VM, the cable waited 10.2 s in one hour, about 0.3 %,
+while the host was idle. The cable also waits while someone records and nothing
+plays, so a recording of silence gets shorter too.
+
+**What waiting cannot fix:** Windows does not tell the driver when a recording
+program has read a packet. A recording program can also be late while the rest of
+the PC runs normally. Such a program still loses audio. This happened in a
+three-hour run in the VM, with the host 67 % busy on average. The recording lost 30
+packets of 10 ms in 19 places. The driver's counters stayed at zero, because the
+driver cannot see such a loss.
+
+`audio-cable status` shows how long a cable has waited.
 
 ### A microphone that BlueCaster feeds (design only)
 
@@ -203,8 +242,31 @@ settings cope with so many devices.
 
 **Endpoint IDs.** They survived every restart of the VM and every rename.
 **Every driver update changed them**, and so does a new sample rate. Apps that
-remember a device by its ID lose their choice then. Windows 11 24H2 adds a stable
-ID, which Windows tries to keep. We have not looked at it yet.
+remember a device by its ID lose their choice then.
+
+This is how Windows works, not a mistake in the driver. Microsoft documents that
+an endpoint ID changes with every driver update. Windows creates new
+endpoints even when the same driver is installed again, and copies the user's
+settings to them. We know of no supported way to prevent this.
+
+Windows 11 24H2 adds a **stable ID** for this purpose. It is the property
+`PKEY_AudioEndpoint_StableId`, `{1da5d803-d492-4edd-8c23-e0c0ffee7f0e},12`.
+Programs can open an endpoint with the stable ID, just as with the normal ID. **In
+the VM, the stable ID survived** three driver updates in a row and `rate`, with four
+cables. Each cable also kept its own volume. BlueCaster should store the stable ID
+where Windows has one.
+
+**Each cable has its own reference strings**, such as `BlueCasterSpeaker0003` and
+`BlueCasterMicrophone0003`. When Windows copies the settings, it finds the old
+endpoint by the hardware ID and the interface's reference string. Microsoft says
+that the copy does not work correctly if several devices share both. The driver
+therefore registers its interfaces itself (`src/interface.rs`), with names made
+from the cable's number. An INF can only give all cables the same names.
+
+With shared strings, one driver update and `rate` also worked in the VM. We changed
+the strings anyway: older Windows versions may behave as documented, and changing
+the strings after a release would create new endpoints once more. **The strings must
+never change after the first release.**
 
 **The private device** of a cable is the child of its device. A program finds
 the cable's number through the parent's instance ID and does not have to open
@@ -476,9 +538,10 @@ Windows audio has no clock of its own. The audio engine follows the packet
 events and positions the driver reports, so **the driver is the clock.**
 
 - **Today:** the position comes from the performance counter at the nominal
-  rate. The timer only triggers the packet events. A late timer therefore
-  delays one event but never slows the stream. In the VM, the stream's clock
-  stayed within 0.01 ppm of the performance counter for a minute.
+  rate, minus the time the cable has waited (see [Cable time](#cable-time)). The
+  timer only triggers the packet events. Before the cable could wait, the
+  stream's clock stayed within 0.01 ppm of the performance counter for a
+  minute in the VM.
 - **The problem:** Bluetooth headphones and voice links run on their own
   clocks. Over time the app would have too many or too few samples.
 - **The plan:** the app sends a rate correction in parts per million, and the
@@ -508,9 +571,8 @@ would interrupt the other cables.
 The INF:
 
 - uses the class `MEDIA` and starts at Windows 10 build 19041
-- registers the speaker (`Speaker0`) under the audio, render and real-time
-  categories, and the microphone (`Microphone0`) under audio, capture and
-  real-time. These reference strings must match the circuits' names
+- does not list the speaker's and the microphone's interfaces. The driver registers
+  them, because each cable needs [its own names](#several-cables)
 - names the device "BlueCaster"
 - needs no coinstaller, because KMDF and ACX are part of Windows
 
@@ -560,15 +622,39 @@ Run with Driver Verifier on, as in the
 
 **Still open:**
 
-1. `loop shared event 60` with someone signed in.
+0. Everything under "Repeat after every change" below, with commit `5c0b35143`.
+1. `loop shared event 60` with someone signed in to the guest. Sign in at the VM's
+   console, then run on the host
+   `.\vm.ps1 run 'C:\bc-test\audio\audio-check.exe loop shared event 60'`.
 2. The default device after a restart, and Windows' sound settings with 32 cables
    and more. Both need someone signed in.
-3. `loop exclusive event 3600` on a real PC. The VM loses audio in long
-   event-driven runs.
-4. Let the PC sleep and wake up while audio plays and records.
-5. Record for several hours without playing, then play. The silence keeps its
-   pace.
-6. A protected stream: both the microphone and the private device get silence.
+3. Let a real PC sleep and wake up while audio plays and records. The VM cannot
+   show this: when the guest goes to sleep, VMware suspends the whole VM. We tried
+   sleep in the VM once. Windows did not crash and all cables were still there, but
+   both test programs gave up because they got no event for a second. We do not know
+   whether a stream continues after wake-up. **Do not repeat the sleep test in the
+   test VM.** When the VM resumes, VMware takes the USB Bluetooth adapter named in
+   its settings away from the host.
+4. Record for several hours without playing, then play.
+5. A protected stream: both the microphone and the private device get silence.
+6. `loop exclusive event 3600` on a real PC, then `audio-cable status 1`. Note how
+   long the cable waited. In the VM it was about 0.3 % of the time.
+7. Windows 10, ARM64 and a real PC. On each one, in test-signing mode:
+
+   ```powershell
+   pnputil /add-driver bluecasteraudio.inf
+   .\audio-cable.exe add
+   .\audio-check.exe formats
+   .\audio-check.exe loop exclusive event 60
+   .\audio-check.exe cycle 15
+   ```
+
+   On Windows 10, also set a volume on two cables, update the driver, and check that
+   both volumes are still there.
+
+In one early run with 8 cables, a recording could not be opened (0x88890008,
+unsupported format). The error did not happen again in 12 runs, and we do not know
+the cause.
 
 **Repeat after every change to the driver:**
 
@@ -579,6 +665,21 @@ Run with Driver Verifier on, as in the
 4. After `rate`, `play shared` works at the new rate.
 5. After a restart: same numbers, names, rates and endpoint IDs.
 6. `vm.ps1 remove` leaves no device behind, also under `BLUECASTERAUDIO`.
+
+**Before signing: protected audio.** The driver reports no error for a protected
+stream. Instead, the driver hands out silence at both ends, as we intend.
+Microsoft's
+[rules for DRM](https://learn.microsoft.com/windows-hardware/drivers/audio/drm-requirements)
+say that a driver must not pass protected audio on to a component without a DRM
+signature. Without that signature, Windows may refuse to play protected audio to the
+cable at all.
+
+- **The requirement** is `Device.Audio.Base.DRM` in the WHCP requirements. The test
+  kit checks it with "Audio Codec - DRM Test", which takes about 8 minutes.
+- **What the driver does already:** the driver blocks capture of a stream that is
+  marked as no-copy or no-digital-output. No setting turns this off.
+- **Still open:** we have not run the test. We assume that an attestation signature
+  is not enough for protected audio.
 
 ## Open questions for the owner
 
@@ -622,6 +723,8 @@ Microsoft Learn:
 - [EVT_ACX_STREAM_GET_CAPTURE_PACKET](https://learn.microsoft.com/windows-hardware/drivers/ddi/acxstreams/nc-acxstreams-evt_acx_stream_get_capture_packet)
 - [Endpoint ID strings](https://learn.microsoft.com/windows/win32/coreaudio/endpoint-id-strings)
 - [PKEY_AudioEndpoint_StableId](https://learn.microsoft.com/windows/win32/coreaudio/pkey-audioendpoint-stableid)
+- [How Windows moves endpoint settings to a new driver](https://learn.microsoft.com/windows-hardware/drivers/audio/operating-system-upgrades)
+- [DRM requirements](https://learn.microsoft.com/windows-hardware/drivers/audio/drm-requirements)
 - [SetupDiCreateDeviceInfo](https://learn.microsoft.com/windows/win32/api/setupapi/nf-setupapi-setupdicreatedeviceinfow)
 - [DiInstallDevice](https://learn.microsoft.com/windows/win32/api/newdev/nf-newdev-diinstalldevice)
 - [DiUninstallDevice](https://learn.microsoft.com/windows/win32/api/newdev/nf-newdev-diuninstalldevice)

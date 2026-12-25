@@ -365,8 +365,9 @@ pub const LOADER_CHIPS: &[(ChipVendor, u16, u16)] = &[
     // MT7922, MT7925) and 26.40.3.69 (MT7925, MT6639 = MT7927; it ships
     // firmware for those two only, so its OEM IDs are one of them). The
     // loader reads the chip ID itself and refuses another chip before
-    // sending anything. The MT7925 (0E8D:7925, #86) and an MT7921
-    // (13D3:3606, PR #432) have been seen; the MT7927 has not (untested).
+    // sending anything. Users' reports: the MT7925 (0E8D:7925, #86), the
+    // MT7922 (0489:E0D8, #674; 0E8D:0616, #983) and the MT7921 (13D3:3606,
+    // PR #432) work. The MT7927, MT7920 and MT7902 are untested.
     // The MT7663's (crate::mediatek's mt7663, untested) come from MediaTek's
     // MT7663 drivers 1.2.7.71 to 1.1034.0.320: 0E8D:7663, 04CA:3801,
     // 13D3:3550 and 13D3:3560 (also in its MT7921 driver 1.3.12).
@@ -1190,11 +1191,17 @@ pub struct FirmwareCheck {
     pub invalid_file: Option<String>,
 }
 
-/// Whether the firmware for a chip setting is in `dir` (v1
-/// check_firmware_present): the firmware and the config file there and
-/// valid. None if the setting names no Realtek firmware to check.
+/// Whether the firmware for a chip setting is there. On Windows as BTstack's
+/// loader takes it (v1 check_firmware_present): the firmware and the config
+/// file in `dir` and valid. Elsewhere as crate::realtek_common finds it, the
+/// loader that runs there: also in the subfolder and in the system's own
+/// firmware folder, for this chip, and with a config file only where the chip
+/// needs one. None if the setting names no Realtek firmware to check.
 pub fn firmware_check(dir: &Path, chip_pid: u16, fw_stem: &str) -> Option<FirmwareCheck> {
     let (fw, cfg) = firmware_files(chip_pid, fw_stem)?;
+    if !crate::firmware_pick::has_windows_drivers() {
+        return Some(common_loader_check(dir, chip_pid, fw, cfg, crate::firmware_pick::system_folder()));
+    }
     let fw_state = firmware_file_state(&dir.join(&fw));
     let cfg_state = config_file_state(&dir.join(&cfg));
     tracing::debug!(target: LOG_TARGET,
@@ -1209,6 +1216,22 @@ pub fn firmware_check(dir: &Path, chip_pid: u16, fw_stem: &str) -> Option<Firmwa
         None
     };
     Some(FirmwareCheck { present: fw_state == FileState::Ok && cfg_state == FileState::Ok, invalid_file })
+}
+
+/// [`firmware_check`] by crate::realtek_common, given the same files as a
+/// start with this chip setting gives it
+fn common_loader_check(dir: &Path, chip_pid: u16, fw: String, cfg: String, system: Option<&Path>) -> FirmwareCheck {
+    use crate::realtek_common::{Files, preflight, table};
+    let chip = table::of_file(&fw);
+    let files = match chip_pid {
+        CUSTOM_CHIP_PID => Files { custom: Some((dir.join(fw), dir.join(cfg))), ..Files::default() },
+        0 => Files { names: Some((fw, cfg)), ..Files::default() },
+        _ => Files::default(),
+    };
+    let found = preflight(chip, &files, dir, system);
+    tracing::debug!(target: LOG_TARGET, "firmware check: chip 0x{chip_pid:04X}: {}", found.summary());
+    let invalid = found.rejected.into_iter().find(|r| r.folder).map(|r| r.file);
+    FirmwareCheck { present: found.available, invalid_file: invalid.filter(|_| !found.available) }
 }
 
 /// [`firmware_check`]'s verdict alone
@@ -1277,6 +1300,77 @@ mod tests {
         assert!(ids.iter().all(|&(vid, pid)| vid != 0x0E8D && vendor_for_usb(vid, pid, None) == ChipVendor::MediaTek));
         // A Qualcomm module under the same VID
         assert!(!ids.contains(&(0x0489, 0xE0C7)));
+    }
+
+    /// A Realtek firmware file without a patch's content, for this project
+    fn realtech(project: u8) -> Vec<u8> {
+        crate::realtek_common::image::build::realtech(project, &[(1, &[1; 8])])
+    }
+
+    /// Where the common loader runs, a chip's files count wherever that loader
+    /// finds them; on Windows, only in the folder itself and with a config
+    #[test]
+    fn the_check_looks_where_the_loader_of_this_system_does() {
+        let dir = std::env::temp_dir().join(format!("bc-chips-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("rtl_bt")).unwrap();
+        std::fs::write(dir.join("rtl_bt/rtl8761bu_fw.bin"), realtech(14)).unwrap();
+        let check = firmware_check(&dir, 0x8771, "").unwrap();
+        assert_eq!(check, FirmwareCheck { present: !cfg!(windows), invalid_file: None });
+        // Another chip's firmware under this one's name
+        std::fs::write(dir.join("rtl8761bu_fw.bin"), realtech(8)).unwrap();
+        std::fs::write(dir.join("rtl8761bu_config.bin"), b"").unwrap();
+        let check = firmware_check(&dir, 0x8771, "").unwrap();
+        let invalid_file = (!cfg!(windows)).then(|| "rtl8761bu_fw.bin".to_owned());
+        assert_eq!(check, FirmwareCheck { present: cfg!(windows), invalid_file });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_common_loaders_check() {
+        let root = std::env::temp_dir().join(format!("bc-chips-common-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (dir, system) = (root.join("firmware"), root.join("system"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::create_dir_all(system.join("rtl_bt")).unwrap();
+        let check = |pid, stem: &str| {
+            let (fw, cfg) = firmware_files(pid, stem).unwrap();
+            let c = common_loader_check(&dir, pid, fw, cfg, Some(&system));
+            (c.present, c.invalid_file)
+        };
+        let invalid = |file: &str| (false, Some(file.to_owned()));
+        // Each chip of the setting, under linux-firmware's name
+        for c in REALTEK_CHIPS.iter().filter(|c| c.pid != CUSTOM_CHIP_PID) {
+            let chip = crate::realtek_common::table::of_file(&format!("{}.bin", c.fw_name)).unwrap();
+            assert_eq!(check(c.pid, ""), (false, None), "{}", c.chip_name);
+            std::fs::write(system.join("rtl_bt").join(chip.firmware[0]), realtech(chip.project)).unwrap();
+            assert_eq!(check(c.pid, ""), (!chip.config_required, None), "{}", c.chip_name);
+            let config = crate::realtek_common::image::build::config(&[]);
+            std::fs::write(system.join("rtl_bt").join(chip.config[0]), config).unwrap();
+            assert_eq!(check(c.pid, ""), (true, None), "{}", c.chip_name);
+        }
+        // The loader takes the folder's file for this name, then refuses it
+        std::fs::write(dir.join("rtl8761bu_fw.bin"), realtech(8)).unwrap();
+        assert_eq!(check(0x8771, ""), invalid("rtl8761bu_fw.bin"));
+        // A broken one is skipped for the system's
+        std::fs::write(dir.join("rtl8761bu_fw.bin"), b"<html>").unwrap();
+        assert_eq!(check(0x8771, ""), (true, None));
+        // A config file the chip needs
+        std::fs::remove_file(system.join("rtl_bt/rtl8822b_config.bin")).unwrap();
+        std::fs::write(dir.join("rtl8822b_config.bin"), b"<html>").unwrap();
+        assert_eq!(check(0xB82C, ""), invalid("rtl8822b_config.bin"));
+        // The user's own files, in the folder only
+        std::fs::write(system.join("rtl_bt/custom_fw.bin"), realtech(14)).unwrap();
+        assert_eq!(check(CUSTOM_CHIP_PID, ""), (false, None));
+        std::fs::write(dir.join("custom_fw.bin"), b"").unwrap();
+        assert_eq!(check(CUSTOM_CHIP_PID, ""), invalid("custom_fw.bin"));
+        std::fs::write(dir.join("custom_fw.bin"), realtech(14)).unwrap();
+        assert_eq!(check(CUSTOM_CHIP_PID, ""), (true, None));
+        // A chip known by its files only
+        assert_eq!(check(0, "rtl8723bu"), (false, None));
+        std::fs::write(dir.join("rtl8723bu_fw.bin"), realtech(1)).unwrap();
+        assert_eq!(check(0, "rtl8723bu"), (true, None));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

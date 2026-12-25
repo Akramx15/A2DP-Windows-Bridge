@@ -123,6 +123,21 @@ impl Resampler {
     /// The last frames of `input` come out with the next packet.
     pub fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         self.buf.extend_from_slice(input);
+        match self.channels {
+            1 => self.convert(out, |row, window, out| out.extend_from_slice(&filter::<1>(row, window))),
+            2 => self.convert(out, |row, window, out| out.extend_from_slice(&filter::<2>(row, window))),
+            6 => self.convert(out, |row, window, out| out.extend_from_slice(&filter::<6>(row, window))),
+            8 => self.convert(out, |row, window, out| out.extend_from_slice(&filter::<8>(row, window))),
+            ch => self.convert(out, |row, window, out| {
+                out.extend((0..ch).map(|c| filter_channel(row, window, c, ch)));
+            }),
+        }
+    }
+
+    /// Makes the frames `buf` is complete for. `filter` appends one frame
+    /// from a row of the table and the input frames under it.
+    #[inline(always)]
+    fn convert(&mut self, out: &mut Vec<f32>, filter: impl Fn(&[f32], &[f32], &mut Vec<f32>)) {
         let (ch, taps) = (self.channels, 2 * self.half);
         let frames = self.buf.len() / ch;
         while self.pos + self.half < frames {
@@ -130,9 +145,7 @@ impl Resampler {
             let row = &self.table[phase * taps..(phase + 1) * taps];
             let start = (self.pos + 1 - self.half) * ch;
             let window = &self.buf[start..start + taps * ch];
-            for c in 0..ch {
-                out.push(row.iter().zip(window[c..].iter().step_by(ch)).map(|(k, s)| k * s).sum());
-            }
+            filter(row, window, out);
             self.pos += self.step;
             self.frac += self.step_rem;
             if self.frac >= self.den {
@@ -147,9 +160,79 @@ impl Resampler {
     }
 }
 
+/// One frame of `C` channels. The channels are summed side by side, which
+/// the compiler can do in one vector; each channel still adds its products
+/// in the order [`filter_channel`] does, so the result is the same bits.
+#[inline(always)]
+fn filter<const C: usize>(row: &[f32], window: &[f32]) -> [f32; C] {
+    // -0.0 is what `Iterator::sum` starts from
+    let mut sums = [-0.0f32; C];
+    for (k, frame) in row.iter().zip(window.as_chunks::<C>().0) {
+        for (sum, s) in sums.iter_mut().zip(frame) {
+            *sum += k * s;
+        }
+    }
+    sums
+}
+
+/// Channel `c` of a frame of `ch` channels
+fn filter_channel(row: &[f32], window: &[f32], c: usize, ch: usize) -> f32 {
+    row.iter().zip(window[c..].iter().step_by(ch)).map(|(k, s)| k * s).sum()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channels_side_by_side_give_the_same_bits_as_one_by_one() {
+        fn check<const C: usize>(from: u32, to: u32) {
+            let r = Resampler::new(from, to, C, 1);
+            let taps = 2 * r.half;
+            // Loud, quiet, negative and zero samples, no pattern in them
+            let mut x = 0x2545_F491u32;
+            let window: Vec<f32> = (0..taps * C)
+                .map(|i| {
+                    x ^= x << 13;
+                    x ^= x >> 17;
+                    x ^= x << 5;
+                    let scale = [1.0, 1e-4, 0.0, 1e-20][i % 4];
+                    (f64::from(x) / f64::from(u32::MAX) * 2.0 - 1.0) as f32 * scale
+                })
+                .collect();
+            for window in [window, vec![0.0; taps * C], vec![-0.0; taps * C]] {
+                for row in r.table.chunks_exact(taps) {
+                    let together = filter::<C>(row, &window).map(f32::to_bits);
+                    let single: [u32; C] = std::array::from_fn(|c| filter_channel(row, &window, c, C).to_bits());
+                    assert_eq!(together, single, "{from} -> {to}, {C} channels");
+                }
+            }
+        }
+        for (from, to) in [(48_000, 44_100), (44_100, 48_000), (16_000, 48_000), (192_000, 44_100)] {
+            check::<1>(from, to);
+            check::<2>(from, to);
+            check::<6>(from, to);
+            check::<8>(from, to);
+        }
+    }
+
+    #[test]
+    fn more_channels_are_each_converted_on_their_own() {
+        let mono = |c: usize| (0..960).map(|n| ((n * (c + 3)) as f32 * 0.01).sin()).collect::<Vec<f32>>();
+        let one = |input: &[f32]| {
+            let (mut r, mut out) = (Resampler::new(48_000, 44_100, 1, 960), Vec::new());
+            r.process(input, &mut out);
+            out
+        };
+        let channels: Vec<Vec<f32>> = (0..5).map(mono).collect();
+        let input: Vec<f32> = (0..960).flat_map(|n| channels.iter().map(move |c| c[n])).collect();
+        let (mut r, mut out) = (Resampler::new(48_000, 44_100, 5, 960), Vec::new());
+        r.process(&input, &mut out);
+        for (c, input) in channels.iter().enumerate() {
+            let got: Vec<f32> = out.iter().skip(c).step_by(5).copied().collect();
+            assert_eq!(got, one(input), "channel {c}");
+        }
+    }
 
     /// Stereo: the tone left, its negative at half the level right
     fn tone(rate: u32, hz: f64, frames: usize) -> Vec<f32> {

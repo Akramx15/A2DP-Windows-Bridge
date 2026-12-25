@@ -13,8 +13,8 @@ adapters in the same process can reach each other over a virtual link. Tests use
 them to run BlueCaster without Bluetooth hardware, on Windows, Linux and macOS.
 
 This is the first step toward replacing the Python emulator in `tools/emu`.
-The Python peers and test runners are still in use. The controllers support
-BR/EDR (classic Bluetooth) and, on request, Bluetooth LE.
+The Python peers are still in use, and most tests still run in Python. The
+controllers support BR/EDR (classic Bluetooth) and, on request, Bluetooth LE.
 
 | Part | Contents |
 |---|---|
@@ -49,7 +49,8 @@ Connect BlueCaster with `--hci-tcp 127.0.0.1:9001`, or a Bumble host with the
 transport `tcp-client:127.0.0.1:9001`. When a host disconnects, its adapter
 behaves as if it had been unplugged.
 
-The existing tests can use these controllers:
+[`bluecaster-emu-test`](emu-test-dev.md) runs two copies of BlueCaster against
+each other on these controllers. The Python tests can use them, too:
 
 ```
 python tools/emu/run_test.py --sink b2b-sbc b2b-opus b2b-aptxhd --rust-controller PATH
@@ -176,7 +177,8 @@ Python code is removed only when the same cases pass without it, with the same
 checks.
 
 1. Virtual controllers for BR/EDR, with the Python peers and runners (done).
-2. A test runner in Rust.
+2. A test runner in Rust (started, see
+   [Porting status](emu-test-dev.md#porting-status)).
 3. Peers for keyboards, mice, gamepads and Object Push.
 4. A2DP peers: headphones, phones and earbuds with vendor protocols.
 5. SCO in the controllers, and hands-free peers.
