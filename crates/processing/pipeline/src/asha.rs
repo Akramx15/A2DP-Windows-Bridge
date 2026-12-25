@@ -81,12 +81,15 @@ impl LowPass {
     }
 
     fn process(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let n = self.history.len();
         self.history[self.at] = (l, r);
-        self.at = (self.at + 1) % n;
+        self.at += 1;
+        if self.at == self.history.len() {
+            self.at = 0;
+        }
+        // Oldest first: from there to the end, then from the start
+        let (newer, older) = self.history.split_at(self.at);
         let (mut ol, mut or) = (0.0, 0.0);
-        for (i, t) in self.taps.iter().enumerate() {
-            let (hl, hr) = self.history[(self.at + i) % n];
+        for (&(hl, hr), t) in older.iter().chain(newer).zip(&self.taps) {
             ol += hl * t;
             or += hr * t;
         }
@@ -337,6 +340,24 @@ mod tests {
 
     use super::*;
     use crate::SampleType;
+
+    /// The filter's sum, taken from a list of all samples so far
+    #[test]
+    fn the_low_pass_is_the_sum_over_the_last_samples_to_the_bit() {
+        let mut lp = LowPass::new(48_000, 7000.0);
+        let taps = lp.taps.clone();
+        let mut all = vec![(0.0f32, 0.0f32); taps.len()];
+        for i in 0..500u32 {
+            let s = ((i * 37 % 101) as f32 / 101.0 - 0.5, (i * 53 % 89) as f32 / 89.0 - 0.5);
+            all.push(s);
+            let (mut l, mut r) = (0.0f32, 0.0f32);
+            for (h, t) in all[all.len() - taps.len()..].iter().zip(&taps) {
+                l += h.0 * t;
+                r += h.1 * t;
+            }
+            assert_eq!(lp.process(s.0, s.1), (l, r), "sample {i}");
+        }
+    }
 
     #[derive(Clone, Default)]
     struct Collect(Arc<Mutex<Vec<Vec<u8>>>>);

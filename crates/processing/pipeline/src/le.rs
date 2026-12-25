@@ -794,9 +794,11 @@ impl SideDelay {
         let mix = (s[0] + s[1]) * 0.5;
         for (side, line) in self.lines.iter_mut().enumerate() {
             line[self.at] = if self.mono { mix } else { s[side] };
-            out[side] = line[(self.at + len - self.samples[side]) % len];
+            // (At most a line's length less one: SideDelay::new)
+            let held = self.samples[side];
+            out[side] = line[if self.at >= held { self.at - held } else { self.at + len - held }];
         }
-        self.at = (self.at + 1) % len;
+        self.at = if self.at + 1 == len { 0 } else { self.at + 1 };
         out
     }
 

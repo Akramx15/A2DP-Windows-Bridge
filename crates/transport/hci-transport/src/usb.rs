@@ -1073,16 +1073,19 @@ fn sco_loop<SI: IsochInStream, SO: IsochOutStream>(
             }
         }
         let (woken, in_index, out_index) = {
-            let mut handles = vec![shared.wake.wait_handle()];
+            let mut handles = [shared.wake.wait_handle(); 3];
+            let mut n = 1;
             let in_index = reader.oldest().map(|slot| {
-                handles.push(reader.input.wait_handle(slot));
-                handles.len() - 1
+                handles[n] = reader.input.wait_handle(slot);
+                n += 1;
+                n - 1
             });
             let out_index = (out_in_flight > 0).then(|| {
-                handles.push(output.wait_handle(out_oldest));
-                handles.len() - 1
+                handles[n] = output.wait_handle(out_oldest);
+                n += 1;
+                n - 1
             });
-            (wait_any(&handles, POLL), in_index, out_index)
+            (wait_any(&handles[..n], POLL), in_index, out_index)
         };
         let Some(woken) = woken else { continue };
         if Some(woken) == in_index {
@@ -1964,17 +1967,29 @@ fn reset_completed<I: LinkInterface>(interface: &I, event_addr: u8, wait: Durati
             result = Ok(());
             break;
         }
-        submit_in(&mut ep, EVENT_TRANSFER_SIZE);
+        resubmit_in(&mut ep, c.buffer, EVENT_TRANSFER_SIZE);
     }
     drain(&mut ep);
     result
 }
 
-fn submit_in<P: LinkPipe>(ep: &mut P, size: usize) {
+/// Submits an IN transfer of at least `size` bytes
+pub(crate) fn submit_in<P: LinkPipe>(ep: &mut P, size: usize) {
+    resubmit_in(ep, Buffer::new(0), size);
+}
+
+/// As [`submit_in`], with the buffer of a transfer that came back: a reader
+/// keeps the buffers it started with
+pub(crate) fn resubmit_in<P: LinkPipe>(ep: &mut P, mut buffer: Buffer, size: usize) {
     // IN transfers must be a multiple of the max packet size
     let mps = ep.max_packet_size().max(1);
     let len = size.div_ceil(mps) * mps;
-    ep.submit(Buffer::new(len));
+    if buffer.capacity() < len {
+        buffer = Buffer::new(len);
+    }
+    buffer.clear();
+    buffer.set_requested_len(len);
+    ep.submit(buffer);
 }
 
 fn drain<P: LinkPipe>(ep: &mut P) {
@@ -2046,7 +2061,7 @@ fn event_loop<P: LinkPipe>(ep: &mut P, stop: &AtomicBool, upstream: &Upstream) {
                 continue;
             }
         }
-        submit_in(ep, EVENT_TRANSFER_SIZE);
+        resubmit_in(ep, c.buffer, EVENT_TRANSFER_SIZE);
     }
     drain(ep);
     STATS.log(stats_at.elapsed());
@@ -2126,7 +2141,7 @@ fn acl_in_loop<P: LinkPipe>(ep: &mut P, stop: &AtomicBool, bootloader: &AtomicBo
                 continue;
             }
         }
-        submit_in(ep, ACL_TRANSFER_SIZE);
+        resubmit_in(ep, c.buffer, ACL_TRANSFER_SIZE);
     }
     drain(ep);
     tracing::debug!("USB: ACL reader stopped (stop flag {})", stop.load(Ordering::Acquire));
@@ -2367,6 +2382,86 @@ fn writer_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An IN pipe whose reads bring `answers`, the oldest first; then it
+    /// sets `stop`. Notes the address and requested length of each buffer.
+    struct ScriptedIn {
+        answers: VecDeque<Result<Vec<u8>, TransferError>>,
+        submitted: VecDeque<Buffer>,
+        seen: Vec<(usize, usize)>,
+        stop: Arc<AtomicBool>,
+    }
+
+    impl LinkPipe for ScriptedIn {
+        fn address(&self) -> u8 {
+            0x82
+        }
+        fn max_packet_size(&self) -> usize {
+            1000
+        }
+        fn pending(&self) -> usize {
+            self.submitted.len()
+        }
+        fn submit(&mut self, buffer: Buffer) {
+            assert!(buffer.is_empty());
+            self.seen.push((buffer.as_ptr() as usize, buffer.requested_len()));
+            self.submitted.push_back(buffer);
+        }
+        fn cancel_all(&mut self) {}
+        fn wait_next_complete(&mut self, _: Duration) -> Option<nusb::transfer::Completion> {
+            let mut buffer = self.submitted.pop_front()?;
+            let answer = self.answers.pop_front().unwrap_or(Err(TransferError::Cancelled));
+            if self.answers.is_empty() {
+                self.stop.store(true, Ordering::Release);
+            }
+            buffer.extend_from_slice(answer.as_deref().unwrap_or_default());
+            Some(nusb::transfer::Completion { actual_len: buffer.len(), buffer, status: answer.map(|_| ()) })
+        }
+        fn poll_next_complete(&mut self, _: &mut Context<'_>) -> Poll<nusb::transfer::Completion> {
+            Poll::Pending
+        }
+        fn clear_halt(&mut self) -> Result<(), crate::usb_link::LinkError> {
+            Ok(())
+        }
+    }
+
+    struct Packets(Mutex<Vec<Vec<u8>>>);
+
+    impl bt_hci::UpstreamTap for Packets {
+        fn deliver(&self, _: u8, packet: &[u8]) {
+            self.0.lock().unwrap().push(packet.to_vec());
+        }
+    }
+
+    /// The readers go on with the buffers they started with, each asking
+    /// for whole USB packets
+    #[test]
+    fn readers_keep_their_buffers() {
+        let packet = |i: u8| vec![i, 0x20, 2, 0, i, i];
+        for events in [false, true] {
+            let stop = Arc::new(AtomicBool::new(false));
+            let packets: Vec<Vec<u8>> =
+                (1..=40).map(|i| if events { vec![0xFF, 2, i, i] } else { packet(i) }).collect();
+            let mut ep = ScriptedIn {
+                answers: packets.iter().cloned().map(Ok).collect(),
+                submitted: VecDeque::new(),
+                seen: Vec::new(),
+                stop: stop.clone(),
+            };
+            let got = Arc::new(Packets(Mutex::new(Vec::new())));
+            let upstream = Upstream::for_test(got.clone());
+            if events {
+                event_loop(&mut ep, &stop, &upstream);
+            } else {
+                acl_in_loop(&mut ep, &stop, &AtomicBool::new(false), &upstream);
+            }
+            assert_eq!(*got.0.lock().unwrap(), packets);
+            assert_eq!(ep.seen.len(), IN_TRANSFERS + 40);
+            let first: Vec<_> = ep.seen[..IN_TRANSFERS].to_vec();
+            assert!(ep.seen.iter().all(|b| first.contains(b)), "a new buffer after the first {IN_TRANSFERS}");
+            assert_eq!(first[0].1, if events { 1000 } else { 5000 });
+        }
+    }
 
     #[test]
     fn dropped_writes_free_their_slots() {

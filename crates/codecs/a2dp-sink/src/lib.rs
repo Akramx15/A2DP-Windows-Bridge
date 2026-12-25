@@ -69,7 +69,7 @@ impl Decoder {
     pub fn new(format: &StreamFormat) -> Result<Decoder, String> {
         let inner = match format.kind {
             CodecKind::Sbc | CodecKind::SbcXq | CodecKind::FastStream => {
-                Inner::Sbc(sbc_voice_sys::sbc_decoder::SbcDecoder::new(u32::from(format.channels)))
+                Inner::Sbc(sbc_voice_sys::sbc_decoder::SbcDecoder::new())
             }
             CodecKind::Aac => Inner::Aac(
                 fdkaac_sys::Decoder::open(fdkaac_sys::ffi::TT_MP4_LATM_MCP1, 1)
@@ -165,8 +165,7 @@ impl Decoder {
         let mut pcm = [0i16; sbc_voice_sys::sbc_decoder::SBC_MAX_FRAME_SAMPLES];
         match dec.decode(data, &mut pcm) {
             Ok(f) => {
-                let ch = f.channels.max(1) as usize;
-                emit(&mut self.stats, &pcm[..f.samples * ch], ch, out);
+                emit(&mut self.stats, &pcm[..f.samples * 2], 2, out);
                 Some(f.bytes)
             }
             Err(_) => {

@@ -5,12 +5,15 @@
 //! under its key with [`SYSTEM_SUFFIX`]: the lookup takes that one there. The
 //! suffix is for these pairs only.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
 use ipc::Msg;
 
-type Dict = HashMap<String, String>;
+/// The texts of a language: parts of its file as it is in the program, a
+/// copy only where the JSON has an escape
+type Dict = HashMap<&'static str, Cow<'static, str>>;
 
 /// The languages of app/lang: code (file name) -> name in that language
 pub const LANGUAGES: &[(&str, &str)] = &[
@@ -47,11 +50,10 @@ fn source(code: &str) -> Option<&'static str> {
 }
 
 fn parse(code: &str) -> Option<Arc<Dict>> {
-    let dict: Dict = serde_json::from_str::<HashMap<String, serde_json::Value>>(source(code)?)
-        .ok()?
-        .into_iter()
-        .filter_map(|(k, v)| v.as_str().map(|s| (k, s.to_owned())))
-        .collect();
+    #[derive(serde::Deserialize)]
+    struct Text<'a>(#[serde(borrow)] Cow<'a, str>);
+    let texts: HashMap<&'static str, Text<'static>> = serde_json::from_str(source(code)?).ok()?;
+    let dict: Dict = texts.into_iter().map(|(k, t)| (k, t.0)).collect();
     Some(Arc::new(dict))
 }
 
@@ -148,14 +150,14 @@ const SYSTEM_SUFFIX: &str = "_system";
 
 /// The text of `key` in `dict`, else in English: outside Windows the one for
 /// the other systems first
-fn lookup<'a>(dict: &'a Dict, key: &str, windows: bool) -> Option<&'a String> {
-    let text = |key: &str| dict.get(key).or_else(|| ENGLISH.get(key));
+fn lookup<'a>(dict: &'a Dict, key: &str, windows: bool) -> Option<&'a str> {
+    let text = |key: &str| dict.get(key).or_else(|| ENGLISH.get(key)).map(|t| &**t);
     if windows { text(key) } else { text(&format!("{key}{SYSTEM_SUFFIX}")).or_else(|| text(key)) }
 }
 
 fn template(key: &str) -> String {
     let cur = CURRENT.read().unwrap_or_else(|e| e.into_inner());
-    lookup(&cur.dict, key, cfg!(windows)).cloned().unwrap_or_else(|| key.to_owned())
+    lookup(&cur.dict, key, cfg!(windows)).unwrap_or(key).to_owned()
 }
 
 /// The text of `key` in the current language. Shown as it is, as v1 did:
@@ -197,13 +199,13 @@ pub fn tm(msg: Option<&Msg>) -> String {
 /// The English text of a core message, as the core's Msg::english makes it
 /// (the text fields next to a Msg, such as FlowStepView.detail)
 pub fn english_text(msg: &Msg) -> String {
-    let template = ENGLISH.get(&msg.key).cloned().unwrap_or_else(|| msg.key.clone());
+    let template = english(&msg.key);
     if msg.args.is_empty() { template } else { printf(&template, &msg_args(msg)) }
 }
 
 /// The English text of `key`, whatever language is shown
 pub fn english(key: &str) -> String {
-    ENGLISH.get(key).cloned().unwrap_or_else(|| key.to_owned())
+    ENGLISH.get(key).map_or(key, |t| t).to_owned()
 }
 
 /// Whether a key exists in English
@@ -367,7 +369,7 @@ mod tests {
 
     #[test]
     fn the_other_systems_have_texts_of_their_own() {
-        let text = |code: &str, key: &str, windows: bool| lookup(&resolve(code).dict, key, windows).cloned().unwrap();
+        let text = |code: &str, key: &str, windows: bool| lookup(&resolve(code).dict, key, windows).unwrap().to_owned();
         let key = "capture.volume_sync";
         assert_eq!(text("en", key, true), "Windows Volume Sync");
         assert_eq!(text("en", key, false), "System Volume Sync");
@@ -393,7 +395,7 @@ mod tests {
     /// would replace the text of the key before it
     #[test]
     fn every_system_text_pairs_with_one_that_names_windows_or_a_pc() {
-        let pairs: Vec<&String> = ENGLISH.keys().filter(|k| k.ends_with(SYSTEM_SUFFIX)).collect();
+        let pairs: Vec<&str> = ENGLISH.keys().copied().filter(|k| k.ends_with(SYSTEM_SUFFIX)).collect();
         assert!(!pairs.is_empty());
         for key in pairs {
             let base = key.strip_suffix(SYSTEM_SUFFIX).unwrap();
@@ -426,7 +428,12 @@ mod tests {
         codes.sort();
         assert_eq!(codes, files);
         for (code, name) in LANGUAGES {
-            assert_eq!(parse(code).unwrap().get("_language_name").map(String::as_str), Some(*name));
+            let texts = parse(code).unwrap();
+            assert_eq!(texts.get("_language_name").map(|t| &**t), Some(*name));
+            // Every text as the file has it
+            let file: HashMap<String, String> = serde_json::from_str(source(code).unwrap()).unwrap();
+            assert_eq!(texts.len(), file.len(), "{code}");
+            assert!(file.iter().all(|(k, v)| texts.get(k.as_str()).is_some_and(|t| t == v)), "{code}");
         }
     }
 }

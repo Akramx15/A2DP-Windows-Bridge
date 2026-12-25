@@ -1032,12 +1032,16 @@ fn pipe_loop<F: PortFile>(file: &F, setup: PipeSetup, lateness: Option<&'static 
     let request = pipe_request(address);
     let mut in_flight: VecDeque<InFlight<F::Io>> = VecDeque::new();
     let mut stopping: Option<Instant> = None;
+    // Both empty between rounds; they keep their room
+    let mut start: VecDeque<Buffer> = VecDeque::new();
+    let mut returned: Vec<Done> = Vec::new();
     loop {
-        let (start, cancel, stop) = {
+        let (cancel, stop) = {
             let mut q = shared.lock();
-            (std::mem::take(&mut q.start), std::mem::take(&mut q.cancel), q.stop)
+            std::mem::swap(&mut q.start, &mut start);
+            (std::mem::take(&mut q.cancel), q.stop)
         };
-        for buffer in start {
+        for buffer in start.drain(..) {
             in_flight.push_back(setup.start(file, buffer));
         }
         if cancel {
@@ -1055,7 +1059,6 @@ fn pipe_loop<F: PortFile>(file: &F, setup: PipeSetup, lateness: Option<&'static 
             stopping = Some(Instant::now());
         }
         // Hand back what completed, oldest first
-        let mut returned = Vec::new();
         loop {
             let c = match in_flight.front_mut() {
                 None => break,
@@ -1081,7 +1084,7 @@ fn pipe_loop<F: PortFile>(file: &F, setup: PipeSetup, lateness: Option<&'static 
         if !returned.is_empty() {
             let waker = {
                 let mut q = shared.lock();
-                q.done.extend(returned);
+                q.done.extend(returned.drain(..));
                 q.waker.take()
             };
             shared.completed.notify_all();

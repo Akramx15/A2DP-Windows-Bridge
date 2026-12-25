@@ -654,6 +654,10 @@ fn core_download(
         tracing::info!(target: LOG_TARGET, "realtek: parts {all:?}");
     })?;
     let bytes: usize = chosen.iter().map(|p| p.payload.len()).sum();
+    if bytes == 0 {
+        // No command to send, so no answer that ends the download
+        return Err("an empty patch");
+    }
     Ok((core_commands(data, &chosen), format!("{} of {} parts, {bytes} bytes", chosen.len(), all.len())))
 }
 
@@ -1672,7 +1676,9 @@ mod tests {
         cut.truncate(cut.len() - 400);
         let other = core_file(47, &[(1, 2, 15, 1, vec![0xA1; 300])]);
         let no_key = core_file(44, &[(1, 2, 15, 0, vec![0xA0; 300])]);
-        for file in [cut, other, no_key, sample_file()] {
+        // The chip's part is there, with nothing in it
+        let empty = core_file(44, &[(1, 2, 15, 1, Vec::new())]);
+        for file in [cut, other, no_key, empty, sample_file()] {
             let r = run_chip(&mut Chip::rtl8922a(), "RTL8922A", Some(file));
             assert!(matches!(r.result, Err(LoadError::BadFile { .. })), "{:?}", r.result);
             assert_eq!(downloads(&r), 0);

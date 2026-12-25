@@ -535,7 +535,6 @@ fn capture_loop(
     // packet, so the loop does not allocate
     let initial = fmt.frames_in(Duration::from_millis(100)).max(1) * frame_bytes;
     let mut buf = vec![0u8; initial];
-    let mut zeros = vec![0u8; initial];
     // Wake at least once a period, to fill silence and to see `stop`
     let wait_ms = (stream.period.as_millis() as u32).clamp(1, 100);
     let mut last_process_check = start;
@@ -645,11 +644,10 @@ fn capture_loop(
                 sink.silence(frames, fmt);
                 shared.silence_frames.fetch_add(frames as u64, Ordering::Relaxed);
             } else if info.flags.silent {
-                // Without fill: zeros as audio, as v1 delivered them
-                if zeros.len() < bytes {
-                    zeros.resize(bytes, 0);
-                }
-                sink.audio(&zeros[..bytes], frames, fmt);
+                // Without fill: zeros as audio, as v1 delivered them (what
+                // the engine left in the packet does not count)
+                buf[..bytes].fill(0);
+                sink.audio(&buf[..bytes], frames, fmt);
                 shared.frames.fetch_add(frames as u64, Ordering::Relaxed);
             } else {
                 sink.audio(&buf[..bytes], frames, fmt);
