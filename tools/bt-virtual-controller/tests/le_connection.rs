@@ -189,6 +189,8 @@ fn it_reads_the_other_end() {
         assert_eq!(net.done(i, LE_READ_CHANNEL_MAP, &handle)[2..], [255, 255, 255, 255, 0x1F]);
         assert_eq!(net.done(i, READ_TRANSMIT_POWER_LEVEL, &[&handle[..], &[0]].concat())[2], 0);
     }
+    net.done(A, LE_SET_HOST_CHANNEL_CLASSIFICATION, &[1, 2, 3, 4, 5]);
+    assert_eq!(net.done(A, LE_READ_CHANNEL_MAP, &a.to_le_bytes())[2..], [1, 2, 3, 4, 5]);
     // What only BR/EDR has
     assert_eq!(net.result(A, READ_LINK_QUALITY, &a.to_le_bytes())[0], error::UNKNOWN_CONNECTION);
 }
