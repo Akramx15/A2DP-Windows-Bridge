@@ -247,6 +247,8 @@ pub mod transfer;
 pub mod hotplug;
 pub mod timing;
 pub mod io_pool;
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub mod isoch;
 
 mod maybe_future;
 pub use maybe_future::MaybeFuture;

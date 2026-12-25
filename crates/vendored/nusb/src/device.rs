@@ -577,6 +577,26 @@ impl Interface {
         })
     }
 
+    /// BlueCaster patch (see SOURCE.txt): open an isochronous endpoint of the
+    /// current alternate setting.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    pub fn isoch_endpoint(&self, address: u8) -> Result<crate::isoch::IsochEndpoint, Error> {
+        let intf_desc = self.descriptor();
+        let ep_desc =
+            intf_desc.and_then(|desc| desc.endpoints().find(|ep| ep.address() == address));
+        let Some(ep_desc) = ep_desc else {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                "specified endpoint does not exist on this interface",
+            ));
+        };
+        if ep_desc.transfer_type() != crate::descriptors::TransferType::Isochronous {
+            return Err(Error::new(ErrorKind::Other, "incorrect endpoint type"));
+        }
+        let backend = self.backend.isoch_endpoint(ep_desc)?;
+        Ok(crate::isoch::IsochEndpoint { backend })
+    }
+
     /// Release the interface.
     ///
     /// Returns an error (`ErrorKind::Busy`) if any other reference to this

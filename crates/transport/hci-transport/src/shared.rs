@@ -301,6 +301,11 @@ impl HciBackend for SharedRadio {
         false
     }
 
+    /// The adapter is opened without its isochronous interface
+    fn carries_sco(&self) -> bool {
+        false
+    }
+
     fn open(&mut self, upstream: Upstream) -> Result<(), String> {
         self.close();
         if let Some(why) = self.presenter.as_ref().and_then(|p| p.unsupported()) {

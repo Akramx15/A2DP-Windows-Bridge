@@ -252,6 +252,11 @@ impl<O: Opener> HciBackend for HciSocketTransport<O> {
         false
     }
 
+    /// Module docs
+    fn carries_sco(&self) -> bool {
+        false
+    }
+
     fn max_acl_payload(&self) -> Option<u16> {
         Some(MAX_ACL_PAYLOAD)
     }

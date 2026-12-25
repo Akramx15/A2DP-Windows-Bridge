@@ -34,7 +34,9 @@ impl Sim {
         s
     }
 
+    /// What is told and asked for, with all data sent
     fn take(&mut self) -> (Vec<Command>, Vec<HfpEvent>) {
+        self.h.on_all_sent(self.now);
         let (mut commands, mut events) = (Vec::new(), Vec::new());
         while let Some(o) = self.h.next_output() {
             match o {
@@ -101,6 +103,7 @@ impl Sim {
     }
 
     fn complete(&mut self, status: u8) {
+        self.h.on_all_sent(self.now);
         self.h.on_complete(self.now, status, SCO, A, LINK);
     }
 
@@ -214,7 +217,7 @@ fn audio_waits_until_the_headphones_are_quiet() {
     s.now += QUIET;
     assert_eq!(s.start(None), Ok(()));
     assert_eq!(s.start(None), Err(Refusal::Busy));
-    s.h.set_path(false);
+    s.h.set_path(ScoPath::None);
     assert_eq!(s.h.check_audio(s.now), Err(Refusal::NoPath));
     assert_eq!(Sim::new(true).start(None), Err(Refusal::NotConnected));
 }
@@ -398,4 +401,161 @@ fn a_controller_without_voice_buffers() {
     s.says("AT+BRSF=128\rAT+CMER=3,0,0,1\r");
     s.now += SETTLE;
     assert_eq!(s.start(None), Err(Refusal::NoPath));
+}
+
+/// The voice link over USB, on a controller with SCO packets of `sco_len`
+fn over_usb(sco_len: u8, codecs: &str) -> Sim {
+    let mut s = Sim::new(true);
+    s.h.set_path(ScoPath::Isochronous);
+    // Its number of packets does not matter there
+    s.h.on_ready(sco_len, 0, true);
+    assert_eq!(s.take().0, [], "the pace is the transport's");
+    s.opened();
+    s.says(&format!("AT+BRSF=128\rAT+BAC={codecs}\rAT+CMER=3,0,0,1\r"));
+    s.take();
+    s.now += SETTLE;
+    s
+}
+
+#[test]
+fn over_usb_a_packet_is_3_ms() {
+    for (codecs, codec, setting, len) in
+        [("1", 1, VOICE_CVSD, 48), ("1,2", 2, VOICE_TRANSPARENT, 24), ("1,3", 3, VOICE_TRANSPARENT, 24)]
+    {
+        let mut s = over_usb(255, codecs);
+        s.start(None).unwrap();
+        s.says(&format!("AT+BCS={codec}\r"));
+        s.take();
+        s.complete(0);
+        assert!(matches!(s.events()[..], [HfpEvent::AudioUp { voice_setting, packet_len, .. }]
+            if (voice_setting, packet_len) == (setting, len)));
+        // One after the other, whatever was received or completed
+        for _ in 0..50 {
+            assert_eq!(s.h.room(), Some(len));
+            assert_eq!(s.h.packet(&vec![0; len]).unwrap().len(), 3 + len);
+        }
+        s.h.stop_audio(s.now);
+        assert_eq!(s.h.room(), None);
+    }
+}
+
+#[test]
+fn a_controller_whose_packets_are_too_short_for_usb() {
+    assert_eq!(over_usb(23, "1,2").start(None), Err(Refusal::NoPath));
+    // Enough for a codec's frames, not for samples
+    let mut s = over_usb(24, "1");
+    s.start(None).unwrap();
+    s.says("AT+BCS=1\r");
+    s.take();
+    s.complete(0);
+    assert_eq!(s.take(), (vec![disconnect()], vec![]));
+    s.h.on_disconnected(SCO);
+    assert_eq!(s.events(), [HfpEvent::AudioFailed(NO_SCO_PATH)]);
+}
+
+#[test]
+fn audio_that_carries_nothing_is_given_up() {
+    let failed = vec![HfpEvent::AudioFailed(NO_SCO_PATH)];
+    let mut s = Sim::with_audio();
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    assert_eq!(s.take(), (vec![disconnect()], vec![]));
+    assert_eq!(s.h.room(), None);
+    s.h.on_disconnected(SCO);
+    assert_eq!(s.take(), (vec![], failed.clone()));
+    // Without an answer to that
+    let mut s = Sim::with_audio();
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    s.timeout();
+    assert_eq!(s.events(), failed);
+    // Closed by the application meanwhile
+    let mut s = Sim::with_audio();
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    s.h.stop_audio(s.now);
+    s.h.on_disconnected(SCO);
+    assert_eq!(s.events(), [HfpEvent::AudioReleased]);
+    // The link goes down first
+    let mut s = Sim::with_audio();
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    s.h.on_link_down(H);
+    assert_eq!(s.events(), [failed[0].clone(), HfpEvent::Released]);
+    // None is up
+    let mut s = Sim::up(true, 0x80, "1,2");
+    s.h.give_up_audio(s.now, NO_SCO_PATH);
+    assert_eq!(s.take(), (vec![], vec![]));
+}
+
+/// A codec no link comes up for
+fn without_a_wide_link() -> Sim {
+    let mut s = Sim::up(true, 0x80, "1,2");
+    s.start(None).unwrap();
+    s.says("AT+BCS=2\r");
+    for set in WIDE_SETS {
+        assert_eq!(s.take().0, [setup(set)]);
+        s.complete(0x0D);
+    }
+    assert_eq!(s.take(), (vec![], vec![]));
+    s
+}
+
+#[test]
+fn cvsd_when_no_link_comes_up_for_a_better_codec() {
+    let mut s = without_a_wide_link();
+    let at = s.now;
+    s.timeout();
+    assert_eq!(s.now, at, "at once");
+    s.says("AT+BCS=1\r");
+    for set in &CVSD_SETS[1..] {
+        assert_eq!(s.take(), (vec![setup(*set)], vec![]));
+        s.complete(0x0D);
+    }
+    assert_eq!(s.take(), (vec![], vec![HfpEvent::AudioFailed(0x0D)]));
+    let mut s = without_a_wide_link();
+    s.h.stop_audio(s.now);
+    assert_eq!((s.events(), s.h.next_timeout()), (vec![HfpEvent::AudioReleased], None));
+    let mut s = without_a_wide_link();
+    s.h.on_link_down(H);
+    assert_eq!(s.events(), [HfpEvent::AudioReleased, HfpEvent::Released]);
+}
+
+#[test]
+fn events_that_do_not_belong_here() {
+    let mut s = Sim::with_audio();
+    // Complete again, of others, and for nothing asked
+    s.h.on_complete(s.now, 0, SCO + 1, B, LINK);
+    assert!(matches!(s.take().0[..], [Command::Disconnect { handle, .. }] if handle == SCO + 1));
+    s.h.on_complete(s.now, 0x0D, SCO, A, LINK);
+    s.h.on_complete(s.now, 0x0D, SCO, B, LINK);
+    s.h.on_disconnected(H);
+    s.h.on_completed(0xFFFF, 0xFFFF);
+    assert_eq!(s.take(), (vec![], vec![]));
+    assert!(s.h.room().is_some());
+    for n in 0..4 {
+        assert_eq!(s.h.on_data(&[0xFF; 3][..n]), None);
+    }
+}
+
+#[test]
+fn the_headphones_get_their_answer_before_the_link() {
+    let waiting = || {
+        let mut s = Sim::up(true, 0x80, "1,2");
+        s.start(None).unwrap();
+        s.take();
+        s.says("AT+BCS=2\r");
+        assert_eq!((s.h.waits_for_data(), s.h.is_idle()), (Some(H), true));
+        assert_eq!(s.start(None), Err(Refusal::Busy));
+        s
+    };
+    let mut s = waiting();
+    s.h.on_all_sent(s.now);
+    assert_eq!((s.h.waits_for_data(), s.take().0), (None, vec![setup(WIDE_SETS[0])]));
+    // The controller does not say so
+    let mut s = waiting();
+    let before = s.now;
+    s.timeout();
+    assert_eq!((s.now - before, s.h.waits_for_data()), (ANSWER_TIMEOUT, None));
+    assert_eq!(s.take().0, [setup(WIDE_SETS[0])]);
+    let mut s = waiting();
+    s.h.stop_audio(s.now);
+    assert_eq!((s.take(), s.h.next_timeout()), ((vec![], vec![HfpEvent::AudioReleased]), None));
 }

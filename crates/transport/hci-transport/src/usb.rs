@@ -1214,6 +1214,15 @@ pub fn usb_backend(selector: UsbSelector, sco: bool) -> Box<dyn HciBackend> {
     }
 }
 
+/// Whether SCO audio can go through a link of this kind here, on an adapter
+/// that has the isochronous interface for it
+pub(crate) fn link_carries_sco(method: LinkMethod) -> bool {
+    match method {
+        LinkMethod::WinUsb => OsLink.isochronous(),
+        LinkMethod::Driver => cfg!(windows),
+    }
+}
+
 impl<L: UsbLink> UsbTransport<L> {
     pub fn with_link(link: L, selector: UsbSelector) -> UsbTransport<L> {
         UsbTransport { link, selector, opened: None, sco: false }
@@ -1734,6 +1743,12 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
                 Err(e) => tracing::warn!(target: "hci", "USB: HCI Reset on close failed: {e}"),
             }
         }
+        // The system's driver takes interface 0 back as soon as it is free,
+        // and only together with the others
+        if cfg!(target_os = "linux") {
+            drop(opened.sco);
+            drop(opened.iso);
+        }
         tracing::info!(target: "hci", "USB: closed");
     }
 
@@ -1817,6 +1832,10 @@ impl<L: UsbLink> HciBackend for UsbTransport<L> {
     fn is_h2(&self) -> bool {
         // Decided before open: with SCO wanted (module docs, SCO)
         self.sco
+    }
+
+    fn carries_sco(&self) -> bool {
+        self.opened.as_ref().is_some_and(|o| o.sco.is_some())
     }
 
     fn sco_ready(&self) -> bool {

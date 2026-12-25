@@ -1,5 +1,7 @@
 //! An in-memory USB adapter (tests): records what the transport asks of
-//! the link, and lets a test feed the IN pipes.
+//! the link, and lets a test feed the IN pipes. With a controller behind it
+//! ([`FakeState::set_controller`]) a whole stack runs on it, also from the
+//! tests of other crates (feature `test-util`).
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -10,11 +12,10 @@ use std::time::{Duration, Instant};
 use nusb::Speed;
 use nusb::descriptors::{ConfigurationDescriptor, DeviceDescriptor, InterfaceDescriptor};
 use nusb::transfer::{Buffer, Completion, ControlIn, ControlOut, ControlType, Recipient, TransferError};
-use win_sys::usb_isoch::Event;
 
 use super::{
-    FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe, PipeInfo,
-    UsbLink, WaitHandle, Win32Error,
+    Event, FoundDevice, IsochInStream, IsochOutStream, LinkDevice, LinkError, LinkInterface, LinkMethod, LinkPipe,
+    PipeInfo, UsbLink, WaitHandle, Win32Error,
 };
 use crate::usb::UsbCandidate;
 
@@ -23,9 +24,20 @@ use crate::usb::UsbCandidate;
 pub(super) const EVENT_IN: u8 = 0x81;
 pub(super) const HCI_RESET: [u8; 3] = [0x03, 0x0C, 0x00];
 
+/// What the transport sends the adapter
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToAdapter<'a> {
+    Command(&'a [u8]),
+    /// A bulk or interrupt transfer, with its endpoint
+    Transfer(u8, &'a [u8]),
+    /// An isochronous one
+    Isochronous(u8, &'a [u8]),
+}
+
+type Controller = Box<dyn FnMut(&FakeState, ToAdapter<'_>) + Send>;
+
 /// What the link was asked, and what the IN pipes have to give
-#[derive(Default)]
-pub(crate) struct FakeState {
+pub struct FakeState {
     log: Mutex<Vec<String>>,
     inbound: Mutex<HashMap<u8, VecDeque<Vec<u8>>>>,
     arrived: Condvar,
@@ -36,37 +48,91 @@ pub(crate) struct FakeState {
     pub(super) all_failed_error: Mutex<Option<Win32Error>>,
     /// Endpoints GET_STATUS reports halted
     pub(super) halted: Mutex<Vec<u8>>,
+    controller: Mutex<Option<Controller>>,
+    /// A transfer was put into `isoch`
+    isoch_arrived: Event,
+    /// Isochronous writes in flight, and those of them that are done
+    writes: Mutex<(usize, usize)>,
+    written: Event,
+    /// Alternate settings that are refused
+    pub refused_alts: Mutex<Vec<u8>>,
+}
+
+impl Default for FakeState {
+    fn default() -> FakeState {
+        let event = || Event::new(false).expect("an event");
+        FakeState {
+            log: Mutex::default(),
+            inbound: Mutex::default(),
+            arrived: Condvar::new(),
+            isoch: Mutex::default(),
+            all_failed_error: Mutex::default(),
+            halted: Mutex::default(),
+            controller: Mutex::default(),
+            isoch_arrived: event(),
+            writes: Mutex::default(),
+            written: event(),
+            refused_alts: Mutex::default(),
+        }
+    }
 }
 
 /// The packets of one isochronous transfer: data, or a USBD status
-pub(crate) type IsochTransferIn = Vec<Result<Vec<u8>, i32>>;
+pub type IsochTransferIn = Vec<Result<Vec<u8>, i32>>;
 
 impl FakeState {
     pub(super) fn note(&self, entry: String) {
         self.log.lock().unwrap().push(entry);
     }
 
-    pub(crate) fn log(&self) -> Vec<String> {
+    pub fn log(&self) -> Vec<String> {
         self.log.lock().unwrap().clone()
     }
 
+    /// Gives the adapter a controller, called with all it is sent. It
+    /// answers HCI Reset as well then.
+    pub fn set_controller(&self, controller: impl FnMut(&FakeState, ToAdapter<'_>) + Send + 'static) {
+        *self.controller.lock().unwrap() = Some(Box::new(controller));
+    }
+
+    /// False: there is no controller
+    fn tell(&self, what: ToAdapter<'_>) -> bool {
+        let mut controller = self.controller.lock().unwrap();
+        controller.as_mut().map(|c| c(self, what)).is_some()
+    }
+
+    /// The bus has sent the oldest isochronous write in flight, if any
+    pub fn finish_isoch_write(&self) {
+        let mut writes = self.writes.lock().unwrap();
+        if writes.1 < writes.0 {
+            writes.1 += 1;
+            self.written.set();
+        }
+    }
+
+    /// Isochronous writes in flight
+    pub fn isoch_writes(&self) -> usize {
+        self.writes.lock().unwrap().0
+    }
+
     /// Data the adapter sends on IN endpoint `address` (one transfer)
-    pub(crate) fn push_in(&self, address: u8, data: &[u8]) {
+    pub fn push_in(&self, address: u8, data: &[u8]) {
         self.inbound.lock().unwrap().entry(address).or_default().push_back(data.to_vec());
         self.arrived.notify_all();
     }
 
     /// One transfer the adapter sends on isochronous IN endpoint `address`;
     /// packets left out are empty
-    pub(crate) fn push_isoch(&self, address: u8, packets: IsochTransferIn) {
+    pub fn push_isoch(&self, address: u8, packets: IsochTransferIn) {
         self.isoch.lock().unwrap().entry(address).or_default().push_back(packets);
+        self.isoch_arrived.set();
     }
 
     pub(super) fn take_isoch(&self, address: u8) -> Option<IsochTransferIn> {
         self.isoch.lock().unwrap().get_mut(&address)?.pop_front()
     }
 
-    pub(crate) fn set_halted(&self, addresses: &[u8]) {
+    pub fn set_halted(&self, addresses: &[u8]) {
         *self.halted.lock().unwrap() = addresses.to_vec();
     }
 
@@ -87,7 +153,7 @@ impl FakeState {
 }
 
 /// An adapter the fake link lists
-pub(crate) struct FakeSpec {
+pub struct FakeSpec {
     pub vid: u16,
     pub pid: u16,
     pub driver: &'static str,
@@ -110,7 +176,7 @@ impl FakeSpec {
     /// A Bluetooth-class adapter: interface 0 (HCI) and 1 (SCO, alternate
     /// settings 0 to 5); `mediatek` adds interface 2 with interrupt
     /// endpoints (alternate settings 0 and 1)
-    pub(crate) fn adapter(vid: u16, pid: u16, mediatek: bool) -> FakeSpec {
+    pub fn adapter(vid: u16, pid: u16, mediatek: bool) -> FakeSpec {
         let (interrupt, bulk, isochronous) = (3, 2, 1);
         let mut body = interface(
             0,
@@ -143,15 +209,15 @@ impl FakeSpec {
     }
 }
 
-pub(crate) struct FakeLink {
-    pub(crate) state: Arc<FakeState>,
+pub struct FakeLink {
+    pub state: Arc<FakeState>,
     specs: Vec<Arc<FakeSpec>>,
     /// Off: a link without isochronous streams (macOS)
-    pub(crate) isochronous: bool,
+    pub isochronous: bool,
 }
 
 impl FakeLink {
-    pub(crate) fn new(specs: Vec<FakeSpec>) -> FakeLink {
+    pub fn new(specs: Vec<FakeSpec>) -> FakeLink {
         FakeLink { state: Arc::default(), specs: specs.into_iter().map(Arc::new).collect(), isochronous: true }
     }
 }
@@ -201,7 +267,7 @@ impl UsbLink for FakeLink {
     }
 }
 
-pub(crate) struct FakeDevice {
+pub struct FakeDevice {
     spec: Arc<FakeSpec>,
     state: Arc<FakeState>,
 }
@@ -237,7 +303,7 @@ impl LinkDevice for FakeDevice {
 }
 
 #[derive(Clone)]
-pub(crate) struct FakeInterface {
+pub struct FakeInterface {
     number: u8,
     alt: Arc<AtomicU8>,
     spec: Arc<FakeSpec>,
@@ -276,6 +342,9 @@ impl LinkInterface for FakeInterface {
 
     fn set_alt_setting(&self, alt: u8) -> Result<(), LinkError> {
         self.state.note(format!("alt {}={alt}", self.number));
+        if self.state.refused_alts.lock().unwrap().contains(&alt) {
+            return Err(LinkError::new(crate::usb::OpenRefusal::Other, None, "no bandwidth"));
+        }
         self.alt.store(alt, Ordering::Release);
         Ok(())
     }
@@ -310,7 +379,7 @@ impl LinkInterface for FakeInterface {
         if request.control_type == ControlType::Class && request.recipient == Recipient::Device && request.request == 0
         {
             self.state.note(format!("command {:02x?}", request.data));
-            if request.data == &HCI_RESET[..] {
+            if !self.state.tell(ToAdapter::Command(request.data)) && request.data == &HCI_RESET[..] {
                 self.state.push_in(EVENT_IN, &[0x0E, 0x04, 0x01, 0x03, 0x0C, 0x00]);
             }
             return Ok(());
@@ -329,18 +398,18 @@ impl LinkInterface for FakeInterface {
 
     fn isoch_in(&self, pipe: u8, transfers: usize, packets: usize, packet_len: usize) -> Result<FakeIsoch, Win32Error> {
         self.state.note(format!("isoch_in 0x{pipe:02x} {transfers}x{packets}x{packet_len}"));
-        FakeIsoch::new(self.state.clone(), pipe, transfers)
+        Ok(FakeIsoch::new(self.state.clone(), pipe, transfers))
     }
 
     fn isoch_out(&self, pipe: u8, slots: usize, slot_len: usize) -> Result<FakeIsoch, Win32Error> {
         self.state.note(format!("isoch_out 0x{pipe:02x} {slots}x{slot_len}"));
-        FakeIsoch::new(self.state.clone(), pipe, slots)
+        Ok(FakeIsoch::new(self.state.clone(), pipe, slots))
     }
 }
 
 /// OUT transfers complete at once; IN transfers complete with what the
 /// test pushed
-pub(crate) struct FakePipe {
+pub struct FakePipe {
     address: u8,
     max_packet: usize,
     state: Arc<FakeState>,
@@ -366,7 +435,9 @@ impl LinkPipe for FakePipe {
         if self.address & 0x80 != 0 {
             self.waiting.push_back(buffer);
         } else {
-            self.state.note(format!("out 0x{:02x} {:02x?}", self.address, &buffer[..]));
+            if !self.state.tell(ToAdapter::Transfer(self.address, &buffer)) {
+                self.state.note(format!("out 0x{:02x} {:02x?}", self.address, &buffer[..]));
+            }
             self.done.push_back(Completion { actual_len: buffer.len(), buffer, status: Ok(()) });
         }
     }
@@ -406,54 +477,46 @@ impl LinkPipe for FakePipe {
 }
 
 /// Isochronous streams: reads complete with what the test pushed, in the
-/// order they were submitted; writes never complete
-pub(crate) struct FakeIsoch {
+/// order they were submitted; writes when it says so
+/// ([`FakeState::finish_isoch_write`])
+pub struct FakeIsoch {
     state: Arc<FakeState>,
     pipe: u8,
-    slots: usize,
-    never: Event,
-    /// Signalled when the oldest pending read has completed
-    done: Event,
-    pending: VecDeque<usize>,
+    /// Transfers in flight: their slots and lengths
+    pending: VecDeque<(usize, usize)>,
     /// Each slot's last transfer
     received: Vec<IsochTransferIn>,
 }
 
 impl FakeIsoch {
-    fn new(state: Arc<FakeState>, pipe: u8, slots: usize) -> Result<FakeIsoch, Win32Error> {
-        Ok(FakeIsoch {
-            state,
-            pipe,
-            slots,
-            never: Event::new(true)?,
-            done: Event::new(true)?,
-            pending: VecDeque::new(),
-            received: vec![Vec::new(); slots],
-        })
+    fn new(state: Arc<FakeState>, pipe: u8, slots: usize) -> FakeIsoch {
+        FakeIsoch { state, pipe, pending: VecDeque::new(), received: vec![Vec::new(); slots] }
+    }
+
+    fn oldest(&self, slot: usize) -> bool {
+        self.pending.front().is_some_and(|p| p.0 == slot)
     }
 }
 
 impl IsochInStream for FakeIsoch {
     fn transfers(&self) -> usize {
-        self.slots
+        self.received.len()
     }
 
     fn submit(&mut self, slot: usize, _: bool) -> Result<(), Win32Error> {
-        self.pending.push_back(slot);
+        self.pending.push_back((slot, 0));
         Ok(())
     }
 
-    fn wait_handle(&self, slot: usize) -> WaitHandle<'_> {
-        let arrived = self.state.isoch.lock().unwrap().get(&self.pipe).is_some_and(|q| !q.is_empty());
-        if arrived && self.pending.front() == Some(&slot) {
-            self.done.set();
-            return self.done.wait_handle();
+    fn wait_handle(&self, _: usize) -> WaitHandle<'_> {
+        if self.state.isoch.lock().unwrap().get(&self.pipe).is_some_and(|q| !q.is_empty()) {
+            self.state.isoch_arrived.set();
         }
-        self.never.wait_handle()
+        self.state.isoch_arrived.wait_handle()
     }
 
     fn complete(&mut self, slot: usize) -> Option<Result<(), Win32Error>> {
-        if self.pending.front() != Some(&slot) {
+        if !self.oldest(slot) {
             return None;
         }
         let packets = self.state.take_isoch(self.pipe)?;
@@ -467,7 +530,7 @@ impl IsochInStream for FakeIsoch {
     }
 
     fn packets(&self, slot: usize) -> Vec<Result<&[u8], i32>> {
-        if self.pending.contains(&slot) {
+        if self.pending.iter().any(|p| p.0 == slot) {
             return Vec::new();
         }
         self.received[slot].iter().map(|p| p.as_deref().map_err(|e| *e)).collect()
@@ -481,22 +544,35 @@ impl IsochInStream for FakeIsoch {
 
 impl IsochOutStream for FakeIsoch {
     fn slots(&self) -> usize {
-        self.slots
+        self.received.len()
     }
 
-    fn submit(&mut self, _: usize, _: &[u8], _: bool) -> Result<(), Win32Error> {
+    fn submit(&mut self, slot: usize, data: &[u8], _: bool) -> Result<(), Win32Error> {
+        self.pending.push_back((slot, data.len()));
+        self.state.writes.lock().unwrap().0 += 1;
+        self.state.tell(ToAdapter::Isochronous(self.pipe, data));
         Ok(())
     }
 
     fn wait_handle(&self, _: usize) -> WaitHandle<'_> {
-        self.never.wait_handle()
+        if self.state.writes.lock().unwrap().1 > 0 {
+            self.state.written.set();
+        }
+        self.state.written.wait_handle()
     }
 
-    fn complete(&mut self, _: usize) -> Option<Result<u32, Win32Error>> {
-        None
+    fn complete(&mut self, slot: usize) -> Option<Result<u32, Win32Error>> {
+        let mut writes = self.state.writes.lock().unwrap();
+        if !self.oldest(slot) || writes.1 == 0 {
+            return None;
+        }
+        *writes = (writes.0 - 1, writes.1 - 1);
+        self.pending.pop_front().map(|(_, len)| Ok(len as u32))
     }
 
     fn abort(&mut self) -> bool {
+        self.pending.clear();
+        *self.state.writes.lock().unwrap() = (0, 0);
         true
     }
 }

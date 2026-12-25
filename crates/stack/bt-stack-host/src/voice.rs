@@ -11,6 +11,9 @@ use bt_stack::{HfpEvent, Refusal, VoiceData, VoiceError, volume_of};
 use crate::StackHost;
 use crate::state::Shared;
 
+/// The core knows a voice link that carries nothing by this status
+const _: () = assert!(bt_stack::NO_SCO_PATH == NO_SCO_PATH);
+
 /// What the voice links to come are opened with
 pub struct Settings {
     enabled: bool,

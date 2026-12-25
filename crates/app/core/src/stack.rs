@@ -183,9 +183,9 @@ fn start_own(config: StackConfig, stats: Arc<LinkStats>) -> Result<Arc<dyn Host>
     let StackConfig { host, transport } = config;
     let firmware = firmware(&host, &transport.config);
     let le = le_setup(&host);
-    // No voice over USB yet. The adapter of a loader opens whatever class it names.
+    // The adapter of a loader opens whatever class it names
     let usb = UsbNeeds {
-        sco: false,
+        sco: host.voice,
         known: host.firmware_adapter.into_iter().chain(host.realtek_adapter).collect(),
         mediatek: chips::mediatek_usb_ids().collect(),
     };
