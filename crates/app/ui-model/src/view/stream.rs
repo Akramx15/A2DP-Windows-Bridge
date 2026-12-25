@@ -12,7 +12,7 @@ use crate::codecs::{bitrate_note_key, codec_label_key};
 use crate::format::{khz, mask_identifiers};
 use crate::i18n::{t, tm};
 use crate::links::{BugReport, bug_report_url};
-use crate::profile::{AudioEntry, HeadsetMode, device_key, headset_mode};
+use crate::profile::{AudioEntry, HeadsetMode, audio_entries, device_key, entry_of, headset_mode};
 
 /// The profile the big button connects: the one streaming, else the active one
 pub fn current_profile(snap: &Snapshot) -> Option<&Profile> {
@@ -109,6 +109,20 @@ pub fn status_text(state: StreamState, message: &Msg, codec_stop: Option<&CodecS
 /// [`status_text`] of the stream as it is
 pub fn stream_status_text(s: &StreamStatus) -> String {
     status_text(s.state, &s.message, s.codec_stop.as_ref())
+}
+
+/// The connection in one line for a tray menu: "Connected (WH-1000XM4)",
+/// else as Home says it; without a core nothing is connected
+pub fn tray_status(snap: Option<&Snapshot>) -> String {
+    let Some(snap) = snap else { return state_label(StreamState::Idle) };
+    let s = &snap.stream;
+    if s.state == StreamState::Streaming
+        && s.broadcast.is_none()
+        && let Some(device) = entry_of(&audio_entries(snap), current_profile(snap)).filter(|e| !e.name.is_empty())
+    {
+        return format!("{} ({})", state_label(s.state), device.name);
+    }
+    stream_status_text(s)
 }
 
 /// A stream's codec by its translated name ("LDAC", "aptX HD")
