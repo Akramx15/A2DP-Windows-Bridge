@@ -385,7 +385,7 @@ Faites comme Intel (cherchez `intel_loader`) :
 
 6. `crates/stack/bt-host/src/lib.rs` :
    - Ajoutez un champ de `HostConfig` comme `intel_loader` dans `crates/stack/bt-config/src/lib.rs`, avec sa valeur par défaut dans `HostConfig::new`. Dans `bt-host`, ajoutez le champ à la déstructuration dans `BtHost::launch` et à la ligne de débogage.
-   - Ajoutez la branche de `BtHost::launch` qui installe le transport et appelle la fonction de démarrage de l'application au lieu de `setup_hci_and_power_on`. Ne prenez cette branche que pour un vrai adaptateur (`&& !virtual_controller`, comme pour Intel) : le contrôleur de l'émulateur n'est pas une vraie puce.
+   - Ajoutez le chargeur à `FirmwareLoader` et à `firmware_loader()` dans `crates/stack/bt-host/src/chip_setup.rs`, puis lancez-le dans `start_firmware_loader` (`app.rs`). Il s'exécute alors pour l'audio ordinaire comme pour le partage avec Windows, mais jamais sur le contrôleur de l'émulateur, qui n'est pas une vraie puce.
    - Un seul chargeur s'exécute par démarrage. Quand les indicateurs de deux fabricants sont activés (deux adaptateurs sous WinUSB), la première branche l'emporte : testez donc avec votre seul adaptateur sous WinUSB.
 7. La fonction de démarrage, une pour chaque pile :
    - `crates/stack/bt-host/src/app.rs` : une fonction `start_<vendor>_loader` comme `start_mediatek_loader` (ajoutez `<vendor>` à la ligne `use crate::{...}` qui liste les chargeurs). Elle donne au chargeur `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` et appelle `start_loader`.

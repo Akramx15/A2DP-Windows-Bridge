@@ -93,7 +93,7 @@ The core decides per adapter, from what the adapter is bound to
   (`link_for_instance`).
 - The shared radio's adapter (stored as VID:PID) uses the link of a free
   adapter with those IDs, one on WinUSB first (`shared_radio_link`). The
-  shared transport and its Intel or MediaTek firmware loader both open
+  shared transport and the adapter's firmware loader both open
   the adapter through that link (`TransportConfig::SharedRadio::link`,
   `hci-transport/src/source.rs`). If every adapter with those IDs is on
   BlueCaster driver while the switch is off, the stack runs without

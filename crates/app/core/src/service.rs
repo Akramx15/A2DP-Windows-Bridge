@@ -1525,7 +1525,15 @@ impl Inner {
         c.link_key_file = Some(crate::paths::link_keys_file(&self.opts.config_dir));
         c.firmware_dir = Some(crate::paths::firmware_dir(&self.opts.config_dir));
         c.capture = self.opts.capture.clone();
-        crate::adapter::configure(&mut c, &mut transport, &s, &self.opts.config_dir);
+        // A shared radio's chip is set up as if the stack had the adapter to
+        // itself
+        match shared_adapter(&transport) {
+            Some(sel) => {
+                let chip = shared_chip_settings(&s, sel.vid_pid);
+                crate::adapter::configure(&mut c, &mut TransportConfig::Usb(sel), &chip, &self.opts.config_dir);
+            }
+            None => crate::adapter::configure(&mut c, &mut transport, &s, &self.opts.config_dir),
+        }
         let cli = self.le_cli.lock().unwrap_or_else(|e| e.into_inner()).clone();
         c.le_audio = le_config(le_on, cli.as_ref(), &self.opts);
         // The LE keys of classic devices do not depend on LE Audio (issue
@@ -4861,9 +4869,57 @@ fn link_is_fresh(age: Option<Duration>) -> bool {
     age.is_some_and(|a| a < FRESH_LINK)
 }
 
+/// The adapter behind a shared radio, as an ordinary start would name it.
+/// None: no shared radio, or not one of a real adapter
+fn shared_adapter(transport: &TransportConfig) -> Option<UsbSelector> {
+    let TransportConfig::SharedRadio { adapter, link, .. } = transport else { return None };
+    let sel = UsbSelector::from_arg(adapter).ok()?;
+    Some(UsbSelector { link: *link, ..sel })
+}
+
+/// The settings a shared radio's chip is set up with. The Realtek chip
+/// chosen by hand is the main adapter's: it does not count for a shared one
+/// whose USB ID names another vendor
+fn shared_chip_settings(settings: &Settings, adapter: Option<(u16, u16)>) -> Settings {
+    use bt_chips::chips::{ChipVendor, vendor_for_usb};
+    let mut s = settings.clone();
+    let vendor = adapter.map(|(vid, pid)| vendor_for_usb(vid, pid, None));
+    if vendor.is_some_and(|v| !matches!(v, ChipVendor::Realtek | ChipVendor::Unknown)) {
+        s.bt_chip_pid = 0;
+        s.bt_chip_fw_stem.clear();
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_radio_names_its_adapter_for_the_chip_setup() {
+        let shared = |adapter: &str| TransportConfig::SharedRadio {
+            adapter: adapter.into(),
+            peers: Vec::new(),
+            link: hci_transport::LinkMethod::Driver,
+        };
+        let sel = shared_adapter(&shared("0BDA:8771")).unwrap();
+        assert_eq!((sel.vid_pid, sel.link), (Some((0x0BDA, 0x8771)), hci_transport::LinkMethod::Driver));
+        assert!(shared_adapter(&shared("nonsense")).is_none());
+        assert!(shared_adapter(&TransportConfig::Tcp("127.0.0.1:1".into())).is_none());
+    }
+
+    #[test]
+    fn a_realtek_chip_chosen_by_hand_is_not_a_shared_intel_adapters() {
+        let s = Settings { bt_chip_pid: 0x8771, bt_chip_fw_stem: "rtl8761bu".into(), ..Settings::default() };
+        let chip = |adapter| {
+            let s = shared_chip_settings(&s, adapter);
+            (s.bt_chip_pid, s.bt_chip_fw_stem)
+        };
+        assert_eq!(chip(Some((0x8087, 0x0033))), (0, String::new()));
+        assert_eq!(chip(Some((0x0BDA, 0x8771))), (0x8771, "rtl8761bu".into()));
+        // An ID no table knows may be a Realtek chip
+        assert_eq!(chip(Some((0x1234, 0x5678))), (0x8771, "rtl8761bu".into()));
+    }
 
     #[test]
     fn the_adapters_screen_says_what_the_start_would() {

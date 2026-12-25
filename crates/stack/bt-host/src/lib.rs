@@ -17,6 +17,7 @@ mod app;
 // bt-api's role traits on BtHost (what vendor-control takes)
 mod bt_api_impl;
 mod btstack_codec;
+mod chip_setup;
 // Controller bring-up (crate bt-chips, no stack in it) at its old paths
 pub use bt_chips::{
     atheros, bringup, broadcom, chips, driver_facts, driver_package, firmware_pick, intel, mediatek, probe, qualcomm,
@@ -53,6 +54,8 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
+
+use chip_setup::Controller;
 
 pub use bt_api::a2dp::{self, A2dpSetup, CapsObserver, EndpointDef, RawSep, RemoteSeps, SepHint, SetConfiguration};
 pub use bt_api::a2dp::{ConfigureError, ConnectFailure, ReconnectError, Reconnected};
@@ -339,26 +342,6 @@ pub struct BtHost {
     outputs: Arc<outputs::OutputsShared>,
 }
 
-/// The firmware loader the shared radio's adapter runs before the shared
-/// radio opens it again
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SharedRadioLoader {
-    Intel,
-    MediaTek,
-}
-
-/// The loader for the shared radio's adapter of this USB ID; None for the
-/// chips it does not run on (the start then fails at HCI init)
-fn shared_radio_loader(vid: u16, pid: u16) -> Option<SharedRadioLoader> {
-    match chips::vendor_for_usb(vid, pid, None) {
-        chips::ChipVendor::Intel => Some(SharedRadioLoader::Intel),
-        chips::ChipVendor::MediaTek if chips::chip_supported(chips::ChipVendor::MediaTek, vid, pid) => {
-            Some(SharedRadioLoader::MediaTek)
-        }
-        _ => None,
-    }
-}
-
 /// What this stack tells a USB transport; `voice` (HostConfig::voice): USB
 /// carries SCO over interface 1 (an H2 transport), otherwise it has no SCO
 /// path at all
@@ -498,9 +481,7 @@ impl BtHost {
         let (remote_tx, remote_rx) = mpsc::channel::<(Remote, MediaSink)>();
         let shared_radio = transport.kind() == TransportKind::SharedRadio;
         let tcp = transport.kind() == TransportKind::Tcp;
-        // No adapter of our own to set up: the emulator's controller, or the
-        // shared radio's (an Intel adapter's firmware loads first, below)
-        let virtual_controller = transport.kind() != TransportKind::Usb;
+        let controller = Controller::of(&*transport);
         let capture = config.capture.clone();
         let le_on = config.le_audio.is_some();
         let voice_on = config.voice;
@@ -544,18 +525,24 @@ impl BtHost {
                 .name("bt-runloop".into())
                 .spawn(move || {
                     let _priority = RUNLOOP_PRIORITY_HOOK.get().map(|h| h());
+                    let folder = config.firmware_dir.clone().unwrap_or_else(exe_dir);
+                    // A tool runs in place of the loaders and HCI init
+                    let loader = match tool {
+                        Some(_) => None,
+                        None => chip_setup::firmware_loader(controller, &config, &folder),
+                    };
                     let HostConfig {
                         link_key_file,
-                        firmware_dir,
+                        firmware_dir: _,
                         realtek_pid,
                         realtek_files,
                         realtek_firmware_file,
                         realtek_config_file,
-                        intel_loader,
-                        mediatek_loader,
-                        qualcomm_loader,
-                        atheros_loader,
-                        realtek_driver_chip,
+                        intel_loader: _,
+                        mediatek_loader: _,
+                        qualcomm_loader: _,
+                        atheros_loader: _,
+                        realtek_driver_chip: _,
                         realtek_adapter: _,
                         broadcom_ids,
                         broadcom_marks,
@@ -637,16 +624,12 @@ impl BtHost {
                         })));
                         let (sink, consumer, media_streaming) = media::queue(stats.clone(), media_wake(remote));
                         let _ = remote_tx.send((remote, sink));
-                        // A Broadcom adapter the patch of Broadcom's Windows
-                        // driver is for (crate::broadcom)
-                        let broadcom_loader = !virtual_controller
-                            && broadcom_ids.iter().any(|&(vid, pid)| broadcom::patch_files(vid, pid).is_some());
                         let setup = Setup {
-                            virtual_controller,
+                            controller,
                             shared_radio,
                             link_key_file,
-                            firmware_dir: firmware_dir.unwrap_or_else(exe_dir),
-                            realtek_pid: if virtual_controller { 0 } else { realtek_pid },
+                            firmware_dir: folder,
+                            realtek_pid: if controller.is_adapter() { realtek_pid } else { 0 },
                             realtek_files,
                             realtek_firmware_file,
                             realtek_config_file,
@@ -685,53 +668,18 @@ impl BtHost {
                             // emulator's controller)
                             stack.install_transport(backend);
                             app.start_tool(stack, make);
-                        } else if let Some(loader) =
-                            transport.shared_adapter().and_then(|(vid, pid)| shared_radio_loader(vid, pid))
-                            && let Some(adapter) = transport.shared_adapter_backend(usb_needs(false))
-                        {
-                            // The shared radio on an Intel or MediaTek
-                            // adapter: its firmware loads first, through the
-                            // adapter's link, then the shared radio opens it
-                            // again (after_loader)
-                            app.after_loader = Some(backend);
-                            stack.install_transport(adapter);
-                            match loader {
-                                SharedRadioLoader::Intel => app.start_intel_loader(stack),
-                                SharedRadioLoader::MediaTek => app.start_mediatek_loader(stack),
+                        } else if let Some(loader) = loader {
+                            // A shared radio's adapter: the loader has it to
+                            // itself, through the adapter's link; the shared
+                            // radio opens it again afterwards
+                            match transport.shared_adapter_backend(usb_needs(false)) {
+                                Some(adapter) => {
+                                    app.after_loader = Some(backend);
+                                    stack.install_transport(adapter);
+                                }
+                                None => stack.install_transport(backend),
                             }
-                        } else if intel_loader && !virtual_controller {
-                            // Intel controllers boot into a bootloader and
-                            // need ibt-*.sfi / .ddc before HCI init; the
-                            // loader is done at once if the firmware runs
-                            stack.install_transport(backend);
-                            app.start_intel_loader(stack);
-                        } else if mediatek_loader && !virtual_controller {
-                            // MediaTek's ROM refuses HCI until its RAM
-                            // code is downloaded and Bluetooth switched on
-                            stack.install_transport(backend);
-                            app.start_mediatek_loader(stack);
-                        } else if qualcomm_loader && !virtual_controller {
-                            // Qualcomm's ROM needs its rampatch and NVM (sent
-                            // with USB requests) before it is used
-                            stack.install_transport(backend);
-                            app.start_qualcomm_loader(stack);
-                        } else if atheros_loader && !virtual_controller {
-                            // The AR30xx ROM needs its patch and system
-                            // configuration (sent with USB requests) first
-                            stack.install_transport(backend);
-                            app.start_atheros_loader(stack);
-                        } else if let Some((vid, pid)) = realtek_driver_chip.filter(|_| !virtual_controller)
-                            && let Some((chip, file)) = realtek_btnic::adapter_chip(vid, pid, realtek_usb_firmware())
-                        {
-                            // Its ROM needs the firmware of Realtek's Windows
-                            // driver, sent in the driver's own sequence
-                            stack.install_transport(backend);
-                            app.start_realtek_driver_loader(stack, chip, file);
-                        } else if broadcom_loader {
-                            // Its ROM takes the patch of Broadcom's Windows
-                            // driver, unless the firmware folder has a .hcd
-                            stack.install_transport(backend);
-                            app.start_broadcom_loader(stack);
+                            app.start_firmware_loader(stack, loader);
                         } else {
                             app.setup_hci_and_power_on(stack, Some(backend));
                         }
@@ -3014,26 +2962,5 @@ mod a2dp_from_device_tests {
         // replaces it instead of calling set_config() on an already-open stream.
         s.stream_config = Some((6, None));
         assert!(matches!(a2dp_up_from_state(&s), Some(A2dpUp::Stream((6, None)))));
-    }
-}
-
-#[cfg(test)]
-mod shared_radio_loader_tests {
-    use super::{SharedRadioLoader, shared_radio_loader};
-
-    #[test]
-    fn intel_and_known_mediatek_chips_load_their_firmware_first() {
-        assert_eq!(shared_radio_loader(0x8087, 0x0033), Some(SharedRadioLoader::Intel));
-        // MT7922 (AMD RZ616, #983), and one under a module maker's VID
-        assert_eq!(shared_radio_loader(0x0E8D, 0x0616), Some(SharedRadioLoader::MediaTek));
-        assert_eq!(shared_radio_loader(0x0489, 0xE0D8), Some(SharedRadioLoader::MediaTek));
-    }
-
-    #[test]
-    fn other_chips_get_no_loader() {
-        // A MediaTek chip the loader does not know (MT7630), Realtek, Qualcomm
-        assert_eq!(shared_radio_loader(0x0E8D, 0x7630), None);
-        assert_eq!(shared_radio_loader(0x0BDA, 0x8771), None);
-        assert_eq!(shared_radio_loader(0x0CF3, 0xE300), None);
     }
 }

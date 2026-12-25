@@ -385,7 +385,7 @@ cargo test -p bt-chips
 
 6. `crates/stack/bt-host/src/lib.rs`:
    - Добавьте поле `HostConfig`, как `intel_loader`, в `crates/stack/bt-config/src/lib.rs`, со значением по умолчанию в `HostConfig::new`. В `bt-host` добавьте это поле в деструктуризацию в `BtHost::launch` и в строку отладки.
-   - Добавьте ветвь в `BtHost::launch`, которая устанавливает транспорт и вызывает функцию запуска приложения вместо `setup_hci_and_power_on`. Ветвь должна срабатывать, только для настоящего адаптера (`&& !virtual_controller`, как у Intel): контроллер эмулятора не настоящий чип.
+   - Добавьте загрузчик в `FirmwareLoader` и `firmware_loader()` в файле `crates/stack/bt-host/src/chip_setup.rs` и запускайте его в `start_firmware_loader` (`app.rs`). Тогда он работает и при обычном воспроизведении звука, и при общем доступе с Windows, но никогда не запускается на контроллере эмулятора: это не настоящий чип.
    - За один запуск работает только один загрузчик. Если установлены флаги двух производителей (оба адаптера на WinUSB), срабатывает первая ветвь. Поэтому при тестировании WinUSB должен быть только у вашего адаптера.
 7. Функция запуска, отдельная для каждого стека:
    - `crates/stack/bt-host/src/app.rs`: `start_<vendor>_loader`, как `start_mediatek_loader` (добавьте `<vendor>` в строку `use crate::{...}` со списком загрузчиков). Функция передаёт загрузчику `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` и вызывает `start_loader`.

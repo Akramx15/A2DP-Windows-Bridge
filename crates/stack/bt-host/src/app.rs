@@ -19,6 +19,7 @@ use btstack_sys::consts::*;
 use btstack_sys::{AclState, App, AvdtpState, HciState, Source, Stack};
 
 use crate::bringup::{self, ChipLoader};
+use crate::chip_setup::{Controller, FirmwareLoader};
 use crate::esco_watch::{EscoWatch, Verdict};
 use crate::events::{addr_at, addr_str, event_type, hci_error_string, le16, le24, subevent, u8_at};
 use crate::l2cap::L2cap;
@@ -77,8 +78,8 @@ const SHARED_RADIO_SCAN_WINDOW: u16 = 0x0010;
 
 /// What the BTstack thread needs to set up HCI
 pub(crate) struct Setup {
-    /// No adapter of our own to set up (H4 over TCP, or the shared radio)
-    pub virtual_controller: bool,
+    /// Whether the controller is an adapter this stack sets up
+    pub controller: Controller,
     /// The shared radio: one LE peripheral of Windows' on this adapter
     pub shared_radio: bool,
     pub link_key_file: Option<PathBuf>,
@@ -205,8 +206,7 @@ pub(crate) struct HostApp {
     pub media_streaming: crate::media::StreamingFlag,
     pub setup: Setup,
     /// The transport HCI runs on once the firmware loader is done, in place
-    /// of the loader's own (the shared radio, after an Intel adapter's
-    /// firmware loaded over WinUSB)
+    /// of the loader's own (the shared radio)
     pub after_loader: Option<Box<dyn HciBackend>>,
     pub afh: Option<Box<dyn crate::AfhSource>>,
     /// LE Audio (experimental): None while off
@@ -514,11 +514,24 @@ impl HostApp {
     // Setup
     // ======================================================================
 
+    /// The chip's firmware loader on the transport installed already, then
+    /// HCI init (on `after_loader`, if there is one)
+    pub fn start_firmware_loader(&mut self, stack: &Stack, loader: FirmwareLoader) {
+        match loader {
+            FirmwareLoader::Intel => self.start_intel_loader(stack),
+            FirmwareLoader::MediaTek => self.start_mediatek_loader(stack),
+            FirmwareLoader::Qualcomm => self.start_qualcomm_loader(stack),
+            FirmwareLoader::Atheros => self.start_atheros_loader(stack),
+            FirmwareLoader::RealtekDriver { chip, file } => self.start_realtek_driver_loader(stack, chip, file),
+            FirmwareLoader::Broadcom => self.start_broadcom_loader(stack),
+        }
+    }
+
     /// The Intel firmware download (crate::intel), then HCI init. Intel
     /// controllers start in a bootloader after a cold boot; with the
     /// firmware running the loader is done after one command. The firmware
     /// folder first, then Intel's Windows driver.
-    pub fn start_intel_loader(&mut self, stack: &Stack) {
+    fn start_intel_loader(&mut self, stack: &Stack) {
         let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
         tracing::info!("Intel adapter: checking bootloader firmware");
         let loader = intel::Loader::new(crate::firmware_pick::reader(dir, adapter, intel::SOURCE))
@@ -529,7 +542,7 @@ impl HostApp {
     /// The MediaTek MT79xx firmware download (crate::mediatek), then HCI
     /// init: the firmware folder first, then MediaTek's Windows driver
     /// (crate::firmware_pick)
-    pub fn start_mediatek_loader(&mut self, stack: &Stack) {
+    fn start_mediatek_loader(&mut self, stack: &Stack) {
         let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
         tracing::info!("MediaTek adapter: checking its firmware");
         let loader = mediatek::Loader::new(crate::firmware_pick::reader(dir, adapter, mediatek::SOURCE));
@@ -542,7 +555,7 @@ impl HostApp {
 
     /// The Qualcomm rampatch and NVM download (crate::qualcomm), then HCI
     /// init: the firmware folder first, then Qualcomm's Windows driver
-    pub fn start_qualcomm_loader(&mut self, stack: &Stack) {
+    fn start_qualcomm_loader(&mut self, stack: &Stack) {
         let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
         tracing::info!("Qualcomm adapter: checking its firmware");
         let loader = qualcomm::Loader::new(crate::firmware_pick::reader(dir, adapter, qualcomm::SOURCE));
@@ -552,7 +565,7 @@ impl HostApp {
     /// The Qualcomm Atheros AR30xx patch and system configuration download
     /// (crate::atheros), then HCI init: the firmware folder first, then
     /// Qualcomm Atheros' Windows driver
-    pub fn start_atheros_loader(&mut self, stack: &Stack) {
+    fn start_atheros_loader(&mut self, stack: &Stack) {
         let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
         tracing::info!("Qualcomm Atheros adapter: checking its firmware");
         let loader = atheros::Loader::new(crate::firmware_pick::reader(dir, adapter, atheros::SOURCE));
@@ -562,7 +575,7 @@ impl HostApp {
     /// The download of a Realtek chip whose firmware only Realtek's Windows
     /// driver has (crate::realtek_btnic), then HCI init: the firmware folder
     /// first, then the driver
-    pub fn start_realtek_driver_loader(&mut self, stack: &Stack, chip: &'static str, file: &'static str) {
+    fn start_realtek_driver_loader(&mut self, stack: &Stack, chip: &'static str, file: &'static str) {
         let (dir, adapter) = (self.setup.firmware_dir.clone(), self.setup.firmware_adapter);
         tracing::info!("Realtek {chip}: checking its firmware");
         let loader =
@@ -571,16 +584,9 @@ impl HostApp {
     }
 
     /// The patch of Broadcom's Windows driver (crate::broadcom), then HCI
-    /// init: the firmware folder first, then the driver. A .hcd in the
-    /// firmware folder for the adapter goes BTstack's way instead, during
-    /// HCI init (the transport is installed already).
-    pub fn start_broadcom_loader(&mut self, stack: &Stack) {
+    /// init: the firmware folder first, then the driver
+    fn start_broadcom_loader(&mut self, stack: &Stack) {
         let dir = self.setup.firmware_dir.clone();
-        if find_bcm_hcd(&dir, &self.setup.broadcom_ids).is_some() {
-            tracing::info!("Broadcom adapter: the firmware folder's .hcd is used instead of Broadcom's driver's patch");
-            self.setup_hci_and_power_on(stack, None);
-            return;
-        }
         tracing::info!("Broadcom adapter: checking its patch");
         // No .hcd in the folder: BTstack's PatchRAM check after Read Local
         // Version has nothing to do
@@ -782,12 +788,6 @@ impl HostApp {
             Some(b) => stack.hci_init(b),
             None => stack.hci_init_installed(),
         }
-        if self.setup.virtual_controller && self.setup.realtek_pid != 0 {
-            // The virtual controller is no Realtek chip, even when a Realtek
-            // adapter is plugged in (it would never answer vendor commands)
-            tracing::info!("H4 over TCP: ignoring Realtek PID 0x{:04X}", self.setup.realtek_pid);
-            self.setup.realtek_pid = 0;
-        }
         let pid = self.setup.realtek_pid;
         if pid != 0 {
             tracing::info!("Realtek adapter PID 0x{pid:04X}");
@@ -823,11 +823,11 @@ impl HostApp {
         }
 
         tracing::debug!(
-            "hci setup: link key file {:?}, battery (HFP) {}, LE Audio {}, virtual controller {}",
+            "hci setup: link key file {:?}, battery (HFP) {}, LE Audio {}, controller {:?}",
             self.setup.link_key_file,
             self.setup.battery,
             self.le.is_some(),
-            self.setup.virtual_controller
+            self.setup.controller
         );
         // The shared file until the adapter's address is read, then the
         // adapter's own (use_adapter_link_keys)
@@ -2057,6 +2057,7 @@ impl HostApp {
         // broker forwards the selected peripheral's advertisements). Active,
         // a 10 ms window every 160 ms, leaving the radio to classic audio.
         if self.setup.shared_radio
+            && stack.le_supported()
             && stack.le_set_scan_params(true, SHARED_RADIO_SCAN_INTERVAL, SHARED_RADIO_SCAN_WINDOW, 0)
                 == ERROR_CODE_SUCCESS
         {
@@ -2215,7 +2216,7 @@ impl HostApp {
             hci_ver,
             self.setup.realtek_pid,
             self.loader_ok,
-            self.setup.virtual_controller,
+            !self.setup.controller.is_adapter(),
         ) && !self.shared.lock().realtek_rom
         {
             tracing::warn!(
@@ -2225,13 +2226,13 @@ impl HostApp {
             crate::driver_files::note_rom();
             self.shared.update(|s| s.realtek_rom = true);
         }
-        if let Some(why) = missing_loader_warning(manufacturer, self.loader_ok, self.setup.virtual_controller) {
+        if let Some(why) = missing_loader_warning(manufacturer, self.loader_ok, !self.setup.controller.is_adapter()) {
             tracing::warn!("{why}");
         }
         // Broadcom (Cypress / Infineon map to it inside BTstack): the
         // PatchRAM goes in during custom init, which follows this command;
         // after the upload BTstack resets without re-reading the version
-        if self.bcm_checked || self.setup.realtek_pid != 0 || self.setup.virtual_controller {
+        if self.bcm_checked || self.setup.realtek_pid != 0 || !self.setup.controller.is_adapter() {
             return;
         }
         if manufacturer != COMPANY_ID_BROADCOM || stack.hci_state() != HciState::Initializing {
@@ -3492,7 +3493,7 @@ fn remove_alias(dir: &Path, stem: &str) {
 /// A Broadcom .hcd from the firmware folder: linux-firmware brcm/ names them
 /// <chip>-<vid>-<pid>.hcd; prefer the one for a present adapter, take a lone
 /// .hcd as meant for it
-fn find_bcm_hcd(dir: &Path, adapters: &[(u16, u16)]) -> Option<PathBuf> {
+pub(crate) fn find_bcm_hcd(dir: &Path, adapters: &[(u16, u16)]) -> Option<PathBuf> {
     let files: Vec<PathBuf> = std::fs::read_dir(dir)
         .ok()?
         .filter_map(|e| e.ok().map(|e| e.path()))

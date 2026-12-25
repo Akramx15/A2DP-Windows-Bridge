@@ -385,7 +385,7 @@ Gehen Sie wie bei Intel vor (suchen Sie nach `intel_loader`):
 
 6. `crates/stack/bt-host/src/lib.rs`:
    - Fügen Sie in `crates/stack/bt-config/src/lib.rs` ein `HostConfig`-Feld wie `intel_loader` hinzu, mit Standardwert in `HostConfig::new`. Ergänzen Sie das Feld in `bt-host` in der Destrukturierung in `BtHost::launch` und in der Debug-Zeile.
-   - Fügen Sie in `BtHost::launch` den Zweig hinzu, der den Transport einrichtet und statt `setup_hci_and_power_on` die Startfunktion der App aufruft. Der Zweig darf nur bei einem echten Adapter greifen (`&& !virtual_controller`, wie bei Intel): Der Controller des Emulators ist kein echter Chip.
+   - Tragen Sie den Loader in `FirmwareLoader` und `firmware_loader()` in `crates/stack/bt-host/src/chip_setup.rs` ein, und starten Sie ihn in `start_firmware_loader` (`app.rs`). Er läuft dann bei normaler Audiowiedergabe und beim Teilen mit Windows, aber nie auf dem Controller des Emulators, der kein echter Chip ist.
    - Pro Start läuft nur ein Loader. Sind die Flags zweier Hersteller gesetzt (beide Adapter auf WinUSB), gewinnt der erste Zweig. Testen Sie daher nur mit Ihrem Adapter auf WinUSB.
 7. Die Startfunktion, eine für jeden Stack:
    - `crates/stack/bt-host/src/app.rs`: ein `start_<vendor>_loader` wie `start_mediatek_loader` (tragen Sie `<vendor>` in die Zeile `use crate::{...}` mit den Loadern ein). Die Funktion übergibt dem Loader `firmware_pick::reader(dir, adapter, <vendor>::SOURCE)` und ruft `start_loader` auf.
