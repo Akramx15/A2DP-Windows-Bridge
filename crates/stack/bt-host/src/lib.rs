@@ -124,6 +124,8 @@ const INIT_TIMEOUT: Duration = Duration::from_secs(30);
 /// No HCI event at all this long after power on: the controller does not
 /// answer HCI Reset (BTstack resends it every 200 ms)
 const INIT_NO_ANSWER: Duration = Duration::from_secs(5);
+/// How often the wait for the initialization looks at the time
+const INIT_CHECK: Duration = Duration::from_millis(100);
 /// Must exceed the HCI page timeout (~20 s)
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A channel the device accepted and has not configured after this: it
@@ -777,7 +779,9 @@ impl BtHost {
 
     fn wait_init(&self) -> Result<(), InitFailure> {
         let started = Instant::now();
-        let r = self.shared.wait(INIT_TIMEOUT, false, |s| {
+        // Asked again and again: with a controller that sends nothing, no
+        // change of the state ends the wait once INIT_NO_ANSWER has passed
+        let r = self.shared.wait_checking(INIT_TIMEOUT, INIT_CHECK, false, |s| {
             if s.init_done.is_some() {
                 return true;
             }

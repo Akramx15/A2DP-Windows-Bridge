@@ -284,6 +284,19 @@ impl Shared {
     /// Waits until `done` holds, `timeout` passes or (if `cancellable`) a
     /// cancel is requested
     pub fn wait(&self, timeout: Duration, cancellable: bool, done: impl Fn(&State) -> bool) -> Wait {
+        self.wait_checking(timeout, timeout, cancellable, done)
+    }
+
+    /// [`Shared::wait`] for a `done` that also depends on the time or on
+    /// something beside the state: it is asked at least once per `every`,
+    /// not only when the state changes
+    pub fn wait_checking(
+        &self,
+        timeout: Duration,
+        every: Duration,
+        cancellable: bool,
+        done: impl Fn(&State) -> bool,
+    ) -> Wait {
         let deadline = Instant::now() + timeout;
         let mut s = self.lock();
         loop {
@@ -297,7 +310,7 @@ impl Shared {
             if now >= deadline {
                 return Wait::TimedOut;
             }
-            s = self.cv.wait_timeout(s, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+            s = self.cv.wait_timeout(s, (deadline - now).min(every)).unwrap_or_else(|e| e.into_inner()).0;
         }
     }
 }
@@ -319,6 +332,23 @@ mod tests {
         std::thread::scope(|s| s.spawn(|| shared.count_controller_event()).join().unwrap());
         assert_eq!(shared.controller_events(), 1);
         drop(held);
+    }
+
+    /// A condition that becomes true with time alone, as "no answer for
+    /// 5 s": nothing changes the state then, so nothing wakes the waiter
+    #[test]
+    fn a_condition_on_the_time_is_seen_without_a_change_of_the_state() {
+        let shared = Shared::default();
+        let started = Instant::now();
+        let late = |_: &State| started.elapsed() >= Duration::from_millis(100);
+        let r = shared.wait_checking(Duration::from_secs(20), Duration::from_millis(20), false, late);
+        assert_eq!(r, Wait::Done);
+        assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+        // The plain wait asks again only at its end
+        let started = Instant::now();
+        let late = |_: &State| started.elapsed() >= Duration::from_millis(100);
+        assert_eq!(shared.wait(Duration::from_millis(400), false, late), Wait::Done);
+        assert!(started.elapsed() >= Duration::from_millis(400), "{:?}", started.elapsed());
     }
 
     #[test]
