@@ -5,17 +5,17 @@
 //! No volume or mute element yet: without them Windows scales the samples
 //! itself (docs/virtual-audio-driver-dev.md, "Bit-perfect audio").
 
-use core::mem::size_of_val;
 use core::ptr::null_mut;
 
-use wdk_sys::{GUID, NTSTATUS, STATUS_INSUFFICIENT_RESOURCES, STATUS_NOT_SUPPORTED, UNICODE_STRING, WDFDEVICE};
+use wdk_sys::{GUID, NTSTATUS, STATUS_INSUFFICIENT_RESOURCES, STATUS_NOT_SUPPORTED, WDFDEVICE};
 
 use crate::acx::{
     _ACX_CIRCUIT_TYPE, _ACX_PIN_COMMUNICATION, _ACX_PIN_TYPE, ACX_PIN_CALLBACKS, ACX_PIN_CONFIG, ACXCIRCUIT,
     ACXDATAFORMAT, ACXOBJECTBAG, ACXPIN, PACXCIRCUIT_INIT, PACXSTREAM_INIT, acx_call, data_format_config, pin_config,
 };
 use crate::format::{self, KSCATEGORY_AUDIO, KSNODETYPE_MICROPHONE, KSNODETYPE_SPEAKER};
-use crate::wdf::{attributes_parent, check, status, utf16};
+use crate::interface::Name;
+use crate::wdf::{attributes_parent, check, status};
 use crate::{capture, stream};
 
 /// Which end of the cable
@@ -34,23 +34,20 @@ static SPEAKER_ID: GUID =
 static MICROPHONE_ID: GUID =
     GUID { Data1: 0x5F3C_1B0E, Data2: 0x7D0A, Data3: 0x4B52, Data4: [0x9C, 0x55, 0x3E, 0x1D, 0x6A, 0x8F, 0x2B, 0x72] };
 
-// The reference strings of the interfaces in bluecasteraudio.inx
-static SPEAKER_NAME: [u16; 8] = utf16(b"Speaker0");
-static MICROPHONE_NAME: [u16; 11] = utf16(b"Microphone0");
-
-/// Creates the circuit of one end; WDF deletes it with the device. `rate`:
+/// Creates the circuit of one end; WDF deletes it with the device. `name`:
+/// the reference string of its interfaces ([`crate::interface`]). `rate`:
 /// the only sample rate to offer, or None for all of them.
 ///
 /// # Safety
 /// `device` is live and initialised for ACX, at PASSIVE_LEVEL.
-pub unsafe fn create(device: WDFDEVICE, end: End, rate: Option<u32>) -> Result<ACXCIRCUIT, NTSTATUS> {
+pub unsafe fn create(device: WDFDEVICE, end: End, name: &Name, rate: Option<u32>) -> Result<ACXCIRCUIT, NTSTATUS> {
     // SAFETY: guaranteed by the caller.
     let mut init: PACXCIRCUIT_INIT = unsafe { acx_call!(AcxCircuitInitAllocate(device)) };
     if init.is_null() {
         return Err(STATUS_INSUFFICIENT_RESOURCES);
     }
     // SAFETY: init was allocated above and is not used after this.
-    let created = unsafe { create_circuit(device, &mut init, end) };
+    let created = unsafe { create_circuit(device, &mut init, end, name) };
     if created.is_err() && !init.is_null() {
         // SAFETY: AcxCircuitCreate clears init when it takes it over, so
         // this one is still the driver's.
@@ -64,13 +61,17 @@ pub unsafe fn create(device: WDFDEVICE, end: End, rate: Option<u32>) -> Result<A
 
 /// # Safety
 /// As [`create`]; `init` points at a circuit init structure the driver owns.
-unsafe fn create_circuit(device: WDFDEVICE, init: &mut PACXCIRCUIT_INIT, end: End) -> Result<ACXCIRCUIT, NTSTATUS> {
-    let (id, name, ty): (&GUID, &'static [u16], _) = match end {
-        End::Speaker => (&SPEAKER_ID, &SPEAKER_NAME, _ACX_CIRCUIT_TYPE::AcxCircuitTypeRender),
-        End::Microphone => (&MICROPHONE_ID, &MICROPHONE_NAME, _ACX_CIRCUIT_TYPE::AcxCircuitTypeCapture),
+unsafe fn create_circuit(
+    device: WDFDEVICE,
+    init: &mut PACXCIRCUIT_INIT,
+    end: End,
+    name: &Name,
+) -> Result<ACXCIRCUIT, NTSTATUS> {
+    let (id, ty) = match end {
+        End::Speaker => (&SPEAKER_ID, _ACX_CIRCUIT_TYPE::AcxCircuitTypeRender),
+        End::Microphone => (&MICROPHONE_ID, _ACX_CIRCUIT_TYPE::AcxCircuitTypeCapture),
     };
-    let bytes = size_of_val(name) as u16;
-    let name = UNICODE_STRING { Length: bytes, MaximumLength: bytes, Buffer: name.as_ptr().cast_mut() };
+    let name = name.unicode();
     let create_stream = match end {
         End::Speaker => evt_create_render_stream,
         End::Microphone => evt_create_capture_stream,
