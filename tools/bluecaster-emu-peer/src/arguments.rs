@@ -53,9 +53,11 @@ impl Arguments {
         value?.ok_or_else(|| format!("the argument {name:?} is missing"))
     }
 
-    /// Nothing may be left
+    /// Nothing may be left. Of several, the first by name is told, whatever
+    /// order the map keeps (serde_json's depends on a feature other crates
+    /// of the workspace turn on).
     pub fn end(self) -> Result<(), String> {
-        match self.0.keys().next() {
+        match self.0.keys().min() {
             None => Ok(()),
             Some(name) => Err(format!("unexpected argument {name:?}")),
         }
