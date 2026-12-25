@@ -84,6 +84,7 @@ members = [
     "tools/bt-virtual-controller",
     "tools/bluecaster-emu",
     "tools/bluecaster-emu-host",
+    "tools/bluecaster-emu-peer",
     "tools/bluecaster-emu-test",
 ]
 # Vendored aptX Adaptive encoder: a path dependency of codec-aptx-adaptive,
