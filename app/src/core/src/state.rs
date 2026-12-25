@@ -741,8 +741,8 @@ fn mic_record(dir: &std::path::Path, on: bool) -> Result<ipc::MeasureMic, ErrorI
 
 /// The headset microphone's pre-gain in force (Profile.mic_gain_db),
 /// logged when it changes. Only with Measurements in force (`measurements`,
-/// CoreSettings::measurements: developer mode with Features > Measurements
-/// on): its one control is in Developer > Measurements, so without it a
+/// CoreSettings::measurements: developer mode with that tool turned on):
+/// its one control is in Tools > Measurements, so without it a
 /// saved pre-gain is not applied (0 dB)
 fn set_mic_gain(db: i8, measurements: bool) {
     let db = if measurements { db } else { 0 };
@@ -4757,7 +4757,7 @@ impl CoreState {
         Ok(())
     }
 
-    /// The earbud shift and Mono of Developer > TWS back at 0 and off, in
+    /// The earbud shift and Mono of Tools > TWS back at 0 and off, in
     /// the stream's info too
     fn end_channel_shift(&self) {
         pipeline::le::set_channel_shift(0);
@@ -4766,7 +4766,7 @@ impl CoreState {
         if let Some(le) = stream.info.as_mut().and_then(|i| i.le.as_mut())
             && (le.channel_shift_us != 0 || le.mono)
         {
-            tracing::debug!("Developer > TWS off: the earbud shift and Mono end");
+            tracing::debug!("Tools > TWS off: the earbud shift and Mono end");
             (le.channel_shift_us, le.mono) = (0, false);
             self.publish(Event::Stream(stream));
         }
@@ -5573,7 +5573,7 @@ impl CoreState {
         if self.service.settings().debug_mode { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
     }
 
-    /// Error developer.off while a feature of Developer > Features is not
+    /// Error developer.off while a feature of developer mode is not
     /// in force (`on`: its accessor of the settings, developer mode included)
     fn feature_only(&self, on: impl FnOnce(&CoreSettings) -> bool) -> Result<(), ErrorInfo> {
         if on(&self.service.settings()) { Ok(()) } else { Err(err("developer.off", "ipc.error.developer_only")) }
@@ -6168,7 +6168,7 @@ impl CoreState {
     /// stream takes it as from the window and every client gets the profiles.
     /// `mic`: a change the stream may start again for, refused while that
     /// stream connects (a tool that repeats it cannot keep it reconnecting).
-    /// Developer > Tools > GAIA with the headphones' equalizer chosen:
+    /// Tools > GAIA with the headphones' equalizer chosen:
     /// BlueCaster's playback EQ of `profile` turned off (nothing saved when
     /// it is off already)
     pub(crate) fn media_eq_off(self: &Arc<Self>, profile: &str) {
@@ -7118,7 +7118,7 @@ impl CoreState {
                 Ok(serde_json::Value::Null)
             }
             Method::StreamSetMono { mono } => {
-                // Developer > TWS, where its switch is
+                // Tools > TWS, where its switch is
                 self.feature_only(CoreSettings::tws_mixer)?;
                 let mut stream = self.with_snapshot(|s| s.stream.clone());
                 let le = playing_le(&mut stream)?;
@@ -8054,7 +8054,7 @@ impl CoreState {
                             }
                         }
                     }
-                    // Developer > TWS gone (developer mode or its feature
+                    // Tools > TWS gone (developer mode or its feature
                     // off): the earbud shift and Mono, its tools, end
                     if tws_off {
                         me.end_channel_shift();
@@ -12127,7 +12127,7 @@ mod tests {
     }
 
     /// The A2DP sink and the microphone tools of Measurements are refused
-    /// without their switch of Developer > Features, developer mode on or
+    /// without their switch of Tools > Choose tools, developer mode on or
     /// not (Refs #671)
     #[test]
     fn tools_are_refused_without_their_feature() {
@@ -12174,7 +12174,7 @@ mod tests {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let set = |shift_us| rt.block_on(state.handle(Method::StreamSetChannelShift { shift_us }));
         let shown = || state.snapshot().1.stream.info.and_then(|i| i.le).map(|l| l.channel_shift_us);
-        // A tool of Developer > TWS: refused without that feature
+        // A tool of Tools > TWS: refused without that feature
         let mut tws = CoreSettings { debug_mode: true, ..CoreSettings::default() };
         state.service.set_settings(tws.clone());
         assert_eq!(set(1000).unwrap_err().code, "developer.off");
@@ -12207,7 +12207,7 @@ mod tests {
         assert!(mono(true).unwrap());
         assert!(state.snapshot().1.stream.info.unwrap().le.unwrap().mono);
         assert!(!mono(false).unwrap());
-        // Ended with Developer > TWS
+        // Ended with Tools > TWS
         set(-5300).unwrap();
         mono(true).unwrap();
         state.end_channel_shift();
